@@ -233,11 +233,12 @@ export function stopsWith(host) {
     for (const child of children) child.kill("SIGKILL")
     children.clear()
     for (const name of ENDINGS) host.off(name, stop)
-    // A signal someone else listens for is theirs to act on. Otherwise it is sent again, so it still ends the process.
+    // A signal someone else still listens for is theirs to act on. Otherwise it is sent again, so it still ends the process.
     if (typeof ending === "string" && host.listenerCount(ending) === 0) host.kill(host.pid, ending)
   }
   return (child) => {
-    if (children.size === 0) for (const ending of ENDINGS) host.on(ending, stop)
+    // First in line, and gone before the others hear it: a listener that ends the process only when nobody else listens would otherwise wait for this one while this one waits for it.
+    if (children.size === 0) for (const ending of ENDINGS) host.prependListener(ending, stop)
     children.add(child)
     const ended = () => {
       children.delete(child)

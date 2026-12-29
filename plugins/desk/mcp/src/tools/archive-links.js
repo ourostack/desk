@@ -15,6 +15,7 @@ const posixPath = (file) => file.split(path.sep).join("/")
 const deskPath = (root, file) => posixPath(path.relative(root, file))
 const under = (target, prefix) => target === prefix || target.startsWith(`${prefix}/`)
 const NOT_UTF8 = "the file is not UTF-8 text, so its links were not checked"
+const UNSURE = "Git ignores this file, so Desk can't tell whether its links are already up to date; check them by hand"
 
 async function markdownFiles(dir, out = []) {
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
@@ -181,27 +182,41 @@ export function retryLinkState({ state, trackLeft, linkedFiles, effectiveRoot, t
   return state
 }
 
+/** One link report for a retry that also wrote the links an interrupted archive never reached. */
+export function mergeLinkStates(recovered, planned) {
+  const rewritten = [...new Set([...recovered.rewritten, ...planned.rewritten])]
+  // The recovery reads the files before the plan rewrites them, so its misses can be out of date or named again.
+  const known = new Set([...rewritten, ...planned.not_rewritten.map(miss => miss.file)])
+  const left = recovered.not_rewritten.filter(miss => !known.has(miss.file))
+  return {
+    rewritten,
+    not_rewritten: [...left, ...planned.not_rewritten].slice(0, MAX_EXAMPLES),
+    not_rewritten_count: recovered.not_rewritten_count - (recovered.not_rewritten.length - left.length) + planned.not_rewritten_count,
+  }
+}
+
 /**
  * Lists what moving `srcDir` to `archiveDir` affects, before anything moves: the task's own Markdown files (outbound) and every other
  * Markdown file in the desk that links into the task (inbound). `track.md` is folded into the track update the archive already makes,
  * so the returned `trackPlan` carries its rewritten links into the same commit. When the desk cannot be listed, `plan` is null and the
- * reason is in `state`. Returns `{ plan, state, trackPlan }`.
+ * reason is in `state`. Returns `{ plan, state, trackPlan }`. With `relocated` the folder has already moved, by an archive that stopped
+ * before it wrote these links, and the track update is left to `planRetryTrackLinks`.
  */
-export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit }) {
+export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit, relocated }) {
   const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
   try {
     const sourcePrefix = deskPath(effectiveRoot, srcDir)
     const destinationPrefix = deskPath(effectiveRoot, archiveDir)
     const plan = {
       sourcePrefix, destinationPrefix, state,
-      outbound: (await markdownFiles(srcDir)).map((file) => posixPath(path.relative(srcDir, file))),
+      outbound: (await markdownFiles(relocated ? archiveDir : srcDir)).map((file) => posixPath(path.relative(relocated ? archiveDir : srcDir, file))),
       inbound: [],
     }
     const trackRel = `${track}/track.md`
     let trackText = null
     for (const file of await markdownFiles(effectiveRoot)) {
       const rel = deskPath(effectiveRoot, file)
-      if (under(rel, sourcePrefix)) continue
+      if (under(rel, relocated ? destinationPrefix : sourcePrefix) || (relocated && rel === trackRel)) continue
       try {
         const buffer = await fs.readFile(file)
         if (!buffer.toString("utf8").includes(slug)) continue
@@ -232,14 +247,27 @@ export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, trac
   }
 }
 
+/** The files that still link to the task's old folder once its move is committed, as a link report. Only reads. */
+export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit }) {
+  const { plan, state } = await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan: null, spawnGit, relocated: true })
+  /* istanbul ignore next -- see planFailed. */
+  if (plan === null) return state
+  const stale = new Set(plan.inbound.filter((entry) => entry.rewritten > 0).map((entry) => entry.rel))
+  const trackText = await fs.readFile(trackFile, "utf8").catch(() => "")
+  if (rewriteForMove({ text: trackText, filePath: `${track}/track.md`, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix }).rewritten > 0) stale.add(`${track}/track.md`)
+  for (const file of stale) noteMiss(state, { file, reason: "it still links to the task's old folder, because the archive stopped before it updated this file" })
+  return state
+}
+
 /**
- * Applies a plan after the folder has moved: the task's other Markdown files are rewritten in place, and inbound files go through
+ * Applies a plan after the folder has moved: the task's Markdown files other than `card`, which holds its card, are rewritten in place, and inbound files go through
  * `prepared.relinkInbound`, which also stages them into the archive commit. Never throws.
  */
-export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChange }) {
+export async function relinkArchiveLinks({ plan, prepared, archiveDir, card, noteChange }) {
   const { state, sourcePrefix, destinationPrefix } = plan
   for (const name of plan.outbound) {
-    if (name === "task.md") continue
+    // The card's own text, wherever it is kept, is rewritten once, together with its status.
+    if (name === "task.md" || name === card || prepared.rewrote(name)) continue
     const file = path.join(archiveDir, name)
     const rel = `${destinationPrefix}/${name}`
     try {
@@ -254,9 +282,23 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
         continue
       }
       const linked = rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix })
+      if (linked.rewritten > 0 && prepared.unsure(name)) {
+        noteMiss(state, { file: rel, reason: UNSURE })
+        continue
+      }
       noteUnresolved(state, rel, linked.unresolved)
       if (linked.rewritten === 0) continue
-      await fs.writeFile(file, linked.text)
+      const takeBack = await prepared.cardWriting(linked.text, name)
+      // Recording the text runs Git, which gives another writer time to save.
+      if (!prepared.holds(name, await fs.readFile(file))) {
+        takeBack?.()
+        noteMiss(state, { file: rel, reason: "it changed after the archive read it" })
+        continue
+      }
+      await fs.writeFile(file, linked.text).catch((error) => {
+        takeBack?.()
+        throw error
+      })
       await prepared.cardWritten(linked.text, name)
       state.rewritten.push(rel)
       noteChange(file)
@@ -282,17 +324,15 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
   }
 }
 
-/**
- * Rewrites the task card's own links for the move. `text` is the card's text as the archive will commit it. The card on disk must
- * still hold exactly `text`; otherwise nothing is written and the card's own write check reports the change. Returns the text to commit.
- */
-export async function relinkCardLinks({ plan, text, cardFile, cardRel }) {
+/** The task card's text, `text`, with its own links rewritten for the move. A card that isn't UTF-8 (`readable` false) stays as it is. */
+export function relinkedCardText({ plan, text, cardRel, readable }) {
+  if (!readable) {
+    noteMiss(plan.state, { file: cardRel, reason: NOT_UTF8 })
+    return text
+  }
   const linked = rewriteForMove({ text, filePath: cardRel, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix })
   noteUnresolved(plan.state, cardRel, linked.unresolved)
   if (linked.rewritten === 0) return text
-  /* istanbul ignore next -- the card was written a moment ago; a mismatch is an outside edit, which the card's own write check reports. */
-  if (!(await fs.readFile(cardFile)).equals(Buffer.from(text))) return text
-  await fs.writeFile(cardFile, linked.text)
   plan.state.rewritten.push(cardRel)
   return linked.text
 }

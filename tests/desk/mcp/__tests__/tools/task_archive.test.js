@@ -58,6 +58,18 @@ function lastCommitFiles(root) {
   return result.stdout.split("\n").filter(Boolean).sort()
 }
 
+test("task_archive refuses a non-UTF-8 task before moving it to patch its status", async () => {
+  const root = await mkTempDeskRoot()
+  const input = { track: "t", slug: "book-flights" }
+  await task_create({ deskRoot: root, input: { ...input, title: "Some task" } })
+  const file = path.join(root, "t", "book-flights", "task.md")
+  await fs.appendFile(file, Buffer.from([0xe9]))
+  const before = await fs.readFile(file)
+  await assert.rejects(task_archive({ deskRoot: root, input: { ...input, outcome: "cancelled" } }), /task\.md.*UTF-8/u)
+  assert.deepEqual(await fs.readFile(file), before)
+  assert.equal(await exists(path.join(root, "t", "_archive", "book-flights")), false)
+})
+
 test("task_archive moves the dir into _archive/ and marks status=done", async () => {
   const root = await mkTempDeskRoot()
   await task_create({
@@ -863,14 +875,14 @@ test("an edit that lands while an archive replaces the next step is kept, and th
   let edited = false
   const search = {
     noteChange(changed) {
-      if (edited || !changed.endsWith("_archive/raced/task.md")) return
+      if (edited || !changed.endsWith("_archive/raced")) return
       edited = true
       fsSync.appendFileSync(file, "\nSam's edit.\n")
     },
   }
   await assert.rejects(
     task_archive({ deskRoot: root, input: { track: "t", slug: "raced", evidence: DONE_EVIDENCE }, search }),
-    { code: "task_archive_card_changed_during_next_step" },
+    { code: "task_archive_card_changed_after_admission_outside" },
   )
   assert.equal(edited, true)
   const kept = await fs.readFile(file, "utf8")

@@ -67,6 +67,17 @@
         ]
       },
       {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Read(//**/claude-tools/*.json)",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-tool-list.cjs\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
         "matcher": "Bash|PowerShell",
         "hooks": [
           {

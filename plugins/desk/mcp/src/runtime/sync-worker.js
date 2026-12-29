@@ -259,7 +259,7 @@ export async function readLogGit(root, args, signal) {
 
 /** What Git said. Throws when it gave no answer, which a check must never take for a no. */
 export function answered(value) {
-  if (value === null) throw new Error("Git gave no answer")
+  if (value === null) throw Object.assign(new Error("Call desk_ready, then ask again: Git gave no answer"), { code: "git_gave_no_answer" })
   return value
 }
 

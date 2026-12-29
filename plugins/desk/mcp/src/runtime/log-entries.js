@@ -85,7 +85,12 @@ function publishesTo(top, spawnGit) {
 function knownVersions(top, file, spawnGit, { sure = false } = {}) {
   const onto = publishesTo(top, spawnGit)
   const commits = onto === null ? ["HEAD"] : ["HEAD", textMadeFrom({ top, file, onto, spawnGit }), onto]
-  return commits.map((commit) => logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${file}`]) ?? (sure ? missingFrom(top, commit, file, spawnGit) : null))
+  return commits.map((commit) => textIn(top, commit, file, spawnGit, { sure }))
+}
+
+// The text of `file` in `commit`, or in Git's index when `commit` is "", as a checkout would write it. Null when it isn't there.
+function textIn(top, commit, file, spawnGit, { sure }) {
+  return logGit(top, spawnGit)(["cat-file", "--filters", `${commit}:${file}`]) ?? (sure ? missingFrom(top, commit, file, spawnGit) : null)
 }
 
 // Thrown when Git gave no answer. It has no text, because `otherTextState` turns it into null and nobody reads it.
@@ -500,8 +505,8 @@ function ignoredLogs(top, files, spawnGit) {
   return each.includes(null) ? null : new Set(each.flatMap((found) => [...found]))
 }
 
-/** Whether the log at `rel` (relative to `root`) holds uncommitted text or edits that are not Desk's waiting entries. Null when that cannot be told. */
-export function otherTextState(root, rel, spawnGit) {
+/** Whether the log at `rel` (relative to `root`) holds uncommitted text or edits that are not Desk's waiting entries: in the file, or with `staged` in the version Git's index holds, which can differ. Null when that cannot be told. */
+export function otherTextState(root, rel, spawnGit, { staged = false } = {}) {
   // Text looks like somebody else's when Git can't say where it came from, so that answer counts only when no call was cut off.
   let cutOff = false
   const asked = (command, args, options) => {
@@ -512,27 +517,92 @@ export function otherTextState(root, rel, spawnGit) {
   try {
     const checkout = checkoutOf(root)
     const place = placeInCheckout(checkout, root, rel)
-    const other = place !== null && otherTextIn(checkout, place, asked)
+    const other = place !== null && otherTextIn(checkout, place, asked, staged)
     return other === true && cutOff ? null : other
   } catch {
     return null
   }
 }
 
-function otherTextIn(checkout, place, spawnGit) {
-  const records = [...readLogRecords(checkout), ...(unrecorded.get(checkout.dir) ?? [])]
+/**
+ * Whether Git's index holds a change to the log at `rel` that isn't Desk's and that the file doesn't show, so that staging the file would drop it: text,
+ * a removal, another order, or the whole log taken out. "conflict" when Git still has the log as a merge conflict, and null when none of that can be told.
+ * An index left at a version already committed holds nobody's change.
+ */
+export function stagedOnlyState(root, rel, spawnGit) {
+  try {
+    const checkout = checkoutOf(root)
+    const { top } = checkout
+    const records = knownEntries(checkout)
+    const spell = gitSpelling(top, [placeInCheckout(checkout, root, rel), ...records.map((record) => record.path)], spawnGit)
+    const file = spell(placeInCheckout(checkout, root, rel))
+    const read = (commit, place) => textIn(top, commit, place, spawnGit, { sure: true })
+    const [staged, disk] = [read("", file), logOnDisk(top, file)]
+    let [was, head] = [file, read("HEAD", file)]
+    const git = logGit(top, spawnGit)
+    if (staged === null) {
+      const unmerged = git(["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", file])
+      if (unmerged === null) return null
+      if (unmerged !== "") return "conflict"
+      // Somebody took the log out of Git only when the file here still has all of it. Else the old one was moved or deleted, and this is a new task's.
+      // Two logs can say the same words, or have an entry from the same minute, so a line counts with the heading it stands under.
+      const [was, here] = [head, disk].map((text) => {
+        let heading = ""
+        return lf(text ?? "").split("\n").flatMap((line) => {
+          if (line.startsWith("#")) heading = line
+          return line === "" || line.startsWith("#") || line.startsWith("Append-only") ? [] : [`${heading}\n${line}`]
+        })
+      })
+      return was.length > 0 && was.every((line) => here.includes(line))
+    }
+    const other = otherTextState(root, rel, spawnGit, { staged: true })
+    if (other !== true) return other
+    // An earlier step may have moved the log without committing it.
+    if (head === null) {
+      was = movedFrom(top, file, records.map((record) => spell(record.path)), spawnGit)[0] ?? file
+      head = read("HEAD", was)
+    }
+    // Desk's own entries are left out, so a line somebody staged isn't taken for the same line in one of them.
+    const own = records.filter((record) => [file, was].includes(spell(record.path))).flatMap((record) => record.texts)
+    const [before, now, here] = [head, staged, disk].map((text) => compareLog("", text ?? "", own).rest.split("\n").filter((line) => line !== ""))
+    if (inOrder(now, here) && !putsBack(before, now, here)) return false
+    const committed = git(["log", "-1", "--format=%H", `--find-object=${git(["rev-parse", "--verify", `:${file}`])?.trim()}`, "HEAD", "--", file, was])
+    return committed === null ? null : committed.trim() === ""
+  } catch {
+    return null
+  }
+}
+
+// Whether `there` has all of `lines` in their order, whatever it has between them.
+function inOrder(lines, there) {
+  let at = 0
+  for (const line of there) if (line === lines[at]) at += 1
+  return at === lines.length
+}
+
+// Whether `here` has back a line of `before` that `now` took out.
+function putsBack(before, now, here) {
+  const count = (lines, line) => lines.filter((other) => other === line).length
+  return [...new Set(before)].some((line) => count(now, line) < Math.min(count(before, line), count(here, line)))
+}
+
+// Every entry of Desk's that has a record, on disk or in this process.
+const knownEntries = (checkout) => [...readLogRecords(checkout), ...(unrecorded.get(checkout.dir) ?? [])]
+
+function otherTextIn(checkout, place, spawnGit, staged) {
+  const records = knownEntries(checkout)
   const spell = gitSpelling(checkout.top, [place, ...records.map((record) => record.path)], spawnGit)
   if (spell === null) return null
   const file = spell(place)
-  const disk = logOnDisk(checkout.top, file)
-  if (disk === null) return false
+  const text = staged ? textIn(checkout.top, "", file, spawnGit, { sure: true }) : logOnDisk(checkout.top, file)
+  if (text === null) return false
   const versions = knownVersions(checkout.top, file, spawnGit, { sure: true })
   const own = (...places) => records.filter((record) => places.includes(spell(record.path))).flatMap((record) => record.texts)
   if (versions[0] === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
-  if (!addsOtherText(versions, disk, own(file))) return false
+  if (!addsOtherText(versions, text, own(file))) return false
   // A log an earlier step moved without committing is compared with the one it was.
   const from = versions[0] === null ? movedFrom(checkout.top, file, records.map((record) => spell(record.path)), spawnGit) : []
-  return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit, { sure: true }), disk, own(file, was)))
+  return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit, { sure: true }), text, own(file, was)))
 }
 
 // Where the staged file at `file` may have been in HEAD. The whole index is compared, because Git sees a move only with both places. A wrong match hides nothing: the text would still differ from it.

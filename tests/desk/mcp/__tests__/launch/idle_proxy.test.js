@@ -10,6 +10,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileS
 import { removeTreeSync } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import { bootstrapPath } from "./_mcp_handshake.js"
+import { startFrontDoor } from "../../../../../plugins/desk/mcp/src/runtime/front-door.js"
 
 const require = createRequire(import.meta.url)
 const bootstrap = require(bootstrapPath)
@@ -2131,6 +2132,24 @@ test("the proxy answers the handshake and the tool list itself, then starts the 
   await pinged.host({ jsonrpc: "2.0", id: 0, method: "ping" })
   await pinged.host(INIT)
   assert.deepEqual(pinged.last().written.map((message) => message.id), [0, 1], "a host that opens with anything else gets every answer from the server")
+})
+
+test("a host that opens with server/discover, as Copilot does, is refused at once with the server's own answer and still gets its handshake before a server starts", async () => {
+  const h = harness({ front: FRONT })
+  h.proxy.begin()
+  const DISCOVER = { jsonrpc: "2.0", id: 0, method: "server/discover", params: {} }
+  await h.host(DISCOVER)
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const door = startFrontDoor({ callTool: () => ({}), input, output })
+  input.end(`${JSON.stringify(DISCOVER)}\n`)
+  await door.closed
+  assert.deepEqual(h.sees(), [JSON.parse(output.read().toString("utf8"))])
+  await h.host(INIT)
+  await h.host(INITIALIZED)
+  await h.host(TOOLS_LIST(2))
+  assert.deepEqual(h.sees().slice(1).map((message) => [message.id, message.result.serverInfo?.version ?? message.result.tools]), [[1, "3.2.1"], [2, FRONT.tools]])
+  assert.equal(h.children.length, 0)
 })
 
 test("a host that sends its calls and closes the stream before the first server is ready still gets them answered, and one whose server never gets ready is not left running", async () => {

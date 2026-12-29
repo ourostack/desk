@@ -44,11 +44,23 @@ const STEP_WORDS = {
   starting_search: "starting search",
 }
 
-function startingSummary(admission) {
+// A minute in one startup step warrants a recovery option, not a claim that the work failed.
+const STARTUP_RECOVERY_AFTER_MS = 60000
+
+export function startingStatus(admission) {
   const words = Object.hasOwn(STEP_WORDS, admission.phase ?? "") ? STEP_WORDS[admission.phase] : null
   const since = Date.parse(admission.phase_since ?? "")
-  const elapsed = Number.isFinite(since) ? `, ${Math.max(0, Math.round((Date.now() - since) / 1000))} s so far` : ""
-  return `Desk is still starting${words === null ? "" : ` (${words}${elapsed})`}. Call desk_status again in about ${STARTING_WAIT}.`
+  const elapsedMs = Number.isFinite(since) ? Math.max(0, Date.now() - since) : null
+  const elapsed = elapsedMs === null ? "" : `, ${Math.round(elapsedMs / 1000)} s so far`
+  const progress = words === null ? elapsed.slice(2) : `${words}${elapsed}`
+  const summary = `Desk is still starting${progress === "" ? "" : ` (${progress})`}.`
+  if (elapsedMs !== null && elapsedMs >= STARTUP_RECOVERY_AFTER_MS) {
+    return {
+      summary: `${summary} This startup step has not finished; the cause is not yet known.`,
+      fix: "desk_status reports the running attempt but cannot restart it. Reconnect this session's Desk MCP server to start a fresh attempt, then resend the same refused call. If your host cannot reconnect it, restart that session's Desk server through the host. No refused operation was dispatched or saved; do not wait for it to appear on the card.",
+    }
+  }
+  return { summary: `${summary} Call desk_status again in about ${STARTING_WAIT}.`, fix: STARTING_FIX }
 }
 
 function line(value) {
@@ -192,6 +204,7 @@ export function compactStatus(payload) {
   const search = payload.search?.message ?? "not_checked"
   // Only the session's first admission is a start; a desk that re-admits after a change keeps its own summary and fix.
   const starting = base === "admitting" && payload.admission?.starting === true
+  const startup = starting ? startingStatus(payload.admission) : null
   // Desk is ready, but the runtime's status detail missed this call's short budget: the root, search and sync fields below are empty because they are not loaded yet, not because there is no desk.
   const detailPending = state === "ready" && payload.detail_pending === true
   // The other ways a ready desk answers without its root, each with its own cause, so the empty fields are never read as "no desk".
@@ -205,10 +218,10 @@ export function compactStatus(payload) {
   const sync = syncLine(payload.sync)
   const compact = {
     state,
-    summary: state === "ready" ? readySummary : starting ? startingSummary(payload.admission) : (base === "ready" ? syncSummary : (payload.admission?.summary ?? payload.summary ?? "Desk is not ready.")),
+    summary: state === "ready" ? readySummary : starting ? startup.summary : (base === "ready" ? syncSummary : (payload.admission?.summary ?? payload.summary ?? "Desk is not ready.")),
     degraded: state === "ready" ? [] : whyNotReady(payload, syncProblem, base === "ready"),
     ...(state === "ready" || !payload.code ? {} : { code: payload.code }),
-    ...(state === "ready" ? {} : starting ? { fix: STARTING_FIX } : base === "ready" ? { fix: syncFix } : (payload.fix ? { fix: payload.fix } : {})),
+    ...(state === "ready" ? {} : starting ? { fix: startup.fix } : base === "ready" ? { fix: syncFix } : (payload.fix ? { fix: payload.fix } : {})),
     ...(typeof payload.onboarding_skill === "string" ? { onboarding_skill: payload.onboarding_skill } : {}),
     ...(state === "ready" ? {} : Object.fromEntries(DIAGNOSTIC_KEYS.filter((key) => payload[key] !== undefined).map((key) => [key, payload[key]]))),
     ...(payload.activation?.selected_id ? { activation: { selected_id: payload.activation.selected_id, chain: payload.activation.chain ?? [] } } : {}),

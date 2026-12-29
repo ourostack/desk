@@ -21,6 +21,7 @@ import { moveCleanupCards } from "../desk/cleanup-index.js"
 import {
   nowIso,
   parseMarkdownText,
+  readCardTextForUpdate,
   readMarkdown,
   serializeMarkdown,
   writeMarkdown,
@@ -45,7 +46,7 @@ import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
 import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNotArchived } from "./task-card-file.js"
 import { commitOwnLog } from "./task-log.js"
-import { otherTextState } from "../runtime/log-entries.js"
+import { otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
 import { objectInput } from "../util/object-input.js"
 import { resumeStatus } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
@@ -196,7 +197,7 @@ export async function renameTrackWith(update, args) {
   const track = trackRenameSource(args.deskRoot, args.person ?? null, input)
   const hide = hideNames([track])
   if (to === undefined || to === track) return hide(await update({ ...args, input: { ...rest, slug: track } }))
-  const renamed = await renameTrack({ ...args, input })
+  const renamed = await renameTrack({ ...args, input, updateCard: true })
   if (renamed.commit) return { ...renamed, next: `${renamed.next} The accompanying update has not run.` }
   const updated = await secondHalf(() => update({ ...args, input: { ...rest, slug: to } }), `track_update: Send only the update again, for the track at ${renamed.to}: the rename is saved.`, hide)
   return { ...renamed, update: updated }
@@ -323,9 +324,23 @@ function gitStepFailed(step, what, stderr) {
  */
 function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }) {
   const shown = (rel) => shownRelPath(deskRoot, path.join(root, rel))
-  if (allowDirty || !isGitRepository(root, spawnGit)) return
+  if (!isGitRepository(root, spawnGit)) return
+  const changed = unstagedLogs(root, paths, spawnGit)
+  const apart = changed === null ? { rel: null, only: null } : changed.map((rel) => ({ rel, only: stagedOnlyState(root, rel, spawnGit) })).find(({ only }) => only !== false)
+  // Moving a folder stages its files as they are, so this change would be gone, whatever the caller allows.
+  if (apart?.only === true) {
+    throw Object.assign(new Error(`${tool}: Add the staged change in ${shown(apart.rel)} to the file, or unstage it, then move again: Git's index holds a change to that log that the file doesn't show, and the move would drop it. ` +
+      "Nothing was moved"), { code: "move_commit_or_finish_that_work" })
+  }
+  if (apart?.only === "conflict") {
+    throw Object.assign(new Error(`${tool}: Fix the conflict in ${shown(apart.rel)} and mark it resolved, then move again: Git still holds that log as an unresolved conflict. Nothing was moved`), { code: "move_commit_or_finish_that_work" })
+  }
+  if (allowDirty) {
+    if (apart === undefined) return
+    throw Object.assign(new Error(`${tool}: Run the move again: a Git call failed or was cut off, so Desk can't tell whether ${apart.rel === null ? "a log there" : shown(apart.rel)} has a staged change that the move would drop. Nothing was moved`), { code: "move_commit_or_finish_that_work" })
+  }
   if (hasUnstagedWork(root, paths.map((p) => relPath(root, p)), spawnGit)) {
-    const logs = unstagedLogs(root, paths, spawnGit).map((rel) => `, in ${shown(rel)}`).join("")
+    const logs = (changed ?? []).map((rel) => `, in ${shown(rel)}`).join("")
     throw Object.assign(new Error(
       `${tool}: Commit or finish that work first, or pass allow_dirty: true: ${what} has unstaged changes or untracked files${logs}, so another session may be working there; ` +
         "commit or finish that work first, or pass allow_dirty: true to move it anyway"), { code: "move_commit_or_finish_that_work" })
@@ -338,11 +353,11 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }
   throw Object.assign(new Error(`${tool}: Commit or finish that work first, or pass allow_dirty: true: ${why.join("; ")}`), { code: "move_commit_or_finish_that_work" })
 }
 
-// The logs under `paths` that hold unstaged or untracked text, relative to `root`. None when Git can't say.
+// The logs under `paths` that hold unstaged or untracked text, relative to `root`. Null when Git can't say.
 function unstagedLogs(root, paths, spawnGit) {
   const listed = spawnGit("git", ["-C", root, "--literal-pathspecs", "ls-files", "--modified", "--others", "--exclude-standard", "-z", "--", ...paths.map((p) => relPath(root, p))],
     { encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 1 << 28 })
-  return listed.status === 0 ? listed.stdout.split("\0").filter((rel) => path.posix.basename(rel) === "log.md") : []
+  return listed.status === 0 ? [...new Set(listed.stdout.split("\0"))].filter((rel) => path.posix.basename(rel) === "log.md") : null
 }
 
 // The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell. Null when there is none. A log whose removal is staged,
@@ -353,7 +368,8 @@ function otherStagedLog(root, paths, spawnGit) {
   if (staged.status !== 0) return { rel: null, other: false }
   for (const rel of staged.stdout.split("\0")) {
     if (path.posix.basename(rel) !== "log.md") continue
-    const other = otherTextState(root, rel, spawnGit)
+    // What would be committed is what is staged, and Git can be told to ignore the file.
+    const other = otherTextState(root, rel, spawnGit, { staged: true })
     if (other !== false) return { rel, other }
   }
   return null
@@ -642,7 +658,7 @@ function renameRowSlug(rowLine, newSlug) {
  */
 async function editTasksTable(trackMdPath, mutate) {
   if (!(await pathExists(trackMdPath))) return { changed: false }
-  const existing = await readMarkdown(trackMdPath)
+  const existing = await readMarkdown(trackMdPath, { forUpdate: true })
   const lines = existing.content.split("\n")
   const bounds = findTasksTableBounds(lines)
   if (!bounds) return { changed: false }
@@ -860,8 +876,8 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   const srcSegments = archived ? [track, "_archive", slug] : [track, slug]
   const srcDir = await target(srcSegments)
   const srcFile = path.join(srcDir, "task.md")
-  const source = intoTask === undefined ? null : await fs.readFile(srcFile, "utf8")
-  const srcCard = source === null ? await readMarkdown(srcFile) : parseMarkdownText(source, srcFile)
+  const source = await readCardTextForUpdate(srcFile)
+  const srcCard = parseMarkdownText(source, srcFile)
 
   let destSegments, mergeNote
   if (intoTask !== undefined) {
@@ -907,9 +923,10 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   for (const trackMd of new Set([srcTrackMd, destTrackMd])) {
     if (!(await pathExists(trackMd))) continue
     try {
-      await readMarkdown(trackMd)
+      await readMarkdown(trackMd, { forUpdate: true })
     } catch (error) {
-      throw Object.assign(new Error(`task_update: Fix the card, then try again: nothing was moved, because a track card cannot be updated: ${error.message}`, { cause: error }), { code: "task_update_move_nothing_was_moved_because_a" })
+      const card = error.code === "fm_invalid_utf8" ? shownRelPath(deskRoot, trackMd) : "a track card"
+      throw Object.assign(new Error(`task_update: Fix the card, then try again: nothing was moved, because ${card} cannot be updated: ${error.message}`, { cause: error }), { code: "task_update_move_nothing_was_moved_because_a" })
     }
   }
   if (checkOnly) return { file: srcFile, destDir, staysArchived: archived && !unarchive }
@@ -932,7 +949,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   let mergedText
   if (intoTask !== undefined) {
     patchFields.merged_into = intoTask
-    if (readFileSync(destFile, "utf8") !== source) throw interruptedMerge(deskRoot, destDir)
+    if (!readFileSync(destFile).equals(Buffer.from(source))) throw interruptedMerge(deskRoot, destDir)
     mergedText = patchFrontmatterFields(source, patchFields) ?? serializeMarkdown({ ...srcCard.data, ...patchFields }, srcCard.content)
     const lane = worktreePublication()
     lane?.moveCapture(srcFile, destFile, () => mergedText, source)
@@ -1076,7 +1093,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
  *
  * Returns: { from, to, updated_files, mentions, name_note?, commit? }
  */
-export async function renameTrack({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function renameTrack({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, updateCard = false }) {
   const values = input ?? {}
   if (!Object.hasOwn(values, "to")) {
     throw Object.assign(new Error("track_update: Pass `rename_to`, with `slug` or `handle`: `rename_to` is required, with `slug` or `handle`"), { code: "track_update_rename_to_is_required_with_track" })
@@ -1102,11 +1119,13 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
 
   // Every card is patched after the folder moves, so a card the patch would
   // refuse is found here, while nothing has changed yet.
+  if (updateCard) await readMarkdown(srcTrackMd, { forUpdate: true })
   for (const file of await findTaskCards(srcDir)) {
     try {
       await assertFrontmatterPatchable(file, { track: to, updated: nowIso() })
     } catch (error) {
-      throw Object.assign(new Error(`track_update: Fix the card, then try again: nothing was renamed, because a task card cannot be updated: ${error.message}`, { cause: error }), { code: "track_update_rename_nothing_was_renamed_because_a" })
+      const card = error.code === "fm_invalid_utf8" ? shownRelPath(deskRoot, file) : "a task card"
+      throw Object.assign(new Error(`track_update: Fix the card, then try again: nothing was renamed, because ${card} cannot be updated: ${error.message}`, { cause: error }), { code: "track_update_rename_nothing_was_renamed_because_a" })
     }
   }
 

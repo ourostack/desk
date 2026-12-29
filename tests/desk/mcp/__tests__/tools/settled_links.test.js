@@ -436,6 +436,13 @@ test("a background command stops with its process, and a signal is passed on onl
   host.emit("SIGHUP", "SIGHUP")
   assert.deepEqual([ours.killed, host.sent.length], [["SIGKILL"], 1], "somebody else handles it")
 
+  // A library such as signal-exit also passes a signal on only when it is the last one listening.
+  host.removeAllListeners("SIGTERM")
+  host.on("SIGTERM", () => { if (host.listenerCount("SIGTERM") === 1) host.kill(7, "passed on by the other") })
+  stopWith(child())
+  host.emit("SIGTERM", "SIGTERM")
+  assert.deepEqual(host.sent.splice(1), [[7, "passed on by the other"]], "the two don't wait for each other")
+
   const last = child()
   stopWith(last)
   host.emit("exit", 0)

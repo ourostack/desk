@@ -1148,6 +1148,20 @@ test("a journal lost after admission is never republished from a stale clone", a
   assert.deepEqual(world.writes, [])
 })
 
+test("a journal that can't be signed in to or reached stops the merge relay at the first pull request", async () => {
+  for (const code of ["work_journal_sign_in", "work_journal_unreachable"]) {
+    const { world, poll, journal } = await mergeQueueFixture()
+    world.on("GET", /\/issues\?state=open&labels=merge-when-green/u, () => [{ number: 7, pull_request: {} }, { number: 8, pull_request: {} }])
+    world.pull(8)
+    let attempts = 0
+    journal.swap = async () => { attempts++; throw Object.assign(new Error("the journal's own words"), { code }) }
+    const [error, ...more] = (await poll()).errors
+    assert.deepEqual([error.code, error.error, more], [code, "the journal's own words", []])
+    assert.equal(attempts, 1)
+    assert.deepEqual(world.writes, [])
+  }
+})
+
 test("a stale clone cannot recreate a missing Git ref and repeat another observer's unconfirmed repair", async () => {
   const { world, observers: [a, b], origin, journal } = await mergeObservers()
   world.on("POST", /\/dispatches$/u, () => { throw new Error("lost reply") })
