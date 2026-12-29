@@ -305,11 +305,13 @@ export function stagedOnlyState(root, rel, spawnGit) {
     let [was, head] = [file, read("HEAD", file)]
     const git = logGit(top, spawnGit)
     if (staged === null) {
-      const [unmerged, renames] = [["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", file], ["diff", "--cached", "-M", "--diff-filter=R", "--name-status", "-z"]].map((args) => git(args))
-      if (unmerged === null || renames === null) return null
+      const [unmerged, added] = [["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", file], ["diff", "--cached", "--no-renames", "--diff-filter=A", "--name-only", "-z"]].map((args) => git(args))
+      if (unmerged === null || added === null) return null
       if (unmerged !== "") return "conflict"
-      // One that a staged move took from here is safe where it went, and the file here is a new log.
-      return head !== null && disk !== null && !utf8Paths(renames).some((field, at) => at % 3 === 1 && field === file)
+      if (head === null || disk === null) return false
+      // One that a staged move took from here is safe where it went, and the file here is a new log. Desk rewrites the title when it moves one.
+      const lines = (text) => text.split("\n").filter((line) => line !== "" && !line.startsWith("# Log: "))
+      return !utf8Paths(added).some((log) => path.posix.basename(log) === "log.md" && inOrder(lines(head), lines(read("", log))))
     }
     const other = otherTextState(root, rel, spawnGit, { staged: true })
     if (other !== true) return other

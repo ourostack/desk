@@ -326,7 +326,7 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }
       "Nothing was moved"), { code: "move_commit_or_finish_that_work" })
   }
   if (apart?.only === "conflict") {
-    throw Object.assign(new Error(`${tool}: Fix the merge conflict in ${shown(apart.rel)} and finish that merge, then move again: Git still has both versions of that log. Nothing was moved`), { code: "move_commit_or_finish_that_work" })
+    throw Object.assign(new Error(`${tool}: Fix the conflict in ${shown(apart.rel)} and mark it resolved, then move again: Git still holds that log as an unresolved conflict. Nothing was moved`), { code: "move_commit_or_finish_that_work" })
   }
   if (allowDirty) {
     if (apart === undefined) return
