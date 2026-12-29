@@ -260,35 +260,37 @@ async function readForNotice(file, limit, signal) {
 
 // A replacement can leave every byte and timestamp of the log unchanged. When the queue changes,
 // check whether another receipt names this log. Keep only names for one small queue, never entry text.
+const QUEUE_CHECK_LIMIT = 32
 let lastQueue
-async function queuedPaths(folder, signal) {
+async function queueSnapshot(folder, version, signal) {
+  if (lastQueue?.folder === folder && lastQueue.version === version) return lastQueue
   const paths = new Map()
   let remaining = 64 * 1024, count = 0
   try {
     for await (const { name } of await fs.opendir(folder)) {
-      if (++count > 32) return null
+      if (++count > QUEUE_CHECK_LIMIT) break
       if (!name.endsWith(".json")) continue
       const bytes = await readForNotice(path.join(folder, name), remaining, signal)
-      if (!bytes) return null
+      if (!bytes) return { version }
       remaining -= bytes.length
       paths.set(name, fold(JSON.parse(bytes.toString("utf8")).path))
     }
-    return paths
   } catch {
-    // A partial list cannot establish ownership, but the Git block can still be verified.
-    return null
+    // Share a failed inspection across this reply's holds only. Access may recover without a directory change.
+    return { version }
   }
+  lastQueue = { folder, version, paths: count > QUEUE_CHECK_LIMIT ? null : paths }
+  return lastQueue
 }
 
-async function possibleReplacement(folder, hold, receipts, signal) {
+async function possibleReplacement(queue, hold, receipts, signal) {
   if (!hold.queueVersion) return false
+  const { folder } = queue
   const version = versionOf(await fs.lstat(folder, { bigint: true }))
   if (version === hold.queueVersion) return false
-  if (lastQueue?.folder !== folder || lastQueue.version !== version) {
-    lastQueue = { folder, version, paths: queuedPaths(folder, signal) }
-  }
-  const paths = await lastQueue.paths
-  if (!paths || versionOf(await fs.lstat(folder, { bigint: true })) !== version) return true
+  queue.snapshot ??= await queueSnapshot(folder, version, signal)
+  const { paths } = queue.snapshot
+  if (!paths || versionOf(await fs.lstat(folder, { bigint: true })) !== queue.snapshot.version) return true
   const file = fold(hold.gitPath)
   return [...paths].some(([name, log]) => log === file && !receipts.has(name))
 }
@@ -299,6 +301,7 @@ export async function heldLogEntries(root, holds, signal) {
   if (!checkout) return []
   const top = realpathSync.native(checkout.top)
   const desk = realpathSync.native(root)
+  const queue = { folder: path.join(checkout.dir, FOLDER) }
   const held = []
   for (const hold of holds) {
     signal?.throwIfAborted()
@@ -337,7 +340,7 @@ export async function heldLogEntries(root, holds, signal) {
       // The generated header counts when comparing staged text, but never identifies a waiting writer on its own.
       const ids = entries.filter(entry => !HEADER.test(lf(entry.text))).map(entry => entry.id)
       if (!ids.length) continue
-      const changed = await possibleReplacement(path.join(checkout.dir, FOLDER), hold, receipts, signal)
+      const changed = await possibleReplacement(queue, hold, receipts, signal)
       held.push({ ...hold, ids, entries, disk, changed })
     } catch {
       held.push({ ...hold, unavailable: true })

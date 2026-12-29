@@ -437,6 +437,45 @@ test("waiting logs: an identical replacement cannot revive a withdrawn writer be
   assert.deepEqual(await notices(root), [])
 })
 
+for (const failure of ["unreadable", "cancelled"]) test(`waiting logs: retry the ${failure} queue inspection on the next reply, not for every hold`, async t => {
+  const { other: root } = await fixture()
+  const bound = await mkTempDeskRoot()
+  const ids = []
+  for (const file of [LOG, "track/second/log.md"]) {
+    await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true })
+    ids.push(...queue(root, file).ids)
+    git(root, "update-index", "--add", "--cacheinfo", `120000,${blob(root, "elsewhere")},${file}`)
+  }
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  await fs.mkdir(path.join(root, "track/other"))
+  queue(root, "track/other/log.md")
+  const controller = new AbortController()
+  const open = fs.opendir
+  let inspections = 0
+  t.mock.method(fs, "opendir", async (...args) => {
+    if (++inspections > 1) return open(...args)
+    if (failure === "unreadable") throw Object.assign(new Error("private"), { code: "EACCES" })
+    controller.abort()
+    return open(...args)
+  })
+  const affected = await notices(root, { signal: controller.signal })
+  assert.equal(affected.length, 2)
+  for (const notice of affected) {
+    if (failure === "cancelled") assert.equal(notice.status, "unknown")
+    else {
+      assert.match(notice.reason, /cannot tell which writer/u)
+      assert.equal(notice.route_around.held, true)
+    }
+  }
+  assert.equal(inspections, 1)
+  for (const id of ids) {
+    const pointer = await writerNotice(bound, root, id)
+    assert.equal(pointer?.status, "waiting")
+    assert.doesNotMatch(JSON.stringify(pointer), /private|track\/|route_around/iu)
+  }
+  assert.equal(inspections, 2)
+})
+
 test("waiting logs: a busy or unreadable queue cannot confirm a writer or hide a verified block", async t => {
   const { other: root } = await fixture()
   const bound = await mkTempDeskRoot()
