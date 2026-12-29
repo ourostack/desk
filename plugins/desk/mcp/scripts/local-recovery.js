@@ -362,7 +362,7 @@ function writtenByDesk(held, text, opens) {
 
 // Whether the log at `head` holds each requested text more often than at `before`. `asWritten` is for a file that differs from `head`: this call's entry could be the part that isn't committed, so only text written as Desk writes it counts, and `log` is the call's own `log` text. The working file can't show this: a clean filter can
 // drop the entry on its way into Git, and the filtered file still matches. Each version is read as a checkout would write it, so a log that a filter encrypts is still readable.
-function entryReached(root, env, rel, texts, before, head, { asWritten = false, log } = {}) {
+function entryReached(root, env, rel, texts, before, head, { asWritten, log }) {
   const read = (commit) => {
     const blob = objectAt(root, env, commit, rel)
     if (blob === null) return ""
