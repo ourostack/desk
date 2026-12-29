@@ -1,1 +1,0 @@
-Before archiving a card, `desk_context` now shows the owner's dated decision even when a long list of progress updates follows it in a hand-written log. Each dated bullet counts as a separate entry, so the whole list no longer has to fit in the reply.
