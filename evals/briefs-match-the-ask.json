@@ -6,7 +6,7 @@
     "plugins/desk/skills/start-task/SKILL.md",
     "plugins/desk/skills/work-orchestration/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "d63bb005010b1eddc088e1d3c1cf5e7fb41d49d455f1115cc8eda620b68e7b79",
+  "reviewedSourceFingerprint": "b1e19cc5645ddaadb09bd74294370ce6fae8ee970dd034aed3cb1c8fed629baf",
   "requirements": [
     {
       "id": "card-preserves-request",

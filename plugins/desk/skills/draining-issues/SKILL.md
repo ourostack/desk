@@ -62,7 +62,7 @@ When you stop work, reuse searchable wording for the same reason where it's safe
 
 Put this in the instructions of every worker you start, and follow it yourself:
 
-> Stop if someone else is building the same thing: the same issue or the same fault, however differently it's written. Push your branch first, link it on the issue, open no pull request, and agree there who goes on. If another change only touches the same lines, push yours, open its pull request, say so on both, and carry on. Whoever merges second sorts out the clash.
+> Stop if someone else is building the same thing: the same issue or the same fault, however differently it's written. Push your branch first, link it on the issue, open no pull request, and agree there who goes on. If they claimed it first, it stays theirs unless they offer it. If another change only touches the same lines, push yours, open its pull request, say so on both, and carry on. Whoever merges second sorts out the clash.
 
 A finished change is never left on one machine. A trial merge that clashes is no reason to hold it back; only its turn in the merge queue may wait.
 
