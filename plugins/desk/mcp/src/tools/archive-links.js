@@ -244,7 +244,7 @@ export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, trac
         noteMiss(state, { file: rel, reason: error.message })
       }
     }
-    for (const cited of await planCitationRewrites({ root: effectiveRoot, pairs: [[sourcePrefix, destinationPrefix]], unread: (rel, error) => missed(rel, error.message) }))
+    for (const cited of await planCitationRewrites({ root: effectiveRoot, pairs: [[sourcePrefix, destinationPrefix]], unread: missed }))
       plan.inbound.push({ ...cited, unresolved: [] })
     const nextTrackPlan = trackText === null ? trackPlan
       : await composeTrackLinks({ plan, trackPlan, trackFile, trackRel, trackText, effectiveRoot, spawnGit })
