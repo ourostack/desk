@@ -1,0 +1,3 @@
+You can [finish verified work](skills/task-lifecycle/SKILL.md#close-out-at-every-ownership-boundary) when cleanup must wait. Desk keeps a retained worktree or branch on the reminder list after the card closes or moves to the archive. Set `review_on` or `trigger_step` in `task_update` to bring it back for review. If a checkout disappears, Desk asks for an owning-host check and reports whether it can still find the recorded evidence file.
+
+If a new task uses the same name as an archived one, each keeps its own reminder. Copy `archived_track` and `archived_task` from the reminder into `task_update` to settle the right one.

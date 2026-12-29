@@ -53,8 +53,9 @@ export async function readStepLinks(links, read, totalBudgetMs) {
 
 /**
  * Derive each step's state. `rows` are the table's rows; `cardStatus(track, slug)` returns the status of a delegated card, or null when there is none (it may throw).
- * Returns `{ changes, notes, why, blocks }`: `changes` maps a step name to `{ state, evidence }` for every step whose derived state differs from its cell;
- * `notes` are sentences for the answer; `why` maps a step name to why it is where it is; `blocks` maps a delivered step the close must not accept to why.
+ * Returns `{ changes, notes, why, blocks, deliveredCards }`: `changes` maps a step name to `{ state, evidence }` for every step whose derived state differs from its cell;
+ * `notes` are sentences for the answer; `why` maps a step name to why it is where it is; `blocks` maps a contradicted delivery to the evidence checked.
+ * `deliveredCards` maps each delegated step confirmed done to the exact `task:` reference checked for it.
  */
 export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardStatus, mode = "ordinary", ask, totalBudgetMs = TOTAL_BUDGET_MS }) {
   const offline = fetchFn === undefined && ghApi === undefined && looksLikeNodeTestRunner(env)
@@ -62,6 +63,7 @@ export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardSta
   const notes = []
   const why = new Map()
   const blocks = new Map()
+  const deliveredCards = new Map()
   const live = rows.filter((row) => row.state !== "dropped")
   const taskOf = (row) => TASK_EVIDENCE.exec(row.evidence)
   const prsOf = (row) => (taskOf(row) !== null || row.state === "blocked" || offline || (mode === "ordinary" && row.state === "delivered" && !ask?.has(row.id)) ? [] : findPullRequests(row.evidence))
@@ -87,6 +89,7 @@ export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardSta
         why.set(row.id, `card cancelled (${named})`)
       } else {
         derived = status === "done" ? "delivered" : status === "blocked" ? "blocked" : "in progress"
+        if (derived === "delivered") deliveredCards.set(row.id, row.evidence)
         why.set(row.id, `its card ${named} is ${status}`)
       }
     } else {
@@ -122,19 +125,19 @@ export async function deriveSteps(rows, { env, fetchFn, ghApi, budgetMs, cardSta
           reasons.push(`${named} does not exist on GitHub`)
         } else {
           unresolved = true
-          if (answer.unreadable && row.state === "delivered") blocks.set(row.id, answer.reason)
+          if (answer.unreadable && row.state === "delivered") blocks.set(row.id, row.evidence)
           notes.push(`step ${row.id}: not verified (${answer.reason}), so its state is left as ${row.state}`)
           reasons.push(`not verified: ${answer.reason}`)
         }
       }
       why.set(row.id, reasons.join("; "))
       if (!unresolved && states.length > 0) derived = ADVANCE[Math.min(...states.map((state) => ADVANCE.indexOf(state)))]
-      else if (!unresolved && row.state === "delivered") blocks.set(row.id, why.get(row.id))
+      else if (!unresolved && row.state === "delivered") blocks.set(row.id, row.evidence)
     }
     if (derived !== null && derived !== row.state) changes.set(row.id, { state: derived, evidence: row.evidence })
   }
   if (unchecked.length > 0) notes.push(`the steps refresh ran out of its ${totalBudgetMs / 1000}-second budget; not checked, so left as they are: ${[...new Set(unchecked)].join(", ")}`)
-  return { changes, notes: notes.sort(), why, blocks }
+  return { changes, notes: notes.sort(), why, blocks, deliveredCards }
 }
 
 /** The steps a `done` move still waits for, as sentences with state and why: none when every step is delivered or dropped and no delivered one is contradicted. Rows are the card's rows after the refresh was written. */

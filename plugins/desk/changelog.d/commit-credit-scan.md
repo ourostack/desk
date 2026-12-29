@@ -1,0 +1,1 @@
+The `git-hygiene` credit scan now checks every outgoing commit message instead of the staged diff. It skips the exact credit Copilot's cloud requires and reports a failed read instead of treating it as a clean scan.

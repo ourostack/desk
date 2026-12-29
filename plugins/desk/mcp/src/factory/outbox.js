@@ -293,13 +293,17 @@ async function assertDeskRootTempConsistency(stateHome, deskRoot) {
  * not under the OS temp directory while this process itself looks like a
  * node:test run (`assertNotRealStateUnderTest`; see `./test-state-guard.js`).
  */
-export async function factoryStateRoot(env = process.env, { platform = process.platform, runner = undefined, create = true, deskRoot = null } = {}) {
+export async function factoryStateRoot(env = process.env, options = {}) {
+  return protectedRoot(ROOT_SEGMENTS, env, options)
+}
+
+async function protectedRoot(segments, env, { platform = process.platform, runner = undefined, create = true, deskRoot = null }) {
   if (platform === "win32") assertWindowsAclAvailable({ env, label: NAMING.label })
   const stateHome = resolveStateHome(env)
-  await assertOutsideBoundDesk(path.join(stateHome, ...ROOT_SEGMENTS), deskRoot)
+  await assertOutsideBoundDesk(path.join(stateHome, ...segments), deskRoot)
   await assertDeskRootTempConsistency(stateHome, deskRoot)
   assertNotRealStateUnderTest(stateHome, { env })
-  if (!create && (await lstatIfPresent(path.join(stateHome, ...ROOT_SEGMENTS), NAMING)) === null) return null
+  if (!create && (await lstatIfPresent(path.join(stateHome, ...segments), NAMING)) === null) return null
   const { real: realPrefix } = await realpathExistingPrefix(stateHome)
   await assertOutsideGitWorkspace(realPrefix, NAMING)
   await fsp.mkdir(stateHome, { recursive: true })
@@ -307,7 +311,7 @@ export async function factoryStateRoot(env = process.env, { platform = process.p
 
   let cursor = realStateHome
   const windowsBatch = []
-  for (const segment of ROOT_SEGMENTS) {
+  for (const segment of segments) {
     cursor = path.join(cursor, segment)
     const created = await ensureOwnerOnlyDirectory(cursor, platform, NAMING)
     await assertNotGitCheckout(cursor, NAMING)
@@ -315,6 +319,25 @@ export async function factoryStateRoot(env = process.env, { platform = process.p
   }
   if (windowsBatch.length > 0) await protectWindowsPaths(windowsBatch, { env, runner, label: NAMING.label })
   return cursor
+}
+
+// A separate key: recording a place must not initialize the factory (which would
+// change whether a later friction note opens an improvement card).
+export async function placeState(env, deskRoot) {
+  const root = await protectedRoot(["ouroboros-skills", "desk", "places"], env, { deskRoot })
+  const file = path.join(root, "key")
+  const platform = process.platform
+  if ((await lstatIfPresent(file, NAMING)) !== null) await protectLeafFile(file, platform, NAMING)
+  await updateProtected(root, file, text => text === null ? randomBytes(SECRET_BYTES) : null, { platform, env })
+  await protectLeafFile(file, platform, NAMING)
+  const key = readFileSync(file)
+  if (key.length !== SECRET_BYTES) throw Object.assign(new Error("Check the key in Desk's private places folder and restore the original from backup. Its size is wrong, so Desk cannot identify this chat."), { code: "desk_place_key_invalid" })
+  async function recordParent(child, link) {
+    const target = path.join(root, `${child}.parent`)
+    if ((await lstatIfPresent(target, NAMING)) !== null) await protectLeafFile(target, platform, NAMING)
+    await updateProtected(root, target, prior => prior === null || prior === link ? link : "unknown", { platform, env })
+  }
+  return { root, key, recordParent }
 }
 
 /**
