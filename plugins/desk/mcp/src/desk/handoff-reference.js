@@ -13,7 +13,7 @@ export const isHandoffPath = (rel) => HANDOFFS.test(rel.replaceAll("\\", "/"))
 
 function git(root, args, spawnGit) {
   const result = (spawnGit === spawnSync ? fastGitAnswer(root, args) : null) ?? spawnGit("git", ["-C", root, ...args], { encoding: "utf8", windowsHide: true, timeout: 5000 })
-  return result.status === 0 && typeof result.stdout === "string" ? result.stdout.trim() : ""
+  return result.status === 0 && typeof result.stdout === "string" ? result.stdout.replace(/\r?\n$/u, "") : ""
 }
 
 /** The `https://<host>/<owner>/<repo>/blob/<branch>/<path>` of desk-relative `rel`, or undefined when the desk has no GitHub-style origin. Never throws. */
