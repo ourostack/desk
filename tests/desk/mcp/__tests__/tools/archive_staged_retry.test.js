@@ -87,6 +87,7 @@ for (const [name, mutate] of [
     git(f.root, "add", "--", "t/track.md")
   }],
   ["outside unstaged track edit", f => fs.appendFile(path.join(f.root, "t/track.md"), "\nFOREIGN\n")],
+  ["deleted track card", f => fs.rm(path.join(f.root, "t/track.md"))],
 ]) test(`staged archive retry preserves ${name} without committing`, async () => {
   const f = await timedOutArchive()
   await mutate(f)
@@ -193,6 +194,20 @@ for (const [where, content] of [
   git(f.root, "commit", "-qam", "saved as UTF-8")
   assert.equal((await retry(f)).status, "archived")
   assert.equal(await fs.readFile(track, "utf8"), `${content.replaceAll("(mode-proof/", "(_archive/mode-proof/")}\nA café\n`)
+})
+
+test("on a desk without Git, an archive asks to save a track card as UTF-8 and says nothing about committing", async () => {
+  const f = await archiveFixture()
+  await removeTree(path.join(f.root, ".git"))
+  const track = path.join(f.root, "t/track.md"), bytes = oddByte(trackBefore)
+  await fs.writeFile(track, bytes)
+  await assert.rejects(retry(f), /Save t\/track\.md as UTF-8, then run it again: .* while line 5 has a byte/u)
+  assert.deepEqual(await fs.readFile(track), bytes)
+  assert.equal(await fs.readFile(f.file, "utf8"), "peer.txt")
+
+  await fs.writeFile(track, bytes.toString("latin1"))
+  assert.equal((await retry(f)).status, "archived")
+  assert.equal(await fs.readFile(track, "utf8"), `${trackAfter}\nA café\n`)
 })
 
 test("a retry names a track card that stopped being UTF-8 after the move, and finishes once it is saved", async () => {
