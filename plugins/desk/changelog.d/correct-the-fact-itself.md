@@ -1,0 +1,1 @@
+**A corrected card states the right fact.** When an agent finds a wrong fact on a card, `task_update` now asks it to write the fact itself, such as a port, a place, an owner or a date, even if a command also shows it. Some agents wrote "run the status command" where the fact belonged, so the next reader still had to go and look.

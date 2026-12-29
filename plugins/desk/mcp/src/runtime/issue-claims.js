@@ -64,10 +64,10 @@ function standingClaims(claims, comments) {
   return held
 }
 
-// The comment `gh ouro-pr` posts when this drain claims, takes over or releases an issue is the drain's own doing.
+// The comment `gh ouro-pr` posts when this drain claims, renews, takes over or releases an issue is the drain's own doing.
 export const ownClaimComment = (comment, login, claimAs) => Boolean(claimAs) &&
   comment.user?.login?.toLowerCase() === login.toLowerCase() &&
-  /^(?:Claimed|Taken over|Released) by /u.test(comment.body) &&
+  /^(?:Claimed|Claim renewed|Taken over|Released) by /u.test(comment.body) &&
   new RegExp(`^<!-- ouro-claim(?:-release)?: ${claimAs.replaceAll(".", "\\.")} -->\\s*$`, "mu").test(comment.body)
 
 // Only a live claim identifies the drain. Several drains can post with the same GitHub login.

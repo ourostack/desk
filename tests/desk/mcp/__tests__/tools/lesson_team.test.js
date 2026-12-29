@@ -14,6 +14,7 @@ import { AGENTS_MD_CAP_BYTES } from "../../../../../plugins/desk/mcp/src/runtime
 import { chooseAccount as realChooseAccount } from "../../../../../plugins/desk/mcp/src/factory/flush.js"
 import { resolveStore } from "../../../../../plugins/desk/mcp/src/factory/store-route.js"
 import { mkTempDeskRoot } from "./_helpers.js"
+import { osEnv } from "../_os_env.js"
 
 const DAY = /\d{4}-\d{2}-\d{2}/u.source
 const URL = "https://github.com/acme/cit"
@@ -131,6 +132,18 @@ test("team lesson goes to github.com with the chosen account even when the clone
   const result = await addTeamLesson(lesson({ deskRoot: repo.base, repo: repo, gh: fakeGh(repo.bare).gh, chooseAccount }))
   assert.deepEqual([result.status, result.repo, accounts], ["merged", "acme/cit", ["acme/cit"]])
   assert.match(onMain(repo.bare), /Build what was asked/u)
+})
+
+test("a team lesson's place travels with the change, without sending the chat to the pull request", async () => {
+  const repo = await team()
+  const { gh, calls } = fakeGh(repo.bare)
+  const env = osEnv({ XDG_STATE_HOME: await mkTempDeskRoot(), CLAUDE_CODE_SESSION_ID: "synthetic-chat@example.invalid" })
+  const result = await addTeamLesson(lesson({ deskRoot: repo.base, repo, env, gh }))
+  assert.equal(result.status, "merged")
+  const names = git(repo.bare, ["ls-tree", "-r", "--name-only", "main"]).split("\n")
+  const [place] = names.filter(name => name.startsWith(".desk-place-lesson-"))
+  assert.match(JSON.parse(onMain(repo.bare, place)).session, /^[0-9a-f]{64}$/u)
+  assert.doesNotMatch(git(repo.bare, ["log", "-p", "main"]) + JSON.stringify(calls), /synthetic-chat/u)
 })
 
 test("team lesson from a fork goes to the repository it was forked from, with an account that can push there", async () => {

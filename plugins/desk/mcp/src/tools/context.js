@@ -24,6 +24,8 @@ export const DESK_CONTEXT_FIELDS = ["track", "slug", "token_budget"]
 
 const DEFAULT_TOKEN_BUDGET = 4000
 const MIN_TOKEN_BUDGET = 200
+// The reminders are never cut and need most of 200 tokens, so a smaller ask gets this much. The reply's `budget` states it.
+const SMALLEST_REPLY_TOKENS = 225
 const MAX_TOKEN_BUDGET = 32000
 const CHARS_PER_TOKEN = 4
 const MAX_ARTIFACT_FILES = 40
@@ -50,7 +52,7 @@ function validateBudget(raw) {
   if (!Number.isInteger(raw) || raw < MIN_TOKEN_BUDGET || raw > MAX_TOKEN_BUDGET) {
     throw Object.assign(new Error(`desk_context: Pass \`token_budget\` as an integer between ${MIN_TOKEN_BUDGET} and ${MAX_TOKEN_BUDGET}: got ${JSON.stringify(raw)}.`), { code: "desk_context_invalid_budget" })
   }
-  return raw
+  return Math.max(raw, SMALLEST_REPLY_TOKENS)
 }
 
 function truncateText(text, maxChars) {
