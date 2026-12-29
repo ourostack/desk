@@ -471,7 +471,6 @@ test("#4143: each of two tasks is given its own published log, also when both ar
   for (const {input,text} of tasks) await update(f,{slug:input.slug,log:text})
   assert.equal(commitWaitingLogs(f.root),"committed")
   for (const {folder,older} of tasks) writeFileSync(at(f,`${folder}/log.md`),older)
-  git(f.root,"commit","-qam","older copies")
   for (const task of tasks) await assert.rejects(retry(f,{input:task.input}),error => { task.step = stepIn(error); return error.code === LACKS.code })
   for (const {folder,step,text} of tasks) {
     writeFileSync(at(f,`${folder}/log.md`),readFileSync(step))
