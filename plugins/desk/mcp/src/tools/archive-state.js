@@ -330,29 +330,14 @@ async function publishExpected(git, files, expected, message, move, before) {
   if (target !== null) {
     // The publish fetch can reveal a reader declared after the worktree admitted this move.
     const [source, destination] = paths
-    // The log here was made from the newer version there in `made`, but it can have been put back to an older one since. Then it holds nothing of what came
-    // with that version. A log somebody corrected, or took an entry out of, still holds some of it, and what is missing is meant to be.
-    const holdsGained = (file, commit, made) => {
-      const show = (at, name) => `${runGit(git.root, ["show", `${at}:${name}`], git.spawnGit).stdout}`
-      const ask = (...args) => `${runGit(git.root, ["log", "-1", ...args], git.spawnGit).stdout}`.trim(), places = [source, destination].map(folder => `${folder}/log.md`)
-      // What this branch had committed by then is what it can have been put back to.
-      const until = Number(ask("--format=%ct", made)) - 1, older = [lastShared(git, commit), ask("--format=%H", `--until=${until}`, git.head, "--", ...places)].filter(Boolean)
-      const moved = text => archivedText({ ...move, text, rel: relative(move.effectiveRoot, path.join(move.archiveDir, "log.md")) })
-      const count = text => text.split(/\r?\n/u).filter(Boolean).reduce((lines, line) => lines.set(line, (lines.get(line) ?? 0) + 1), new Map())
-      const had = older.flatMap(at => places.map(name => show(at, name))).flatMap(text => [text, moved(text)]).map(count)
-      const held = count([git.expected.get(places[1])].filter(Boolean).map(({ sha }) => `${blobBytes(git, sha)}`).join(""))
-      const more = (lines, line) => (lines.get(line) ?? 0) > Math.max(...had.map(before => before.get(line) ?? 0))
-      const there = count(show(commit, file)), gained = [...there.keys()].filter(line => more(there, line))
-      return gained.length === 0 || gained.some(line => more(held, line))
-    }
     // Nothing on the default branch is lost when nobody has changed the file there since the archive, or Desk's own new log entry, took in what it holds,
     // or when this archive publishes exactly that version.
     const carried = (file, commit) => {
       if (move === null) return false
       const shaAt = (at, name = file) => `${runGit(git.root, ["rev-parse", "--verify", "-q", `${at}:${name}`], git.spawnGit).stdout}`.trim()
       const there = shaAt(commit), known = [lastShared(git, commit), ...tookCommits(git, source)].map(at => shaAt(at))
-      const made = textMadeFrom({ top: git.root, file, onto: commit, spawnGit: git.spawnGit })
-      if ([source, destination].some(folder => file === `${folder}/log.md`) && shaAt(made) === there && holdsGained(file, commit, made)) return true
+      // What the log lacks of the version it was made from, `askAboutLog` has asked about.
+      if ([source, destination].some(folder => file === `${folder}/log.md`) && shaAt(textMadeFrom({ top: git.root, file, onto: commit, spawnGit: git.spawnGit })) === there) return true
       // A task that is gone there altogether is only in this archive now.
       return known.includes(there) || (file.startsWith(`${source}/`) ? shaAt(commit, source) === "" : there === expected.get(file)?.sha)
     }
@@ -905,6 +890,31 @@ export async function clearReturnedFolder({ effectiveRoot, deskRoot, srcDir, arc
   throw await present(path.join(archiveDir, name))
     ? Object.assign(new Error(`task_archive: Copy what should stay of ${JSON.stringify(file)} into ${JSON.stringify(place)}, which is already there, and delete ${JSON.stringify(file)}, then run it again: ${why}`), { code: "task_archive_the_old_folder_came_back" })
     : Object.assign(new Error(`task_archive: Move ${JSON.stringify(file)} to ${JSON.stringify(place)} if it should stay, or delete it, then run it again: ${why}`), { code: "task_archive_the_old_folder_came_back" })
+}
+/**
+ * Asks once about lines the task's log in `folder` lacks although Desk took them in or published them from here. Somebody can have corrected them or taken
+ * them out, or the file can have been put back to an older copy, and nothing in it tells which. The same lines aren't asked about again: then they stay out.
+ */
+export async function askAboutLog({ effectiveRoot, deskRoot, srcDir, archiveDir, folder, spawnGit }) {
+  const git = await gitContext(effectiveRoot, spawnGit), log = path.join(folder, "log.md")
+  const target = git?.head ? defaultBranchForPublication(git.root, spawnGit) : null
+  if (target === null || !(await present(log))?.isFile()) return
+  const places = [srcDir, archiveDir].map(dir => gitPath(git, path.join(dir, "log.md"))), onto = `refs/remotes/origin/${target}`
+  const show = (at, name) => `${runGit(git.root, ["show", `${at}:${name}`], spawnGit).stdout}`
+  // A line as it is, and with its links as the archive writes them.
+  const moved = text => archivedText({ text, rel: relative(effectiveRoot, path.join(archiveDir, "log.md")), effectiveRoot, srcDir, archiveDir })
+  const count = text => text.split(/\r?\n/u).filter(Boolean).reduce((lines, line) => lines.set(line, (lines.get(line) ?? 0) + 1), new Map())
+  const shared = places.map(name => show(lastShared(git, onto), name))
+  const known = [await fs.readFile(log, "utf8"), ...shared, ...shared.map(moved)].map(count)
+  const lacks = places.map(name => ({ name, made: textMadeFrom({ top: git.root, file: name, onto, spawnGit }) })).map(({ name, made }) => ({ name, made,
+    lines: [...count(show(made, name))].filter(([line, times]) => !known.some(lines => [line, moved(line)].some(form => lines.get(form) >= times))).map(([line]) => line) }))
+    .filter(({ lines }) => lines.length > 0)
+  if (lacks.length === 0) return
+  const source = gitPath(git, srcDir), about = readGit(git.root, ["hash-object", "-w", "--stdin"], spawnGit, JSON.stringify(lacks)).trim()
+  if (commitAt(git, tookRef(source, "log")) === about) return
+  keepRef(git, source, "log", about)
+  const [{ name, made, lines }] = lacks
+  throw Object.assign(new Error(`task_archive: Check ${JSON.stringify(relative(deskRoot, log))}: ${target} has lines that this copy no longer has, such as ${lines.slice(0, 4).map(line => JSON.stringify(line)).join(", ")}. If somebody corrected them or took them out on purpose, run it again, and they stay out. If not, this is an older copy: don't run it again yet, put the lines back from \`git show ${made.slice(0, 12)}:${name}\`, then run it again; nothing was moved`), { code: "task_archive_log_lacks_published_lines" })
 }
 async function ancestry(boundary, destination) {
   const physical = await fs.realpath(boundary)

@@ -378,18 +378,6 @@ test(`#4143: ${what} committed on the branch by hand is still there after a Desk
   assert.equal(read(f,log),text)
 })
 
-test("#4143: a log put back to this branch's version after a Desk entry went out keeps what the default branch has",async () => {
-  const f = await openTask({log:true})
-  const elsewhere = await onBranch(f,{own:true,stop:async () => {}})
-  elsewhere(logs(1))
-  await update(f,{log:"since"})
-  assert.equal(commitWaitingLogs(f.root),"committed")
-  git(f.root,"checkout","HEAD","--",`${source}/log.md`)
-  assert.equal((await follow(f)).status,"archived")
-  const text = onMain(f,log).stdout
-  assert.deepEqual(text.match(/^(?:old entry|other \d|since)$/gmu).sort(),["old entry","other 1","since"],text)
-})
-
 for (const mode of ["main","feature"])
 test(`#4143: a file deleted both here and in the old folder stays deleted (${mode})`,async () => {
   const f = await openTask({log:true}), elsewhere = await elsewhereOn(f,mode)
@@ -401,20 +389,53 @@ test(`#4143: a file deleted both here and in the old folder stays deleted (${mod
   assert.match(onMain(f,log).stdout,/old entry/u)
 })
 
+// A branch whose log has somebody's entry and a Desk one, both published. The next archive asks about any of their lines that are gone from it.
+async function publishedLog() {
+  const f = await openTask({log:true}), here = `${source}/log.md`
+  const elsewhere = await onBranch(f,{own:true,stop:async () => {}})
+  const publish = async text => { await update(f,{log:text}); assert.equal(commitWaitingLogs(f.root),"committed") }
+  elsewhere(logs(1))
+  await publish("since")
+  return {f,here,elsewhere,publish}
+}
+const LACKS = {code:"task_archive_log_lacks_published_lines"}
+const entriesIn = f => onMain(f,log).stdout.match(/^(?:old entry|other \d|sinc.|newest|right entry)$/gmu).sort()
 for (const [what,change,once] of [
   ["corrected",text => text.replace("since","sincE"),["old entry","other 1","sincE"]],
   ["taken out",text => text.replace(/\n## [^\n]*\n\nsince\n/u,""),["old entry","other 1"]],
-]) test(`#4143: a Desk entry that went out and was then ${what} by hand stays so, and the archive finishes`,async () => {
+  ["replaced",text => text.replace(/\n## [^\n]*\n\nsince\n/u,"\n## 2026-02-04 00:00\n\nright entry\n"),["old entry","other 1","right entry"]],
+]) test(`#4143: a Desk entry that went out and was then ${what} by hand is asked about once and stays so`,async () => {
+  const {f,here} = await publishedLog()
+  writeFileSync(at(f,here),change(read(f,here)))
+  git(f.root,"commit","-qam","by hand")
+  await assert.rejects(retry(f,CANCEL),LACKS)
+  assert.equal((await follow(f)).status,"archived")
+  assert.deepEqual(entriesIn(f),once)
+})
+
+for (const older of [false,true])
+test(`#4143: a log put back to ${older ? "a copy that has only some of the published entries" : "this branch's version"} is asked about, and the step puts every entry back`,async () => {
+  const {f,here,elsewhere,publish} = await publishedLog(), copy = older ? read(f,here) : committed(f,here)
+  if (older) { elsewhere(logs(2)); await publish("newest") }
+  writeFileSync(at(f,here),copy)
+  if (older) git(f.root,"commit","-qam","by hand")
+  let step
+  await assert.rejects(retry(f,CANCEL),error => { step = /`git show (\S+)`/u.exec(error.message)[1]; return error.code === LACKS.code })
+  writeFileSync(at(f,here),git(f.root,"show",step))
+  assert.equal((await follow(f)).status,"archived")
+  assert.deepEqual(entriesIn(f),older ? ["newest","old entry","other 1","other 2","since"] : ["old entry","other 1","since"])
+})
+
+test("#4143: a published entry corrected in the archived folder is asked about once, and the archive finishes with it",async () => {
   const f = await openTask({log:true})
-  const elsewhere = await onBranch(f,{own:true,stop:async () => {}})
-  elsewhere(logs(1))
+  await onBranch(f,{own:true})
   await update(f,{log:"since"})
   assert.equal(commitWaitingLogs(f.root),"committed")
-  writeFileSync(at(f,`${source}/log.md`),change(read(f,`${source}/log.md`)))
-  git(f.root,"commit","-qam","by hand")
+  put(f,"log.md",text => text.replace("since","sincE"))
+  git(f.root,"add","--",log); git(f.root,"commit","-qm","by hand","--",log)
+  await assert.rejects(retry(f,CANCEL),LACKS)
   assert.equal((await follow(f)).status,"archived")
-  const text = onMain(f,log).stdout
-  assert.deepEqual(text.match(/^(?:old entry|other \d|sinc.)$/gmu).sort(),once,text)
+  assert.deepEqual(entriesIn(f),["old entry","sincE"])
 })
 
 for (const lost of [false,true])

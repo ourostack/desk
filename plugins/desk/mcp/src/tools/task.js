@@ -52,7 +52,7 @@ import { readCommittedCard, committedReaders, defaultBranchLacking, droppedReade
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { commitWaitingLogsForArchive } from "../runtime/append-lane.js"
 import { shellQuote } from "../util/shell-quote.js"
-import { cardName, clearReturnedFolder, prepareArchiveState, takeInOldFolder, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure, stoppedArchive } from "./archive-state.js"
+import { askAboutLog, cardName, clearReturnedFolder, prepareArchiveState, takeInOldFolder, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure, stoppedArchive } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, utf8Text, linksReport, mergeLinkStates, staleArchiveLinks } from "./archive-links.js"
 import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
@@ -1982,7 +1982,10 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   // An entry task_update just wrote may still wait for the push worker (#3877). Committing it can bring newer files in, so it comes before every read.
   // Any of Desk's own calls can have brought the old folder back, by taking in a change somebody made there.
   if (await pathExists(srcDir) && await pathExists(archiveDir)) await clearReturnedFolder({ effectiveRoot, deskRoot, srcDir, archiveDir, spawnGit })
-  if (await pathExists(srcDir)) commitWaitingLogsForArchive(deskRoot, srcDir, spawnGit)
+  if (await pathExists(srcDir)) {
+    commitWaitingLogsForArchive(deskRoot, srcDir, spawnGit)
+    await askAboutLog({ effectiveRoot, deskRoot, srcDir, archiveDir, folder: srcDir, spawnGit })
+  }
   const srcExists = await pathExists(srcDir)
   const dstExists = await pathExists(archiveDir)
   let relocated = false
@@ -1998,6 +2001,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     // Desk may have written an entry since the archive stopped (#4143). Committed at the new place, it is part of what the retry finishes.
     if (publication.status === "pending") {
       commitWaitingLogsForArchive(deskRoot, archiveDir, spawnGit, { moved: true })
+      await askAboutLog({ effectiveRoot, deskRoot, srcDir, archiveDir, folder: archiveDir, spawnGit })
       // What somebody did in the old folder since comes in before the card is read.
       took = await takeInOldFolder({ effectiveRoot, deskRoot, srcDir, archiveDir, spawnGit })
       if (took.clash) {
