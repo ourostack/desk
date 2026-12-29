@@ -37,7 +37,7 @@ import { GIT_SIGN_IN_TEXT, GIT_UNREACHABLE_TEXT } from "../util/git-sign-in.js"
 import { redactCredentialLikeText, redactTitle } from "../util/redact.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { removeWithRetry } from "../util/remove-retry.js"
-import { clearDeadLock, copyIndex, deskLock, lockIndex, moveText, readMove, recordUnfinished, unfinishedFile, writeMove } from "../util/index-lock.js"
+import { clearDeadLock, copyIndex, deskLock, lockIndex, moveText, readMove, recordUnfinished, unfinishedFile, writeMove, writtenBy } from "../util/index-lock.js"
 import { renameWithRetry } from "../util/rename-retry.js"
 import { appendProgressNote, replaceNextStep } from "../tools/task-body.js"
 import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
@@ -2979,6 +2979,8 @@ function checkoutObstacles(git, head, target, earlier = []) {
   const different = cached(target)
   const work = paths(["ls-files", "--modified", "--others", "-z"])
   if (!incoming || !staged || !different || !work) return null
+  // A file changed after Desk stopped writing an earlier target's files is somebody's own, even with the same bytes.
+  const changedSince = (file, written) => written !== undefined && onDisk(path.join(top, file))?.ctimeMs >= written
   for (const version of earlier) {
     // A revert has no HEAD-to-target diff. If the interrupted move installed
     // its index, compare the working file against both versions as usual.
@@ -2986,7 +2988,8 @@ function checkoutObstacles(git, head, target, earlier = []) {
     const newer = incomingEntries(git, version.target, target, { GIT_NO_REPLACE_OBJECTS: "1" })
     if (!otherStaging || !newer) return null
     for (const [file, entry] of newer) {
-      if (staged.has(file) && version.entries.has(file) && !otherStaging.has(file)) incoming.set(file, entry)
+      if (staged.has(file) && version.entries.has(file) && !otherStaging.has(file) &&
+          !changedSince(file, version.written)) incoming.set(file, entry)
     }
   }
   const incomingPaths = new Set([...incoming.keys()].filter(file => different.has(file)))
@@ -3001,8 +3004,8 @@ function checkoutObstacles(git, head, target, earlier = []) {
   if (!finished) return null
   const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
   const resumed = []
-  for (const { entries } of earlier) {
-    const candidates = [...touched].filter(file => entries.has(file) && !finished.has(file) &&
+  for (const { entries, written } of earlier) {
+    const candidates = [...touched].filter(file => entries.has(file) && !finished.has(file) && !changedSince(file, written) &&
       (incomingPaths.has(file) || (!incoming.has(file) && !staged.has(file))))
     const verified = finishedPaths(git, top, candidates, entries)
     if (!verified) return null
@@ -3170,11 +3173,31 @@ function unfinishedMove(git, index, upstream, head, fetched) {
       if (finished === "failed") break
     }
   }
-  if (targets.length) return { ...move, targets, rewritten }
+  if (targets.length) {
+    recordWritten(index, move, targets)
+    return { ...move, targets, rewritten }
+  }
   // Going on without it stops nothing that would have worked before, and the next sync tries again.
   if (finished === "failed") return null
   forgetMove(move)
   return null
+}
+
+// A move that was killed may not have said when it stopped writing files. Nothing writes them while this holds the lock, so it had
+// stopped by now. From here on, text somebody puts back is theirs, however long another file holds the update back (#4249).
+function recordWritten(index, move, targets) {
+  const unknown = targets.filter(target => !move.written.has(target))
+  if (!move.branch || !unknown.length) return
+  if (lockIndex(index, `moving this checkout to ${unknown[0]}`, `Branch: ${move.branch}\n`) !== "locked") return
+  try {
+    if (readFileSync(move.file, "utf8") !== move.text) return
+    const written = new Map([...move.written, ...unknown.map(target => [target, writtenBy()])])
+    const text = moveText({ ...move, written })
+    writeMove(move.file, text)
+    Object.assign(move, { text, written })
+  } catch { /* The next sync tries again. */ } finally {
+    removeWithRetry(`${index}.lock`, { force: true })
+  }
 }
 
 // The Git of a repair that died can move the branch after another session cleared the repair's lock and prepared index (#3731).
@@ -3397,7 +3420,7 @@ function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, t
     // one the interrupted checkout wrote. Verify each possible version.
     const entries = incomingEntries(git, base, prior, original)
     if (!entries) return { state: "behind", reason: "moved" }
-    earlier.push({ target: prior, entries })
+    earlier.push({ target: prior, entries, written: unfinished.written.get(prior) })
   }
   const followed = catchUp({ git, index, upstream, head, target, earlier })
   if (unfinished && followed.state !== "behind") forgetMove(unfinished, stillUnfinished(unfinished, upstream.branch))
@@ -3448,8 +3471,9 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     // Even a clean retry can write a newer version than the one on record.
     // Until the branch moves, either version may be left on disk.
     let installing
-    // So can a move beside the note of one whose index is not finished yet.
-    if (ordinary && (earlier.length || !existsSync(unfinishedFile(index)) || readMove(index)?.repairs.length)) {
+    // So can a move beside the note of one whose index is not finished yet, or one that writes a target's files again.
+    const beside = ordinary && !earlier.length && existsSync(unfinishedFile(index)) ? readMove(index) : null
+    if (ordinary && (!beside || beside.repairs.length || beside.written.size)) {
       try {
         installing = recordUnfinished(index, { target, branch: upstream.branch })
       } catch (error) {
@@ -3478,7 +3502,12 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     if (move.status !== 0) return ordinary ? settled({ refusal: move }) : refused(run, move)
     // An ordinary move keeps Git's usual ordering: the index is visible to
     // other workers before the branch compare-and-swap.
-    if (ordinary) publish()
+    if (ordinary) {
+      try {
+        if (installing) Object.assign(installing, recordUnfinished(index, { target, branch: upstream.branch, written: writtenBy() }), { previous: installing.previous })
+      } catch { /* The next sync takes its own time for it. */ }
+      publish()
+    }
     // Address the original branch directly. A switch at the same commit would
     // also pass an object-ID comparison through HEAD and advance the wrong branch.
     if (!onBranch()) return ordinary ? changed : switched()

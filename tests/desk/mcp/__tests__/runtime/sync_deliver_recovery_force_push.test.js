@@ -1,11 +1,17 @@
+// #4249: once an interrupted update can never land, Desk undoes the files it wrote, and only those. Text somebody put back stays,
+// even when it is the same as what Desk wrote.
+
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { commit, git, mkShared, write } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 
+const STOPS = ["read-tree", "update-ref"]
+
+// Ends Desk right after Git wrote the files, or just before the branch moves.
 function interrupt(desk, at) {
   const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
   const stopped = spawnSync(process.execPath, ["--input-type=module", "-e", `
@@ -21,47 +27,160 @@ function interrupt(desk, at) {
   assert.equal(stopped.status, 79, stopped.stderr)
 }
 
-for (const at of ["read-tree", "update-ref"]) for (const restored of [false, true]) {
-  test(`#4249: ${restored ? "restored" : "untouched"} files after a blocked force-push (${at})`, async () => {
-    const { desk, elsewhere } = await mkShared()
-    await commit(elsewhere, "z.txt", "one\n", "original")
-    await commit(elsewhere, "other.md", "old\n", "other")
-    git(elsewhere, ["push", "-q"])
-    git(desk, ["pull", "-q", "--ff-only"])
-    await write(elsewhere, "z.txt", "two\n")
-    await write(elsewhere, "new.md", "added\n")
-    git(elsewhere, ["add", "-A"])
-    git(elsewhere, ["commit", "-qm", "interrupted target"])
-    git(elsewhere, ["push", "-q"])
-    git(desk, ["fetch", "-q"])
-    interrupt(desk, at)
+/** A desk whose update to a commit that changes `z.txt` and adds `new.md` was interrupted. */
+async function interrupted(at) {
+  const { desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "z.txt", "one\n", "original")
+  await commit(elsewhere, "other.md", "old\n", "other")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["pull", "-q", "--ff-only"])
+  await write(elsewhere, "z.txt", "two\n")
+  await write(elsewhere, "new.md", "added\n")
+  git(elsewhere, ["add", "-A"])
+  git(elsewhere, ["commit", "-qm", "interrupted target"])
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  interrupt(desk, at)
+  return { desk, elsewhere }
+}
 
-    git(elsewhere, ["reset", "-q", "--hard", "HEAD~1"])
-    await commit(elsewhere, "other.md", "incoming\n", "replacement")
-    git(elsewhere, ["push", "-qf"])
-    git(desk, ["fetch", "-q"])
-    await write(desk, "other.md", "draft\n")
-    const held = catchUpBehind({ root: desk })
-    assert.deepEqual([held.state, held.reason, held.paths], ["behind", "local_changes", ["other.md"]])
-    assert.ok(existsSync(path.join(desk, ".git", "index.desk-unfinished")))
-    if (restored) {
-      await write(desk, "z.txt", "one\n")
-      rmSync(path.join(desk, "new.md"))
-      await write(desk, "z.txt", "two\n")
-      await write(desk, "new.md", "added\n")
-    }
+async function forcePush({ desk, elsewhere }, file = "other.md", text = "incoming\n") {
+  git(elsewhere, ["reset", "-q", "--hard", "HEAD~1"])
+  if (file) await commit(elsewhere, file, text, "replacement")
+  git(elsewhere, ["push", "-qf"])
+  git(desk, ["fetch", "-q"])
+}
+
+async function putBack(desk) {
+  await write(desk, "z.txt", "one\n")
+  rmSync(path.join(desk, "new.md"))
+  await write(desk, "z.txt", "two\n")
+  await write(desk, "new.md", "added\n")
+}
+
+const read = (desk, file) => existsSync(path.join(desk, file)) ? readFileSync(path.join(desk, file), "utf8") : null
+const files = desk => [read(desk, "z.txt"), read(desk, "new.md")]
+const note = desk => read(desk, ".git/index.desk-unfinished")
+const KEPT = ["two\n", "added\n"]
+const UNDONE = ["one\n", null]
+
+async function heldBack(desk) {
+  await write(desk, "other.md", "draft\n")
+  const held = catchUpBehind({ root: desk })
+  assert.deepEqual([held.state, held.reason, held.paths], ["behind", "local_changes", ["other.md"]])
+}
+
+async function settle(desk, expected) {
+  await write(desk, "other.md", "old\n")
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.deepEqual(files(desk), expected)
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.deepEqual([files(desk), note(desk), read(desk, "other.md")], [expected, null, "incoming\n"])
+}
+
+for (const at of STOPS) for (const restored of [false, true]) {
+  test(`#4249: ${restored ? "restored" : "untouched"} files after a blocked force-push (${at})`, async () => {
+    const shared = await interrupted(at)
+    const { desk } = shared
+    await forcePush(shared)
+    await heldBack(desk)
+    assert.match(note(desk), /^Written: [0-9a-f]{40} \d+$/mu)
+    if (restored) await putBack(desk)
     assert.equal(catchUpBehind({ root: desk }).state, "behind")
-    assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
-    assert.equal(readFileSync(path.join(desk, "new.md"), "utf8"), "added\n")
-    await write(desk, "other.md", "old\n")
-    assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
-    for (let n = 0; n < 2; n++) {
-      const added = path.join(desk, "new.md")
-      assert.deepEqual(
-        [readFileSync(path.join(desk, "z.txt"), "utf8"), existsSync(added) ? readFileSync(added, "utf8") : null],
-        restored ? ["two\n", "added\n"] : ["one\n", null],
-      )
-      if (n === 0) assert.equal(catchUpBehind({ root: desk }).state, "current")
-    }
+    assert.deepEqual(files(desk), KEPT)
+    await settle(desk, restored ? KEPT : UNDONE)
   })
+}
+
+test("#4249: text put back before the first sync after the interruption stays too", async () => {
+  const shared = await interrupted("update-ref")
+  await putBack(shared.desk)
+  await forcePush(shared)
+  await heldBack(shared.desk)
+  await settle(shared.desk, KEPT)
+})
+
+test("#4249: one file put back does not stop the others being undone", async () => {
+  const shared = await interrupted("read-tree")
+  await forcePush(shared)
+  await heldBack(shared.desk)
+  await write(shared.desk, "z.txt", "two\n")
+  await settle(shared.desk, ["two\n", null])
+})
+
+for (const at of STOPS) test(`#4249: an incoming change to a file somebody put back holds the update back and names it (${at})`, async () => {
+  const shared = await interrupted(at)
+  const { desk } = shared
+  await forcePush(shared, "z.txt", "three\n")
+  await write(shared.elsewhere, "other.md", "incoming\n")
+  git(shared.elsewhere, ["commit", "-qam", "other"])
+  git(shared.elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  await heldBack(desk)
+  await putBack(desk)
+  await write(desk, "other.md", "old\n")
+  const held = catchUpBehind({ root: desk })
+  assert.deepEqual([held.state, held.reason, held.paths], ["behind", "local_changes", ["z.txt"]])
+  assert.deepEqual(files(desk), KEPT)
+})
+
+for (const at of STOPS) test(`#4249: with nothing new to bring in, only what Desk wrote is undone (${at})`, async () => {
+  const shared = await interrupted(at)
+  const { desk } = shared
+  await write(desk, "other.md", "draft\n")
+  await forcePush(shared, "other.md")
+  assert.equal(catchUpBehind({ root: desk }).state, "behind")
+  await write(desk, "z.txt", "two\n")
+  // The replacement goes away again, so the branch is where this checkout already is.
+  git(shared.elsewhere, ["reset", "-q", "--hard", "HEAD~1"])
+  git(shared.elsewhere, ["push", "-qf"])
+  git(desk, ["fetch", "-q"])
+  await write(desk, "other.md", "old\n")
+  catchUpBehind({ root: desk })
+  assert.deepEqual([files(desk), note(desk)], [["two\n", null], null])
+})
+
+for (const at of STOPS) test(`#4249: an update that writes its files again and is stopped again is still undone (${at})`, async () => {
+  const shared = await interrupted(at)
+  const { desk } = shared
+  await heldBackByLock(desk)
+  await write(desk, "z.txt", "one\n")
+  rmSync(path.join(desk, "new.md"))
+  git(desk, ["reset", "-q"])
+  interrupt(desk, at)
+  assert.deepEqual(files(desk), KEPT)
+  await forcePush(shared)
+  await heldBack(desk)
+  await settle(desk, UNDONE)
+})
+
+test("#4249: a note another session has locked or changed is left as it is", async () => {
+  const shared = await interrupted("update-ref")
+  const { desk } = shared
+  const file = path.join(desk, ".git", "index.desk-unfinished")
+  const plain = note(desk).replace(/^Written: .*\n/mu, "")
+  await forcePush(shared)
+  await write(desk, "other.md", "draft\n")
+
+  writeFileSync(file, plain)
+  writeFileSync(path.join(desk, ".git", "index.lock"), "")
+  assert.equal(catchUpBehind({ root: desk }).state, "behind")
+  assert.equal(note(desk), plain)
+  rmSync(path.join(desk, ".git", "index.lock"))
+
+  const changed = `${plain}${git(desk, ["rev-parse", "HEAD"])}\n`
+  const held = catchUpBehind({ root: desk, spawnGit(cmd, args, opts) {
+    if (args.includes("merge-base") && note(desk) === plain) writeFileSync(file, changed)
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.equal(held.state, "behind")
+  assert.equal(note(desk), changed)
+  assert.deepEqual(files(desk), KEPT)
+})
+
+// Gives the note its time without moving anything: a branch lock refuses every update.
+async function heldBackByLock(desk) {
+  const lock = path.join(desk, ".git", "refs", "heads", "main.lock")
+  writeFileSync(lock, "")
+  try { catchUpBehind({ root: desk }) } finally { rmSync(lock) }
 }

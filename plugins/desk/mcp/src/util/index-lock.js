@@ -68,6 +68,8 @@ export function copyIndex(from, to, flags) {
 // Each `From: <commit> <target>` is where the branch still was when a dead repair's lock was cleared, and where that repair was going.
 // It becomes `Landed:` once the branch is seen to have got there. Its files are then settled, so its target says nothing about
 // what is on disk any more, and only its index may still need finishing.
+// Each `Written: <target> <ms>` is a time by which Desk had stopped writing that target's files. A file changed since then is
+// somebody's own, even where it holds just what Desk wrote. Only a file's change time says so: Git and the note see the same bytes.
 export const unfinishedFile = index => `${index}.desk-unfinished`
 
 export function readMove(index) {
@@ -82,19 +84,24 @@ export function readMove(index) {
     const [kind, from, to] = line.split(" ")
     return { from, to, landed: kind === "Landed:" }
   })
+  const written = new Map(later.filter(line => line.startsWith("Written: ")).map(line => {
+    const [, target, at] = line.split(" ")
+    return [target, Number(at)]
+  }))
   const settled = new Set(repairs.filter(({ landed }) => landed).flatMap(({ from, to }) => [from, to]))
-  return { file, text, branch, repairs, targets: [first, ...later].filter(id => OBJECT_ID.test(id) && !settled.has(id)) }
+  return { file, text, branch, repairs, written, targets: [first, ...later].filter(id => OBJECT_ID.test(id) && !settled.has(id)) }
 }
 
 /**
  * The text of a note. Its first line is always a commit. With no target left that is where a landed repair started: an older
  * version of Desk judges files on disk by that line, and the checkout holds this commit already.
  */
-export function moveText({ branch, targets, repairs }) {
+export function moveText({ branch, targets, repairs, written = new Map() }) {
   const ids = [...targets]
   const [first, ...later] = ids.length ? ids : [repairs[0].from]
   const lines = repairs.map(({ from, to, landed }) => `${landed ? "Landed" : "From"}: ${from} ${to}`)
-  return [first, branch, ...later, ...new Set(lines), ""].join("\n")
+  const times = ids.filter(id => written.has(id)).map(id => `Written: ${id} ${written.get(id)}`)
+  return [first, branch, ...later, ...new Set(lines), ...times, ""].join("\n")
 }
 
 export function writeMove(file, text) {
@@ -108,15 +115,22 @@ export function writeMove(file, text) {
   }
 }
 
-export function recordUnfinished(index, { target, branch, from }) {
+/** A time no file already written can be later than: file times are finer than this clock. */
+export const writtenBy = () => Date.now() + 1
+
+/** Puts `target` on the note. `written` is when its files were all written; without it they may be written from now on. */
+export function recordUnfinished(index, { target, branch, from, written }) {
   const file = unfinishedFile(index)
   // A legacy note has only the first target, without a branch.
   const previous = readMove(index)
-  const same = previous && (!previous.branch || previous.branch === branch) ? previous : { targets: [], repairs: [] }
+  const same = previous && (!previous.branch || previous.branch === branch) ? previous : { targets: [], repairs: [], written: new Map() }
   const targets = new Set(same.targets)
   const repairs = [...same.repairs, ...(from ? [{ from, to: target }] : [])]
   targets.add(target)
-  const text = branch ? moveText({ branch, targets, repairs }) : `${target}\n`
+  const times = new Map(same.written)
+  if (written) times.set(target, written)
+  else times.delete(target)
+  const text = branch ? moveText({ branch, targets, repairs, written: times }) : `${target}\n`
   writeMove(file, text)
   return { file, text, previous }
 }
@@ -174,7 +188,9 @@ export function clearDeadLock(git, index) {
     if (deskLock(index)?.text !== held.text) return
     // An archive never moved the checkout, and the index in place is whole on either side of its rename.
     if (held.kind !== "archiving") {
-      if (reached === 1) recordUnfinished(index, { ...held, from })
+      // An ordinary move takes the time off the note before it writes and puts it back after. A repair does neither.
+      const written = held.kind === "moving" ? readMove(index)?.written.get(held.target) : undefined
+      if (reached === 1) recordUnfinished(index, { ...held, from, written })
       else if (existsSync(held.prepared)) renameWithRetry(held.prepared, index)
     }
     renameWithRetry(lock, taken)
