@@ -15,7 +15,7 @@ import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.j
 import { logAlreadyDirty } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
-import { hasUnstagedWork, unstagedFiles } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
+import { hasUnstagedWork, unstagedFiles, withLocksNamed } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { unownedLockAdvice } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
 import { changedNames, readOnlyEnv, unchanged } from "../../../../../plugins/desk/mcp/src/util/read-only-git.js"
 
@@ -197,6 +197,12 @@ for (const nul of [[], ["-z"]]) test(`#4101: changed files are named as \`git di
   assert.equal(changedNames(args, () => failed), failed)
 })
 
+test("#4101: a lock Desk can't find or look at gets no advice", async () => {
+  const said = "fatal: Unable to create '/elsewhere/.git/index.lock': File exists."
+  assert.equal(withLocksNamed(await mkTempRoot("desk-no-git-"), said, spawnSync), said)
+  assert.equal(unownedLockAdvice("x".repeat(5000)), null)
+})
+
 test("#4101: a comparison still sees every kind of change, and starts no external diff program", async () => {
   const desk = await fresh()
   git(desk, ["config", "diff.external", "no-such-diff-program"])
@@ -223,6 +229,8 @@ test("#4101: changed files in a subfolder are named from that folder when asked 
   const named = (...options) => changedNames(["diff", "--name-only", "-z", ...options, "--", "."], (argv, env) => spawnSync("git", ["-C", path.join(desk, "sub"), ...argv], { encoding: "utf8", env })).stdout
   assert.deepEqual([named(), named("--relative")], ["sub/text.md\0", "text.md\0"])
   assert.deepEqual(unstagedFiles(path.join(desk, "sub"), "sub/", ["."], spawnSync), ["sub/text.md"])
+  const cutOff = { status: null, signal: "SIGTERM" }
+  assert.equal(changedNames(["diff", "--name-only", "-z", "--relative", "--"], args => args[0] === "status" ? { status: 0, stdout: " M sub/text.md\0" } : cutOff), cutOff, "names aren't given from the wrong folder")
 })
 
 test("#4101: a read keeps the Git settings its caller already passes", () => {

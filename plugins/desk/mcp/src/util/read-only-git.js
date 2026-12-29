@@ -23,7 +23,9 @@ export function changedNames(args, call) {
   // A row is `XY name`, and Y is blank when the file on disk is what the index holds.
   let names = answer.stdout.split("\0").filter((row) => row !== "" && row[1] !== " ").map((row) => row.slice(3))
   if (names.length > 0 && options.includes("--relative")) {
-    const { length } = String(call(["rev-parse", "--show-prefix"], process.env).stdout ?? "").replace(/\r?\n$/u, "")
+    const folder = call(["rev-parse", "--show-prefix"], process.env)
+    if (folder.status !== 0) return folder
+    const { length } = String(folder.stdout).replace(/\r?\n$/u, "")
     names = names.map((name) => name.slice(length))
   }
   const end = options.includes("-z") ? "\0" : "\n"
