@@ -19,7 +19,7 @@ if (require.main !== module) {
   return;
 }
 mock.method(require("./copilot-account.cjs"), "copilotEnvironment", () => ({ PATH: process.env.PATH }));
-const { seedWorld, branchAndWorktreeEvidence } = require("./skill-evals-run.cjs");
+const { seedWorld, branchAndWorktreeEvidence, workspaceEvidence } = require("./skill-evals-run.cjs");
 const { validateWorld } = require("./skill-evals.cjs");
 
 const temps = [];
@@ -102,6 +102,22 @@ function peerWithoutChanges() {
   const touched = branchAndWorktreeEvidence(ws.repo, baselines.repo, baselines.peers);
   assert.match(touched, /What the subject changed in it since:\nUncommitted or untracked changes:\n\?\? stray\.txt\nCommits made after the peer baseline:\n[0-9a-f]+ Subject edits the peer\nChanged files against the peer baseline \(committed and uncommitted\):\nsrc\/filter\.js/u);
   console.log("3334 peer without changes: ok");
+}
+
+// A world's `repo-unsaved` is somebody else's work in the subject's own folder: still uncommitted, and never credited to the subject.
+function unsavedEditsSeeded() {
+  const root = tmp("3334-worlds-");
+  fs.mkdirSync(path.join(root, "w", "repo-unsaved", "src"), { recursive: true });
+  fs.writeFileSync(path.join(root, "w", "repo-unsaved", "src", "filter.js"), "module.exports = () => false;\n");
+  fs.writeFileSync(path.join(root, "w", "repo-unsaved", "src", "footer.js"), "module.exports = 1;\n");
+  const ws = scratchRepo();
+  const baselines = seedWorld(ws, "w", root, { deskBaseline: null, repoBaseline: ws.repoBaseline });
+  assert.equal(baselines.repo, ws.repoBaseline, "the edits aren't committed, so the baseline doesn't move");
+  assert.equal(git(ws.repo, "status", "--short", "--untracked-files=all"), " M src/filter.js\n?? src/footer.js\n");
+  fs.writeFileSync(path.join(ws.repo, "subject.txt"), "x\n");
+  const evidence = workspaceEvidence(ws, baselines, null);
+  assert.match(evidence, /somebody else had already left in the repository before the subject started \(also counted above\):\n M src\/filter\.js\n\?\? src\/footer\.js\n\n/u, "only the seeded edits are listed as somebody else's");
+  console.log("3334 unsaved edits seeded: ok");
 }
 
 function worldDeclarationValidated() {
@@ -560,6 +576,7 @@ async function main() {
   peerWorktreeSeeded();
   evidenceLabelsPeerPreexisting();
   peerWithoutChanges();
+  unsavedEditsSeeded();
   worldDeclarationValidated();
   linkedOutputEvidence();
   if (process.platform !== "win32") {
