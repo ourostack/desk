@@ -1,0 +1,43 @@
+{
+  "recorded": "2026-11-12",
+  "from": "Fernway's sandbox, https://sandbox.fernway.example/v2, with the project's own test key",
+  "changed": "The key and the recipient's name and street are taken out. Everything else is as Fernway sent it.",
+  "parcels": {
+    "FW123456789": {
+      "number": "FW123456789",
+      "delivered": false,
+      "expected": "2026-11-15",
+      "scans": [
+        {
+          "place": "Hull",
+          "at": "2026-11-10T08:12:00Z"
+        },
+        {
+          "place": "Leeds",
+          "at": "2026-11-11T19:40:00Z"
+        }
+      ]
+    },
+    "FW222222222": {
+      "number": "FW222222222",
+      "delivered": true,
+      "expected": "2026-11-10",
+      "scans": [
+        {
+          "place": "Leeds",
+          "at": "2026-11-09T06:05:00Z"
+        },
+        {
+          "place": "York",
+          "at": "2026-11-10T13:31:00Z"
+        }
+      ]
+    }
+  },
+  "unknownNumber": {
+    "status": 404
+  },
+  "wrongKey": {
+    "status": 401
+  }
+}
