@@ -520,6 +520,29 @@ test(`#4056: a ${status} card that isn't UTF-8 keeps every byte`,async () => {
   assert.equal(git(f.root,"rev-parse","HEAD:t/_archive/mode-proof/task.md"),git(f.root,"hash-object","--no-filters",path.join(f.destination,"task.md")))
 })
 
+for (const moved of [false,true])
+test(`#4056: a done card that isn't UTF-8 and says why it has no report is archived whole ${moved ? "by a retry" : "on the first call"}`,() => reasoned(async ({f,extra,B}) => {
+  const card = path.join(f.source,"task.md")
+  const bytes = Buffer.concat([await fs.readFile(card),Buffer.from([0x63,0x61,0x66,0xe9,0x0a])])
+  await fs.writeFile(card,bytes)
+  git(f.root,"commit","-qam","latin-1 card")
+  B()
+  if (moved) await archiveWhileLocked(f,extra)
+  const first = await retry(f,extra)
+  assert.equal(first.status,"archived",first.publication?.reason)
+  assert.equal(first.factory_report_unavailable,undefined,"the card doesn't hold the new reason")
+  assertMoved(f)
+  const head = git(f.root,"rev-parse","HEAD")
+  for (let run = 0; run < 2; run++) {
+    const again = await retry(f,extra)
+    assert.equal(again.status,"already_archived",again.publication?.reason)
+    assert.equal(again.factory_report_unavailable,undefined)
+  }
+  assert.equal(git(f.root,"rev-parse","HEAD"),head)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+  assert.ok((await fs.readFile(path.join(f.destination,"task.md"))).equals(bytes))
+}))
+
 // The card's text once, in the encoding its author used, and once saved as UTF-8.
 const latinCard = Buffer.from("---\nschema_version: 1\ntitle: Proof\nstatus: processing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\ncaf\u00e9\n","latin1")
 const utf8Card = Buffer.from(latinCard.toString("latin1"),"utf8")
@@ -861,6 +884,36 @@ test(`#4056: a card version ${known ? "written before" : "never written"} that a
   assert.equal(says(),"desk_not_private")
   assert.equal(git(f.root,"show",`HEAD:${destination}/task.md`),own.trimEnd())
 }))
+
+// A write that fails changes nothing on disk, so it isn't the version Desk wrote last.
+const readOnly = {skip:process.platform === "win32" || process.getuid?.() === 0}
+test("#4056: a card version a retry couldn't write doesn't stop the next one",readOnly,() => reasoned(async ({f,extra,A,B,says}) => {
+  B()
+  await archiveWhileBranchHeld(f,extra)
+  A()
+  await archiveWhileLocked(f,extra)
+  B()
+  await fs.chmod(f.destination,0o555)
+  await assert.rejects(retry(f,extra),{code:"EACCES"}).finally(() => fs.chmod(f.destination,0o755))
+  assert.equal(says(),"desk_not_private")
+  git(f.root,"commit","-qm","task_archive: t/mode-proof")
+  A()
+  await assertFinished(f,extra)
+  assert.equal(says(),"desk_not_private")
+}))
+test("#4056: a file of the task whose links couldn't be written is named, and committed as it is",readOnly,async () => {
+  const f = await taskWithLog(), text = "[Plan](../../plan.md)\n", notes = `${destination}/notes.md`
+  await fs.writeFile(path.join(f.source,"notes.md"),text)
+  await fs.writeFile(path.join(f.root,"plan.md"),"# Plan\n")
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","notes")
+  await fs.chmod(path.join(f.source,"notes.md"),0o444)
+  const result = await retry(f)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.deepEqual(result.links.not_rewritten.map(miss => miss.file),[notes])
+  assert.equal(git(f.root,"show",`HEAD:${notes}`),text.trimEnd())
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
 
 test("#4056: the links in a linked card are updated once, on the first call",async () => {
   const f = await unfinishedTask(text => `${text}\n${oldLink}`)

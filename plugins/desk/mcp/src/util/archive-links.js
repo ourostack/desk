@@ -113,12 +113,11 @@ export function rewriteForMove({ text, filePath, sourcePrefix, destinationPrefix
   return { text: next, rewritten: edits.length + paths, unresolved }
 }
 
-/** Every link destination and backticked path in `text`, as written, with how often each occurs. */
-export function linkTargets(text) {
-  const targets = new Map()
-  for (const target of [...extractMarkdownLinks(text).links.map((link) => link.raw), ...[...text.matchAll(BACKTICKED)].map(([span]) => span)])
-    targets.set(target, (targets.get(target) ?? 0) + 1)
-  return targets
+/** Every link destination and backticked path in `text`, as written, with where it starts and ends, in order. */
+export function linkSpots(text) {
+  return [...extractMarkdownLinks(text).links.map(({ raw, start, end }) => ({ target: raw, start, end })),
+    ...[...text.matchAll(BACKTICKED)].map((match) => ({ target: match[0], start: match.index, end: match.index + match[0].length }))]
+    .sort((left, right) => left.start - right.start)
 }
 
 /**
