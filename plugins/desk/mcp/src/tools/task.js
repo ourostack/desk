@@ -18,7 +18,7 @@ import { isDeepStrictEqual } from "node:util"
 import { leftOutFiles } from "../util/left-out-files.js"
 import {
   nowIso,
-  cardTextForUpdate,
+  assertCardUtf8,
   readCardTextForUpdate,
   readMarkdown,
   parseMarkdownText,
@@ -534,7 +534,7 @@ function inOrder(steps) {
 
 // The derived cells written into a card file in place, leaving its frontmatter bytes alone; true when a cell changed.
 async function writeDerivedCells(filePath, derived) {
-  const raw = await readCardTextForUpdate(filePath)
+  const raw = await fs.readFile(filePath, "utf8")
   const [head] = /^(?:---\r?\n[\s\S]*?\r?\n---\r?\n)?/u.exec(raw)
   const { body, written } = setDerived(raw.slice(head.length), derived.changes)
   if (written.length > 0) await writeFileAtomic(filePath, head + body)
@@ -1757,7 +1757,7 @@ function withArchiveFocus(statusContext, target, result) {
 // An archive can include uncommitted card edits. A local edit or deletion must not erase a reader that still depends on the committed path.
 async function archiveSource(file, spawnGit) {
   const bytes = await pathExists(file) ? await fs.readFile(file) : null
-  const card = bytes === null ? null : parseMarkdownText(cardTextForUpdate(bytes, file), file)
+  const card = bytes === null ? null : parseMarkdownText(bytes.toString("utf8"), file)
   const committed = readCommittedCard(file, spawnGit)
   const readers = [...new Set([...archiveReaders(card?.data ?? {}), ...committedReaders(file, spawnGit, committed)])]
   return { bytes, card, committed, readers }
@@ -1862,7 +1862,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       relocated = true
       if (await pathExists(archivedFile)) {
         sourceCardBytes = await fs.readFile(archivedFile)
-        readers = archiveReaders(parseMarkdownText(cardTextForUpdate(sourceCardBytes, archivedFile), archivedFile).data)
+        readers = archiveReaders(parseMarkdownText(sourceCardBytes.toString("utf8"), archivedFile).data)
       }
     } else if (publication.status === "pending" || publication.status === "unknown") {
       await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
@@ -1945,6 +1945,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       archiveBump.updated = nowIso()
       archiveBump.record = applyMove(recordSource, { to: archiveBump.status, at: archiveBump.updated })
     }
+    // Check the shared frontmatter writer's input before moving it. A plain move needs no decoding.
+    if (!relocated && (archiveBump || Object.hasOwn(sourceCard.data, "factory_report_unavailable"))) assertCardUtf8(sourceCardBytes, srcFile)
   }
 
   if (sourceCardBytes !== null && !(await fs.readFile(relocated ? archivedFile : srcFile)).equals(sourceCardBytes))

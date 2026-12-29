@@ -50,15 +50,16 @@ export function today() {
 }
 
 // A lossy decode would turn an unrelated byte into U+FFFD on the next save.
-export function cardTextForUpdate(bytes, filePath) {
+export function assertCardUtf8(bytes, filePath) {
   if (!isUtf8(bytes)) {
     throw Object.assign(new Error(`Save ${path.basename(filePath)} as UTF-8 after opening it in its original encoding, then try again. The file is not valid UTF-8, so Desk left it unchanged.`), { code: "fm_invalid_utf8" })
   }
-  return bytes.toString("utf8")
 }
 
 export async function readCardTextForUpdate(filePath) {
-  return cardTextForUpdate(await fs.readFile(filePath), filePath)
+  const bytes = await fs.readFile(filePath)
+  assertCardUtf8(bytes, filePath)
+  return bytes.toString("utf8")
 }
 
 /**
