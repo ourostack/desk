@@ -11,7 +11,7 @@
 // branch's newest log plus those entries, whatever the file here holds, and the file is brought up to date afterwards.
 
 import { spawnSync } from "node:child_process"
-import { realpathSync, statSync } from "node:fs"
+import { existsSync, realpathSync, rmSync, rmdirSync, statSync } from "node:fs"
 import * as path from "node:path"
 import { operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEntries, setIndexEntries } from "../util/git-stage.js"
@@ -205,6 +205,25 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
   }
 }
 
+// Following the default branch writes a file somebody changed there back to the folder the archive had moved. It goes again, unless anything in the
+// folder isn't exactly as committed.
+function clearOldFolder(top, folder, spawnGit) {
+  if (!existsSync(path.join(top, folder))) return
+  const asked = [[], ["--modified"], ["--others"]].map((args) =>
+    spawnGit("git", ["--literal-pathspecs", "-C", top, "ls-files", "-z", ...args, "--", folder], { windowsHide: true, encoding: "utf8", timeout: 10_000 }))
+  const [held, changed, others] = asked.map(({ stdout }) => `${stdout}`.split("\0").filter(Boolean))
+  const onDisk = held.filter((file) => existsSync(path.join(top, file)))
+  if (asked.some(({ status }) => status !== 0) || others.length > 0 || changed.some((file) => onDisk.includes(file))) return
+  for (const file of onDisk) rmSync(path.join(top, file))
+  // Only empty folders go, so a file someone saves there meanwhile stays.
+  const folders = new Set(onDisk.flatMap((file) => file.split("/").map((_, n, parts) => parts.slice(0, n).join("/"))).filter((dir) => dir.length >= folder.length))
+  try {
+    for (const dir of [...folders].sort((a, b) => b.length - a.length)) rmdirSync(path.join(top, dir))
+  } catch {
+    // The archive then says that both folders exist.
+  }
+}
+
 /**
  * Commits the waiting entries now, for an archive of the task in `taskDir` that can't wait for the worker (#3877). Call it before reading anything
  * the archive relies on: it can bring newer files in. A checkout on another branch publishes the entries to the default branch, which leaves its own
@@ -216,10 +235,13 @@ export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync,
   if (top === undefined) return
   const file = [...path.relative(realpathSync.native(top), realpathSync.native(taskDir)).split(path.sep), "log.md"].join("/")
   const target = defaultBranchForPublication(root, spawnGit)
+  const old = moved ? archivedFrom(top, file)?.slice(0, -"/log.md".length) : undefined
   const place = moved ? "the folder stays where the archive moved it" : "nothing was moved"
   let reason = "Git gave no reason"
   let unconfirmed = false
-  if (commitWaitingLogs(root, spawnGit, { onRefused: (why, maybeLanding) => { reason = why.trim(); unconfirmed = maybeLanding === true } }) === "commit_failed" && waitingLogs(root, spawnGit).includes(file)) {
+  const outcome = commitWaitingLogs(root, spawnGit, { onRefused: (why, maybeLanding) => { reason = why.trim(); unconfirmed = maybeLanding === true } })
+  if (old !== undefined) clearOldFolder(top, old, spawnGit)
+  if (outcome === "commit_failed" && waitingLogs(root, spawnGit).includes(file)) {
     const refusal = unconfirmed
       ? `task_archive: Check whether Desk's own entry in ${JSON.stringify(file)} has reached ${target} before you archive again: Desk tried to publish it and couldn't confirm the result. If it was never sent, fix the cause below first; if it's in a pull request, wait for that to merge. The entry is safe in the file, and ${place}. ${reason}`
       : `task_archive: Fix what stopped this commit, then run it again: Desk couldn't commit its own waiting entry in ${JSON.stringify(file)}. The entry is safe in the file, and ${place}. ${reason}`

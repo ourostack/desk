@@ -1,7 +1,7 @@
 // Scoped checks for the ordinary archive primitive, not mutation custody.
 // Nonparticipating editors are not excluded; late failures retain actual state.
 import { spawnSync } from "node:child_process"
-import { existsSync, promises as fs } from "node:fs"
+import { existsSync, promises as fs, readFileSync } from "node:fs"
 import path from "node:path"
 import { createHash } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
@@ -217,6 +217,10 @@ function entriesAgree(entries, expected) {
   return entries.every((entry) =>
     entry.stage === "0" && expected.get(entry.path)?.sha === entry.sha && expected.get(entry.path)?.mode === entry.mode)
 }
+/** The first path whose index entry isn't the one `expected` has, or undefined. */
+function firstDifference(entries, expected) {
+  return entries.find(entry => !entriesAgree([entry], expected))?.path ?? [...expected.keys()].find(file => !entries.some(entry => entry.path === file))
+}
 function indexMatches(entries, expected) {
   return entries !== null && entries.length === expected.size && entriesAgree(entries, expected)
 }
@@ -318,7 +322,9 @@ async function publishExpected(git, files, expected, message, move, before) {
   const target = defaultBranchForPublication(git.root, git.spawnGit)
   if (target !== null) {
     // The publish fetch can reveal a reader declared after the worktree admitted this move.
+    const [log, archivedLog] = paths.slice(0, 2).map(folder => `${folder}/log.md`)
     const published = publishCardCommit({ root: git.root, relPaths: paths, message, defaultBranch: target, spawnGit: git.spawnGit,
+      carried: (file, commit) => file === log && logCarried(git, `${git.head}:${log}`, `${commit}:${log}`, `${expected.get(archivedLog)?.sha}`),
       keepLocal: true, requireUnchanged: true, cardBase: String(git.head), expectedEntries: entryLines(expected) })
     if (!published.ok) return commitFailure({ root: git.root, paths, message, committed: published, deskRoot: git.deskRoot })
     git.published = {
@@ -354,10 +360,26 @@ async function matchingLogRetry(git, move) {
 }
 const unchangedSince = (git, before, file) =>
   runGit(git.root, ["diff", "--quiet", "--no-ext-diff", "--no-textconv", before, git.head, "--", file], git.spawnGit).status === 0
+// Another machine can write an entry to the log where it was. That takes nothing from the archive once the log at the new place has it too.
+// `was`, `now` and `kept` are the old place's log before and after, and the new place's, as `git cat-file` names them.
+function logCarried(git, was, now, kept) {
+  const texts = [was, now, kept].map(name => runGit(git.root, ["cat-file", "blob", name], git.spawnGit))
+  if (texts.some(({ status }) => status !== 0)) return false
+  const [before, after, held] = texts.map(({ stdout }) => stdout.split("\n")), known = new Set([...before, ...held])
+  return after.every(line => known.has(line))
+}
+// Whether all that commits have changed in the old folder since `before` is in the new one: such a log, and files whose move is already committed.
+function sourceCarried(git, before, source, destination) {
+  const changes = runGit(git.root, ["diff", "--name-status", "--no-renames", "-z", before, git.head, "--", source], git.spawnGit)
+  const fields = `${changes.stdout}`.split("\0"), log = `${source}/log.md`
+  return changes.status === 0 && fields.slice(0, -1).every((file, at) => at % 2 === 0 ||
+    (fields[at - 1] === "D" ? runGit(git.root, ["cat-file", "-e", `${git.head}:${destination}${file.slice(source.length)}`], git.spawnGit).status === 0
+      : file === log && logCarried(git, `${before}:${log}`, `${git.head}:${log}`, `${git.head}:${destination}/log.md`)))
+}
 // What Desk recorded that the interrupted archive itself wrote: every version of each path, oldest first; null when it has no record of that archive.
 function recordedArchive(git, source, destination) {
   const record = archiveCaptureRecord({ stateDir: resolveDeskStateDir(), root: git.root, source, destination,
-    usable: found => unchangedSince(git, found.before, source) })
+    usable: found => sourceCarried(git, found.before, source, destination) })
   if (!record) return null
   const wrote = new Map()
   for (const line of record.wrote) {
@@ -485,10 +507,18 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   let sourceIndex = new Map()
   let destinationIndex = new Map()
   let stagedRelocation = false
+  let sourceNames = new Set()
   const ignoredNames = new Set()
   const still = relocated ? "the folder has already moved" : "nothing was moved"
   // A change in the moved folder that nobody has saved, named with the step that lets the retry go on: once it is committed, the retry takes it in.
-  const unsaved = (file) => Object.assign(new Error(`task_archive: Save ${JSON.stringify(file)} with desk_save if its changes should stay, then run it again: it holds something the stopped archive didn't write and Git doesn't have, so the archive waits; ${still}`), { code: "task_archive_moved_file_not_saved", save: file })
+  const placeOf = (name, folder = archiveDir) => relative(deskRoot, path.join(folder, name))
+  // desk_save takes one file of a staged move only with its old path beside it.
+  const placesOf = (name) => [placeOf(name), ...(stagedRelocation && sourceNames.has(name) ? [placeOf(name, srcDir)] : [])]
+  const unsaved = (name, why = "holds something the stopped archive didn't write and Git doesn't have") =>
+    Object.assign(new Error(`task_archive: Save ${JSON.stringify(placeOf(name))} with desk_save if its changes should stay, then run it again: it ${why}, so the archive waits; ${still}`), { code: "task_archive_moved_file_not_saved", save: placesOf(name), why })
+  // A moved file that is gone from the disk. Archiving without it would delete it from Git, which nobody has said they want.
+  const missing = (name, from) =>
+    Object.assign(new Error(`task_archive: Copy ${JSON.stringify(placeOf(name))} back from ${JSON.stringify(from)} in the last commit, then run it again: it was deleted after the folder moved, and the archive never deletes a file. Once the archive is done you can delete it; ${still}`), { code: "task_archive_moved_file_is_missing" })
   let recoveredTrack = false
   let trackLeft = false
   const retryLinks = relocated ? await planRetryTrackLinks({ effectiveRoot, srcDir, archiveDir, trackFile, trackPlan, spawnGit }) : null
@@ -535,15 +565,19 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     git.scope.push(source, destination)
     const entries = indexEntries(git.root, [source], spawnGit)
     if (entries === null)
-      throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: the task folder's index state is unavailable; nothing was moved"), { code: "task_archive_source_index_state_is_unavailable" })
-    if (entries.some((entry) => entry.stage !== "0" || entry.mode === "160000"))
-      throw Object.assign(new Error("task_archive: Remove the unsupported entry from the task folder, then run it again: source index conflicts/submodules cannot be admitted; nothing was moved"), { code: "task_archive_source_index_conflicts_submodules_cannot" })
+      throw Object.assign(new Error(`task_archive: Check that Git works in this desk, then run it again: the task folder's index state is unavailable; ${still}`), { code: "task_archive_source_index_state_is_unavailable" })
+    const refused = entries.find((entry) => entry.stage !== "0" || entry.mode === "160000")
+    if (refused)
+      throw Object.assign(new Error(`task_archive: Resolve ${JSON.stringify(refused.path)} in Git's index, then run it again: source index conflicts/submodules cannot be admitted; ${still}`), { code: "task_archive_source_index_conflicts_submodules_cannot" })
     const baseline = byPath(headEntries(git, srcDir))
     sourceIndex = byPath(entries)
     if (relocated) {
       stagedRelocation = entries.length === 0
-      if (!baseline.size && snapshot.has("task.md")) throw unsaved(`${destination}/task.md`)
-      if (!baseline.size || (!stagedRelocation && !indexMatches(entries, baseline)))
+      sourceNames = new Set([...baseline.keys()].map((file) => file.slice(source.length + 1)))
+      if (!baseline.size) assertAllSaved()
+      const stagedOld = stagedRelocation ? undefined : firstDifference(entries, baseline)
+      if (stagedOld) throw Object.assign(new Error(`task_archive: Unstage the change to ${JSON.stringify(stagedOld)}, then run it again: the archive compares the moved folder with the last commit, and Git's index has something else there; ${still}`), { code: "task_archive_the_old_folder_has_staged_changes" })
+      if (!baseline.size)
         throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted move has no unchanged source HEAD/index to reconcile"), { code: "task_archive_the_interrupted_move_has_no" })
       const moved = new Map([...baseline].map(([file, entry]) =>
         [`${destination}${file.slice(source.length)}`, entry]))
@@ -571,9 +605,9 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       const published = headEntries(git, archiveDir)
       for (const entry of published) {
         const name = entry.path.slice(destination.length + 1), held = snapshot.get(name)
-        if (held?.kind !== "file" || rewritten.has(name) || entriesAgree([entry], moved)) continue
+        if (!["file", "link"].includes(held?.kind) || rewritten.has(name) || entriesAgree([entry], moved)) continue
         const bytes = await admittedBytes(path.join(archiveDir, name), held)
-        if (cleanHash(git, path.join(archiveDir, name), bytes) !== entry.sha || gitMode(held, entry, git) !== entry.mode) continue
+        if (blobHash(git, path.join(archiveDir, name), bytes, entry.mode) !== entry.sha || gitMode(held, entry, git) !== entry.mode) continue
         held.bytes = bytes
         rewritten.add(name)
         taken.add(name)
@@ -590,8 +624,15 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       const log = `${destination}/log.md`
       if (!stagedRelocation && moved.has(log) && !destinationIndex.has(log) && !destinationIndexMatches()) destinationIndex.set(log, { ...moved.get(log), path: log })
       const known = (entry) => entriesAgree([entry], moved) || found.has(entryLines(byPath([entry]))[0]) || recorded?.get(entry.path)?.some(version => entriesAgree([entry], byPath([version])))
-      if (!published.every(known) || !destinationIndexMatches())
-        throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: archived entries must match the source in HEAD and the move must be fully staged or fully unstaged"), { code: "task_archive_the_interrupted_staged_move_does" })
+      const nameOf = (key) => key.slice(destination.length + 1)
+      const changed = published.find((entry) => !known(entry))
+      if (changed) throw snapshot.has(nameOf(changed.path)) ? unsaved(nameOf(changed.path)) : missing(nameOf(changed.path), changed.path)
+      const index = indexEntries(git.root, [destination], spawnGit), staged = firstDifference(index, destinationIndex)
+      // Saving takes the file on disk, so it is only offered when Git's index holds nothing else.
+      const held = index.find((entry) => entry.path === staged)
+      if (held && snapshot.get(nameOf(staged))?.hash !== hash(spawnGit("git", ["-C", git.root, "cat-file", "--filters", `--path=${staged}`, held.sha], { windowsHide: true, timeout: 10000, maxBuffer: GIT_MAX_OUTPUT }).stdout ?? ""))
+        throw Object.assign(new Error(`task_archive: Keep the index and the archive, resolve the difference in ${JSON.stringify(staged)}, then run it again: Git's index holds another version of it than the disk, and the archive would lose one of them; ${still}`), { code: "task_archive_the_interrupted_staged_move_does" })
+      if (staged) throw unsaved(nameOf(staged), "isn't staged as the rest of the folder is, and that isn't committed")
     } else destinationVacant(git, archiveDir)
     originals = stagedRelocation ? baseline : sourceIndex
     tracked = [...originals.keys()]
@@ -606,28 +647,21 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     }
     for (const [name, entry] of snapshot) {
       if (entry.kind !== "directory" && name !== "task.md" && !originals.has(`${source}/${name}`) && !ignoredNames.has(name) && !taken.has(name))
-        throw relocated ? unsaved(`${folder}/${name}`) : Object.assign(new Error(`task_archive: Commit or move ${JSON.stringify(`${folder}/${name}`)} out of the task folder, then run it again: an untracked companion is not implicitly owned; nothing was moved`), { code: "task_archive_an_untracked_companion_is_not" })
+        throw relocated ? unsaved(name) : Object.assign(new Error(`task_archive: Commit or move ${JSON.stringify(`${folder}/${name}`)} out of the task folder, then run it again: an untracked companion is not implicitly owned; nothing was moved`), { code: "task_archive_an_untracked_companion_is_not" })
     }
     if (relocated) {
-      let verified = 0
       for (const [key, entry] of snapshot) {
         if (entry.kind === "directory" || ignoredNames.has(key)) continue
         const file = `${source}/${key}`
+        // A file added or changed since the stop counts once it is committed.
+        if (taken.has(key)) continue
         const held = baseline.get(file)
         const mode = gitMode(entry, held, git)
-        if (!held) {
-          // A file added since the stop counts once it is committed.
-          if (taken.has(key)) continue
-          throw unsaved(`${destination}/${key}`)
-        }
-        if (held.mode === mode && !rewritten.has(key) && held.sha !== hashRelocated(file, await admittedBytes(path.join(archiveDir, key), entry), mode))
-          throw unsaved(`${destination}/${key}`)
-        if (held.mode !== mode)
-          throw Object.assign(new Error("task_archive: Keep the archive and resolve the discrepancy, then run it again: relocated bytes differ from the source HEAD/index; preserve the archive and resolve the discrepancy before retrying"), { code: "task_archive_relocated_bytes_differ_from_the" })
-        verified++
+        if (!held || held.mode !== mode || (!rewritten.has(key) && held.sha !== hashRelocated(file, await admittedBytes(path.join(archiveDir, key), entry), mode)))
+          throw unsaved(key)
       }
-      if (verified !== baseline.size)
-        throw Object.assign(new Error("task_archive: Keep the index and the archive, resolve the difference, then run it again: the interrupted move is missing a tracked source file"), { code: "task_archive_the_interrupted_move_is_missing" })
+      const gone = [...baseline.keys()].find((file) => (snapshot.get(file.slice(source.length + 1))?.kind ?? "directory") === "directory")
+      if (gone) throw missing(gone.slice(source.length + 1), gone)
     }
     for (const args of relocated ? [] : [
       ["diff", "--name-only", "-z", "--", source],
@@ -701,7 +735,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       ["diff", "--cached", "--name-only", "--", gitPath(git, track.file)],
       ["ls-files", "--others", "--", gitPath(git, track.file)],
     ].some((args) => readGit(git.root, args, spawnGit).trim())) {
-      if (recorded === null) throw Object.assign(new Error("task_archive: Commit or move the extra changes out of the task folder, then run it again: the track row/link has outside edits; nothing was moved"), { code: "task_archive_the_track_row_link_has" })
+      if (recorded === null) throw Object.assign(new Error(`task_archive: Commit or move the extra changes out of the task folder, then run it again: the track row/link has outside edits; ${still}`), { code: "task_archive_the_track_row_link_has" })
       // The folder has already moved, so finish that and name the track card, instead of waiting for another writer to commit it.
       trackLeft = true
       track = trackPlan = null
@@ -766,6 +800,16 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   function assertSourceIndex() {
     if (!indexMatches(indexEntries(git.root, [gitPath(git, srcDir)], spawnGit), sourceIndex))
       throw Object.assign(new Error("task_archive: Run it again: source index changed after preflight; outside staged bytes were retained"), { code: "task_archive_source_index_changed_after_preflight" })
+  }
+  // Git had no committed version of this task when it moved, so the archive finishes once the archived folder itself is committed.
+  function assertAllSaved() {
+    const held = byPath(headEntries(git, archiveDir)), destination = gitPath(git, archiveDir)
+    const ignored = new Set(readGit(git.root, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", destination], spawnGit).split("\0"))
+    const files = [...snapshot].filter(([, entry]) => entry.kind !== "directory").sort(([one], [other]) => (other === "task.md") - (one === "task.md"))
+    for (const [name, entry] of files) {
+      const key = `${destination}/${name}`, saved = held.get(key)
+      if (!ignored.has(key) && (saved?.mode !== gitMode(entry, saved, git) || saved.sha !== blobHash(git, path.join(archiveDir, name), readFileSync(path.join(archiveDir, name)), saved.mode))) throw unsaved(name)
+    }
   }
   function destinationIndexMatches() {
     return indexMatches(indexEntries(git.root, [gitPath(git, archiveDir)], spawnGit), destinationIndex)
