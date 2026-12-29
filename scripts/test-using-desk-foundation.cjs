@@ -353,7 +353,7 @@ function main() {
     /Within the human's intent, constraints and authority, the agent owns execution, verification and recovery/u,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
     /Do chores, merges, deploys and all but owner-only sign-ins\./u,
-    /AX \(agent experience\).*deterministically.*easy to understand and use/u,
+    /AX \(agent experience\).*deterministically.*easy to use/u,
     /HX \(human experience\).*attention.*understanding.*control.*trust\./u,
     // 2026-12-22: given 13 to 14 hours for a plan, a session called it finished after one, with nothing in it tried, and two later checks
     // agreed. In fresh-agent trials without this sentence neither the worker nor the checker went on; with it both did, and finished work still ended.
@@ -494,7 +494,7 @@ function main() {
     "lives on `main` in the desk",
     "never in host memory or folders (`interaction-style`)",
     "Secrets and customer data stay outside Git (`session-resumption`)",
-    "One outcome is one task, declared with task_focus (`task-lifecycle`)",
+    "One outcome is one task, set with task_focus (`task-lifecycle`)",
   ]);
 
   // The section's rules moved word for word to the skills that own them (2026-11-11); the foundation keeps the trigger.
@@ -524,7 +524,7 @@ function main() {
     // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
     "**fix the line** that should have shipped it",
     "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof.",
-    "If it's harming someone, stop that by hand first and say so. A typo or requested review, hunt or drain: just do it, no line fix or go.",
+    "If it's harming someone, stop the harm by hand first and say so. A typo, or a requested review, hunt or drain: skip all that and just do it, no go needed.",
     "That turn, start a lane to fix it for all",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
