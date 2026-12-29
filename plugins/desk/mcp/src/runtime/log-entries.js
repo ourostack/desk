@@ -234,7 +234,7 @@ function logOnDisk(top, rel) {
 // Only the optional reply check has a work limit. The publisher still reads every entry, whatever its size.
 export const LOG_CHECK_BYTES = 4 * 1024 * 1024
 
-const versionOf = stat => `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}`
+const versionOf = stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
 export const logVersion = file => versionOf(lstatSync(file, { bigint: true }))
 
 async function readForNotice(file, limit, signal) {

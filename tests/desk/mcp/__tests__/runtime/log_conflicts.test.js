@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { appendFileSync, existsSync, promises as fs, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, promises as fs, lstatSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { heldLogEntries, logHeader, recordLogEntry, withQueuedLogs } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { logConflictFields } from "../../../../../plugins/desk/mcp/src/runtime/log-conflicts.js"
@@ -59,6 +59,7 @@ test("waiting logs: Ann's failure evidence keeps sync diagnostics without Ben's 
 
 test("waiting logs: explain a committed link even after its working file became a regular log", async () => {
   const { other: root } = await fixture()
+  git(root, "config", "core.symlinks", "false")
   const target = blob(root, "private-target")
   git(root, "update-index", "--cacheinfo", `120000,${target},${LOG}`)
   git(root, "commit", "-qm", "Link instead of log")
@@ -73,9 +74,11 @@ test("waiting logs: explain a committed link even after its working file became 
   assert.match(git(root, ...notice.route_around.steps[0].argv.slice(3)), /120000/u)
   assert.doesNotMatch(JSON.stringify(fields), /private-target|Still here|restore|checkout/u)
   assert.equal(await fs.readFile(path.join(root, LOG), "utf8"), disk)
-  git(root, "add", LOG)
+  // With core.symlinks=false, git add would keep the link mode.
+  git(root, "update-index", "--cacheinfo", `100644,${blob(root, disk)},${LOG}`)
   assert.equal((await notices(root))[0].status, "waiting")
   git(root, "commit", "-qm", "Restore regular log")
+  assert.match(git(root, "ls-tree", "HEAD", "--", LOG), /^100644 /u)
   assert.deepEqual(await notices(root), [])
   assert.equal(count(git(root, "show", `HEAD:${LOG}`), "Still here"), 1)
 })
@@ -456,8 +459,15 @@ test("waiting logs: repeated changes during attribution keep the blocker without
   git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
   const file = path.join(root, LOG)
   const read = readFileSync
+  const stat = lstatSync
+  const initial = stat(file, { bigint: true })
   let reads = 0
-  await withFs({ readFileSync: (name, ...args) => {
+  await withFs({ lstatSync: (name, options) => {
+    const current = stat(name, options)
+    if (name !== file || !options?.bigint) return current
+    // Successive writes can share a timestamp on Windows.
+    return Object.assign(current, { mtimeNs: initial.mtimeNs, ctimeNs: initial.ctimeNs })
+  }, readFileSync: (name, ...args) => {
     const data = read(name, ...args)
     if (name === file && ++reads > 1 && reads <= 4) appendFileSync(file, "A concurrent edit\n")
     return data
