@@ -55,7 +55,7 @@ import { fileURLToPath } from "node:url"
 
 import { axCli } from "./ax-cli.js"
 import { normalizeRemote } from "../factory/binding.js"
-import { ghRunner, chooseAccount, signedInAccounts } from "../factory/flush.js"
+import { AUTH_UNCERTAIN, ghRunner, ghStatusProblem, chooseAccount, signedInAccounts } from "../factory/flush.js"
 import { PATTERNS } from "../factory/schema.js"
 import { activeTasks } from "../desk/active-tasks.js"
 import { folderHandle } from "../desk/handles.js"
@@ -293,29 +293,14 @@ function evaluateJq(result) {
   return { ok: true }
 }
 
-const LOGGED_OUT = /not logged into|you are not logged|no accounts? (?:are |is )?(?:logged|found|configured)/iu
-// gh can print these even when it could not get a token to send.
-const AUTH_UNCERTAIN = /HTTP 401\b|bad credentials|requires authentication|token[^.\n]{0,40}(?:invalid|expired|revoked)|no longer valid/iu
-const RATE_LIMITED = /rate limit|\bHTTP 429\b|\bHTTP 403\b|\b(?:429|403)\b|secondary rate|abuse detection/iu
-const NETWORK_ERROR = /timed? ?out|timeout|dial tcp|no such host|connection (?:refused|reset)|ECONN|ENOTFOUND|EAI_AGAIN|network|TLS|EOF|temporary failure|unreachable|HTTP 5\d\d/iu
-
-/** Why `gh auth status` could not tell, in words for a warning line. */
-function authTransientWhy(result) {
-  if (result.timedOut) return "timed out"
-  const text = `${result.stdout ?? ""}\n${result.stderr ?? ""}`
-  if (RATE_LIMITED.test(text)) return "rate limited"
-  if (NETWORK_ERROR.test(text)) return "network error"
-  return "unrecognised gh error"
-}
-
 function evaluateAuth(result) {
-  if (result.spawnError) return { ok: false, reason: "gh_missing", detail: "the `gh` binary was not found on PATH" }
-  const text = `${result.stdout ?? ""}\n${result.stderr ?? ""}`
-  if (AUTH_UNCERTAIN.test(text) && !result.timedOut && !RATE_LIMITED.test(text)) return { ok: false, reason: "auth_unverified", soft: true, why: "gh could not confirm a usable token" }
-  if (LOGGED_OUT.test(text) && !result.timedOut && !RATE_LIMITED.test(text) && !NETWORK_ERROR.test(text)) return { ok: false, reason: "auth_stale", detail: "gh reports no signed-in account" }
-  if (result.code === 0 && result.timedOut !== true) return { ok: true }
-  // Anything else (a timeout, the network, a rate limit, an exit gh gave no reason for) is a failure to check, not a failure to sign in.
-  return { ok: false, reason: "auth_unverified", soft: true, why: authTransientWhy(result) }
+  const problem = ghStatusProblem(result)
+  if (!problem) return { ok: true }
+  if (problem === "gh_missing") return { ok: false, reason: problem, detail: "the `gh` binary was not found on PATH" }
+  if (problem === "signed_out") return { ok: false, reason: "auth_stale", detail: "gh reports no signed-in account" }
+  const why = { deadline: "timed out", rate_limited: "rate limited", offline: "network error" }[problem]
+    ?? (AUTH_UNCERTAIN.test(`${result.stdout ?? ""}\n${result.stderr ?? ""}`) ? "gh could not confirm a usable token" : "unrecognised gh error")
+  return { ok: false, reason: "auth_unverified", soft: true, why }
 }
 
 // Only gh's normal github.com profile with no alternative token source points to the login keychain.
@@ -798,8 +783,6 @@ export async function resolvePushAccounts({
     : chooseAccount({ store, runner, deadlineMs: Math.min(remaining, perCallTimeoutMs), now }))))
   const resolved = new Map(stores.map((store, index) => [store, answers[index]]))
   for (const entry of entries) results.push({ ...entry.label, store: entry.store, ...resolved.get(entry.store) })
-  // With no account listed, nothing was checked: push access is unknown, not refused.
-  for (const entry of results) if (entry.result === "no_account_can_deliver" && entry.accounts.length === 0) entry.result = "no_account_found"
   return results
 }
 

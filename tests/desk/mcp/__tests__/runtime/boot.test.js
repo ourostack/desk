@@ -1091,7 +1091,7 @@ test("auth: only a 401 after sending the selected account's token reports a refu
   const gh = fakeGhRunner({ accounts: [{ login: "ari", active: true }], repos: { ari: 401 } })
   const result = await publicationBoot(root, { gh, taskQuery: "publish" })
   assert.match(result.pending.join("|"), /GitHub refused the token.*ari.*HTTP 401/u)
-  assert.doesNotMatch(JSON.stringify(result), /gh auth login|token-ari|revoked/u)
+  assert.doesNotMatch(JSON.stringify(result), /gh auth login|token-ari|revoked|no signed-in account can push/u)
   const unreadable = await publicationBoot(root, {
     gh: async (args, options) => args[1] === "token" ? { code: 1, stderr: "no token" } : gh(args, options),
     taskQuery: "publish",

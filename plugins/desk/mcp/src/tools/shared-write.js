@@ -14,6 +14,7 @@
 import { promises as fs, existsSync } from "node:fs"
 import * as path from "node:path"
 import { normalizeRemote } from "../factory/binding.js"
+import { tokenRefusalEvidence } from "../factory/flush.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { pullRequestRoute } from "../util/route-around.js"
 
@@ -101,7 +102,9 @@ export async function sharedWrite({ top, origin, sparse, add, branch, title, prB
   // A signed-in account that can push to `store`, and its token.
   const access = async (store) => {
     const chosen = await chooseAccount({ store, runner: gh })
-    if (chosen.result === "account_unverified") throw new Failed("account", `push access to ${store} is unknown because gh could not verify every account`)
+    if (chosen.result !== "account_found" && chosen.result !== "no_account_can_deliver") {
+      throw new Failed("account", `${tokenRefusalEvidence(chosen.accounts)}push access to ${store} is unknown (${chosen.result})`)
+    }
     if (chosen.result !== "account_found" || chosen.route !== "direct") throw new Failed("account", `no signed-in GitHub account can push to ${store} (${chosen.result === "account_found" ? "only through a fork" : chosen.result})`)
     const answer = await gh(["auth", "token", "--user", chosen.account])
     const token = ghText(answer)

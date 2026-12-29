@@ -47,13 +47,60 @@ test("no records a decision without asking GitHub", () => scratch(async ({ desk,
   assert.equal(factoryStatus({ env, deskRoot: desk, signoff: false }).consent, "no")
 }))
 
-test("a yes with no account that can deliver records nothing and says why", () => scratch(async ({ desk, env }) => {
+test("only an explicit logout warrants sign-in advice when checking consent", () => scratch(async ({ desk, env }) => {
   await declared(desk)
-  const signedOut = async (args) => (args[0] === "--version" ? { code: 0, stdout: "gh version 2.54.0\n", stderr: "" } : { code: 0, stdout: "github.com\n", stderr: "" })
-  const result = await answerFactoryConsent({ env, deskRoot: desk, answer: "yes", runner: signedOut })
+  const logout = "You are not logged into any GitHub hosts. To log in, run: gh auth login"
+  const check = status => answerFactoryConsent({ env, deskRoot: desk, answer: "yes", runner: async () => status })
+  for (const [status, reason] of [
+    [{ code: 1, stderr: "The token in default is invalid." }, "account_unverified"],
+    [{ code: 0, stdout: "The token in default is invalid." }, "account_unverified"],
+    [{ code: 0, stdout: "github.com\n" }, "no_account_found"],
+    [{ code: null, timedOut: true, stderr: logout }, "deadline"],
+    [{ code: null, timedOut: true, stdout: "Logged in to github.com account example-user (keyring)" }, "deadline"],
+    [{ code: 1, stderr: `HTTP 429: rate limit exceeded\n${logout}` }, "rate_limited"],
+    [{ code: 1, stderr: `HTTP 401\n${logout}` }, "account_unverified"],
+    [{ code: 1, stderr: "connection reset" }, "offline"],
+  ]) {
+    const result = await check(status)
+    assert.equal(result.status, "not_recorded")
+    assert.equal(result.result, reason)
+    assert.match(result.fix, /access .*unknown/iu)
+    assert.doesNotMatch(JSON.stringify(result), /gh auth login|sign in|no signed-in|revoked/iu)
+  }
+  const explicit = await check({ code: 1, stderr: logout })
+  assert.equal(explicit.status, "not_recorded")
+  assert.match(explicit.fix, /gh auth login/u)
+  assert.equal(factoryStatus({ env, deskRoot: desk, signoff: false }).consent, "undecided")
+}))
+
+test("a repository denial and a rejected token give different consent findings, neither asks for a login", () => scratch(async ({ desk, env }) => {
+  await declared(desk)
+  const gh = fakeGh("example-user")
+  for (const [http, reason] of [[404, "store_not_visible"], [401, "token_refused"]]) {
+    const runner = (args, options) => args[0] === "api" ? { code: 1, stderr: `gh: request failed (HTTP ${http})` } : gh.runner(args, options)
+    const result = await answerFactoryConsent({ env, deskRoot: desk, answer: "yes", runner })
+    assert.equal(result.status, "not_recorded")
+    assert.equal(result.accounts[0].reason, reason)
+    assert.doesNotMatch(result.fix, /gh auth login|sign in|revoked/iu)
+    if (http === 401) assert.match(result.fix, /refused.*token.*HTTP 401/iu)
+    else assert.equal(result.result, "no_account_can_deliver")
+  }
+  assert.equal(factoryStatus({ env, deskRoot: desk, signoff: false }).consent, "undecided")
+}))
+
+test("an interrupted consent check preserves a prior refusal and leaves the account decision open", () => scratch(async ({ desk, env }) => {
+  await declared(desk)
+  const gh = fakeGh("first")
+  const runner = (args, options) => {
+    if (args[1] === "status") return { code: 0, stdout: "Logged in to github.com account first\nLogged in to github.com account second\n" }
+    if (args[0] === "api") return { code: 1, stderr: "gh: Bad credentials (HTTP 401)" }
+    if (args[3] === "second") return { code: null, timedOut: true }
+    return gh.runner(args, options)
+  }
+  const result = await answerFactoryConsent({ env, deskRoot: desk, answer: "yes", runner })
   assert.equal(result.status, "not_recorded")
-  assert.equal(result.result, "no_account_can_deliver")
-  assert.match(result.fix, /Do not record it/u)
+  assert.match(result.fix, /refused the token for first \(HTTP 401\).*access .*unknown/iu)
+  assert.doesNotMatch(result.fix, /gh auth login|no signed-in|revoked/iu)
   assert.equal(factoryStatus({ env, deskRoot: desk, signoff: false }).consent, "undecided")
 }))
 

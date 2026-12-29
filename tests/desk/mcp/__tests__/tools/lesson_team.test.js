@@ -404,8 +404,11 @@ test("team lesson reports where the remote work stopped, with nothing claimed in
   const none = await run({ chooseAccount: async () => ({ result: "no_account_can_deliver" }) })
   assert.deepEqual([none.status, none.stage, none.in_effect], ["failed", "account", false])
   assert.match(none.reason, /no signed-in GitHub account can push to acme\/cit \(no_account_can_deliver\)/u)
-  const unknown = await run({ chooseAccount: async () => ({ result: "account_unverified" }) })
-  assert.match(unknown.reason, /push access to acme\/cit is unknown/u)
+  for (const result of ["account_unverified", "deadline", "no_account_found"]) {
+    const unknown = await run({ chooseAccount: async () => ({ result }) })
+    assert.match(unknown.reason, /push access to acme\/cit is unknown/u)
+    assert.doesNotMatch(unknown.reason, /gh auth login|no signed-in/iu)
+  }
   const fork = await run({ chooseAccount: async () => ({ result: "account_found", account: "x", route: "fork" }) })
   assert.match(fork.reason, /only through a fork/u)
   const noToken = await run({ gh: fakeGh(repo.bare, { token: "" }).gh })
@@ -583,5 +586,5 @@ test("the store route and the account chooser take an underscore owner and still
   for (const bad of ["_org/cit", "org_/cit", "a__b/cit", `${"a".repeat(40)}/cit`]) assert.equal((await route(bad)).store, null, bad)
   const runner = async () => ({ code: 1, stdout: "", stderr: "" })
   for (const bad of ["_org/cit", "a__b/cit", `${"a".repeat(40)}/cit`]) await assert.rejects(realChooseAccount({ store: bad, runner }), { code: "flush_chooseaccount_pass_store_as_owner" })
-  assert.equal((await realChooseAccount({ store: `${"a".repeat(39)}/cit`, runner })).result, "no_account_can_deliver")
+  assert.equal((await realChooseAccount({ store: `${"a".repeat(39)}/cit`, runner })).result, "account_unverified")
 })

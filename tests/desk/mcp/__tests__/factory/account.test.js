@@ -97,7 +97,7 @@ test("when one token cannot be read, delivery stays unverified and the result na
     result: "account_unverified",
     accounts: [{ account: "worker_corp", reason: "managed_account" }, { account: "hidden", reason: "store_not_visible" }, { account: "expired", reason: "auth_failed" }],
   })
-  assert.deepEqual(await chooseAccount({ store: STORE, runner: fakeGh({ accounts: [], repos: {} }).runner }), { result: "no_account_can_deliver", accounts: [] })
+  assert.deepEqual(await chooseAccount({ store: STORE, runner: fakeGh({ accounts: [], repos: {} }).runner }), { result: "no_account_found", accounts: [] })
   assert.deepEqual(await chooseAccount({ store: STORE, runner: async () => ({ code: null, spawnError: "ENOENT", stdout: "", stderr: "" }) }), { result: "gh_missing" })
 })
 
@@ -154,6 +154,11 @@ test("a failed login is not signed in and cannot displace a working push route",
   assert.ok(!gh.calls.some(({ args }) => args.includes("missing")))
 })
 
+test("account names that resemble network errors do not hide a verified route", async () => {
+  const gh = fakeGh({ accounts: [{ login: "network-bot", active: true }], repos: { "network-bot": PUBLIC_PUSH } })
+  assert.equal((await chooseAccount({ store: STORE, runner: gh.runner })).account, "network-bot")
+})
+
 test("an interrupted account search retains a refused token from an earlier request", async () => {
   for (const [status, result] of [[429, "rate_limited"], [500, "unexpected"], [0, "deadline"]]) {
     let time = 0
@@ -174,7 +179,7 @@ test("gh failures while choosing are one stable result each", async () => {
   assert.deepEqual(await chooseAccount({ store: STORE, runner: failing((args) => (args[0] === "api" ? { code: 1, stdout: "", stderr: "gh: Server Error (HTTP 500)\n" } : undefined)) }), { result: "unexpected" })
   assert.deepEqual(await chooseAccount({ store: STORE, runner: failing((args) => (args[0] === "--version" ? { code: 0, stdout: "gh version 2.20.0 (2022-11-01)\n", stderr: "" } : undefined)) }), { result: "gh_too_old" })
   assert.deepEqual(await chooseAccount({ store: STORE, runner: failing((args) => (args[1] === "status" ? { code: 0, stdout: Symbol("not text"), stderr: "" } : undefined)) }), { result: "unexpected" })
-  assert.deepEqual(await chooseAccount({ store: STORE, runner: failing((args) => (args[1] === "status" ? { code: 0 } : undefined)) }), { result: "no_account_can_deliver", accounts: [] })
+  assert.deepEqual(await chooseAccount({ store: STORE, runner: failing((args) => (args[1] === "status" ? { code: 0 } : undefined)) }), { result: "no_account_found", accounts: [] })
   await assert.rejects(chooseAccount({ store: "not a store", runner: base.runner }), /Pass store as <owner>\/<repo>/u)
 })
 
