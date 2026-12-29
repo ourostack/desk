@@ -27,7 +27,7 @@ import { isLiveCardPath } from "../desk/card-commit-guard.js"
 import { commitHashAnswer, headSha } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
 import { parseMarkdownText } from "../util/fm.js"
-import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, indexEntries, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, indexEntries, headOf, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
 import { beforeWrite } from "../util/newer-text.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { operationAnswer } from "../util/cas-commit.js"
@@ -649,6 +649,9 @@ function commitTidy({ deskRoot, paths, message, spawnGit }) {
     if (!staged.ok) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), staged.stderr) }
   }
   const listed = new Set(rels)
+  // Read before the staged files, so a commit that lands after them is seen and never undone.
+  const head = headOf(deskRoot, spawnGit)
+  if (head === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not read HEAD") }
   const everything = stagedChanges(deskRoot, [], spawnGit)
   if (everything === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not list the staged changes: its call failed or was cut off") }
   for (const change of everything) {
@@ -665,7 +668,7 @@ function commitTidy({ deskRoot, paths, message, spawnGit }) {
     throw Object.assign(new Error("desk_save: Unstage and restore the card, then pass only the moved cards: a task card in `paths` is not a regular file (a link, for example); unstage and restore it, then pass only the moved cards"), { code: "desk_save_a_task_card_in_paths" })
   }
   const cards = savedCards(deskRoot, changes, spawnGit)
-  const committed = commitIndexPaths(deskRoot, rels, entries, tidyTrailer(message), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS })
+  const committed = commitIndexPaths(deskRoot, rels, entries, tidyTrailer(message), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
   if (!committed.ok) return commitNotMade(commitFailure({ root: deskRoot, paths: rels, message: tidyTrailer(message), committed }))
   return { status: "committed", ...cards }
 }

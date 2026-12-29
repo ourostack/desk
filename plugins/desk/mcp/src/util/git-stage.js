@@ -258,8 +258,8 @@ export function stagedChanges(root, relPaths, spawnGit) {
 }
 
 /**
- * What is staged at `relPaths`, all read together so an exclusion applies to every one of them: `[{ path, entry }]`, with `path` from the repository's
- * top and `entry` as `mode sha`, or `""` for a deletion. A rename is its deletion and its addition. Null when Git fails.
+ * What is staged at `relPaths`, all read together so an exclusion applies to every one of them: `[{ path, entry, from }]`, with `path` from the
+ * repository's top, `entry` as `mode sha`, or `""` for a deletion, and `from` what HEAD holds there, in the same form. A rename is its deletion and its addition. Null when Git fails.
  */
 export function stagedEntries(root, relPaths, spawnGit) {
   const result = run(spawnGit, root, ["diff", "--cached", "--no-relative", "--raw", "--no-abbrev", "--no-renames", "-z", "--", ...relPaths])
@@ -267,8 +267,8 @@ export function stagedEntries(root, relPaths, spawnGit) {
   const fields = result.stdout.split("\0")
   const entries = []
   for (let i = 0; i + 1 < fields.length; i += 2) {
-    const [, mode, , sha, status] = fields[i].split(" ")
-    entries.push({ path: fields[i + 1], entry: status === "D" ? "" : `${mode} ${sha}` })
+    const [oldMode, mode, oldSha, sha, status] = fields[i].split(" ")
+    entries.push({ path: fields[i + 1], entry: status === "D" ? "" : `${mode} ${sha}`, from: status === "A" ? "" : `${oldMode.slice(1)} ${oldSha}` })
   }
   return entries
 }
@@ -318,7 +318,7 @@ export function setIndexEntries(root, entries, spawnGit) {
 const READBACK_LIMIT = 50
 
 /** HEAD's full hash, `""` for an unborn branch, or null when Git cannot say. A read; `run`'s timeout and lock retries apply. */
-function headOf(root, spawnGit) {
+export function headOf(root, spawnGit) {
   const result = run(spawnGit, root, ["rev-parse", "--verify", "-q", "HEAD"])
   if (result?.error) return null
   if (result?.status === 0) return String(result.stdout).trim()
@@ -599,7 +599,7 @@ const plainRelative = (p) => !path.isAbsolute(p) && path.posix.normalize(p) === 
  * that runs past `GIT_TIMEOUT_MS` (a hung commit hook, most often) is killed
  * and reported as `{ ok: false, stderr: "timeout" }`. `keepNewer` names the cards whose newer published version is kept (`publishCardCommit`).
  * `saves`, from a caller whose `relPaths` can hold folders and patterns, is the files it found staged there: `{ files, staged, listing, folders }`, with `files` relative to `root` and `listing` every path the caller gave,
- * in the order of `staged` (`stagedEntries`). Exactly those are committed, and nothing is when the index no longer holds one of them as read. `folders` is
+ * in the order of `staged` (`stagedEntries`). Exactly those are committed, and nothing is when the index or HEAD no longer holds one of them as read. `folders` is
  * where a publication may put a log that only the default branch has.
  */
 export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { keepLocal = false, keepNewer = [], again = 0, saves = null } = {}) {
@@ -625,14 +625,22 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
     const now = new Map(entries.map((entry) => [entry.path, `${entry.mode} ${entry.sha}`]))
     const moved = saves.files.filter((file, i) => (now.get(file) ?? "") !== saves.staged[i].entry)
     if (moved.length > 0) return { ok: false, stderr: `another Git process changed what is staged for ${moved.join(", ")} while Desk was saving; save again`, readback: "absent" }
+    // A commit made from another checkout leaves this index as it was, so only what HEAD holds shows it. `before` is read first: a commit after this check is caught when the branch is moved.
+    const held = stagedEntries(root, specs, spawnGit)
+    if (held === null) return { ok: false, stderr: "git could not list the staged changes: its call failed or was cut off", readback: "absent" }
+    const read = new Map(saves.staged.map((change) => [change.path, change.from]))
+    const theirs = held.filter((change) => read.get(change.path) !== change.from).map((change) => change.path)
+    if (theirs.length > 0) return { ok: false, stderr: `another commit changed ${theirs.join(", ")} while Desk was saving, so nothing was committed; read that commit with \`git log -p -1 -- <file>\`, put its change into yours, then save again`, readback: "absent" }
   }
   const expected = capturedPaths(root, specs, spawnGit, entries)
   // A real run whose paths are staged and clean commits on a private index with the post-commit hook (Git LFS's whole-tree walk) detached, so a save on a big repository returns at once.
   if (spawnGit === spawnSync && expected !== null && relPaths.every(plainRelative)) {
-    // Only when every path is one file the index holds: a folder or a deletion keeps the commit it always had.
-    if (entries !== null && relPaths.every((p) => entries.some((entry) => entry.path === p))) {
+    // Only when every path is one file: `saves.files` names each file, deleted ones too. Any other path the index doesn't hold can be a folder, which keeps the commit it always had.
+    if (entries !== null && (relPaths === saves?.files || relPaths.every((p) => entries.some((entry) => entry.path === p)))) {
       const answer = commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: before })
-      return answer.overtaken && again < QUALIFY_AGAIN ? commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1, saves }) : answer
+      // Read again only when the other writer's change is in this index too. The same entries on their commit would undo it.
+      const reread = answer.overtaken && again < QUALIFY_AGAIN ? indexEntries(root, specs, spawnGit) : null
+      return reread !== null && !sameEntries(entryLines(reread), entryLines(entries)) ? commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1, saves }) : answer
     }
   }
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) prints a note on a commit that changes a task card unless Desk is the one committing:
