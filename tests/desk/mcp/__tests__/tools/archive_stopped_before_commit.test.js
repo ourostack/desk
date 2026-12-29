@@ -815,3 +815,14 @@ test("#4056: the text of a card linked to a file outside its folder stays out of
   assert.match(git(f.root,"show","HEAD:t/shared.md"),/^status: processing$/mu)
   assert.match(readFileSync(shared,"utf8"),/^status: cancelled$/mu)
 })
+
+test("#4143: a card somebody committed on its own after the archive wrote it, and Desk then changed back, is finished",() => reasoned(async ({f,extra,A,B,says}) => {
+  B()
+  await archiveWhileLocked(f,extra)
+  git(f.root,"add","--",`${destination}/task.md`)
+  git(f.root,"commit","-qm","the card alone","--",`${destination}/task.md`)
+  A()
+  await archiveWhileLocked(f,extra)
+  assert.equal(says(),"desk_not_private")
+  await assertFinished(f,extra)
+}))

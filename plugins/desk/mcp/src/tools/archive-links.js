@@ -287,6 +287,8 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
   const old = new Map(), once = [...planned.not_rewritten]
   const trackRel = `${track}/track.md`, trackText = await fs.readFile(trackFile, "utf8").catch(() => "")
   const outside = [...plan.inbound, { file: trackFile, rel: trackRel, before: trackText, ...rewrite(trackText, trackRel) }]
+  // Said first, so a reason found below replaces it.
+  if (archive.stopped) for (const file of archive.waiting) old.set(deskPath(effectiveRoot, file), UNCOMMITTED)
   for (const { file, rel, before: held, rewritten, unresolved } of outside) {
     const now = held.toString("utf8"), links = !rel.endsWith(".md") || rewrite(now, rel, false).rewritten > 0
     if (!archive.stopped) {
@@ -298,10 +300,6 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
     if (before !== null && leftOld({ before, now, after: after(before, rel), rel })) old.set(rel, STILL_OLD)
     else if (rewritten > 0 && links) once.push({ file: rel, reason: NEW_OLD_LINK })
     for (const miss of unresolved) once.push({ file: rel, ...miss })
-  }
-  if (archive.stopped) for (const file of archive.waiting) {
-    const rel = deskPath(effectiveRoot, file)
-    if (!old.has(rel)) old.set(rel, UNCOMMITTED)
   }
   for (const name of plan.outbound) {
     const rel = `${destinationPrefix}/${name}`, file = path.join(archiveDir, name)
