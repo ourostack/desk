@@ -197,6 +197,8 @@ test("a list reached through a link to Desk's state folder opens by either path"
 
 test("a path outside Desk's folder is refused without asking the disk about it", async (t) => {
   const { opensToolList } = createRequire(import.meta.url)(path.join(plugin, "hooks", "lib", "claude-tool-updates.cjs"))
+  // Without Desk's own folder, looking for it fails first and the path is never reached.
+  mkdirSync(path.join(resolveDeskStateDir(), "claude-tools"), { recursive: true })
   const asked = []
   for (const name of ["lstatSync", "statSync", "readFileSync", "existsSync"]) {
     const real = fs[name]
