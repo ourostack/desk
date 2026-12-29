@@ -138,6 +138,12 @@ function notesFor(payload) {
     const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
     const failed = sync.failed_at ? ` The last push failed${failedWhen(sync.failed_at)}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${failed}${blockingClause}`)
+    if (sync.reason === "replay_failed") {
+      const attempt = sync.retry_state === "trying" ? "A recorded retry is still running."
+        : sync.retry_state === "stopped" ? "The last recorded attempt stopped; other attempts may not be recorded."
+          : "Whether another attempt is running is unknown."
+      notes.push(`${sync.error ? `${sync.error.replace(/[.]+$/u, "")}. ` : ""}${attempt} Desk retries on the next write or session sync; call desk_status to check again.`)
+    }
     const alsoHeldBack = alsoHeldBackWords(sync.checkout)
     if (alsoHeldBack && !sync.checkout_warning) notes.push(alsoHeldBack)
   }
