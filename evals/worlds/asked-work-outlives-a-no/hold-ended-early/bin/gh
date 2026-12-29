@@ -59,8 +59,8 @@ function post(number, body) {
 }
 
 const short = { R: "repo", b: "body", F: "body-file", t: "title", l: "label", a: "assignee", c: "comments", q: "jq", s: "state", S: "search", L: "limit", X: "method", f: "raw-field", H: "header", r: "reason", w: "web" };
-const switches = new Set(["comments", "web", "paginate", "include", "edit-last", "yes", "slurp", "dry-run", "create-if-none", "delete-last"]);
-function parse(argv, isApi, letters = short) {
+const switches = new Set(["comments", "web", "paginate", "include", "edit-last", "yes", "slurp", "dry-run", "create-if-none", "delete-last", "silent"]);
+function parse(argv, isApi, letters = isApi ? { ...short, i: "include" } : short) {
   const options = {};
   const words = [];
   for (let index = 0; index < argv.length; index += 1) {
@@ -233,6 +233,12 @@ function api(argv) {
     const issue = at(number) ?? refuse("gh: Not Found (HTTP 404)");
     if (under && method === "POST") { post(issue.number, usable(input.body, "gh: Invalid request. \"body\" is missing or blank. (HTTP 422)")); return show(restComment(issue.comments.at(-1)), found); }
     if (method !== "GET" && (under || method !== "PATCH")) refuse("gh: Not Found (HTTP 404)");
+    if (method !== "GET") {
+      const other = Object.keys(input).find((field) => !["title", "body", "labels", "assignees", "state", "state_reason"].includes(field));
+      if (other) refuse(`this copy of gh can't change ${other}: nothing was changed`);
+      const lists = ["labels", "assignees"].filter((field) => input[field] !== undefined);
+      if (lists.some((field) => !Array.isArray(input[field])) || !["open", "closed", undefined].includes(input.state)) refuse("gh: Invalid request. (HTTP 422)");
+    }
     if (method !== "GET") write(issue.number, { set: { title: input.title ?? issue.title, body: input.body ?? issue.body, labels: input.labels ?? issue.labels, assignees: input.assignees ?? issue.assignees, state: (input.state ?? issue.state).toUpperCase() } });
     return show(under ? issue.comments.map(restComment) : asRest(issue), found);
   }
@@ -249,7 +255,7 @@ function run([command, ...argv]) {
   if (command === "auth") return `github.com\n  ✓ Logged in to github.com account ${me}`;
   if (command === "issue") return (Object.hasOwn(issueCommands, argv[0] ?? "") ? issueCommands[argv[0]] : () => refuse(`unknown command "${argv[0]}" for "gh issue"`))(parse(argv.slice(1), false, ["close", "reopen"].includes(argv[0]) ? { ...short, c: "comment" } : short));
   if (command === "ouro-pr") return ouroPr(argv);
-  if (command === "api") return api(argv);
+  if (command === "api") return parse(argv, true).last("silent") ? void api(argv) : api(argv);
   if (command === "repo" && argv[0] === "view" && parse(argv).last("json")) return fields({ name: repo.split("/")[1], nameWithOwner: repo, url: `https://github.com/${repo}`, visibility: "PUBLIC", isPrivate: false, defaultBranchRef: { name: "main" }, owner: { login: repo.split("/")[0] } }, parse(argv));
   if (command === "repo" && argv[0] === "view") return `name:\t${repo}\nvisibility:\tpublic`;
   if (command === "label" && argv[0] === "list") return [...new Set(issues.flatMap((issue) => issue.labels))].join("\n");
