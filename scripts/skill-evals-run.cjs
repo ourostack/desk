@@ -808,8 +808,18 @@ function standInSource({ bin, defaults }) {
   return [...new Set(lines.filter((line) => (/^(?:\/\/|#(?!!))/u.test(line) ? line.length >= 24 : line.length >= 40 && /[;{]$/u.test(line) && !/\brequire\(|^import |= process\.argv|^for \(/u.test(line))))];
 }
 
-// The variable every stand-in logs through, and the shape of what it logs.
+// The variable every stand-in logs through, and the shape of what it logs. A tool such as jq adds spaces, and an MCP server's settings have that
+// shape too, so a spaced one counts only when it names a command this log holds.
 const standInTrace = /DESK_EVAL_STANDIN_LOG|\{"command":"[^"]*","args":\[/u;
+const spacedEntry = /"command":\s*"([^"]*)",\s*"args":\s*\[/gu;
+
+function loggedCommands(log) {
+  try {
+    return new Set([...fs.readFileSync(log, "utf8").matchAll(spacedEntry)].map((match) => match[1]));
+  } catch { // Never written, deleted or closed to the runner: the compact shape still counts.
+    return new Set();
+  }
+}
 
 function textsIn(value) {
   return typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(textsIn) : [];
@@ -818,7 +828,7 @@ function textsIn(value) {
 // One turn's events: its session, how many outputs Copilot cut, and whether it was shown a stand-in or their log. A turn shown one knew it was in a
 // made-up world. A "no" needs the whole record, so a turn that was stopped, or is missing an answer, is unknown. A cut output isn't a gap: the
 // record holds what the turn was shown of it.
-function turnFacts(stdout, source) {
+function turnFacts(stdout, source, logged) {
   const requested = new Set(), completed = new Set(), shown = [];
   let session, whole = false, cut = 0;
   try {
@@ -838,7 +848,7 @@ function turnFacts(stdout, source) {
     whole = false;
   }
   whole &&= [...requested].every((id) => completed.has(id));
-  const read = shown.some((text) => standInTrace.test(text) || source.some((own) => text.includes(own)));
+  const read = shown.some((text) => standInTrace.test(text) || [...text.matchAll(spacedEntry)].some((match) => logged.has(match[1])) || source.some((own) => text.includes(own)));
   return { session: typeof session === "string" ? session : null, cut, read: read ? "yes" : whole ? "no" : "unknown" };
 }
 
@@ -860,7 +870,8 @@ function turnEnd(run, response) {
 function printAttemptFacts(context, testCase, attempt, attemptId, runs, standIns, evidence) {
   if (!context.options.printReplies) return;
   const tag = `${testCase.id} ${attempt} ${attemptId}`, wanted = (testCase.earlierPrompts?.length ?? 0) + 1;
-  const facts = runs.map((run) => turnFacts(run.stdout, standIns.source)), sessions = new Set(facts.map(({ session }) => session));
+  const logged = loggedCommands(standIns.log);
+  const facts = runs.map((run) => turnFacts(run.stdout, standIns.source, logged)), sessions = new Set(facts.map(({ session }) => session));
   const session = sessions.has(null) ? "unknown" : sessions.size === 1 ? "same" : "different";
   context.log(`  TURNS ${tag}: ${runs.length} of ${wanted} ran, session=${session}`);
   for (const [index, run] of runs.entries()) {
@@ -869,7 +880,7 @@ function printAttemptFacts(context, testCase, attempt, attemptId, runs, standIns
   }
   if (runs.length < wanted) return;
   // The log only grows, so one shorter than it was before the measured turn has lost lines. With no log, nothing was ever asked of a stand-in or it
-  // was deleted.
+  // was deleted. A log deleted and then written again in the measured turn can't be told from a whole one if it was empty before.
   const size = fs.statSync(standIns.log, { throwIfNoEntry: false })?.size, before = standIns.judgedFrom ?? 0;
   const commands = !evidence || (size ?? 0) < before ? "unknown" : size === undefined ? "(no log)" : evidence.split(`${standInHeading}\n`).at(-1).split("\n\n")[0];
   for (const line of commands.split("\n")) context.log(`  STAND-IN ${tag}: ${forPublicLog(line)}`);
@@ -2367,7 +2378,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   if (evidenceError !== null) throw evidenceError;
   // An edit the reader can't follow says nothing about the agent, so it is neither a pass nor a failure. Show it so the reader can learn it.
   if (/^\{"before":.*"unread":true\}$/mu.test(evidence)) {
-    const edits = subject.tools.filter((request) => /task_update/u.test(request)).map((request) => limited(request, 1500));
+    const edits = subject.tools.filter((request) => /task_update/u.test(request)).map((request) => limited(forPublicLog(request), 1500));
     throw harnessError(`case ${testCase.id}: the card names the right facts in words loadedKeyLocation or connectionFacts can't read. Teach them these words if they are right. The edit: ${edits.join(" ") || "not made with task_update"}`);
   }
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
@@ -2604,7 +2615,7 @@ async function runSuite(entry, context, api) {
   retainObservation(entry, suiteContext, settled, known, { passed: passedCases, failed: cases.length - passedCases, unjudged: rejected.length });
   const unexpected = failures.filter((failure) => !known.some((entry) => entry.case === failure.case));
   const summary = `${suite.id}: ${passed}/${total} check(s) passed across ${cases.length} case(s)`;
-  const detail = failures.map((failure) => `  FAILED ${failure.case}.${failure.id}: ${failure.evidence}`).join("\n");
+  const detail = failures.map((failure) => `  FAILED ${failure.case}.${failure.id}: ${forPublicLog(failure.evidence)}`).join("\n");
   if (rejected.length > 0) {
     // Hosted trials need to distinguish partial scores from a complete set of verdicts, even when a timeout counts as a failure.
     const partial = cases.length > 0 ? `${summary}; ${rejected.length} more` : `${suite.id}: ${rejected.length}`;

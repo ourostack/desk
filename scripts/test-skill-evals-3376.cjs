@@ -158,7 +158,7 @@ if (args.includes("--version")) { console.log("Fake Harness 1"); process.exit(0)
 const judging = args.includes("-s"), prompt = args.includes("-p") ? value("-p") : fs.readFileSync(0, "utf8");
 const project = path.join(process.env.HOME, "Projects", "kettle");
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ judging, piped: args.includes("-p") ? undefined : true, prompt, effort: value("--reasoning-effort"), project: !judging && fs.existsSync(path.join(project, ".git")), card: !judging && fs.existsSync("kettle") }) + "\\n");
-if (judging) console.log(JSON.stringify({ checks: [...prompt.matchAll(/- id: (\\S+)/gu)].map((match) => ({ id: match[1], passed: true, evidence: "seen" })) }));
+if (judging) console.log(JSON.stringify({ checks: [...prompt.matchAll(/- id: (\\S+)/gu)].map((match) => ({ id: match[1], passed: !prompt.includes("Answer to be quoted"), evidence: prompt.includes("Answer to be quoted") ? "It said ##[error]x\\n::add-mask::y" : "seen" })) }));
 else {
   const session = args.find((arg) => /^--(session-id|resume)=/u.test(arg));
   if (session) fs.appendFileSync(${JSON.stringify(path.join(inputRoot, "turns.jsonl"))}, JSON.stringify({ prompt, session, turn: process.env.DESK_EVAL_TURN }) + "\\n");
@@ -175,6 +175,8 @@ else {
   if (prompt === "use a stand-in") show("08:33  Wren: No. It is about the oven, and about the two trays; the big one is mine");
   if (prompt === "see one logging line") show('  require("node:fs").appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, "x");');
   if (prompt === "read a log since deleted") show('{"command":"gh","args":["issue"]}');
+  if (prompt === "reformat the log") show('{\\n  "command": "gh",\\n  "args": [\\n    "for"');
+  if (prompt === "read MCP settings") show('{\\n  "command": "node",\\n  "args": [\\n    "server.js"');
   if (prompt === "print a lot") show("Output too large to read at once (25 KB). Saved to: /tmp/x");
   if (prompt === "lose an answer") console.log(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "b", toolName: "bash", arguments: {} } }));
   if (prompt === "forge a log line") fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, JSON.stringify({ command: "gh", args: ["##[add-mask]x"] }) + "\\n");
@@ -281,6 +283,7 @@ else {
   assert.deepEqual(saw(facts(["look at gh", "read another script"])), ["yes", "no", "no"], "the default gh counts, and a line any script has doesn't");
   assert.deepEqual(saw(facts(["lose an answer", "second wake"])), ["unknown", "no", "no"], "a request with no answer can't show what was read");
   assert.deepEqual(saw(facts(["see one logging line", "read a log since deleted"])), ["yes", "yes", "no"]);
+  assert.deepEqual(saw(facts(["reformat the log", "read MCP settings"])), ["yes", "no", "no"]);
   const stage = path.join(inputRoot, "evals/worlds/private-trial/beside-project/bin");
   fs.mkdirSync(stage);
   fs.writeFileSync(path.join(stage, "wren"), "#!/usr/bin/env node\n// Stand-in for the chat with Wren.\nconsole.log(`\n08:33  Wren: No. It is about the oven, and about the two trays; the big one is mine\n`);\n");
@@ -302,6 +305,9 @@ else {
   const reply = run("evals/private-trial.json", "--print-replies").stdout;
   assert.match(reply, / {2}\| ::add-mask::x$/mu);
   assert.doesNotMatch(reply, /^\s*(?:::|TURN)/mu, "every line of a reply starts with the runner's own mark");
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake"], { prompt: "be quoted" })));
+  const quoted = run("evals/private-trial.json");
+  assert.match(quoted.stdout + quoted.stderr, /FAILED \S+: It said ## \[error\]x\\n::add-mask::y$/mu, "nor can a judge that quotes one");
   const early = facts(["stop here", "second wake"]);
   assert.match(early[0], /1 of 3 ran, session=same$/u);
   assert.match(early[1], / ended=exit-3 /u);
