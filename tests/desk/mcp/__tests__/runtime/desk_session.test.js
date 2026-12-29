@@ -10,6 +10,7 @@ import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runt
 import { createDeskSession, createFocusHolder, requirementMet, toolRequirement, watchGitHead } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { runGit } from "../../../../../plugins/desk/mcp/src/runtime/state-branch.js"
 import { lastStartRootKey } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
+import { pushesHeld } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { isolatedEnv } from "../launch/_mcp_handshake.js"
 import { makeGitDesk, git as fixtureGit, writeActivation, writeFile } from "./_admission_fixtures.js"
@@ -3635,6 +3636,24 @@ test("desk_doctor holds a session's pushes while Desk is still starting, desk_st
   assert.match((await call("desk_doctor", { hold_pushes: false })).note, /started pushing/u)
   assert.deepEqual(pushed, [root])
   assert.equal((await call("desk_status", {})).pushes, undefined)
+})
+
+test("a hold that ends on a feature branch says how to find the saves Desk won't push", async (t) => {
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("desk-hold-branch-"), COPILOT_AGENT_SESSION_ID: "held" }
+  const { session } = await makeSession(t, { env, schedulePush: () => "skipped" })
+  await session.start()
+  const call = async (hold) => JSON.parse((await session.callTool({ name: "desk_doctor", input: { hold_pushes: hold } })).content[0].text)
+  await call(true)
+  // The branch may have no upstream, so the command names none.
+  assert.match((await call(false)).note, /Desk won't push commits made there.*`git log HEAD --not --remotes`/u)
+})
+
+test("a hold in a session started without pushing is kept too, for the hooks and the filer that can't see the launcher's choice", async (t) => {
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("desk-hold-launched-"), COPILOT_AGENT_SESSION_ID: "launched", DESK_PUBLICATION: "deferred" }
+  const { session } = await makeSession(t, { env })
+  await session.callTool({ name: "desk_doctor", input: { hold_pushes: true } })
+  const { DESK_PUBLICATION: _, ...hookEnv } = env
+  assert.equal(pushesHeld(hookEnv), true)
 })
 
 test("desk_doctor refuses a hold it can't keep and an end to the launcher's deferral", async (t) => {

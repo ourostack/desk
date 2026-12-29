@@ -1425,8 +1425,11 @@ export function createDeskSession(deps) {
     const refused = (code, fix) => jsonResult({ status: "refused", code, fix }, true)
     if (isHosted(env)) return refused("hosted_pushes", "Save only what may be pushed: a hosted Desk keeps nothing except what it pushes.")
     if (launchedDeferred(env)) {
-      return hold ? jsonResult({ status: "ok", pushes: "held", note: "Desk was started without pushing, so this session's saves already stay on this machine." })
-        : refused("launcher_deferred", "Start Desk without `--publication deferred` to push: whoever started this session turned pushing off.")
+      if (!hold) return refused("launcher_deferred", "Start Desk without `--publication deferred` to push: whoever started this session turned pushing off.")
+      // The session's hooks and problem filer can't see the launcher's choice, so the hold is kept as well.
+      const kept = canHoldPushes(env)
+      if (kept) setPushHold(env, true)
+      return jsonResult({ status: "ok", pushes: "held", note: `Desk was started without pushing, so this session's saves already stay on this machine. ${kept ? "Desk files no problem reports either." : "Desk can still file a problem report on GitHub, because this host doesn't tell it which session this is."}` })
     }
     if (!canHoldPushes(env)) return refused("no_session_to_hold", "Make no Desk writes that must not be pushed: this host doesn't tell Desk which session it is, so it can't hold pushes. Starting Desk with `--publication deferred` can.")
     const was = pushesHeld(env)
@@ -1441,8 +1444,8 @@ export function createDeskSession(deps) {
     const push = root === undefined ? "not_ready" : await (deps.schedulePush ?? (await import("./sync-worker.js")).schedulePush)({ root, env })
     return jsonResult({ status: "ok", pushes: "on", note: push === "pending"
       ? "The hold is over. Desk started pushing the waiting saves in the background; desk_status shows any problem."
-      : push === "skipped" ? "The hold is over. This checkout is a linked worktree or on a feature branch, and Desk won't push commits made there during the hold: run `git log '@{upstream}..HEAD'` in the desk, and take any it lists to the default branch yourself."
-      : "The hold is over, but Desk started no push, so what waited is still only on this machine. Run `git log '@{upstream}..HEAD'` in the desk to see it." })
+      : push === "skipped" ? "The hold is over. This checkout is a linked worktree or on a feature branch, and Desk won't push commits made there during the hold: run `git log HEAD --not --remotes` in the desk, and take any Desk saves it lists to the default branch yourself."
+      : "The hold is over, but Desk started no push, so what waited is still only on this machine. Run `git log HEAD --not --remotes` in the desk to see it." })
   }
 
   async function deskDoctor(input, signal, release) {
