@@ -228,14 +228,14 @@ function fail(relPaths, what, cause, look, keep, readback = "absent") {
 // Said by a tool whose save took in another session's text, because the file now holds more than the caller wrote.
 function joinedAnswer({ joined, brought, over }, defaultBranch) {
   const notes = [...brought.values()].map(({ home, file, committed }) => `Read ${home} again before you edit it: it now also holds the entries ${defaultBranch} had in ${file}${committed ? ", and what this branch had already committed in it is published too" : ""}.`)
-  if (joined.size > 0) {
-    const quoted = (lines) => JSON.stringify(shown(lines.join("\n")))
-    const replaced = [...over.values()].map(({ file, commit, lines, removed }) => {
-      const change = [lines.length > 0 && `added ${quoted(lines)}`, removed.length > 0 && `took out ${quoted(removed)}`].filter(Boolean).join(" and ")
-      return `In ${file}, this branch had ${change}, and ${defaultBranch} reads differently there, so ${defaultBranch}'s text was kept. If the branch's text should stand, put it back and save again: \`git show ${commit.slice(0, 12)}:${file}\` has it.`
-    })
-    notes.unshift(`Read ${[...joined].join(", ")} again before you edit it: another session had changed it on ${defaultBranch}, so Desk ${over.size === 0 ? "kept both changes and saved them together" : "saved this together with that text"}.`, ...replaced)
-  }
+  const quoted = (lines) => JSON.stringify(shown(lines.join("\n")))
+  const replaced = [...over.values()].map(({ file, commit, lines, removed }) => {
+    const change = [lines.length > 0 && `added ${quoted(lines)}`, removed.length > 0 && `took out ${quoted(removed)}`].filter(Boolean).join(" and ")
+    const at = `${commit.slice(0, 12)}:${file}`.replaceAll("'", "'\\''")
+    return `In ${file}, this branch had ${change}, and ${defaultBranch} reads differently there, so ${defaultBranch}'s text was kept. If the branch's text should stand, copy only that part from \`git show '${at}'\` into the file as it is now, and save again.`
+  })
+  if (joined.size > 0) notes.unshift(`Read ${[...joined].join(", ")} again before you edit it: another session had changed it on ${defaultBranch}, so Desk ${over.size === 0 ? "kept both changes and saved them together" : "saved this together with that text"}.`)
+  notes.push(...replaced)
   return notes.length === 0 ? {} : { merge_note: notes.join(" ") }
 }
 

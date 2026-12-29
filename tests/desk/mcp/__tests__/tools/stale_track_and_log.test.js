@@ -749,15 +749,13 @@ const inTurn = async ({ mine, other, theirs }, steps, seconds = steps.map((_, i)
   }
 }
 // The save is published with main's text, and the answer names the branch's edit and the commit that has it.
-const saysWhatItReplaced = ({ answer, says, mine, head, file, saved, wanted }) => {
+const saysWhatItReplaced = ({ answer, says, head, file, saved, wanted }) => {
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   assert.equal(saved.replace(/\n{2,}/gu, "\n\n").trimEnd(), wanted.replace(/\n{2,}/gu, "\n\n").trimEnd())
   assert.match(answer.merge_note, says)
   assert.match(answer.merge_note, /main's text was kept/u)
   assert.doesNotMatch(answer.merge_note, /kept both changes/u)
-  const command = `git show ${head.slice(0, 12)}:${file}`
-  assert.ok(answer.merge_note.includes(command), answer.merge_note)
-  assert.equal(git(mine, "show", `${head}:${file}`), git(mine, ...command.split(" ").slice(1)))
+  assert.ok(answer.merge_note.includes(`copy only that part from \`git show '${head.slice(0, 12)}:${file}'\` into the file as it is now`), answer.merge_note)
 }
 const LONG = "Published words. ".repeat(30).trim()
 for (const [what, track, steps, seconds, says] of [
@@ -773,6 +771,14 @@ for (const [what, track, steps, seconds, says] of [
   ["main adds the words under a different new bold label", inOrder("Intro."), [
     [(text) => text.replace("Intro.", "Intro.\n\n**Risks**\n\nNone yet."), "mine"],
     [(text) => text.replace("Intro.", "Intro.\n\n**Risks**\n\nFixed.\n\n**Asks**\n\nNone yet."), "theirs"],
+  ], undefined, /None yet\./u],
+  ["main adds the words under a different new bold label with a colon after it", inOrder("Intro."), [
+    [(text) => text.replace("Intro.", "Intro.\n\n**Risks**:\n\nNone yet."), "mine"],
+    [(text) => text.replace("Intro.", "Intro.\n\n**Risks**:\n\nFixed.\n\n**Asks**:\n\nNone yet."), "theirs"],
+  ], undefined, /None yet\./u],
+  ["main adds the words inside a different new list item", inOrder("Intro."), [
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n\n  None yet."), "mine"],
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n\n  Fixed.\n\n- Asks\n\n  None yet."), "theirs"],
   ], undefined, /None yet\./u],
   ["main adds the words under a different new list item", inOrder("Intro."), [
     [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n  - None yet."), "mine"],
@@ -803,7 +809,7 @@ for (const [what, track, steps, seconds, says] of [
   const head = git(mine, "rev-parse", "HEAD").trim()
   const answer = await again(mine, TRACK)
   // Git's history is the same as after an ordinary published edit here, so the save goes through and names what it replaced.
-  if (what.includes("Git second") || what.includes("rewords")) return saysWhatItReplaced({ answer, says, mine, head, file: TRACK, saved: main(TRACK), wanted: before.replace("Why it exists.", "Saved later.") })
+  if (what.includes("Git second") || what.includes("rewords")) return saysWhatItReplaced({ answer, says, head, file: TRACK, saved: main(TRACK), wanted: before.replace("Why it exists.", "Saved later.") })
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
   assert.match(answer.commit.reason, says)
   assert.equal(git(origin, "rev-parse", "main"), tip)
@@ -830,6 +836,7 @@ for (const [what, ours, theirs] of [
   ["a nested list", "Intro.\n\n- Risks\n  - None yet.", "Intro.\n\n- Risks\n  - None yet.\n- Asks\n  - Help."],
   ["a bold label after another", "Intro.\n\n**Risks**\n\nNone yet.", "Intro.\n\n**Other**\n\nHelp.\n\n**Risks**\n\nNone yet."],
   ["a nested list after another", "Intro.\n\n- Risks\n  - None yet.", "Intro.\n\n- Other\n  - Help.\n- Risks\n  - None yet."],
+  ["a paragraph after an unrelated list", "Intro.\n\nNone yet.", "Intro.\n\n- Check alarms\n\nNone yet."],
   ["a tab-indented list after another", "Intro.\n\n- Risks\n\t- None yet.", "Intro.\n\n- Other\n\t- Help.\n- Risks\n\t- None yet."],
 ]) test(`a branch can save after main took in ${what} and added another`, async () => {
   const { mine, theirs: editMain, main } = await fixture({ track: inOrder("Intro.") })
@@ -846,12 +853,52 @@ for (const [what, ours, theirs] of [
 test("a branch can save after main took in its replacement and added a separate note", async () => {
   const { mine, theirs, main } = await fixture()
   await commitOwn(mine, TRACK, (text) => text.replace("First note.", "Ask Lee."))
-  await theirs(TRACK, (text) => text.replace("First note.", "First note, theirs.\n\nAsk Lee."))
+  await theirs(TRACK, (text) => text.replace("First note.", "Ask Lee.\n\nTheir own note."))
   const wanted = main(TRACK).replace("Why it exists.", "Saved later.")
   await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later."))
   const answer = await again(mine, TRACK)
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   assert.equal(main(TRACK).trimEnd(), wanted.trimEnd())
+  assert.match(answer.merge_note, /kept both changes/u)
+})
+
+const RISK = (text) => text.replace("Intro.", "Intro.\n\nBranch risk.")
+const ASK = (text) => text.replace("Ask intro.", "Ask intro.\n\nBranch ask.")
+for (const [what, last, names, omits] of [
+  ["both of the branch's edits, made in two commits", (text) => text.replace("\n\nBranch risk.", "").replace("\n\nBranch ask.", ""), /added "## Risks\\nBranch risk\.\\n## Asks\\nBranch ask\."/u, /took out/u],
+  ["the first of the branch's two edits", (text) => text.replace("\n\nBranch risk.", ""), /added "## Risks\\nBranch risk\."/u, /Branch ask/u],
+]) test(`a save names what it replaced when main took in and then took out ${what}`, async () => {
+  const checkouts = await fixture({ track: RISKS })
+  const { mine, main } = checkouts
+  await inTurn(checkouts, [[RISK, "mine"], [ASK, "mine"], [(text) => ASK(RISK(text)), "theirs"], [last, "theirs"]])
+  const wanted = main(TRACK).replace("Why it exists.", "Saved later.")
+  await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later."))
+  const answer = await again(mine, TRACK)
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(main(TRACK).trimEnd(), wanted.trimEnd())
+  assert.match(answer.merge_note, names)
+  assert.doesNotMatch(answer.merge_note, omits)
+})
+
+test("a save names what it replaced in a log that is joined where its task moves", async () => {
+  const { mine, theirs, main } = await fixture()
+  const without = (text) => text.replace(entry(1, "Seed entry"), "")
+  const own = entry(2, "Private entry")
+  await theirs(LOG, without)
+  await commitOwn(mine, LOG, (text) => without(text) + own)
+  await log(mine, "Entry A")
+  assert.equal(commitWaitingLogs(mine), "committed")
+  await theirs(LOG, (text) => text + own)
+  await theirs(LOG, (text) => text.replace(HEADER, HEADER + entry(1, "Seed entry")))
+  await fs.mkdir(path.join(mine, "track/result"))
+  taskMoves(mine)
+  // With this much added, Git doesn't see that the log moved too.
+  await fs.writeFile(path.join(mine, OTHER), (await fs.readFile(path.join(mine, LOG), "utf8")) + entry(5, manyLines))
+  await fs.rm(path.join(mine, LOG))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(main(OTHER), /Seed entry/u)
+  assert.match(answer.merge_note, /^Read track\/result\/log\.md again .*In track\/outcome\/log\.md, this branch had .*took out .*Seed entry.*main's text was kept/su)
 })
 
 for (const [what, steps] of [
@@ -877,7 +924,7 @@ for (const [what, steps] of [
   await fs.writeFile(path.join(mine, LOG), mineNow)
   const head = git(mine, "rev-parse", "HEAD").trim()
   const answer = await again(mine, LOG)
-  if (what.includes("reworded")) return saysWhatItReplaced({ answer, says: /took out ".*First note\./u, mine, head, file: LOG, saved: main(LOG), wanted: before + entry(3, "Saved later.") })
+  if (what.includes("reworded")) return saysWhatItReplaced({ answer, says: /took out ".*First note\./u, head, file: LOG, saved: main(LOG), wanted: before + entry(3, "Saved later.") })
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
   assert.match(answer.commit.reason, /First note\.|None yet\./u)
   assert.equal(git(origin, "rev-parse", "main"), tip)

@@ -241,11 +241,11 @@ function ownTextElsewhere({ git, scratch, file, head, main, entries, theirs, ful
 }
 
 const isHeading = (line) => /^#{1,6} /u.test(line)
+const indentOf = (line) => [.../^\s*/u.exec(line)[0]].reduce((column, char) => char === "\t" ? column + 4 - column % 4 : column + 1, 0)
 const placeLevel = (line) => {
   if (isHeading(line)) return -1
-  if (/^\s*(?:\*\*[^*]+\*\*|__[^_]+__)\s*$/u.test(line)) return 0
-  const list = /^(\s*)(?:[-+*]|\d+[.)])\s+/u.exec(line)
-  return list ? [...list[1]].reduce((column, char) => char === "\t" ? column + 4 - column % 4 : column + 1, 0) + 1 : null
+  if (/^\s*(?:\*\*[^*]+\*\*|__[^_]+__)\s*:?\s*$/u.test(line)) return 0
+  return /^\s*(?:[-+*]|\d+[.)])\s+/u.test(line) ? indentOf(line) + 1 : null
 }
 
 // Joins one place as `joinPlace` does, but only when `main` already has this side's change there: every line it added and none it took
@@ -258,9 +258,16 @@ function heldPlace(base, main, mine) {
   if (!needed.every((line) => there.includes(line)) || removed.some((line) => there.includes(line))) return null
   if (added.length === 0 && removed.length > 0 && !there.every((line) => old.includes(line))) return null
   const wanted = here.filter((line) => there.includes(line))
-  let [at, passed] = [0, null]
-  for (const line of there) {
+  let [at, passed, gap] = [0, null, false]
+  for (const line of main) {
+    if (line.trim() === "") {
+      gap = true
+      continue
+    }
     const level = placeLevel(line)
+    // After a blank line, a paragraph no further in than a list item is outside that list.
+    if (gap && level === null && passed > indentOf(line)) passed = null
+    gap = false
     if (line === wanted[at] && (passed === null || (level !== null && level <= passed))) [at, passed] = [at + 1, null]
     else if (level !== null) passed = Math.min(passed ?? Infinity, level)
   }
@@ -330,25 +337,38 @@ function lastPublished({ git, file, onto, fork, scratch }, before, newest) {
   return held
 }
 
-// What `head` added to `before` and what it took out, each part after the heading it is under.
-function changeIn({ git, scratch }, before, head) {
+// Each place where `head` differs from `before`: the lines it added and those it took out, after the heading they are under, and `without`,
+// which is `head` with only that place as it was.
+function placesIn({ git, scratch }, before, head) {
   const files = ["before", "head"].map((name) => path.join(scratch, name))
   for (const [i, text] of [before, head].entries()) writeFileSync(files[i], text, "latin1")
   const parts = git(["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "-U0", "--", ...files]).out.split(/^(?=@@ )/mu).slice(1)
-  const side = (sign, text) => parts.flatMap((part) => {
-    const lines = part.split("\n").filter((line) => line.startsWith(sign)).map((line) => line.slice(1)).filter((line) => line.trim() !== "" && !line.startsWith("updated:"))
+  const linesAt = (part, sign) => part.split("\n").filter((line) => line.startsWith(sign)).map((line) => line.slice(1))
+  const side = (part, sign, text) => {
+    const lines = linesAt(part, sign).filter((line) => line.trim() !== "" && !line.startsWith("updated:"))
     const start = Number(new RegExp(`^@@.*? [${sign}](\\d+)`, "u").exec(part)[1])
     const under = text.split("\n").slice(0, start - 1).filter(isHeading).slice(-1)
     return lines.length === 0 || isHeading(lines[0]) ? lines : [...under, ...lines]
+  }
+  return parts.map((part) => {
+    const without = head.split("\n")
+    const added = linesAt(part, "+").length
+    without.splice(Number(/ \+(\d+)/u.exec(part)[1]) - (added > 0 ? 1 : 0), added, ...linesAt(part, "-"))
+    return { lines: side(part, "+", head), removed: side(part, "-", before), without: without.join("\n") }
   })
-  return { lines: side("+", head), removed: side("-", before) }
+}
+
+// What `head` added to `before` and what it took out.
+function changeIn(tools, before, head) {
+  const places = placesIn(tools, before, head)
+  return { lines: places.flatMap(({ lines }) => lines), removed: places.flatMap(({ removed }) => removed) }
 }
 
 const NOTHING_UNDONE = { lines: [], removed: [], over: null }
 
 // What this branch committed to `file` after the default branch last took its changes in, when a save would undo any of that. Else
-// `over`: the branch's last change that `main` reads differently from, or null. Git's history can't say whether `main` took that change
-// in and moved on or never had it (#4196), so the save goes through and its answer names the change.
+// `over`: the branch's changes that `main` reads differently from, or null. Git's history can't say whether `main` took that change
+// in and moved on or never had it (#4196), so the save goes through and its answer names them.
 function undoneChange({ git, gitDir, file, onto, fork }, texts) {
   const [before, head, main, mine] = texts.map((text) => text.replaceAll("\r\n", "\n"))
   const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
@@ -375,8 +395,23 @@ function undoneChange({ git, gitDir, file, onto, fork }, texts) {
       const { text } = joinEdits({ base: version, main, mine: head, git, scratch, join: heldPlace })
       return text !== undefined && sameText(text, main)
     }
-    const changed = versions.findLast((version) => !keeps(version) && !has(version))
-    return changed === undefined ? NOTHING_UNDONE : { ...NOTHING_UNDONE, over: changeIn({ git, scratch }, changed, head) }
+    const answers = new Map()
+    const undoes = (version) => {
+      if (!answers.has(version)) answers.set(version, !keeps(version) && !has(version))
+      return answers.get(version)
+    }
+    // One save can undo what several commits did, so each place is asked about by itself. When only all of them together clash, all are named.
+    const over = { lines: [], removed: [] }
+    for (const version of versions.filter(undoes)) {
+      const places = placesIn({ git, scratch }, version, head)
+      const undone = places.filter(({ without }) => undoes(without))
+      for (const { lines, removed } of undone.length > 0 ? undone : places) {
+        if (lines.every((line) => over.lines.includes(line)) && removed.every((line) => over.removed.includes(line))) continue
+        over.lines.push(...lines)
+        over.removed.push(...removed)
+      }
+    }
+    return over.lines.length + over.removed.length === 0 ? NOTHING_UNDONE : { ...NOTHING_UNDONE, over }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
@@ -693,10 +728,11 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       // is that log's next version: the session took them out, or the card only looks like the one that moved.
       const before = bring && base ? entriesOf(texts[0].out) : null
       if (before && !(before.some((part) => part.startsWith("## ")) && before.every((part) => `\n${texts[2].out}`.includes(`\n${bare(part)}`)))) return { clash: { ...clash, target: file } }
+      let replaced = null
       if (head) {
-        const { lines, removed, over: replaced } = onlyOnBranch({ git, gitDir, spawnGit, top, file, onto, commit: from, head: base === head ? texts[0].out : git(["cat-file", "blob", head.sha]).out, main: texts[1].out, mine: texts[2].out })
+        const { lines, removed, over: named } = onlyOnBranch({ git, gitDir, spawnGit, top, file, onto, commit: from, head: base === head ? texts[0].out : git(["cat-file", "blob", head.sha]).out, main: texts[1].out, mine: texts[2].out })
         if (lines.length + removed.length > 0) return { clash: { ...clash, own: true, main: removed.join("\n"), mine: lines.join("\n") } }
-        if (replaced !== null) over.push({ file, commit: git(["rev-parse", "HEAD"]).out.trim(), ...replaced })
+        replaced = named
       }
       const sides = { base: texts[0].out, main: texts[1].out, mine: texts[2].out, git, scratch }
       const answer = path.posix.basename(file) === "log.md" ? joinLog(sides) : joinEdits(sides)
@@ -710,6 +746,7 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       const textIn = (commit) => git(["cat-file", "blob", `${commit}:${bring.home}`]).out
       const known = bring?.had && [texts[1].out, textIn(onto), textIn(git(["merge-base", "HEAD", onto]).out.trim())].join("\n")
       const committed = Boolean(bring?.had) && ownLines(textIn("HEAD"), known, texts[2].out, { among: tellingLines }).length > 0
+      if (replaced !== null && sha !== mine.sha) over.push({ file, commit: git(["rev-parse", "HEAD"]).out.trim(), ...replaced })
       if (bring && (sha !== mine.sha || committed)) brought.push({ home: bring.home, file, committed })
       else if (sha !== mine.sha) joined.push(target)
     }
