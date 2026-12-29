@@ -294,13 +294,15 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
     const pushTo = `refs/heads/${branch}`
     if (pushed.hookRefused && !hasStructuredAdmissionRefusal(fullStderr)) {
       throw Object.assign(new Error(`Run ${publicationRecovery(root)} --show-refusal to read what this checkout's own pre-push hook objects to: it refused the contribution branch push, and the upstream branch was not pushed.`), {
-        code: "pr_publication_hook_refused", pushRefused: true, hookRefused: true, pushStderr: "", pushCandidate: head, pushOnto: onto, pushTo,
+        code: "pr_publication_hook_refused", pushRefused: true, hookRefused: true, byHook: true, hookUnsure: pushed.hookUnsure, pushStderr: "", pushCandidate: head, pushOnto: onto, pushTo,
       })
     }
     const said = summarizePushFailure(fullStderr)
     throw Object.assign(new Error(`Push ${commandArgument(`${head}:refs/heads/${branch}`)} to ${commandArgument(upstream.remote)} yourself to read its admission diagnostic: the contribution branch push was ${pushed.status === null ? `cut off twice, the second time at its ${limit / 1000} s limit; a pre-push hook still running at the limit is the likely cause` : deterministicAdmissionRefusal ? "refused by its admission guard" : "refused by its hook or remote twice"}${said === "" ? "" : ` (${said})`}, and the upstream branch was not pushed.`), {
       code: "pr_publication_push_the_branch_with_the",
       pushRefused: pushed.status !== null,
+      byHook: pushed.hookRefused,
+      hookUnsure: pushed.hookUnsure,
       pushStderr: fullStderr,
       pushCandidate: head,
       pushOnto: onto,

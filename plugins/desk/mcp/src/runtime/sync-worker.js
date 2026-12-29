@@ -1792,7 +1792,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           const shown = showHookRefusal({ root, env, spawnGit, refusal: readSyncStatus({ root, env })?.hook_refusal })
           if (shown === null) return { result: "nothing_to_push", text: "sync-push.js: this branch has no upstream, so Desk pushes nothing from it and the pre-push hook has refused nothing." }
           const verdict = shown.hookRefused ? "the pre-push hook refused these saves" : shown.status === 0 ? "the pre-push hook accepts these saves now, so run this again without --show-refusal" : "Git stopped before or after the pre-push hook, so this is not the hook's refusal"
-          return { result: shown.hookRefused ? "refused" : shown.status === 0 ? "accepted" : "unknown", text: `sync-push.js: ${verdict}. Nothing was published.${shown.output === "" ? " It printed nothing." : `\n${redactCredentialLikeText(shown.output)}`}` }
+          return { result: shown.hookRefused ? "refused" : shown.status === 0 ? "accepted" : "unknown", text: `sync-push.js: ${verdict}. Nothing was published.${shown.output === "" ? " It printed nothing." : `\n${redactCredentialLikeText(shown.output)}`}${shown.needsUntracked ? "\nThe hook needs files Git doesn't track, so Desk could only ask it in this checkout, which lacks the remote's newest commits. If that is all it objects to, bring them in with git pull --rebase and run this again without --show-refusal." : ""}` }
         }
         const publishSaved = input["publish-saved"] !== undefined
         if (publishSaved || input["recover-publication"] !== undefined) {
@@ -2077,6 +2077,9 @@ export function deskPushNote(options) {
   return result
 }
 
+// Said of a refusal by this machine's hook: what the hook reads outside the checkout can change without Desk seeing it.
+const RETRIES_ON_CHANGE = "Desk tries again by itself when the remote or the waiting saves change, but may not notice another repair"
+
 function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, hasPendingLocal = false }) {
   try {
     const state = syncStatusState({ root, env })
@@ -2093,7 +2096,7 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
     if (count) {
       const why = recorded.blocked ? ` The last push stopped${when} because ${blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blockingEntriesFor(recorded))}.` : ""
       return {
-        desk_note: `Desk saved this only on this machine. ${count} Crew ${count === 1 ? "save is" : "saves are"} waiting for publication.${why} ${recorded.blocked && recorded.reason === "hook_refused" ? `To recover, ${hookRefusedFix(root)}.` : `Desk retries on the next write or session sync. To retry now, run ${publicationRecovery(root)}.`}`,
+        desk_note: `Desk saved this only on this machine. ${count} Crew ${count === 1 ? "save is" : "saves are"} waiting for publication.${why} ${recorded.blocked && recorded.reason === "hook_refused" ? `To recover, ${hookRefusedFix(root)}.` : `${recorded.hook_refusal ? RETRIES_ON_CHANGE : "Desk retries on the next write or session sync"}. To retry now, run ${publicationRecovery(root)}.`}`,
         desk_unpushed: count,
         ...(recorded.blocked ? { desk_push_blocked: recorded.reason, ...failedAt } : {}),
         ...(recorded.reason === "publication_blocked" ? { desk_publication: recorded.publication } : {}),
@@ -2142,7 +2145,7 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
             ? `Desk committed this; admissible changes were partially delivered, while ${left} local Desk commit(s) remain withheld on this machine because the last push stopped${when}: ${why}`
             : `Desk committed this, but it is not on the remote yet: the last push failed${when} because ${why}, so ${left} local Desk commit(s) are only on this machine`,
       look: "call desk_status and read its sync section",
-      keepWorking: `${hook ? "Desk tries again by itself when the remote or the waiting saves change, but may not notice another repair" : "Desk retries with every write and at session start"}, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed${hook ? "" : ", and run no git for it"}`,
+      keepWorking: `${hook || recorded.hook_refusal ? RETRIES_ON_CHANGE : "Desk retries with every write and at session start"}, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed${hook ? "" : ", and run no git for it"}`,
       ...(publication ? {} : { fix: hook ? hookRefusedFix(root) : `run ${publicationRecovery(root)} to retry the push without forcing anything` }),
     })
     const alsoHeldBack = alsoHeldBackWords(recorded.checkout)
