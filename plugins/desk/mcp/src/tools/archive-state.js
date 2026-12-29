@@ -332,7 +332,9 @@ async function publishExpected(git, files, expected, message, move, before) {
     const [source, destination] = paths
     // The log here was made from a newer version there than the one this branch shares, but it can have been put back to an older one since: then it lacks lines.
     const holdsGained = (file, commit) => {
-      const [before, after] = [lastShared(git, commit), commit].map(at => `${runGit(git.root, ["show", `${at}:${file}`], git.spawnGit).stdout}`)
+      const textAt = (at, name) => `${runGit(git.root, ["show", `${at}:${name}`], git.spawnGit).stdout}`
+      // An entry Desk published may have been the first thing at the new place.
+      const after = textAt(commit, file), before = [file, `${source}/log.md`].map(name => textAt(lastShared(git, commit), name)).find(Boolean) ?? ""
       const moved = text => archivedText({ ...move, text, rel: relative(move.effectiveRoot, path.join(move.archiveDir, "log.md")) })
       const count = text => text.split(/\r?\n/u).filter(Boolean).reduce((lines, line) => lines.set(line, (lines.get(line) ?? 0) + 1), new Map())
       const held = count([git.expected.get(`${destination}/log.md`)].filter(Boolean).map(({ sha }) => `${blobBytes(git, sha)}`).join(""))

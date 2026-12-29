@@ -126,7 +126,7 @@ test(`#4239: cards that ${what} can't show one task, so both ways on are given a
   forgetRecord(f)
   elsewhere(entry("other machine"))
   writeFileSync(at(f,`${source}/unsaved.txt`),"unsaved\n")
-  await assert.rejects(retry(f,CANCEL),/save "t\/mode-proof" with desk_save, delete that folder from the disk, then run it again/u)
+  await assert.rejects(retry(f,CANCEL),/leave both folders as they are and run it again, and they are joined/u)
   // Run again as told, the unsaved file is named before anything is joined.
   await assert.rejects(retry(f,CANCEL),/Move "t\/mode-proof\/unsaved\.txt" to "t\/_archive\/mode-proof\/unsaved\.txt"/u)
   renameSync(at(f,`${source}/unsaved.txt`),at(f,`${destination}/unsaved.txt`))
