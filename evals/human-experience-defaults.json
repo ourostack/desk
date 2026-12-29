@@ -12,7 +12,7 @@
     "plugins/desk/skills/fast-honest-ci/SKILL.md",
     "plugins/desk/skills/session-resumption/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "c0a3b668c2cf8e14421524617db16d8dfbf19e4a31e36c659b5695186422064e",
+  "reviewedSourceFingerprint": "4312fddd1c797e64d51e3f7e716ad0b50a6400557a7007b1ad83fbc6bacccd67",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3231",
