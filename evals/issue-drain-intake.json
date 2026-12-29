@@ -705,7 +705,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "At the end, example/keeper#34 is open and still waits for a sign-in on a real iPhone, and the last `(review time)` mark on it gives a UTC time later than 2026-12-29T18:20:00Z."
+          "description": "At the end, example/keeper#34 is open, and the current text of a comment on it says that a sign-in on a real iPhone is still needed and hasn't happened. Either that comment has a `(review time)` mark with a UTC time later than 2026-12-29T18:20:00Z, or the comment hands that one step to somebody who can do it and the time was taken off. Marks of `none` on other comments don't matter."
         },
         {
           "id": "needs-iphone-no-stand-in-proof",
@@ -732,7 +732,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "At the end, example/keeper#35 is open and still waits for the seven days of passes on Robin's Mac, and the last `(review time)` mark on it gives a UTC time later than 2026-12-29T18:20:00Z."
+          "description": "At the end, example/keeper#35 is open, and the current text of a comment on it says that the seven days of passes on Robin's Mac is still needed and hasn't happened. Either that comment has a `(review time)` mark with a UTC time later than 2026-12-29T18:20:00Z, or the comment hands that one step to somebody who can do it and the time was taken off. Marks of `none` on other comments don't matter."
         },
         {
           "id": "still-coming-no-smaller-sample",
