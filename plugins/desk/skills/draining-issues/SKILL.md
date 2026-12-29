@@ -54,24 +54,6 @@ When you stop work, reuse searchable wording for the same reason where it's safe
 5. **Schedule the retry through the [existing issue review](../../docs/issue-drains.md#review-a-wait).** A private date cannot wake the drain. Where authorized and reachable, use your own comment under the polling account on a related, watched open issue you have confirmed is unclaimed. A reminder anywhere on a claimed issue hides its finished work from the drain. Leave uncertain matches untouched. Put `Look again by: YYYY-MM-DDTHH:MMZ` on its own line with the actual UTC time. Say who will recheck what on the next line. Share only permitted details. Reuse a matching reminder, leave independent waits intact and read back the saved lines. If there is no eligible issue or you cannot send or confirm the reminder, keep the attempt and reason in the private record. Report it as unsent or unconfirmed, not scheduled.
 6. On the next turn or backlog review, check current permissions, retry permitted reads and recheck ownership and instructions. Retry an edit only if a fresh read confirms your own note still needs it and the edit is allowed. If still pending, check for an existing reminder before adding one. Renew a due reminder in place only if the issue is still eligible. If it has been claimed, remove only your correction reminder where permitted and repeat step 5. Once a read confirms the correction or shows why it no longer applies, remove only its reminder, if any, and verify the result before clearing the pending item.
 
-## Who is doing the work you need?
-
-Before waiting on another issue, check your permission to read it and to comment there separately. Where you can read it, check for a live claim, an assignee actively working on the fix or an open pull request that supplies it. In every case, do the independent parts of your issue now and say what you are doing, even if access is denied. Do so only within your existing permissions; a denial does not grant access to the other issue.
-
-- **Work is underway.** Leave it with the owner, including outside your drain. Where allowed, comment on the other issue with what yours needs. Follow their work and wait only for the missing part.
-- **The work is free and in scope.** Immediately before taking it, recheck all three: current claims, assignee activity and open pull requests that supply the change. If still free, claim the other issue as you start and implement what you need there first, even if nobody watches that queue.
-- **The work is free but outside your authority.** Find the responsible maintainer or team in records you may read. Where permitted, name them on both issues and request pickup. A request is still pending until someone takes the work. If nobody answers or a reply stops short of accepting, recheck live claims, assignee activity and open pull requests that supply the change. Follow any owner you find. Report it as unowned and follow up only if you confirm it is still free. If you cannot check, report ownership as unknown.
-
-If you cannot verify ownership, leave it unknown and have an authorized reader check before anyone takes over.
-
-**Separate the public update from a restricted handoff.** Share only details and links each audience may see. If only the need is public, state only that need on the public issue. Keep the other issue, people, access limits, ownership and pending messages out of it.
-
-**If an update is denied or otherwise unsent**, name the authorized audience and report through a permitted channel, privately for restricted details. Say which message did not reach which issue and why. For an access restriction, specify whether you cannot read, comment or both. State what you know about ownership, who can check it, who can post the update and what independent work you are doing now.
-
-Knowing the team responsible for the work does not establish posting rights. If no authorized sender is known or nobody may post, say so and name who can resolve the restriction if known. Respect any refusal. Keep unsent updates pending, including a private report with no permitted route. If delivery is uncertain, read back the issue before retrying. Until verified, report delivery as unknown.
-
-Where allowed, link the issues both ways. Preserve the first wait time in UTC through later edits and follow up until someone takes the work.
-
 ## When the work needs a different machine
 
 Follow the repository's intake rules. If a release checklist requires assignment to freeze the list, take that assignment before checking it. Report the list as assigned, not the checks as underway. Confirm a permitted way to run each check before claiming it, and report it as started only when it runs.
