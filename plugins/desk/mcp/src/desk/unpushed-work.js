@@ -193,7 +193,7 @@ function cloneOf(place) {
 
 /**
  * The commits no remote has, over `cards` (`{ name, slug, body, says? }`, `says` being what else the card holds): `[{ card, worktree, branch, commits, push_command }]`,
- * with `read_first` (`{ cards, lines }`) in place of `push_command` when the cards that list the worktree mention pushing, `tracks` when it goes to a branch that may be a teammate's, and `unsettled` when Desk can't tell which repository takes it.
+ * with `read_first` (`{ cards, lines, unread? }`, `unread` when Desk couldn't check which of the cards matter) in place of `push_command` when the cards that list the worktree mention pushing, `tracks` when it goes to a branch that may be a teammate's, and `unsettled` when Desk can't tell which repository takes it.
  * Never throws. What isn't known by `budgetMs`, or when `stop` aborts, is left out.
  */
 export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET_MS, stop, git: givenGit } = {}) {
@@ -289,6 +289,7 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
 
   const found = new Map()
   const queue = [...jobs]
+  const shared = []
   let open = true
   const worker = async () => {
     for (let next = queue.shift(); open && next !== undefined; next = queue.shift()) {
@@ -297,12 +298,12 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
       if (seen === null) continue
       const holders = (heldIn.get(cloneOf(place)) ?? []).filter((other) => other.place !== place)
       // Until each is read, any of them may hold these commits.
-      found.set(place, { job, seen, under: holders })
-      const shares = await Promise.all(holders.map(async (other) => {
-        const commits = await had(other.place)
-        return commits === null || seen.shas.some((sha) => commits.has(sha))
-      }))
-      if (open) found.set(place, { job, seen, under: holders.filter((_, index) => shares[index]) })
+      found.set(place, { job, seen, under: holders, unread: holders.length > 0 })
+      // Not waited for here: a held folder that doesn't answer must not keep the other worktrees from being looked at.
+      shared.push(Promise.all(holders.map(({ place: other }) => had(other))).then((folders) => {
+        if (open) found.set(place, { job, seen, under: holders.filter((_, index) => folders[index] === null || seen.shas.some((sha) => folders[index].has(sha))), unread: folders.includes(null) })
+        // Left as it was set above, with every held folder's card to read.
+      }).catch(() => {}))
     }
   }
   let timer
@@ -312,7 +313,7 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
     stop?.addEventListener("abort", resolve, { once: true })
   })
   try {
-    await Promise.race([Promise.all(Array.from({ length: AT_ONCE }, worker)), limit])
+    await Promise.race([Promise.all(Array.from({ length: AT_ONCE }, worker)).then(() => Promise.all(shared)), limit])
   } catch {
     // A reminder is never a reason to fail the call that carries it.
   } finally {
@@ -321,26 +322,28 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
     ended.abort()
   }
   return [...jobs.keys()].filter((place) => found.has(place)).map((place) => {
-    const { job, seen: { shas, push_command: command, ...rest }, under } = found.get(place)
+    const { job, seen: { shas, push_command: command, ...rest }, under, unread } = found.get(place)
     // A branch cut from work that another card may hold back would publish that work too.
     const first = [...new Set([...job.first, ...under.flatMap(({ cards }) => cards)])]
-    if (first.length > 0) return { card: job.card, ...rest, read_first: { cards: first.map(({ name }) => name), lines: first.reduce((sum, { lines }) => sum + lines, 0) } }
+    if (first.length > 0) return { card: job.card, ...rest, read_first: { cards: first.map(({ name }) => name), lines: first.reduce((sum, { lines }) => sum + lines, 0), ...(unread ? { unread } : {}) } }
     return { card: job.card, ...rest, ...(command === undefined ? {} : { push_command: command }) }
   })
 }
 
 const count = (commits) => `${commits} commit${commits === 1 ? "" : "s"}`
 
-const CARDS_NAMED = 3
+const CARDS_NAMED = 8
 
-function nextFor({ read_first: first, tracks, unsettled, push_command: command }) {
+function nextFor({ worktree, read_first: first, tracks, unsettled, push_command: command }) {
   if (command !== undefined) return `Push: \`${command}\``
   const where = unsettled ? "to the repository its pull request will come from, which Desk can't tell"
     : tracks === undefined ? "to a branch of its own" : `to ${tracks} if this task made that branch, otherwise to a new one`
   if (first === undefined) return `Push ${where}.`
-  const more = first.cards.length - CARDS_NAMED
-  const names = more > 0 ? `${first.cards.slice(0, CARDS_NAMED).join(", ")} and ${more} more ${more === 1 ? "card" : "cards"}` : first.cards.join(" and ")
-  return `Before you push, read what ${names} ${first.cards.length === 1 ? "says" : "say"} about it (${first.lines} ${first.lines === 1 ? "line mentions" : "lines mention"} pushing, publishing or where the work may be). Unless that says not to, push ${where}.`
+  const unread = first.unread ? " Desk couldn't check which of these commits another card may hold back." : ""
+  const mention = `${first.lines} ${first.lines === 1 ? "line mentions" : "lines mention"} pushing, publishing or where the work may be`
+  // Every card is named or can be found from the line: the one left out could be the one that says not to push.
+  if (first.cards.length > CARDS_NAMED) return `Don't push yet:${unread} ${first.cards.length} cards may say not to (${mention}). Read every open card that lists a folder shown by \`git -C ${shellQuote(worktree)} worktree list\`. Unless one says not to, push ${where}.`
+  return `Before you push, read what ${first.cards.join(" and ")} ${first.cards.length === 1 ? "says" : "say"} about it (${mention}).${unread} Unless that says not to, push ${where}.`
 }
 
 /** Session start's lines, at most `shown` worktrees; none when every commit is on a remote. */

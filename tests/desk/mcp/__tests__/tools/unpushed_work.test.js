@@ -518,7 +518,27 @@ test("many held folders are read a few at a time, and a line names only a few of
   assert.ok(most > 0 && most <= 8, `${most} at once`)
   const [unread] = await unpushedWork(cards, { ...BUDGET, git: gitExcept((cwd) => cwd.includes("held-")) })
   assert.equal(unread.read_first.cards.length, 12)
-  assert.match(unpushedLines([unread]).join("\n"), /read what t\/h0, t\/h1, t\/h2 and 9 more cards say about it/u)
+  const line = unpushedLines([unread]).join("\n")
+  assert.match(line, /Don't push yet: Desk couldn't check .* 12 cards may say not to .* Read every open card that lists a folder shown by `git -C .* worktree list`/u)
+  assert.ok(line.length < 700, `${line.length} characters`)
+  const some = await unpushedWork([...cards.slice(0, 6), cards.at(-1)], { ...BUDGET, git: gitExcept((cwd) => cwd.includes("held-")) })
+  assert.match(unpushedLines(some).join("\n"), /read what t\/h0 and t\/h1 and t\/h2 and t\/h3 and t\/h4 and t\/h5 say about it .* Desk couldn't check/u)
+})
+
+test("a held folder that doesn't answer costs other worktrees their command, not their place in the list", async () => {
+  const { dir } = clone()
+  const others = Array.from({ length: 6 }, (_, index) => path.join(path.dirname(dir), `other-${index}`))
+  for (const [index, place] of others.entries()) {
+    git(dir, "worktree", "add", "-q", "-b", `other-${index}`, place, "main")
+    commit(place, `own ${index}`)
+  }
+  const real = gitExcept(() => false)
+  const stalled = (cwd, ...rest) => cwd === dir ? new Promise(() => {}) : real(cwd, ...rest)
+  const cards = [{ name: "t/a", slug: "a", body: body([dir], { note: "Do not push.", terminal: "named transfer: t/x" }) }, { name: "t/b", slug: "b", body: body(others) }]
+  const found = await unpushedWork(cards, { budgetMs: 8_000, git: stalled })
+  assert.deepEqual(found.map((entry) => [entry.read_first?.cards, entry.read_first?.unread]), others.map(() => [["t/a"], true]))
+  const throwing = (cwd, ...rest) => cwd === dir ? Promise.reject(new Error("no Git")) : real(cwd, ...rest)
+  assert.equal((await unpushedWork(cards, { ...BUDGET, git: throwing })).filter((entry) => entry.read_first?.unread).length, 6)
 })
 
 test("no command when the current branch can't be read", async () => {
