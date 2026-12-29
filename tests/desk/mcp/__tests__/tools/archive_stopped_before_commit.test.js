@@ -590,7 +590,10 @@ test("#4056: when the move was committed before the card was finished, the reply
   await task_update({deskRoot:f.root,input,schedulePush:() => {}})
   assert.match(git(f.root,"show",`HEAD:${destination}/task.md`),/^status: cancelled$/mu)
   assert.match(readFileSync(card,"utf8"),/Another writer/u)
-  assert.equal((await retry(f)).next,undefined)
+  // The card is finished now, so what's left is the links in later.md and the track card.
+  const again = await retry(f)
+  assert.doesNotMatch(again.next,/task_update/u)
+  assert.match(again.next,/links\.not_rewritten/u)
 })
 
 test("#4056: a desk that isn't in Git archives a task whole",async () => {

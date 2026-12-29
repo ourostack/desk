@@ -1149,15 +1149,26 @@ const mergeFirst = (base) => `Merge this checkout's branch into ${base} and fetc
 async function staleLinksAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, spawnGit, ...task }) {
   // The archive itself is done, so a Git failure here must not turn its answer into an error.
   const archive = await stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnGit }).catch(() => ({ git: true, stopped: false }))
-  const links = linksReport(await staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, spawnGit, archive, ...task }), (rel) => relPath(deskRoot, path.join(effectiveRoot, rel)))
-  return links ? { links } : {}
+  const state = await staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, spawnGit, archive, ...task })
+  const links = linksReport(state, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel)))
+  if (!links) return {}
+  const more = links.not_rewritten_count - links.not_rewritten.length
+  return {
+    next: [
+      `The task moved from ${relPath(deskRoot, srcDir)} to ${relPath(deskRoot, archiveDir)}: put right each file \`links.not_rewritten\` names, then commit it.`,
+      ...(archive.git ? [] : ["Check the links inside the archived folder too, because Desk can't tell about all of them without Git."]),
+      ...(state.once ? ["Desk names a file it can't check or update itself only this once."] : []),
+      ...(more > 0 ? [`Then run task_archive again to see the other ${more}.`] : []),
+    ].join(" "),
+    links,
+  }
 }
 
 // The move is committed, so this card is edited like any other archived card. The reply gives that call instead of leaving out that the
 // archive's own `outcome` or `evidence` was not recorded.
 async function unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, archivedFile, track, slug, desk, trackFile, spawnGit, cardStatus, outcome, evidence }) {
   const call = outcome === "cancelled" ? { status: "cancelled" } : { status: "done", evidence: evidence ?? EVIDENCE_BLANK }
-  const { links } = await staleLinksAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit })
+  const { links, next: linksNext } = await staleLinksAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit })
   const base = defaultBranchLacking(archivedFile, spawnGit)
   const args = taskCall(desk, track, slug, call)
   // task_update writes the card back as text, which would change every byte that isn't UTF-8.
@@ -1169,7 +1180,7 @@ async function unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiv
     next: [
       `${next}${dropped}.`,
       `The folder is archived, but the card still says ${cardStatus ?? "no status"}; this call did not change it.`,
-      ...(links ? ["Then update the links in the files `links.not_rewritten` names."] : []),
+      ...(links ? [linksNext] : []),
       "Check the links inside the archived folder too.",
     ].join(" "),
     card_status: cardStatus ?? null,

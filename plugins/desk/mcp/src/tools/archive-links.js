@@ -1,8 +1,8 @@
 // Plans the Markdown link rewrites a task_archive move needs, before the folder moves, and applies them afterwards. A file that cannot be
 // checked or rewritten is reported in the `links` report; it never stops the archive.
-import { promises as fs } from "node:fs"
+import { existsSync, promises as fs } from "node:fs"
 import * as path from "node:path"
-import { rewriteForMove } from "../util/archive-links.js"
+import { linkTargets, rewriteForMove, strandedLink } from "../util/archive-links.js"
 import { git } from "../util/cas-commit.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { planCitationRewrites, rewriteCitations } from "../util/citations.js"
@@ -46,8 +46,7 @@ function gitHasOutsideEdits(root, rel, spawnGit) {
 }
 
 function noteMiss(state, entry) {
-  state.not_rewritten_count++
-  if (state.not_rewritten.length < MAX_EXAMPLES) state.not_rewritten.push(entry)
+  state.not_rewritten.push(entry)
 }
 
 /**
@@ -90,7 +89,7 @@ function changedLinks({ physicalRoot, head, scope, spawnGit }, slug, skip, cache
  */
 export async function recoverLinkedFiles(git, { effectiveRoot, srcDir, archiveDir, staged, wrote }, adopt) {
   const left = []
-  const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0, left }
+  const state = { rewritten: [], not_rewritten: [], left }
   const slug = path.basename(srcDir)
   const unchecked = error => noteMiss(state, { file: ".", reason: `Asked for the changed files that link to ${slug}, Git answered: ${error}. Run git diff and git diff --cached to check for unfinished link updates.` })
   const changed = changedLinks(git, slug, [deskPath(effectiveRoot, path.join(path.dirname(srcDir), "track.md"))])
@@ -129,8 +128,8 @@ export function linksReport(state, display) {
   if (!state.rewritten.length && !state.not_rewritten.length) return null
   return {
     rewritten: state.rewritten.map(display),
-    not_rewritten_count: state.not_rewritten_count,
-    not_rewritten: state.not_rewritten.map((entry) => example(entry, display)),
+    not_rewritten_count: state.not_rewritten.length,
+    not_rewritten: state.not_rewritten.slice(0, MAX_EXAMPLES).map((entry) => example(entry, display)),
   }
 }
 
@@ -161,7 +160,7 @@ async function composeTrackLinks({ plan, trackPlan, trackFile, trackRel, trackTe
  * Like the archive, it leaves a linked or missing card alone.
  */
 export async function planRetryTrackLinks({ effectiveRoot, srcDir, archiveDir, trackFile, trackPlan, spawnGit }) {
-  const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
+  const state = { rewritten: [], not_rewritten: [] }
   const stat = await fs.lstat(trackFile).catch(() => null)
   const trackText = stat?.isFile() ? utf8Text(await fs.readFile(trackFile)) : null
   if (trackText === null) return { state, trackPlan }
@@ -178,8 +177,7 @@ export function retryLinkState({ state, trackLeft, linkedFiles, effectiveRoot, t
       noteMiss(state, { file: trackRel, reason: "the recovered move left the track card alone; check the task's row and links there by hand" })
   }
   state.rewritten.push(...linkedFiles.rewritten)
-  state.not_rewritten_count += linkedFiles.not_rewritten_count
-  state.not_rewritten = [...state.not_rewritten, ...linkedFiles.not_rewritten].slice(0, MAX_EXAMPLES)
+  state.not_rewritten.push(...linkedFiles.not_rewritten)
   return state
 }
 
@@ -192,8 +190,7 @@ export function mergeLinkStates(recovered, planned) {
   const left = recovered.not_rewritten.filter(miss => !known.has(miss.file))
   return {
     rewritten,
-    not_rewritten: [...left, ...planned.not_rewritten].slice(0, MAX_EXAMPLES),
-    not_rewritten_count: recovered.not_rewritten_count - (recovered.not_rewritten.length - left.length) + planned.not_rewritten_count,
+    not_rewritten: [...left, ...planned.not_rewritten],
   }
 }
 
@@ -205,7 +202,7 @@ export function mergeLinkStates(recovered, planned) {
  * before it wrote these links, and the track update is left to `planRetryTrackLinks`.
  */
 export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit, relocated = false }) {
-  const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
+  const state = { rewritten: [], not_rewritten: [] }
   try {
     const sourcePrefix = deskPath(effectiveRoot, srcDir)
     const destinationPrefix = deskPath(effectiveRoot, archiveDir)
@@ -252,46 +249,92 @@ export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, trac
 const UNCOMMITTED = "the archive updated its links to the task's new folder, but they aren't committed yet; commit this file"
 const STILL_OLD = "it still names the task's old folder"
 const INNER_OLD = "its links are still written for the task's old folder"
-const INNER_UNSURE = "it has changed since the folder moved, so Desk can't tell whether its links are still written for the task's old folder; check them by hand"
+const NEW_OLD_LINK = "it links to the task's old folder"
 
-// A moved file whose own links the stopped archive never reached, or null. Its text can't settle that alone, because a link such as
-// `../notes.md` leads somewhere from both folders, so it is compared with the text it had before the move.
-function innerLinks({ text, before, plan, rel }) {
-  const rewrite = (value) => rewriteForMove({ text: value, filePath: rel, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix })
-  if (rewrite(text).rewritten === 0) return null
-  const after = rewrite(before).text.split("\n"), now = new Set(text.split("\n"))
-  if (after.join("\n") === text) return null
-  return before.split("\n").some((line, index) => line !== after[index] && now.has(line)) ? INNER_OLD : INNER_UNSURE
+// Every place a text points, with how often: Markdown links and backticked paths, or the paths a JSON record cites.
+function targetsOf(text, rel) {
+  if (rel.endsWith(".md")) return linkTargets(text)
+  const targets = new Map()
+  for (const [target] of text.matchAll(/[A-Za-z0-9_./-]+/gu)) targets.set(target, (targets.get(target) ?? 0) + 1)
+  return targets
+}
+
+// Whether `now` still has a link the archive would have updated in `before`. Counting where the links point, not lines, keeps this right through later
+// edits elsewhere in the file, and where one link's new text is another's old one: an old target is over, and the new one it should have become is missing.
+function leftOld({ before, now, after, rel }) {
+  const [was, is, wanted] = [before, now, after].map((text) => targetsOf(text, rel))
+  const count = (targets, target) => targets.get(target) ?? 0
+  return [...was.keys()].some((target) => count(was, target) > count(wanted, target) && count(is, target) > count(wanted, target)) &&
+    [...wanted.keys()].some((target) => count(wanted, target) > count(was, target) && count(is, target) < count(wanted, target))
 }
 
 /**
  * The files whose links are still old once a task's move is committed, as a link report. Changes no desk file. With `finished`, only a move Desk
  * recorded and never finished is asked about in a desk with Git, because an ordinary archive has already named what it had to leave.
- * `archive` is `stoppedArchive`'s answer.
+ * `archive` is `stoppedArchive`'s answer. A stopped archive never got to say what it had to leave, so that is named too, once: `state.once` says some
+ * of the named files are of that kind.
  */
 export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit, archive, finished }) {
-  const state = { rewritten: [], not_rewritten: [], not_rewritten_count: 0 }
+  const state = { rewritten: [], not_rewritten: [] }
   if (finished && archive.git && !archive.stopped) return state
-  const { plan } = await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan: null, spawnGit, relocated: true })
+  const { plan, state: planned } = await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan: null, spawnGit, relocated: true })
   /* istanbul ignore next -- see planFailed. */
   if (plan === null) return state
-  const stale = new Map(plan.inbound.filter((entry) => entry.rewritten > 0).map((entry) => [entry.rel, STILL_OLD]))
-  const trackText = await fs.readFile(trackFile, "utf8").catch(() => "")
-  if (rewriteForMove({ text: trackText, filePath: `${track}/track.md`, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix }).rewritten > 0) stale.set(`${track}/track.md`, STILL_OLD)
-  if (archive.stopped) {
-    for (const file of archive.waiting) {
-      const rel = deskPath(effectiveRoot, file)
-      if (!stale.has(rel)) stale.set(rel, UNCOMMITTED)
+  const { sourcePrefix, destinationPrefix } = plan
+  const rewrite = (text, rel, mentions) => rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix, mentions })
+  const after = (text, rel) => archivedText({ text, rel, effectiveRoot, srcDir, archiveDir })
+  // `old` is named until it is put right, and `once` only until it has been said.
+  const old = new Map(), once = [...planned.not_rewritten]
+  const trackRel = `${track}/track.md`, trackText = await fs.readFile(trackFile, "utf8").catch(() => "")
+  const outside = [...plan.inbound, { file: trackFile, rel: trackRel, before: trackText, ...rewrite(trackText, trackRel) }]
+  for (const { file, rel, before: held, rewritten, unresolved } of outside) {
+    const now = held.toString("utf8"), links = !rel.endsWith(".md") || rewrite(now, rel, false).rewritten > 0
+    if (!archive.stopped) {
+      // Nothing shows whether text in backticks was there before the archive, so a finished one leaves that alone.
+      if (rewritten > 0 && (links || !finished)) old.set(rel, STILL_OLD)
+      continue
     }
-    for (const name of plan.outbound) {
-      const rel = `${plan.destinationPrefix}/${name}`
-      const text = utf8Text(await fs.readFile(path.join(archiveDir, name)))
-      const reason = text === null || stale.has(rel) ? null : innerLinks({ text, before: archive.before(path.join(srcDir, name)), plan, rel })
-      if (reason !== null) stale.set(rel, reason)
-    }
-    if (stale.size === 0) archive.settle()
+    const before = rewritten > 0 ? archive.before(file) : null
+    if (before !== null && leftOld({ before, now, after: after(before, rel), rel })) old.set(rel, STILL_OLD)
+    else if (rewritten > 0 && links) once.push({ file: rel, reason: NEW_OLD_LINK })
+    for (const miss of unresolved) once.push({ file: rel, ...miss })
   }
-  for (const [file, reason] of stale) noteMiss(state, { file, reason })
+  if (archive.stopped) for (const file of archive.waiting) {
+    const rel = deskPath(effectiveRoot, file)
+    if (!old.has(rel)) old.set(rel, UNCOMMITTED)
+  }
+  for (const name of plan.outbound) {
+    const rel = `${destinationPrefix}/${name}`, file = path.join(archiveDir, name)
+    const text = utf8Text(await fs.readFile(file))
+    if (!archive.stopped) {
+      if (text !== null && strandedLink({ text, filePath: rel, sourcePrefix, destinationPrefix, exists: (target) => existsSync(path.join(effectiveRoot, target)) })) old.set(rel, INNER_OLD)
+      continue
+    }
+    const before = archive.before(path.join(srcDir, name))
+    // Git had no such file when the archive started. If Git ignores it, it may have moved with the folder; otherwise somebody has written it since.
+    if (before === null && !archive.ignored(file)) continue
+    if (text === null) once.push({ file: rel, reason: NOT_UTF8 })
+    else if (before !== null) {
+      if (!old.has(rel) && leftOld({ before, now: text, after: after(before, rel), rel })) old.set(rel, INNER_OLD)
+      const held = linkTargets(text)
+      for (const miss of rewrite(before, rel).unresolved) if (miss.destination === null || held.has(miss.destination)) once.push({ file: rel, ...miss })
+    } else {
+      const linked = rewrite(text, rel)
+      if (linked.rewritten === 0) continue
+      const updated = archive.updated(file, text, linked.text)
+      if (updated === linked.text) old.set(rel, INNER_OLD)
+      else if (updated === null) once.push({ file: rel, reason: unsureNote("Git ignores this file") })
+    }
+  }
+  for (const [file, reason] of old) noteMiss(state, { file, reason })
+  if (!archive.stopped) return state
+  const keyOf = ({ file, destination }) => destination ? `${file}\n${destination}` : file
+  const untold = once.filter((miss) => !archive.told.includes(keyOf(miss)))
+  for (const miss of untold) noteMiss(state, miss)
+  const saying = untold.slice(0, Math.max(0, MAX_EXAMPLES - old.size))
+  state.once = saying.length > 0
+  if (old.size === 0 && saying.length === untold.length) archive.settle()
+  else if (saying.length > 0) archive.tell([...archive.told, ...saying.map(keyOf)])
   return state
 }
 

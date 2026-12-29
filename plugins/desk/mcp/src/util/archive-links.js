@@ -4,6 +4,7 @@ import { extractMarkdownLinks } from "./markdown-links.cjs"
 
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/u
 const PERCENT_ESCAPE = /%[0-9A-Fa-f]{2}/u
+const BACKTICKED = /(?<!`)`([^`\s]+)`(?!`)/gu
 const UNWRITABLE_RAW = /[\u0000-\u001f\u007f<>\\#?]/u
 
 const segments = (dir) => (dir === "." ? [] : dir.split("/"))
@@ -81,8 +82,9 @@ function relinkDestination(link, { filePath, oldPath, sourcePrefix, destinationP
 /**
  * Rewrites every relative link and backticked desk path in `text` for a move of `sourcePrefix` to `destinationPrefix`. `filePath` is the file's
  * desk-relative path after the move. Returns `{ text, rewritten, unresolved }`; `text` is the input string when nothing changed.
+ * `mentions: false` leaves the backticked paths out.
  */
-export function rewriteForMove({ text, filePath, sourcePrefix, destinationPrefix }) {
+export function rewriteForMove({ text, filePath, sourcePrefix, destinationPrefix, mentions = true }) {
   if (typeof text !== "string") throw Object.assign(new TypeError("Pass the file's text to rewriteForMove: rewriteForMove requires the file's text"), { code: "archive_links_pass_the_file_s_text" })
   const oldPath = under(filePath, destinationPrefix)
     ? sourcePrefix + filePath.slice(destinationPrefix.length) : filePath
@@ -103,10 +105,32 @@ export function rewriteForMove({ text, filePath, sourcePrefix, destinationPrefix
   }
   // A desk path in backticks (`track/slug/notes.md`) is a pointer too, though Markdown doesn't link it.
   let paths = 0
-  next = next.replace(/(?<!`)`([^`\s]+)`(?!`)/gu, (span, target) => {
+  if (mentions) next = next.replace(BACKTICKED, (span, target) => {
     if (!under(target, sourcePrefix)) return span
     paths += 1
     return `\`${moved(target, sourcePrefix, destinationPrefix)}\``
   })
   return { text: next, rewritten: edits.length + paths, unresolved }
+}
+
+/** Every link destination and backticked path in `text`, as written, with how often each occurs. */
+export function linkTargets(text) {
+  const targets = new Map()
+  for (const target of [...extractMarkdownLinks(text).links.map((link) => link.raw), ...[...text.matchAll(BACKTICKED)].map(([span]) => span)])
+    targets.set(target, (targets.get(target) ?? 0) + 1)
+  return targets
+}
+
+/**
+ * Whether a file of the moved folder has a link that leads nowhere from the new folder and somewhere from the old one, so the move left it behind.
+ * `exists(path)` answers for a desk-relative path. A link that leads somewhere from both folders says nothing.
+ */
+export function strandedLink({ text, filePath, sourcePrefix, destinationPrefix, exists }) {
+  const oldPath = sourcePrefix + filePath.slice(destinationPrefix.length)
+  return extractMarkdownLinks(text).links.some(({ destination }) => {
+    const target = destination.split(/[?#]/u)[0]
+    if (target === "" || SCHEME.test(target) || target.startsWith("/")) return false
+    const decoded = target.split("/").map(decodeSegment).join("/")
+    return !exists(normalize(dirOf(filePath), decoded)) && exists(moved(normalize(dirOf(oldPath), decoded), sourcePrefix, destinationPrefix))
+  })
 }
