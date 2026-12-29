@@ -1,6 +1,6 @@
 ---
 name: evidence-discipline
-description: Use before a recommendation or claim that depends on external, mutable or unverified facts, before quoting an estimate, when the answer you have arrived at is complex, when writing factual claims into a PR, card, handoff or brief, before poll loops, ending processes, copying sign-in state, claiming a precedent or durability, writing tests or choosing what to test on, and when desk records disagree with a live source. Not needed for a routine status read from its source.
+description: Use before a recommendation or claim that depends on external, mutable or unverified facts, before quoting an estimate, when the answer you have arrived at is complex, when writing factual claims into a PR, card, handoff or brief, before poll loops, ending processes or writing code that does, copying sign-in state, claiming a precedent or durability, writing tests or choosing what to test on, and when desk records disagree with a live source. Not needed for a routine status read from its source.
 ---
 
 # Evidence discipline
@@ -82,11 +82,17 @@ When you write an outcome message (a script's final line, a chat reply, a PR com
 
 When asked for a duration, cost or scope estimate, or when composing anything for the operator that contains one, check for fixtures first: stage definitions in the relevant skill or runbook, past run records and telemetry from earlier runs. If they exist, the answer cites them by path and line range. If they do not, the answer strips the estimate rather than guessing: "I have no fixture for that; I can measure it, or proceed without an estimate." Inheritance does NOT excuse the estimate: a number in another agent's plan, an upstream tool's output or an earlier turn is stripped at composition time unless someone had a fixture. Quoting "10 to 30 minutes per iteration" when past runs showed 2.5 hours distorts every plan built on it.
 
-This section is the one statement of the rule; `operator-voice-comments` ("No fabrication") and `interaction-style` §7 point here. If the estimate drives a hard-to-reverse decision, also apply `preflight-actions`. A cause or date another agent reports without a measurement behind it is the same kind of number: relay neither to the human as a plan; get the measurement and say when you will have it: the clock time you will report the measured numbers, a commitment you control, not a forecast of the fix.
+This section is the one statement of the rule; `operator-voice-comments` ("No fabrication") and `interaction-style` §7 point here. If the estimate drives a hard-to-reverse decision, also apply `preflight-actions`. A cause or date another agent reports without a measurement behind it is the same kind of number: relay neither to the human as a plan; get the measurement and say when you will have it: the clock time you will report the measured numbers, a commitment you control, not a forecast of the fix. Promising the numbers "or what is still unmeasured" by then doesn't commit you to them; choose a time you can have them by.
 
 ## Offline evals on synthetic data, online evals from counts
 
-Never test, reproduce or measure on the human's real data or account: not read-only, not through a copy of their local store, not through a probe signed in as them, not by asking their permission and not through a script you hand them to run. Access on their machine is not permission, and a deadline does not change this. If the human themselves, unprompted, directs a specific check on their own account, that is their decision: do exactly that check and nothing broader.
+Never test, reproduce or measure on the human's real data, settings, account or credentials: not read-only, not through a copy of their local store, not through a probe signed in as them, not by asking their permission and not through a script you hand them to run. Access on their machine is not permission, and a deadline does not change this. If the human themselves, unprompted, directs a specific check on their own account, do exactly that check and nothing broader. Offering access is not such a request.
+
+When the person asks whether messages reach their own agent, that's a delivery check, not a feature test. Send nothing if they said not to send or write or if you cannot verify that only their own accounts and agents see the message and all replies. Otherwise send one private diagnostic message and check receipt yourself (`interaction-style`, "A limit is a hypothesis until probed"). This never permits testing features on their account or reading, copying or reusing credentials.
+
+Use a dedicated test account or key. Create one only if already authorized. If none is available, use a stand-in or say what access is missing. Use the login you started with only in place for assigned work. Never copy it to a test workflow, a repository secret or another machine, even temporarily. Never use it as a test credential. Storing a login in the shared vault does not authorize test use.
+
+A coordinator cannot authorize a test with the person's account or login. As a coordinator, refuse the request and accept that anything a stand-in cannot prove stays unverified. As a worker, tell the coordinator their approval is not the person's instruction and do not run the test. Never ask the person for permission to run it.
 
 - **Offline:** evaluate on synthetic data shaped like theirs: their sizes, kinds and edge cases, generated rather than copied. When real use shows a problem the synthetic data missed, add that shape to the generator, reproduce it offline, then fix it.
 - **Start where they start.** Run the scenario from the state a real person is usually in, not a fresh install or a clean snapshot: hours stale after a night away, on data the size of theirs, through launch, wake, update and a dropped network. Fail on any stale view, stall or silent action.
@@ -101,6 +107,8 @@ Before building a wrapper, orchestrator, helper, config knob or script around an
 
 ## Sniff before transferring auth state
 
+This section never authorizes copying a login for tests.
+
 Before believing a plan that copies a token cache, session or credential file between users or machines, read the file's first 20 bytes (`head -c 20 | xxd`, or `Get-Content -Encoding Byte -TotalCount 20`):
 
 - `01 00 00 00 D0 8C 9D DF 01 15 D1 11 8C 7A 00 C0 4F C2 97 EB` is Windows DPAPI user scope. A cross-user copy appears to work and fails silently when the cached token next expires, hours or days later. Have the user sign in once as themselves instead.
@@ -114,6 +122,15 @@ A mechanism whose value is surviving an event (a reboot, a token refresh, a reco
 ## Process tree, not process name
 
 Clean up the processes you spawned by lineage, never by name alone. Use a tracked list of the PIDs you started, a Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, or a process group killed with `kill -- -<pgid>`, or skip cleanup when the tool cleans up after itself. `pkill <name>`, `taskkill /IM` or `Get-Process <name> | Stop-Process -Force` also kills the operator's and other agents' processes, silently and with no crash report to trace. The same rule applies to deleting files by glob, registry keys by prefix or network rules by tag.
+
+**In a command or a script you write, check that the number is 2 or more right before you use it.** Lower numbers don't name one process you started. [`kill`](https://man7.org/linux/man-pages/man2/kill.2.html) takes `-1` as every process you're allowed to end, which is the operator's apps and every agent running as them, `0` as your own process group, and any other negative number as a whole group. You can be handed one without a mistake of your own: macOS gives [`-1` for an app without a process number](https://developer.apple.com/documentation/appkit/nsrunningapplication/processidentifier), such as one that crashed before you read it.
+
+- Read the number once into a variable and check that variable. Below 2 means you have no process to end: say so and send nothing.
+- Check before asking whether it's running, too: `kill(-1, 0)` succeeds when anything of yours is running, so an app that has gone looks alive.
+- For a group you started, check its number the same way before you add the minus sign, because group `1` becomes `-1`.
+- Test this case by checking which number would be ended. Never test it by ending it.
+
+If everything on a Mac dies at once, run `log show --last 1h --predicate 'process == "launchd" AND eventMessage CONTAINS "SIGKILL"'` and look for `sent by`, which names the sender.
 
 ## Verify precedent against HEAD
 

@@ -1,4 +1,4 @@
-// The Windows suite splits the test files over its shards by measured duration. The split must give every file to exactly one shard, come out the same every time, keep the shards close to even, and stay in step with the workflow and the checked-in duration table.
+// The Windows suite splits the test files over its shards by measured duration. The split must give every file to exactly one shard, come out the same every time, keep the shards close to even, and stay in step with the checked-in duration table.
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
@@ -10,9 +10,8 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", ".github", "scripts")
-const { assignShards, shardFiles, loadDurations, defaultTablePath, WINDOWS_SHARDS, SHARD_TARGET_SECONDS } = await import(pathToFileURL(path.join(scripts, "suite-shards.mjs")).href)
+const { assignShards, shardFiles, loadDurations, defaultTablePath, shardsNeeded, SHARD_TARGET_SECONDS } = await import(pathToFileURL(path.join(scripts, "suite-shards.mjs")).href)
 const { checkTable, refreshTable, driftedFiles } = await import(pathToFileURL(path.join(scripts, "suite-durations.mjs")).href)
-const { SLOW_FILES_MS } = await import(pathToFileURL(path.join(scripts, "run-suite-files.mjs")).href)
 const { suiteFiles } = await import(pathToFileURL(path.join(scripts, "suite-files.mjs")).href)
 const require = createRequire(import.meta.url)
 const { load } = require("js-yaml")
@@ -87,7 +86,8 @@ test("every file lands on exactly one shard, for the real suite at every shard c
 
 test("sync delivery groups run once on separate Windows shards and each fits the shard target (#3638)", () => {
   const durations = loadDurations()
-  const plan = assignShards(suiteFiles(testsRoot), WINDOWS_SHARDS, durations)
+  const files = suiteFiles(testsRoot)
+  const plan = assignShards(files, shardsNeeded(files, durations), durations)
   const groups = ["publication", "recovery", "replay", "workers"]
   const owners = new Set()
   for (const group of groups) {
@@ -112,24 +112,19 @@ test("with no table every file weighs the same, so the split is even by count", 
   assert.deepEqual(plan.map((s) => s.files.length).sort(), [2, 2, 3, 3])
 })
 
-test("the checked-in table plans the workflow's shards inside the target and none far above the mean", () => {
-  const real = loadDurations()
-  const plan = assignShards(suiteFiles(testsRoot), WINDOWS_SHARDS, real)
-  const mean = plan.reduce((n, s) => n + s.seconds, 0) / plan.length
-  const worst = Math.max(...plan.map((s) => s.seconds))
-  assert.ok(worst <= SHARD_TARGET_SECONDS, `the longest shard is predicted at ${Math.round(worst)} s, above the ${SHARD_TARGET_SECONDS} s target`)
-  assert.ok(worst <= mean * 1.1, `the longest shard (${Math.round(worst)} s) is more than 10% above the mean (${Math.round(mean)} s)`)
+test("the shard count is the fewest that keep each shard within the target, and a file longer than the target doesn't add more", () => {
+  const files = (n) => Array.from({ length: n }, (_, i) => `f${i}.test.js`)
+  const each = (seconds, extra = {}) => ({ defaultSeconds: seconds, files: extra })
+  assert.equal(shardsNeeded(files(6), each(SHARD_TARGET_SECONDS / 2)), 3)
+  assert.equal(shardsNeeded(files(7), each(SHARD_TARGET_SECONDS / 2)), 4)
+  assert.equal(shardsNeeded(files(3), each(1, { "f0.test.js": SHARD_TARGET_SECONDS + 50 })), 2)
+  assert.equal(shardsNeeded(files(4), each(SHARD_TARGET_SECONDS / 2 + 10, { "f0.test.js": SHARD_TARGET_SECONDS + 50 })), 4, "a long file doesn't loosen the target for the others")
+  assert.equal(shardsNeeded(files(3), each(SHARD_TARGET_SECONDS, { "f0.test.js": SHARD_TARGET_SECONDS + 50 })), 3)
 })
 
-// Every shard pays about 1.75 minutes of setup the table does not count, so a shard more than the measured times need is waste. A count may sit one above the fewest
-// that meets the target, so deleting a few seconds of tests does not fail an unrelated pull request; past that, cut WINDOWS_SHARDS or refresh the table first.
-test("the workflow runs no more shards than the measured times need to keep each one within the target", () => {
-  const real = loadDurations()
-  const files = suiteFiles(testsRoot)
-  const worst = (total) => Math.max(...assignShards(files, total, real).map((s) => s.seconds))
-  let fewest = 1
-  while (worst(fewest) > SHARD_TARGET_SECONDS && fewest < files.length) fewest += 1
-  assert.ok(WINDOWS_SHARDS <= fewest + 1, `${fewest} shards keep every shard within ${SHARD_TARGET_SECONDS / 60} min by the measured table, but WINDOWS_SHARDS is ${WINDOWS_SHARDS}; set it to ${fewest}, or refresh suite-durations.json from recent runs if the times grew`)
+test("every measured test file fits in one shard", () => {
+  const { files } = loadDurations()
+  for (const file of suiteFiles(testsRoot)) assert.ok(!(files[file] > SHARD_TARGET_SECONDS), `${file} takes ${files[file]} s, above the ${SHARD_TARGET_SECONDS} s a shard may take: split it`)
 })
 
 // An entry for a test file that is gone is harmless (the plan only looks up files that exist, and a refresh drops it), so deleting a test needs no edit to this table.
@@ -199,33 +194,22 @@ test("refresh takes the median per file, so one outlier run does not set the wei
   }
 })
 
-test("the workflow's shard list, shard arguments and verdict all say the same number, and it skips only the docs no test reads", () => {
-  const text = readFileSync(path.join(scripts, "..", "workflows", "desk-windows-suite.yml"), "utf8")
-  const workflow = load(text)
-  assert.equal(workflow.jobs["windows-suite"].strategy["max-parallel"], WINDOWS_SHARDS)
-  const shards = workflow.jobs["windows-suite"].strategy.matrix.shard
-  assert.deepEqual(shards, Array.from({ length: WINDOWS_SHARDS }, (_, i) => i + 1))
-  const totals = [...text.matchAll(/matrix\.shard \}\}\/(\d+)/gu)].map((m) => Number(m[1]))
-  assert.ok(totals.length >= 3)
-  for (const total of totals) assert.equal(total, shards.length)
-  assert.equal(Number(/windows-suite-verdict\.mjs shard-results (\d+)/u.exec(text)[1]), shards.length)
-  // Every pull request and every push to main. The docs it may skip are exactly the ones Quick checks lets a pull request skip: on a pull request
+test("the Windows suite skips only the docs no test reads", () => {
+  const workflow = load(readFileSync(path.join(scripts, "..", "workflows", "desk-windows-suite.yml"), "utf8"))
+  // Every pull request, and the newest merges on main through main-tests.yml. The docs it may skip are exactly the ones Quick checks lets a pull request skip: on a pull request
   // through its scope job (the required "Windows suite" check must still report), on main through paths-ignore.
-  assert.ok("pull_request" in workflow.on)
-  assert.equal(workflow.on.pull_request, null, "no path filter on a pull request, or the required check would never report")
-  assert.deepEqual(workflow.on.push.branches, ["main"])
-  assert.equal(workflow.on.push.paths, undefined)
+  const main = load(readFileSync(path.join(scripts, "..", "workflows", "main-tests.yml"), "utf8"))
+  assert.equal(main.on.push.paths, undefined)
   const tests = load(readFileSync(path.join(scripts, "..", "workflows", "desk-mcp-tests.yml"), "utf8"))
+  assert.equal(tests.on.pull_request.paths ?? tests.on.pull_request["paths-ignore"], undefined, "no path filter on a pull request, or the required check would never report")
   const quick = tests.jobs["quick-checks"]
   const outside = /changed-scope\.mjs --outside "\$BASE" ([^)\n]+)\)/u.exec(quick.steps.find((step) => step.id === "scope").run)[1].split(" ")
   const ignored = outside.map((entry) => (entry.endsWith("/") ? `${entry}**` : entry))
-  assert.deepEqual(workflow.on.push["paths-ignore"], ignored)
-  assert.deepEqual(tests.on.push["paths-ignore"], ignored)
+  assert.deepEqual(main.on.push["paths-ignore"], ignored)
   const scope = workflow.jobs.scope.steps.find((step) => step.id === "scope")
   assert.equal(scope.env.BASE, "${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}")
   assert.deepEqual(/changed-scope\.mjs --outside "\$BASE" ([^)\n]+)\)/u.exec(scope.run)[1].split(" "), outside)
   assert.equal(workflow.jobs["windows-suite"].if, "needs.scope.outputs.code == 'true'")
-  assert.equal(tests.on.push.paths, undefined)
   // A test reads the root README (superpowers_callers.test.js), so a README change is never skipped.
   assert.ok(!ignored.includes("README.md"))
 })
@@ -270,14 +254,13 @@ test("main keeps the Windows suite's installed dependencies cached under the key
   assert.ok("schedule" in warm.on, "a daily run restores a cache GitHub evicted")
 })
 
-test("a hung test file is killed within 10 minutes unless it is listed as slow, well inside the shard job's own limit", () => {
+test("a test file gets eight times its usual time before it is stopped, and the shard job outlasts it", () => {
   const runner = readFileSync(path.join(scripts, "run-suite-files.mjs"), "utf8")
   const fileMs = Number(/"--timeout-ms", "(\d+)"/u.exec(runner)[1])
-  assert.ok(fileMs <= 10 * 60_000, `a hung file may hold a shard for ${fileMs / 60_000} min`)
+  assert.ok(fileMs <= 30 * 60_000, `a hung file may hold a shard for ${fileMs / 60_000} min`)
+  const [file, seconds] = Object.entries(loadDurations().files).sort((a, b) => b[1] - a[1])[0]
+  assert.ok(fileMs >= 8 * seconds * 1000, `${file} usually takes ${seconds} s, so a slow runner can time it out: split it`)
   const workflow = load(readFileSync(path.join(scripts, "..", "workflows", "desk-windows-suite.yml"), "utf8"))
   const jobMinutes = workflow.jobs["windows-suite"]["timeout-minutes"]
   assert.ok(jobMinutes * 60_000 >= 2 * fileMs, "a job must outlast a timed-out file plus the rest of its shard")
-  for (const [file, ms] of Object.entries(SLOW_FILES_MS)) {
-    assert.ok(ms > fileMs && jobMinutes * 60_000 >= 2 * ms, `${file}: the longer limit must still leave the job time for the rest of its shard`)
-  }
 })

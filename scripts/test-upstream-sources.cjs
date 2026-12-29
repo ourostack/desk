@@ -1024,6 +1024,56 @@ if (process.platform !== "win32") {
 
 
 {
+  // #4228: Ouro Current moves the Ouro UI pins, so a changed copy needs a person only once a release has waited a day.
+  const now = "2026-01-02T12:00:00Z";
+  const locked = (overrides) => ({ ...source(), repository: "ourostack/ouro-ui", ...overrides });
+  const check = (lockedSource, releases, options = {}) => {
+    const client = github({
+      actualContent: "changed", candidate: candidateCommit, fullName: lockedSource.repository,
+      release: { tag_name: releases[0][0], html_url: "https://example.test/release" }, ...options,
+    });
+    const shas = new Map(releases.map(([tag, , sha]) => [tag, sha]));
+    const { commit } = client;
+    client.commit = (repository, ref) => (shas.has(ref) ? { sha: shas.get(ref) } : commit(repository, ref));
+    client.publishedReleases = () => releases.map(([tag_name, published_at]) => ({ tag_name, published_at }));
+    const { before = { LICENSE: "a" }, after = { LICENSE: "a" } } = options;
+    const { tree } = client;
+    client.tree = (repository, ref) => new Map([
+      ...tree(repository, ref),
+      ...Object.entries(ref === lockedCommit ? before : after).map(([name, sha]) => [name, { type: "blob", mode: "100644", sha }]),
+    ]);
+    const result = inspectSource(lockedSource, client, Date.parse(now));
+    return options.reason ? `${result.classification}: ${result.reason}` : result.classification;
+  };
+  const newest = ["v3", "2026-01-02T11:30:00Z", candidateCommit];
+  const between = (publishedAt) => ["v2", publishedAt, "4".repeat(40)];
+  const taken = ["v1", "2025-12-30T12:00:00Z", lockedCommit];
+  assert.equal(check(locked(), [newest, taken]), "update-scheduled");
+  assert.equal(check(locked(), [newest, between("2026-01-01T12:00:01Z"), taken]), "update-scheduled");
+  assert.equal(check(locked(), [newest, between("2026-01-01T12:00:00Z"), taken]), "needs-human-approval", "a newer release doesn't hide one that waited a day");
+  assert.equal(check(locked(), [newest, between(undefined), taken]), "needs-human-approval", "an unreadable date");
+  assert.equal(check(locked(), [newest]), "needs-human-approval", "the locked release isn't listed");
+  assert.equal(check(source(), [newest, taken]), "needs-human-approval", "nothing moves another repository's pin");
+  assert.equal(check(locked(), [newest, taken, between("2026-01-01T06:00:00Z")]), "needs-human-approval", "an overdue release listed below the locked one");
+  const terms = (name) => `needs-human-approval: forward candidate changes upstream license files (${name}); review their terms`;
+  const added = (name) => ({ after: { LICENSE: "a", [name]: "b" }, reason: true });
+  for (const name of [
+    "NOTICE", "NOTICES", "COPYING", "COPYRIGHT", "PATENTS", "UNLICENSE", "LICENCE", "LICENSE-APACHE", "LICENSES.txt", "MIT-LICENSE",
+    "THIRD-PARTY-NOTICES.txt", "THIRD_PARTY_LICENSES", "LICENSES/MIT.txt", "licenses/mit.txt", "skills/NOTICE", "skills/example/LICENSE.md",
+  ]) {
+    // A new file in a vendored skill's folder is copied too, so the stub has to serve its content.
+    assert.equal(check(locked(), [newest, taken], { ...added(name), files: { [name]: "terms" }, lockedChange: { [name]: null } }), terms(name), name);
+  }
+  assert.equal(check(locked(), [newest, taken], { after: { LICENSE: "b" }, reason: true }), terms("LICENSE"), "changed");
+  assert.equal(check(locked(), [newest, taken], { before: { LICENSE: "a", NOTICE: "b" }, reason: true }), terms("NOTICE"), "removed");
+  assert.equal(check(locked(), [newest, between("2026-01-01T06:00:00Z"), taken], added("NOTICE")), terms("NOTICE"), "overdue");
+  assert.equal(check(locked(), [newest, taken], { ...added("NOTICE"), actualContent: "locked" }), terms("NOTICE"), "no copied file changed");
+  for (const name of ["docs/NOTICE", "site/public/fonts/LICENSE.txt", "license-check.js", "noticeboard.md"]) {
+    assert.equal(check(locked(), [newest, taken], { ...added(name), reason: false }), "update-scheduled", name);
+  }
+}
+
+{
   // The check only helps if something runs it: a daily workflow keeps one issue open while it exits 1 or 2.
   const workflow = fs.readFileSync(path.join(repoRoot, ".github/workflows/upstream-sources-check.yml"), "utf8");
   assert.match(workflow, /^on:\n  schedule:\n    - cron: "[^"]+"\n  workflow_dispatch:\n/mu);

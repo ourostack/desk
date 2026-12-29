@@ -24,11 +24,14 @@ export const DESK_CONTEXT_FIELDS = ["track", "slug", "token_budget"]
 
 const DEFAULT_TOKEN_BUDGET = 4000
 const MIN_TOKEN_BUDGET = 200
+// The reminders are never cut and need most of 200 tokens, so a smaller ask gets this much. The reply's `budget` states it.
+const SMALLEST_REPLY_TOKENS = 225
 const MAX_TOKEN_BUDGET = 32000
 const CHARS_PER_TOKEN = 4
 const MAX_ARTIFACT_FILES = 40
 
 const LOG_ENTRY_HEADING = /^## (\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)\s*$/u
+const LOG_ENTRY_BULLET = /^[-*+][ \t]+(\d{4}-\d\d-\d\d(?: \d\d:\d\d)?):(?:[ \t]+|$)/u
 // Include quoted replies regardless of wording. These are reading aids, never permission.
 const LOG_PASSAGE = /(?:^|:|\b(?:said|wrote|replied),?)[ \t]*["'“‘]|\b(?:go from|go[- ]ahead|no[- ]go|gave (?:the |their )?go|approv(?:al|ed|e)|permission|supersed(?:e|ed)|revok(?:e|ed)|withdraw(?:al|n)?|withdrew|rescinded|on hold|do not proceed|stop work|scope change|cancel)\b/imu
 
@@ -49,7 +52,7 @@ function validateBudget(raw) {
   if (!Number.isInteger(raw) || raw < MIN_TOKEN_BUDGET || raw > MAX_TOKEN_BUDGET) {
     throw Object.assign(new Error(`desk_context: Pass \`token_budget\` as an integer between ${MIN_TOKEN_BUDGET} and ${MAX_TOKEN_BUDGET}: got ${JSON.stringify(raw)}.`), { code: "desk_context_invalid_budget" })
   }
-  return raw
+  return Math.max(raw, SMALLEST_REPLY_TOKENS)
 }
 
 function truncateText(text, maxChars) {
@@ -63,15 +66,19 @@ function parseLogEntries(raw) {
   const lines = raw.split(/\r?\n/u)
   const starts = []
   const prose = withoutFences(raw).split("\n")
+  let inHeadedEntry = false
   for (let i = 0; i < prose.length; i += 1) {
-    const match = LOG_ENTRY_HEADING.exec(prose[i])
-    if (match) starts.push({ index: i, stamp: match[1] })
+    // A dated bullet inside a Desk entry may be a condition on that entry's decision.
+    const heading = LOG_ENTRY_HEADING.exec(prose[i])
+    if (heading) inHeadedEntry = true
+    const match = heading ?? (inHeadedEntry ? null : LOG_ENTRY_BULLET.exec(prose[i]))
+    if (match) starts.push({ index: i, stamp: match[1], prefix: match[0].length })
   }
   // A legacy log may give the date only in the words themselves.
-  if (LOG_PASSAGE.test(prose.slice(0, starts[0]?.index).join("\n"))) starts.unshift({ index: -1, stamp: null })
+  if (LOG_PASSAGE.test(prose.slice(0, starts[0]?.index).join("\n"))) starts.unshift({ index: 0, stamp: null, prefix: 0 })
   return starts.map((entry, idx) => {
     const end = idx + 1 < starts.length ? starts[idx + 1].index : lines.length
-    const body = redactCredentialLikeText(lines.slice(entry.index + 1, end).join("\n").trim())
+    const body = redactCredentialLikeText(lines.slice(entry.index, end).join("\n").slice(entry.prefix).trim())
     return { stamp: entry.stamp, text: body }
   })
 }
@@ -182,13 +189,20 @@ async function readLogTail(deskRoot, person, taskDir, maxChars) {
   let truncated = false
   for (let i = all.length - 1; i >= 0; i -= 1) {
     const entry = all[i]
-    const overhead = (entry.stamp?.length ?? 0) + 8
-    const entryChars = overhead + entry.text.length
+    const entryChars = JSON.stringify(entry).length + 1
     if (used + entryChars > maxChars) {
       if (selected.length === 0 && maxChars - used > 40 && !LOG_PASSAGE.test(entry.text)) {
-        const cut = truncateText(entry.text, maxChars - used - overhead)
-        selected.push({ stamp: entry.stamp, text: cut.text })
-        used += overhead + cut.text.length
+        const excerpt = { stamp: entry.stamp, text: "" }
+        // Allow for the comma and the marker's escaped newline. More escapes can still push it over.
+        const limit = maxChars - used - JSON.stringify(excerpt).length - 2
+        for (let room = limit; room > 0; room = Math.floor(room / 2)) {
+          excerpt.text = truncateText(entry.text, room).text
+          const size = JSON.stringify(excerpt).length + 1
+          if (size > maxChars - used) continue
+          selected.push(excerpt)
+          used += size
+          break
+        }
       }
       truncated = true
       break

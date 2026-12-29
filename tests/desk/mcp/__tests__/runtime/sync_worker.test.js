@@ -27,6 +27,7 @@ import { recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-
 import { DESK_TEST_REAL_STATE } from "../../../../../plugins/desk/mcp/src/runtime/test-state-guard.js"
 import { deskProblemCard } from "../../../../../plugins/desk/mcp/src/factory/desk-problem-template.js"
 import { recordPendingIsolation } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
+import { processLives, waitForTurn } from "../../../../../plugins/desk/mcp/src/runtime/push-turn.js"
 import {
   DEFAULT_DEBOUNCE_MS,
   aheadBehindCounts,
@@ -369,7 +370,7 @@ test("a branch switch cannot redirect a queued follow-up, and an uncertain or di
   const { cloneA: root } = await mkOriginWithClone()
   const started = []
   const spawnImpl = (cmd, args) => {
-    const child = Object.assign(new EventEmitter(), { pid: process.pid, exitCode: null, signalCode: null, killed: false, unref() {}, script: args[0] })
+    const child = Object.assign(new EventEmitter(), { pid: process.pid, exitCode: null, signalCode: null, killed: false, unref() {}, args })
     started.push(child)
     return child
   }
@@ -391,7 +392,7 @@ test("a branch switch cannot redirect a queued follow-up, and an uncertain or di
   save({ ...process.env })
   newer = { version: "9.0.0", script: "newer.js", pluginRoot: root }
   save()
-  assert.equal(started[4].script, "newer.js")
+  assert.ok(started[4].args.includes("newer.js"))
   git(root, ["branch", "--unset-upstream"])
   newer = null
   save()
@@ -468,7 +469,7 @@ test("a late save already has its own detached worker when the server is killed 
   assert.equal(git(origin, ["log", "-1", "--format=%s", "main"]).trim(), "last")
 })
 
-test("one server has one push worker at work: a save made while it runs waits for it in a small shell, and later saves share that wait", { skip: process.platform === "win32" }, async () => {
+test("one server has one push worker at work: a save made while it runs waits for it in a small shell, and later saves look for that wait instead of sharing it", { skip: process.platform === "win32" }, async () => {
   const { cloneA: repo } = await mkOriginWithClone()
   // An Ouro agent's desk is a folder inside its repository.
   const root = path.join(repo, "desk")
@@ -482,25 +483,119 @@ test("one server has one push worker at work: a save made while it runs waits fo
   }
   const save = () => defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null, now: () => time, platform: "linux" })
   // What the shell is told: how long to sleep, whom to wait for, for how long at most (while that one waits for checks, then ever), where that is recorded, how long to wait for how much memory, and where a container's own limit is.
-  const wait = (child) => child.args.slice(3, 12)
+  const wait = (child) => child.args.slice(6, 15)
   const limits = ["30", "3600", syncStatusPath({ root, env: process.env }), "/proc/meminfo", "196608", "120", "/sys/fs/cgroup"]
   save()
   assert.equal(children[0].cmd, "/bin/sh")
   assert.deepEqual(wait(children[0]), ["2", "0", ...limits], "nothing runs yet, so only the debounce is waited out")
-  assert.deepEqual(children[0].args.slice(12), [process.execPath, children[0].args[13], "--root", root, "--branch", "main", "--debounce-ms", "0"])
+  assert.deepEqual(children[0].args.slice(15), [process.execPath, children[0].args[16], "--root", root, "--branch", "main", "--debounce-ms", "0"])
   time = 4000
   save()
   assert.deepEqual(wait(children[1]), ["2", "1000", ...limits], "the first worker is at work, so the next one waits for it")
-  time = 35_999
+  time = 5999
+  save()
+  assert.equal(children.length, 2, "a save shares a worker that is still in its own debounce")
+  time = 6000
+  save()
+  assert.equal(children.length, 3, "after that the worker may have ended because another one waits, so it cannot take another save")
+  assert.deepEqual(wait(children[2]), ["2", "1001", ...limits])
+})
+
+test("#4112: on Windows a save made while a worker runs waits for it too, and later saves share that wait only until that worker has ended", async () => {
+  const { cloneA: root } = await mkOriginWithClone()
+  const children = []
+  const ended = new Set()
+  let time = 0
+  const spawnImpl = (cmd, args) => {
+    const child = Object.assign(new EventEmitter(), { pid: 1000 + children.length, exitCode: null, signalCode: null, killed: false, unref() {}, cmd, args })
+    children.push(child)
+    return child
+  }
+  const save = () => defaultSpawnWorker({
+    root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null, now: () => time, platform: "win32", lives: (pid) => !ended.has(pid),
+  })
+  save()
+  time = 4000
+  save()
+  assert.equal(children[1].cmd, process.execPath)
+  assert.equal(path.basename(children[1].args[0]), "sync-push-turn.js")
+  assert.deepEqual(children[1].args.slice(1, 6), ["2", "1000", "30", "3600", syncStatusPath({ root, env: process.env })])
+  assert.equal(path.basename(children[1].args[6]), "sync-push.js")
+  assert.deepEqual(children[1].args.slice(7), ["--root", root, "--branch", "main", "--debounce-ms", "0"])
+  time = 20_000
   save()
   assert.equal(children.length, 2, "a save shares a worker that is still waiting for its turn")
-  time = 36_000
+  ended.add(1000)
   save()
-  assert.equal(children.length, 3, "after 30 seconds it may have started, so it cannot take another save")
-  children[1].exitCode = 0
-  time = 38_000
+  assert.equal(children.length, 3, "the first worker has ended, so the next may have started before this server saw the exit")
+})
+
+test("#4112: the Windows wait holds a save's push until the worker before it ends, then pushes it", async () => {
+  const { origin, cloneA: root } = await mkOriginWithClone()
+  await writeAndCommit(root, "late.md", "late\n", "late")
+  const children = []
+  const spawnImpl = (cmd, args, options) => {
+    const child = children.length === 0
+      ? spawn(process.execPath, ["-e", "process.stdin.resume().once('end', () => process.exit())"], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true })
+      : spawn(cmd, args, { ...options, timeout: 300_000 })
+    children.push(child)
+    return child
+  }
+  let time = 0
+  const save = () => defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null, now: () => time, platform: "win32" })
   save()
-  assert.equal(children.length, 4, "the worker before it ended and its own debounce is over")
+  time = 4000
+  save()
+  const pushed = new Promise((resolve) => children[1].once("exit", resolve))
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 5000))
+    assert.equal(children[1].exitCode, null, "it waits while the worker before it runs")
+    assert.equal(originCommitCount(origin), 1)
+  } finally {
+    children[0].stdin.end()
+  }
+  assert.equal(await pushed, 0)
+  assert.equal(git(origin, ["log", "-1", "--format=%s", "main"]).trim(), "late")
+})
+
+test("#4112: a Windows push whose Desk files went away while it waited is recorded as not started", async () => {
+  const { cloneA: root } = await mkOriginWithClone()
+  await writeAndCommit(root, "saved.md", "saved", "saved")
+  let child
+  const spawnImpl = (cmd, args, options) => {
+    const gone = args.map((arg) => path.basename(arg) === "sync-push.js" ? path.join(root, "gone", "sync-push.js") : arg)
+    return child = spawn(cmd, gone, { ...options, timeout: 300_000 })
+  }
+  defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null, platform: "win32" })
+  assert.equal(await new Promise((resolve) => child.once("exit", resolve)), 127)
+  const status = readSyncStatus({ root })
+  assert.equal(status.reason, "push_not_started")
+  assert.match(JSON.stringify(status), /Desk's files were moved or removed/u)
+})
+
+test("#4112: the Windows wait stops for a worker that waits for a pull request's checks, and at its longest", async () => {
+  const statusFile = path.join(await mkTempRoot("desk-push-turn-"), "status.json")
+  const slept = async (pending, limits) => {
+    writeFileSync(statusFile, pending === null ? "{" : JSON.stringify({ publication: { pending_checks: pending } }))
+    const sleeps = []
+    await waitForTurn({ debounceS: 2, before: process.pid, statusFile, sleep: async (seconds) => { sleeps.push(seconds) }, ...limits })
+    return sleeps
+  }
+  assert.deepEqual(await slept(true, { turnS: 3, longestS: 9 }), [2, 1, 1, 1])
+  assert.equal((await slept(false, { turnS: 3, longestS: 9 })).length, 10)
+  assert.equal((await slept(null, { turnS: 3, longestS: 9 })).length, 10)
+  assert.deepEqual(await slept(false, { turnS: 3, longestS: 9, before: 0 }), [2], "nothing runs yet, so only the debounce is waited out")
+})
+
+test("#4112: whether a process is there is never asked with a number that names a group of processes", () => {
+  const asked = []
+  const answer = (code) => (pid, signal) => { asked.push([pid, signal]); if (code) throw Object.assign(new Error(code), { code }) }
+  for (const pid of [-1, 0, 1, Number.NaN]) assert.equal(processLives(pid, answer()), false)
+  assert.deepEqual(asked, [])
+  assert.equal(processLives(4000, answer()), true)
+  assert.equal(processLives(4000, answer("EPERM")), true)
+  assert.equal(processLives(4000, answer("ESRCH")), false)
+  assert.deepEqual(asked, Array(3).fill([4000, 0]))
 })
 
 test("a checkout whose HEAD cannot be read gets a worker of its own, which checks before it waits", async () => {
@@ -518,7 +613,7 @@ test("the waiting shell waits for a slow worker however long it takes, but not f
   let shell
   const spawnImpl = (cmd, args) => { shell = { cmd, args }; return Object.assign(new EventEmitter(), { pid: process.pid, exitCode: 0, signalCode: null, killed: false, unref() {} }) }
   defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null })
-  const script = shell.args[1]
+  const script = shell.args[5]
   const timed = (...args) => {
     const from = performance.now()
     const run = spawnSync(shell.cmd, ["-c", script, "desk-push", ...args, path.join(root, "no-meminfo"), "1", "0", path.join(root, "no-cgroup"), process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 30_000 })
@@ -571,7 +666,7 @@ test("#3876: on a machine short of memory the push waits for room, but not for e
   // Room that never comes: it goes on after the time it was given.
   available(90_000)
   const from = performance.now()
-  const run = spawnSync(shell, ["-c", args[1], "desk-push", "0", "0", "30", "60", "no-status", meminfo, "196608", "2", path.join(root, "no-cgroup"), process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 30_000 })
+  const run = spawnSync(shell, ["-c", args[5], "desk-push", "0", "0", "30", "60", "no-status", meminfo, "196608", "2", path.join(root, "no-cgroup"), process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 30_000 })
   assert.equal(run.stdout.trim(), "its turn")
   assert.ok(performance.now() - from >= 1900)
 })
@@ -585,7 +680,7 @@ test("#3876: in a container short of memory the push waits for room, though the 
   let shell
   const spawnImpl = (cmd, args) => { shell = { cmd, args }; return Object.assign(new EventEmitter(), { pid: process.pid, exitCode: 0, signalCode: null, killed: false, unref() {} }) }
   defaultSpawnWorker({ root, env: process.env, debounceMs: DEFAULT_DEBOUNCE_MS, spawnImpl, findNewerScript: () => null, meminfo, cgroup })
-  assert.deepEqual([shell.args[8], shell.args[11]], [meminfo, cgroup])
+  assert.deepEqual([shell.args[11], shell.args[14]], [meminfo, cgroup])
   // A `sleep` that only counts how often the shell slept: once for the debounce, then once for each second it waits for room.
   const slept = path.join(cgroup, "slept")
   writeFileSync(path.join(cgroup, "sleep"), `#!/bin/sh\necho "$1" >> '${slept}'\n`, { mode: 0o755 })
@@ -594,7 +689,7 @@ test("#3876: in a container short of memory the push waits for room, though the 
     writeFileSync(path.join(cgroup, "memory.current"), `${used * MB}\n`)
     writeFileSync(path.join(cgroup, "memory.stat"), `anon ${(used - cache) * MB}\nfile ${cache * MB}\ninactive_anon 0\ninactive_file ${cache * MB / 2}\nactive_file ${cache * MB / 2}\nslab_reclaimable 0\n`)
     writeFileSync(slept, "")
-    const run = spawnSync(shell.cmd, ["-c", shell.args[1], "desk-push", "0", "0", "30", "60", "no-status", meminfo, "196608", "3", cgroup, process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 60_000, env: { ...process.env, PATH: `${cgroup}:${process.env.PATH}` } })
+    const run = spawnSync(shell.cmd, ["-c", shell.args[5], "desk-push", "0", "0", "30", "60", "no-status", meminfo, "196608", "3", cgroup, process.execPath, "-p", "'its turn'"], { encoding: "utf8", timeout: 60_000, env: { ...process.env, PATH: `${cgroup}:${process.env.PATH}` } })
     assert.deepEqual([run.stdout.trim(), run.stderr], ["its turn", ""])
     return readFileSync(slept, "utf8").trim().split("\n").length - 1
   }

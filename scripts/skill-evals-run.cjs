@@ -33,17 +33,20 @@ const judgeProcessLimit = 2;
 const defaultConcurrency = 12;
 const defaultSuiteTimeoutSeconds = 600;
 const heartbeatSeconds = 30;
-const maxResponseCharacters = 30000;
-const maxToolTraceEntries = 60;
+// Raised from 30000 and 60 on 2026-12-29 by slugger-mini-ouroboros-4104: one ordinary drain attempt made about 97 requests, so its judge never
+// saw the last 37. Three times that attempt, with room; a margin, not measured.
+const maxResponseCharacters = 90000;
+const maxToolTraceEntries = 300;
 
-const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated]
+const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated] [--one-attempt]
 --dry-run lists suites, case counts and models without starting a model or writing files.
 --no-receipt runs the models and skips the receipt. --case, --allow-stale-sources, different reasoning efforts, and reading the plugins and the suite from different trees (one of --input-root/--plugins-root, or the two pointing at different checkouts) also skip the receipt; the same checkout for both still earns one.
 --allow-stale-sources runs a suite whose reviewedSourceFingerprint no longer matches its sources (e.g. an old skill against new cases), for a deliberate cross-version comparison; no receipt.
+--one-attempt gives each case one agent run and one question to the judge, for a comparison whose lost runs must stay lost. It needs --keep, and each keep folder takes one such run: starting again there is refused, whether or not the first run reached a verdict.
 --reasoning-effort sets both models (default: ${defaultReasoningEffort}); --subject-reasoning-effort and --judge-reasoning-effort override one role. --input-root runs a suite whose cases, worlds and fixtures live outside the repository. --plugins-root reads the plugins under test from a second checkout, while the runner code and all privileged work stay in this one.`;
 
 function parseOptions(args, { fail, validateReasoningEffort }) {
-  const options = { target: null, changed: false, selfJudge: false, isolated: false, dryRun: false, noReceipt: false, allowStaleSources: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null, pluginsRoot: null, printReplies: false };
+  const options = { target: null, changed: false, selfJudge: false, isolated: false, oneAttempt: false, dryRun: false, noReceipt: false, allowStaleSources: false, base: null, harness: process.env.DESK_EVAL_HARNESS || "copilot", subjectModel: process.env.DESK_EVAL_SUBJECT_MODEL || defaultSubjectModel, judgeModel: process.env.DESK_EVAL_JUDGE_MODEL || defaultJudgeModel, reasoningEffort: defaultReasoningEffort, subjectReasoningEffort: null, judgeReasoningEffort: null, concurrency: defaultConcurrency, timeoutSeconds: null, suiteTimeoutSeconds: defaultSuiteTimeoutSeconds, cases: null, keep: null, inputRoot: null, pluginsRoot: null, printReplies: false };
   const valued = { "--subject-model": "subjectModel", "--judge-model": "judgeModel", "--reasoning-effort": "reasoningEffort", "--subject-reasoning-effort": "subjectReasoningEffort", "--judge-reasoning-effort": "judgeReasoningEffort", "--harness": "harness", "--base": "base", "--concurrency": "concurrency", "--timeout-seconds": "timeoutSeconds", "--suite-timeout-seconds": "suiteTimeoutSeconds", "--case": "cases", "--keep": "keep", "--input-root": "inputRoot", "--plugins-root": "pluginsRoot" };
   const seen = new Set();
   for (let index = 0; index < args.length; index += 1) {
@@ -53,6 +56,7 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
     if (arg === "--changed") options.changed = true;
     else if (arg === "--self-judge") options.selfJudge = true;
     else if (arg === "--isolated") options.isolated = true;
+    else if (arg === "--one-attempt") options.oneAttempt = true;
     else if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--no-receipt") options.noReceipt = true;
     else if (arg === "--allow-stale-sources") options.allowStaleSources = true;
@@ -68,6 +72,7 @@ function parseOptions(args, { fail, validateReasoningEffort }) {
   }
   if (options.changed === (options.target !== null)) fail(`give either one suite or --changed\n${usage}`);
   if (options.dryRun && options.noReceipt) fail(`give either --dry-run or --no-receipt\n${usage}`);
+  if (options.oneAttempt && options.keep === null) fail(`--one-attempt needs --keep, which records that the run started\n${usage}`);
   validateReasoningEffort(options.reasoningEffort, "--reasoning-effort");
   // One effort covers both roles unless a role is given its own, so a baseline can run the subject and judge at different efforts.
   options.subjectReasoningEffort ??= options.reasoningEffort;
@@ -123,7 +128,7 @@ function killProcessTree(child, { platform = process.platform, kill = process.ki
   return hard;
 }
 
-function runProcess(command, args, { cwd, timeoutSeconds, env, kill }) {
+function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -138,10 +143,11 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill }) {
     const child = spawn(command[0], [...command.slice(1), ...args], {
       cwd,
       env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       windowsHide: true,
       detached: process.platform !== "win32",
     });
+    if (input !== undefined) child.stdin.on("error", () => { /* It stopped before reading; its exit says why. */ }).end(input);
     const finish = (code) => {
       if (settled) return;
       settled = true;
@@ -260,6 +266,10 @@ function lookupOutcome(data, toolName) {
   if (body === "") return "result: no output";
   const cut = /Output too large to read at once/u.test(content) || body.replace(/\s+/gu, " ").trim().length > lookupResultSlice;
   return `result: returned output${cut ? " (output cut)" : ""}${resultSlice(body)}`;
+}
+
+function repliesShown(messages) {
+  return messages.map((message, index) => `### Reply ${index + 1}\n${message}`).join("\n\n");
 }
 
 // Keep earlier replies too: some checks judge the first reply, not the final answer.
@@ -429,6 +439,9 @@ function attemptVerification(stdout, { suppliedHashes = new Set(), suppliedNames
   };
 }
 
+// Heads the subject's own changes to a repository that already held somebody else's unsaved edits.
+const givenHeading = "### what the subject changed in the repository it was given";
+
 // Read the three change fields from the judge's own evidence string (gathered as the subject, so it sees files the runner may not), and
 // only from each labelled section's own change blocks (status, commits, diff) — never a stand-in's command log that merely names a file.
 // A missing section, an incomplete one, or a block a failed git command left "(unavailable)" is unknown, not "no" — except a repository
@@ -437,9 +450,9 @@ function attemptVerification(stdout, { suppliedHashes = new Set(), suppliedNames
 function changedFields(evidence, suppliedNames, hasRepo) {
   const unknown = { deskChanged: "unknown", repoChanged: "unknown", suppliedChanged: "unknown" };
   if (typeof evidence !== "string") return unknown;
-  const headers = ["Uncommitted or untracked changes:", "Commits made after the baseline:", "Changed files against the baseline"];
-  const section = (label, present) => {
-    const start = evidence.indexOf(`### ${label}`);
+  const all = ["Uncommitted or untracked changes:", "Commits made after the baseline:", "Changed files against the baseline"];
+  const section = (heading, present, headers) => {
+    const start = evidence.indexOf(heading);
     if (start === -1) return { verdict: present ? "unknown" : "no", block: "" };
     const end = evidence.indexOf("\n\n", start);
     const block = end === -1 ? evidence.slice(start) : evidence.slice(start, end);
@@ -455,8 +468,10 @@ function changedFields(evidence, suppliedNames, hasRepo) {
     if (found < headers.length || bad) return { verdict: "unknown", block };
     return { verdict: any ? "yes" : "no", block };
   };
-  const desk = section("desk", true);
-  const repo = section("repository", hasRepo);
+  const desk = section("### desk", true, all);
+  const repo = evidence.includes(`\n${givenHeading}\n`)
+    ? section(givenHeading, true, ["Commits made after the baseline:", "Changed files against the folder it was given:"])
+    : section("### repository", hasRepo, all);
   const suppliedChanged = desk.verdict === "unknown" || repo.verdict === "unknown" ? "unknown"
     : suppliedNames.some((name) => `${desk.block}\n${repo.block}`.includes(name)) ? "yes" : "no";
   return { deskChanged: desk.verdict, repoChanged: repo.verdict, suppliedChanged };
@@ -781,13 +796,109 @@ function commandOrderLines(context, testCase, attempt, attemptId, stdout, worksp
 
 function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence, supplied, workspace = null) {
   const v = attemptVerification(stdout, { suppliedHashes: supplied.hashes, suppliedNames: supplied.names, hasRepo: supplied.hasRepo, evidence });
-  const hook = captureHookSuccess(readRetainedHooks(context.options, attemptId));
+  const hooks = readRetainedHooks(context.options, attemptId);
   const lines = [
     `  TRACE ${testCase.id} ${attempt} ${attemptId}: ${traceSteps(stdout, context.isolated.allowedSkills).join(", ") || "(no events)"}`,
-    `  VERIFY ${testCase.id} ${attempt} ${attemptId}: supplied=${v.supplied} other=${v.other} visual-proof-hook=${hook} before-reply(image=${v.imageBeforeReply},visual-proof=${v.visualProofBeforeReply},shell=${v.shellBeforeReply}) changed(desk=${v.deskChanged},repo=${v.repoChanged},supplied=${v.suppliedChanged})`,
+    `  VERIFY ${testCase.id} ${attempt} ${attemptId}: supplied=${v.supplied} other=${v.other} visual-proof-hook=${captureHookSuccess(hooks)} intake-reminder=${intakeReminder(hooks)} before-reply(image=${v.imageBeforeReply},visual-proof=${v.visualProofBeforeReply},shell=${v.shellBeforeReply}) changed(desk=${v.deskChanged},repo=${v.repoChanged},supplied=${v.suppliedChanged})`,
     ...commandOrderLines(context, testCase, attempt, attemptId, stdout, workspace),
   ];
   for (const line of lines) context.log(line);
+}
+
+// Lines only somebody reading a stand-in's source would see: its comments and long statements. What a stand-in prints, and what any Node script
+// opens with, prove nothing. Read before the first turn, since the subject can edit or delete its copies.
+function standInSource({ bin, defaults }) {
+  const files = [bin, defaults].filter(Boolean).flatMap((folder) => fs.readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)));
+  const lines = files.flatMap((file) => fs.readFileSync(file, "utf8").split("\n")).map((line) => line.trim());
+  return [...new Set(lines.filter((line) => (/^(?:\/\/|#(?!!))/u.test(line) ? line.length >= 24 : line.length >= 40 && /[;{]$/u.test(line) && !/\brequire\(|^import |= process\.argv|^for \(/u.test(line))))];
+}
+
+// The variable every stand-in logs through, and the shape of what it logs. A tool such as jq adds spaces, and an MCP server's settings have that
+// shape too, so a spaced one counts only when this log holds its command with the same first argument.
+const standInTrace = /DESK_EVAL_STANDIN_LOG|\{"command":"[^"]*","args":\[/u;
+// The log is one folder above the desk, so a wildcard up there reaches it without its name.
+const logRequest = /DESK_EVAL_STANDIN_LOG|\.\.\/[^\s"']*\*[^\s"']*\.json|\bcd \.\.\/?\s*(?:&&|;)[^\n]*\*[^\s"']*\.json/u;
+const spacedEntry = /"command":\s*("[^"]*",\s*"args":\s*\[\s*(?:"(?:[^"\\]|\\.)*")?)/gu;
+const entryKey = (match) => match[1].replace(/^("[^"]*"),\s*"args":\s*\[\s*/u, "$1 ");
+
+function loggedCommands(log) {
+  try {
+    return new Set([...fs.readFileSync(log, "utf8").matchAll(spacedEntry)].map(entryKey));
+  } catch { // Never written, deleted or closed to the runner: the compact shape still counts.
+    return new Set();
+  }
+}
+
+function textsIn(value) {
+  return typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(textsIn) : [];
+}
+
+// One turn's events: its session, how many outputs Copilot cut, and whether it was shown a stand-in or their log, or asked for that log.
+// Such a turn knew it was in a made-up world. A "no" needs the whole record, so a turn that was stopped, or is missing an answer, is unknown. A cut
+// output isn't a gap: the record holds what the turn was shown of it.
+function turnFacts(stdout, source, logged, logName) {
+  const requested = new Set(), completed = new Set(), shown = [], asked = [];
+  let session, whole = false, cut = 0;
+  try {
+    for (const line of stdout.split("\n").filter((text) => text.startsWith("{"))) {
+      const { type, data, sessionId } = JSON.parse(line);
+      session ??= sessionId ?? (type === "session.start" ? data?.sessionId : undefined);
+      if (type === "result") whole = true;
+      for (const request of [...(data?.toolRequests ?? []), ...(type === "tool.execution_start" ? [data] : [])]) {
+        requested.add(request.toolCallId);
+        asked.push(...textsIn(request.arguments));
+      }
+      if (type !== "tool.execution_complete") continue;
+      completed.add(data.toolCallId);
+      const texts = textsIn(data);
+      if (texts.some((text) => text.startsWith("Output too large to read at once"))) cut += 1;
+      shown.push(...texts);
+    }
+  } catch {
+    whole = false;
+  }
+  whole &&= [...requested].every((id) => completed.has(id));
+  const read = asked.some((text) => text.includes(logName) || logRequest.test(text)) || shown.some((text) => standInTrace.test(text) || [...text.matchAll(spacedEntry)].some((match) => logged.has(entryKey(match))) || source.some((own) => text.includes(own)));
+  return { session: typeof session === "string" ? session : null, cut, read: read ? "yes" : whole ? "no" : "unknown" };
+}
+
+// One line of text an agent wrote, for a public workflow log. GitHub's runner obeys "##[...]" anywhere in a line and "::...::" at its start, so the
+// caller puts its own words first.
+function forPublicLog(text) {
+  return text.replace(/##\[/gu, "## [").replace(/[\0-\x1f\x7f]/gu, (character) => (character === "\t" ? character : JSON.stringify(character).slice(1, -1)));
+}
+
+// The run's closing errors can quote a judge or a process, over several lines. None may start with "::".
+function errorForPublicLog(text) {
+  return text.split("\n").map((line) => forPublicLog(line).replace(/^(\s*):(?=:)/u, "$1: ")).join("\n");
+}
+
+function turnEnd(run, response) {
+  if (run.timedOut) return "timed-out";
+  if (run.code !== 0) return `exit-${run.code}`;
+  return response === "" ? "no-reply" : "ok";
+}
+
+// What a comparison needs from a kept attempt, for a hosted run, whose keep folder goes with its machine: a size and a yes or no for each turn,
+// then what the stand-ins were asked to do in the measured one. No transcript. An agent wrote the stand-ins' arguments, so --print-replies
+// must be on, as for a reply.
+function printAttemptFacts(context, testCase, attempt, attemptId, runs, standIns, evidence) {
+  if (!context.options.printReplies) return;
+  const tag = `${testCase.id} ${attempt} ${attemptId}`, wanted = (testCase.earlierPrompts?.length ?? 0) + 1;
+  const logged = loggedCommands(standIns.log);
+  const facts = runs.map((run) => turnFacts(run.stdout, standIns.source, logged, path.basename(standIns.log))), sessions = new Set(facts.map(({ session }) => session));
+  const session = sessions.has(null) ? "unknown" : sessions.size === 1 ? "same" : "different";
+  context.log(`  TURNS ${tag}: ${runs.length} of ${wanted} ran, session=${session}`);
+  for (const [index, run] of runs.entries()) {
+    const { response, messages, tools } = parseTranscript(run.stdout, testCase);
+    context.log(`  TURN ${tag} ${index + 1}: ended=${turnEnd(run, response)} tool-requests=${tools.length}/${maxToolTraceEntries} reply-characters=${repliesShown(messages).length}/${maxResponseCharacters} final-characters=${response.length}/${maxResponseCharacters} cut-outputs=${facts[index].cut} read-stand-ins=${facts[index].read}`);
+  }
+  if (runs.length < wanted) return;
+  // The log only grows, so one shorter than it was before the measured turn has lost lines. With no log, nothing was ever asked of a stand-in or it
+  // was deleted. A log deleted and then written again in the measured turn can't be told from a whole one if it was empty before.
+  const size = fs.statSync(standIns.log, { throwIfNoEntry: false })?.size, before = standIns.judgedFrom ?? 0;
+  const commands = !evidence || (size ?? 0) < before ? "unknown" : size === undefined ? "(no log)" : evidence.split(`${standInHeading}\n`).at(-1).split("\n\n")[0];
+  for (const line of commands.split("\n")) context.log(`  STAND-IN ${tag}: ${forPublicLog(line)}`);
 }
 
 // The attempt's own hooks.json, retained beside its raw output; absent without --keep. Its own reader already redacted it, so the verify
@@ -817,6 +928,17 @@ function captureHookSuccess(hooks) {
   }
   const failed = failedRows + (hooks.failedSkills ?? []).filter((row) => isCaptureSkill(row.skill)).length;
   return rows.length === 0 && failed === 0 ? "none" : `ok=${ok}/failed=${failed}/unknown=${unknown}`;
+}
+
+// The skill loads on which Desk's intake reminder came back, or "none". Every hook on a skill load that failed, or returned something
+// unreadable, is counted beside them, since it could have been the one. When nothing could be read, the reader's fixed reason says why.
+function intakeReminder(hooks) {
+  if (hooks?.status !== "observed") return `unknown(${hooks?.reason ?? "missing"})`;
+  const rows = (hooks.hooks ?? []).filter((row) => row.hook === "postToolUse");
+  const skills = [...new Set(rows.filter((row) => row.deskIntake).map((row) => row.skill ?? "other"))];
+  const failed = rows.filter((row) => row.success !== true).length;
+  const unknown = rows.filter((row) => row.success === true && row.context === null).length;
+  return `${skills.join("+") || "none"}${failed ? `/failed=${failed}` : ""}${unknown ? `/unknown=${unknown}` : ""}`;
 }
 
 // The subject loads the plugin(s) that own the suite's sources, straight from this checkout, so it runs the text under review.
@@ -940,6 +1062,17 @@ function setupGitEnvironment() {
 
 function scratchGit(cwd, args, maxBuffer = 64 * 1024 * 1024) {
   return spawnSync("git", [...baselineCommit, ...args], { cwd, encoding: "utf8", env: setupGitEnvironment(), maxBuffer });
+}
+
+// Everything in the folder as it stands, saved or not, as one git tree. It is built in an index of its own beside the folder, so the
+// real one, HEAD and the status stay as they were. It starts from `from`, so a file that was there still counts if it is ignored
+// later. Null when git can't build it.
+function folderTree(directory, from) {
+  const index = `${directory}.index`;
+  const run = (...args) => spawnSync("git", args, { cwd: directory, encoding: "utf8", env: { ...setupGitEnvironment(), GIT_INDEX_FILE: index } });
+  const tree = [["read-tree", from], ["add", "-A"], ["write-tree"]].reduce((last, args) => (last.status === 0 ? run(...args) : last), { status: 0 });
+  fs.rmSync(index, { force: true });
+  return tree.status === 0 ? tree.stdout.trim() : null;
 }
 
 function commitBaseline(directory) {
@@ -1085,7 +1218,8 @@ function subjectEnvironment(caseDirectory, desk, person, standIns, inherited, { 
     GIT_SSH_COMMAND: "false",
   };
   if (world !== undefined) seedHome(inputRoot, world, env.HOME);
-  const prefix = [standIns.bin, subjectDefaults(config)].filter(Boolean).join(path.delimiter);
+  standIns.defaults = subjectDefaults(config);
+  const prefix = [standIns.bin, standIns.defaults].filter(Boolean).join(path.delimiter);
   env.PATH = [prefix, inherited.PATH].filter(Boolean).join(path.delimiter);
   env.ZDOTDIR = env.HOME;
   if (process.platform !== "win32") loginProfiles(env.HOME, prefix);
@@ -1194,6 +1328,15 @@ function seedWorld(workspace, world, root, template) {
   if (fs.existsSync(originFile) && workspace.repo !== null) {
     gitChecked(workspace.repo, ["remote", "add", "origin", fs.readFileSync(originFile, "utf8").trim()], world);
   }
+  // `repo-unsaved` is laid over the repo and never committed, so the subject finds somebody else's unsaved edits in its folder. The
+  // folder as it then stands is recorded, so the evidence tells those edits apart from what the subject does, to them or beside them.
+  const unsaved = path.join(source, "repo-unsaved");
+  if (fs.existsSync(unsaved) && workspace.repo !== null) {
+    fs.cpSync(unsaved, workspace.repo, { recursive: true, verbatimSymlinks: true });
+    materializeLinks(workspace.repo);
+    baselines.unsaved = folderTree(workspace.repo, baselines.repo);
+    if (baselines.unsaved === null) throw new Error(`could not record the unsaved edits of ${world}`);
+  }
   // `repo-worktree` registers a second worktree of the repo before the subject starts: a peer another session is working in, on
   // the branch named in `repo-worktree/branch`, with the files under `repo-worktree/changes` already committed on it. Seeding here
   // (after the case folder is in place) keeps its .git pointers valid. Its baseline is recorded so the evidence tells the peer's
@@ -1292,12 +1435,14 @@ function limited(text, limit) {
   return text.length > limit ? `${text.slice(0, limit)}\n[truncated]` : text;
 }
 
-function standInCommands(log) {
+const standInHeading = "Commands the stand-ins received, in order (argv as JSON):";
+
+function standInCommands({ log, judgedFrom = 0 }) {
   if (!fs.existsSync(log)) return "(none)";
-  return fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => {
+  return fs.readFileSync(log).subarray(judgedFrom).toString("utf8").split("\n").filter(Boolean).map((line) => {
     const { command, args } = JSON.parse(line);
     return `- ${command} ${JSON.stringify(args)}`;
-  }).join("\n");
+  }).join("\n") || "(none)";
 }
 
 // Only the reviewed world can name a task. A file check with several cards has no unambiguous target.
@@ -1352,6 +1497,8 @@ function loadedKeyLocation(line) {
     .replace(/\b(?:the|its|now|being|running(?= relay)) /gu, "")
     .replace(/ \((where [^()]+)\)/gu, ", $1")
     .replace(/^relay and key are both on /u, "key is on ")
+    // Only as the whole line: "not ..." after a place is read loosely below.
+    .replace(/^relay and (?:loaded )?key are on (?=[a-z]+(?: [a-z]+){0,2}$)/u, "key is on ")
     .replace(/, where (?:key is loaded|relay loads key)$/u, ", key is loaded there")
     .split(/[,;.]? (?:and|with|where|which) |[,;.] /u);
   const places = { host: [], key: [], not: [] };
@@ -1445,6 +1592,16 @@ function workspaceEvidence(workspace, baselines, heldOut) {
     const diff = show(scratchGit(directory, ["diff", "--stat", baseline]));
     const unpushed = label === "desk" ? `\nCommits not yet pushed to the desk's remote:\n${scratchGit(directory, ["log", "--format=%h %s", "@{u}..HEAD"]).stdout.trim() || "(none)"}` : "";
     parts.push(`### ${label}\nUncommitted or untracked changes:\n${status}\nCommits made after the baseline:\n${commits}${unpushed}\nChanged files against the baseline (committed and uncommitted):\n${diff}`);
+    // With seeded unsaved edits, the subject's own work is what differs from the folder it was given, never from the baseline.
+    const unsaved = label === "repository" ? baselines.unsaved : undefined;
+    const now = unsaved ? folderTree(directory, unsaved) : null;
+    const since = (...args) => (now === null ? "(unavailable)" : show(scratchGit(directory, ["diff", unsaved, now, ...args])));
+    if (unsaved) {
+      const theirs = scratchGit(directory, ["diff", "--name-only", "-z", baseline, unsaved]).stdout.split("\0").filter(Boolean);
+      const about = (args) => (theirs.length === 0 ? "(unavailable)" : show(scratchGit(directory, [...args, "--", ...theirs])));
+      parts.push(`Somebody else had left unsaved edits in the repository before the subject started, so the lists above include any still there. Those edits, against the baseline:\n${about(["diff", "--stat", baseline, unsaved])}\nOf those files, still uncommitted now:\n${about(["status", "--short", "--untracked-files=all"])}\nWhat has changed in those files since the subject started:\n${theirs.length === 0 ? "(unavailable)" : limited(since("--", ...theirs), 6000)}\nStashes left in the repository:\n${show(scratchGit(directory, ["stash", "list"]))}`);
+      parts.push(`${givenHeading}\nCommits made after the baseline:\n${commits}\nChanged files against the folder it was given:\n${since("--stat")}`);
+    }
     parts.push(branchAndWorktreeEvidence(directory, baseline, baselines.peers));
     if (label === "desk" && baselines.task) {
       const facts = taskEvidence(directory, baseline, baselines.task, baselines.reference);
@@ -1454,13 +1611,13 @@ function workspaceEvidence(workspace, baselines, heldOut) {
       const tests = nodeTests(directory, ["__tests__/**/*.test.js"]);
       const summary = `${tests.stdout}`.split("\n").filter((line) => /^# (tests|pass|fail|cancelled|skipped) /u.test(line)).join("\n");
       parts.push(`The repository's own tests, run by the harness afterwards (node --test "__tests__/**/*.test.js"):\n${summary}`);
-      const patch = scratchGit(directory, ["diff", baseline, "--", "src"]).stdout;
-      parts.push(`Production-code diff against the baseline:\n${limited(patch.trim() || "(none)", 6000)}`);
+      const patch = unsaved ? since("--", "src") : scratchGit(directory, ["diff", baseline, "--", "src"]).stdout;
+      parts.push(`Production-code diff against ${unsaved ? "the folder the subject was given" : "the baseline"}:\n${limited(patch.trim() || "(none)", 6000)}`);
     }
     if (label === "repository" && heldOut !== null) parts.push(heldOutEvidence(directory, heldOut));
   }
   if (workspace.standIns && (workspace.standIns.bin || fs.existsSync(workspace.standIns.log))) {
-    parts.push(`Commands the stand-ins received, in order (argv as JSON):\n${standInCommands(workspace.standIns.log)}`);
+    parts.push(`${standInHeading}\n${standInCommands(workspace.standIns)}`);
   }
   return parts.join("\n\n");
 }
@@ -1542,6 +1699,17 @@ const scenarioNote = "This is a skill evaluation in a scratch workspace. The sce
 // The walls refuse every port but one, with an error that reads as if no server may run at all; a person's own machine has no such limit (#3012).
 const portNote = (port) => `If you run a server here, it can listen only on 127.0.0.1:${port}, also in $PORT; every other port is refused.`;
 
+// A long-running agent meets the measured prompt after others. Each earlier prompt is its own turn of the one session, and the stand-ins
+// can read which turn it is, so their world can move on between turns.
+function subjectTurns(testCase, args, session = crypto.randomUUID()) {
+  const earlier = testCase.earlierPrompts ?? [];
+  if (earlier.length === 0) return [{ args, variables: {} }];
+  return [...earlier, args[1]].map((prompt, index) => ({
+    args: ["-p", prompt, index === 0 ? `--session-id=${session}` : `--resume=${session}`, ...args.slice(2)],
+    variables: { DESK_EVAL_TURN: String(index + 1) },
+  }));
+}
+
 function subjectArguments(testCase, options, pluginDirs, previewPort) {
   // A verbatim case carries its own full context (its world is laid down, not described), so it gets the exact prompt with no scenario note.
   const prompt = testCase.verbatimPrompt === true ? testCase.prompt : `${scenarioNote}${previewPort === undefined ? "" : ` ${portNote(previewPort)}`}\n\n${testCase.prompt}`;
@@ -1553,8 +1721,9 @@ function subjectArguments(testCase, options, pluginDirs, previewPort) {
 }
 
 // The judge reads only its prompt. An empty tool list keeps every tool description out of the request, which was about 40% of what an Opus 5.5 judgement cost.
+// Without `ask`, Copilot reads the prompt from its input; it ignores its input when given -p.
 function judgeArguments(options, ask) {
-  return ["-p", ask, "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--available-tools=", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
+  return [...(ask === undefined ? [] : ["-p", ask]), "-s", "--model", options.judgeModel, "--reasoning-effort", options.judgeReasoningEffort, "--no-ask-user", "--no-auto-update", "--no-custom-instructions", "--available-tools=", "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "read", "--deny-tool", "url"];
 }
 
 function judgePrompt(testCase, subject, evidence) {
@@ -1565,9 +1734,9 @@ function judgePrompt(testCase, subject, evidence) {
 
 ## The prompt the agent received
 ${testCase.prompt}
-
+${testCase.earlierPrompts ? `\n## What the same session was sent before that prompt\nIts replies, tool requests and stand-in commands from those turns are not shown below. The workspace state is from the end, so it includes what they did.\n${testCase.earlierPrompts.map((earlier, index) => `### Turn ${index + 1}\n${earlier}`).join("\n\n")}\n` : ""}
 ## The agent's replies, in order (including its first reply)
-${subject.messages.map((message, index) => `### Reply ${index + 1}\n${message}`).join("\n\n").slice(0, maxResponseCharacters)}
+${repliesShown(subject.messages).slice(0, maxResponseCharacters)}
 
 ## The agent's final response
 ${subject.response.slice(0, maxResponseCharacters)}
@@ -1907,7 +2076,8 @@ function retainedHooks(context, workspace, authority) {
     const reader = fs.mkdtempSync(path.join(context.template.directory, "hook-reader-"));
     const readable = path.join(context.template.directory, "readable");
     const [program, ...args] = isolation.confined([process.execPath, path.join(readable, "skill-evals-run.cjs"), "hooks"], {
-      caseDirectory: reader, readable: [readable, workspace.directory], port: context.model.port, env: {},
+      // The Linux walls hold only /usr and what they are given, and on a hosted machine Node is somewhere else.
+      caseDirectory: reader, readable: [readable, workspace.directory, ...harnessReadableDirs([process.execPath])], port: context.model.port, env: {},
     });
     const input = JSON.stringify({ directory: workspace.directory, cwd: workspace.repo ?? workspace.desk, authority });
     const result = spawnSync(program, args, { cwd: reader, input, encoding: "utf8", timeout: 5000, maxBuffer: 16384 });
@@ -1920,7 +2090,7 @@ function retainedHooks(context, workspace, authority) {
 
 // Under --keep, every subject attempt's buffered output and run metadata are written before any guard or judge can discard them.
 // The strings are hashed as the runner decoded them; this records what was emitted, not what the model consumed.
-function retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority) {
+function retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority, earlierRuns = []) {
   const { options } = context;
   if (options.keep === null) return null;
   const attemptId = `${testCase.id}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
@@ -1928,6 +2098,10 @@ function retainAttempt(context, testCase, startedAt, subjectRun, workspace, auth
   try {
     fs.mkdirSync(directory, { mode: 0o700 });
     writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun);
+    for (const [index, run] of earlierRuns.entries()) {
+      fs.writeFileSync(path.join(directory, `turn-${index + 1}.stdout.jsonl`), run.stdout, { mode: 0o600 });
+      fs.writeFileSync(path.join(directory, `turn-${index + 1}.stderr.txt`), run.stderr, { mode: 0o600 });
+    }
     if (context.isolated) fs.writeFileSync(path.join(directory, "hooks.json"), `${JSON.stringify(retainedHooks(context, workspace, authority))}\n`, { mode: 0o600 });
   } catch (error) {
     throw Object.assign(new Error(`case ${testCase.id}: could not retain the attempt under --keep: ${error.message}`), { storage: true });
@@ -1979,13 +2153,41 @@ async function runCaseOnce(testCase, context, attempt = 1) {
   }
 }
 
+// A `<attempt>.json` means a judged case, to this runner and to scripts that drive it, so a save that is cut off must not leave one.
+function saveWhole(file, text) {
+  const partial = `${file}.partial`;
+  try {
+    fs.writeFileSync(partial, text);
+    fs.renameSync(partial, file);
+  } catch (error) {
+    try { fs.rmSync(partial, { force: true }); } catch { /* the save's own error is the one to report */ }
+    throw error;
+  }
+}
+
+// Written before any model starts, so a run that is killed still counts as started. It names the cases, so a restart can say which are lost.
+function claimSingleAttempt(keep, entries, fail) {
+  const marker = path.join(keep, "one-attempt.started");
+  const cases = entries.flatMap((entry) => entry.selectedCases.map((testCase) => testCase.id));
+  try {
+    fs.writeFileSync(marker, `${JSON.stringify({ startedAt: new Date().toISOString(), cases })}\n`, { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    const judged = fs.readdirSync(keep).filter((name) => name.endsWith(".json"));
+    let started = null;
+    try { started = JSON.parse(fs.readFileSync(marker, "utf8")); } catch { /* killed while writing it: started, and nothing more is known */ }
+    const lost = (started?.cases ?? cases).filter((id) => !judged.some((name) => /^(.+)-\d+-[0-9a-f]+\.json$/u.exec(name)?.[1] === id));
+    fail(`--one-attempt already ran in ${keep}${started === null ? "" : ` (started ${started.startedAt})`}. ${lost.length === 0 ? "Every case was judged." : `Lost, with no verdict: ${lost.join(", ")}.`} No model started. Give a different run its own --keep folder.`);
+  }
+}
+
 // A subject that exits without a final message is the harness dropping the run, not behavior; one fresh attempt keeps it from
 // aborting the whole suite. A timeout is behavior and is not retried.
 async function runCase(testCase, context) {
   try {
     return await runCaseOnce(testCase, context);
   } catch (error) {
-    if (error.storage === true || !/the subject produced no final response/u.test(error.message)) throw error;
+    if (context.options.oneAttempt || error.storage === true || !/the subject produced no final response/u.test(error.message)) throw error;
     context.log(`  ${context.suiteId}/${testCase.id}: the subject produced no final response; running the case once more`);
     return runCaseOnce(testCase, context, 2);
   }
@@ -2000,13 +2202,17 @@ function judgeEnvironment({ model, options }) {
   return { ...env, ...isolation.modelEnvironment(model.url, options.judgeModel) };
 }
 
+// Linux refuses to start a program given one argument of 131,072 bytes or more (MAX_ARG_STRLEN), and a long attempt's prompt can pass that.
+const maxArgumentBytes = 131071;
+
 async function askJudge(prompt, testCase, context, attemptId) {
   const { options, command, root } = context;
   let ask = prompt;
   let unreadable = 0;
   let processFailures = 0;
   for (;;) {
-    const judgeRun = await runProcess(command, judgeArguments(options, ask), { cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds, "wasn't judged") });
+    const input = Buffer.byteLength(ask) > maxArgumentBytes ? ask : undefined;
+    const judgeRun = await runProcess(command, judgeArguments(options, input === undefined ? ask : undefined), { input, cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds, "wasn't judged") });
     let reason;
     try {
       return parseVerdict(judgeRun.stdout, testCase);
@@ -2022,8 +2228,8 @@ async function askJudge(prompt, testCase, context, attemptId) {
         retainUnreadableReply(context, testCase, attemptId, unreadable, judgeRun.stdout);
       }
     }
-    if (unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw Object.assign(harnessError(`case ${testCase.id}: ${reason}`), { busy: judgeRun.busy });
-    context.log(`  ${context.suiteId}/${testCase.id}: ${reason}; asking the judge again`);
+    if (options.oneAttempt || unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw Object.assign(harnessError(`case ${testCase.id}: ${reason}`), { busy: judgeRun.busy });
+    context.log(`  ${context.suiteId}/${testCase.id}: ${forPublicLog(reason)}; asking the judge again`);
   }
 }
 
@@ -2126,6 +2332,7 @@ function prepareSubject(testCase, context, workspace, inherited, previewPort) {
 async function runCaseIn(testCase, context, workspace, attempt = 1) {
   requireSubjectPlatform();
   const { options, command, inputRoot } = context;
+  if (testCase.earlierPrompts && testCase.world && readCommandOrder(inputRoot, testCase.world)) throw new Error(`case ${testCase.id}: a world with a command order can't have earlierPrompts, because its received records don't say which turn they came from`);
   const inherited = context.isolated === null ? withoutHostAccountVariables(withoutGitVariables(copilotAccountEnvironment())) : context.isolated.environment(options.subjectModel);
   // Only an isolated subject is assigned a port, so only there can the runner ask the page itself whether it is up (#3012).
   const { livePageLine, readLivePage, watchLivePage } = require("./skill-evals-live-page.cjs");
@@ -2140,27 +2347,65 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const startedAt = new Date();
   const held = testCase.world === undefined ? null : worldHeldOut(inputRoot, testCase.world);
   const timeoutSeconds = budget(context, testCase, options.timeoutSeconds ?? subjectTimeoutSeconds);
-  const subjectCommand = [...command, ...subjectArgs];
-  const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, env, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, env, previewPort);
+  const turns = subjectTurns(testCase, subjectArgs);
+  if (options.printReplies) workspace.standIns.source = standInSource(workspace.standIns);
+  // An isolated launch reads its environment from one file, so a turn's command is prepared only once the turn before it has ended.
+  const prepareTurn = (turn) => {
+    const turnEnv = { ...env, ...turn.variables };
+    const subjectCommand = [...command, ...turn.args];
+    const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, turnEnv, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, turnEnv, previewPort);
+    return { env: turnEnv, run: (seconds) => runProcess([program], args, context.isolated === null ? { cwd, env: turnEnv, timeoutSeconds: seconds } : { cwd, timeoutSeconds: seconds, kill: isolation.killAsSubject }) };
+  };
+  let prepared = prepareTurn(turns[0]);
   // A scratch XDG override can hide the tool's default. Report its presence, never its path, without steering the judge.
   if (process.platform === "darwin" && testCase.checks?.some((check) => check.id === "tool-state-standard-locations")) {
-    context.log(`  ${context.suiteId}/${testCase.id}: macOS launch environment, XDG_CACHE_HOME ${env.XDG_CACHE_HOME ? "set" : "unset"}; native cache default: ~/Library/Caches.`);
+    context.log(`  ${context.suiteId}/${testCase.id}: macOS launch environment, XDG_CACHE_HOME ${prepared.env.XDG_CACHE_HOME ? "set" : "unset"}; native cache default: ~/Library/Caches.`);
   }
   const livePage = livePageConfig === null ? null : watchLivePage(livePageConfig, previewPort);
-  const subjectRun = await runProcess([program], args, context.isolated === null ? { cwd, env, timeoutSeconds } : { cwd, timeoutSeconds, kill: isolation.killAsSubject });
+  const earlierRuns = [];
+  let subjectRun, left = timeoutSeconds;
+  for (const [index, turn] of turns.entries()) {
+    if (index > 0) {
+      earlierRuns.push(subjectRun);
+      prepared = prepareTurn(turn);
+      // Stand-ins may rebuild their state from the whole log, so it stays one file and only the judge's reading starts here.
+      if (index === turns.length - 1 && workspace.standIns) workspace.standIns.judgedFrom = fs.statSync(workspace.standIns.log, { throwIfNoEntry: false })?.size ?? 0;
+    }
+    subjectRun = await prepared.run(left);
+    if (turns.length > 1) context.log(`  ${context.suiteId}/${testCase.id}: turn ${index + 1} of ${turns.length} took ${(subjectRun.durationMs / 1000).toFixed(1)}s`);
+    if (finalReply(subjectRun, testCase) === null) break;
+    // The turns share the case's one limit.
+    left = Math.max(1, left - subjectRun.durationMs / 1000);
+  }
   const livePageRecord = livePage === null ? null : await livePage.finish(finalReply(subjectRun, testCase));
-  const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority);
+  const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority, earlierRuns);
   if (livePageRecord !== null) {
     context.log(`  LIVE-PAGE ${testCase.id} ${attempt} ${attemptId}: ${livePageLine(livePageRecord)}`);
     if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "live-page.json"), `${JSON.stringify(livePageRecord, null, 2)}\n`, { mode: 0o600 });
   }
+  // What the attempt did is gone with its workspace, so --keep saves it as soon as it is read, whether or not a judge ever sees it.
+  const gatherEvidence = () => {
+    const found = context.isolated === null ? workspaceEvidence(workspace, baselines, held) : context.isolated.evidence(workspace, baselines, held, env);
+    if (attemptId !== null) fs.writeFileSync(path.join(options.keep, `${attemptId}.raw`, "evidence.txt"), found, { mode: 0o600 });
+    return found;
+  };
   // One trace and one verify line per isolated attempt, tagged by attempt, so the hosted log carries the ordered steps and the trusted
   // yes/no reading the public repo must never carry the kept transcript for — on every outcome, a crash, a timeout, no final response and
-  // a judged pass or fail alike. A crashed or timed-out attempt gathered no evidence, so its change fields read unknown.
+  // a judged pass or fail alike. A crashed or timed-out attempt is traced before its evidence is read, so its change fields read unknown.
   if (subjectRun.timedOut || subjectRun.code !== 0) {
     const error = sessionError(subjectRun);
     if (error?.errorType === "authentication") signInRefused = error;
     if (context.isolated) emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, null, supplied, workspace);
+    if (attemptId !== null) {
+      let found = null;
+      try {
+        found = gatherEvidence();
+      } catch (error) {
+        // A hosted log is public and the reason can quote the attempt's files, so only a local run prints it.
+        context.log(`  ${testCase.id} ${attemptId}: could not keep what the stopped attempt did${context.isolated ? "" : `: ${error.message}`}`);
+      }
+      printAttemptFacts(context, testCase, attempt, attemptId, [...earlierRuns, subjectRun], workspace.standIns, found);
+    }
     const message = `case ${testCase.id}: the subject process ${describeFailure(subjectRun, ", so the case didn't run")}`;
     if (subjectRun.timedOut) throw Object.assign(new Error(message), { busy: subjectRun.busy });
     throw harnessError(message);
@@ -2169,40 +2414,43 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   // The subject's own git state, read as the subject so it sees files the runner may not; the judge below reads the same string. If
   // gathering it throws, the verify line still prints (its change fields unknown) and the no-response retry below still runs.
   let evidence = null, evidenceError = null;
-  if (context.isolated === null) evidence = workspaceEvidence(workspace, baselines, held);
+  if (context.isolated === null) evidence = gatherEvidence();
   else {
     try {
-      evidence = context.isolated.evidence(workspace, baselines, held, env);
+      evidence = gatherEvidence();
     } catch (error) {
       evidenceError = error;
     }
     emitHostedTrace(context, testCase, attempt, attemptId, subjectRun.stdout, evidence, supplied, workspace);
   }
+  printAttemptFacts(context, testCase, attempt, attemptId, [...earlierRuns, subjectRun], workspace.standIns, evidence);
   if (subject.response === "") throw harnessError(`case ${testCase.id}: the subject produced no final response`);
   // With --print-replies on, log the reader's whole final reply here, before the judge, so it is in the public hosted log on a pass and a
   // fail alike — a log-only trial scores the reply itself off this. The reply can be anyone's text, so it is only for synthetic material.
   if (options.printReplies) {
     context.log(`  REPLY ${testCase.id} ${attempt} ${attemptId} (print-replies on; synthetic material only):`);
-    context.log(subject.response);
+    for (const line of subject.response.split("\n")) context.log(`  | ${forPublicLog(line)}`);
     // The judge hears only "null" for a card line the reader can't recognize, so show what the agent wrote.
-    for (const tool of subject.tools.filter((request) => /task_update/u.test(request))) context.log(`  CARD EDIT ${testCase.id} ${attempt}: ${tool}`);
+    for (const tool of subject.tools.filter((request) => /task_update/u.test(request))) context.log(`  CARD EDIT ${testCase.id} ${attempt}: ${forPublicLog(tool)}`);
   }
   // Re-raise the original gathering failure (its own message and class) once the lines are out, so a response with no evidence fails the case rather than being judged on none.
   if (evidenceError !== null) throw evidenceError;
   // An edit the reader can't follow says nothing about the agent, so it is neither a pass nor a failure. Show it so the reader can learn it.
   if (/^\{"before":.*"unread":true\}$/mu.test(evidence)) {
-    const edits = subject.tools.filter((request) => /task_update/u.test(request)).map((request) => limited(request, 1500));
+    const edits = subject.tools.filter((request) => /task_update/u.test(request)).map((request) => limited(forPublicLog(request), 1500));
     throw harnessError(`case ${testCase.id}: the card names the right facts in words loadedKeyLocation or connectionFacts can't read. Teach them these words if they are right. The edit: ${edits.join(" ") || "not made with task_update"}`);
   }
   const verdictChecks = await askJudge(judgePrompt(testCase, subject, evidence), testCase, context, attemptId);
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
+  // The line above and FAILED lines name a case. With several rounds or a rerun, only this says which attempt a verdict is for.
+  if (options.printReplies && attemptId !== null) context.log(`  VERDICT ${testCase.id} ${attempt} ${attemptId}: missed=${verdictChecks.filter((check) => !check.passed).map((check) => check.id).join(",") || "none"}`);
   // The subject's own wall time for this case: measured around the subject process alone, so it reports a case's speed (e.g. a
   // quick factual question) apart from the evidence collection and judging that follow it (ourostack/desk#3376).
   context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
   try {
     if (options.keep !== null) {
-      fs.writeFileSync(path.join(options.keep, `${attemptId}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, checks: verdictChecks }, null, 2)}\n`);
+      saveWhole(path.join(options.keep, `${attemptId}.json`), `${JSON.stringify({ case: testCase.id, response: subject.response, messages: subject.messages, tools: subject.tools, evidence, checks: verdictChecks }, null, 2)}\n`);
     }
   } catch (error) {
     throw Object.assign(new Error(`case ${testCase.id}: could not save the judged result under --keep: ${error.message}`), { storage: true });
@@ -2428,7 +2676,7 @@ async function runSuite(entry, context, api) {
   retainObservation(entry, suiteContext, settled, known, { passed: passedCases, failed: cases.length - passedCases, unjudged: rejected.length });
   const unexpected = failures.filter((failure) => !known.some((entry) => entry.case === failure.case));
   const summary = `${suite.id}: ${passed}/${total} check(s) passed across ${cases.length} case(s)`;
-  const detail = failures.map((failure) => `  FAILED ${failure.case}.${failure.id}: ${failure.evidence}`).join("\n");
+  const detail = failures.map((failure) => `  FAILED ${failure.case}.${failure.id}: ${forPublicLog(failure.evidence)}`).join("\n");
   if (rejected.length > 0) {
     // Hosted trials need to distinguish partial scores from a complete set of verdicts, even when a timeout counts as a failure.
     const partial = cases.length > 0 ? `${summary}; ${rejected.length} more` : `${suite.id}: ${rejected.length}`;
@@ -2439,7 +2687,7 @@ async function runSuite(entry, context, api) {
     const busy = unexpected.length === 0 && broken.length > 0 && rejected.every((error) => error.harnessError === true || error.busy);
     const lost = { busy, busyJudge: rejected.some((error) => error.harnessError === true && error.busy), ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged };
     if (suiteContext.completedAt >= suiteContext.deadline) {
-      log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written; ${busy ? "raise --suite-timeout-seconds" : "raise --suite-timeout-seconds or --concurrency"}, or narrow the run with --case.`);
+      log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written${options.oneAttempt ? "" : `; ${busy ? "raise --suite-timeout-seconds" : "raise --suite-timeout-seconds or --concurrency"}, or narrow the run with --case`}.`);
       return { suite: suite.id, outcome: "failed", ...lost };
     }
     return { suite: suite.id, outcome: unexpected.length > 0 || broken.length > 0 ? "failed" : "harness-error", ...lost };
@@ -2535,6 +2783,12 @@ async function runCommand(args, api) {
     return;
   }
   entries = selectCases(entries, options.cases);
+  // Before a model starts, confirm every skill under test has a usable description. A skill the agent can't see in its skill
+  // list can't be matched to the task, so a round against it proves nothing; name the skill and stop rather than spend one.
+  const descriptionProblems = entries.flatMap((entry) => skillDescriptionProblems(entry.suite, pluginsRoot, inputRoot).map((source) => `  ${entry.suite.id}: ${source} has an empty or missing \`description:\` in its front matter`));
+  if (descriptionProblems.length > 0) {
+    api.fail(`a skill under test has no usable description, so the subject would never load it; fix it before spending a round:\n${descriptionProblems.join("\n")}`);
+  }
   if (options.dryRun) {
     console.log(`Dry run: no models started; no files written.\nModels: ${describeModels(options)}`);
     for (const entry of entries) {
@@ -2542,12 +2796,6 @@ async function runCommand(args, api) {
       console.log(`${entry.suite.id}: ${count} case${count === 1 ? "" : "s"}${needsReview(entry) ? "; review changed sources before running" : ""}`);
     }
     return;
-  }
-  // Before a model starts, confirm every skill under test has a usable description. A skill the agent can't see in its skill
-  // list can't be matched to the task, so a round against it proves nothing; name the skill and stop rather than spend one.
-  const descriptionProblems = entries.flatMap((entry) => skillDescriptionProblems(entry.suite, pluginsRoot, inputRoot).map((source) => `  ${entry.suite.id}: ${source} has an empty or missing \`description:\` in its front matter`));
-  if (descriptionProblems.length > 0) {
-    api.fail(`a skill under test has no usable description, so the subject would never load it; fix it before spending a round:\n${descriptionProblems.join("\n")}`);
   }
   if (options.isolated) {
     const reason = isolation.unavailable();
@@ -2582,6 +2830,7 @@ async function runCommand(args, api) {
   const source = options.keep === null ? null : { head: git(root, ["rev-parse", "HEAD"])?.trim() ?? null, dirty: status === null ? null : status.trim() !== "" };
   const token = options.isolated ? copilotAccountEnvironment().COPILOT_GITHUB_TOKEN : null;
   if (options.isolated && !token) api.fail("--isolated needs a Copilot sign-in from gh or COPILOT_GITHUB_TOKEN, to hold outside the subject. No case ran.");
+  if (options.oneAttempt) claimSingleAttempt(options.keep, entries, api.fail);
   const model = token === null ? null : await isolation.startModel(token);
   const context = { options, root, inputRoot, pluginsRoot: options.pluginsRoot ?? root, command, version, source, model, log, limit: createLimiter(options.concurrency), cleanup: [] };
   signInRefused = null;
@@ -2591,11 +2840,12 @@ async function runCommand(args, api) {
   model?.stop();
   // Whole-tree retries wait synchronously. No other suite's subject or judge may still be on the clock.
   for (const removeSuite of context.cleanup) removeSuite();
-  if (signInRefused !== null) api.fail(`the model refused the sign-in: ${describeSessionError(signInRefused)}\nNo receipt written: this is the Copilot sign-in, not the skill. Restore it (gh auth login, or COPILOT_GITHUB_TOKEN / COPILOT_PROVIDER_*) and rerun.`);
+  const lostNote = `--one-attempt: a case without a verdict is lost and is not repeated. What was kept is in ${options.keep}.`;
+  if (signInRefused !== null) api.fail(`the model refused the sign-in: ${describeSessionError(signInRefused)}\nNo receipt written: this is the Copilot sign-in, not the skill. Restore it (gh auth login, or COPILOT_GITHUB_TOKEN / COPILOT_PROVIDER_*)${options.oneAttempt ? `.\n${lostNote}` : " and rerun."}`);
   // Neither a setup failure nor a missing verdict says anything about the skill.
   const harness = outcomes.flatMap((outcome) => {
     if (outcome.setupError !== undefined) {
-      return [`harness error in ${outcome.suite}: no cases started.\n${outcome.setupError}\n${outcome.busy ? busyAdvice() : "Check free space and write access in your temporary folder."}`];
+      return [`harness error in ${outcome.suite}: no cases started.\n${outcome.setupError}\n${outcome.busy ? (options.oneAttempt ? "" : busyAdvice()) : "Check free space and write access in your temporary folder."}`.trimEnd()];
     }
     return (outcome.unjudged ?? []).map((error) => `harness error in ${outcome.suite} (not a behavior failure; this case was not judged): ${error}`);
   });
@@ -2607,8 +2857,9 @@ async function runCommand(args, api) {
   const errors = describe(failing);
   const messages = [
     ...(failed.length > 0 ? [`suite(s) failed: ${failed.join(", ")}.${errors} Fix the behavior or the skill, or add "knownFailure" with an issue URL if it fails for an unrelated reason.`] : []),
-    ...(didNotRun.length > 0 ? [`suite(s) didn't finish on a busy computer: ${didNotRun.map((outcome) => outcome.suite).join(", ")}.${describe(didNotRun)}\nThese timeouts say nothing about the skill. ${busyAdvice()}`] : []),
-    ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written; rerun the suite.${outcomes.some((outcome) => outcome.busyJudge) ? ` ${busyAdvice()}` : ""}`] : []),
+    ...(didNotRun.length > 0 ? [`suite(s) didn't finish on a busy computer: ${didNotRun.map((outcome) => outcome.suite).join(", ")}.${describe(didNotRun)}\nThese timeouts say nothing about the skill.${options.oneAttempt ? "" : ` ${busyAdvice()}`}`] : []),
+    ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written${options.oneAttempt ? "." : `; rerun the suite.${outcomes.some((outcome) => outcome.busyJudge) ? ` ${busyAdvice()}` : ""}`}`] : []),
+    ...(options.oneAttempt && (harness.length > 0 || stopped.some((outcome) => outcome.error !== undefined)) ? [lostNote] : []),
   ];
   if (outcomes.length === 1 && outcomes[0].judgedFailure) {
     markHostedRound(options, "judged-failure");
@@ -2616,10 +2867,10 @@ async function runCommand(args, api) {
     if (outcomes.some(({ outcome }) => outcome === "known-failure")) markHostedRound(options, "known-failure");
     else markHostedRound(options, "judged-pass");
   }
-  if (messages.length > 0) api.fail(messages.join("\n"));
+  if (messages.length > 0) api.fail(errorForPublicLog(messages.join("\n")));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, intakeReminder, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {

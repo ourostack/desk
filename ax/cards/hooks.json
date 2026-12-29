@@ -35,7 +35,7 @@
       "uses": []
     },
     {
-      "id": "hook:desk claude SessionStart claude-session-start.cjs",
+      "id": "hook:desk claude SessionStart session-start.sh",
       "group": "desk-session-hooks",
       "when": "Claude Code starts, resumes, clears or compacts: hands the agent its startup line, the boot's head, the using-desk foundation and RFC path",
       "effect": "write",
@@ -49,6 +49,11 @@
           "code": "node-too-old",
           "means": "The node on PATH is older than Desk's engines floor and no newer Node is installed, so Desk tools do not work this session.",
           "fix": "Run the install command the message names, then start a new session so the tool servers load."
+        },
+        {
+          "code": "start-slow",
+          "means": "Desk was not ready within about 7 s on a busy machine, so the context has the foundation, or only what to read, and no boot result.",
+          "fix": "Call desk_status, whose reply waits for the boot and carries its result."
         },
         {
           "code": "foundation-unreadable",
@@ -335,6 +340,20 @@
       ]
     },
     {
+      "id": "hook:desk claude PreToolUse claude-tool-list.cjs",
+      "group": "desk-tool-call-hooks",
+      "when": "A resumed Claude Code session reads Desk's current tool list, which session start pointed it to: lets Read open that list without asking",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "not-desk-list",
+          "means": "The path isn't one of the lists Desk wrote, or its text was changed, so the hook says nothing and Claude asks as usual.",
+          "fix": "Read the exact path the latest session start gave, or resume again for a fresh one."
+        }
+      ],
+      "uses": []
+    },
+    {
       "id": "hook:desk claude PreToolUse claude-durable-files.cjs",
       "group": "desk-tool-call-hooks",
       "when": "Before Claude Code writes a durable draft to a session, plan or memory folder, or writes a Playwright script on macOS: gives shared-desk or browser HOME guidance",
@@ -403,7 +422,7 @@
       "uses": []
     },
     {
-      "id": "hook:desk copilot sessionStart copilot-session-start.cjs",
+      "id": "hook:desk copilot sessionStart session-start.sh",
       "group": "desk-session-hooks",
       "when": "Copilot CLI begins a session: records its folder, sets host settings and git trailer hooks, starts the boot and gives the foundation",
       "effect": "write",
@@ -417,6 +436,11 @@
           "code": "node-too-old",
           "means": "The node on PATH is older than Desk's floor and no newer one is installed.",
           "fix": "Run the install command the message names and start a new session from a new terminal."
+        },
+        {
+          "code": "start-slow",
+          "means": "Desk was not ready within about 7 s on a busy machine, so the context has the foundation, or only what to read, and no boot result.",
+          "fix": "Call desk_status, whose reply waits for the boot and carries its result."
         },
         {
           "code": "foundation-unreadable",
@@ -593,15 +617,15 @@
       "uses": []
     },
     {
-      "id": "hook:desk claude Stop turn-end.cjs",
+      "id": "hook:desk claude Stop turn-end.sh",
       "group": "desk-session-hooks",
       "when": "Claude Code ends an agent turn: records how the open card was left, or a note for the next prompt when nothing was recorded. The turn ends either way",
       "effect": "write",
       "errors": [
         {
           "code": "input-unavailable",
-          "means": "Printed as input_unavailable: The payload did not arrive within the hook's 150 ms wait or was not JSON, so the turn ended unverified.",
-          "fix": "Check hooks register turn-end.cjs under Stop with the claude argument."
+          "means": "Printed as input_unavailable: The host's input was missing, late or not JSON, so the turn ended unverified.",
+          "fix": "Check hooks.json registers turn-end.sh under Stop with desk_host=claude."
         },
         {
           "code": "foreign-transcript",
@@ -610,7 +634,7 @@
         },
         {
           "code": "deadline",
-          "means": "The gate ran out of its 1.5 s, so the turn ended unverified. The ledger says so unless the disk itself was stuck.",
+          "means": "The check ran out of time (60 s in the background, 1.5 s on Windows), so the turn ended unverified. The ledger says so unless the disk itself was stuck.",
           "fix": "Keep the open card's next step and log current yourself; a new session starts with a short transcript."
         },
         {
@@ -637,15 +661,15 @@
       "uses": []
     },
     {
-      "id": "hook:desk copilot agentStop turn-end.cjs",
+      "id": "hook:desk copilot agentStop turn-end.sh",
       "group": "desk-session-hooks",
       "when": "Copilot ends a turn: records how the open card was left, or a note for the next prompt when nothing was recorded. The turn ends either way",
       "effect": "write",
       "errors": [
         {
           "code": "input-unavailable",
-          "means": "Printed as input_unavailable: The payload did not arrive within the hook's 150 ms wait or was not JSON, so the turn ended unverified.",
-          "fix": "Check hooks register turn-end.cjs under agentStop with the copilot argument."
+          "means": "Printed as input_unavailable: The host's input was missing, late or not JSON, so the turn ended unverified.",
+          "fix": "Check copilot-hooks.json registers turn-end.sh under agentStop with desk_host=copilot."
         },
         {
           "code": "foreign-transcript",
@@ -654,7 +678,7 @@
         },
         {
           "code": "deadline",
-          "means": "The gate ran out of its 1.5 s, so the turn ended unverified. The ledger says so unless the disk itself was stuck.",
+          "means": "The check ran out of time (60 s in the background, 1.5 s on Windows), so the turn ended unverified. The ledger says so unless the disk itself was stuck.",
           "fix": "Keep the open card's next step and log current yourself; a new session starts with a short transcript."
         },
         {
@@ -676,6 +700,20 @@
           "code": "ledger-untrusted",
           "means": "Printed as ledger_untrusted: The turn-end ledger folder or file is a symlink, non-regular file, wrong owner, or group/world-writable, so nothing was written.",
           "fix": "Replace any symlink with a real folder and regular files owned by your user, set mode 700 on the folder and 600 on its files, then end the turn again."
+        }
+      ],
+      "uses": []
+    },
+    {
+      "id": "hook:desk claude SubagentStart claude-child-start.cjs",
+      "group": "desk-session-hooks",
+      "when": "Claude Code starts a child agent: tells it that other agents share the computer, and how to stop only its own processes",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "not-delivered",
+          "means": "The hook failed or took over 5 s, so the child started without the rule. Claude Code starts the child either way.",
+          "fix": "Put the rule in the child's brief."
         }
       ],
       "uses": []

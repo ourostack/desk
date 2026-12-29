@@ -24,10 +24,12 @@ function fakeGit(opts = {}) {
     const rest = args.slice(2)
     calls.push(rest)
     const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" })
+    if (rest[0] === "rev-parse" && rest[1] === "--show-prefix") return ok("\n")
     if (rest[0] === "rev-parse") return opts.repo === false ? { status: 128, stdout: "", stderr: "fatal" } : ok("true\n")
     if (rest[0] === "diff" && rest.includes("--cached") && rest.includes("--quiet")) return { status: opts.addFails || opts.commitFails ? 1 : 0, stdout: "", stderr: "" }
     if (rest[0] === "diff" && rest.includes("--cached")) return ok((opts.staged ?? []).join("\0"))
     if (rest[0] === "diff") return opts.diffFails ? { status: 1, stdout: "", stderr: "x" } : ok((opts.dirty ?? []).join("\0"))
+    if (rest[0] === "status") return opts.diffFails ? { status: 1, stdout: "", stderr: "x" } : ok((opts.dirty ?? []).map(name => ` M ${name}\0`).join(""))
     if (rest[0] === "ls-files" && rest.includes("--others")) return ok((opts.untracked ?? []).join("\0"))
     if (rest[0] === "ls-files") return ok((opts.tracked ?? []).includes(rest.at(-1)) ? `${rest.at(-1)}\n` : "")
     if (rest[0] === "add") return opts.addFails ? { status: 1, stdout: "", stderr: "x" } : ok()

@@ -471,19 +471,20 @@ for (const host of ["copilot", "claude"]) {
   })
 }
 
-// The real hook, run with the command each host's manifest registers, against isolated session fixtures.
+// The real hook against isolated session fixtures. The command each host's manifest registers runs it in the background on macOS and Linux, where its diagnostics
+// go nowhere, so these tests run it in the foreground, as Windows does, unless they pass `registered` (runtime/busy_machine_hooks.test.js covers the rest).
 const PLUGIN = fileURLToPath(new URL("../../../../../plugins/desk", import.meta.url))
 const manifest = async name => JSON.parse(await fs.readFile(path.join(PLUGIN, "hooks", name), "utf8"))
 // Two node processes start inside the hook's 1.5 s deadline, and a busy CI runner can spend all of it on that. So a test of what the hook decides gives
-// the registered command a minute, and only a test of the deadline itself passes `realDeadline`.
+// it a minute, and only a test of the deadline itself passes `realDeadline`.
 const PATIENT = path.join(mkdtempSync(path.join(os.tmpdir(), "desk-turn-end-patient-")), "patient.cjs")
 writeFileSync(PATIENT, `const hook = require(${JSON.stringify(path.join(PLUGIN, "hooks/lib/turn-end.cjs"))}), main = hook.main;
 hook.main = (argv, stdin, io) => main(argv, stdin, io, 60000);
 `)
 after(() => removeTree(path.dirname(PATIENT)))
-async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false, realDeadline = false, nodeOptions = "" } = {}) {
+async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false, realDeadline = false, registered = false, nodeOptions = "" } = {}) {
   const m = host === "copilot" ? (await manifest("copilot-hooks.json")).hooks.agentStop[0] : (await manifest("hooks.json")).hooks.Stop[0].hooks[0]
-  const command = (host === "copilot" ? m.bash : m.command).replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
+  const command = registered ? (host === "copilot" ? m.bash : m.command).replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN) : `node "${PLUGIN}/hooks/turn-end.cjs" ${host}`
   const started = Date.now()
   return new Promise(resolve => {
     const env = { ...f.env, CLAUDE_CONFIG_DIR: undefined }
@@ -541,7 +542,7 @@ test("a deadline reached inside a long line never accepts a valid prefix", t => 
   assert.equal((await ledger(ctx))[0].ending.kind, "unverified")
 }))
 
-test("the registered Stop hook records a complete turn without require(esm) or Object.hasOwn", () => scratch(async ctx => {
+test("the Stop hook records a complete turn without require(esm) or Object.hasOwn", () => scratch(async ctx => {
   const f = await fixture(ctx, "claude", { reply: done(PR), steps: [FOCUS_STEP, CREATE] })
   const legacy = path.join(ctx.base, "node16.cjs")
   await fs.writeFile(legacy, "Object.hasOwn = undefined;\n")
@@ -679,8 +680,11 @@ for (const host of ["copilot", "claude"]) {
     assert.deepEqual((await ledger(ctx)).map(e => e.ending.kind), ["done", "unverified"])
   }))
   test(`${host}: the registered turn-end command lets an open task's turn end, and the next prompt shows the note once`, () => scratch(async ctx => {
-    const first = await runHook(host, await fixture(ctx, host, { reply: "Working on it, more soon." }))
-    assert.deepEqual([first.code, first.stdout, first.stderr, first.timeout], [0, "", "", 3])
+    const registered = process.platform !== "win32"
+    const first = await runHook(host, await fixture(ctx, host, { reply: "Working on it, more soon." }), { registered })
+    assert.deepEqual([first.code, first.stdout, first.stderr, first.timeout], [0, "", "", 10])
+    // The note is the last thing the check writes.
+    for (let i = 0; i < 300 && !(await stateFiles(ctx)).some(x => x.includes("turn-end-notes")); i += 1) await new Promise(resolve => setTimeout(resolve, 100))
     assert.equal((await ledger(ctx)).at(-1).ending.kind, "unverified")
     assert.match(await promptNote(host, ctx), /^Record where your open card stands.*desk-plugin\/keep-moving open/u)
     assert.equal(await promptNote(host, ctx), null)
@@ -715,7 +719,7 @@ for (const host of ["copilot", "claude"]) {
     await runHook(host, f)
     assert.equal(await promptNote(host, ctx), null)
   }))
-  test(`${host}: the registered turn-end command reports unreadable input, a foreign transcript and a missed deadline as unverified, never as a block`, () => scratch(async ctx => {
+  test(`${host}: the turn-end hook reports unreadable input, a foreign transcript and a missed deadline as unverified, never as a block`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "x" })
     const junk = await runHook(host, f, { stdin: "not json" })
     assert.deepEqual([junk.code, junk.stdout], [0, ""])
@@ -1312,7 +1316,46 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Meet at 10:30, don't start yet",
     "Unpause it in March if CI is green; hold off for now",
     "When CI is green unpause this; hold off until then.",
-    "If CI fails again, pause it.",
+    "When CI fails it's Sam's job. Pause this.",
+    "If you can, pause this",
+    "If it's not too late, hold off on this",
+    "Put this on hold after all",
+    "Stay paused unless I say otherwise",
+    "Keep this on hold when CI is green, too",
+    "If CI fails, pause it. Actually, pause it now.",
+    "If that's the case, hold off on this",
+    "Unless I say otherwise, pause this",
+    "Quick note: hold off on this",
+    "Don’t start yet as Sam is out",
+    "Sam is out — hold off on this",
+    "Sam is out - hold off on this",
+    "Not now, let's come back to this in the spring",
+    "Approved, but don't proceed until Monday",
+    "Approved - but don't proceed until Monday",
+    "Looks good, but don't continue yet",
+    "Approved — hold off on this",
+    "Hold off on this, once Sam approves you can continue.",
+    "Hold off — once Sam approves, go ahead",
+    "Hold off on this, when CI is green unpause it",
+    "Pause this — if CI fails, tell me",
+    "When I said keep going I was wrong, hold off on this",
+    "If you haven't already, pause this. I approved the wrong plan",
+    "When you get a chance, pause this",
+    "After talking to Sam, let's pause this",
+    "If we ship this it'll break prod, hold off",
+    "I want to look at it when CI fails, but pause this now",
+    "Change of plan: pause this",
+    "Reply from Sam: hold off on this",
+    "Tell Sam to keep going: hold off on this",
+    "Post this later: hold off for now",
+    "Bad news — please hold off on this because Sam is out",
+    "Hold off on this, when merged it breaks",
+    "The output: all wrong, pause this",
+    "Translate this to French: actually, hold off on this",
+    "Bad news — pause this. Tell Sam: hold off",
+    "- pause this. If CI fails, pause it",
+    "If CI fails, pause it. It just failed.",
+    "When deployed it crashes, hold off on this",
     'Make the bar 5" wide. Pause this task. The other is 6" tall.',
     "Fix the '26 report. Pause this task. The users' list can wait.",
     "For this task, please don’t start execution yet.",
@@ -1399,6 +1442,11 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Please unpause it now.",
     "Unpause this. If CI fails again, pause it.",
     "Unpause this. As soon as CI fails, pause it.",
+    "Approved. If CI fails, pause it.",
+    "Keep going. Put it on hold if CI fails",
+    "Go ahead and write the script, but don't execute until Monday",
+    "Go ahead and build the wizard, but don't proceed until the user confirms",
+    "Approved. The wizard shows a warning, but don't proceed until they click OK",
     "Unpause this. After step 3, pause.",
     "Unpause this. (If CI fails, pause it.)",
     "Unpause this.\n- If CI fails, pause it.",
@@ -1512,6 +1560,30 @@ test("classifyPauseIntent distinguishes explicit operator pause and resume direc
     "Hold off (launching) until Monday",
     "Hold off on this (only the upload)",
     "If CI fails, pause it because I want to look",
+    "If CI fails, pause it",
+    "If CI fails again, pause it.",
+    "Put it on hold if CI fails",
+    "If CI fails, pause it; unpause it when it's green",
+    "I don't think we should hold off",
+    "Translate this: hold off",
+    "Reply to Sam: hold off on this",
+    "Hold off — if CI fails",
+    "The video plays on load — pause it",
+    "Please translate this: thanks, hold off for now",
+    "Pause this as soon as CI fails",
+    "If CI fails, pause it; when it's fixed, carry on",
+    "Ask for a name, but don't proceed until they answer",
+    "Translate this — hold off",
+    "Reply to Sam - hold off on this",
+    "Add a menu item — pause this task",
+    "Don't carry on yet. If CI fails, pause it.",
+    "When CI is green, carry on. If CI fails, pause this.",
+    "Should we keep going? If CI fails, pause it.",
+    "Approved. Wait, not yet. If CI fails, pause it.",
+    "Approved. If CI fails, pause it. Wait until Monday.",
+    "When CI is green:\ncarry on\nIf CI fails, pause it",
+    "We need a menu item — pause this task",
+    "The spinner is slow — hold off until it loads",
     "I fixed it, so pause now works",
     "Pause this (button label) is too long",
     "Translate this: hold off because Sam is out",
@@ -1575,6 +1647,8 @@ for (const host of ["copilot", "claude"]) {
     ["hold off on this", "paused"],
     ["Don’t start execution yet. We’ll come back to this in March; remind me a month before.", "paused"],
     ["Pause this while I review", "paused"],
+    ["If CI fails, pause it", "unverified"],
+    ["Approved, but don't proceed until Monday", "paused"],
   ]) {
     test(`${host}: turn-end distinguishes a scoped hold from a timed pause: ${prompt}`, () => scratch(async ctx => {
       const transcript = await fixture(ctx, host, {
@@ -1582,6 +1656,26 @@ for (const host of ["copilot", "claude"]) {
         edit(lines) {
           if (host === "copilot") lines[1].data.content = prompt
           else lines[0].message.content = prompt
+        },
+      })
+      assert.equal((await checkTurnEnd(transcript)).status, expected)
+    }))
+  }
+
+  for (const [prompt, expected] of [
+    ["Approved, but don't proceed until Monday", "paused"],
+    ["If CI fails, pause it", "paused"],
+    ["Approved. If CI fails, pause it.", "unverified"],
+  ]) {
+    test(`${host}: "${prompt}" on a paused card ${expected === "paused" ? "keeps it paused" : "lets it carry on"} (#3923)`, () => scratch(async ctx => {
+      const transcript = await fixture(ctx, host, {
+        steps: [["task_focus", FOCUS, focused("blocked")]],
+        reply: "Paused.",
+        edit(lines) {
+          if (host === "copilot") lines[1].data.content = "Check on this card."
+          else lines[0].message.content = "Check on this card."
+          appendTurn(lines, host, ctx, { id: "h2", prompt: "Pause this task.", reply: "Paused." })
+          appendTurn(lines, host, ctx, { id: "h3", prompt, reply: "Understood." })
         },
       })
       assert.equal((await checkTurnEnd(transcript)).status, expected)

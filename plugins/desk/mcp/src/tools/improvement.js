@@ -64,7 +64,7 @@ function record(search, prefix, fileName) {
  * `status` is "ok" when the card is opened, reopened or already open, else "refused"; `result` is the library's code.
  * A given `title` is left out and `title_note` says so: the library builds every title.
  */
-export async function improvement_open({ deskRoot, input, person = null, search, now, spawnGit, schedulePush }) {
+export async function improvement_open({ deskRoot, input, person = null, search, now, spawnGit, schedulePush, env = process.env }) {
   const values = input ?? {}
   let key
   try {
@@ -75,6 +75,7 @@ export async function improvement_open({ deskRoot, input, person = null, search,
   const prefix = prefixOf(deskRoot, person)
   const { result, commit, left_alone: leftAlone, route_around: routeAround } = await writeCardCommitted({
     deskRoot,
+    env,
     personPrefix: prefix,
     message: messageFor("open"),
     spawnGit,

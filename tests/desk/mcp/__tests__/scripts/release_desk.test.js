@@ -542,13 +542,13 @@ test("the release workflow runs on main and daily, checks the release, pushes it
   const gate = stepNamed(mainCi, "Decide whether main may be released now").run
   assert.match(gate, /node \.github\/scripts\/release-gate\.mjs --repo "\$GITHUB_REPOSITORY" --head "\$judged"/u)
   assert.doesNotMatch(gate, /sleep|poll/iu, "the release never waits for main's CI")
-  assert.deepEqual(workflow.on.workflow_run, { workflows: ["desk MCP tests", "desk MCP tests on Windows"], types: ["completed"], branches: ["main"] })
+  assert.deepEqual(workflow.on.workflow_run, { workflows: ["main-tests.yml", "desk-mcp-tests.yml", "desk-windows-suite.yml"].map((file) => require("js-yaml").load(readRepo(`.github/workflows/${file}`)).name), types: ["completed"], branches: ["main"] })
   assert.equal(workflow.jobs.build.needs, "main-ci")
   assert.equal(workflow.jobs.build.if, "needs.main-ci.outputs.release == 'true'", "a held release builds nothing")
   assert.match(stepNamed(workflow.jobs.build, "Release the commit main-ci checked").run, /git checkout --quiet -B main "\$CHECKED"/u)
-  // The release's own push builds and pushes nothing, but still marks and reports, so a marking failure in the pushing run is retried.
+  // The release's own push builds and pushes nothing, but still marks, so a marking failure in the pushing run is retried.
   const buildJob = workflow.jobs.build
-  assert.equal(buildJob.if, "needs.main-ci.outputs.release == 'true'", "the build job runs for the release's own push too (main-ci releases it), so the marking and the report that need it run")
+  assert.equal(buildJob.if, "needs.main-ci.outputs.release == 'true'", "the build job runs for the release's own push too (main-ci releases it), so the marking that needs it runs")
   assert.equal(buildJob.env.SELF_PUSH, "${{ github.event_name == 'push' && github.event.head_commit.author.email == '41898282+github-actions[bot]@users.noreply.github.com' && startsWith(github.event.head_commit.message, 'Release Desk ') }}")
   for (const step of buildJob.steps) {
     if (step.name === "Skip the release's own push") assert.equal(step.if, "env.SELF_PUSH == 'true'")
@@ -558,7 +558,7 @@ test("the release workflow runs on main and daily, checks the release, pushes it
   assert.match(sharedScript(), /user\.email="41898282\+github-actions\[bot\]@users\.noreply\.github\.com"[\s\S]*commit --quiet --message "Release Desk \$version"/u, "the skip names the author and subject the release commit really has")
   assert.equal(workflow.jobs.push.if, "needs.build.outputs.released == 'true'", "a skipped build pushes nothing")
   assert.match(workflow.jobs.announce.if, /^always\(\) && needs\.build\.result == 'success' && \(needs\.push\.result == 'success' \|\| needs\.push\.result == 'skipped'\)/u, "marking runs when the build was skipped")
-  assert.match(workflow.jobs.report.if, /&& \(needs\.main-ci\.result == 'failure' \|\| needs\.build\.result != 'skipped'\)$/u, "a held run reports nothing; a red main and the release's own push, whose build job runs, still report")
+  assert.equal(workflow.jobs.report.if, "always() && contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')", "a run in which nothing failed takes no runner to say so, so the next release doesn't wait for one (#4012)")
   const build = stepNamed(workflow.jobs.build, "Build and check the release").run
   assert.match(build, /scripts\/build-and-check-release\.sh --skip-release-tests --stage "\$RELEASE_STAGE"$/mu, "the release test step already ran in the pull request's dry run")
   assert.match(sharedScript(), /node scripts\/release-desk\.cjs --date/u)
@@ -566,14 +566,17 @@ test("the release workflow runs on main and daily, checks the release, pushes it
   const report = workflow.jobs.report
   assert.deepEqual(report.needs, ["main-ci", "build", "confirm", "push", "announce"])
   assert.deepEqual(report.permissions, { issues: "write" })
-  assert.equal(stepNamed(report, "Report the failed release").if, "needs.main-ci.result == 'failure' || needs.build.result == 'failure' || needs.confirm.result == 'failure' || needs.push.result == 'failure' || needs.announce.result == 'failure'")
-  assert.match(stepNamed(report, "Close the release issue after a successful run").if, /needs\.confirm\.result != 'failure'/u)
   assert.match(stepNamed(report, "Report the failed release").run, /gh issue create --repo "\$GITHUB_REPOSITORY" --title "\$ISSUE_TITLE"/u)
-  assert.match(stepNamed(report, "Close the release issue after a successful run").if, /^needs\.main-ci\.outputs\.tip != ''/u, "the release's own push judged nothing, so it can't resolve another run's failure")
-  // A run that handed its release to a new run leaves the issue open: its fragments are still pending.
-  assert.match(stepNamed(report, "Close the release issue after a successful run").if, /needs\.push\.outputs\.handed_off != 'true'/u)
-  // A published release whose pull requests were not marked is a failure too: the done-gate would refuse them, and the issue is how the agent hears.
-  assert.match(stepNamed(report, "Close the release issue after a successful run").if, /needs\.announce\.result == 'success' \|\| needs\.announce\.result == 'skipped'/u)
+  const refused = stepNamed(report, "Report the failed release").run.split(/\n(?=(?:el)?if |else$)/u).find(branch => branch.includes("needs.confirm.result"))
+  assert.match(refused ?? "", /built but not published/u, "a release main turned red under is not reported as a broken release (#4082)")
+  assert.doesNotMatch(refused, /fix the cause on main/u)
+  // The close is announce's last step, so it needs no job of its own and a run whose marking failed leaves the issue open. announce doesn't run
+  // when the release was refused, failed or handed to a new run: its fragments are still pending.
+  const { announce } = workflow.jobs
+  assert.equal(announce.steps.at(-1).name, "Close the release issue after a successful run")
+  assert.equal(announce.steps.at(-1).if, "needs.main-ci.outputs.tip != ''", "the release's own push judged nothing, so it can't resolve another run's failure; a failed step before it stops it too")
+  assert.equal(announce.env.ISSUE_TITLE, report.env.ISSUE_TITLE, "the issue closed is the one a failure opens")
+  assert.equal(announce.env.RUN_URL, report.env.RUN_URL)
   assert.doesNotMatch(text, /pull_request/u, "the release never runs for an unmerged pull request")
   assert.doesNotMatch(text, /--force/u, "a release never overwrites main")
 })
@@ -631,7 +634,7 @@ test("the release workflow checks every release surface in a read-only job and p
 test("the release workflow marks every released pull request that lacks the mark, once, even on a run with nothing to release", () => {
   const { workflow } = releaseWorkflow()
   const { announce } = workflow.jobs
-  assert.deepEqual(announce.needs, ["build", "push"])
+  assert.deepEqual(announce.needs, ["main-ci", "build", "push"])
   assert.match(announce.if, /needs\.build\.result == 'success'/u)
   assert.match(announce.if, /needs\.build\.outputs\.released != 'true' \|\| needs\.push\.result == 'success'/u, "a run with nothing to release still catches up; a failed confirmation does not")
   assert.match(announce.if, /needs\.push\.outputs\.handed_off != 'true'/u)
@@ -647,8 +650,6 @@ test("the release workflow marks every released pull request that lacks the mark
   assert.match(run, /--grep='\^Release Desk \[0-9\]'/u, "the carrying release is found by its subject")
   assert.match(run, /grep -qxF -- "\$body"/u, "a rerun does not comment twice")
   assert.equal(announce.env.LABEL, "released")
-  // The issue stays open until marking has succeeded.
-  assert.match(stepNamed(workflow.jobs.report, "Close the release issue after a successful run").if, /needs\.announce\.result == 'success'/u)
 })
 
 // Runs the marking step for real against a scratch history and a fake gh.
@@ -731,7 +732,7 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     const tip = git(build, "rev-parse", "HEAD")
     const decision = gate({
       repo: "fixture/desk", head: tip, event: "push",
-      api: (route) => route.includes("/pulls") ? [] : ({ workflow_runs: [{ head_branch: "main", head_sha: passed, created_at: "2026-12-01T01:00:00Z", event: "push", status: "completed", conclusion: "success" }] }),
+      api: (route) => route.includes("/pulls") ? [] : ({ workflow_runs: !route.includes("main-tests.yml") ? [] : [{ id: 1, head_branch: "main", head_sha: passed, created_at: "2026-12-01T01:00:00Z", event: "push", status: "completed", conclusion: "success" }] }),
       redMain: () => [], candidates: () => releaseCandidates(tip, build),
     })
     assert.equal(decision.sha, passed)
@@ -765,7 +766,10 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     }`
     const reads = `gh() {
       [ "$1" = api ] || exit 91
-      if [[ -n "\${FAILED:-}" && "$2" == *"head_sha=$FAILED"* ]]; then echo failure; else echo pending; fi
+      [[ -n "\${FAILED:-}" && "$2" == *"head_sha=$FAILED"* ]] || { echo none; return; }
+      if [[ "$2" == */main-tests.yml/* ]]; then echo "2026-12-01T01:00:00Z failure"
+      elif [ -n "\${DISPATCHED:-}" ]; then echo "$DISPATCHED success"
+      else echo none; fi
     }`
     const args = [pushScript(extra.RUNNER_TEMP, `${reads}\n${name === "first" ? race : ""}\n${verify}`)]
     const inputs = { ...extra, BASE: output.base, SHA: output.sha, SUMMARY: output.summary, SOURCE: bashPath(root), ORIGIN: bashPath(origin), CONFIRMED: tip }
@@ -783,6 +787,9 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
       const failed = git(push, "rev-parse", "HEAD")
       assert.throws(() => run(push, "bash", args, { ...inputs, FAILED: failed, CONFIRMED: failed }), (error) => error.stdout.includes(`main failed on ${failed}`))
       assert.equal(git(origin, "rev-parse", "release"), extra.LAST, "a failure visible on the second attempt holds both refs")
+      const earlier = { ...inputs, FAILED: failed, CONFIRMED: failed, DISPATCHED: "2026-12-01T00:00:00Z" }
+      assert.throws(() => run(push, "bash", args, earlier), (error) => error.stdout.includes(`main failed on ${failed}`), "a dispatched pass older than main's failure does not clear it")
+      Object.assign(inputs, { FAILED: failed, DISPATCHED: "2026-12-01T02:00:00Z" })
     }
     run(push, "bash", args, inputs)
     assert.equal(git(origin, "rev-parse", "release"), output.sha)
@@ -907,8 +914,8 @@ test("CI dry-runs auto, RC and stable on every pull request and on main through 
   // Every stage runs on every pull request, so the release can trust the pull request's dry runs.
   assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { stage: ["auto", "rc", "stable"] } })
   assert.equal(job.name, "Release dry run (${{ matrix.stage }})")
-  assert.equal(job["timeout-minutes"], 15)
-  assert.deepEqual(job.permissions, { contents: "read" })
+  assert.equal(job["timeout-minutes"], 20)
+  assert.deepEqual(job.permissions, { actions: "read", contents: "read" })
   assert.equal(job["continue-on-error"], undefined)
   assert.equal(job.if, "needs.quick-checks.outputs.code == 'true'")
   const step = stepNamed(job, "Build and check the release without keeping it")
@@ -922,7 +929,7 @@ test("CI dry-runs auto, RC and stable on every pull request and on main through 
     assert.deepEqual(result.stdout.trim().split("\n"), ["--dry-run", "--stage", stage])
   }
   assert.deepEqual(tests.jobs["ci-gate"].needs, [
-    "quick-checks", "blackbox", "browser", "crew-member-binding", "paired-shepherd", "desk-mcp-coverage-shards",
+    "checkout-copy", "quick-checks", "blackbox", "browser", "crew-member-binding", "paired-shepherd", "desk-mcp-coverage-shards",
     "offline-eval-tests", "eval-walls", "release-dry-run", "desk-mcp-tests", "desk-runtime-packs",
     "desk-native-windows", "macos-checks", "unused-code",
   ])

@@ -70,8 +70,8 @@ function registryFiles({ homeDir, root, env }) {
   return files
 }
 
-/** The files that list this machine's desks, without reading them. */
-export const machineRegistries = ({ homeDir, env }) => registryFiles({ homeDir, root: null, env })
+/** The files that list this machine's desks, and with `root` that desk's own list too, without reading those lists. */
+export const machineRegistries = ({ homeDir, env, root = null }) => registryFiles({ homeDir, root, env })
 
 /** The folder of every desk those files list, as written there, without reading any of the folders. */
 export function registeredFolders(files, { homeDir }) {

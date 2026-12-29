@@ -177,7 +177,8 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
   const bound = deadline === null ? `the ${COMMIT_TIMEOUT_MS / 1000} s bound` : "the end of the commit's time budget"
   const prefixRead = git(spawnGit, root, ["rev-parse", "--show-prefix"])
   if (!prefixRead.ok) return { state: "unknown", reason: "Git could not place these paths in the repository" }
-  const prefix = prefixRead.stdout.trim()
+  // Only the line ending goes: a folder name can start with a space.
+  const prefix = prefixRead.stdout.replace(/\r?\n$/u, "")
   const full = (p) => path.posix.join(prefix, p)
   const dir = mkdtempSync(path.join(os.tmpdir(), "desk-finish-"))
   try {

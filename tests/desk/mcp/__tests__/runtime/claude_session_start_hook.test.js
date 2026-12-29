@@ -4,7 +4,8 @@ import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, utimesSync, writeFileSync } from "node:fs"
+import fs, { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -129,6 +130,93 @@ function currentList(env, text) {
   assert.deepEqual(tools.task_update.inputSchema.properties.correct.items.required, ["wrong", "right", "checked"])
   return file
 }
+
+// The registered hook that answers a Read, and the paths Claude would run it for. Claude writes C:\\ as //c/.
+const registered = JSON.parse(readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8")).hooks.PreToolUse
+const listHooks = registered.filter(({ hooks }) => hooks.some(({ command }) => command.includes("claude-tool-list")))
+function runsFor(file) {
+  const [, folder, name] = /^Read\(\/\/\*\*\/([\w-]+)\/\*(\.\w+)\)$/u.exec(listHooks[0].hooks[0].if)
+  const parts = file.replace(/^([A-Z]):/u, (_, drive) => `/${drive.toLowerCase()}`).split(/[\\/]/u)
+  return parts.at(-2) === folder && parts.at(-1).endsWith(name)
+}
+
+function readAnswer(env, file_path, tool_name = "Read") {
+  const [, script] = /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"$/u.exec(listHooks[0].hooks[0].command)
+  const result = spawnSync(process.execPath, [path.join(plugin, script)], { env, cwd: ROOT, encoding: "utf8", timeout: 10_000, input: JSON.stringify({ hook_event_name: "PreToolUse", tool_name, tool_input: { file_path } }) })
+  assert.equal(result.status, 0, result.stderr)
+  return result.stdout && JSON.parse(result.stdout).hookSpecificOutput.permissionDecision
+}
+
+test("a resumed session is given the lines of each changed tool, and Read opens that list without asking and nothing else", () => {
+  const run = scratch()
+  // `task_update` gets new inputs too long to print whole, so the message names the lines instead.
+  const earlier = FRONT_DOOR_TOOLS.map(tool => tool.name === "task_update" ? { ...tool, inputSchema: { ...tool.inputSchema, properties: {} } } : tool)
+  sessionStart(withTools(run, earlier), "startup")
+  for (const text of [sessionStart(run.env, "resume"), sessionStart(run.env, "resume", "another-session")]) {
+    const file = currentList(run.env, text)
+    const [, from, to] = text.slice(0, 2000).match(/task_update (?:\(lines )?(\d+)-(\d+)/u)
+    const entry = readFileSync(file, "utf8").split("\n").slice(from - 1, to).join("\n").replace(/,$/u, "")
+    const { name, description, inputSchema } = FRONT_DOOR_TOOLS.find(tool => tool.name === "task_update")
+    assert.deepEqual(JSON.parse(`{${entry}}`), JSON.parse(JSON.stringify({ [name]: { description, inputSchema } })))
+    assert.equal(runsFor(file), true, "Claude runs the hook for the path in the message")
+    assert.equal(readAnswer(run.env, file), "allow")
+    assert.equal(readAnswer(run.env, file, "Edit"), "")
+  }
+  const file = currentList(run.env, sessionStart(run.env, "resume"))
+  const dir = path.dirname(file)
+  assert.equal(readAnswer(run.env, file.replace(/\.json$/u, "")), "")
+  assert.equal(readAnswer(run.env, path.join(dir, "..", "private.json")), "")
+  assert.equal(readAnswer(run.env, `${dir}/../claude-tools/${path.basename(file)}`), "", "a path that climbs, which a link could lead elsewhere")
+  assert.equal(readAnswer(run.env, path.basename(file)), "", "a name without its folder")
+  assert.equal(readAnswer(run.env, undefined), "")
+  const copy = path.join(run.dir, "claude-tools", path.basename(file))
+  cpSync(file, copy)
+  assert.equal(readAnswer(run.env, copy), "", "the same list somewhere else")
+  writeFileSync(file, "{}")
+  assert.equal(readAnswer(run.env, file), "", "a list Desk didn't write")
+})
+
+test("the hook is registered for Claude's Read of a tool list, and for no other file", () => {
+  assert.deepEqual(listHooks.map(({ matcher, hooks }) => [matcher, hooks.length]), [["Read", 1]])
+  const name = `${"a".repeat(64)}.json`
+  assert.equal(runsFor(`/home/robin/.local/state/ouroboros-skills/desk/claude-tools/${name}`), true)
+  assert.equal(runsFor(`C:\\Users\\robin\\.local\\state\\ouroboros-skills\\desk\\claude-tools\\${name}`), true)
+  assert.equal(runsFor("/home/robin/project/package.json"), false)
+})
+
+test("a list reached through a link to Desk's state folder opens by either path", () => {
+  const run = scratch()
+  const real = path.join(run.dir, "real-state")
+  mkdirSync(real)
+  symlinkSync(real, path.join(run.dir, "linked-state"), "junction")
+  run.env.XDG_STATE_HOME = path.join(run.dir, "linked-state")
+  const file = currentList(run.env, sessionStart(run.env, "resume"))
+  assert.equal(readAnswer(run.env, file), "allow")
+  assert.equal(readAnswer(run.env, realpathSync.native(file)), "allow")
+})
+
+test("a path outside Desk's folder is refused without asking the disk about it", async (t) => {
+  const { opensToolList } = createRequire(import.meta.url)(path.join(plugin, "hooks", "lib", "claude-tool-updates.cjs"))
+  // Without Desk's own folder, looking for it fails first and the path is never reached.
+  mkdirSync(path.join(resolveDeskStateDir(), "claude-tools"), { recursive: true })
+  const asked = []
+  // Every call that takes a path, with its callback, promise and `native` forms.
+  const watch = (owner, name) => {
+    const real = owner[name]
+    const { native } = real
+    t.mock.method(owner, name, (...args) => { asked.push(args.map(String).join(" ")); return real(...args) })
+    if (native) owner[name].native = (...args) => { asked.push(args.map(String).join(" ")); return native(...args) }
+  }
+  for (const owner of [fs, fs.promises]) {
+    for (const name of Object.keys(owner)) if (typeof owner[name] === "function" && /^[a-z]/u.test(name)) watch(owner, name)
+  }
+  const name = `${"a".repeat(64)}.json`
+  for (const file_path of [`//workshop-server/share/claude-tools/${name}`, `\\\\workshop-server\\share\\claude-tools\\${name}`, `/net/workshop-server/claude-tools/${name}`]) {
+    assert.equal(await opensToolList({ tool_name: "Read", tool_input: { file_path } }), false)
+  }
+  assert.ok(asked.length > 0, "the calls are being watched")
+  assert.deepEqual(asked.filter(file => file.includes("workshop-server")), [])
+})
 
 // Agency starts a session from its own copy and hands the hook to the newest release on disk, while Claude keeps showing the copy's tools.
 function agencySession(run, tools) {
@@ -358,19 +446,10 @@ test("a fake bash that exits 1 first on PATH changes nothing: the hook exits 0 w
   // The fake really is what `bash` resolves to here (a shell fallback keeps this honest where bash.cmd is needed).
   const probe = spawnSync("bash", ["-c", "exit 0"], { env: fakeEnv, encoding: "utf8", shell: process.platform === "win32" })
   assert.equal(probe.status, 1)
-  // Run the node command hooks.json registers, with the host's variable substituted: past its node check, the command runs node, not bash.
-  const registered = JSON.parse(spawnRead()).hooks.SessionStart[0].hooks[0].command
-  const nodeCommand = /; then (node [^;]+);/u.exec(registered)[1]
-  const args = [...nodeCommand.replaceAll("${CLAUDE_PLUGIN_ROOT}", plugin).matchAll(/"([^"]+)"/gu)].map((match) => match[1])
-  assert.equal(args.length, 2)
-  const result = spawnSync(process.execPath, args, { env: fakeEnv, encoding: "utf8", cwd: ROOT })
+  const result = spawnSync(process.execPath, [path.join(plugin, "hooks", "claude-session-start.cjs"), foundationPath], { env: fakeEnv, encoding: "utf8", cwd: ROOT })
   assert.equal(result.status, 0, result.stderr)
   assert.match(context(result.stdout), /Within the human's intent/u)
 })
-
-function spawnRead() {
-  return spawnSync(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1], 'utf8'))", path.join(plugin, "hooks", "hooks.json")], { encoding: "utf8" }).stdout
-}
 
 // Whatever line the migration check returns (pending, or could not be checked) is passed through as the resolver composed it; this does not depend on its wording.
 const migrationFixture = path.join(ROOT, "migration-fixture.cjs")

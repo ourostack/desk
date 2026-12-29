@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { mkdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
+import { compactStatus, replaceAfterMs } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { TOOL_INPUT_SCHEMAS } from "../../../../../plugins/desk/mcp/src/tool-schemas.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -33,10 +33,17 @@ test("a ready desk whose detail is still loading says so in the summary and flag
   // The session's own first answer already names the desk it admitted, and its summary no longer calls the root empty.
   const rooted = compactStatus({ status: "ok", state: "ready", detail_pending: true, root: { path: "/d", source: "activation-config" }, admission: { summary: "ok", blockers: [] } })
   assert.deepEqual(rooted.root, { path: "/d", source: "activation-config" })
-  assert.equal(rooted.summary, "Desk is ready, but its details (search, sync) are still loading, so the empty fields below are not a fault. Do not wait on it: task_focus the task you are on, or task_create one with focus: true (desk:start-task), so your work has a desk folder. Call desk_status again shortly.")
+  assert.equal(rooted.summary, "Desk is ready, but its details (search, sync, cards waiting for a hold) are still loading, so what is empty or missing below is not a fault. Do not wait on it: task_focus the task you are on, or task_create one with focus: true (desk:start-task), so your work has a desk folder. Call desk_status again shortly.")
   assert.equal(rooted.detail_pending, true)
   assert.ok(!("detail_pending" in compactStatus(ready)), "a complete status has no detail_pending")
   assert.equal(compactStatus({ ...ready, detail_pending: true, status: "admitting", state: "admitting" }).detail_pending, undefined, "only a ready desk is called ready")
+})
+
+test("an answer whose detail was read before the call says the cards waiting for a hold may be out of date", () => {
+  const { notes } = compactStatus({ ...ready, status_detail: "cached: slow", status_detail_from: "2026-11-14T10:00:00.000Z" })
+  assert.equal(notes.length, 1)
+  assert.match(notes[0], /^The cards waiting for a hold were read at 2026-11-14T10:00:00\.000Z, .*task_update.*Call desk_status again shortly\.$/u)
+  assert.deepEqual(compactStatus(ready).notes, [])
 })
 
 test("a repair Desk made at this session's start is one of the notes, in the words the repair log uses", () => {
@@ -102,7 +109,7 @@ test("the compact answer carries who is serving, and only the pending fields it 
   const identity = { plugin: { name: "desk", version: "1.2.3" }, plugin_root: "/p", source_mirror_path: null, source_mirror_hash: null, loaded: false }
   const compact = compactStatus({ ...ready, runtime: { ...identity, node: { abi: "1" } }, detail_pending: true, pending: ["activation", "sync", "active_tasks"] })
   assert.deepEqual(compact.runtime, identity)
-  assert.deepEqual(compact.pending, ["activation", "sync"])
+  assert.deepEqual(compact.pending, ["activation", "sync", "waiting_for_hold"])
   assert.equal(compactStatus({ ...ready, runtime: { ...identity, newest_release: { state: "current" } } }).runtime.newest_release.state, "current")
   assert.ok(!("pending" in compactStatus(ready)))
 })
@@ -330,4 +337,31 @@ test("a ready session whose background re-check is slow still reports ready", as
     assert.doesNotMatch(status.summary, /still starting/u)
   }
   await session.admission.idle()
+})
+
+test("startup recovery replaces retry advice after a minute in the same step", (t) => {
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ["Date"], now })
+  const status = (phase, ms) => compactStatus({
+    status: "admitting", state: "admitting",
+    admission: { starting: true, phase, phase_since: new Date(now - ms).toISOString() },
+  })
+  assert.match(status("resolving_inputs", 59999).fix, /retry it then/u)
+  for (const phase of ["resolving_inputs", "importing_runtime", "verifying_authority", "future_step"]) {
+    const slow = status(phase, 60000)
+    assert.match(slow.summary, /60 s so far.*stop waiting and restart it/u)
+    assert.match(slow.fix, /^Reconnect this session's Desk MCP server/u)
+    assert.match(slow.fix, /A refused call saved nothing.*Do not write the card's files by hand/u)
+    assert.doesNotMatch(slow.summary + slow.fix, /again in about|retry it then/u)
+  }
+  const proxied = (restarting) => compactStatus({
+    status: "admitting", state: "admitting",
+    admission: { starting: true, phase: "loading_runtime", phase_since: new Date(now - 90000).toISOString(), restarting },
+  })
+  assert.match(proxied(true).summary, /90 s so far.*Desk is restarting itself now/u)
+  assert.match(proxied(true).fix, /^Send any refused call again now.*nothing for you to restart.*A refused call saved nothing/u)
+  assert.match(proxied(false).fix, /retry it then/u, "a replacement waits longer before it is replaced")
+  assert.deepEqual([0, 1, 2, 3, 4, 40].map((stalls) => replaceAfterMs(stalls) / 60000), [1, 2, 4, 8, 8, 8])
+  assert.match(status("loading_runtime", 3000).summary, /loading Desk, 3 s so far/u)
+  assert.match(status("loading_runtime", -1000).summary, /0 s so far/u)
 })

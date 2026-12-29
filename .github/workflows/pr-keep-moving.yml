@@ -13,13 +13,26 @@ on:
     - cron: "2-59/5 * * * *"
     - cron: "34 * * * *"
   workflow_run:
-    workflows: ["desk MCP tests", "desk MCP tests on Windows"]
+    workflows: ["desk MCP tests"]
     types: [completed]
 
 permissions:
   contents: read
   pull-requests: write
   issues: write
+
+# One sweep of each kind at a time, so a notice is never sent twice. Every sweep reads all open PRs, so the newest
+# waiting one replaces older ones: keeping them all made conflicts wait 50 minutes. The kinds wait separately, so
+# neither replaces the other. A test run that didn't fail on a PR has nothing to sweep, so it gets a queue of its own
+# and can't replace a waiting sweep.
+# Keep this on the workflow, not the job: a replaced run then has no job yet. A replaced job leaves a cancelled check,
+# which put a red cross on main's commits (#4055).
+concurrency:
+  group: >-
+    pr-keep-moving-${{ github.event_name == 'workflow_run' &&
+    !(github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure') && github.run_id ||
+    (github.event_name == 'push' || github.event.schedule == '2-59/5 * * * *') && 'conflicts' || 'checks' }}
+  cancel-in-progress: false
 
 jobs:
   nudge:
@@ -28,12 +41,6 @@ jobs:
       github.event_name == 'push' ||
       github.event_name == 'schedule' ||
       (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'failure')
-    # One sweep of each kind at a time, so a notice is never sent twice. Every sweep reads all open PRs, so the newest
-    # waiting one replaces older ones: keeping them all made conflicts wait 50 minutes. The kinds wait separately, so
-    # neither replaces the other.
-    concurrency:
-      group: pr-keep-moving-${{ (github.event_name == 'push' || github.event.schedule == '2-59/5 * * * *') && 'conflicts' || 'checks' }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -87,6 +87,7 @@ for (const [name, mutate] of [
     git(f.root, "add", "--", "t/track.md")
   }],
   ["outside unstaged track edit", f => fs.appendFile(path.join(f.root, "t/track.md"), "\nFOREIGN\n")],
+  ["deleted track card", f => fs.rm(path.join(f.root, "t/track.md"))],
 ]) test(`staged archive retry preserves ${name} without committing`, async () => {
   const f = await timedOutArchive()
   await mutate(f)
@@ -164,6 +165,113 @@ test("staged retry leaves a track with no archive links unchanged", async () => 
   assert.equal(await fs.readFile(path.join(f.root, "t/track.md"), "utf8"), trackContent)
   assert.equal(git(f.root, "show", "--format=", "--name-only", "HEAD").includes("t/track.md"), false)
   assert.equal(git(f.root, "diff", "--cached", "--name-only"), "unrelated.txt")
+})
+
+// 0xe9 is "é" in Latin-1 and is not UTF-8.
+const oddByte = text => Buffer.concat([Buffer.from(`${text}\nA caf`), Buffer.from([0xe9]), Buffer.from("\n")])
+
+for (const [where, content] of [
+  ["only in its row", trackBefore],
+  ["in its row and its text", `${trackBefore}\nSee [the job](mode-proof/task.md).\n`],
+]) test(`an archive names the line of a track card that isn't UTF-8 before it changes anything, with links ${where}`, async () => {
+  const f = await archiveFixture()
+  const track = path.join(f.root, "t/track.md"), bytes = oddByte(content)
+  await fs.writeFile(track, bytes)
+  git(f.root, "add", "--", "t/track.md")
+  git(f.root, "commit", "-q", "-m", "a card from an older editor")
+  const head = git(f.root, "rev-parse", "HEAD")
+
+  await assert.rejects(retry(f), error => {
+    assert.equal(error.code, "task_archive_the_track_card_is_not_utf_8")
+    assert.match(error.message, new RegExp(`Save t/track\\.md as UTF-8 and commit it, then run it again: .* while line ${content.split("\n").length + 1} has a byte`, "u"))
+    return true
+  })
+  assert.deepEqual(await fs.readFile(track), bytes)
+  assert.equal(git(f.root, "rev-parse", "HEAD"), head)
+  assert.equal(git(f.root, "status", "--porcelain"), "")
+
+  await fs.writeFile(track, bytes.toString("latin1"))
+  git(f.root, "commit", "-qam", "saved as UTF-8")
+  assert.equal((await retry(f)).status, "archived")
+  assert.equal(await fs.readFile(track, "utf8"), `${content.replaceAll("(mode-proof/", "(_archive/mode-proof/")}\nA café\n`)
+})
+
+test("on a desk without Git, an archive asks to save a track card as UTF-8 and says nothing about committing", async () => {
+  const f = await archiveFixture()
+  await removeTree(path.join(f.root, ".git"))
+  const track = path.join(f.root, "t/track.md"), bytes = oddByte(trackBefore)
+  await fs.writeFile(track, bytes)
+  await assert.rejects(retry(f), /Save t\/track\.md as UTF-8, then run it again: .* while line 5 has a byte/u)
+  assert.deepEqual(await fs.readFile(track), bytes)
+  assert.equal(await fs.readFile(f.file, "utf8"), "peer.txt")
+
+  await fs.writeFile(track, bytes.toString("latin1"))
+  assert.equal((await retry(f)).status, "archived")
+  assert.equal(await fs.readFile(track, "utf8"), `${trackAfter}\nA café\n`)
+})
+
+test("a retry names a track card that stopped being UTF-8 after the move, and finishes once it is saved", async () => {
+  const f = await archiveFixture({ relocated: true })
+  const track = path.join(f.root, "t/track.md"), bytes = oddByte(trackBefore)
+  await fs.writeFile(track, bytes)
+  git(f.root, "add", "--", "t/track.md")
+  git(f.root, "commit", "-q", "-m", "a card from an older editor")
+  const index = git(f.root, "ls-files", "-s")
+
+  const pending = await retry(f)
+  assert.equal(pending.status, "archive_pending")
+  assert.match(pending.publication.reason, /Save t\/track\.md as UTF-8 and commit it, then run it again: .* while line 5 has a byte/u)
+  assert.deepEqual(await fs.readFile(track), bytes)
+  assert.equal(git(f.root, "ls-files", "-s"), index)
+
+  await fs.writeFile(track, bytes.toString("latin1"))
+  git(f.root, "commit", "-q", "-m", "saved as UTF-8", "--", "t/track.md")
+  assert.equal((await retry(f)).status, "archived")
+  assert.equal(await fs.readFile(track, "utf8"), `${trackAfter}\nA café\n`)
+})
+
+for (const [stop, unstage] of [["staged", false], ["not staged", true]]) for (const saved of ["put back", "committed"])
+  test(`a retry names a track card that stopped being UTF-8 after its row was updated, with the move ${stop} and the card ${saved}`, async () => {
+    const f = await timedOutArchive({ trackContent: `${trackBefore}\nA café\n` })
+    if (unstage) git(f.root, "restore", "--staged", "--", "t")
+    const track = path.join(f.root, "t/track.md"), bytes = oddByte(trackAfter)
+    await fs.writeFile(track, bytes)
+    const index = git(f.root, "ls-files", "-s")
+
+    const pending = await retry(f)
+    assert.equal(pending.status, "archive_pending")
+    assert.match(pending.publication.reason, /Save t\/track\.md as UTF-8 and commit it, then run it again: .* while line 5 has a byte/u)
+    assert.deepEqual(await fs.readFile(track), bytes)
+    assert.equal(git(f.root, "ls-files", "-s"), index)
+    assert.equal(git(f.root, "rev-parse", "HEAD"), f.head)
+
+    await fs.writeFile(track, bytes.toString("latin1"))
+    if (saved === "committed") git(f.root, "commit", "-q", "-m", "saved as UTF-8", "--", "t/track.md")
+    assert.equal((await retry(f)).status, "archived")
+    assert.equal(await fs.readFile(track, "utf8"), `${trackAfter}\nA café\n`)
+    assert.equal(git(f.root, "diff", "HEAD", "--name-only"), "unrelated.txt")
+  })
+
+for (const committed of [true, false]) test(`a retry still finishes when it leaves a track card that isn't UTF-8 alone, with a row added since and ${committed ? "" : "not "}committed`, async () => {
+  const text = "\nSee [the job](mode-proof/task.md).\n"
+  const f = await timedOutArchive({ trackContent: oddByte(text) })
+  const track = path.join(f.root, "t/track.md"), bytes = oddByte(trackBefore + text)
+  await fs.writeFile(track, bytes)
+  if (committed) git(f.root, "commit", "-q", "-m", "someone adds a row", "--", "t/track.md")
+  const result = await retry(f)
+  assert.equal(result.status, "archived")
+  assert.deepEqual(await fs.readFile(track), bytes)
+  assert.ok(result.links.not_rewritten.some(miss => miss.file === "t/track.md"))
+})
+
+test("an archive with nothing to update in a track card that isn't UTF-8 leaves its bytes alone", async () => {
+  const f = await archiveFixture()
+  const track = path.join(f.root, "t/track.md"), bytes = oddByte("# Track\n")
+  await fs.writeFile(track, bytes)
+  git(f.root, "add", "--", "t/track.md")
+  git(f.root, "commit", "-q", "-m", "a card from an older editor")
+  assert.equal((await retry(f)).status, "archived")
+  assert.deepEqual(await fs.readFile(track), bytes)
 })
 
 test("the returned repair cannot overwrite an archive commit from an independent index", async () => {
@@ -280,11 +388,13 @@ test("retry finishes the staged move after other writers commit the archived log
   assert.equal(git(f.root, "rev-parse", `HEAD:${archived}`), original)
   assert.equal(git(f.root, "show", "HEAD:t/track.md"), trackAfter.trimEnd())
   assert.equal(runArgv(pending.route_around.committed_locally_when.argv).status, 0)
-  assert.deepEqual(recovered.links?.not_rewritten.map(entry => entry.file).sort(), ["_shared/ref.json", "t/brief.md"])
-  assert.equal(recovered.links.not_rewritten_count, 2)
+  assert.deepEqual(recovered.links.rewritten, ["_shared/ref.json"])
+  assert.equal(git(f.root, "show", "HEAD:_shared/ref.json"), '"t/_archive/mode-proof/task.md"')
+  assert.deepEqual(recovered.links.not_rewritten.map(entry => entry.file), ["t/brief.md"])
+  assert.equal(recovered.links.not_rewritten_count, 1)
   assert.match(recovered.links.not_rewritten[0].reason, /git diff --cached/u)
   assert.equal(git(f.root, "ls-files", "-s"), index)
-  assert.equal(git(f.root, "status", "--porcelain"), "M  _shared/ref.json\nA  other.txt\nMM t/brief.md")
+  assert.equal(git(f.root, "status", "--porcelain"), "A  other.txt\nMM t/brief.md")
   assert.match(await fs.readFile(path.join(f.root, "t/brief.md"), "utf8"), /another writer's later edit/u)
   const head = git(f.root, "rev-parse", "HEAD")
   assert.equal((await retry(f)).status, "already_archived")
@@ -653,10 +763,10 @@ test("an archive commit that timed out before landing is finished by its route w
   assert.equal(runArgv(check).status, 0, "read back: committed")
 })
 
-test("an archive whose link metadata could not be staged carries the admitted entries in a route that is held and changes nothing", async () => {
+test("an archive whose link metadata could not be staged carries the admitted entries in a route that changes nothing until task_archive finishes it", async () => {
   const f = await archiveFixture({ symlinks: false, mode: "120000" })
   const result = await retry(f, { spawnGit(command, args, options) {
-    if (args[2] === "update-index" && args.includes("--index-info") && !options?.env?.GIT_INDEX_FILE) return { status: 1, stdout: "", stderr: "update-index failed" }
+    if (args[2] === "update-index" && args.includes("--index-info")) return { status: 1, stdout: "", stderr: "update-index failed" }
     return spawnSync(command, args, options)
   } })
   assert.equal(result.status, "archive_pending")
@@ -667,16 +777,18 @@ test("an archive whose link metadata could not be staged carries the admitted en
   assert.equal(route.steps.some((step) => step.tool === "desk_save"), false, "never a save of what disk holds")
   const head = git(f.root, "rev-parse", "HEAD"), index = git(f.root, "ls-files", "-s"), status = git(f.root, "status", "--porcelain")
   const read = runArgv(check)
-  assert.equal(read.status, 4, `held while the shared index holds the placeholder: ${read.stdout}`)
+  assert.equal(read.status, 3, `ready for task_archive: ${read.stdout}`)
   assert.equal(runArgv([...check, "--commit"]).status, 4, "held with --commit too: nothing is committed")
   assert.deepEqual([git(f.root, "rev-parse", "HEAD"), git(f.root, "ls-files", "-s"), git(f.root, "status", "--porcelain")], [head, index, status])
+  assert.equal((await retry(f, { input: route.steps[1].arguments })).status, "archived")
+  assert.match(git(f.root, "ls-tree", "HEAD", "--", companion), new RegExp(`^120000 blob ${f.sha}\\t`), "a link kept a link")
 })
 
 test("an archive whose metadata could not be staged, on a checkout Git no longer puts on a branch, carries no capture: its route only reads", async () => {
   const f = await archiveFixture({ symlinks: false, mode: "120000" })
   let failed = false
   const result = await retry(f, { spawnGit(command, args, options) {
-    if (args[2] === "update-index" && args.includes("--index-info") && !options?.env?.GIT_INDEX_FILE) {
+    if (args[2] === "update-index" && args.includes("--index-info")) {
       failed = true
       return { status: 1, stdout: "", stderr: "update-index failed" }
     }

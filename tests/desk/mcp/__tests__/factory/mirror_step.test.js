@@ -9,7 +9,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { osEnv } from "../_os_env.js"
 
-import { claimNext, openImprovement, readCards, updateCard, cardKey, SOURCES, LOOP_ALARMS, EVALUATOR_NAMES, FLUSH_HEALTH_CODES, RECONCILE_REASONS, MEASURE_IDS } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
+import { cardFile, claimNext, openImprovement, readCards, updateCard, cardKey, SOURCES, LOOP_ALARMS, EVALUATOR_NAMES, FLUSH_HEALTH_CODES, RECONCILE_REASONS, MEASURE_IDS } from "../../../../../plugins/desk/mcp/src/desk/improvement-cards.js"
 import { FRICTION_CLASSES } from "../../../../../plugins/desk/mcp/src/factory/kaizen-file.js"
 import { readStatus } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { frictionClassOf, runMirrorStep } from "../../../../../plugins/desk/mcp/src/factory/mirror-step.js"
@@ -117,6 +117,22 @@ test("a claimed card is mirrored, and a duplicate answer stores the existing URL
   const out = await run(ctx, { fileCard: f.fileCard })
   assert.deepEqual(out.counts, { duplicate: 1 })
   assert.equal(out.result, "mirrored")
+}))
+
+test("a card closed while its issue was being filed is linked to it and marked, so the check closes the issue", () => scratch(async (ctx) => {
+  const where = { deskRoot: ctx.deskRoot, personPrefix: ctx.personPrefix }
+  for (const [id, claimed] of [[RECONCILE_REASONS[0], false], [RECONCILE_REASONS[1], true]]) {
+    const key = cardKey("reconcile_class", id)
+    await open(ctx, "reconcile_class", id, { signal: SIGNAL })
+    if (claimed) assert.equal((await claimNext({ env: ctx.env, ...where, now: NOW })).card.key, key)
+    const fileCard = async () => {
+      await updateCard({ ...where, key, patch: { state: "closed_unverified", close_reason: "wont_fix" }, now: NOW })
+      return filed
+    }
+    assert.equal((await run(ctx, { fileCard })).result, "mirrored")
+    const card = await byKey(ctx, key)
+    assert.deepEqual([card.state, card.kaizen_url, card.last_check_at, card.last_check_result], ["closed_unverified", URL1, null, "issue_open"])
+  }
 }))
 
 test("held_cap leaves the card unmirrored, the result counts it, and the next run retries", () => scratch(async (ctx) => {
@@ -247,4 +263,23 @@ test("bookkeeping failure never turns a finished run into a throw; bad arguments
   await assert.rejects(() => runMirrorStep(ctx.env, { deskRoot: ctx.deskRoot, personPrefix: "", now: "nope" }), TypeError)
   const defaults = await runMirrorStep(ctx.env, { deskRoot: ctx.deskRoot, personPrefix: "", now: NOW.getTime(), writeCardCommitted: commit, fileCard: filer(filed).fileCard })
   assert.equal(defaults.result, "nothing_to_mirror")
+}))
+
+test("a card past the 200th file gets its issue, and a folder too big to read whole is reported", () => scratch(async (ctx) => {
+  const filler = cardKey("andon", "ourostack/factory#1000")
+  await open(ctx, "andon", "ourostack/factory#1000")
+  const text = await fs.readFile(cardFile(ctx.deskRoot, "", filler), "utf8")
+  for (let n = 1001; n <= 1200; n += 1) await fs.writeFile(cardFile(ctx.deskRoot, "", cardKey("andon", `ourostack/factory#${n}`)), text.replaceAll("factory#1000", `factory#${n}`))
+  const last = cardKey("store_build", "ourostack/factory#5")
+  await open(ctx, "store_build", "ourostack/factory#5", { signal: SIGNAL })
+  const { fileCard } = filer(filed)
+  assert.deepEqual(await run(ctx, { fileCard }), { ok: true, result: "mirrored", mirrored: [last], counts: { no_signal: 201, filed: 1 } })
+
+  // The cards that were read still get their issues.
+  await open(ctx, "andon", "ourostack/factory#999", { signal: SIGNAL })
+  const readCardsImpl = async (input) => ({ ...(await readCards(input)), truncated: true, not_read: 3 })
+  const partial = { ok: false, result: "cards_not_all_read" }
+  assert.deepEqual(await run(ctx, { fileCard, readCardsImpl }), { ...partial, mirrored: [cardKey("andon", "ourostack/factory#999")], counts: { not_read: 3, no_signal: 201, filed: 1 } })
+  assert.deepEqual(await run(ctx, { fileCard, readCardsImpl }), { ...partial, mirrored: [], counts: { not_read: 3, no_signal: 201 } })
+  assert.equal((await stepRecord(ctx.env)).last_result, "cards_not_all_read")
 }))

@@ -3,7 +3,7 @@ import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn as nodeSpawn, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -330,6 +330,24 @@ test("a task_focus reply carries the task's push route once per task, from the b
   assert.equal((await throwing(call("task_focus", { track: "a", slug: "b" }))).content.length, 1, "a failing route check never fails the reply")
 })
 
+test("a delayed boot never saves log excerpts or replays stale recovery advice on a later reply or doctor report", async () => {
+  for (const name of ["desk_ready", "desk_doctor"]) {
+    const dir = stateDir()
+    const env = { COPILOT_AGENT_SESSION_ID: name }
+    const key = `s:${name}`
+    const paths = bootPaths({ stateDir: dir, key })
+    startBoot({ key, env, stateDir: dir, spawn: fakeSpawn().spawn })
+    const result = { status: "ready", desk_log_conflicts: [{ path: "t/job/log.md", reason: "Private passage. Run git restore -- t/job/log.md" }] }
+    assert.equal(await runBootCli({ argv: ["--deliver", paths.text], env, bootFn: async () => result }), 0)
+    const cached = readFileSync(paths.text, "utf8")
+    assert.match(cached, /at startup.*desk_ready/u)
+    const first = withStartupBoot({ callTool: async () => reply("no current conflicts"), env, stateDir: dir, allowInTest: true })
+    const delivered = await first(call(name))
+    assert.match(delivered.content[1].text, /Desk boot: ready/u)
+    for (const text of [cached, delivered.content[1].text]) assert.doesNotMatch(text, /Private passage|git restore|t\/job|Waiting log:/u)
+  }
+})
+
 test("the boot script's --deliver writes its text to the file, renamed into place, and prints nothing", async () => {
   const file = path.join(fresh("deliver"), "out.txt")
   const out = []
@@ -428,6 +446,7 @@ test("a subagent's first prompt gets one short child line and no boot, and the m
   const child = { sessionId: "child-1", agentId: "child-1", parentAgentId: "parent-1", cwd: desk, prompt: "do the brief" }
   const first = run("copilot-boot-prompt.cjs", child)
   assert.match(first.additionalContext, /child agent, so follow your brief and skip Desk's startup/u)
+  assert.match(first.additionalContext, /Send nothing in someone's name on another agent's yes\./u)
   assert.match(first.additionalContext, /load the `plain-language` skill/u)
   assert.ok(Buffer.byteLength(first.additionalContext) < 400, "the child line stays a pointer")
   assert.doesNotMatch(first.additionalContext, /Desk boot/u, "a child agent gets no boot")
@@ -528,4 +547,29 @@ test("the one-task boot is the plain-text boot for that task, says so when it wa
   assert.match(text, /^Desk boot, named task only/u)
   assert.match(await defaultTaskBoot({ env, track: "ops", slug: "ship", waitMs: 20, bootFn: () => new Promise(() => {}) }), /^Push route and repos for ops\/ship were not checked in time; run gh auth status before you push\.$/u)
   assert.equal(await defaultTaskBoot({ env: null, track: "ops", slug: "ship" }), "")
+})
+
+test("Claude Code gives every child agent the rule about a shared computer before its first step", () => {
+  const { hooks } = JSON.parse(readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"))
+  const [{ matcher, hooks: [{ command }] }] = hooks.SubagentStart
+  assert.equal(matcher, undefined, "it runs for every kind of child")
+  const [, script] = /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"$/u.exec(command)
+  const start = (extra, root = plugin) => spawnSync(process.execPath, [path.join(root, script)], { input: JSON.stringify({ hook_event_name: "SubagentStart", agent_id: "a1", agent_type: "Explore" }), env: { ...process.env, DESK_HOOKS_CURRENT: "0", ...extra }, encoding: "utf8", timeout: 60_000 })
+  assert.equal(start({ DESK_FACTORY_HEADLESS: "1" }).stdout, "", "a headless evaluator session gets nothing")
+  const result = start({ DESK_FACTORY_HEADLESS: "0" })
+  const partial = mkdtempSync(path.join(tmpdir(), "desk-child-start-"))
+  try {
+    cpSync(path.join(plugin, "hooks"), path.join(partial, "hooks"), { recursive: true })
+    for (const [value, expected] of [["1", ""], ["0", result.stdout], ["", result.stdout]]) {
+      assert.equal(start({ DESK_FACTORY_HEADLESS: value }, partial).stdout, expected, `without the headless rule file, "${value}" gives the same answer`)
+    }
+  } finally {
+    removeTreeSync(partial)
+  }
+  assert.equal(result.status, 0, result.stderr)
+  const { hookEventName, additionalContext, ...rest } = JSON.parse(result.stdout).hookSpecificOutput
+  assert.deepEqual([hookEventName, rest], ["SubagentStart", {}], "it only informs")
+  assert.match(additionalContext, /use the task ID your tool gave you or its exact process ID/u)
+  assert.match(additionalContext, /If you can't tell which is yours, leave it running/u)
+  assert.ok(Buffer.byteLength(additionalContext) < 600, "every child reads this, so it stays short")
 })

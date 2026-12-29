@@ -55,11 +55,27 @@ test("a scheduled sweep can find a conflicting push without a pull request event
   assert.doesNotMatch(workflow, /^  pull_request_target:/mu)
 })
 
-test("a newer waiting sweep replaces an older one of its kind, never one of the other kind", () => {
+test("a newer waiting sweep replaces an older one of its kind, and a run with nothing to sweep replaces none", () => {
   const workflow = readFileSync(path.join(scripts, "..", "workflows", "pr-keep-moving.yml"), "utf8").replaceAll("\r\n", "\n")
-  const kind = "${{ (github.event_name == 'push' || github.event.schedule == '2-59/5 * * * *') && 'conflicts' || 'checks' }}"
-  assert.ok(workflow.includes(`concurrency:\n      group: pr-keep-moving-${kind}\n      cancel-in-progress: false\n    runs-on:`), "no queue: max, which made conflicts wait 50 minutes")
-  assert.ok(workflow.includes(`SWEEP: ${kind}\n`), "the queue and the script agree on the kind")
+  // On the job, a replaced run would leave a cancelled check on main's commit, which shows there as a red cross.
+  const queue = workflow.match(/^concurrency:\n  group: >-\n    pr-keep-moving-\$\{\{([^}]+)\}\}\n  cancel-in-progress: false\n\n/mu)
+  assert.ok(queue, "one queue on the whole workflow, without queue: max, which made conflicts wait 50 minutes")
+  assert.equal(workflow.match(/concurrency:/gu).length, 1)
+  const sweep = workflow.match(/SWEEP: \$\{\{([^}]+)\}\}/u)
+  // These expressions mean the same in JavaScript.
+  const evaluate = (expression, github) => new Function("github", `return ${expression}`)({ run_id: 7, ...github })
+  const tests = (event, conclusion) => ({ event_name: "workflow_run", event: { workflow_run: { event, conclusion } } })
+  for (const [github, kind] of [
+    [{ event_name: "push", event: {} }, "conflicts"],
+    [{ event_name: "schedule", event: { schedule: "2-59/5 * * * *" } }, "conflicts"],
+    [{ event_name: "schedule", event: { schedule: "34 * * * *" } }, "checks"],
+    [tests("pull_request", "failure"), "checks"],
+  ]) {
+    assert.equal(evaluate(queue[1], github), kind)
+    assert.equal(evaluate(sweep[1], github), kind, "the queue and the script agree on the kind")
+  }
+  assert.equal(evaluate(queue[1], tests("pull_request", "success")), 7)
+  assert.equal(evaluate(queue[1], tests("push", "failure")), 7)
 })
 
 // Two heads change the same files as main. A bare object store gives merge-tree real commits but nothing to check out.
@@ -86,6 +102,12 @@ function github(pr) {
   const gh = (...args) => {
     if (args[1] === "repos/test/project/rules/branches/main") return JSON.stringify(required)
     if (args[1] === "repos/test/project/git/ref/heads/main") return `${pr.mainTip}\n`
+    if (args[1] === "graphql") {
+      assert.ok(args.includes("--paginate") && args.includes("--slurp") && args.includes("owner=test") && args.includes("name=project"))
+      const { statusCheckRollup: checks = [], ...row } = pr
+      const state = checks.some((c) => c.conclusion === "FAILURE") ? "FAILURE" : "SUCCESS"
+      return JSON.stringify([[], [{ ...row, statusCheckRollup: { state } }]].map((nodes) => ({ data: { repository: { pullRequests: { nodes } } } })))
+    }
     if (args[1] === "list" || args[1] === "view") {
       const fields = args[args.indexOf("--json") + 1].split(",")
       const row = Object.fromEntries(fields.map((key) => [key, pr[key]]))
@@ -117,6 +139,19 @@ test("the sweep waits until a red draft is ready to name the failing check and a
   assert.match(comments[0].body, /`Windows suite`.*merge main in/su)
 })
 
+test("a run cancelled by marking the draft ready is not reported while the new run is going, and the new run's own failure is", () => {
+  const row = (run, name, conclusion, workflowName = "desk MCP tests") => ({ name, conclusion, workflowName, detailsUrl: `https://github.com/test/project/actions/runs/${run}/job/1` })
+  const pr = { number: 18, state: "OPEN", baseRefName: "main", isDraft: false, isCrossRepository: false, headRefOid: "abc1234567", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED",
+    statusCheckRollup: [row(20, "Quick checks", ""), row(9, "CI gate", "FAILURE"), row(5, "Validate skills", "SUCCESS", "Validate skills")] }
+  const { gh, comments } = github(pr)
+  const run = () => main([], { gh, env: { GITHUB_REPOSITORY: "test/project", SWEEP: "checks" } })
+  run()
+  assert.equal(comments.length, 0)
+  pr.statusCheckRollup.push(row(20, "CI gate", "FAILURE"))
+  run()
+  assert.equal(comments.length, 1)
+})
+
 test("the main sweep names both files once per conflicting draft head, even while GitHub is undecided", (t) => {
   const { cwd, first, next, base, mainSha } = history(t)
   const pr = { number: 17, state: "OPEN", baseRefName: "main", baseRefOid: "an older main", mainTip: mainSha, isDraft: true, isCrossRepository: false, headRefOid: first, mergeable: "CONFLICTING" }
@@ -142,7 +177,14 @@ test("a missing head cannot suppress other notices or claim a false conflict", (
   const missing = { number: 19, state: "OPEN", baseRefName: "main", baseRefOid: "an older main", mainTip: mainSha, isDraft: true, isCrossRepository: false, headRefOid: "0".repeat(40), mergeable: "UNKNOWN" }
   const red = { ...missing, number: 20, isDraft: false, mergeable: "MERGEABLE", statusCheckRollup: [{ name: "CI gate", conclusion: "FAILURE" }] }
   const { gh, comments } = github(red)
-  const sweep = (...args) => args[1] === "list" ? JSON.stringify([missing, red]) : gh(...args)
+  const sweep = (...args) => {
+    if (args[1] === "list") return JSON.stringify([missing, red])
+    if (args[1] !== "graphql") return gh(...args)
+    const nodes = [{ ...missing, isDraft: false }, red].map((pr) => ({ ...pr, statusCheckRollup: { state: "FAILURE" } }))
+    return JSON.stringify([{ data: { repository: { pullRequests: { nodes } } } }])
+  }
+  assert.throws(() => main([], { gh: sweep, cwd, env: { GITHUB_REPOSITORY: "test/project", SWEEP: "conflicts" } }), /#19/u)
+  assert.equal(comments.length, 0)
   assert.throws(() => main([], { gh: sweep, cwd, env: { GITHUB_REPOSITORY: "test/project", SWEEP: "checks" } }), /#19/u)
   assert.equal(comments.length, 1)
   assert.match(comments[0].body, /`CI gate`/u)
@@ -193,6 +235,49 @@ test("a clean Git merge while GitHub says UNKNOWN still reports required failure
   main([], { gh, cwd, env })
   assert.equal(comments.length, 1)
   assert.match(comments[0].body, /`CI gate`/u)
+})
+
+test("the checks sweep never asks for every PR's checks at once, and reads none for a PR already told", (t) => {
+  const { cwd, first, mainSha } = history(t)
+  const pr = { number: 26, state: "OPEN", baseRefName: "main", mainTip: mainSha, isDraft: false, isCrossRepository: false, headRefOid: first,
+    mergeable: "MERGEABLE", mergeStateStatus: "BEHIND", statusCheckRollup: [{ name: "CI gate", conclusion: "FAILURE" }] }
+  const { gh, comments } = github(pr)
+  const calls = []
+  const run = () => main([], { cwd, env: { GITHUB_REPOSITORY: "test/project", SWEEP: "checks" }, gh: (...args) => (calls.push(args[1]), gh(...args)) })
+  run()
+  assert.equal(comments.length, 1)
+  assert.match(comments[0].body, /`CI gate`.+merge main in/u)
+  assert.ok(!calls.includes("list"))
+  calls.length = 0
+  run()
+  assert.ok(!calls.includes("view"))
+  assert.equal(comments.length, 1)
+})
+
+test("a sweep outlasts a short GitHub failure, but never repeats a comment that may have been posted", (t) => {
+  const { cwd, first, mainSha } = history(t)
+  const pr = { number: 27, state: "OPEN", baseRefName: "main", mainTip: mainSha, isDraft: false, isCrossRepository: false, headRefOid: first,
+    mergeable: "MERGEABLE", statusCheckRollup: [{ name: "CI gate", conclusion: "FAILURE" }] }
+  const { gh, comments } = github(pr)
+  const sweep = (call, failures, message) => {
+    const seen = { calls: 0, pauses: 0 }
+    const flaky = (...args) => {
+      if (args[1] === call && (seen.calls += 1) <= failures) throw Object.assign(new Error("Command failed: gh"), { stderr: message })
+      return gh(...args)
+    }
+    let error
+    try {
+      main([], { cwd, env: { GITHUB_REPOSITORY: "test/project", SWEEP: "checks" }, gh: flaky, pause: () => { seen.pauses += 1 } })
+    } catch (caught) { error = caught.stderr }
+    return { ...seen, error }
+  }
+  const gateway = "HTTP 504: 504 Gateway Timeout"
+  assert.deepEqual(sweep("comment", 1, gateway), { calls: 1, pauses: 0, error: gateway })
+  assert.deepEqual(sweep("graphql", 1, "HTTP 401: Bad credentials"), { calls: 1, pauses: 0, error: "HTTP 401: Bad credentials" })
+  assert.deepEqual(sweep("graphql", 3, gateway), { calls: 3, pauses: 2, error: gateway })
+  assert.equal(comments.length, 0)
+  assert.deepEqual(sweep("graphql", 2, "unexpected end of JSON input"), { calls: 3, pauses: 2, error: undefined })
+  assert.equal(comments.length, 1)
 })
 
 test("when main advances during pagination, only the sweep using the new main consumes the head marker", (t) => {

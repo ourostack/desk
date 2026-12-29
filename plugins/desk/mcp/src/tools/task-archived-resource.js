@@ -2,20 +2,19 @@
 // one existing `## Resources` row gets its terminal cell filled. Nothing else is touched: the frontmatter stays byte for byte (no `updated`, no record, no date reformat),
 // the factory report is not asked for again and no sync or evaluation is requested.
 
-import { promises as fs } from "node:fs"
 import * as path from "node:path"
-import { writeFileAtomic } from "../util/fm.js"
-import { applyResource, openResources, readResources, rowKey } from "../desk/resources.js"
+import { readCardTextForUpdate, writeFileAtomic } from "../util/fm.js"
+import { applyResource, cleanupAnswer, dueResources, openResources, readResources, rowKey } from "../desk/resources.js"
 import { recordCleanupCard } from "../desk/cleanup-index.js"
 
-const ALLOWED = ["identity", "disposition", "details"]
+const ALLOWED = ["identity", "disposition", "details", "review_on", "trigger_step", "checkout_host"]
 // The card's frontmatter fence and everything up to it; the rest is the body.
 const FRONT = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/u
 
 /** Whether this call only fills in the disposition of rows the archived card already lists. */
 export async function onlyDispositions({ file, values, resources }) {
   if (Object.keys(values).some((key) => !["track", "slug", "resource", "resources"].includes(key))) return false
-  const raw = await fs.readFile(file, "utf8")
+  const raw = await readCardTextForUpdate(file)
   const known = new Set((readResources(raw.slice((FRONT.exec(raw)?.[0] ?? "").length)).rows ?? []).map((row) => rowKey(row.identity)))
   return resources.every((resource) => Object.keys(resource).every((key) => ALLOWED.includes(key))
     && (resource.disposition !== undefined || resource.details !== undefined) && known.has(rowKey(resource.identity)))
@@ -26,7 +25,7 @@ export async function onlyDispositions({ file, values, resources }) {
  * `helpers` are task.js's own commit and publication helpers.
  */
 export async function recordArchivedDisposition({ deskRoot, file, track, slug, resources, search, env, spawnGit, helpers }) {
-  const raw = await fs.readFile(file, "utf8")
+  const raw = await readCardTextForUpdate(file)
   const front = FRONT.exec(raw)?.[0] ?? ""
   let body = raw.slice(front.length)
   const rows = []
@@ -38,7 +37,12 @@ export async function recordArchivedDisposition({ deskRoot, file, track, slug, r
     notes.push(...written.notes)
   }
   const answer = { path: helpers.relPath(deskRoot, file), resource: rows[0], ...(rows.length > 1 ? { resources: rows } : {}), ...(notes.length > 0 ? { resource_notes: notes } : {}) }
-  if (front + body === raw) return { status: "unchanged", ...answer }
+  const cardDir = path.dirname(file)
+  const reminders = () => ({
+    ...recordCleanupCard(deskRoot, helpers.relPath(deskRoot, cardDir), openResources(body).length > 0, env),
+    ...cleanupAnswer(dueResources(body, { archived: true, cardDir }).filter(item => rows.some(row => row.identity === item.identity))),
+  })
+  if (front + body === raw) return { status: "unchanged", ...answer, ...reminders() }
   // Judged before the write, so a card another session left changed is never adopted.
   const stage = helpers.stagingAllowed(file, spawnGit)
   // Written through a temporary file and a rename, so a reader never sees the card half written; nothing else about the card changes.
@@ -46,10 +50,5 @@ export async function recordArchivedDisposition({ deskRoot, file, track, slug, r
   const { commit, published } = stage ? helpers.commitCard(file, `task_update: ${track}/${slug}`, spawnGit, [], null, deskRoot) : {}
   const receipt = stage && !commit ? helpers.cardReceipt({ deskRoot, env, spawnGit, schedulePush: helpers.schedulePush, published }) : null
   search?.noteChange(helpers.relPath(deskRoot, file))
-  try {
-    recordCleanupCard(deskRoot, helpers.relPath(deskRoot, path.dirname(file)), openResources(body).length > 0, env)
-  } catch {
-    // A state folder that cannot be written never fails the card write.
-  }
-  return { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", ...answer, ...(commit ? { commit } : receipt) }
+  return { status: commit ? commit.status === "unknown" ? "commit_unknown" : "commit_failed" : "updated", ...answer, ...reminders(), ...(commit ? { commit } : receipt) }
 }

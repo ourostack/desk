@@ -1523,7 +1523,93 @@ test("refusals while admitting explain that Desk is still admitting", async (t) 
   const { session } = await makeSession(t, { timers, disposeAdmissionWaitMs: 0, loadRuntime: () => new Promise(() => {}) })
   const refused = payload(await session.callTool({ name: "desk_search" }))
   assert.equal(refused.code, "admitting")
-  assert.match(refused.fix, /still admitting/u)
+  assert.match(refused.summary, /still starting.*loading Desk/u)
+  assert.match(refused.fix, /not dispatched or saved/u)
+})
+
+test("under the idle proxy a refusal and desk_status ask for a new server only once the start has passed this server's own limit (#4199)", async (t) => {
+  const loading = Promise.withResolvers()
+  let asked = 0
+  const { session } = await makeSession(t, {
+    loadRuntime: () => loading.promise,
+    timers: { setTimeout: setImmediate, clearTimeout: clearImmediate },
+    disposeAdmissionWaitMs: 0,
+    replaceStalled: { afterMs: 120_000, ask: () => { asked += 1 } },
+  })
+  t.after(() => loading.resolve({ runtimeServer: fakeRuntime(), runtimeStatus: {} }))
+  void session.start()
+  await waitUntil(() => session.context.phase?.name === "loading_runtime")
+  const startedAgo = (ms) => { session.context.phase.since = new Date(Date.now() - ms).toISOString() }
+  startedAgo(90_000)
+  for (const name of ["task_update", "desk_status"]) assert.match(payload(await session.callTool({ name, input: harbor })).fix, /retry it then/u)
+  assert.equal(asked, 0)
+  startedAgo(121_000)
+  for (const [count, name] of [[1, "task_update"], [2, "desk_status"]]) {
+    assert.match(payload(await session.callTool({ name, input: harbor })).summary, /Desk is restarting itself now/u)
+    assert.equal(asked, count)
+  }
+})
+
+test("a forty-minute startup refusal names the step, and reconnecting writes the entry exactly once", async (t) => {
+  const { task_update } = await import("../../../../../plugins/desk/mcp/src/tools/task.js")
+  const fixture = await makeGitDesk()
+  fixtureGit(fixture.desk, "config", "user.name", "Desk Test")
+  fixtureGit(fixture.desk, "config", "user.email", "desk-test@example.invalid")
+  const calls = []
+  const runtime = fakeRuntime({ callTool: async (call) => {
+    calls.push(call.input.note)
+    const result = await task_update({ ...call, schedulePush() {} })
+    return { content: [{ type: "text", text: JSON.stringify(result) }] }
+  } })
+  const resolveInputs = async () => inputs({ root: fixture.desk })
+  const loading = Promise.withResolvers()
+  const { session } = await makeSession(t, {
+    runtime, resolveInputs,
+    loadRuntime: () => loading.promise,
+    timers: { setTimeout: setImmediate, clearTimeout: clearImmediate },
+    disposeAdmissionWaitMs: 0,
+  })
+  t.after(() => loading.resolve({ runtimeServer: runtime, runtimeStatus: {} }))
+  const started = session.start()
+  await waitUntil(() => session.context.phase?.name === "loading_runtime")
+  session.context.phase.since = new Date(Date.now() - 40 * 60 * 1000).toISOString()
+  const input = { ...harbor, note: "Delayed session progress" }
+  const refused = await session.callTool({ name: "task_update", input })
+  assert.equal(refused.isError, true)
+  const refusal = payload(refused)
+  assert.equal(refusal.code, "admitting")
+  assert.equal(refusal.phase, "loading_runtime")
+  assert.match(refusal.summary, /loading Desk, 240\d s so far/u)
+  assert.match(refusal.fix, /Reconnect this session's Desk MCP server.*send the refused call again/u)
+  assert.match(refusal.fix, /not dispatched or saved/u)
+  assert.deepEqual(calls, [])
+  const doctor = payload(await session.callTool({ name: "desk_doctor" }))
+  assert.equal(doctor.code, "admitting")
+  assert.match(doctor.summary, /240\d s so far.*desk_doctor needs a verified desk destination and was not run/u)
+  for (const detail of [false, true]) {
+    const status = payload(await session.callTool({ name: "desk_status", input: { detail } }))
+    assert.equal(status.state, "admitting")
+    assert.match(status.summary, /loading Desk, 240\d s so far/u)
+    assert.match(status.fix, /A refused call saved nothing/u)
+    assert.doesNotMatch(status.summary + status.fix, /again in about|retry it then/u)
+  }
+
+  const control = await makeSession(t, { runtime, resolveInputs })
+  await control.session.start()
+  assert.equal(payload(await control.session.callTool({
+    name: "task_update", input: { ...harbor, note: "Other session progress" },
+  })).status, "updated")
+  await session.dispose()
+  const reconnected = await makeSession(t, { runtime, resolveInputs })
+  await reconnected.session.start()
+  assert.equal(payload(await reconnected.session.callTool({ name: "task_update", input })).status, "updated")
+  loading.resolve({ runtimeServer: runtime, runtimeStatus: {} })
+  await started
+  assert.deepEqual(calls, ["Other session progress", "Delayed session progress"])
+  const card = readFileSync(path.join(fixture.desk, "ops", "harbor-lights", "task.md"), "utf8")
+  assert.equal(card.split("Delayed session progress").length - 1, 1)
+  assert.equal(card.split("Other session progress").length - 1, 1)
+  assert.equal(fixtureGit(fixture.desk, "show", "HEAD:ops/harbor-lights/task.md"), card.trim())
 })
 
 test("without a focus handoff, the first write refuses a binding that changes while loading the runtime", async (t) => {
@@ -2424,18 +2510,117 @@ test("desk_status names who is serving even when the runtime status misses its b
   assert.equal(compact.detail_pending, true)
   assert.deepEqual(compact.runtime, identity)
   assert.equal(compact.plugin_version, "9.8.7")
-  assert.deepEqual(compact.pending, ["activation", "write_scope", "sync"])
+  assert.deepEqual(compact.pending, ["activation", "write_scope", "sync", "waiting_for_hold"])
   runtime.callTool = async () => ({ content: [{ type: "text", text: JSON.stringify({ status: "ok", runtime: { node: "kept" } }) }] })
   assert.deepEqual(payload(await session.callTool({ name: "desk_doctor", input: {} })).runtime, { node: "kept", ...identity })
+})
+
+test("a slow status still shows current log holds and never replays a resolved one", async (t) => {
+  let held = true
+  const runtime = fakeRuntime({
+    callTool: () => new Promise(() => {}),
+    logConflictFields: async () => held ? { desk_log_conflicts: [{ path: "t/work/log.md" }] } : {},
+  })
+  const { session } = await makeSession(t, { runtime })
+  await session.admission.refresh()
+  const keepAlive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(keepAlive))
+  const status = async () => payload(await session.callTool({ name: "desk_status" }))
+  const first = await status()
+  assert.equal(first.detail_pending, true)
+  assert.equal(first.desk_log_conflicts?.[0].path, "t/work/log.md")
+  held = false
+  assert.equal((await status()).desk_log_conflicts, undefined)
+})
+
+test("a failed log inspection leaves the status usable, and shutdown discards a late inspection", async (t) => {
+  const entered = Promise.withResolvers()
+  const runtime = fakeRuntime({
+    logConflictFields: async () => { throw new Error("private log text") },
+  })
+  const { session } = await makeSession(t, { runtime })
+  await session.admission.refresh()
+  const status = () => session.callTool({ name: "desk_status", signal: new AbortController().signal }).then(payload)
+  const failed = await status()
+  assert.equal(failed.desk_log_conflicts[0].status, "unknown")
+  assert.match(failed.desk_log_conflicts[0].reason, /reader stopped with an error.*desk_ready/u)
+  assert.doesNotMatch(JSON.stringify(failed), /private log text/u)
+  runtime.logConflictFields = ({ signal }) => new Promise(resolve => {
+    entered.resolve(signal)
+    signal.addEventListener("abort", () => resolve({ desk_log_conflicts: [{ path: "old/log.md" }] }), { once: true })
+  })
+  const late = status()
+  const signal = await entered.promise
+  await session.dispose()
+  assert.equal(signal.aborted, true)
+  assert.equal((await late).desk_log_conflicts, undefined)
+})
+
+test("status times out a log reader but disposal waits for that reader to exit", async (t) => {
+  let reader, close
+  const closed = new Promise(resolve => { close = resolve })
+  const runtime = fakeRuntime({
+    logConflictFields: ({ signal }) => { reader = signal; return closed.then(() => ({})) },
+    waitForStatusInspection: signal => signal === reader ? closed : Promise.resolve(),
+  })
+  const { session } = await makeSession(t, { runtime })
+  await session.admission.refresh()
+  const keepAlive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(keepAlive))
+  const reply = payload(await session.callTool({ name: "desk_status" }))
+  assert.equal(reply.desk_log_conflicts[0].status, "unknown")
+  assert.equal(reader.aborted, true)
+  let done = false
+  const shutdown = session.dispose().then(() => { done = true })
+  await flush()
+  await session.lastStartWritten()
+  await flush()
+  const early = done
+  close()
+  await shutdown
+  assert.equal(early, false)
+})
+
+test("a stalled log check never holds the next write or changes a completed write into a retry", async (t) => {
+  let started, finish, firstCheck
+  const entered = new Promise(resolve => { started = resolve })
+  const stuck = new Promise(resolve => { finish = resolve })
+  const writes = []
+  const runtime = fakeRuntime({
+    logConflictFields: ({ signal }) => { firstCheck ??= signal; started(); return stuck },
+    callTool: async ({ input, statusContext }) => {
+      writes.push([input.note, firstCheck?.aborted ?? false])
+      const fields = await (statusContext.checkLogs ?? runtime.logConflictFields)({})
+      return { content: [{ type: "text", text: JSON.stringify({ status: "updated", ...fields }) }] }
+    },
+  })
+  const { session } = await makeSession(t, { runtime, git: async () => ({ ok: false, stdout: "" }) })
+  await session.admission.refresh()
+  const write = note => session.callTool({ name: "task_update", input: { note } }).then(payload)
+  const first = write("first")
+  await entered
+  const second = write("second")
+  let beforeExit, timer
+  try {
+    await t.waitFor(() => assert.equal(writes.length, 2), { timeout: 1200 })
+    beforeExit = await Promise.race([Promise.all([first, second]), new Promise(resolve => { timer = setTimeout(resolve, 1200) })])
+  } finally {
+    clearTimeout(timer)
+    finish({})
+  }
+  assert.deepEqual(writes, [["first", false], ["second", false]], "the second write starts before the first log check times out")
+  assert.deepEqual(beforeExit?.map(item => [item.status, item.desk_log_conflicts[0].status]), [["updated", "unknown"], ["updated", "unknown"]])
 })
 
 test("desk_status serves a fresh detail once no older computation is running, and a cached one after it", async (t) => {
   const runtime = fakeRuntime()
   const { session } = await makeSession(t, { runtime })
   await session.admission.refresh()
-  runtime.callTool = async () => ({ content: [{ type: "text", text: JSON.stringify({ status: "ok", local_db: { state: "fresh" } }) }] })
+  const conflicts = [{ path: "t/job/log.md", reason: "Keep both versions before restoring the file" }]
+  runtime.callTool = async () => ({ content: [{ type: "text", text: JSON.stringify({ status: "ok", local_db: { state: "fresh" }, desk_log_conflicts: conflicts }) }] })
   const fresh = payload(await session.callTool({ name: "desk_status", input: { detail: true } }))
   assert.equal(fresh.local_db.state, "fresh")
+  assert.deepEqual(fresh.desk_log_conflicts, conflicts)
   assert.equal(fresh.status_detail, undefined)
   assert.equal(fresh.status_detail_from, undefined)
   assert.equal(fresh.detail_pending, undefined)
@@ -2444,6 +2629,7 @@ test("desk_status serves a fresh detail once no older computation is running, an
   const cached = payload(await session.callTool({ name: "desk_status", input: { detail: true } }))
   assert.ok(Date.now() - cachedStarted < 200, `desk_status took ${Date.now() - cachedStarted} ms`)
   assert.equal(cached.local_db.state, "fresh")
+  assert.equal(cached.desk_log_conflicts, undefined, "cached status must not repeat old recovery commands")
   assert.match(cached.status_detail, /^cached: .*this detail is from \d{4}-/u)
 })
 
@@ -2480,13 +2666,14 @@ test("desk_status: a call that arrives while a computation runs waits its own bu
   let computations = 0
   runtime.callTool = () => {
     computations += 1
-    return new Promise((resolve) => setTimeout(() => resolve({ content: [{ type: "text", text: JSON.stringify({ status: "ok", local_db: { state: "shared" } }) }] }), 30))
+    return new Promise((resolve) => setTimeout(() => resolve({ content: [{ type: "text", text: JSON.stringify({ status: "ok", local_db: { state: "shared" }, desk_log_conflicts: [{ path: "t/job/log.md" }] }) }] }), 30))
   }
   const replies = (await Promise.all([session.callTool({ name: "desk_status", input: { detail: true } }), session.callTool({ name: "desk_status", input: { detail: true } })])).map(payload)
   assert.equal(computations, 1)
   assert.deepEqual(replies.map((reply) => reply.local_db.state), ["shared", "shared"])
   const joined = replies.filter((reply) => reply.status_detail !== undefined)
   assert.equal(joined.length, 1, "the call that started the computation gets a fresh detail, the one that joined it a detail marked with its start")
+  assert.equal(joined[0].desk_log_conflicts, undefined)
   assert.match(joined[0].status_detail, /^cached: this detail comes from a runtime status computation .* already running when this call arrived; it started at \d{4}-/u)
   assert.equal(typeof joined[0].status_detail_from, "string")
 })
@@ -3219,6 +3406,14 @@ test("a missing card, an unreadable lookup, an old runtime and a hung lookup lea
   late({ found: true })
   await flush()
   assert.equal(second.session.focusSnapshot().declared, false, "a lookup answering after the deadline commits nothing")
+})
+
+test("a restore the proxy gives more than 2 s still restores the focus when the lookup takes longer than that (#4071)", async (t) => {
+  const { first, snapshot } = await declaredSnapshot(t, harbor, { runtime: fakeRuntime({
+    callTool: async ({ statusContext }) => { statusContext.focus.set(harbor); return { content: [{ type: "text", text: "{}" }] } },
+  }) })
+  const second = await secondSession(t, first, { checkFocusCard: () => new Promise((resolve) => setTimeout(resolve, 2200, { found: true })) })
+  assert.equal((await second.session.restoreFocus({ snapshot }, { budgetMs: 10000 })).outcome, "restored")
 })
 
 test("an abort during the lookup, or a declaration made meanwhile, wins over the lookup's answer", async (t) => {

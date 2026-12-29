@@ -147,15 +147,17 @@ test("#3790: a merge that leaves the task alone still allows the retry; rewritte
   assert.equal(git(f.root,"rev-parse",`HEAD:${destination}`),git(f.root,"rev-parse",`${f.before}:${source}`))
 })
 
-test("#3739: a lost staging reply still offers the normal finish when the whole move was staged",async () => {
+test("#3739: a lost staging reply leaves the move unstaged and offers a retry",async () => {
   const f = await taskWithLog()
   const pending = await retry(f,{spawnGit(command,args,options) {
     const answer = spawnSync(command,args,options)
     return args[2] === "update-index" && args.includes("--index-info") ? {...answer,status:1,stderr:"lost reply"} : answer
   }})
-  const [check,finish] = pending.route_around.steps.map(step => step.argv)
-  assert.equal(spawnSync(check[0],check.slice(1)).status,3)
-  assert.equal(spawnSync(finish[0],finish.slice(1)).status,0)
+  const [check,recover] = pending.route_around.steps
+  const [cmd,...args] = check.argv
+  assert.equal(spawnSync(cmd,args).status,3)
+  assert.equal(recover.tool,"task_archive")
+  assert.equal((await retry(f,{input:recover.arguments})).status,"archived")
   assert.equal(git(f.root,"status","--porcelain"),"")
 })
 

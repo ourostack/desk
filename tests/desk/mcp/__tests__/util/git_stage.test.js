@@ -767,7 +767,7 @@ test("readBackCommit: merges that alone added and then removed these paths, amon
   unrelated(root, 1)
   evilMerge(root, "side2", () => git(root, ["rm", "-q", "--", "mine.txt"]))
   assert.equal(git(root, ["ls-tree", "HEAD", "--", "mine.txt"]).trim(), "", "the paths are back to what they were before")
-  assert.deepEqual(readBackCommit(root, ["mine.txt"], "save", before, expected, spawnSync), { readback: "unknown" })
+  assert.deepEqual(readBackCommit(root, ["mine.txt"], "save", before, expected, spawnSync), { readback: "unknown", others: true })
 })
 
 test("readBackCommit: a path with glob characters is read literally, so commits to files it would match are not counted", async () => {
@@ -998,7 +998,7 @@ test("a first commit another writer made of the same file is not committed over"
 test("a file that stops being dirty in time is this call's to commit, and a background writer asks only once", () => {
   const dirtyFor = (times) => {
     let asked = 0
-    const spawn = (_cmd, args) => ({ status: 0, stdout: args.includes("--name-only") && (asked += 1) <= times ? "a.txt\n" : "", stderr: "" })
+    const spawn = (_cmd, args) => ({ status: 0, stdout: args.includes("status") && (asked += 1) <= times ? " M a.txt\0" : "", stderr: "" })
     return { spawn, asked: () => asked }
   }
   assert.equal(keepsUnstagedWork("/desk", ["a.txt"], dirtyFor(2).spawn), false)

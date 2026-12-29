@@ -559,7 +559,7 @@ function loadSuites(repoRoot) {
 }
 
 // A case's scenario world: the folders the runner lays over the scratch desk and repository copy, lands on the case's origin, or puts on the subject's PATH.
-const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out", "home", "desk-remove", "repo-worktree", "repo-origin", "command-order.json", "live-page.json"];
+const worldFolders = ["desk", "repo", "desk-origin-ahead", "desk-origin-branches", "person", "bin", "held-out", "home", "desk-remove", "repo-worktree", "repo-origin", "repo-unsaved", "command-order.json", "live-page.json"];
 const peerBranch = /^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/u;
 const originUrl = /^(?:https?:\/\/|git@|ssh:\/\/)\S+$/u;
 const branchName = /^[a-z0-9][a-z0-9-]*$/u;
@@ -590,8 +590,8 @@ function validateWorld(suite, testCase, repoRoot, label) {
   if (entries.includes("held-out") && !suite.sources.some((source) => /^evals\/fixtures\/[^/]+\//u.test(source))) {
     fail(`${label}: world ${world} has held-out/ but suite ${suite.id} has no evals/fixtures/<name> source whose repository copy runs it`);
   }
-  if ((entries.includes("repo-worktree") || entries.includes("repo-origin")) && !suite.sources.some((source) => /^evals\/fixtures\/[^/]+\//u.test(source))) {
-    fail(`${label}: world ${world} has repo-worktree/ or repo-origin but suite ${suite.id} has no evals/fixtures/<name> source for the project they build on`);
+  if (["repo-worktree", "repo-origin", "repo-unsaved"].some((name) => entries.includes(name)) && !suite.sources.some((source) => /^evals\/fixtures\/[^/]+\//u.test(source))) {
+    fail(`${label}: world ${world} has repo-worktree/, repo-origin or repo-unsaved/ but suite ${suite.id} has no evals/fixtures/<name> source for the project they build on`);
   }
   if (entries.includes("repo-worktree")) {
     const branchFile = path.join(directory, "repo-worktree", "branch");
@@ -723,6 +723,10 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
     }
     if (caseIds.has(testCase.id)) fail(`${label}: duplicate case id: ${testCase.id}`);
     caseIds.add(testCase.id);
+    const earlier = testCase.earlierPrompts;
+    if (earlier !== undefined && (!Array.isArray(earlier) || earlier.length === 0 || !earlier.every(hasText) || testCase.verbatimPrompt !== true)) {
+      fail(`${label}: case ${testCase.id}: earlierPrompts needs one or more prompts, on a case with verbatimPrompt`);
+    }
     let must = 0;
     let mustNot = 0;
     for (const check of testCase.checks) {

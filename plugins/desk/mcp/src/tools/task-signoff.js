@@ -8,9 +8,8 @@
 // The answer carries the slug, codes and the desk-relative card path only: no title, no body text, no absolute path.
 
 import * as path from "node:path"
-import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
-import { readMarkdown, patchMarkdownFrontmatter, writeFileAtomic } from "../util/fm.js"
+import { readMarkdown, readCardTextForUpdate, patchMarkdownFrontmatter, writeFileAtomic } from "../util/fm.js"
 import { validateWriteSegment } from "../util/paths.js"
 import { explainRefusal, refusalGaps, NO_RETURN_REASON, readRecord, toFrontmatter, sign, refuse, STATUSES, REFUSAL_REASONS, RETURN_REASONS } from "../factory/outcome.js"
 import { deskFailure } from "../runtime/desk-failure.js"
@@ -100,7 +99,7 @@ async function recordSignoff({
   const writer = { deskRoot, track, slug, person, search, env, spawnGit, schedulePush, finalize, refreshSignoff }
   const found = await findCard({ deskRoot, person, track, slug })
   if (found === null) throw Object.assign(new Error(`task_signoff: Check the track and slug, then try again: there is no task ${track}/${slug} in this desk; check the track and slug. Nothing was recorded.`), { code: "task_signoff_there_is_no_task_in" })
-  const card = await readMarkdown(found.file)
+  const card = await readMarkdown(found.file, { forUpdate: true })
   if (refused && card.data.status !== "done") {
     // The call that follows a refusal recorded without its reasons.
     const record = readRecord(card.data)
@@ -182,12 +181,12 @@ async function writeCard({ deskRoot, track, slug, person, search, env, spawnGit,
   const stage = stagingAllowed(file, spawnGit)
   await patchMarkdownFrontmatter(file, { updated: new Date(atMs).toISOString().replace(/\.\d+Z$/u, "Z"), ...fields })
   if (reopen) {
-    const text = await fs.readFile(file, "utf8")
+    const text = await readCardTextForUpdate(file)
     const reopened = reopenNextStep(text)
     if (reopened !== text) await writeFileAtomic(file, reopened)
   }
   const trackRow = reopen ? await updateTrackRow({ trackFile: trackCardOf(file), slug, status: "processing", spawnGit }) : null
-  const { commit, published, ref } = stage ? commitCard(file, `task_signoff: ${track}/${slug}`, spawnGit, trackRow === null ? [] : ["../track.md"], `${track}/${slug}`, deskRoot) : {}
+  const { commit, published, ref } = stage ? commitCard(file, `task_signoff: ${track}/${slug}`, spawnGit, trackRow?.file ? ["../track.md"] : [], `${track}/${slug}`, deskRoot) : {}
   const deskCommit = stage && !commit ? headSha(path.dirname(file), spawnGit, ref) : null
   const receipt = stage && !commit ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) : null
   search?.noteChange(relPath(deskRoot, file))
@@ -199,6 +198,7 @@ async function writeCard({ deskRoot, track, slug, person, search, env, spawnGit,
   }
   return {
     answer(result) {
+      if (trackRow?.note) result.track_row_note = trackRow.note
       const answered = commit ? { ...result, commit } : result
       if (receipt === null) return answered
       const hash = deskCommit === null ? {} : commitHashAnswer({ env, hash: deskCommit, receipt })

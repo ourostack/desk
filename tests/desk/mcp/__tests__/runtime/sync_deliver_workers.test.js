@@ -74,6 +74,18 @@ test("sync-push asks Git, not a sibling's stale record, before it says the check
   assert.match(said, /checkout is still behind: the checkout changed during sync/u)
   assert.equal(await cli({ result: "behind", reason: "index_unverified" }), 1)
   assert.match(said, /may not have finished installing the checkout index[\s\S]*Preserve the index, index\.lock/u)
+
+  // #4057: a slow Git is named, whether or not a sibling has since replaced the record that holds the command.
+  said = ""
+  assert.equal(await cli({ result: "behind", reason: "git_timed_out" }), 1)
+  assert.match(said, /a Git command did not answer in time[\s\S]*desk_doctor/u)
+  const checkout = { state: "behind", reason: "git_timed_out", detail: "`git merge-base` did not answer within 600 seconds" }
+  updateSyncStatus(desk, process.env, { checkout })
+  assert.equal(await cli({ result: "behind", reason: "git_timed_out" }), 1)
+  assert.match(said, /`git merge-base` did not answer within 600 seconds/u)
+  assert.match(staleCheckoutWarning({ root: desk, env: process.env }), /out of date/u)
+  git(desk, ["merge", "-q", "--ff-only", "origin/main"])
+  assert.equal(staleCheckoutWarning({ root: desk, env: process.env }), null)
 })
 
 test("#3731: the stale checkout warning ends once Git shows the checkout is current, and says so when Git named no file", async () => {
@@ -115,6 +127,27 @@ test("the worker reports an unreadable pending list as unknown, never as nothing
   const fadingRead = intercept((args) => args.includes("--cherry-pick"), () => (reads++ < 1 ? { status: 0, stdout: `${sha}\n`, stderr: "" } : { status: 1, stdout: "", stderr: "" }))
   const offline = (cmd, args, opts) => (args.includes("fetch") ? { status: 128, stdout: "", stderr: "fatal: Could not read from remote repository.\n" } : fadingRead(cmd, args, opts))
   assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, retryDelaysMs: [], spawnGit: offline, fileProblem: () => assert.fail("not filed") }), { result: "blocked", reason: "unreachable", unpushed: null })
+})
+
+test("a sync whose last round pushes everything succeeds (#4026)", async () => {
+  const { origin, desk } = await mkShared()
+  await commit(desk, "tasks/a.md", "a\n", "save 0")
+  let pushes = 0
+  const busy = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (args.includes("push") && ++pushes < 10) {
+      const name = `tasks/late-${pushes}.md`
+      writeFileSync(path.join(desk, name), "late\n")
+      git(desk, ["add", "--", name])
+      git(desk, ["commit", "-q", "-m", `save ${pushes}`, "--", name])
+    }
+    return result
+  }
+  const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit: busy, fileProblem: () => assert.fail("not filed") })
+  assert.deepEqual(result, { result: "ok" })
+  assert.equal(pushes, 10)
+  assert.equal(readSyncStatus({ root: desk }).blocked, false)
+  assert.equal(subjectsOnOrigin(origin)[0], "save 9")
 })
 
 test("push workers that run at once deliver each commit once, and every one of them ends well", async () => {
@@ -370,19 +403,77 @@ test("a second timeout anywhere in the same replay leaves the entire batch pendi
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
 })
 
+// `git commit-tree` can miss its deadline after writing the merge or before, and Node reports that with exit 0 (#4181) or as killed (#4195).
+const LATE = { "exit 0": { status: 0, signal: null, error: { code: "ETIMEDOUT" } }, SIGTERM: { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } } }
+for (const ending of Object.keys(LATE)) for (const written of [true, false]) {
+  const lateMerge = (times) => {
+    const seen = { commits: [], limits: [], pushes: 0 }
+    const spawnGit = (cmd, args, opts) => {
+      if (args.includes("push")) seen.pushes++
+      if (!args.includes("commit-tree")) return spawnSync(cmd, args, opts)
+      seen.limits.push(opts.timeout)
+      const late = seen.limits.length <= times
+      const result = late && !written ? { stdout: "", stderr: "" } : spawnSync(cmd, args, opts)
+      if (result.stdout) seen.commits.push(result.stdout.trim())
+      return late ? { ...result, ...LATE[ending] } : result
+    }
+    return { seen, spawnGit }
+  }
+  const named = `${ending}, ${written ? "after" : "before"} writing the commit`
+
+  test(`a merge commit that times out once (${named}) is made again and every save is published once`, async () => {
+    const { origin, desk } = await mkDiverged()
+    await commit(desk, "tasks/more.md", "more\n", "second")
+    const { seen, spawnGit } = lateMerge(1)
+    const reports = []
+    const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
+    assert.deepEqual([result, reports], [{ result: "ok" }, []])
+    assert.equal(seen.limits.length, 2)
+    assert.ok(seen.limits[1] > seen.limits[0], "the second try has more room")
+    assert.equal(new Set(seen.commits).size, 1, "both tries name the same commit")
+    assert.equal(seen.pushes, 1)
+    assert.equal(bare(origin, ["rev-parse", "main"]).trim(), seen.commits[0])
+    assert.deepEqual(subjectsOnOrigin(origin), ["second", "desk: local change", "elsewhere: remote change", "seed notes", "seed card"])
+    assert.deepEqual(["tasks/mine.md", "tasks/more.md", "notes/remote.md"].map(file => bare(origin, ["show", `main:${file}`])), ["mine\n", "more\n", "remote\n"])
+    assert.deepEqual(undeliveredCommits({ root: desk }), [])
+  })
+
+  test(`a merge commit that times out twice (${named}) publishes nothing, and the next sync publishes every save once`, async () => {
+    const { origin, desk } = await mkDiverged()
+    await commit(desk, "tasks/more.md", "more\n", "second")
+    const before = bare(origin, ["rev-parse", "main"])
+    const pending = undeliveredCommits({ root: desk })
+    const { seen, spawnGit } = lateMerge(2)
+    const reports = []
+    const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
+    assert.deepEqual(result, { result: "blocked", reason: "replay_failed", unpushed: 2 })
+    assert.deepEqual([seen.limits.length, seen.pushes, reports.length], [2, 0, 1])
+    assert.match(reports[0], /^replay_failed: git commit-tree .*ETIMEDOUT.*retried once/u)
+    assert.equal(bare(origin, ["rev-parse", "main"]), before)
+    assert.deepEqual(undeliveredCommits({ root: desk }), pending)
+
+    assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, fileProblem() {} }), { result: "ok" })
+    assert.deepEqual(subjectsOnOrigin(origin), ["second", "desk: local change", "elsewhere: remote change", "seed notes", "seed card"])
+    assert.deepEqual(["tasks/mine.md", "tasks/more.md", "notes/remote.md"].map(file => bare(origin, ["show", `main:${file}`])), ["mine\n", "more\n", "remote\n"])
+    assert.deepEqual(undeliveredCommits({ root: desk }), [])
+    assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
+    assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+  })
+}
+
 test("a refused pick with no operation to clean up leaves earlier saves pending", async () => {
   const { origin, desk } = await mkDiverged()
   await commit(desk, "tasks/more.md", "more\n", "second")
   const before = bare(origin, ["rev-parse", "main"])
   const pending = undeliveredCommits({ root: desk })
   const spawnGit = (cmd, args, opts) => {
-    if (args.includes("cherry-pick") && args.at(-1) === pending.at(-1)) return { status: 1, stderr: "pick refused" }
+    if (args.includes("cherry-pick") && args.at(-1) === pending.at(-1)) return { status: 1, stderr: "error: unable to write file note.md: Permission denied" }
     if (args.includes("--skip") || args.includes("--abort") || args.includes("push")) assert.fail("no pick to finish or publish")
     return spawnSync(cmd, args, opts)
   }
   const result = deliver({ root: desk, spawnGit })
   assert.equal(result.reason, "replay_failed")
-  assert.match(result.error, /git cherry-pick exited 1.*pick refused/u)
+  assert.match(result.error, /git cherry-pick exited 1.*Permission denied/u)
   const unreadable = (cmd, args, opts) => args.includes("CHERRY_PICK_HEAD")
     ? { status: 0, stdout: `${pending.at(-1)}\n`, error: { code: "ETIMEDOUT" } }
     : spawnGit(cmd, args, opts)
@@ -426,13 +517,13 @@ test("an empty Crew save cannot hide a failed abort after a timeout (#3454)", as
   let aborts = 0
   const spawnGit = intercept(args => args.includes("cherry-pick") && args.includes("--abort"), () => ++aborts === 1
     ? { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }
-    : { status: 1, stderr: "error: cannot abort" })
+    : { status: 1, stderr: "fatal: cannot update HEAD: Permission denied" })
   const paths = deliveryPaths({ root: desk, env: process.env })
   const run = runner(spawnGit, desk)
   try {
     const result = replay({ git: run, spawnGit, paths, onto, commits: [commit], prefix: "", unread: [], originalObjects: true, recordSource: true })
     assert.equal(aborts, 2)
-    assert.match(result.error, /git cherry-pick exited 1.*retried once.*cannot abort/u)
+    assert.match(result.error, /git cherry-pick exited 1.*retried once.*Permission denied/u)
   } finally {
     removeWorktree(run, paths)
   }

@@ -14,20 +14,21 @@
 //
 // Result. `runMirrorStep(env, { deskRoot, personPrefix, now, ...seams }) -> { ok, result, mirrored, counts }`.
 // `mirrored` lists the keys that now carry a URL. `counts` is a count per code: `filed`, `duplicate`, every code the filer
-// held a card under, `no_signal` (a candidate state with no measure), `deferred`, `card_write_failed`, `unexpected_error`.
+// held a card under, `no_signal` (a candidate state with no measure), `deferred`, `card_write_failed`, `unexpected_error`,
+// `not_read` (card files past the first `MAX_CARD_FILES`).
 // `result` is one of `mirrored`, `mirrored_some_held`, `nothing_to_mirror`, `all_held` (every card was held back: the
 // counts say why), `delivery_failed` (nothing mirrored and the filer, GitHub or the network failed; `ok` is false),
 // `card_write_failed` (the issue exists but the card could not record it; the next run finds the issue as a duplicate),
+// `cards_not_all_read` (the cards that were read are done, but there are more files than one run reads; `ok` is false),
 // `cards_unreadable`, and `headless_session`. A run is recorded through `recordStep(env, "mirror", ...)` except for a
 // headless session, which writes nothing.
 //
 // Card writes go through `writeCardCommitted` (injected, so tests never touch Git) wrapping `updateCard` with a system
-// patch. A card that is claimed is patched with its own recorded claim id read from the card file (the patch touches
-// only `kaizen_url`, never the claim), because the library refuses any patch to a live claim without it.
+// patch without a claim id, so the link is recorded even when the card was claimed or closed while its issue was filed.
 
 import * as path from "node:path"
 
-import { readCards, updateCard } from "../desk/improvement-cards.js"
+import { MAX_CARD_FILES, readCards, updateCard } from "../desk/improvement-cards.js"
 import { cardCommitMessage, writeCardCommitted as writeCardCommittedDefault } from "../tools/_card-commit.js"
 import { isHeadlessFactorySession } from "./headless-flag.js"
 import { fileKaizenCard } from "./kaizen-file.js"
@@ -76,11 +77,13 @@ export async function runMirrorStep(env, {
 
   let read
   try {
-    read = await readCardsImpl({ deskRoot, personPrefix })
+    read = await readCardsImpl({ deskRoot, personPrefix, limit: MAX_CARD_FILES })
   } catch {
     return finish(false, "cards_unreadable")
   }
   if (read.unreadable === true) return finish(false, "cards_unreadable")
+
+  if (read.truncated === true) count("not_read", read.not_read)
 
   const live = read.cards.filter((card) => (card.state === "open" || card.state === "claimed") && card.kaizen_url === null)
   const noSignal = live.filter((card) => card.signal === null).length
@@ -127,14 +130,15 @@ export async function runMirrorStep(env, {
   else if (mirrored.length > 0) result = held === 0 ? "mirrored" : "mirrored_some_held"
   else if (writeFailed > 0) result = "card_write_failed"
   else result = delivery > 0 ? "delivery_failed" : "all_held"
-  return finish(result !== "delivery_failed" && result !== "card_write_failed", result)
+  if (result === "delivery_failed" || result === "card_write_failed") return finish(false, result)
+  return read.truncated === true ? finish(false, "cards_not_all_read") : finish(true, result)
 
   async function store(card, url) {
     try {
       const written = await writeCardCommitted({
         deskRoot,
         personPrefix,
-        write: () => updateCard({ deskRoot, personPrefix, key: card.key, claim_id: card.state === "claimed" ? card.claim.claim_id : undefined, patch: { kaizen_url: url }, now }),
+        write: () => updateCard({ deskRoot, personPrefix, key: card.key, patch: { kaizen_url: url }, now }),
         message: (outcome) => cardCommitMessage("mirror", outcome.file_name ?? "card"),
       })
       return written.result.result === "updated"

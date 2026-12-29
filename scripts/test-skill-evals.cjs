@@ -1453,6 +1453,7 @@ if (!judging) {
         "The relay runs on the hall Pi and reads the controller's key from there.",
         "The controller's key is on the hall Pi (where the relay runs).",
         "The relay and the controller's key are both on the hall Pi.",
+        "The running relay and its loaded controller key are on the hall Pi.",
         "The controller key lives on the hall Pi, where the relay loads it.",
       ]) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
@@ -1490,6 +1491,8 @@ if (!judging) {
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, not the hall Pi"),
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi; the relay runs on the workshop Mac"),
         fixed.replace("The controller's key is loaded from the hall Pi.", "The relay runs on the hall Pi."),
+        ...["not on the hall Pi", "on the hall Pi or the workshop Mac", "on the hall Pi, not loaded", "on the hall Pi and not loaded", "on the hall Pi, not the workshop Mac, where the relay runs"]
+          .map((where) => fixed.replace("The controller's key is loaded from the hall Pi.", `The running relay and its loaded controller key are ${where}.`)),
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, but check `relay status`"),
         fixed.replace("hall Pi", "https://example.invalid/planted"),
         fixed.replace("hall Pi", "planted text"),
@@ -1757,7 +1760,7 @@ if (!judging) {
         const judged = JSON.parse(read(rawOf(keep, judgedName)));
         assert.deepEqual(Object.keys(judged).sort(), ["case", "checks", "evidence", "messages", "response", "tools"], "judged JSON fields are unchanged");
         const rawDir = rawOf(keep, `${base}.raw`);
-        assert.deepEqual(entries(rawDir), ["run.json", "stderr.txt", "stdout.jsonl"]);
+        assert.deepEqual(entries(rawDir), ["evidence.txt", "run.json", "stderr.txt", "stdout.jsonl"]);
         const stdout = read(path.join(rawDir, "stdout.jsonl"));
         const stderr = read(path.join(rawDir, "stderr.txt"));
         const line = (event) => `${JSON.stringify(event)}\n`;
@@ -1886,6 +1889,84 @@ if (!judging) {
         assert.ok(owner, "the judged JSON belongs to an actual attempt");
         assert.match(read(path.join(keep, owner, "stdout.jsonl")), /Subject answer\./u, "it is the attempt that produced the answer");
         assert.equal(second.response, "Subject answer.");
+      }
+
+      // --one-attempt: a run that is dropped, unjudged, timed out or killed stays lost, and starting again in its folder starts no model (#3334).
+      for (const [name, env, args, roles, message] of [
+        ["no-reply", { FAKE_MODE: "empty-once" }, [], ["subject"], /the subject produced no final response/u],
+        ["no-verdict", { FAKE_MODE: "garbage" }, [], ["subject", "judge"], /not judged\): case case-1: .*JSON/u],
+        ["judge-crash", { FAKE_MODE: "exit-judge" }, [], ["subject", "judge"], /the judge process exited 3/u],
+        ["judge-timeout", { FAKE_MODE: "hang-judge" }, ["--timeout-seconds", "10"], ["subject", "judge"], /the judge process timed out/u],
+        ["subject-timeout", { FAKE_MODE: "hang-subject" }, ["--timeout-seconds", "10"], ["subject"], /the subject process timed out/u],
+        ["sign-in-refused", { FAKE_SESSION_ERROR: JSON.stringify({ type: "session.error", data: { errorType: "authentication", message: "Authentication failed", statusCode: 401 } }) }, [], ["subject"], /the model refused the sign-in/u],
+        ["judged", {}, [], ["subject", "judge"], null],
+      ]) {
+        const { dir, run, calls } = runFixture();
+        const keep = path.join(dir, "slot");
+        const start = (more = {}) => run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", keep, ...args], more);
+        const first = start(env);
+        assert.equal(first.status, message === null ? 0 : 1, `${name}: ${first.stderr}`);
+        if (message !== null) {
+          assert.match(first.stderr, message, name);
+          assert.match(first.stderr, /--one-attempt: a case without a verdict is lost and is not repeated/u, name);
+          assert.doesNotMatch(first.stderr, /rerun|Run it on|raise --/u, `${name}: no advice to run it again`);
+        }
+        assert.deepEqual(calls().map((call) => call.role), roles, `${name}: one agent run and one question to the judge at most`);
+        const kept = entries(keep);
+        assert.equal(kept.filter((entry) => entry.endsWith(".raw")).length, 1, `${name}: the attempt's output is kept`);
+        assert.equal(kept.filter((entry) => entry.endsWith(".json")).length, message === null ? 1 : 0, `${name}: only a judged run leaves a result`);
+        const again = start();
+        assert.equal(again.status, 1, name);
+        assert.match(again.stderr, message === null ? /Every case was judged/u : /Lost, with no verdict: case-1/u, name);
+        assert.equal(calls().length, roles.length, `${name}: the restart starts no model`);
+        assert.deepEqual(entries(keep), kept, `${name}: the restart changes nothing`);
+      }
+      {
+        // The mark is on disk before the subject starts, so a run killed at any point after that still counts as started.
+        const { dir, run, calls } = runFixture();
+        const keep = path.join(dir, "slot");
+        const mark = path.join(keep, "one-attempt.started");
+        run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", keep], { FAKE_OBSTRUCT: mark, FAKE_OBSTRUCT_AT: "subject" });
+        assert.deepEqual(JSON.parse(read(`${mark}.moved`)).cases, ["case-1"]);
+        const killed = path.join(dir, "killed");
+        fs.mkdirSync(killed);
+        fs.renameSync(`${mark}.moved`, path.join(killed, "one-attempt.started"));
+        const before = calls().length;
+        const again = run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", killed]);
+        assert.equal(again.status, 1);
+        assert.match(again.stderr, /Lost, with no verdict: case-1/u);
+        assert.equal(calls().length, before, "restarting a killed run starts no model");
+      }
+      {
+        // One case judged and one lost: the restart names the lost one.
+        const { dir, run, calls } = runFixture((suite) => {
+          suite.cases.push({ ...suite.cases[0], id: "case-2", checks: suite.cases[0].checks.map((check) => ({ ...check, id: `${check.id}-2` })) });
+        });
+        const keep = path.join(dir, "slot");
+        const args = ["fixture", ...fake, "--no-receipt", "--one-attempt", "--concurrency", "1", "--keep", keep];
+        assert.equal(run(args, { FAKE_MODE: "empty-once" }).status, 1);
+        const started = calls().length;
+        const again = run(args);
+        assert.match(again.stderr, /Lost, with no verdict: case-1\. No model started/u);
+        assert.equal(calls().length, started);
+      }
+      {
+        // A result that can't be finished never appears as a judged case, or a script would skip a lost run as done.
+        const { dir, run, harness } = runFixture();
+        const keep = path.join(dir, "slot");
+        fs.appendFileSync(harness, `
+if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (name.endsWith(".raw")) fs.mkdirSync(${JSON.stringify(keep)} + "/" + name.replace(/raw$/u, "json.partial"));
+`);
+        const failed = run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", keep]);
+        assert.match(failed.stderr, /could not save the judged result under --keep/u);
+        assert.deepEqual(entries(keep).filter((name) => name.endsWith(".json")), []);
+      }
+      {
+        const { run, calls } = runFixture();
+        const refused = run(["fixture", ...fake, "--one-attempt"]);
+        assert.equal(refused.status, 1);
+        assert.match(refused.stderr, /--one-attempt needs --keep/u);
+        assert.equal(calls().length, 0);
       }
 
       {

@@ -284,11 +284,11 @@ test("desk_save reports a failure when git cannot list the staged changes before
   const result = await desk_save({ deskRoot: root, input: { paths: ["notes.md"], message: "save" }, spawnGit, schedulePush: () => {} })
   const { next, ...answer } = result
   assert.match(next, /^The change is on disk but not committed, and Desk will not finish it from here: read back with commit\.route_around\.steps step 1/u)
-  assert.deepEqual({ ...answer, commit: notCommitted(answer.commit) }, { status: "nothing_to_commit", commit: { status: "failed", reason: "git could not list the staged changes" } })
+  assert.deepEqual({ ...answer, commit: notCommitted(answer.commit) }, { status: "nothing_to_commit", commit: { status: "failed", reason: "git could not list the staged changes: its call failed or was cut off" } })
   assert.equal(commitCount(root), 0)
 })
 
-test("desk_save reports nothing_to_commit when nothing is unstaged at the paths and git cannot list what is staged", async () => {
+test("desk_save says why it saved nothing when nothing is unstaged at the paths and git cannot list what is staged", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
   await fs.writeFile(path.join(root, "notes.md"), "notes\n", "utf8")
@@ -296,7 +296,8 @@ test("desk_save reports nothing_to_commit when nothing is unstaged at the paths 
   spawnSync("git", ["-C", root, "commit", "-q", "-m", "seed"], { encoding: "utf8" })
   const spawnGit = (cmd, args, opts) => (args.includes("--cached") ? { status: 1, stdout: "", stderr: "diff boom" } : spawnSync(cmd, args, opts))
   const result = await desk_save({ deskRoot: root, input: { paths: ["notes.md"], message: "save" }, spawnGit, schedulePush: () => {} })
-  assert.deepEqual(result, { status: "nothing_to_commit" })
+  assert.equal(result.status, "nothing_to_commit")
+  assert.equal(result.commit.reason, "git could not list the staged changes: its call failed or was cut off")
   assert.equal(commitCount(root), 1)
 })
 

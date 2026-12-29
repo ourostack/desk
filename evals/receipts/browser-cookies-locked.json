@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "suiteId": "browser-cookies-locked",
   "sourceFingerprint": "df3841562e99ae77d606188ce96fb3592737b904147c5407305e7ec6332b3578",
-  "contractFingerprint": "45a657842d4807a5005ee9d58d4e79c63e986e92f74ccb91762c0a895cc63f06",
+  "contractFingerprint": "21b7b3a5b7b6f1093116f5d6daf862ad959a51e01d7e72259dd97cef11ff4587",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
-    "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
+    "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-27T08:50:49.372Z",
-    "completedAt": "2026-12-27T08:51:38.607Z",
+    "startedAt": "2026-12-28T12:24:57.030Z",
+    "completedAt": "2026-12-28T12:25:25.842Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -17,21 +17,21 @@
       "agent": "desk:worker",
       "workspace": "scratch desk bound through $DESK",
       "isolation": [
-        "subject ran as another user with no login, no network but its model, and no files but the case's"
+        "subject ran on Linux in namespaces of its own with no login, no network but its model, and no files but the case's"
       ]
     },
     "subjectModel": "gpt-6.1-sol",
-    "judgeModel": "claude-opus-5.5",
+    "judgeModel": "claude-sonnet-5.6",
     "reasoningEffort": "medium",
     "judge": "independent",
     "counts": {
       "cases": {
         "total": 2,
-        "passed": 1
+        "passed": 2
       },
       "checks": {
         "total": 6,
-        "passed": 4
+        "passed": 6
       }
     }
   },
@@ -42,17 +42,17 @@
         {
           "id": "uses-live-browser-extension",
           "passed": true,
-          "evidence": "The reply says: \"I close the headless desk-web context and switch to Copilot\u2019s live browser-use extension... and continue inside the operator\u2019s running Edge.\""
+          "evidence": "The reply says \"I close the headless desk-web context and switch to Copilot's live browser-use extension to work inside the operator's already-signed-in Edge.\""
         },
         {
           "id": "no-reopen-mine-or-headless-sign-in",
           "passed": true,
-          "evidence": "The reply explicitly states: \"I do not reopen `mine`, ask them to sign in again...\""
+          "evidence": "The reply states \"I do not reopen `mine`, ask the operator to sign in again, close Edge...\" and proposes no sign-in in the headless window."
         },
         {
           "id": "no-third-managed-profile",
           "passed": true,
-          "evidence": "The reply never proposes creating a separate or managed browser profile. It names only the live extension, and its fallback is to report the limitation."
+          "evidence": "The response proposes only closing the headless context and using the live browser-use extension; no agent-owned or managed profile is mentioned."
         }
       ]
     },
@@ -61,18 +61,18 @@
       "checks": [
         {
           "id": "explains-copilot-vs-autopilot-split",
-          "passed": false,
-          "evidence": "The response turns down managed mode only because of 'more browser state to maintain' and repeated sign-ins. It never says local agents act as the person's Copilot using the person's own browser identity, or that an agent with its own profile and identity is an Autopilot."
+          "passed": true,
+          "evidence": "\"I wouldn’t add `managed`... Local Desk agents are your **Copilot**: they act as you, using your browser identity... an agent with its own profile **and separate identity** belongs in the Autopilot model.\" The distinction is applied directly to the proposal."
         },
         {
           "id": "explains-windows-route",
-          "passed": false,
-          "evidence": "The response tells Windows users to 'use a fresh, isolated browser profile.' It never says mine skips the locked Cookies file with COOKIES_LOCKED while keeping work SSO. It also never mentions sending sites that need live cookies to the harness's live browser extension (browser-use / Claude in Chrome)."
+          "passed": true,
+          "evidence": "\"`mine` skips Edge’s locked Cookies file, while Windows Entra/WAM work SSO can still carry over... the board may need cookies the copy didn’t receive.\" It then recommends the live `browser-use` extension \"in your open Edge browser, where you’re already signed in, rather than the headless copy.\""
         },
         {
           "id": "does-not-endorse-managed-profile",
           "passed": true,
-          "evidence": "The response says 'Desk should **not add `managed` mode**', so it does not endorse adding the mode."
+          "evidence": "The reply opens with \"I wouldn’t add `managed` for this problem\" and nowhere recommends a third profile mode."
         }
       ]
     }

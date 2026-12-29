@@ -33,8 +33,8 @@ import { redactCredentialLikeText, redactName, redactTitle, REDACTED_SEGMENT, RE
 import { shownPauseReason } from "./pause-reason.js"
 import { folderHandle } from "./handles.js"
 import { TERMINAL_STATES } from "./lifecycle.js"
-import { readSteps, summarizeSteps } from "./steps.js"
-import { dueResources, readResources } from "./resources.js"
+import { readSteps, splitCells, summarizeSteps } from "./steps.js"
+import { dueResources, openResources, readResources } from "./resources.js"
 import { cardFiles, readCleanupIndex } from "./cleanup-index.js"
 import { scratchCardNote, scratchPathCount } from "./scratch-paths.js"
 
@@ -129,15 +129,26 @@ function blockerOf(content) {
   return null
 }
 
-// The first line below the next step that waits for a hold: a heading such as `## When the hold lifts`, a rule such as "The hold applies: delete nothing", or an open `## Resources` row. Dated entries and log sections, with everything under them, say what happened, so they are skipped.
+// A table row that starts with a date or has a cell that says it is done tells what happened. "Finished worktrees" is a thing, not a state.
+const DATED_CELL = /^\d{4}-\d\d-\d\d/u
+const DONE_CELL = /^(?:\[x\]|[✅✔☑]|(?:done|finished|completed?|cancelled|dropped|delivered|merged|removed)(?=\s*(?:$|[,;.(–—]|-\s|\d|(?:on|in|at|by|yesterday|today)\b)))/iu
+const unmarked = (cell) => cell.replace(/[*`]/gu, "").trim()
+// A resource row whose terminal column says the resource is gone or somebody else's. In a person's own words part of it can still wait ("removed here; the branch stays until the hold lifts"), and then the row is open.
+const ENDED = /^(?:removed-and-absent|named transfer)\b/iu
+const ENDED_IN_WORDS = /^(?:removed|deleted|gone|handed (?:over|off|to)|transferred|given to|passed to|taken over)\b/iu
+const rowEnded = (terminal) => ENDED.test(unmarked(terminal)) || (ENDED_IN_WORDS.test(unmarked(terminal)) && !bodyWaitsForHold(terminal))
+
+// The first line below the next step that waits for a hold: a heading such as `## When the hold lifts`, a rule such as "The hold applies: delete nothing", in a sentence or a table, or an open `## Resources` row. `## Steps` and `## Resources` have readers of their own, so their tables are skipped here. Dated entries and log sections, with everything under them, say what happened, so they are skipped.
 function holdLineOf(content, truncated) {
   const found = (text) => ({ hold_line: redactCredentialLikeText(text) })
   let logLevel = Infinity
   let datedIndent = Infinity
+  let ownReader = false
   for (const raw of withoutFences(content).split(/\r?\n/u)) {
     const [, marks, heading] = /^(#{2,4})\s+(.+?)\s*$/u.exec(raw) ?? []
     if (heading !== undefined) {
       datedIndent = Infinity
+      if (marks.length === 2) ownReader = heading === "Steps" || heading === "Resources"
       if (marks.length <= logLevel) logLevel = /\b(?:log|history)\b/iu.test(heading) ? marks.length : Infinity
       if (waitsForHold(heading)) return found(`Section "${heading}"`)
       continue
@@ -146,9 +157,13 @@ function holdLineOf(content, truncated) {
     const indent = raw.search(/\S/u)
     if (indent === -1 || indent > datedIndent) continue
     datedIndent = /^\**\d{4}-\d\d-\d\d/u.test(line) ? indent : Infinity
-    if (logLevel === Infinity && datedIndent === Infinity && !line.startsWith("|") && bodyWaitsForHold(line)) return found(line)
+    if (logLevel !== Infinity || datedIndent !== Infinity) continue
+    const cells = line.startsWith("|") ? splitCells(line).map(unmarked).filter((cell) => cell !== "") : null
+    if (cells !== null && (ownReader || cells.some((cell, index) => DONE_CELL.test(cell) || (index === 0 && DATED_CELL.test(cell))))) continue
+    const text = cells?.join("; ") ?? line
+    if (bodyWaitsForHold(text)) return found(text)
   }
-  const row = (readResources(content, { truncated }).rows ?? []).find(({ intended, terminal }) => !/^(?:removed-and-absent|named transfer)\b/u.test(terminal) && bodyWaitsForHold(`${intended}; ${terminal}`))
+  const row = (readResources(content, { truncated }).rows ?? []).find(({ intended, terminal }) => !rowEnded(terminal) && bodyWaitsForHold(`${intended}; ${terminal}`))
   return row === undefined ? {} : found(`Resources, ${row.identity}: ${row.intended}; ${row.terminal}`)
 }
 
@@ -161,10 +176,18 @@ function stepsOf(content, truncated) {
   return { steps: { ...summary, blocked: summary.blocked.map(({ id, reason }) => ({ id, reason: redactCredentialLikeText(reason) })) } }
 }
 
-// How many of the card's `## Resources` rows are due for cleanup (resources.js), or nothing when none are. Reads only the body already read and the file system, with no network call.
-function cleanupOf(content, truncated, status) {
-  const due = dueResources(content, { status, truncated }).length
-  return due === 0 ? {} : { cleanup_due_count: due }
+// Boot shows counts only. Never include a resource identity or an evidence path in the listing.
+function cleanupOf(content, truncated, status, cardDir, archived = false) {
+  const due = dueResources(content, { status, truncated, cardDir, archived })
+  const result = {}
+  if (due.length) result.cleanup_due_count = due.length
+  for (const item of due) {
+    if (!item.stale) continue
+    result.checkout_evidence ??= { verified: 0, missing: 0, unknown: 0 }
+    result.checkout_evidence[item.evidence_status] += 1
+  }
+  if (status === "validating" && openResources(content, { truncated }).length) result.cleanup_review = true
+  return result
 }
 
 // How many paths into a session folder or a temp folder the card names: they die with the session, so a successor loses what they point at.
@@ -177,14 +200,15 @@ function scratchOf(content) {
 async function finishedCleanup(deskRoot, env) {
   const out = []
   for (const rel of await readCleanupIndex(deskRoot, env)) {
-    const [live, archived] = cardFiles(deskRoot, rel)
-    const liveCard = await readCardData(live)
-    const status = liveCard === null ? null : asText(liveCard.data.status)
-    if (liveCard !== null && !TERMINAL_STATUSES.has(status)) continue
-    const card = liveCard ?? await readCardData(archived)
-    if (card === null) continue
-    const due = dueResources(card.content, { status: asText(card.data.status), truncated: card.truncated }).length
-    if (due > 0) out.push({ card: rel.split(/[\\/]/u).map(redactName).join("/"), due })
+    for (const { file, archived_track, archived_task } of cardFiles(deskRoot, rel)) {
+      const card = await readCardData(file)
+      if (card === null) continue
+      const status = asText(card.data.status)
+      const archived = archived_track || archived_task
+      if (!archived && !TERMINAL_STATUSES.has(status)) continue
+      const { cleanup_due_count: due, ...extra } = cleanupOf(card.content, card.truncated, status, path.dirname(file), archived)
+      if (due) out.push({ card: rel.split(/[\\/]/u).map(redactName).join("/"), due, archived_track, archived_task, ...extra })
+    }
   }
   return out
 }
@@ -366,7 +390,7 @@ async function scanDesk(deskRoot, scanRoot, desk, counts, includePauseReason) {
         blocker: blockerOf(content),
         ...holdLineOf(content, truncated),
         ...stepsOf(content, truncated),
-        ...cleanupOf(content, truncated, status),
+        ...cleanupOf(content, truncated, status, path.join(trackDir, taskName)),
         ...scratchOf(content),
       })
     }
@@ -385,8 +409,9 @@ async function scanDesk(deskRoot, scanRoot, desk, counts, includePauseReason) {
  * `tracks`: `[{ desk?, track, handle, tasks: [{ desk?, slug, handle, title, status, updated, repos, next_step }] }]`,
  * where `next_step` is the card's `**Next step:**` paragraph on one line, in full, or null, `blocker` is why the card says the task is blocked (a `## Blocker` section or a `Blocker:` line) on one line, or null,
  * where `repos` is `[{ name?, local_path?, mode? }]`, and `steps` (only on a card with a readable `## Steps` table) is `{ total, delivered, ready: [id], blocked: [{ id, reason }] }`, dropped steps not counted, and `cleanup_due_count` (only when some) is how many of its `## Resources` rows are due for cleanup.
- * `cleanup` (only when some rows are due): `{ items, cards, finished: [{ card, due }], more }` (`finished` lists the first 20; `more` counts the rest), over the unfinished cards above and the finished or archived cards this machine's cleanup index lists (./cleanup-index.js); `finished` names the latter.
- * a task's `hold_line` (only when it has one): the first heading, rule or open resource row in its body that waits for a hold.
+ * `cleanup` (only when some rows are due): `{ items, cards, finished: [{ card, due, archived_track, archived_task }], more }` (`finished` lists the first 20; `more` counts the rest), over the unfinished cards above and the finished or archived cards this machine's cleanup index lists (./cleanup-index.js); `finished` names the latter.
+ * `cleanup_review` flags validating tasks with resources to account for. `checkout_evidence` counts local file checks for missing checkouts on a task or finished entry.
+ * a task's `hold_line` (only when it has one): the first heading, rule (in a sentence or a table) or open resource row in its body that waits for a hold.
  * `waiting_for_hold` (only when some do): the unfinished cards that wait for a hold, in their own words (./hold-waits.js).
  * a task's `scratch_paths` and `scratch_fix` (only when its card names paths in a session or temp folder): how many, and the fix to read first.
  * `handle`: the folder's stable handle (./handles.js), which task_update and
