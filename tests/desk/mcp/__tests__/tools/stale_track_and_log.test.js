@@ -627,6 +627,65 @@ test("the log here is left as it is when Git can't read the version the branch l
   assert.match(main(LOG), /Their entry[\s\S]*Entry A/u)
 })
 
+const PLAN = "track/outcome/plan.md"
+const saveFolder = (root, paths = ["track/outcome"], extra = {}) => desk_save({ deskRoot: root, input: { paths, message: "Save" }, schedulePush: push, ...extra })
+for (const [how, paths] of [["by name", ["track/outcome"]], ["with an exclusion", ["track/outcome", ":!track/outcome/task.md"]]]) test(`a folder saved ${how} names the files in it that this branch's own commits changed, and publishes none of them`, async () => {
+  const { mine, theirs, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(2, "Branch paragraph"))
+  await commitOwn(mine, "track/outcome/task.md", (text) => text.replace("# Outcome", "# Outcome, mine"))
+  await theirs("track/outcome/other.md", () => "Theirs\n")
+  await fs.writeFile(path.join(mine, PLAN), "Plan\n")
+  const answer = await saveFolder(mine, paths)
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.branch_note, how === "by name"
+    ? /^This save left out changes .* in track\/outcome\/log\.md, track\/outcome\/task\.md\. main differs there/u
+    : /^This save left out changes .* in track\/outcome\/log\.md\. main differs there/u)
+  assert.equal(main(PLAN), "Plan\n")
+  assert.equal(main("track/outcome/other.md"), "Theirs\n")
+  assert.doesNotMatch(main(LOG) + main("track/outcome/task.md"), /Branch paragraph|Outcome, mine/u)
+})
+
+test("a folder save has no note about files main once had as this branch committed them, or about the files it saves", async () => {
+  const { mine, theirs } = await fixture()
+  await commitOwn(mine, TRACK, (text) => text.replace("First note.", "Shared note."))
+  await theirs(TRACK, (text) => text.replace("First note.", "Shared note."))
+  await theirs(TRACK, (text) => text.replace("Shared note.", "Newer note."))
+  await fs.writeFile(path.join(mine, PLAN), "Plan\n")
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(answer.branch_note, undefined)
+})
+
+test("a folder save names ten of many files this branch committed, and says so when Git can't tell", async () => {
+  const { mine } = await fixture()
+  for (let i = 10; i < 22; i += 1) await fs.writeFile(path.join(mine, `track/outcome/n${i}.md`), `${i}\n`)
+  git(mine, "add", ".")
+  git(mine, "commit", "-qm", "Own files")
+  await fs.writeFile(path.join(mine, PLAN), "Plan\n")
+  assert.match((await saveFolder(mine)).branch_note, /n19\.md and 2 more\. /u)
+  await fs.writeFile(path.join(mine, PLAN), "Plan two\n")
+  const spawnGit = (command, args, options) => args.some((arg) => arg.endsWith("...HEAD")) ? { status: 128, stdout: "", stderr: "fatal" } : spawnSync(command, args, options)
+  const answer = await saveFolder(mine, undefined, { spawnGit })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.branch_note, /A Git command failed or was cut off while Desk looked for them\.$/u)
+})
+
+for (const named of ["track/other", "track/other/log.md"]) test(`a folder save names a file this branch committed at a listed path with nothing new to save: ${named}`, async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs("track/outcome/gone.md", () => "Kept on main\n")
+  git(mine, "pull", "-q", "--no-rebase", "--no-edit", "origin", "main")
+  await fs.mkdir(path.join(mine, "track/other"))
+  await fs.writeFile(path.join(mine, "track/other/log.md"), "Branch paragraph\n")
+  git(mine, "rm", "-q", "track/outcome/gone.md")
+  git(mine, "add", ".")
+  git(mine, "commit", "-qm", "Own text and a removal")
+  await fs.writeFile(path.join(mine, PLAN), "Plan\n")
+  const answer = await saveFolder(mine, ["track/outcome", named])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.branch_note, /in track\/other\/log\.md, track\/outcome\/gone\.md\. main differs there: it may lack them, have them in another version or have taken them out/u)
+  assert.equal(main("track/outcome/gone.md"), "Kept on main\n")
+})
+
 const RISKS = `${TABLE}\n## Risks\n\nIntro.\n\n## Asks\n\nAsk intro.\n`
 const LABELS = TABLE.replace("First note.", "**Risks**\n\nIntro.\n\n**Asks**\n\nAsk intro.")
 const inOrder = (...words) => TABLE.replace("First note.", words.join("\n\n"))

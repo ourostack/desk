@@ -392,6 +392,8 @@ export async function main({
   // The host's input failing ends the session the same way its ending does: nothing can arrive on it again.
   const closed = frontDoor.closed.catch((error) => stderr.write(`[desk-mcp] the host's input failed (${describeError(error)}); closing the session\n`)).then(async () => {
     clearTimeout(kickoff)
+    // A busy server can wake to find its input closed and the proxy's question for its focus both waiting: answer before the listener goes (#4115).
+    await new Promise((resolve) => setImmediate(resolve))
     stopHandoff()
     stopRecordWatch()
     let deadline
