@@ -1292,12 +1292,14 @@ export function createDeskSession(deps) {
     if (payload.status_detail_from) delete payload.desk_log_conflicts
     if (logCheck && generation === contextGeneration && !context.resolutionFailed && context.phase?.name !== "resolving_inputs") {
       payload = { ...payload, ...logCheck }
-      // Only a detail this call computed itself knows the saves waiting now. An earlier one misses a save cut off since and repeats one that has landed (#3731).
-      if (stamped === null && context.runtimeServer.savesStillWaiting) {
-        delete payload.waiting_saves
-        const saves = context.root.worktree ? [] : context.runtimeServer.savesStillWaiting({ root: context.root.root, env, budgetMs: WAITING_SAVES_BUDGET_MS })
-        if (saves.length > 0) payload.waiting_saves = saves
-      }
+    }
+    // Only a detail this call computed itself knows the saves waiting now. An earlier one misses a save cut off since and repeats one that has landed (#3731).
+    // While the destination is verified again, an answer still gives the admitted desk's detail if it has one, so its saves are read again too.
+    if (logCheck && stamped === null && generation === contextGeneration && !context.resolutionFailed && context.runtimeServer.savesStillWaiting &&
+        (context.phase?.name !== "resolving_inputs" || detailFrom !== null)) {
+      const { waiting_saves: _earlier, ...rest } = payload
+      const saves = context.root.worktree ? [] : context.runtimeServer.savesStillWaiting({ root: context.root.root, env, budgetMs: WAITING_SAVES_BUDGET_MS })
+      payload = { ...rest, ...(saves.length > 0 ? { waiting_saves: saves } : {}) }
     }
     // Search status comes straight from the session's search engine, which answers at once. The runtime status run
     // also carries it, but on a large desk that run rarely finishes within this call's budget.

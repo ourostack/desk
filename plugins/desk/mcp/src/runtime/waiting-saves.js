@@ -148,8 +148,8 @@ export function savesStillWaiting({ root, env, spawnGit = spawnSync, now = Date.
   const started = performance.now()
   const quick = (command, args, options) => {
     const left = Math.min(STATUS_GIT_MS, Math.floor(budgetMs - (performance.now() - started)))
-    // To `spawnSync` a timeout of 0 is no timeout at all.
-    return left < 1 ? { status: null, stdout: "" } : spawnGit(command, args, { ...options, windowsHide: true, timeout: left })
+    // To `spawnSync` a timeout of 0 is no timeout at all. The answer has an `error`, as a Git cut off has: without one it reads as Git's own.
+    return left < 1 ? { status: null, stdout: "", error: { code: "ETIMEDOUT" } } : spawnGit(command, args, { ...options, windowsHide: true, timeout: left })
   }
   try {
     const found = recordsFor(root, env)
