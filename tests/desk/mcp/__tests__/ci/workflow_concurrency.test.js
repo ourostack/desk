@@ -59,12 +59,17 @@ test("every job that checks out the repository recovers from a stalled checkout 
   const isCheckout = step => step.uses?.startsWith("actions/checkout@")
   const keep = jobs["checkout-copy"].steps
   const bundle = keep.find(step => step.id === "copy-bundle")
-  const [copied, shepherdCopied] = keep.filter(isCheckout)
-  assert.deepEqual(copied.with, { path: bundle["working-directory"], "fetch-depth": 0, "persist-credentials": false }, "the copy holds every branch and tag")
+  const [copied, retry, shepherdCopied] = keep.filter(isCheckout)
+  assert.deepEqual(copied.with, { path: "checkout-copy", "fetch-depth": 0, "persist-credentials": false }, "the copy holds every branch and tag")
+  assert.deepEqual(retry.with, { ...copied.with, path: "checkout-copy-retry" }, "retry away from the stalled checkout")
+  assert.equal(retry.if, "steps.copy-checkout.outcome == 'failure'")
+  assert.equal(bundle["working-directory"], "${{ steps.copy-checkout.outcome == 'success' && 'checkout-copy' || 'checkout-copy-retry' }}")
   for (const step of keep) assert.equal(step["continue-on-error"], true, `${step.name}: a copy no job needed must not turn the run red`)
   assert.ok(keep.reduce((sum, step) => sum + step["timeout-minutes"], 0) < jobs["checkout-copy"]["timeout-minutes"], "a stalled copy ends as a failed step, not a cancelled job")
 
   const [wait, ...shared] = jobs["quick-checks"].steps.slice(1, 6)
+  // A copy whose own first checkout stalled can come after a job that waited for Quick checks has already looked (#4222).
+  const lateWait = jobs.browser.steps.find(step => step.name === "Wait for a late copy after a stalled checkout")
   const upload = keep.find(step => step.uses?.startsWith("actions/upload-artifact@"))
   assert.equal(shared[0].with.name, upload.with.name)
 
@@ -81,10 +86,10 @@ test("every job that checks out the repository recovers from a stalled checkout 
       assert.equal(step["continue-on-error"], true, `${id}: a stalled checkout must reach the recovery`)
     }
     const besideCopy = [job.needs ?? []].flat().length === 0
-    const steps = besideCopy ? [wait, ...shared] : shared
+    const steps = [besideCopy ? wait : lateWait, ...shared]
     const recovery = job.steps.slice(at + checkouts.length, at + checkouts.length + steps.length)
     assert.deepEqual(recovery, steps, `${id}: the shared recovery steps follow the checkout, before anything reads it`)
-    if (besideCopy) assert.equal(job.permissions.actions, "read", `${id}: starts beside the copy, so it has to look for it`)
+    assert.equal(job.permissions.actions, "read", `${id}: it has to look for the copy`)
     const spent = [...checkouts, ...recovery].reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
     assert.ok((job["timeout-minutes"] ?? 360) > spent, `${id}: its slowest recovery (${spent} minutes) must fit in the job`)
     if (shepherd) assert.deepEqual([shepherd.with.repository, shepherd.with.ref], [shepherdCopied.with.repository, shepherdCopied.with.ref], "the copy holds the Shepherd commit this job tests")
@@ -93,16 +98,21 @@ test("every job that checks out the repository recovers from a stalled checkout 
   const stalled = "(steps.checkout.outcome == 'failure' || steps.shepherd.outcome == 'failure')"
   assert.equal(download.if, `\${{ !cancelled() && ${stalled} }}`)
   assert.equal(wait["continue-on-error"], true, "an unread list still leaves the download to try")
+  assert.deepEqual({ ...lateWait, name: wait.name, if: wait.if, "timeout-minutes": wait["timeout-minutes"] }, wait, "both waits look for the same copy")
+  assert.equal(lateWait.if, download.if, "only a stalled checkout waits")
+  const slowestCopy = ["copy-checkout", "copy-checkout-retry", "copy-bundle", "copy-shepherd", "copy-shepherd-bundle", undefined]
+    .reduce((sum, id) => sum + keep.find(step => step.id === id)["timeout-minutes"], 0)
+  assert.ok(lateWait["timeout-minutes"] + jobs.browser.steps[0]["timeout-minutes"] >= slowestCopy, "the wait outlasts the slowest copy that started with Quick checks")
   assert.ok(wait.run.includes(`artifacts?name=${upload.with.name}"`))
   assert.equal(again["continue-on-error"], undefined)
   assert.equal(restore.if, "${{ success() && steps.checkout.outcome == 'failure' }}")
   assert.equal(restore["continue-on-error"], undefined, "a failed recovery must stop the job")
-  assert.equal(jobs["paired-shepherd"].steps[6].if, `\${{ success() && ${stalled} }}`, "restoring the repository removes Shepherd, so either stall restores it")
+  assert.equal(jobs["paired-shepherd"].steps[7].if, `\${{ success() && ${stalled} }}`, "restoring the repository removes Shepherd, so either stall restores it")
 })
 
 test("a coverage shard whose checkout stalls still leaves its watchdog time to report", () => {
   const job = read("desk-mcp-tests.yml").jobs["desk-mcp-coverage-shards"]
-  const spent = job.steps.slice(0, 5).reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
+  const spent = job.steps.slice(0, 6).reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
   assert.ok(job["timeout-minutes"] - spent >= 8, "leave seven minutes for the watchdog and one for setup and reporting")
   const runs = job.steps.filter(step => step.run?.includes("npm run test:coverage -- --shard"))
   assert.equal(runs.length, 1)
@@ -183,9 +193,85 @@ for (const [workflow, keeper, user] of [["desk-windows-suite.yml", "scope", "win
   assert.deepEqual(fs.readdirSync(path.join(shard, "paired-shepherd")).sort(), [".git", "file.txt"])
 })
 
+for (const [label, attempts, shepherd = {}] of [
+  ["first checkout works", ["success"]],
+  ["first checkout stalls and retry works", ["failure", "success"]],
+  ["both checkouts stall", ["failure", "failure"]],
+  ["Shepherd's checkout stalls", ["success"], { "copy-shepherd": "failure" }],
+  ["Shepherd's bundle stalls after a retry", ["failure", "success"], { "copy-shepherd-bundle": "failure" }],
+]) test(`checkout copy: ${label}`, (t) => {
+  const { jobs } = read("desk-mcp-tests.yml")
+  const steps = jobs["checkout-copy"].steps
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "desk-copy-retry-"))
+  t.after(() => removeTreeSync(root))
+  const source = path.join(root, "source")
+  const consumer = path.join(root, "consumer")
+  fs.mkdirSync(source)
+  fs.mkdirSync(consumer)
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+  git(source, "init", "-qb", "main")
+  fs.writeFileSync(path.join(source, "file.txt"), "tested\n")
+  git(source, "add", "file.txt")
+  git(source, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "base")
+  git(source, "checkout", "-q", "--detach")
+  git(source, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "tested merge")
+  const tested = git(source, "rev-parse", "HEAD")
+  const outcomes = {}
+  const runs = []
+  const condition = (expression) => !expression || expression.split(" || ").some(part => {
+    const match = /^steps\.([\w-]+)\.outcome == '(success|failure)'$/u.exec(part)
+    assert.ok(match, `unsupported condition: ${part}`)
+    return outcomes[match[1]] === match[2]
+  })
+  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_WORKSPACE: root }
+  for (const step of steps) {
+    if (!condition(step.if)) {
+      if (step.id) outcomes[step.id] = "skipped"
+      continue
+    }
+    runs.push(step.id ?? "upload")
+    if (step.id === "copy-checkout" || step.id === "copy-checkout-retry") {
+      const outcome = attempts[step.id === "copy-checkout" ? 0 : 1]
+      outcomes[step.id] = outcome
+      if (outcome === "success") {
+        git(root, "clone", "-q", source, step.with.path)
+        git(path.join(root, step.with.path), "fetch", "-q", "origin", tested)
+      } else {
+        fs.mkdirSync(path.join(root, step.with.path))
+        fs.writeFileSync(path.join(root, step.with.path, "partial.lock"), "")
+      }
+    } else if (step.id === "copy-shepherd" || step.id === "copy-shepherd-bundle") {
+      outcomes[step.id] = shepherd[step.id] ?? "success"
+    } else if (step.id === "copy-bundle") {
+      const directory = outcomes["copy-checkout"] === "success" ? "checkout-copy" : "checkout-copy-retry"
+      execFileSync("bash", ["-c", step.run], { cwd: path.join(root, directory), env, stdio: "pipe" })
+      outcomes[step.id] = "success"
+    } else {
+      assert.equal(step.with["if-no-files-found"], "error")
+      assert.ok(fs.existsSync(path.join(root, step.with.path, "checkout.bundle")), "upload contains the copy")
+    }
+  }
+  assert.equal(runs.includes("copy-checkout-retry"), attempts[0] === "failure")
+  const available = attempts.includes("success")
+  assert.equal(runs.includes("upload"), available)
+  assert.equal(runs.includes("copy-shepherd-bundle"), available && shepherd["copy-shepherd"] !== "failure")
+  const restore = jobs["paired-shepherd"].steps.find(step => step.name === "Check out the kept copy")
+  const result = spawnSync("bash", ["-c", restore.run], {
+    cwd: consumer,
+    env: { ...env, BUNDLE_DIR: path.join(root, "bundles"), GITHUB_SERVER_URL: "https://invalid.example", GITHUB_REPOSITORY: "o/r" },
+    encoding: "utf8",
+  })
+  if (available) {
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(git(consumer, "rev-parse", "HEAD"), tested)
+  } else {
+    assert.notEqual(result.status, 0, "a missing copy cannot recover a stalled consumer")
+  }
+})
+
 test("coverage shards need Node and a locked install, but never the Actions cache", () => {
   const { steps } = read("desk-mcp-tests.yml").jobs["desk-mcp-coverage-shards"]
-  const [setup, install, shard] = steps.slice(5) // after checkout and its recovery
+  const [setup, install, shard] = steps.slice(6) // after checkout and its recovery
   assert.equal(setup.uses, "actions/setup-node@v4", "v4 only restores a package cache when asked; check the default on upgrade")
   assert.equal(setup.with.cache, undefined, "an unavailable cache must not hold up Node setup")
   assert.ok(!steps.some(step => step.uses?.startsWith("actions/cache")))
