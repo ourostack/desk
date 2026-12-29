@@ -94,7 +94,8 @@ export async function cardName(archiveDir) {
   const folder = await fs.realpath(archiveDir), file = await fs.realpath(path.join(archiveDir, "task.md"))
   return isPathContained(folder, file) ? relative(folder, file) : null
 }
-const readPayload = async (file, kind) => kind === "link" ? Buffer.from(await fs.readlink(file)) : fs.readFile(file)
+// Git stores a link with forward slashes, and Windows reads it back with its own.
+const readPayload = async (file, kind) => kind === "link" ? Buffer.from((await fs.readlink(file)).split(path.sep).join("/")) : fs.readFile(file)
 /** The admitted bytes of `entry`: kept for the card and what the archive rewrote, else read again and held to the admitted hash. */
 async function admittedBytes(file, entry) {
   if (entry.bytes) return entry.bytes
