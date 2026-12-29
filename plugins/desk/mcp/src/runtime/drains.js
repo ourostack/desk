@@ -17,7 +17,7 @@ import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-
 import { aliasFailures, CARRY, checkClaims, claimAtRest, claimOwner, claimText, DRAIN_STATUS_MARKER, handoffDue, includeClaims, offeredDaily, offersNow, ownClaimComment, readClaim, statusNames } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
-import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
+import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, remainingReview, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
 import { alertDestination, refusedBeforeDelivery, sameSession } from "./keepers.js"
 import { drainsHome, readStates, savePolled, updateStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -306,10 +306,12 @@ const CARRY_ACTION = [
 ].join(" ")
 
 export function wakeMessage(repo, events, claimAs) {
-  const claims = events.filter(event => event.carryOn)
+  const claims = events.filter(event => event.carryOn && !event.carryOn.localReview)
+  const local = events.filter(event => event.carryOn?.localReview)
   const ordinary = events.filter(event => !event.carryOn)
+  const reason = event => [event.why !== CARRY && !reviewReason(event.why) && event.why, event.lookAgain && REVIEW, holdText(event)].filter(Boolean).join("; ")
   const describe = (event, title) => {
-    const why = [!reviewReason(event.why) && event.why, event.lookAgain && REVIEW, holdText(event)].filter(Boolean).join("; ")
+    const why = reason(event)
     return `#${event.number}${title}${why ? ` (${why})` : ""}`
   }
   const shown = ordinary.slice(0, MAX_TITLES).map(event => describe(event, ` ${oneLine(event.title)}`))
@@ -319,7 +321,10 @@ export function wakeMessage(repo, events, claimAs) {
   for (const event of overflow) if (event.endedHolds) shown.push(describe(event, ""))
   const extra = overflow.filter(event => !hasReview(event)).length
   const more = extra ? `, and ${extra} more` : ""
-  const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. ${CARRY_ACTION}` : ""
+  const describeClaim = event => claimText(repo, event, span, reason(event))
+  const first = claims.length ? `Carry on first: ${claims.map(describeClaim).join(", ")}. ${CARRY_ACTION}` : ""
+  const checkHold = local.some(hasReview) ? " A due time or hold notice is a reminder to check, not permission. Keep the source private. If you confirm the hold ended, remove only its time and Hold line. Otherwise keep the hold and reschedule any due reminder." : ""
+  const limited = local.length ? `Local reviews: ${local.map(describeClaim).join(", ")}. For these issues, check the current instructions and reviewer.${checkHold} Keep the claim and local-only line while review continues. Do not push, open a pull request or release the claim.` : ""
   const work = ordinary.some(event => !reviewReason(event.why))
   const action = [work && DRAIN_ACTION, ordinary.some(event => event.endedHolds) && HOLD_ACTION,
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
@@ -328,7 +333,7 @@ export function wakeMessage(repo, events, claimAs) {
     ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>". If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as ${claimAs}, unless it is really blocked or waiting.`
     : ""
   const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. Workers answer in separate comments without your named marker.` : ""
-  return [wakePrefix(repo), first, news, handoff, status].filter(Boolean).join(" ")
+  return [wakePrefix(repo), first, news, handoff, limited, status].filter(Boolean).join(" ")
 }
 
 /** Identifies one batch of waiting events, so an `ack` for an older batch never clears a newer one. */
@@ -1572,15 +1577,17 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {})
   for (let event of state.pending) {
     const marker = state.seen[event.number]
     if (!marker || marker.goneAt !== undefined) continue
-    if (event.why === CARRY && !event.firstClaim) continue
-    if (event.firstClaim && !offersNow(marker.claim)) continue
+    if ((event.why === CARRY && !event.firstClaim) || (event.firstClaim && !offersNow(marker.claim))) {
+      event = remainingReview(event)
+      if (!event) continue
+    }
     if ((drain.claimAs || hasReview(event)) && left.has(event.number)) {
       pending.set(event.number, { ...event, waitForRead: true })
       continue
     }
     if (event.why === "new issue" && marker.claimed && !offersNow(marker.claim)) {
-      if (!hasReview(event)) continue
-      event = { ...event, why: REVIEW }
+      event = remainingReview(event)
+      if (!event) continue
     }
     delete event.waitForRead
     if (event.carryOn) {

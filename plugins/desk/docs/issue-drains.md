@@ -221,7 +221,7 @@ The next full poll checks all open issues. A wake puts your claims first, with t
 - **Accepted, with no pull request:** first with the next wake after it is new or edited.
 - **Blocked or waiting, with no valid `Look again by:` time:** first with the next wake a day after it is new or edited.
 
-1. Check the current issue, linked pull requests, [saved checkpoint and writer](../skills/session-resumption/SKILL.md#checkpoint-before-handoff). An older claim can have a separate status comment and no handoff line. Follow its evidence. Neither an idle worker nor a missing pull request proves the work finished or explains why it stopped. Then check that somebody is on it now:
+1. Before acting, even if you won't claim, recheck the issue and pull request comments, claims, assignees, what each open pull request fixes and the [saved checkpoint and writer](../skills/session-resumption/SKILL.md#checkpoint-before-handoff). Someone can take responsibility for the fix in a comment before the diff includes it. Reporting a finding or having time to help doesn't do that. An older claim can have a separate status comment and no handoff line. Follow its evidence. Neither an idle worker nor a missing pull request proves the work finished or explains why it stopped. Then check that somebody is on it now:
    - **A worker or reviewer is on it:** keep the claim and don't start another writer. Claim again with the same command: it renews a lapsed claim and leaves a live one alone.
    - **Nobody is on it:** start a worker or reviewer for the step that is left, and claim again as it starts, because a quiet claim may have lapsed. Otherwise hand it on. This covers a saved fix waiting for review and an accepted one that still needs its pull request.
    - **It's really blocked or waiting:** keep the claim and its `Blocked:` or `Waiting for` line, as below.
@@ -254,13 +254,30 @@ An independent backlog check must reconcile its own full list of claims and dura
 
 Instead of `Blocked: Metadata concern.`, write `Blocked: The widget drain paused review until it verifies that the build tool adds the attribution line.` Reuse that wording wherever the same check applies and is safe to mention. Keep sensitive details and the links between issues in the drain's private records.
 
-Once the drain verifies the line, [correct all its affected notes now](../skills/draining-issues/SKILL.md#when-you-withdraw-a-reason-for-stopping), including older notes the records tie to that check. Edit the original `Blocked:` or `Waiting for` line: appending a correction leaves the claim stopped. Remove the matching `Look again by:` line, not another wait with the same time. If licensing still blocks one review, keep that blocker and its reminder.
+Once the drain verifies the line, [correct all its affected notes now](../skills/draining-issues/SKILL.md#when-you-withdraw-a-reason-for-stopping), including older notes the records tie to that check. Edit the original `Blocked:` or `Waiting for` line: appending a correction leaves the claim stopped. Remove the matching `Look again by:` line, not another wait with the same time. If licensing still blocks one review, keep its claim, blocker and reminder.
 
-If an edit times out, keep the correction and its next check in the private task record. A private date or a comment saying "pending" won't wake a quiet drain. Where permitted, use the [existing issue review](#review-a-wait) on a related, watched open issue you have confirmed is unclaimed. Read back the polling account's comment. For example, if issue 7 has a finished claim and issue 19 needs a correction, put the reminder on 19 only if it is unclaimed. Even a separate reminder comment on 7 would hide its finished work.
+Before starting a review, read back the corrected note. Check that the stop is gone and the claim remains visible. Keep the claim through follow-up. Even `Claim released: no` at the start of a line hides the review from the next wake.
+
+If only publication is on hold and the current reviewer may continue locally, name what is held instead of marking the whole issue `Blocked:` or `Waiting for`. Keep the reason, time and any `Hold:` line. On your own claim, put the local review line directly above the reminder:
+
+```text
+The operator paused publication until licensing clears. Finch will check.
+Local review only. Do not publish.
+Look again by: 2026-11-13T17:00Z
+Hold: h7:publish
+<!-- ouro-claim: widget-drain -->
+<!-- ouro-drain-status -->
+```
+
+The next wake lists that review separately, without offering publication or release. The line grants no permission. Another reminder, even at the same time, keeps the claim quiet. If the review itself must wait, keep its blocker.
+
+The review and the hold can end in either order. When the local review finishes, remove its line, not the publication hold or its reminder. If you confirm the hold ended first, remove only its time and `Hold:` line. Keep `Local review only. Do not publish.` on the claim through follow-up. Neither a deadline nor a hold ending authorizes publication.
+
+If an edit times out or a record is unreadable, keep the correction and its next check in the private task record. A private date or a comment saying "pending" won't wake a quiet drain. Where permitted, use the [existing issue review](#review-a-wait) on a related, watched open issue you have confirmed is unclaimed. If you just released that issue, read back the release first. Save the reminder separately under the polling account, then read back that revision and its text. Keep the released work available for pickup. For example, if issue 19 is public:
 
 ```text
 Look again by: 2026-11-13T06:02Z
-Finch will verify the correction.
+Finch will retry reading the earlier stop on issue 19. This issue is free for pickup.
 ```
 
 If no eligible issue is available or the write is refused, keep the unsent reminder and reason private. If delivery is uncertain, record it as unconfirmed. Neither counts as scheduled. On the next drain turn or backlog review, reread the note even if the wake names a different issue. If the correction already landed, remove its reminder without repeating the edit. Otherwise retry only what is still needed and permitted, preserving every independent wait. Recheck claims before renewing a reminder.
@@ -286,7 +303,7 @@ When you confirm that building can resume, add `"endedHolds": ["h7:build"]` alon
 
 **The time is a reminder, not an answer.** If what the issue waited for has happened, or the wait names no issue, event or person ([an agent can't stop other agents' work](../skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to)), link what shows it if public, remove the time and its matching `Hold:` line if present, and carry on. Otherwise write what you found and edit that time in place. A later comment leaves every older line active. Quotes and code blocks do not count.
 
-`ack` confirms delivery. If the same time remains on the open issue 90 minutes after delivery, the next successful poll offers it again. Each delivery starts a new 90-minute turn for just the times it included. A failed send keeps the original wake pending. Multiple times due together share an event (`lookAgain` lists them). Ordinary issue changes can still wake the drain independently.
+`ack` confirms delivery. If the same time remains on the open issue 90 minutes after delivery, the next successful poll offers it again. Each delivery starts a new 90-minute turn for just the times it included. A failed send keeps live reminders pending even if the review finishes, the claim is released or a pull request takes over. A retry drops withdrawn times and hold keys. Multiple times due together share an event (`lookAgain` lists them). Ordinary issue changes can still wake the drain independently.
 
 `status` lists unanswered hold reviews by issue number and time, even when no wake is waiting for delivery. It also names issues with an invalid or empty time, or with a `waiting`, `blocked` or `on-hold` label and no time.
 
