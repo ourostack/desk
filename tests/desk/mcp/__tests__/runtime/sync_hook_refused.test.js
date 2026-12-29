@@ -265,21 +265,20 @@ test("a hooks folder that is missing or isn't a folder holds nothing back", asyn
 })
 
 test("a refusal is not remembered when Desk could not show the hook the saves as they would land", async () => {
-  for (const nth of [2]) {
-    const { origin, desk, elsewhere } = await mkShared()
-    await upstreamMoves(elsewhere, "notes/remote.md")
-    await commit(desk, "tasks/mine.md", "mine\n", "mine")
-    await hookOn(desk, "[ -f notes/remote.md ] || exit 1\nexit 0")
-    let made = 0
-    const spawnGit = (cmd, args, opts) => args.includes("worktree") && args.includes("add") && ++made === nth
-      ? { status: 128, stdout: "", stderr: "fatal: No space left on device\n" }
-      : spawnSync(cmd, args, opts)
-    await work(desk, { spawnGit })
-    assert.equal(status(desk).reason, "hook_refused")
-    assert.equal(subjectsOnOrigin(origin).includes("mine"), false)
-    await work(desk)
-    assert.ok(subjectsOnOrigin(origin).includes("mine"))
-  }
+  const { origin, desk, elsewhere } = await mkShared()
+  await upstreamMoves(elsewhere, "notes/remote.md")
+  await commit(desk, "tasks/mine.md", "mine\n", "mine")
+  await hookOn(desk, "[ -f notes/remote.md ] || exit 1\nexit 0")
+  // Each attempt makes one worktree to replay in, then one to show the hook.
+  let made = 0
+  const spawnGit = (cmd, args, opts) => args.includes("worktree") && args.includes("add") && ++made % 2 === 0
+    ? { status: 128, stdout: "", stderr: "fatal: No space left on device\n" }
+    : spawnSync(cmd, args, opts)
+  await work(desk, { spawnGit })
+  assert.equal(status(desk).reason, "hook_refused")
+  assert.equal(subjectsOnOrigin(origin).includes("mine"), false)
+  await work(desk)
+  assert.ok(subjectsOnOrigin(origin).includes("mine"))
 })
 
 test("a repair made while the hook runs is tried, and a file the hook writes each time is not a repair", async () => {
