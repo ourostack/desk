@@ -1799,9 +1799,11 @@ function crewObstacles(top, incoming, deleted, run) {
       if (stat.isDirectory()) {
         const others = run(["--literal-pathspecs", "ls-files", "--others", "--directory", "-z", "--", old])
         if (others.status !== 0 || others.error || others.signal || others.stderr) return null
-        const found = others.stdout.split("\0").filter(Boolean)
-        if (found.length || ![...deleted].some(child => child.startsWith(`${old}/`))) {
-          for (const other of found.length ? found : [old]) inWay.add(other)
+        if (others.stdout || ![...deleted].some(child => child.startsWith(`${old}/`))) {
+          // An empty folder is in the way too, and holds no file to name.
+          const held = run(["--literal-pathspecs", "ls-files", "--others", "-z", "--", old])
+          const files = held.status === 0 && !held.error && !held.signal ? held.stdout.split("\0").filter(Boolean) : []
+          for (const file of files.length ? files : [old]) inWay.add(file)
           break
         }
       } else if (!deleted.has(old)) {

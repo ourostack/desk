@@ -77,6 +77,17 @@ test("#3908: a conflict and an uncommitted file in the way are both named, and t
   assert.equal(bare(origin, ["show", `main:${script}`]), version(4))
 })
 
+test("#4284: status names an ignored file that keeps the checkout from updating", async () => {
+  const { desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "cache/clash.md", "incoming\n", "incoming")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await write(desk, ".git/info/exclude", "/cache/\n")
+  await write(desk, "cache/clash.md", "personal\n")
+  assert.match(await syncCommand(desk), /uncommitted changes to cache\/clash\.md/u)
+  assert.match(compactStatus({ status: "ok", state: "ready", ...await desk_status({ deskRoot: desk, env }) }).sync, /cache\/clash\.md kept this checkout from updating/u)
+  assert.equal(await fs.readFile(path.join(desk, "cache/clash.md"), "utf8"), "personal\n")
+})
+
 test("#3908: a new session whose own pull is stopped by an uncommitted file has it named in compact status", async () => {
   const { desk, elsewhere } = await movedOn()
   git(desk, ["pull", "-q", "--ff-only"])

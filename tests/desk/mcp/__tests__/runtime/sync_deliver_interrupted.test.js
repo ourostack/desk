@@ -106,6 +106,30 @@ for (const [local, incoming, ignored, same] of [
   assert.equal(readFileSync(path.join(desk, local), "utf8"), content)
 })
 
+test("#4284: undoing a refused update leaves an ignored file made where a deleted one goes back", async () => {
+  const desk = await usual()
+  await write(desk, ".git/info/exclude", "/old.txt\n")
+  const spawnGit = (cmd, args, opts) => {
+    if (!branchUpdate(args)) return spawnSync(cmd, args, opts)
+    writeFileSync(path.join(desk, "old.txt"), "personal\n", { flag: "wx" })
+    return { status: 1, signal: null, stdout: "", stderr: "branch busy" }
+  }
+  const result = catchUpBehind({ root: desk, spawnGit })
+  assert.equal(result.state, "behind", JSON.stringify(result))
+  assert.equal(readFileSync(path.join(desk, "old.txt"), "utf8"), "personal\n")
+})
+
+test("#4284: a repair stops at an ignored file and names it", async () => {
+  const desk = await usual()
+  repairable(desk)
+  await write(desk, ".git/info/exclude", "/new.md\n")
+  await write(desk, "new.md", "personal\n")
+  const result = catchUpBehind({ root: desk })
+  assert.equal(result.reason, "local_changes", JSON.stringify(result))
+  assert.deepEqual(result.paths, ["new.md"])
+  assert.equal(readFileSync(path.join(desk, "new.md"), "utf8"), "personal\n")
+})
+
 function repairable(desk) {
   writeFileSync(path.join(desk, "notes", "shared.md"), "staged only\n")
   git(desk, ["add", "notes/shared.md"])
