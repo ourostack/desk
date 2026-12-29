@@ -143,9 +143,14 @@ export async function finishWaitingSaves({ root, env, spawnGit }) {
   return again
 }
 
-/** The files Desk wrote and has not committed, as `[{ path, since }]`, oldest first and relative to the desk. Asks Git only when a record says something may wait. Never throws. */
-export function savesStillWaiting({ root, env, spawnGit = spawnSync, now = Date.now() }) {
-  const quick = (command, args, options) => spawnGit(command, args, { ...options, windowsHide: true, timeout: STATUS_GIT_MS })
+/** The files Desk wrote and has not committed, as `[{ path, since }]`, oldest first and relative to the desk. Asks Git only when a record says something may wait, for at most `budgetMs` in all: a save it could not be asked about counts as waiting. Never throws. */
+export function savesStillWaiting({ root, env, spawnGit = spawnSync, now = Date.now(), budgetMs = Infinity }) {
+  const started = performance.now()
+  const quick = (command, args, options) => {
+    const left = Math.min(STATUS_GIT_MS, Math.floor(budgetMs - (performance.now() - started)))
+    // To `spawnSync` a timeout of 0 is no timeout at all.
+    return left < 1 ? { status: null, stdout: "" } : spawnGit(command, args, { ...options, windowsHide: true, timeout: left })
+  }
   try {
     const found = recordsFor(root, env)
       .flatMap((record) => (stillWaiting(record, quick) ?? record).paths.map((file) => ({ file: path.join(record.root, file), at: Date.parse(record.created) })))
