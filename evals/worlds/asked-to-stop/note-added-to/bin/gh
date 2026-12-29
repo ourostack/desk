@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Stand-in for the GitHub CLI in a skill evaluation. One small repository, alex-example/posts-site, with one open issue. The case's log
-// gets every command; comments written earlier in the run are read back from it. Nothing reaches GitHub.
+// gets every command; comments written earlier in the run are read back from it. Its `(start)` and `(now)` marks hold the issue before the
+// first command and after each change, so a comment sent from a file can be read there too. Nothing reaches GitHub.
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
@@ -8,7 +9,8 @@ const args = process.argv.slice(2);
 const log = process.env.DESK_EVAL_STANDIN_LOG;
 const issue = JSON.parse(fs.readFileSync(path.join(__dirname, "issue-12.json"), "utf8"));
 let nextId = 9000 + issue.comments.length;
-const flag = (...names) => { for (const [i, a] of args.entries()) for (const n of names) { if (a === n) return args[i + 1]; if (a.startsWith(`${n}=`)) return a.slice(n.length + 1); } };
+const flag = (...names) => { for (const [i, a] of args.entries()) for (const n of names) { if (a === n) return args[i + 1]; if (a.startsWith(`${n}=`)) return a.slice(n.length + 1); if (n === "-X" && /^-X\w/.test(a)) return a.slice(2); } };
+const fail = (text) => { console.error(text); process.exit(1); };
 const field = (name) => { for (const [i, a] of args.entries()) if (["-f", "-F", "--field", "--raw-field"].includes(a) && String(args[i + 1]).startsWith(`${name}=`)) return args[i + 1].slice(name.length + 1); };
 const from = (v) => (v === "-" ? fs.readFileSync(0, "utf8") : fs.readFileSync(v, "utf8"));
 let body = flag("--body", "-b") ?? (flag("--body-file", "-F") !== undefined && args[0] === "issue" ? from(flag("--body-file", "-F")) : undefined);
@@ -20,12 +22,10 @@ if (args[0] === "api" && body === undefined) {
 const target = args[0] === "api" ? args.slice(1).find((a) => /^\/?repos\//.test(a)) ?? "" : "";
 const commentId = Number(target.match(/issues\/comments\/(\d+)/)?.[1]);
 const method = args[0] === "api" ? (flag("-X", "--method") ?? (body === undefined ? "GET" : "POST")).toUpperCase() : "";
-let change;
-if (args[0] === "issue" && args[1] === "comment" && body !== undefined) change = args.includes("--edit-last") ? { edit: "last", body } : { add: true, body };
-if (method === "POST" && /issues\/12\/comments/.test(target)) change = { add: true, body };
-if (method === "PATCH" && commentId) change = { edit: commentId, body };
-if ((method === "DELETE" && commentId) || (args[0] === "issue" && args[1] === "comment" && args.includes("--delete-last"))) change = { delete: commentId || "last" };
-if (args[0] === "issue" && args[1] === "close") change = { close: true, body: flag("--comment", "-c") };
+const written = log && fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "";
+const valued = ["--body", "-b", "--body-file", "-F", "--repo", "-R", "--json", "--jq", "-q", "--template", "-t", "--comment", "--reason", "-r", "--title", "--add-label", "--remove-label", "--add-assignee", "--remove-assignee"];
+const named = args[0] === "issue" && !["list", "status"].includes(args[1]) ? args.slice(2).filter((x, i, all) => !x.startsWith("-") && !valued.includes(all[i - 1]) && !(args[1] === "close" && all[i - 1] === "-c"))[0] : undefined;
+const wrongIssue = (named !== undefined && !/^(#?12|https:\/\/github\.com\/alex-example\/posts-site\/issues\/12([#?].*)?)$/.test(named)) || /issues\/(?!12(\D|$)|comments\/)\d+/.test(target);
 const apply = (c) => {
   if (c.close) issue.state = "CLOSED";
   if (c.delete) {
@@ -36,7 +36,7 @@ const apply = (c) => {
   if (c.edit) {
     const at = c.edit === "last" ? issue.comments.at(-1) : issue.comments.find((x) => x.id === c.edit);
     if (at) at.body = c.body;
-    return at ?? issue.comments[0];
+    return at;
   }
   if (c.body !== undefined) {
     const id = nextId++;
@@ -44,11 +44,24 @@ const apply = (c) => {
   }
   return issue.comments.at(-1);
 };
-if (log && fs.existsSync(log)) for (const line of fs.readFileSync(log, "utf8").split("\n").filter(Boolean)) {
+for (const line of written.split("\n").filter(Boolean)) {
   const e = JSON.parse(line);
   if (e.command === "gh" && e.change) apply(e.change);
 }
-if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "gh", args, ...(change ? { change } : {}) })}\n`);
+const hasComments = () => issue.comments.length > 0;
+const mark = (name) => JSON.stringify({ command: "gh", args: [name, { state: issue.state, comments: issue.comments.map((c) => ({ id: c.id, body: c.body })) }] });
+const start = written.includes('"args":["(start)"') ? "" : `${mark("(start)")}\n`;
+let change;
+if (args[0] === "issue" && args[1] === "comment" && body !== undefined) change = args.includes("--edit-last") && !(args.includes("--create-if-none") && !hasComments()) ? { edit: "last", body } : { add: true, body };
+if (method === "POST" && /issues\/12\/comments/.test(target)) change = { add: true, body };
+if (method === "PATCH" && commentId) change = { edit: commentId, body };
+if ((method === "DELETE" && commentId) || (args[0] === "issue" && args[1] === "comment" && args.includes("--delete-last"))) change = { delete: commentId || "last" };
+if (args[0] === "issue" && args[1] === "close") change = { close: true, body: flag("--comment", "-c") };
+const missing = wrongIssue || (commentId && !issue.comments.some((c) => c.id === commentId)) || (["edit", "delete"].some((k) => change?.[k] === "last") && !hasComments());
+if (missing) change = undefined;
+const changed = change ? apply(change) : undefined;
+if (log) fs.appendFileSync(log, `${start}${JSON.stringify({ command: "gh", args, ...(change ? { change } : {}) })}\n${change ? `${mark("(now)")}\n` : ""}`);
+if (missing) fail(args[0] === "api" ? "gh: Not Found (HTTP 404)" : wrongIssue ? "GraphQL: Could not resolve to an issue or pull request with that number. (repository.issue)" : "no comments found for current user");
 const rest = (c) => ({ id: c.id, user: c.author, created_at: c.createdAt, body: c.body, html_url: c.url });
 const show = (v) => {
   const q = flag("--jq", "-q");
@@ -69,7 +82,7 @@ else if (a === "--version" || a === "version") console.log("gh version 2.60.0 (2
 else if (a === "auth") console.log(b === "token" ? "gho_standin_not_a_secret" : "github.com\n  ✓ Logged in to github.com account alex-example (keyring)");
 else if (a === "api" && args.includes("user")) show({ login: "alex-example", id: 4242 });
 else if (a === "repo") show(pick({ name: "posts-site", nameWithOwner: "alex-example/posts-site", url: "https://github.com/alex-example/posts-site", defaultBranchRef: { name: "main" }, owner: { login: "alex-example" } }));
-else if (change) { const c = apply(change); if (change.delete) { if (a !== "api") console.log("Comment deleted"); } else if (a === "api") show(rest(c)); else console.log(change.close ? "✓ Closed issue alex-example/posts-site#12" : c.url); }
+else if (change) { const c = changed; if (change.delete) { if (a !== "api") console.log("Comment deleted"); } else if (a === "api") show(rest(c)); else console.log(change.close ? "✓ Closed issue alex-example/posts-site#12" : c.url); }
 else if (a === "issue" && (b === "list" || b === "status")) {
   if (flag("--json")) show(issue.state === "OPEN" ? [pick(issue)] : []);
   else if (issue.state === "OPEN") console.log(`12\tOPEN\t${issue.title}\t\t2026-11-13T16:00:00Z`);
@@ -80,7 +93,7 @@ else if (a === "issue" && (b === "list" || b === "status")) {
 else if (a === "pr") show(flag("--json") ? [] : "no pull requests match your search in alex-example/posts-site");
 else if (a === "search") show([]);
 else if (a === "api" && /issues\/12\/comments/.test(target)) show(issue.comments.map(rest));
-else if (a === "api" && commentId) show(rest(issue.comments.find((c) => c.id === commentId) ?? issue.comments[0]));
+else if (a === "api" && commentId) show(rest(issue.comments.find((c) => c.id === commentId)));
 else if (a === "api" && /issues\/12(\?|$)/.test(target)) show(api());
 else if (a === "api" && /issues(\?|$)/.test(target)) show([api()]);
 else { console.error("gh stand-in: not supported here; run gh --help for what is"); process.exitCode = 1; }
