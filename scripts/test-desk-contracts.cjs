@@ -1556,6 +1556,8 @@ contract("question guidance asks in chat and treats a blocked form as no answer"
 contract("interaction-style opens the reply to a human who is leaving with what it needs, or that it needs nothing", () => {
   const leaving = subsection("plugins/desk/skills/interaction-style/SKILL.md", "Frontload what you need from the human");
   for (const promise of [
+    /When they leave later, as in "I leave in an hour", tell them at once about any decision, review, approval or access that is theirs\./u,
+    /Don't mention a sign-in, setting or check as theirs until you've done step 2; do that next, then send the whole list while they still have time to act on it, and say which looks you're still making and what depends on them\./u,
     /The reply to "I'm stepping away" opens with that list, before any tool call, status or other work, and holds only what you already know is theirs\./u,
     /A sign-in, setting or check you haven't tried isn't theirs, so leave it off the list, even as a fallback\./u,
     /Straight after the list, name each one that could still end with them, say you're on it and what depends on it, take it up next as step 2 allows, and tell them how it went\./u,
