@@ -2118,6 +2118,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     await prepared.afterMove()
     search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
     search?.noteChange(relPath(deskRoot, archiveDir), { folder: true })
+    /* istanbul ignore else -- see planFailed in archive-links.js. */
     if (linkPlan) await relinkArchiveLinks({ plan: linkPlan, prepared, archiveDir, noteChange: (file) => search?.noteChange(relPath(deskRoot, file)) })
 
     const filePath = await target([track, "_archive", slug, "task.md"])
@@ -2168,6 +2169,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
           expected = head + finished.body
         }
       }
+      /* istanbul ignore else -- see planFailed in archive-links.js. */
       if (linkPlan) expected = relinkedCardText({ plan: linkPlan, text: expected, cardRel: `${track}/_archive/${slug}/task.md`, readable: cardReadable, prepared })
       if (expected !== raw) {
         await prepared.cardWriting(expected)

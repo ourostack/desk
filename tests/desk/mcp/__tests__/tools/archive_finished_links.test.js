@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import { appendFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import { spawnSync } from "node:child_process"
 import { archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
 import { removeTree } from "../_remove_tree.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
@@ -281,6 +282,13 @@ test("#4091: a retry still answers when Git or Desk's own record can't be used",
   const records = path.join(resolveDeskStateDir(),"pending-captures")
   const ours = readdirSync(records).filter(name => name.endsWith(".json") && readFileSync(path.join(records,name),"utf8").includes(f.root))
   assert.ok(ours.length > 0)
+  let refused = 0
+  const spawnGit = (command,args,options) => args.includes("ls-tree") && args.at(-1) === "plan.md"
+    ? (refused++,{status:128,stdout:"",stderr:"fatal: not a tree object"}) : spawnSync(command,args,options)
+  const unread = await retry(f,{spawnGit})
+  assert.equal(unread.status,"already_archived")
+  assert.equal(unread.links,undefined)
+  assert.equal(refused,1)
   // Desk writes a record beside the old one first, so a file already in that place makes the write fail.
   const blocks = ours.map(name => path.join(records,`${name}.${process.pid}.tmp`))
   for (const file of blocks) writeFileSync(file,"")
