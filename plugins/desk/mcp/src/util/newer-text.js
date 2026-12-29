@@ -578,9 +578,12 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
   // The files this save takes out of their place here, and those as the default branch had them when this branch last took it in.
   const gone = [...theirs.keys()].filter((file) => NEWER_TEXT_FILE.test(file) && held.has(file) && !entries.has(file) && !found.includes(file))
   const shared = gone.length === 0 ? null : filesAt(spawnGit, top, git(["merge-base", "HEAD", onto]).out.trim(), gone)
+  // Logs that go where their task went and join one there. They wait until that one holds what the default branch has at its own place.
+  const waiting = new Set()
+  const queue = [...theirs]
   try {
-    for (const [file, main] of theirs) {
-      if (!NEWER_TEXT_FILE.test(file) || main.sha === entries.get(file)?.sha) continue
+    for (const [file, main] of queue) {
+      if (!NEWER_TEXT_FILE.test(file) || main.sha === here.get(file)?.sha) continue
       // Removing what this branch had of it removes nobody's newer text, whatever the branch then committed to it.
       const head = held.get(file)
       if (gone.includes(file) && shared?.get(file)?.sha === main.sha) {
@@ -591,8 +594,8 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
         // Git takes two short logs for one that moved when they share a few lines. When the new one has nothing of the old one, that was only deleted.
         if (!moved.has(file) || (head.sha !== main.sha && !kept)) continue
       }
-      let target = entries.has(file) ? file : moved.get(file)
-      let mine = entries.get(target)
+      let target = here.has(file) ? file : moved.get(file)
+      let mine = here.get(target)
       let bring = null
       const from = remembered(git, file)
       // This save never listed a `found` file, so its absence here isn't a removal, whatever this checkout held before.
@@ -610,15 +613,25 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
           // `entries` has every file staged under `full`, so one that is there and not in `entries` was taken out.
           const covered = full.some((name) => name === "." || home === name || home.startsWith(`${name}/`))
           const had = filesAt(spawnGit, top, "HEAD", [home])?.get(home)
-          const committed = next.has(home) || covered ? undefined : had
-          if (committed) here.set(home, committed)
-          if (!committed && !next.has(home)) {
+          if (!here.has(home) && !covered && had) {
+            here.set(home, had)
+            held.set(home, had)
+            const there = filesAt(spawnGit, top, onto, [home])
+            if (there === null) return { failed: `git ls-tree did not say whether ${home} is on the default branch` }
+            queue.push(...there)
+          }
+          if (!here.has(home)) {
             next.set(home, main)
             continue
           }
           // A log was started at the new place too, so the two are joined.
+          if (!waiting.has(file)) {
+            waiting.add(file)
+            queue.push([file, main])
+            continue
+          }
           target = home
-          mine = next.get(home) ?? committed
+          mine = next.get(home) ?? here.get(home)
           bring = { home, file, had }
         }
       }

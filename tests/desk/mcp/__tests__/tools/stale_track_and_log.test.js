@@ -1353,6 +1353,64 @@ test("a branch's own log text is shown when a log is started afresh where its ta
   assert.throws(() => main("track/result/log.md"))
 })
 
+// Another session's entry in the log at the new place stays, whether this save would have listed that log or not, and whichever log Git lists first.
+for (const [what, there, edits] of [["", "result"], [" and this session added to it", "result", true], [" and sorts first", "alpha"], [" and sorts first and this session added to it", "alpha", true]]) test(`an entry another session added where a task moves stays when that log was committed here${what}`, async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  const place = `track/${there}/log.md`
+  await theirs(place, () => HEADER + entry(1, "Their first entry"))
+  git(mine, "pull", "-q", "--ff-only", "origin", "main")
+  await theirs(place, (text) => text + entry(2, "Their newer entry"))
+  await theirs(LOG, () => HEADER + entry(3, "Their outcome entry"))
+  git(mine, "mv", "track/outcome/task.md", path.posix.join(path.posix.dirname(place), "task.md"))
+  if (edits) appendFileSync(path.join(mine, place), entry(4, "Session entry"))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  for (const words of ["Their first entry", "Their newer entry", "Their outcome entry", ...(edits ? ["Session entry"] : [])]) {
+    assert.equal(count(main(place), words), 1, words)
+    assert.equal(count(readFileSync(path.join(mine, place), "utf8"), words), 1, words)
+  }
+  assert.match(answer.merge_note, /now also holds the entries main had in track\/outcome\/log\.md/u)
+  assert.match(answer.merge_note, /another session had changed it on main/u)
+  assert.throws(() => main(LOG))
+})
+
+test("a save publishes nothing when Git can't say whether main has the log where a task moves", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(OTHER, () => HEADER + entry(1, "Their first entry"))
+  git(mine, "pull", "-q", "--ff-only", "origin", "main")
+  await theirs(OTHER, (text) => text + entry(2, "Their newer entry"))
+  await theirs(LOG, () => HEADER + entry(3, "Their outcome entry"))
+  const before = [LOG, OTHER].map(main)
+  taskMoves(mine)
+  let asked = 0
+  const spawnGit = (command, args, options) => {
+    if (!args.includes("ls-tree") || args.includes("HEAD") || !args.at(-1).endsWith(OTHER)) return spawnSync(command, args, options)
+    asked += 1
+    return { status: null, error: new Error("timed out"), stdout: "", stderr: "" }
+  }
+  const answer = await saveFolder(mine, ["track"], { spawnGit })
+  assert.equal(asked, 1)
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /did not say whether track\/result\/log\.md is on the default branch/u)
+  assert.deepEqual([LOG, OTHER].map(main), before)
+})
+
+test("a branch's own entry where a task moves is shown when main has that log too", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(OTHER, () => HEADER + entry(1, "Their first entry"))
+  git(mine, "pull", "-q", "--ff-only", "origin", "main")
+  await commitOwn(mine, OTHER, (text) => text + entry(2, "Own entry"))
+  await theirs(OTHER, (text) => text + entry(3, "Their newer entry"))
+  await theirs(LOG, () => HEADER + entry(4, "Their outcome entry"))
+  const before = [LOG, OTHER].map(main)
+  taskMoves(mine)
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /added "## 2026-01-02 09:00\\nOwn entry"/u)
+  assert.match(answer.commit.reason, /track\/result\/log\.md/u)
+  assert.deepEqual([LOG, OTHER].map(main), before)
+})
+
 test("a log whose removal is staged where the tool moves its task is not taken for one that is still there", async () => {
   const { mine, theirs, main } = await fixture({ log: null })
   await theirs(LOG, () => HEADER + entry(1, "Their entry"))
