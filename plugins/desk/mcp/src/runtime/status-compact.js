@@ -51,7 +51,7 @@ const STARTUP_RECOVERY_AFTER_MS = 60000
 function recoverySteps(pid) {
   if (!Number.isInteger(pid)) return "Reconnect this session's Desk MCP server to start a fresh attempt, then resend the same refused call. If your host cannot reconnect it, restart that session's Desk server through the host."
   const command = process.platform === "win32" ? `node -e "process.kill(${pid})"` : `kill ${pid}`
-  return `You can: run \`${command}\` in your shell now. It ends only this session's Desk server, and your host stays connected. Then resend the same refused call, which starts a fresh server. If that one stalls too, carry on with your work and resend later. If you have no shell, reconnect this session's Desk MCP server through the host.`
+  return `You can: if desk_status still says Desk is starting, run \`${command}\` in your shell. It ends only this session's Desk server, and your host stays connected. Then resend the same refused call, even if there was no such process left to end: it starts a fresh server. If that one stalls too, carry on with your work and resend later. If you have no shell, reconnect this session's Desk MCP server through the host.`
 }
 
 export function startingStatus(admission) {

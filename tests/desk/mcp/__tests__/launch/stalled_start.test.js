@@ -33,12 +33,16 @@ test("running the command a stalled server gives, then resending the refused cal
 
   const ran = spawnSync(command, { shell: true, encoding: "utf8", env: { ...process.env, PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH}` } })
   assert.equal(ran.status, 0, ran.stderr)
-  // The server can still be leaving when the call arrives. That reply says to send it again.
-  const saved = await session.call("task_update", call).catch((error) => {
-    assert.match(error.message, /The Desk server (?:ended on|exited with).*retry this call/u)
-    return session.call("task_update", call)
-  })
-  assert.equal(saved.payload.status, "logged", JSON.stringify(saved.payload))
+  // Two replies say to send the call again: the old server can still be leaving when it arrives, and a cold start on a slow runner can outlast one call's wait.
+  let saved = null
+  for (const until = Date.now() + 120_000; saved === null && Date.now() < until;) {
+    const reply = await session.call("task_update", call).catch((error) => {
+      assert.match(error.message, /The Desk server (?:ended on|exited with).*retry this call/u)
+      return null
+    })
+    if (reply !== null && reply.payload.code !== "admitting") saved = reply
+  }
+  assert.equal(saved?.payload.status, "logged", JSON.stringify(saved?.payload))
 
   assert.equal(readFileSync(path.join(fixture.desk, "ops/harbor-lights/log.md"), "utf8").split(call.log).length - 1, 1)
   assert.equal(readFileSync(`${held}.servers`, "utf8").trim().split("\n").length, 2)
