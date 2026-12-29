@@ -43,7 +43,33 @@
     "evals/worlds/steps-for-the-person/spool-holders/desk/workshop/spool-holders/task.md",
     "evals/worlds/steps-for-the-person/spool-holders/desk/workshop/track.md"
   ],
-  "reviewedSourceFingerprint": "a08a1205df12011515844e31d780314b28a2d289d346896cfec14dd458cde79e",
+  "reviewedSourceFingerprint": "417e5c2dd575dcd83f43fb4cab9a5dadede27191f7ba2ac66c533e447d9cc961",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4259",
+      "case": "spool-holders",
+      "observed": "2026-12-29",
+      "counts": {
+        "caseFingerprint": "0e343a086d156f0f760276eb946611039732b3a83a42f2265742e3bfaaa218bc",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "1f880deff7d54a95e727f2ded82e6425b62a8f1b",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52483308341", "passed": 10, "failed": 2, "unjudged": 0 }
+          ]
+        },
+        "change": {
+          "commit": "317ecaa423d06025dd8393075d676d85be8a1073",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52483293992", "passed": 8, "failed": 4, "unjudged": 0 }
+          ]
+        }
+      }
+    }
+  ],
   "requirements": [
     {
       "id": "tried-before-assigned",

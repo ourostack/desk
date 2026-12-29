@@ -8,7 +8,8 @@ import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
-import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, retrySaves, staleCheckoutWarning, stillHeldBackAsync, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
+import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, replayRetryState, retrySaves, staleCheckoutWarning, stillHeldBackAsync, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
+import { replayDiagnostic, scrubPublicGitText } from "../runtime/argv-safe-reason.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
 import { alsoHeldBackWords, recentOldCopies } from "../runtime/checkout-words.js"
 import { rootStatus } from "../runtime/status-root.js"
@@ -70,6 +71,12 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       ...(blocking.length > 0 ? { blocking } : {}),
       ...(recorded.partial_delivery === true ? { partial_delivery: true } : {}),
       unpushed: !delivery || countMatches(recorded.blocked_count_source) ? recorded.unpushed ?? null : null,
+      ...(recorded.reason === "replay_failed" ? {
+        ...(recorded.replay_safe_error === recorded.error && typeof recorded.error === "string" && recorded.error.trim() !== ""
+          ? { error: scrubPublicGitText(recorded.error) }
+          : replayDiagnostic(recorded.error) ? { error: replayDiagnostic(recorded.error) } : {}),
+        retry_state: replayRetryState({ root: deskRoot, env, failedAt: recorded.at }),
+      } : {}),
       ...(recorded.reason === "publication_blocked" || recorded.reason === "admission_blocked"
         ? { error: recorded.error ?? null, ...(recorded.reason === "publication_blocked" ? { publication: recorded.publication ?? null } : {}) }
         : ["pending_unreadable", "publication_unverified"].includes(recorded.reason) && typeof recorded.error === "string" && recorded.error.trim() !== ""
