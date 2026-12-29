@@ -1,1 +1,0 @@
-After a worker's assignment lands or is deliberately dropped, [its coordinator](skills/coordinating-lanes/SKILL.md#close-a-worker-on-delivery) checks whether it can archive the session. It keeps the worker and says why if work, a file or another session could be left behind. Each work wake also covers up to two older workers, without a new timer.
