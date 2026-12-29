@@ -161,7 +161,7 @@ test("a move that can't store the text it wrote says so and commits nothing", as
   assert.equal(git(root, ["rev-parse", "HEAD"]), head)
 })
 
-// Undoing it would throw away one of the two texts, so the move stays, uncommitted, as after any other failed commit.
+// Undoing it would throw away one of the two texts, so the move stays, uncommitted, and the reply says to read back before anything is committed again.
 test("a move somebody has since written in isn't undone, and the committed line stays", async () => {
   const { root } = await desk()
   const result = await OPERATIONS["a task move"].run(root, racing(written, () => {
@@ -172,7 +172,7 @@ test("a move somebody has since written in isn't undone, and the committed line 
     git(root, ["update-ref", "HEAD", git(root, ["commit-tree", git(root, ["write-tree"], { env }), "-p", "HEAD", "-m", "Theirs"])])
     appendFileSync(path.join(root, "to/moved/task.md"), "\nDRAFT\n")
   }))
-  assert.equal(result.status, "commit_failed")
+  assert.equal(result.status, "commit_unknown")
   assert.match(result.commit.reason, /another commit changed these paths first/u)
   assert.match(committed(root, "from/job/log.md"), /THEIRS/u)
   assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /DRAFT/u)
