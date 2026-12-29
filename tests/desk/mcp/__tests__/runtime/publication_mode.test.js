@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { sharedWrite } from "../../../../../plugins/desk/mcp/src/tools/shared-write.js"
-import { applyPublicationMode, publicationArgs, publicationDeferred, PUBLICATION_ENV, withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
-import { pushesHeld, setPushHold } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
+import { applyPublicationMode, liftHoldHint, publicationArgs, publicationDeferred, PUBLICATION_ENV, withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
+import { pushesHeld, pushHoldLine, setPushHold } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { schedulePush } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { parseArgs } from "../../../../../plugins/desk/mcp/index.js"
 import { runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
@@ -105,7 +105,12 @@ test("a session's hold defers its own pushes, for a new server of the same sessi
   const session = (id) => ({ XDG_STATE_HOME, COPILOT_AGENT_SESSION_ID: id })
   const started = []
   const push = (env) => schedulePush({ root: "/made-up/desk", env, spawnWorker: () => started.push(env.COPILOT_AGENT_SESSION_ID) })
-  setPushHold(session("told-not-to"), true)
+  const told = session("told-not-to")
+  assert.equal(liftHoldHint(told), "")
+  assert.match(pushHoldLine(told), /`hold_pushes: true` before your first Desk write/u)
+  setPushHold(told, true)
+  for (const line of [liftHoldHint(told), pushHoldLine(told)]) assert.match(line, /This session holds .*`hold_pushes: false`/u)
+  assert.equal(liftHoldHint({ ...told, [PUBLICATION_ENV]: "deferred" }), "", "the launcher's choice isn't the session's to undo")
   assert.equal(push(session("told-not-to")), "deferred")
   push(session("ordinary"))
   assert.deepEqual(started, ["ordinary"])

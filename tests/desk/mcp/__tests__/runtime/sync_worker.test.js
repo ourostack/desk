@@ -1145,6 +1145,10 @@ test("a hold started after a save keeps the worker already waiting from pushing,
   await writeAndCommit(root, "card.md", "card\n", "card")
   const held = await runPushWorker({ root, env, clock: { ...instantClock, sleep: async () => setPushHold(env, true) } })
   assert.deepEqual(held, { result: "skipped", reason: "pushes_held" })
+  let said = ""
+  const out = { write: (text) => { said += text } }
+  await runSyncPushCli({ argv: ["--root", root], env, io: { stdout: out, stderr: out }, runWorker: async () => held })
+  assert.match(said, /skipped: this session holds Desk's pushes until desk_doctor is called with `hold_pushes: false`; nothing was pushed/u)
   assert.equal(originCommitCount(origin), 1)
   setPushHold(env, false)
   assert.equal((await runPushWorker({ root, env, clock: instantClock })).result, "ok")
