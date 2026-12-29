@@ -3,7 +3,7 @@
 import { test, after } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFile, execFileSync } from "node:child_process"
-import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -683,6 +683,30 @@ test("a card that writes the folder from the home folder has a say", async () =>
   // Windows sets no HOME.
   const { HOME: _, ...homeless } = process.env
   assert.deepEqual((await unpushedWork(cards(`Do not push ${dir} yet.`), { ...BUDGET, env: homeless }))[0].read_first, { cards: ["t/other"], lines: 1 })
+})
+
+test("a hold counts however its card writes the folder, and a folder's own name is never a hold", async () => {
+  const { dir } = clone()
+  const base = path.dirname(dir)
+  const linked = path.join(scratch, "linked home")
+  symlinkSync(base, linked, "junction")
+  const first = async (text, { HOME = base, at = dir } = {}) => (await unpushedWork([{ name: "t/fix", slug: "fix", body: body([at]) }, { name: "t/other", slug: "other", body: text }], { ...BUDGET, env: { ...process.env, HOME } }))[0].read_first
+  const held = { cards: ["t/other"], lines: 1 }
+  const slashes = dir.replaceAll(path.sep, "/")
+  for (const written of [dir, slashes, dir.toUpperCase(), "~/work tree", `~${path.sep}work tree`, `_${dir}_`, `**${slashes}**`]) {
+    assert.deepEqual(await first(`Do not push ${written}.`), held, written)
+    assert.equal(await first(`Do not push ${written.replace(/[_*]+$/u, "")}_two.`), undefined, `${written}_two`)
+  }
+  for (const HOME of [`${base}${path.sep}`, base.toUpperCase(), linked, path.join(scratch, "no such home")]) {
+    assert.deepEqual(await first("Do not push ~/work tree."), held)
+    const found = await first("Do not push ~/work tree.", { HOME })
+    assert.deepEqual(found, HOME.endsWith("no such home") ? undefined : held, HOME)
+  }
+  const named = path.join(base, "push-fix")
+  git(dir, "worktree", "add", "-q", "-b", "named", named, "main")
+  commit(named, "named")
+  assert.equal(await first("Look at ~/push-fix.", { at: named }), undefined)
+  assert.deepEqual(await first("Look at ~/push-fix. Do not push.", { at: named }), held)
 })
 
 test("a held folder that answers after the time is up changes nothing, and its card is still read first", async () => {
