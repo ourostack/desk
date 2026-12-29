@@ -499,10 +499,11 @@ async function archivedTask(git, srcDir, archiveDir) {
   }
   const exact = value => /T\d\d:\d\d:\d\d/u.test(value) && !/T00:00:00(?:\.0+)?Z?$/u.test(value)
   const traces = began.filter(stood)
+  // The commit that last took the old card out, with the ones before it.
+  const cardGone = () => readGit(git.root, ["log", "-m", "--format=%H %P", "--full-history", "--diff-filter=D", git.head, "--", `${source}/task.md`], git.spawnGit).split("\n")[0].split(" ")
   // The commit that saved the archived card took the old one out and left the rest of the task there as it was.
   const cardSaved = () => {
-    const [line] = readGit(git.root, ["log", "-m", "--format=%H %P", "--full-history", "--diff-filter=D", git.head, "--", `${source}/task.md`], git.spawnGit).split("\n")
-    const [commit, ...parents] = line.split(" ")
+    const [commit, ...parents] = cardGone()
     if (!stood(commit) || headEntries({ ...git, head: commit }, file).length === 0) return false
     const before = parents.flatMap(head => headEntries({ ...git, head }, srcDir))
     return headEntries({ ...git, head: commit }, srcDir).every(entry => before.some(other => other.path === entry.path && same(other, entry)))
@@ -520,7 +521,7 @@ async function archivedTask(git, srcDir, archiveDir) {
   }
   const task = traces.some(itsCard) ? "same" : traces.length ? "unknown" : known && old !== archived ? "different" : known && exact(was) && exact(now) ? "same" : "unknown"
   return { task: task === "unknown" && await wholeHere() ? "same" : task, asked: async () => {
-    const live = path.join(srcDir, "task.md"), here = (await present(live))?.isFile() ? await fs.readFile(live, "utf8") : texts[0]
+    const live = path.join(srcDir, "task.md"), here = (await present(live))?.isFile() ? await fs.readFile(live, "utf8") : texts[0] ?? cardGone().slice(1).map(commit => textAt(commit, "task.md")).find(Boolean)
     return readGit(git.root, ["hash-object", "-w", "--stdin"], git.spawnGit, [here, texts[1]].join("\0").replaceAll("\r\n", "\n")).trim()
   } }
 }
