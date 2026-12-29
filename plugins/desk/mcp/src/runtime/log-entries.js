@@ -677,12 +677,19 @@ export function entriesAt(git, head, paths) {
  * stored with other line endings than they would write keeps its bytes. Null when neither holds, or Git failed: then nothing may be committed.
  */
 export function writeLogBlob(git, file, entry, base, texts) {
-  const added = texts.join("")
+  // Somebody else began this log too. It keeps one heading, at the top: Desk's, with whatever else they wrote under theirs.
+  const heading = entry === null ? undefined : texts.find((text) => HEADER.test(text))
+  const added = texts.filter((text) => text !== heading).join("")
+  const headed = (text) => {
+    if (heading === undefined) return text
+    const [first] = text.split(/\r?\n/u, 1)
+    return `${heading}\n${text.slice(heading.startsWith(`${first}\n`) ? first.length : 0).replace(/^[\r\n]+/u, "")}`
+  }
   const write = (content, ...options) => git(["hash-object", ...options, "--stdin"], content)?.trim() ?? null
   if (entry === null) return write(added, "-w", "--path", file)
-  if (write(base, "--path", file) === entry.sha) return write(base + added, "-w", "--path", file)
+  if (write(base, "--path", file) === entry.sha) return write(headed(base) + added, "-w", "--path", file)
   const stored = git(["cat-file", "blob", entry.sha])
-  return stored !== null && lf(stored) === lf(base) ? write(stored + added, "-w") : null
+  return stored !== null && lf(stored) === lf(base) ? write(headed(stored) + added, "-w") : null
 }
 
 const HEADER = /^# Log: .+\n\nAppend-only record for this task, oldest first: .+\n/u

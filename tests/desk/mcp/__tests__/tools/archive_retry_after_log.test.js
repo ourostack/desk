@@ -260,7 +260,7 @@ async function onBranch(f,{own = false,main = false} = {}) {
   git(other,"config","user.name","Other")
   git(other,"config","user.email","other@example.invalid")
   // Another machine writes to the task where it still is there.
-  return change => { change(other); git(other,"add","-A"); git(other,"commit","-qm","other machine"); git(other,"push","-q") }
+  return change => { git(other,"pull","-q","--ff-only"); change(other); git(other,"add","-A"); git(other,"commit","-qm","other machine"); git(other,"push","-q") }
 }
 const otherEntry = other => appendFileSync(path.join(other,source,"log.md"),"\n## 2026-02-02 00:00\n\nother machine\n")
 
