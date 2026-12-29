@@ -170,6 +170,17 @@ test("account names that resemble network errors do not hide a verified route", 
   }
 })
 
+test("a signalled gh or an empty success is not proof of logout or a usable token", async () => {
+  const interrupted = await chooseAccount({ store: STORE, runner: async () => ({ code: null, stderr: "You are not logged into any GitHub hosts." }) })
+  assert.equal(interrupted.result, "unexpected")
+  const gh = fakeGh({ accounts: [{ login: "example", active: true }], repos: { example: PUBLIC_PUSH } })
+  const runner = (args, options) => args[1] === "token" ? { code: 0 } : gh.runner(args, options)
+  const result = await chooseAccount({ store: STORE, runner })
+  assert.equal(result.result, "account_unverified")
+  assert.deepEqual(result.accounts, [{ account: "example", reason: "auth_failed" }])
+  assert.ok(!gh.calls.some(({ args }) => args[0] === "api"))
+})
+
 test("an interrupted account search retains a refused token from an earlier request", async () => {
   for (const [status, result] of [[429, "rate_limited"], [500, "unexpected"], [0, "deadline"]]) {
     let time = 0

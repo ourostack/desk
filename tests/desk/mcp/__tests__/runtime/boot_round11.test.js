@@ -147,7 +147,7 @@ test("pushRoute states what Desk found for the active account, and claims nothin
   const found = (reason) => pushRoute(entry({ account: "arimendelow_microsoft", reason }))
   assert.equal(found(undefined), "push as arimendelow via fork arimendelow/claude-code. The active gh account is arimendelow_microsoft; Desk routes this repo's pushes through the fork and did not check that account's own access.")
   assert.match(found("store_not_visible"), /and its own access check could not see the repository\.$/u)
-  assert.match(found("auth_failed"), /its own access check could not read a token\.$/u)
+  assert.match(found("auth_failed"), /its own access check got no token from gh, so it never reached GitHub\.$/u)
   assert.match(found("token_refused"), /sent a token that GitHub refused \(HTTP 401\)\.$/u)
   assert.match(found("forking_disabled"), /found forking disabled\.$/u)
   assert.match(found("managed_account"), /found a managed account\.$/u)

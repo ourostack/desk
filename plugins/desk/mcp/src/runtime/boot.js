@@ -298,7 +298,7 @@ function evaluateAuth(result, problem) {
   if (problem === "gh_missing") return { ok: false, reason: problem, detail: "the `gh` binary was not found on PATH" }
   if (problem === "signed_out") return { ok: false, reason: "auth_stale", detail: "gh reports no signed-in account" }
   const why = { deadline: "timed out", rate_limited: "rate limited", access_denied: "GitHub denied the request (HTTP 403)", offline: "network error" }[problem]
-    ?? (ghReportedAuthFailure(result) ? "gh could not confirm a usable token" : "unrecognised gh error")
+    ?? (ghReportedAuthFailure(result) ? "gh reported a login problem without confirming it sent a token" : "gh auth status gave no clear reason")
   return { ok: false, reason: "auth_unverified", soft: true, why }
 }
 
@@ -346,7 +346,7 @@ export async function checkAuth(ghAuth, { timeoutMs = 8000, sleep = sleepFor, ba
     status = await ghAuth(["auth", "status", "--hostname", "github.com"], { timeoutMs: Math.max(1, timeoutMs - offlineMs - onlineMs - backoffMs) })
     problem = ghStatusProblem(status)
   }
-  if (await keychain && possibleKeychain.has(problem)) return { ok: false, reason: "auth_keychain", soft: true, why: "gh could not read a token and the login keychain may be locked or unresponsive" }
+  if (await keychain && possibleKeychain.has(problem)) return { ok: false, reason: "auth_keychain", soft: true, why: "gh returned no token and the login keychain check did not succeed. The keychain may be locked or unresponsive" }
   return evaluateAuth(status, problem)
 }
 
@@ -1021,7 +1021,7 @@ function notePushAccounts(pushAccounts, degraded, pending) {
   }
   const warnings = new Set()
   for (const { account, reason } of pushAccounts.flatMap((entry) => entry.accounts ?? [])) {
-    if (reason === "auth_failed") warnings.add(`auth: gh could not read a token for ${account}. Check the credential store on this machine.`)
+    if (reason === "auth_failed") warnings.add(`auth: gh returned no token for ${account}, so Desk never sent the access check to GitHub. Check the credential store on this machine.`)
     if (reason === "token_refused") warnings.add(`auth: GitHub refused the token for ${account} (HTTP 401). Check which credential source gh used.`)
   }
   pending.push(...warnings)

@@ -156,8 +156,8 @@ function stepLines(task) {
 // What Desk's own access check found for the active account, in words that claim nothing the check did not show.
 const ACCESS_FINDINGS = {
   store_not_visible: "could not see the repository",
-  auth_failed: "could not read a token",
-  auth_unverified: "could not verify the sign-in, so push access was not checked",
+  auth_failed: "got no token from gh, so it never reached GitHub",
+  auth_unverified: "stopped before checking push access because gh reported a login problem",
   token_refused: "sent a token that GitHub refused (HTTP 401)",
   forking_disabled: "found forking disabled",
   managed_account: "found a managed account",
