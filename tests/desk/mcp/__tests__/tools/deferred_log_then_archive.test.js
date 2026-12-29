@@ -507,18 +507,31 @@ for (const [what, staged] of [["text that Desk's entry repeats", "# Log\n\nseed\
   })
 }
 
-for (const grown of ["", `\n${Array.from({ length: 60 }, (_, i) => `Line ${i} of what came later.`).join("\n")}\n`]) test(`a new task that takes a moved task's name can be moved, and both logs are kept${grown && ", also when the moved log grew"}`, async () => {
-  const { root } = await fixture()
-  await draftLog(root)
+for (const [what, change] of [
+  ["", (text) => text],
+  [", also when the moved log grew", (text) => `${text}\n${Array.from({ length: 60 }, (_, i) => `Line ${i} of what came later.`).join("\n")}\n`],
+  [", also when a line of the moved log was corrected", (text) => text.replace("second", "corrected")],
+  [", also when the moved log says nothing", () => "# Log\n"],
+  [", also when the moved log went where another one was", (text) => text],
+]) test(`a new task that takes a moved task's name can be moved, and both logs are kept${what}`, async () => {
+  const { root } = await fixture(["half"])
+  const { log } = await draftLog(root)
+  const empty = what.endsWith("says nothing")
+  await fs.writeFile(log, empty ? "# Log\n" : "# Log\n\nseed\n\nsecond\n")
+  if (what.endsWith("another one was")) await fs.writeFile(path.join(root, "track/half/log.md"), "# Log\n\nhalf\n")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Logs"])
+  git(root, ["mv", "track/half", "track/third"])
   git(root, ["mv", "track/existing", "track/half"])
-  appendFileSync(path.join(root, "track/half/log.md"), grown)
+  const moved = path.join(root, "track/half/log.md")
+  await fs.writeFile(moved, change(readFileSync(moved, "utf8")))
   await fs.mkdir(path.join(root, "track/existing"))
   await fs.writeFile(path.join(root, "track/existing/task.md"), CARD.replace("# Existing work", "# New work"))
   git(root, ["add", "."])
   await update(root, { log: "New task's entry." }, ordinaryEnv)
   await moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed", allow_dirty: true }, schedulePush() {}, env: ordinaryEnv })
   assert.match(readFileSync(path.join(root, "track/renamed/log.md"), "utf8"), /New task's entry/u)
-  assert.match(git(root, ["show", ":track/half/log.md"]), /seed/u)
+  assert.match(git(root, ["show", ":track/half/log.md"]), empty ? /^# Log$/u : /seed/u)
 })
 
 test("a move keeps a log out of Git when a similar new log is staged", async () => {

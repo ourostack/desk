@@ -305,13 +305,14 @@ export function stagedOnlyState(root, rel, spawnGit) {
     let [was, head] = [file, read("HEAD", file)]
     const git = logGit(top, spawnGit)
     if (staged === null) {
-      const [unmerged, added] = [["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", file], ["diff", "--cached", "--no-renames", "--diff-filter=A", "--name-only", "-z"]].map((args) => git(args))
-      if (unmerged === null || added === null) return null
+      const [unmerged, changed] = [["--literal-pathspecs", "ls-files", "--unmerged", "-z", "--", file], ["diff", "--cached", "--no-renames", "--diff-filter=AM", "--name-only", "-z"]].map((args) => git(args))
+      if (unmerged === null || changed === null) return null
       if (unmerged !== "") return "conflict"
       if (head === null || disk === null) return false
-      // One that a staged move took from here is safe where it went, and the file here is a new log. Desk rewrites the title when it moves one.
-      const lines = (text) => text.split("\n").filter((line) => line !== "" && !line.startsWith("# Log: "))
-      return !utf8Paths(added).some((log) => path.posix.basename(log) === "log.md" && inOrder(lines(head), lines(read("", log))))
+      // One that a staged move took from here is safe where it went, and the file here is a new log. It may have been edited there, so one line that isn't in every log is enough.
+      const lines = (text) => text.split("\n").filter((line) => line !== "" && !/^(?:# Log|Append-only)/u.test(line))
+      const was = lines(head)
+      return !utf8Paths(changed).some((log) => path.posix.basename(log) === "log.md" && (was.length === 0 || lines(read("", log)).some((line) => was.includes(line))))
     }
     const other = otherTextState(root, rel, spawnGit, { staged: true })
     if (other !== true) return other
