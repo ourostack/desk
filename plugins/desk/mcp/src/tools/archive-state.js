@@ -455,7 +455,8 @@ async function movedFrom(git, { source, effectiveRoot, srcDir, archiveDir }) {
  * Beside Desk's trace of an archive that never finished it is the same task when the card at the old place is still the one that archive began with, by
  * its date or by its words, unless the old folder has been gone from Git in between: then somebody finished that archive by hand, and can have used the
  * name again. Any other card there can be a corrected one or another task's, so somebody is asked.
- * It is also the same when the old folder is gone from the disk and the archived one has every file of it exactly as committed: nothing can be lost then.
+ * It is also the same when the old folder is gone from the disk and the archived one has every file of it exactly as
+ * committed, or the commit has no card there any more: nothing can be lost then.
  * Otherwise the date tells. Desk stamps a card's `created` to the second, and an archive never changes it. An older card can have only the day, which two
  * tasks can share, as they can share every word.
  */
@@ -487,11 +488,15 @@ async function archivedTask(git, srcDir, archiveDir) {
   const traces = began.filter(stood)
   const wholeHere = async () => {
     if (await present(srcDir)) return false
-    for (const entry of headEntries(git, srcDir)) {
+    // Once the card was saved out of the old place, whatever is left there belongs to the archived card.
+    if (!held) return texts[1] !== undefined
+    // A lost card is asked for by name later, so it doesn't count here as long as something else shows the task.
+    const entries = headEntries(git, srcDir).filter(entry => texts[1] !== undefined || entry.path !== held.path)
+    for (const entry of entries) {
       const file = path.join(archiveDir, entry.path.slice(source.length + 1)), stat = await present(file), kind = stat?.isSymbolicLink() ? "link" : "file"
       if (!stat || (kind === "file" && !stat.isFile()) || blobHash(git, path.join(srcDir, path.relative(archiveDir, file)), await readPayload(file, kind), entry.mode) !== entry.sha) return false
     }
-    return true
+    return entries.length > 0
   }
   const task = traces.some(itsCard) ? "same" : traces.length ? "unknown" : known && old !== archived ? "different" : known && exact(was) && exact(now) ? "same" : "unknown"
   return { task: task === "unknown" && await wholeHere() ? "same" : task, asked: async () => {
