@@ -343,7 +343,7 @@
       "id": "hook:desk claude PreToolUse claude-tool-list.cjs",
       "group": "desk-tool-call-hooks",
       "when": "A resumed Claude Code session reads Desk's current tool list, which session start pointed it to: lets Read open that list without asking",
-      "effect": "read",
+      "effect": "write",
       "errors": [
         {
           "code": "not-desk-list",

@@ -140,8 +140,9 @@ function readAnswer(env, file_path, tool_name = "Read") {
 
 test("a resumed session is given the lines of each changed tool, and Read opens that list without asking and nothing else", () => {
   const run = scratch()
-  const wordier = FRONT_DOOR_TOOLS.map(tool => tool.name === "task_update" ? { ...tool, description: "x".repeat(2000) } : tool)
-  sessionStart(withTools(run, wordier), "startup")
+  // `task_update` gets new inputs too long to print whole, so the message names the lines instead.
+  const earlier = FRONT_DOOR_TOOLS.map(tool => tool.name === "task_update" ? { ...tool, inputSchema: { ...tool.inputSchema, properties: {} } } : tool)
+  sessionStart(withTools(run, earlier), "startup")
   for (const text of [sessionStart(run.env, "resume"), sessionStart(run.env, "resume", "another-session")]) {
     const file = currentList(run.env, text)
     const [, from, to] = text.slice(0, 2000).match(/task_update (?:\(lines )?(\d+)-(\d+)/u)
