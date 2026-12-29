@@ -384,8 +384,8 @@ const isAncestor = (git, old, commit) => runGit(git.root, ["merge-base", "--is-a
 // the old folder is in the archived one, or was named to the person who then archived again, and as "-next" the one a retry was taking in when it stopped.
 // "-done" lists the files that retry had finished: they can have been edited since, so they aren't joined again.
 // They outlive Desk's own record of the archive.
-// "base" is what `movedFrom` found, kept because every file taken in makes the archived folder look more like a later commit.
-const TOOK = ["base", ...["main", "head"].flatMap(side => [side, `${side}-next`, `${side}-done`])]
+// "base" is the commit the archive moved the folder from, or what `movedFrom` found: every file taken in makes the archived folder look more like a later
+// commit. "asked" says that somebody was asked whether the two folders hold the same task.
 const tookRefs = source => `refs/worktree/desk-archive-took/${createHash("sha1").update(source).digest("hex")}`
 const tookRef = (source, side) => `${tookRefs(source)}/${side}`
 const commitAt = (git, name) => `${runGit(git.root, ["rev-parse", "--verify", "-q", name], git.spawnGit).stdout}`.trim()
@@ -397,12 +397,14 @@ const begunCommits = (git, source) => ["main", "head"].map(side => ["next", "don
 function forgetTook(git, source) {
   const { dir } = checkoutOf(git.root)
   if (![tookRefs(source), "reftable"].some(name => existsSync(path.join(dir, name)))) return
-  for (const side of TOOK.filter(name => commitAt(git, tookRef(source, name)))) runGit(git.root, ["update-ref", "-d", tookRef(source, side)], git.spawnGit)
+  const kept = `${runGit(git.root, ["for-each-ref", "--format=%(refname)", tookRefs(source)], git.spawnGit).stdout ?? ""}`.split("\n").filter(Boolean)
+  for (const name of kept) runGit(git.root, ["update-ref", "-d", name], git.spawnGit)
 }
+const keepRef = (git, source, name, commit) => runGit(git.root, ["update-ref", tookRef(source, name), commit], git.spawnGit)
 const same = (one, other) => one?.sha === other?.sha && one?.mode === other?.mode
 /**
- * The commit a stopped archive moved the folder from, when Desk's own record of that is lost: the one whose files are nearest to the archived ones, counted in
- * lines, and the oldest of several as near, because a base that is too new would leave out what somebody did in between. Undefined when Git never had the folder.
+ * The commit a stopped archive moved the folder from, when Desk's own record of that is lost: the one kept in this checkout as it began, or, for an archive
+ * begun by hand or by an earlier Desk, the one whose files are nearest to the archived ones, counted in lines, and the oldest of several as near, because a base that is too new would leave out what somebody did in between. Undefined when Git never had the folder.
  */
 async function movedFrom(git, { source, effectiveRoot, srcDir, archiveDir }) {
   const kept = commitAt(git, tookRef(source, "base"))
@@ -439,12 +441,14 @@ async function movedFrom(git, { source, effectiveRoot, srcDir, archiveDir }) {
     for (const name of new Set([...here.keys(), ...files.keys()])) distance += apart(name, files.get(name))
     if (distance <= least) [nearest, least] = [commit, distance]
   }
-  if (nearest) runGit(git.root, ["update-ref", tookRef(source, "base"), nearest], git.spawnGit)
+  if (nearest) keepRef(git, source, "base", nearest)
   return nearest
 }
 /**
- * Whether the archived folder is the task that the last commit still has at its old place: "same", "different", or "unknown" when the two cards can't tell.
- * Desk stamps a card's `created` to the second and an archive never changes it. An older card can have only the day, which two tasks can share.
+ * Whether the archived folder is the task that the last commit still has at its old place: "same", "different", or "unknown" when nothing tells.
+ * Desk stamps a card's `created` to the second and an archive never changes it, so two cards that differ are two tasks, even beside a trace of an archive
+ * that never finished: somebody can have finished that one by hand, and used the name again. An older card can have only the day, which two tasks can
+ * share. Then Desk's trace of the archive counts.
  */
 async function archivedTask(git, srcDir, archiveDir) {
   const created = text => {
@@ -458,9 +462,10 @@ async function archivedTask(git, srcDir, archiveDir) {
   const [held] = git.head ? headEntries(git, path.join(srcDir, "task.md")) : [], file = path.join(archiveDir, "task.md")
   const [was, now] = [held && created(`${blobBytes(git, held.sha)}`), (await present(file))?.isFile() ? created(await fs.readFile(file, "utf8")) : null]
   const [old, archived] = [was, now].map(value => Date.parse(value ?? ""))
-  if (Number.isNaN(old) || Number.isNaN(archived)) return "unknown"
-  if (old !== archived) return "different"
-  return [was, now].every(value => /T\d\d:\d\d:\d\d/u.test(value) && !/T00:00:00(?:\.0+)?Z?$/u.test(value)) ? "same" : "unknown"
+  const known = !Number.isNaN(old) && !Number.isNaN(archived), source = gitPath(git, srcDir)
+  if (known && old !== archived) return "different"
+  if (stoppedRecords(git, source, gitPath(git, archiveDir)).length > 0 || tookCommits(git, source).length > 0 || commitAt(git, tookRef(source, "base"))) return "same"
+  return known && [was, now].every(value => /T\d\d:\d\d:\d\d/u.test(value) && !/T00:00:00(?:\.0+)?Z?$/u.test(value)) ? "same" : "unknown"
 }
 /**
  * The task's files in `commit` by name: `old` as somebody last had them in the old folder, and `archived` as they stand at the new place once the old
@@ -507,8 +512,13 @@ export async function takeInOldFolder({ effectiveRoot, deskRoot = effectiveRoot,
   // What another machine has pushed since is only seen once it is fetched. Without an answer the archive goes by what is here, and publishing it asks again.
   if (target !== null) spawnGit("git", ["-C", git.root, "fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${target}:${onto}`], { windowsHide: true, encoding: "utf8", timeout: 30000 })
   const [record] = stoppedRecords(git, source, destination)
-  if (!record && await archivedTask(git, srcDir, archiveDir) === "different")
-    throw Object.assign(new Error(`task_archive: Copy ${JSON.stringify(relative(deskRoot, srcDir))} back from the last commit under another name, save both paths with desk_save, then archive it under that name: its folder is gone from the disk, and ${JSON.stringify(relative(deskRoot, archiveDir))} holds a different task; nothing was changed`), { code: "task_archive_archive_holds_a_different_task" })
+  const task = await archivedTask(git, srcDir, archiveDir), [here, there] = [srcDir, archiveDir].map(folder => JSON.stringify(relative(deskRoot, folder)))
+  if (task === "different")
+    throw Object.assign(new Error(`task_archive: Copy ${here} back from the last commit under another name, save both paths with desk_save, then archive it under that name: its folder is gone from the disk, and ${there} holds a different task; nothing was changed`), { code: "task_archive_archive_holds_a_different_task" })
+  if (task === "unknown" && !commitAt(git, tookRef(source, "asked"))) {
+    keepRef(git, source, "asked", git.head)
+    throw Object.assign(new Error(`task_archive: Check whether ${here} in the last commit and ${there} hold the same task: their cards can't show it, and ${here} is gone from the disk. If they do, an earlier archive stopped halfway: run it again, and it is finished. If they don't, copy ${here} back from the last commit under another name, save both paths with desk_save, then archive it under that name; nothing was changed`), { code: "task_archive_archive_may_hold_a_different_task" })
+  }
   await knowLog(git, { record, took, onto, archiveDir })
   const context = { record, took, onto, effectiveRoot, srcDir, archiveDir }
   const base = record?.before ?? await movedFrom(git, { source, effectiveRoot, srcDir, archiveDir })
@@ -604,10 +614,11 @@ async function fileHere(git, item, { record, took, onto, archiveDir }) {
   if (!stat && !await standsInTheWay(archiveDir, file)) return { ...item, file, key, wrote, waits: Boolean(before && now) }
   // Something else stands there now, such as a folder.
   if (!stat || (kind === "file" && !stat.isFile())) return { ...item, file, key, wrote, waits: false }
-  const bytes = await readPayload(file, kind), here = { mode: gitMode({ kind, mode: Number(stat.mode & 0o777n) }, before ?? now, git), path: key }
-  here.sha = blobHash(git, file, bytes, here.mode)
-  const versions = [...known.map(files => files.get(name)), ...[git.head, onto].filter(Boolean).flatMap(head => headEntries({ ...git, head }, file))]
-  const saved = versions.some(entry => same(entry, here)) || wrote(here)
+  const bytes = await readPayload(file, kind), versions = [...known.map(files => files.get(name)), ...[git.head, onto].filter(Boolean).flatMap(head => headEntries({ ...git, head }, file))]
+  const held = entry => versions.some(version => same(version, entry)) || wrote(entry)
+  // Where the disk can't show a link or a mode, the file counts as the one it was, or as the one it has become.
+  const kinds = [before ?? now, now ?? before].map(previous => gitMode({ kind, mode: Number(stat.mode & 0o777n) }, previous, git)).map(mode => ({ mode, sha: blobHash(git, file, bytes, mode), path: key }))
+  const here = kinds.find(held) ?? kinds[0], saved = held(here)
   // Git ignores one like this here, so nobody can be asked to save it.
   const blocked = !saved && !versions.slice(known.length).length && runGit(git.root, ["check-ignore", "-q", "--", key], git.spawnGit).status === 0
   return { ...item, file, key, wrote, stat, kind, bytes, here, blocked, waits: !saved && !blocked }
@@ -789,7 +800,7 @@ export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnG
 }
 /**
  * Takes away an old folder that came back after a stopped archive moved it, when it holds nothing but what is committed: Git writes it again whenever the
- * checkout takes in a change somebody made there. Goes by Desk's trace of that archive, or else by the two cards. Throws, naming what to do, when the folder
+ * checkout takes in a change somebody made there. Throws, naming what to do, when the folder
  * holds something else, or when the archived task isn't this one or may not be. Without Git it does nothing.
  */
 export async function clearReturnedFolder({ effectiveRoot, deskRoot = effectiveRoot, srcDir, archiveDir, spawnGit }) {
@@ -797,11 +808,13 @@ export async function clearReturnedFolder({ effectiveRoot, deskRoot = effectiveR
   const checkout = git && checkoutOf(git.root), source = git && gitPath(git, srcDir)
   if (!checkout) return
   const [here, there] = [srcDir, archiveDir].map(folder => JSON.stringify(relative(deskRoot, folder)))
-  const task = stoppedRecords(git, source, gitPath(git, archiveDir)).length + tookCommits(git, source).length > 0 ? "same" : await archivedTask(git, srcDir, archiveDir)
+  const task = await archivedTask(git, srcDir, archiveDir)
   if (task === "different")
     throw Object.assign(new Error(`task_archive: Move ${here} to another name, save both paths with desk_save, then archive it under that name: ${there} already holds a different task; nothing was changed`), { code: "task_archive_archive_holds_a_different_task" })
-  if (task === "unknown")
+  if (task === "unknown") {
+    keepRef(git, source, "asked", git.head)
     throw Object.assign(new Error(`task_archive: Check whether ${here} and ${there} hold the same task: their cards can't show it. If they do, an earlier archive stopped halfway: save ${here} with desk_save, delete that folder from the disk, then run it again, and what was saved there is taken in. If they don't, move ${here} to another name, save both paths with desk_save, then archive it under that name; nothing was changed`), { code: "task_archive_archive_may_hold_a_different_task" })
+  }
   const kept = clearOldFolder(checkout, source, spawnGit)
   if (kept === undefined) return
   const name = kept.slice(source.length + 1), [old, file, place] = [srcDir, path.join(srcDir, name), path.join(archiveDir, name)].map(file => relative(deskRoot, file))
@@ -1222,6 +1235,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       }
     },
     async afterMove() {
+      // The commit it moved from is kept in the checkout as well, because Desk's records can be lost.
+      if (!relocated && git?.head) keepRef(git, gitPath(git, srcDir), "base", git.unsavedHead ?? git.head)
       await fence.assert()
       if (!sameTree(await tree(archiveDir), snapshot)) throw Object.assign(new Error("task_archive: Run it again: relocated payload changed; outside bytes retained"), { code: "task_archive_relocated_payload_changed_outside_bytes" })
     },

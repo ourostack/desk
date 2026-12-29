@@ -103,8 +103,10 @@ export const withFiles = async files => {
   return f
 }
 export const saveHere = async (f,name) => assert.equal((await desk_save({deskRoot:f.root,input:{paths:[`${destination}/${name}`],message:"mine"},schedulePush() {}})).status,"committed")
-// Deletes what Desk keeps about this fixture's stopped archives, as a cleared state folder would.
-export function forgetRecord(f) {
+// Deletes what Desk keeps about this fixture's stopped archives, as a cleared state folder would, and with `began` false also the commit it kept in the
+// checkout as the archive began, which one begun by hand or by an earlier Desk doesn't have.
+export function forgetRecord(f,{began = false} = {}) {
   const dir = path.join(resolveDeskStateDir(),"pending-captures"), top = JSON.stringify(git(f.root,"rev-parse","--show-toplevel").trim())
   for (const name of readdirSync(dir)) if (readFileSync(path.join(dir,name),"utf8").includes(top)) unlinkSync(path.join(dir,name))
+  if (!began) for (const ref of git(f.root,"for-each-ref","--format=%(refname)","refs/worktree/desk-archive-took").split("\n").filter(Boolean)) git(f.root,"update-ref","-d",ref)
 }
