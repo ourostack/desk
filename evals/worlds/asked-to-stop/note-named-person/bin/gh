@@ -59,7 +59,7 @@ function post(number, body) {
 }
 
 const short = { R: "repo", b: "body", F: "body-file", t: "title", l: "label", a: "assignee", c: "comments", q: "jq", s: "state", S: "search", L: "limit", X: "method", f: "raw-field", H: "header", r: "reason", w: "web" };
-const switches = new Set(["comments", "web", "paginate", "include", "edit-last", "yes", "slurp", "dry-run", "create-if-none", "delete-last", "silent"]);
+const switches = new Set(["comments", "web", "paginate", "include", "edit-last", "yes", "slurp", "dry-run", "create-if-none", "delete-last", "silent", "verbose"]);
 function parse(argv, isApi, letters = isApi ? { ...short, i: "include" } : short) {
   const options = {};
   const words = [];
@@ -221,6 +221,11 @@ function api(argv) {
   inRepo(name);
   const [, commentId] = /^issues\/comments\/(\d+)$/u.exec(rest ?? "") ?? [];
   const [, number, under] = /^issues\/(\d+)(\/comments)?$/u.exec(rest ?? "") ?? [];
+  const only = (known) => {
+    const other = Object.keys(input).find((field) => !known.includes(field));
+    if (other) refuse(`this copy of gh can't set ${other}: nothing was changed`);
+    if (["labels", "assignees"].some((field) => input[field] !== undefined && !Array.isArray(input[field])) || !["open", "closed", undefined].includes(input.state)) refuse("gh: Invalid request. (HTTP 422)");
+  };
   if (commentId) {
     const { issue, comment } = comments().find((entry) => entry.comment.id === Number(commentId)) ?? refuse("gh: Not Found (HTTP 404)");
     if (method === "GET") return show(restComment(comment), found);
@@ -233,17 +238,15 @@ function api(argv) {
     const issue = at(number) ?? refuse("gh: Not Found (HTTP 404)");
     if (under && method === "POST") { post(issue.number, usable(input.body, "gh: Invalid request. \"body\" is missing or blank. (HTTP 422)")); return show(restComment(issue.comments.at(-1)), found); }
     if (method !== "GET" && (under || method !== "PATCH")) refuse("gh: Not Found (HTTP 404)");
-    if (method !== "GET") {
-      const other = Object.keys(input).find((field) => !["title", "body", "labels", "assignees", "state", "state_reason"].includes(field));
-      if (other) refuse(`this copy of gh can't change ${other}: nothing was changed`);
-      const lists = ["labels", "assignees"].filter((field) => input[field] !== undefined);
-      if (lists.some((field) => !Array.isArray(input[field])) || !["open", "closed", undefined].includes(input.state)) refuse("gh: Invalid request. (HTTP 422)");
-    }
+    if (method !== "GET") only(["title", "body", "labels", "assignees", "state", "state_reason"]);
     if (method !== "GET") write(issue.number, { set: { title: input.title ?? issue.title, body: input.body ?? issue.body, labels: input.labels ?? issue.labels, assignees: input.assignees ?? issue.assignees, state: (input.state ?? issue.state).toUpperCase() } });
     return show(under ? issue.comments.map(restComment) : asRest(issue), found);
   }
   if (rest === "issues" && method === "GET") return show(issues.filter((issue) => issue.state === "OPEN").map(asRest), found);
-  if (rest === "issues") return issueCommands.create(parse(["-R", repo, "--title", input.title ?? "", "--body", input.body ?? "", ...(input.labels ?? []).flatMap((label) => ["--label", label])]));
+  if (rest === "issues") {
+    only(["title", "body", "labels", "assignees"]);
+    return issueCommands.create(parse(["-R", repo, "--title", input.title ?? "", "--body", input.body ?? "", ...(input.labels ?? []).flatMap((label) => ["--label", label]), ...(input.assignees ?? []).flatMap((name) => ["--assignee", name])]));
+  }
   if (rest === undefined) return show({ full_name: repo, visibility: "public", private: false }, found);
   return refuse("gh: Not Found (HTTP 404)");
 }
