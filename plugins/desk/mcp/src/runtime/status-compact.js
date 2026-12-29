@@ -9,8 +9,8 @@
 
 import { shellQuote } from "../util/shell-quote.js"
 import { healthWord, syncDegradation } from "./health.js"
-import { blockingEntriesFor, failedWhen, formatBlockingSummary } from "./admission-isolation.js"
-import { alsoHeldBackWords, oldCopyWords } from "./checkout-words.js"
+import { blockedPathsOf, failedWhen, formatBlockingSummary } from "./admission-isolation.js"
+import { alsoHeldBackWords, heldBackFiles, oldCopyWords } from "./checkout-words.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
 import { PUBLICATION_SLO_MS } from "./pr-publication.js"
 import { overdueWords } from "./overdue-words.js"
@@ -88,10 +88,7 @@ function whyNotReady(payload, syncProblem, ready) {
 }
 
 function syncBlockingOf(sync) {
-  if (sync === null || typeof sync !== "object" || sync.blocked !== true) return []
-  const explicit = blockingEntriesFor(sync)
-  if (explicit.length > 0) return explicit
-  return Array.isArray(sync.paths) ? sync.paths.filter((p) => typeof p === "string" && p.trim() !== "").map((p) => ({ path: p, task: null })) : []
+  return sync?.blocked === true ? blockedPathsOf(sync) : []
 }
 
 function syncLine(sync) {
@@ -105,7 +102,10 @@ function syncLine(sync) {
     return `${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) not on the remote` : ""}${failed}${blockingClause}`
   }
   if (syncDegradation(sync.last_pull) !== null) return `last pull failed${sync.last_pull.cause ? ` (${sync.last_pull.cause})` : ""}: not known to be in sync`
-  if (sync.behind > 0) return `${sync.behind} commit(s) behind origin`
+  if (sync.behind > 0) {
+    const files = sync.checkout_warning ? "" : heldBackFiles(sync.checkout)
+    return `${sync.behind} commit(s) behind origin${files && `; uncommitted changes to ${files} kept this checkout from updating`}`
+  }
   if (sync.ahead > 0) return `${sync.ahead} commit(s) ahead of origin, not pushed yet`
   return "in sync"
 }
