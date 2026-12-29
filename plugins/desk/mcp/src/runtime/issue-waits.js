@@ -3,15 +3,24 @@ import { withoutFences } from "../desk/card-text.js"
 export const REVIEW = "look-again time passed"
 const NO_PUBLICATION = "Do not publish."
 const LOCAL_REVIEW = `Local review only. ${NO_PUBLICATION}`
-// For older notes, match an affirmative status sentence, not a phrase inside a withdrawal.
+// Older notes can put the checker on either side of the hold. Only a status change supersedes it.
 const publicationWait = /^(?:publication (?:is |remains )?(?:paused|blocked|on hold)|(?:the operator|[\w-]+) (?:paused publication|has publication on hold))(?: until [^.!?]+)?\.?$/iu
+const publicationEnded = /^(?:(?:the operator|[\w-]+) (?:no longer has publication on hold|(?:lifted|ended|withdrew) the publication hold)|(?:the )?publication hold (?:has |was |is )?(?:ended|lifted|withdrawn)|publication is no longer (?:paused|blocked|on hold))\.?$/iu
 const publicationCheck = /^[\w-]+ (?:checks|will check) whether [^.!?]+ permits? publication\.?$/iu
 
-function publicationReminder(reason) {
-  if (!reason || reason.startsWith(">")) return false
-  const current = reason.split(/[.!?]\s+/u).at(-1)
-  return publicationWait.test(current) || publicationCheck.test(current)
+function publicationReminder(before, after) {
+  let held
+  for (const line of [before, after]) {
+    if (!line || line.trimStart().startsWith(">")) continue
+    for (const sentence of line.trim().split(/[.!?]\s+/u)) {
+      if (publicationWait.test(sentence)) held = true
+      else if (publicationEnded.test(sentence)) held = false
+      else if (publicationCheck.test(sentence)) held ??= true
+    }
+  }
+  return held === true
 }
+
 const HOLD_REVIEW = "hold ended"
 export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private. Remove only the time and Hold lines for the part that ended. Keep every other wait and carry on only if authorized."
 export const REVIEW_ONLY = "A passed time is a reminder to check."
@@ -68,10 +77,8 @@ export function issueWaits(issue, comments, login, previous) {
       const key = hold?.[1].trimEnd()
       if (hold && !validHoldKey(key)) waits.invalidHold = true
       else if (hold) holds.set(`${key} ${time}`, { key, time })
-      if (reply) {
-        const reason = lines[index + (hold ? 2 : 1)]?.trim() || lines[index - 1]?.trim()
-        if ((validHoldKey(key) && key.endsWith(":publish")) || publicationReminder(reason)) waits.publicationHeld = true
-      }
+      if (reply && ((validHoldKey(key) && key.endsWith(":publish")) ||
+          publicationReminder(lines[index - 1], lines[index + (hold ? 2 : 1)]))) waits.publicationHeld = true
     }
   }
   read(issue.body)

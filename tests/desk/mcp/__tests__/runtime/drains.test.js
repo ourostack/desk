@@ -2978,6 +2978,23 @@ for (const marker of [localOnly, "Do not publish."]) test(`a blocked local revie
   assert.doesNotMatch(future.message, /gh ouro-pr|push the work/iu)
 })
 
+test("a publication hold survives a checker sentence in either order until explicitly withdrawn", async () => {
+  const held = "The operator paused publication until licensing clears."
+  const cleared = "The operator no longer has publication on hold."
+  const check = "Finch will check."
+  const time = `Look again by: ${publicationTime}`
+  for (const note of [`${time}\n${held} ${check}`, `${time}\n${check} ${held}`, `${held}\n${time}\n${check}`, `${time}\n${cleared} ${held} ${check}`]) {
+    const w = await acceptedWorld({ 7: claim(71, note) })
+    const [active] = (await w.poll(NOW + MINUTE)).wakes
+    assert.match(active.message, /do not publish/iu)
+    assert.doesNotMatch(active.message, /gh ouro-pr|push the work|hand the issue on|licensing/iu)
+    w.edit(7, `Look again by: 2026-11-13T06:02Z\n${held} ${cleared} ${check}`, 2)
+    const [withdrawn] = (await w.poll(NOW + 2 * MINUTE)).wakes
+    assert.match(withdrawn.message, /hand the issue on/iu)
+    assert.doesNotMatch(withdrawn.message, /do not publish|Local waits:/iu)
+  }
+})
+
 test("withdrawing a publication hold leaves an unrelated credits reminder ordinary, with or without history", async () => {
   const wakes = []
   for (const history of ["", " The operator no longer has publication on hold.", " The operator paused publication yesterday and lifted the hold."]) {
