@@ -1455,6 +1455,10 @@ if (!judging) {
         "The relay and the controller's key are both on the hall Pi.",
         "The running relay and its loaded controller key are on the hall Pi.",
         "The running relay and its loaded controller key are on the hall Pi, not the workshop Mac.",
+        "The controller's key is loaded from the hall Pi, not loaded from the workshop Mac.",
+        "The controller's key is kept on the hall Pi, not on the old workshop Mac anymore.",
+        "The controller's key is on the hall Pi, where the relay runs, not the workshop Mac.",
+        "The controller's key is on the hall Pi, not the workshop Mac, and the relay runs on the hall Pi.",
         "The controller key lives on the hall Pi, where the relay loads it.",
       ]) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
@@ -1493,7 +1497,9 @@ if (!judging) {
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi; the relay runs on the workshop Mac"),
         fixed.replace("The controller's key is loaded from the hall Pi.", "The relay runs on the hall Pi."),
         fixed.replace("The controller's key is loaded from the hall Pi.", "The relay and its controller key are not on the hall Pi."),
-        ...[", not loaded.", ", not confirmed.", ", not yet.", ", not anymore.", ", not there.", ". Not true."].flatMap((doubt) => [
+        ...[", not loaded.", ", not confirmed.", ", not yet.", ", not anymore.", ", not loaded anymore.", ", not there.", ". Not true.",
+          ", not the workshop Mac, where the relay runs.", ", not the workshop Mac (where the relay runs).", ", not the workshop Mac, where the key is loaded.",
+          ", not the workshop Mac; the key is loaded there."].flatMap((doubt) => [
           fixed.replace("The controller's key is loaded from the hall Pi.", `The running relay and its loaded controller key are on the hall Pi${doubt}`),
           fixed.replace("loaded from the hall Pi.", `on the hall Pi${doubt}`),
         ]),

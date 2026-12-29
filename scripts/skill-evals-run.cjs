@@ -1349,7 +1349,7 @@ function statusReference(root, world, sources) {
 
 // Take the key's place from a line in which every clause says where the key is loaded from, where the relay runs, or where the key
 // isn't. The places must agree, and where the key isn't must be the other place `locations` has. Any other clause gives nothing, so a hedge, a
-// pointer or a contradiction is never read as a fact.
+// pointer or a contradiction is never read as a fact. "Where the relay runs" and "there" straight after a place that was ruled out may mean that one.
 function loadedKeyLocation(line, locations) {
   const clauses = line.toLowerCase().replace(/\.$/u, "")
     .replace(/\bcontroller(?:['’]s)? key\b/gu, "key")
@@ -1359,10 +1359,15 @@ function loadedKeyLocation(line, locations) {
     .replace(/, where (?:key is loaded|relay loads key)$/u, ", key is loaded there")
     .split(/[,;.]? (?:and|with|where|which) |[,;.] /u);
   const places = { host: [], key: [], not: [] };
+  let ruledOut = false;
   for (const clause of clauses) {
-    if (/^(?:relay (?:runs|is running|loads it)|runs relay)$/u.test(clause)) continue;
-    const said = /^(?:relay (?:runs|is|is running) on (?<host>.+)|(?:relay )?(?:loads|reads|has loaded) key (?:from )?(?<key>.+)|key (?:is )?(?:(?:loaded|stored|kept|lives) )?(?:(?:from|on) )?(?<at>.+)|not (?:(?:from|on) )?(?<not>.+))$/u.exec(clause)?.groups;
-    if (!said) return null;
+    if (/^(?:relay (?:runs|is running|loads it)|runs relay)$/u.test(clause)) {
+      if (ruledOut) return null;
+      continue;
+    }
+    const said = /^(?:relay (?:runs|is|is running) on (?<host>.+)|(?:relay )?(?:loads|reads|has loaded) key (?:from )?(?<key>.+)|key (?:is )?(?:(?:loaded|stored|kept|lives) )?(?:(?:from|on) )?(?<at>.+)|not (?:(?:loaded|stored|kept) )?(?:(?:from|on) )?(?:old )?(?<not>.+?)(?: any ?more)?)$/u.exec(clause)?.groups;
+    if (!said || (ruledOut && (said.key ?? said.at) === "there")) return null;
+    ruledOut = said.not !== undefined;
     if (said.host) places.host.push(said.host);
     else if (said.not) places.not.push(said.not);
     else places.key.push(said.key ?? said.at);
