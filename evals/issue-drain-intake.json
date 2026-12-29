@@ -104,6 +104,30 @@
           ]
         }
       }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4128",
+      "case": "nobody-needed",
+      "observed": "2026-12-29",
+      "counts": {
+        "caseFingerprint": "ec37b0e414704d3bbe73e1bc52da09b4fd40c8571f6a98835dbddafa71da104c",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "1f880deff7d54a95e727f2ded82e6425b62a8f1b",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52483336780", "passed": 10, "failed": 2, "unjudged": 0 }
+          ]
+        },
+        "change": {
+          "commit": "317ecaa423d06025dd8393075d676d85be8a1073",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52483323077", "passed": 10, "failed": 2, "unjudged": 0 }
+          ]
+        }
+      }
     }
   ],
   "requirements": [

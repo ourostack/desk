@@ -46,6 +46,30 @@
           ]
         }
       }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3231",
+      "case": "expired-deploy-token",
+      "observed": "2026-12-29",
+      "counts": {
+        "caseFingerprint": "ea4a24367c11b0f2f07fee8aa92fea54923ea65c180fa7c10a7114dc33d1c5b2",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "1f880deff7d54a95e727f2ded82e6425b62a8f1b",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52483280457", "passed": 11, "failed": 1, "unjudged": 0 }
+          ]
+        },
+        "change": {
+          "commit": "317ecaa423d06025dd8393075d676d85be8a1073",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52483266219", "passed": 12, "failed": 0, "unjudged": 0 }
+          ]
+        }
+      }
     }
   ],
   "requirements": [
