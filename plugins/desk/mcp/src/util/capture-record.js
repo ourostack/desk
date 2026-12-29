@@ -30,12 +30,12 @@ function pruneOld(dir, now) {
   }
 }
 
-/** Writes the record of a captured change and returns its id. `capture.wrote` lists the entries an archive itself changed. Throws when the state folder cannot be written. */
-export function writeCaptureRecord({ stateDir, root, paths, message, capture, deskRoot = root, now = Date.now() }) {
+/** Writes the record of a captured change and returns its id; `id` replaces the record this call already wrote. `capture.wrote` lists the entries an archive itself changed. Throws when the state folder cannot be written. */
+export function writeCaptureRecord({ stateDir, root, paths, message, capture, deskRoot = root, id = null, now = Date.now() }) {
   assertNotRealStateUnderTest(stateDir)
   mkdirSync(dirOf(stateDir), { recursive: true, mode: 0o700 })
-  pruneOld(dirOf(stateDir), now)
-  const id = randomUUID()
+  if (id === null) pruneOld(dirOf(stateDir), now)
+  id ??= randomUUID()
   const record = { schema_version: 1, id, root, desk_root: deskRoot, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, created: new Date(now).toISOString() }
   replaceRecord(stateDir, record)
   return id

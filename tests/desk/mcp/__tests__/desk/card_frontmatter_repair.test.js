@@ -144,6 +144,17 @@ test("inspectCardFrontmatterRepair refuses conflicting values, unparseable times
   assert.match(mismatched.reason, /did not verify cleanly/u)
 })
 
+test("repairRepeatedKeyCards reports a non-UTF-8 body instead of damaging it while fixing the header", async () => {
+  const root = await mkTempRoot("desk-fm-repair-encoding-")
+  const file = path.join(root, "track", "task", "task.md")
+  mkdirSync(path.dirname(file), { recursive: true })
+  const before = Buffer.from("---\nstatus: drafting\nstatus: drafting\n---\ncaf\xe9\n", "latin1")
+  writeFileSync(file, before)
+  const result = await repairRepeatedKeyCards({ deskRoot: root })
+  assert.deepEqual(readFileSync(file), before)
+  assert.match(result.skipped[0].reason, /UTF-8/u)
+})
+
 test("repairRepeatedKeyCards repairs only the owner's safe cards, commits on Git desks, skips peers and conflicts", async () => {
   const root = await mkTempRoot("desk-fm-repair-git-")
   initRepo(root)

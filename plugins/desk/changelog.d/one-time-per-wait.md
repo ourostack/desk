@@ -1,0 +1,1 @@
+When a look-again time passes, the wake now says to edit that line where it stands, even in another agent's note. Drains were adding a second time in their own comment and asking the first note's author to take the old one out, so the old time kept waking them.

@@ -178,7 +178,7 @@ export async function track_create({ deskRoot, input, person = null, search, spa
  * Preserves: `schema_version`, `created`. Always refreshes `updated`.
  *
  * Errors:
- *   - refuses if the track doesn't exist.
+ *   - refuses if the track doesn't exist or its card is not UTF-8.
  *
  * Returns: { status: "updated", path, scope_note?, merge_note? }
  */
@@ -200,7 +200,7 @@ export async function track_update({ deskRoot, input, person = null, search, spa
       `track_update: Check the track and slug, then try again: track does not exist at ${relPath(deskRoot, filePath)}`), { code: "track_update_track_does_not_exist_at" })
   }
 
-  const existing = await readMarkdown(filePath)
+  const existing = await readMarkdown(filePath, { forUpdate: true })
   let scopeNote
   if (frontmatter && Object.hasOwn(frontmatter, "scope")) {
     const taken = takeScope({ given: frontmatter.scope, slug, held: existing.data.scope })
