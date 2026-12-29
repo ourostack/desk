@@ -362,7 +362,7 @@ test("startup recovery replaces retry advice after a minute in the same step", (
         status: "admitting", state: "admitting",
         admission: { starting: true, phase: "loading_runtime", phase_since: new Date(now - 60000).toISOString(), restart_pid: 4199 },
       })
-      assert.ok(fix.startsWith(`Restart it yourself: run ${command} in your shell, then send the refused call again.`), fix)
+      assert.ok(fix.startsWith(`Restart it yourself: run ${command} in your shell while desk_status still says Desk is starting, then send the refused call again.`), fix)
     } finally {
       Object.defineProperty(process, "platform", real)
     }

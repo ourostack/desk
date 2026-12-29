@@ -8,6 +8,8 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { git, makeGitDesk, startDesk } from "../runtime/_admission_fixtures.js"
 
+// The first call covers the server's launch as well as its 10 s wait, which a loaded runner can stretch past the usual limit.
+const SLOW_RUNNER = { timeout: 60_000 }
 const preload = fileURLToPath(new URL("./stalled_start_preload.cjs", import.meta.url))
 
 test("running the command a stalled server gives, then resending the refused call, saves the entry once on the same connection (#4199)", async (t) => {
@@ -23,11 +25,11 @@ test("running the command a stalled server gives, then resending the refused cal
   t.after(() => session.close())
   const call = { track: "ops", slug: "harbor-lights", log: "Ferry departed late" }
 
-  const refused = await session.call("task_update", call)
+  const refused = await session.call("task_update", call, SLOW_RUNNER)
   assert.equal(refused.isError, true, JSON.stringify(refused.payload))
   assert.equal(refused.payload.phase, "resolving_inputs")
   const { fix } = refused.payload
-  assert.equal((await session.call("desk_status")).payload.fix, fix.replace(" task_update was not dispatched or saved.", ""))
+  assert.equal((await session.call("desk_status", {}, SLOW_RUNNER)).payload.fix, fix.replace(" task_update was not dispatched or saved.", ""))
   const command = /run `([^`]+)` in your shell/u.exec(fix)?.[1]
   assert.ok(command?.includes(readFileSync(held, "utf8")), fix)
 
@@ -36,7 +38,7 @@ test("running the command a stalled server gives, then resending the refused cal
   // Two replies say to send the call again: the old server can still be leaving when it arrives, and a cold start on a slow runner can outlast one call's wait.
   let saved = null
   for (const until = Date.now() + 120_000; saved === null && Date.now() < until;) {
-    const reply = await session.call("task_update", call).catch((error) => {
+    const reply = await session.call("task_update", call, SLOW_RUNNER).catch((error) => {
       assert.match(error.message, /The Desk server (?:ended on|exited with).*retry this call/u)
       return null
     })
