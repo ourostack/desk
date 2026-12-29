@@ -1,7 +1,7 @@
 // A stopped archive is finished even when Desk's own record of it is lost (#4239).
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { git, retry } from "./_archive_state_helpers.js"
@@ -184,13 +184,14 @@ test(`#4239: a date somebody corrects on the card, here or there, doesn't make i
   }
 })
 
-for (const finished of [true,false])
-test(`#4239: a second task of the name is asked about when ${finished ? "one commit also finished the first one's archive" : "only that one was saved"}`,async () => {
+for (const finished of [true,false]) for (const twin of [false,true])
+test(`#4239: a second task of the name${twin ? " whose card says the same" : ""} is asked about when ${finished ? "one commit also finished the first one's archive" : "only that one was saved"}`,async () => {
   for (const mode of ["main","feature"]) {
     const f = await openTask({log:true})
     await elsewhereOn(f,mode)
     mkdirSync(f.source)
-    writeFileSync(at(f,`${source}/task.md`),"---\nschema_version: 1\ntitle: A second one\nstatus: done\ncreated: '2026-01-05T09:00:00Z'\nupdated: '2026-01-05T09:00:00Z'\n---\n")
+    writeFileSync(at(f,`${source}/task.md`),twin ? committed(f,`${source}/task.md`).replace(/^(created|updated): .*$/gmu,"$1: '2026-01-05T09:00:00Z'")
+      : "---\nschema_version: 1\ntitle: A second one\nstatus: done\ncreated: '2026-01-05T09:00:00Z'\nupdated: '2026-01-05T09:00:00Z'\n---\n")
     writeFileSync(at(f,`${source}/companion.txt`),"the second one's\n")
     git(f.root,"add","-A",...(finished ? [] : ["--",source]))
     git(f.root,"commit","-qm","second task",...(finished ? [] : ["--",source]))
@@ -210,6 +211,51 @@ test("#4239: an archived folder without a card is asked about before anything is
   await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
   assert.equal(read(f,companion),"somebody's\n")
   assert.equal(existsSync(at(f,card)),false)
+})
+
+test("#4239: files somebody puts at the old place of an archived task, without a card, are asked about first",async () => {
+  const f = await withFiles({"list.md":"one\n"})
+  mkdirSync(path.dirname(f.destination),{recursive:true})
+  renameSync(f.source,f.destination)
+  git(f.root,"add","-A"); git(f.root,"commit","-qm","archived by hand")
+  mkdirSync(f.source)
+  for (const name of ["list.md","more.md"]) writeFileSync(at(f,`${source}/${name}`),"another task's\n")
+  git(f.root,"add","-A"); git(f.root,"commit","-qm","another task's files")
+  await removeTree(f.source)
+  await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
+  assert.equal(read(f,`${destination}/list.md`),"one\n")
+  assert.equal(existsSync(at(f,`${destination}/more.md`)),false)
+})
+
+for (const [what,created] of [["only the day","2026-01-01"],["an exact date","'2026-01-01T10:00:00Z'"]]) for (const withLog of [true,false])
+test(`#4239: an older card with ${what}${withLog ? "" : " and no log"} isn't asked about when Desk or a person rewrites its title elsewhere`,async () => {
+  for (const [title,gone] of [['"Mode"',false],["Mode, reworded",true]]) {
+    const f = await openTask({log:withLog})
+    stamp(f,`${source}/task.md`,created)
+    writeFileSync(at(f,`${source}/task.md`),`${read(f,`${source}/task.md`).replace(/^title: .*$/mu,"title: Mode").trimEnd()}\n\nWhat it is for.\n`)
+    git(f.root,"commit","-qam","older card")
+    const elsewhere = await elsewhereOn(f,"main")
+    elsewhere(edits("task.md",text => text.replace(/^title: .*$/mu,`title: ${title}`).replace(/^status: .*$/mu,"status: validating")))
+    if (gone) await removeTree(f.source)
+    // The two edits of the card may still have to be joined by hand, which is said without any doubt about whose card it is.
+    assert.doesNotMatch(`${(await retry(f,CANCEL)).next}`,/hold the same task/u)
+  }
+})
+
+test("#4239: a folder moved by hand with every file as it was, a link included, is archived without a question",{skip:process.platform === "win32" && "this needs symbolic links"},async () => {
+  for (const instead of [false,true]) {
+    const f = await openTask({log:true})
+    stamp(f,`${source}/task.md`,"2026-01-01")
+    symlinkSync("companion.txt",at(f,`${source}/link`))
+    git(f.root,"add","-A"); git(f.root,"commit","-qm","older card")
+    mkdirSync(path.dirname(f.destination),{recursive:true})
+    renameSync(f.source,f.destination)
+    if (!instead) { assertFinished(f,await follow(f)); continue }
+    // A folder where a file was isn't that file.
+    unlinkSync(at(f,companion))
+    mkdirSync(at(f,companion))
+    await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
+  }
 })
 
 for (const gone of [false,true])

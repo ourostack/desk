@@ -685,12 +685,13 @@ export function logText(git, file, entry) {
 
 /**
  * The version `from` of an archived log at its old place, whose text is `base`, with its links as the archive updated them, as `{ from, base }`. The same
- * version when the file here doesn't have them so. With the old links the log would come back from the default branch with its text in it twice (#4143).
+ * version when the file here still has an old one. With the old links the log would come back from the default branch with its text in it twice (#4143).
  */
 export function relinkedLog(git, { path: file, before, disk }, from, base) {
   const text = rewriteForMove({ text: Buffer.from(base, "latin1").toString("utf8"), filePath: file, sourcePrefix: path.posix.dirname(before), destinationPrefix: path.posix.dirname(file) }).text
   const moved = Buffer.from(text, "utf8").toString("latin1"), here = new Set(lf(disk).split("\n"))
-  if (moved === base || lf(moved).split("\n").some((line) => !here.has(line))) return { from, base }
+  const after = new Set(lf(moved).split("\n"))
+  if (moved === base || lf(base).split("\n").some((line) => !after.has(line) && here.has(line))) return { from, base }
   const sha = git(["hash-object", "-w", "--stdin", "--path", file], moved)?.trim()
   return { from: { ...from, sha }, base: sha ? moved : null }
 }

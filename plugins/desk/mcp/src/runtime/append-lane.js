@@ -118,6 +118,9 @@ function publishedLog(git, log, commit) {
   return sha === null ? undefined : { mode: from?.mode ?? "100644", sha }
 }
 
+// What HEAD has of an archived log at its old place, with the links the archive updated: the text the file here was made from.
+const committedBefore = (git, log) => log.before === null ? undefined : relinkedLog(git, log, log.inHead, logText(git, log.path, log.inHead)).base ?? undefined
+
 // A log in conflict waits, and so does a new one somebody has staged, for example by renaming its folder: published alone, the entries would be all the new place holds.
 function waitReason(git, log, indexed) {
   if (indexed === undefined) return null
@@ -150,7 +153,7 @@ function publishLogs({ top, dir }, logs, message, target, spawnGit, hold) {
         return there
       },
       takeIn(commit) {
-        for (const file of sent) staged.push(takeInLog({ top, gitDir: dir, file, onto: commit, spawnGit }))
+        for (const log of logs.filter((each) => sent.has(each.path))) staged.push(takeInLog({ top, gitDir: dir, file: log.path, onto: commit, before: committedBefore(git, log), spawnGit }))
       },
     },
   })

@@ -330,6 +330,21 @@ test(`#4143: a log with a link, written to after the archive stopped, is archive
   assert.equal(git(f.root,"status","--porcelain"),"")
 })
 
+for (const mode of ["main","feature"]) for (const [what,before,after,once] of [
+  ["an entry is added elsewhere first",({elsewhere}) => elsewhere(logs(1)),() => {},["old entry","other 1"]],
+  ["an entry is added elsewhere last",() => {},({elsewhere}) => elsewhere(logs(1)),["old entry","other 1"]],
+  ["a word was corrected here",({f}) => put(f,"log.md",text => text.replace("old entry","old entrY")),() => {},["old entrY"]],
+]) test(`#4143: a log with a link has each entry once when ${what} (${mode})`,async () => {
+  const made = await linkedLog(mode), {f} = made
+  before(made)
+  await update(f,{log:"since"})
+  after(made)
+  assertFinished(f,await follow(f))
+  const text = onMain(f,log).stdout
+  assert.ok(text.includes(relinked) && !text.includes(linked),text)
+  assert.deepEqual(text.match(/^(?:old entr.|other \d|since|\[Peer\].*)$/gmu).sort(),[...once,"since","[Peer](../../peer.md)"].sort(),text)
+})
+
 test("#4143: Desk's entry waits when Git can't store the log with its new links",async () => {
   const {f} = await linkedLog("feature")
   await update(f,{log:"since"})

@@ -459,6 +459,14 @@ const entriesOf = (text) => text.split(/^(?=## \d{4}-\d\d-\d\d)/mu).filter((part
 // Only these: in latin1, `trim` would also take the last byte of a letter such as "à".
 const bare = (text) => text.replace(/^[\r\n]+|[\r\n]+$/gu, "")
 
+// A log's entries, with each heading apart: a log joined to another before has its heading under the other's last entry. Anything else that follows
+// a title belongs to the entry.
+const TITLE = /^(?:([^]*[^\n])\n\n+)?(# Log: .*(?:\n\nAppend-only.*)?)$/u
+const piecesOf = (text) => entriesOf(text).map(bare).flatMap(function apart(part) {
+  const [, before, title] = TITLE.exec(part) ?? []
+  return before === undefined ? [part] : [...apart(before), title]
+})
+
 /** A log's `base` with the entries both sides have added to it: those are no change of either, wherever each of them put it. */
 function withShared(base, main, mine) {
   const times = (text, part) => `\n${text}`.replaceAll("\n", "\n\n").split(part.replaceAll("\n", "\n\n")).length - 1
@@ -485,28 +493,21 @@ function joinLog(sides) {
     const held = linesIn(heading), whole = holdsAll(here, heading) ? here : `${bare(heading)}\n${linesOf(here).filter((line) => !held.has(line)).join("\n")}`
     text = `${bare(whole)}\n\n${theirs.join("")}`
   }
-  if (base !== "" && added.length > 0 && !added[0].startsWith("## ")) {
+  if (base !== "" && added.length > 0 && !isEntry(added[0]) && !TITLE.test(bare(added[0]))) {
     // Words added under the last entry belong to that entry, not to the one main has after it.
     if (!main.startsWith(base)) return joinEdits(sides)
     const under = base + added.shift()
     if (!main.startsWith(under)) text = `${under.replace(/[\r\n]+$/u, "")}\n${main.slice(base.length)}`
   }
   // What main has gained from here already, as often as it has it, isn't added again.
-  const gained = entriesOf(main).map(bare)
-  // Gives what is left of `part` to add. Two logs joined before have the second one's header under the first one's last entry: that entry
-  // counts as met without the header, and the header stays. Anything else after a title is part of the entry, which is then added whole.
-  const left = (part) => {
-    const text = bare(part)
-    const header = base === "" ? text.match(/^([^]*\n[^]*)\n\n(# Log: .*\n\nAppend-only.*)$/u) : null
-    // The same entry in `main` may have a second header under it too, which `main` keeps.
-    const whole = gained.findIndex((entry) => entry === text || (base === "" && entry.startsWith(`${text}\n\n# Log: `)))
-    const at = whole === -1 && header ? gained.indexOf(header[1]) : whole
-    if (at === -1) return part
-    gained[at] = gained[at].slice(text.length + 2)
-    return whole === -1 ? header[2] : ""
+  const gained = piecesOf(main)
+  const isNew = (piece) => {
+    const at = gained.indexOf(piece)
+    if (at !== -1) gained.splice(at, 1)
+    return at === -1
   }
-  entriesOf(base).forEach(left)
-  return { text: added.map(left).filter((part) => part !== "").reduce((all, part) => `${bare(all)}\n\n${withNewline(part.replace(/^[\r\n]+/u, ""))}`, text) }
+  piecesOf(base).forEach(isNew)
+  return { text: added.flatMap(piecesOf).filter(isNew).reduce((all, piece) => `${bare(all)}\n\n${piece}\n`, text) }
 }
 
 /** Joins two edits of the file `name`, as UTF-8: `{ text }`, or `{ clash }` when both changed the same lines. A null `base` is two new files. */
@@ -737,7 +738,7 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
  * same lines, is left as it is and keeps the version it was made from. The index follows only when the file is then exactly `onto`'s and nobody has staged another
  * version, so that the checkout can move to `onto`. The answer, `{ path, sha, was }`, then says what is staged now and what was before. Otherwise it is null.
  */
-export function takeInLog({ top, gitDir, file, onto, spawnGit }) {
+export function takeInLog({ top, gitDir, file, onto, before = "", spawnGit }) {
   const git = gitIn(spawnGit, top)
   const live = path.join(top, file)
   const entryIn = (commit) => filesAt(spawnGit, top, commit, [file])?.get(file)
@@ -758,7 +759,8 @@ export function takeInLog({ top, gitDir, file, onto, spawnGit }) {
   // What the branch committed is then an edit here, and stays.
   const start = commit === "" && own ? (left ? read(left) : { status: 0, out: "" }) : made
   if (start.status !== 0) return null
-  const old = plain(start.out)
+  // An entry that isn't here was never taken in, so it isn't one that somebody removed.
+  const old = plain(start.out) || entriesOf(plain(before)).filter((entry) => mine.includes(entry.split("\n", 1)[0])).join("")
   const base = withShared(old, main, mine)
   let text = mine
   if (mine !== main && base !== main) {
