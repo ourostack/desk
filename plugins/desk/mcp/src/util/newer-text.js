@@ -485,13 +485,12 @@ function joinLog(sides) {
   }
   // What main has gained from here already, as often as it has it, isn't added again.
   const gained = entriesOf(main).map(bare)
-  // Gives what is left of `part` to add. Two logs joined before have the second one's title under the first one's last entry: that entry
-  // counts as met without the title, and the title stays. An entry can also quote such a line, so only words
-  // main has are ever left out, and never a heading alone.
+  // Gives what is left of `part` to add. Two logs joined before have the second one's header under the first one's last entry: that entry
+  // counts as met without the header, and the header stays. Anything else after a title is part of the entry, which is then added whole.
   const left = (part) => {
     const text = bare(part)
-    const titles = base === "" ? [...text.matchAll(/\n\n(?=# Log: )/gu)].map(({ index }) => index).filter((end) => text.slice(0, end).includes("\n")) : []
-    for (const end of [text.length, ...titles.reverse()]) {
+    const titles = base === "" ? [text.search(/\n\n# Log: .*\n\nAppend-only.*$/u)].filter((end) => text.slice(0, end).includes("\n")) : []
+    for (const end of [text.length, ...titles]) {
       const said = text.slice(0, end)
       const at = gained.findIndex((entry) => entry === said || (base === "" && entry.startsWith(`${said}\n\n# Log: `)))
       if (at === -1) continue
@@ -619,7 +618,7 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       if (main.sha === base?.sha && !lost && !holdsOwnText(git, file)) continue
       if (!mine && (!base || from !== "")) {
         // New on main, and never here to remove: it stays with its folder, or goes where its task's card goes. With a `base`, Desk took it in
-        // from here before: where the log at the new place then got its entries, only what main has added since is joined there.
+        // from here before: when the log at the new place has all of that, what the default branch has added since is joined there.
         const folder = `${path.posix.dirname(file)}/`
         const cardLeft = full.includes(`${folder}task.md`) && !entries.has(`${folder}task.md`)
         const stays = [...entries.keys()].some((name) => name.startsWith(folder)) || (found.includes(file) && !cardLeft)
@@ -658,6 +657,9 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       const texts = [base, main, mine].map((version) => (version ? git(["cat-file", "blob", version.sha]) : { status: 0, out: null }))
       const unread = texts.find((text) => text.status !== 0)
       if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
+      // The entries Desk took in from the old log must be in the one at the new place. Without them it isn't that log's next version: the session
+      // took them out, or the card only looks like the one that moved.
+      if (bring && base && !entriesOf(texts[0].out).every((part) => `\n${texts[2].out}`.includes(`\n${bare(part)}`))) return { clash: { ...clash, target: file } }
       if (head) {
         const { lines, removed } = onlyOnBranch({ git, gitDir, spawnGit, top, file, onto, commit: from, head: base === head ? texts[0].out : git(["cat-file", "blob", head.sha]).out, main: texts[1].out, mine: texts[2].out })
         if (lines.length + removed.length > 0) return { clash: { ...clash, own: true, main: removed.join("\n"), mine: lines.join("\n") } }

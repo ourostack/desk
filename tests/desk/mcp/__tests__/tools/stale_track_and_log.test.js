@@ -1419,7 +1419,7 @@ const QUOTED = `${FENCE}\n# Log: track/other\n\nAppend-only.\n${FENCE}`
 for (const [what, their, own, at = 3] of [
   ["both sessions quote", `They saw:\n\n${QUOTED}`, `I saw this title:\n\n${QUOTED}`],
   ["only this session quotes", "Their entry", `I saw this title:\n\n${QUOTED}`],
-  ["both sessions start an entry at the same minute with", "# Log: track/other\n\nTheirs", "# Log: track/other\n\nMine", 2],
+  ["both sessions start an entry at the same minute with", "# Log: track/third\n\nAppend-only.\n\nTheirs", "# Log: track/other\n\nAppend-only.", 2],
   ["this session quotes twice", "Their entry", `I saw this title:\n\n${QUOTED}\n\nAnd again:\n\n${QUOTED}`],
 ]) for (const log of [undefined, null]) test(`log entries stay exactly as written when ${what} another log's title${log === null ? " and each starts the log" : ""}`, async () => {
   const { mine, theirs, main } = await fixture({ log })
@@ -1430,6 +1430,41 @@ for (const [what, their, own, at = 3] of [
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   for (const words of [entry(2, their), entry(at, own)]) assert.equal(count(main(LOG), words), 1, main(LOG))
   assert.equal(await fs.readFile(path.join(mine, LOG), "utf8"), main(LOG))
+})
+
+test("words after a quoted title stay under their own entry when both sessions start a log with the same words", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(LOG, () => HEADER + entry(2, "Same words") + entry(3, "Their later entry"))
+  const own = entry(2, "Same words\n\n# Log: track/other\n\nTail words.")
+  await fs.writeFile(path.join(mine, LOG), HEADER + own)
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(count(main(LOG), own), 1, main(LOG))
+})
+
+// This session takes out a log Desk had published from here, and another session's newer entry in it is on main.
+for (const [what, place, there] of [
+  ["a new task has a card like the old one's", "track/second/log.md", null],
+  ["the card moves to a new log about something else", OTHER, null],
+  ["the card moves to another session's log", OTHER, "main"],
+]) for (const saved of [true, false]) test(`a save is refused and main keeps every entry when a log is taken out and ${what}${saved ? "" : ", after a refused push"}`, async () => {
+  const { mine, theirs, main } = await fixture()
+  await theirs(LOG, (text) => text + entry(2, "Their entry"))
+  appendFileSync(path.join(mine, LOG), entry(3, "Mine"))
+  assert.equal((await saveFolder(mine, ["track"], saved ? {} : { spawnGit: refusing })).status, saved ? "committed" : "commit_failed")
+  await theirs(LOG, (text) => text + entry(4, "Late"))
+  if (there) await theirs(place, () => HEADER.replace("outcome", "result") + entry(1, "Another job"))
+  await fs.mkdir(path.join(mine, path.dirname(place)), { recursive: true })
+  await fs.rename(path.join(mine, "track/outcome/task.md"), path.join(mine, path.dirname(place), "task.md"))
+  await fs.unlink(path.join(mine, LOG))
+  if (!there) await fs.writeFile(path.join(mine, place), HEADER.replace("outcome", "second") + entry(5, "Something else"))
+  const before = main(LOG)
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /origin\/main has a newer track\/outcome\/log\.md that Desk can't join with this save/u)
+  assert.equal(main(LOG), before)
+  if (there) assert.doesNotMatch(main(place), /Late/u)
+  else assert.throws(() => main(place))
 })
 
 // Git lists files in the order of their text, so each case runs with several texts.
