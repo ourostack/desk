@@ -108,6 +108,15 @@ test("a silent interrupted replay reports only its known timeout and signal", as
   for (const error of [record.error, status.sync.error]) assert.match(error, /git worktree add failed \(ETIMEDOUT, signal SIGTERM\)/u)
 })
 
+test("a replay stops and says so when Git answers without the sparse-checkout file", async () => {
+  const { desk } = await mkDiverged()
+  const spawnGit = (cmd, args, opts) => args.includes("info/sparse-checkout")
+    ? { status: 0, stdout: "\n", stderr: "" }
+    : spawnSync(cmd, args, opts)
+  assert.equal((await runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem() {} })).reason, "replay_failed")
+  assert.match(readSyncStatus({ root: desk, env: process.env }).error, /could not locate the replay worktree's sparse-checkout file/u)
+})
+
 test("an old replay record claims neither a retry state nor private text", async (t) => {
   const { desk } = await mkDiverged()
   updateSyncStatus(desk, process.env, { blocked: true, reason: "replay_failed", error: "", error_detail: null, paths: [], unpushed: 1 })
