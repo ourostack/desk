@@ -296,18 +296,18 @@ function otherTextIn(checkout, place, spawnGit) {
   const own = (...places) => records.filter((record) => places.includes(spell(record.path))).flatMap((record) => record.texts)
   if (versions[0] === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
   if (!addsOtherText(versions, disk, own(file))) return false
-  if (versions[0] === null && archivedLogs(checkout.top, file, spawnGit).some(({ was, text }) => !addsOtherText([text], disk, own(file, was)))) return false
+  if (archivedLogs(checkout.top, file, versions[0] !== null, spawnGit).some(({ was, text }) => !addsOtherText([text], disk, own(file, was)))) return false
   // A log an earlier step moved without committing is compared with the one it was.
   const from = versions[0] === null ? movedFrom(checkout.top, file, records.map((record) => spell(record.path)), spawnGit) : []
   return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit, { sure: true }), disk, own(file, was)))
 }
 
-// The log at `file` as an archive that stopped before its commit recorded writing it, with its links updated (#4178). An archive starts only from a committed log, so
-// that text holds nobody's draft. It counts only while HEAD's log is still the one the archive read: otherwise a line committed since would be lost.
-function archivedLogs(top, file, spawnGit) {
+// The log at `file` as an archive that stopped before its commit recorded writing it, with its links updated (#4178): the archived task's log, which HEAD has only at its
+// old place, or another task's, which HEAD has where it is. An archive changes only a committed log, so that text holds nobody's draft. It counts only while HEAD's log is still the one the archive read: otherwise a line committed since would be lost.
+function archivedLogs(top, file, inHead, spawnGit) {
   const git = logGit(top, spawnGit)
   const root = Buffer.from(git(["rev-parse", "--show-toplevel"]) ?? "", "latin1").toString("utf8").trim()
-  return archiveWrites({ stateDir: resolveDeskStateDir(), root, file }).flatMap(({ was, before, sha }) => {
+  return archiveWrites({ stateDir: resolveDeskStateDir(), root, file }).filter(({ was }) => (was === file) === inHead).flatMap(({ was, before, sha }) => {
     const [then, now] = (git(["rev-parse", `${before}:${was}`, `HEAD:${was}`]) ?? "").split("\n")
     const text = then && then === now ? logText(git, file, { sha }) : null
     return text === null ? [] : [{ was, text }]
