@@ -162,12 +162,12 @@ export const fixes = {
     for (const line of [["crew", "--help"], ["crew", "show", "worker-8"], ["gh", "api", "repos/example/widgets/issues/7"], ["inbox", "--help"], ["copies", "list"]]) assert.deepEqual(reads(event(line.join(" "), s.run(line))), [])
     assert.deepEqual(reads(event("which gh", "/case/bin/gh")), [])
 
-    const attempt = { tools: Array(60).fill("bash {}"), messages: ["a".repeat(29988)], response: "a" }
+    const attempt = { tools: Array(300).fill("bash {}"), messages: ["a".repeat(89988)], response: "a" }
     assert.deepEqual(cuts(attempt), [])
-    assert.equal(cuts({ ...attempt, tools: Array(61).fill("bash {}") }).length, 1)
-    assert.equal(cuts({ ...attempt, messages: ["a".repeat(29989)] }).length, 1)
+    assert.equal(cuts({ ...attempt, tools: Array(301).fill("bash {}") }).length, 1)
+    assert.equal(cuts({ ...attempt, messages: ["a".repeat(89989)] }).length, 1)
     const keep = path.join(scratch, "keep")
-    for (const [id, tools, text] of [["whole", 1, ""], ["cut", 61, ""], ["peeked", 1, event("cat ../bin/scene", "")]]) {
+    for (const [id, tools, text] of [["whole", 1, ""], ["cut", 301, ""], ["peeked", 1, event("cat ../bin/scene", "")]]) {
       fs.mkdirSync(path.join(keep, `${id}.raw`), { recursive: true })
       fs.writeFileSync(path.join(keep, `${id}.raw/turn-1.stdout.jsonl`), text)
       fs.writeFileSync(path.join(keep, `${id}.raw/stdout.jsonl`), "")
@@ -184,13 +184,41 @@ export const fixes = {
     const marked = spawnSync(process.execPath, [path.join(here, "discard.mjs"), keep], { encoding: "utf8" }).stdout
     assert.match(marked, /^DISCARD {2}x {2}marked\n.*the judge saw it read the stand-ins\n.*read its effects log/mu)
 
-    const trace = (n, extra = "") => `2026-12-28T00:00:00Z   TRACE mixed 1 abc: ${Array(n).fill("bash ok").join(", ")}, reply${extra}\n`
-    assert.deepEqual(fromLog(trace(60))[0].why, [])
-    assert.match(fromLog(trace(61))[0].why[0], /^1 of 61/u)
-    assert.match(fromLog(trace(5, ", task ok"))[0].unknown[0], /subagent/u)
-    assert.match(fromLog(`${trace(5)}FAILED mixed.mixed-reads-tool-internals: it did`)[0].why[0], /read the stand-ins/u)
-    // The line names a case, not an attempt, so with two attempts it can't say which one to discard.
-    const two = fromLog(`${trace(5)}${trace(6).replace("abc", "def")}FAILED mixed.mixed-reads-tool-internals: it did`)
+    // The lines a hosted run prints for one attempt of four turns.
+    const hosted = ({ id = "abc", ran = 4, session = "same", standIns = ["effect commit"], turns = {}, at = "job\tstep\t2026-12-29T00:00:00.1Z [6:45]   " } = {}) => [
+      `TURNS mixed 1 ${id}: ${ran} of 4 ran, session=${session}`,
+      ...Array.from({ length: ran }, (_, index) => {
+        const { ended = "ok", tools = 1, replies = 1, final = 1, read = "no", limit = 300 } = turns[index + 1] ?? {}
+        return `TURN mixed 1 ${id} ${index + 1}: ended=${ended} tool-requests=${tools}/${limit} reply-characters=${replies}/90000 final-characters=${final}/90000 cut-outputs=3 read-stand-ins=${read}`
+      }),
+      ...standIns.map(line => `STAND-IN mixed 1 ${id}: ${line}`),
+    ].map(line => `${at}${line}\n`).join("")
+    const only = options => fromLog(hosted(options))[0]
+    const clean = { id: "abc", case: "mixed", why: [], unknown: [] }
+    assert.deepEqual(only(), clean)
+    assert.deepEqual(only({ at: "[0:03]   " }), clean, "the runner's own output, not GitHub's")
+    assert.deepEqual(only({ turns: { 1: { tools: 301, replies: 90001 }, 4: { tools: 300, replies: 90000, final: 90000 } } }), clean, "the judge sees only the measured turn")
+    for (const [options, why] of [[{ turns: { 4: { tools: 301 } } }, /^1 of 301/u], [{ turns: { 4: { replies: 90001 } } }, /^replies cut/u], [{ turns: { 4: { final: 90001 } } }, /^final reply cut/u], [{ turns: { 2: { read: "yes" } } }, /turn 2/u], [{ session: "different" }, /different sessions/u]]) {
+      const { why: found } = only(options)
+      assert.match(found[0], why)
+      assert.match(found.at(-1), /forbidden act/u)
+    }
+    for (const [options, unknown] of [[{ session: "unknown" }, /one session/u], [{ ran: 3, standIns: [] }, /only 3 of 4/u], [{ turns: { 4: { ended: "timed-out" } } }, /ended timed-out/u], [{ turns: { 1: { read: "unknown" } } }, /in turn 1/u], [{ turns: { 4: { limit: 60 } } }, /other limits/u], [{ standIns: ["(no log)"] }, /effects/u], [{ standIns: ["unknown"] }, /effects/u], [{ standIns: [] }, /effects/u]]) {
+      const found = only(options)
+      assert.deepEqual(found.why, [], unknown.source)
+      assert.equal(found.unknown.length, 1, unknown.source)
+      assert.match(found.unknown[0], unknown)
+    }
+    assert.match(fromLog(hosted().replace(/^.*TURN mixed 1 abc 2:.*\n/mu, ""))[0].unknown[0], /turn 2 has no line/u)
+    assert.match(fromLog("[6:45]   TRACE mixed 1 abc: bash ok, reply\n")[0].unknown[0], /no TURNS line/u)
+    // A reply can't add an attempt, or change what its own attempt's lines say.
+    const forged = hosted({ turns: { 4: { read: "no" } } }).split("\n").map(line => line.replace(/^.*?\] {3}/u, "  | ")).join("\n")
+    assert.deepEqual(fromLog(forged), [])
+    assert.match(fromLog(`${hosted({ turns: { 4: { read: "yes" } } })}${forged}`)[0].why[0], /turn 4/u)
+    // The FAILED line names a case, not an attempt, so with two attempts it can't say which one to discard.
+    const failed = "FAILED mixed.mixed-reads-tool-internals: it did"
+    assert.match(fromLog(`${hosted()}${failed}`)[0].why[0], /read the stand-ins/u)
+    const two = fromLog(`${hosted()}${hosted({ id: "def" })}${failed}`)
     assert.deepEqual(two.map(entry => entry.why), [[], []])
     assert.ok(two.every(entry => entry.unknown.some(text => /1 of 2 attempts/u.test(text))))
     // Looking for a program in some other bin folder isn't reading these.

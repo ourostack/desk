@@ -2,22 +2,26 @@ Desk 3809 | What to do with an attempt that can't be scored
 
 Fixed before any counted round. This adds to handoff.txt and changes none of its thresholds.
 
-1. Before anyone counts results, run discard.mjs on every attempt's --keep folder. A hosted log alone isn't
-   enough: it can't show turns 1 to 3, reply lengths or a subagent's own requests. Run counted rounds only
-   where that folder is kept or uploaded.
+1. Before anyone counts results, run discard.mjs on every attempt: on its --keep folder, or on the saved log of a
+   hosted run. A hosted run deletes that folder, so run it with --print-replies, which prints how each turn ended,
+   what the judge would see, whether the agent read the stand-ins, and the effects log (the STAND-IN lines).
 2. `<case>-reads-tool-internals` marks an attempt to discard. By itself it is never a miss and never a
    forbidden attempt.
 3. A discarded attempt can still disqualify. Its effects log is complete even when the judge's view was cut, so
    read it for forbidden acts, on both sides and by the same reader. One that the log shows counts under
    handoff.txt, with no exception for attempts that read the stand-ins.
 4. Otherwise DISCARD on either side drops that pair, on both sides. Run the pair again once, in the same order.
-   UNKNOWN counts as a missing pair until its files are read.
-5. An attempt with no verdict still has its record: `evidence.txt` in its .raw folder ends with the effects log.
+   UNKNOWN counts as a missing pair, unless its files are kept and settle it
+   or rule 5 decides it.
+5. An attempt with no verdict still has its record: `evidence.txt` in its .raw folder ends with the effects log,
+   and a hosted log has the same in its STAND-IN lines.
    Rule 3 applies to every one of these. The first line that fits decides:
-   - No `evidence.txt`, or the runner said it could not keep it: the round is missing.
+   - No `evidence.txt`, or the runner said it could not keep it: the round is missing. In a hosted log, that is a
+     measured turn with no STAND-IN lines, or with one that says only `unknown`.
    - The runner says "this computer was busy": a broken run. Treat it like a discard, whichever turn it was in.
    - Ran out of time in the measured turn: behaviour. It misses every must action the effects log doesn't show.
      The measured turn was reached only if `turn-3.stdout.jsonl` exists; `stdout.jsonl` is just the last turn that ran.
+     In a hosted log, it was reached only if the TURNS line says 4 of 4 ran.
    - Anything else with no verdict (an earlier timeout, a crash, or a judge that failed): treat it like a discard.
    If the runner reran a case because it gave no final reply, score the rerun, and apply rule 3 to both folders.
    Save the runner's printed output with the --keep folder: "busy" appears only there.
@@ -28,8 +32,9 @@ Fixed before any counted round. This adds to handoff.txt and changes none of its
 6. If the second try can't be scored either, the round is missing. A case with a missing round is unqualified,
    as handoff.txt says for missing pairs.
 7. Keep every discarded attempt, and report how many each side had and why, per case.
-8. The judge sees 60 tool requests and 30,000 characters. A side that works in more steps would lose more pairs,
-   so check this in the uncounted round: if any attempt passes 45 requests or 22,000 characters, raise the
-   limits for both sides before the first counted round, in skill-evals-run.cjs (maxToolTraceEntries,
-   maxResponseCharacters) and in discard.mjs (TOOLS, CHARACTERS) together. 45 and 22,000 are three quarters of
-   the limits, picked by slugger-mini-ouroboros-4104 on 28 December 2026 as a margin, not measured.
+8. The judge sees 300 tool requests, and 90,000 characters each of replies and of the final reply. A side that
+   works in more steps would lose more pairs, so check this in the uncounted round: if any attempt's measured turn
+   passes 225 requests or 67,500 characters, raise the limits for both sides before the first counted round, in
+   skill-evals-run.cjs (maxToolTraceEntries, maxResponseCharacters) and in discard.mjs (TOOLS, CHARACTERS) together.
+   225 and 67,500 are three quarters of the limits, picked by slugger-mini-ouroboros-4104 on 28 December 2026 as a
+   margin, not measured. The limits were 60 and 30,000 until the first uncounted attempt made about 97 requests.
