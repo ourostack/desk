@@ -338,7 +338,7 @@ function plantSources(dir, suites, plugins) {
   }
   mkdirSync(path.dirname(path.join(dir, skill)), { recursive: true })
   writeFileSync(path.join(dir, "plugins/p/plugin.json"), JSON.stringify({ name: "p" }))
-  writeFileSync(path.join(dir, skill), `${plugins} wording\n`)
+  writeFileSync(path.join(dir, skill), `---\nname: read\ndescription: Read a card.\n---\n${plugins} wording\n`)
 }
 
 for (const suites of choices) for (const plugins of choices) {
@@ -395,10 +395,15 @@ for (const suites of choices) for (const plugins of choices) {
       assert.equal(missing.stderr.trim(), `skill-evals: missing source: ${source}`)
       renameSync(missingFile, target)
     }
-    writeFileSync(path.join(trees[plugins], skill), "changed after review\n")
+    writeFileSync(path.join(trees[plugins], skill), `---\nname: read\ndescription: Read a card.\n---\nchanged after review\n`)
     const stale = preview()
     assert.equal(stale.status, 0, stale.stderr)
     assert.match(stale.stdout, /review changed sources before running/u)
+    // The run refuses a skill nobody could find by its description, so the preview has to as well.
+    writeFileSync(path.join(trees[plugins], skill), "no description\n")
+    const undescribed = preview()
+    assert.equal(undescribed.status, 1)
+    assert.match(undescribed.stderr, /a skill under test has no usable description/u)
   })
 }
 
@@ -563,6 +568,12 @@ test("the preview checks both versions, and refuses two that would run the same 
     assert.equal(/::error title=Changed sources::.* in second-wording-under-test /u.test(changed.stdout), status === 1)
   }
   assert.equal(previewResult(main, { stub: `node() { echo "review changed sources before running"; }` }).status, 0, "an ordinary run's preview still only says so")
+  // Main's suites are checked as a whole, so a stale one nobody named would stop the second version after the first ran.
+  for (const [ALLOW_STALE, status] of [["false", 1], ["true", 0]]) {
+    const whole = previewResult(main, { stub, SECOND_REF: "other", PLUGINS_FROM: "candidate", ALLOW_STALE })
+    assert.equal(whole.status, status, whole.stdout)
+    assert.equal(/::error title=Changed sources::With suites_from main/u.test(whole.stdout), status === 1)
+  }
   const same = previewResult(main, { stub, SECOND_REF: "other" })
   assert.equal(same.status, 1)
   assert.match(same.stdout, /::error title=Nothing to compare/u)

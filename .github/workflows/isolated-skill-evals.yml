@@ -183,6 +183,11 @@ jobs:
           [ -n "${SECOND_REF:-}" ] && ONE_ATTEMPT=true
           refuse_stale=false
           if [ "${ONE_ATTEMPT:-false}" = true ] && [ "${ALLOW_STALE:-false}" != true ]; then refuse_stale=true; fi
+          # With main's suites, the run checks every suite's sources against each version's plugins, not only the named ones shown here.
+          if [ -n "${SECOND_REF:-}" ] && [ "$refuse_stale" = true ] && [ "$SUITES_FROM" = main ]; then
+            echo "::error title=Changed sources::With suites_from main, a run refuses a version that changed the sources of any suite, even one you didn't name. Set allow_stale_sources to compare two versions this way. No model was used and no case ran."
+            exit 1
+          fi
           stopped=0
           for tree in $trees; do
             opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY" --timeout-seconds "$CASE_TIMEOUT" --suite-timeout-seconds "$SUITE_TIMEOUT")

@@ -2736,6 +2736,12 @@ async function runCommand(args, api) {
     return;
   }
   entries = selectCases(entries, options.cases);
+  // Before a model starts, confirm every skill under test has a usable description. A skill the agent can't see in its skill
+  // list can't be matched to the task, so a round against it proves nothing; name the skill and stop rather than spend one.
+  const descriptionProblems = entries.flatMap((entry) => skillDescriptionProblems(entry.suite, pluginsRoot, inputRoot).map((source) => `  ${entry.suite.id}: ${source} has an empty or missing \`description:\` in its front matter`));
+  if (descriptionProblems.length > 0) {
+    api.fail(`a skill under test has no usable description, so the subject would never load it; fix it before spending a round:\n${descriptionProblems.join("\n")}`);
+  }
   if (options.dryRun) {
     console.log(`Dry run: no models started; no files written.\nModels: ${describeModels(options)}`);
     for (const entry of entries) {
@@ -2743,12 +2749,6 @@ async function runCommand(args, api) {
       console.log(`${entry.suite.id}: ${count} case${count === 1 ? "" : "s"}${needsReview(entry) ? "; review changed sources before running" : ""}`);
     }
     return;
-  }
-  // Before a model starts, confirm every skill under test has a usable description. A skill the agent can't see in its skill
-  // list can't be matched to the task, so a round against it proves nothing; name the skill and stop rather than spend one.
-  const descriptionProblems = entries.flatMap((entry) => skillDescriptionProblems(entry.suite, pluginsRoot, inputRoot).map((source) => `  ${entry.suite.id}: ${source} has an empty or missing \`description:\` in its front matter`));
-  if (descriptionProblems.length > 0) {
-    api.fail(`a skill under test has no usable description, so the subject would never load it; fix it before spending a round:\n${descriptionProblems.join("\n")}`);
   }
   if (options.isolated) {
     const reason = isolation.unavailable();

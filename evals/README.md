@@ -258,7 +258,7 @@ gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
   -f allow_stale_sources=true -f transcripts_key=<public key>
 ```
 
-Without `allow_stale_sources`, a version whose sources changed since the suite was last reviewed stops the run before any case starts.
+Without `allow_stale_sources`, a version whose sources changed since the suite was last reviewed stops the run before any case starts, and `suites_from=main` is refused, because it compares every suite's sources and not only the ones you name.
 
 Each case gets one try, as with the runner's `--one-attempt`. When a case gets no verdict, the other cases in that suite run still finish, then the job ends red and no later suite run starts, for either version. To stop after every single case, use a suite with one case. A judged miss is a result, so it stops nothing. GitHub's re-run button won't repeat such a run; start a new one if the old one shouldn't count. For the same rule on one commit, set `one_attempt`. All its suites need one machine, and two versions never write a receipt.
 
