@@ -16,6 +16,7 @@ import { osEnv } from "../_os_env.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { LAUNCH_STAMP_DIR, MAX_LAUNCH_STAMPS, endLaunch, launchStampKey, pendingLaunchTimes } from "../../../../../plugins/desk/mcp/src/factory/filer-launch.js"
 import { shouldLaunchFiler } from "../../../../../plugins/desk/mcp/src/runtime/filer-throttle.js"
+import { setPushHold } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { removeTree } from "../_remove_tree.js"
 
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/file-desk-problem.js", import.meta.url))
@@ -692,6 +693,18 @@ test("runFileDeskProblemCli resolves 0 and never throws once --mechanism is give
   assert.equal(withAll, 0)
   const mechanismOnly = await runFileDeskProblemCli({ argv: ["--mechanism", "desk-sync"], env: { ...env, PATH: "" } })
   assert.equal(mechanismOnly, 0)
+}))
+
+test("a session that holds Desk's pushes files nothing even when the filer was already started, and its launch stays pending", () => scratch(async ({ env }) => {
+  const held = { ...env, PATH: "", COPILOT_AGENT_SESSION_ID: "held" }
+  assert.equal(shouldLaunchFiler({ env: held, mechanism: "desk-sync", signature: "push rejected" }), true)
+  setPushHold(held, true)
+  const file = () => runFileDeskProblemCli({ argv: ["--mechanism", "desk-sync", "--reason", "push rejected"], env: held })
+  assert.equal(await file(), 0)
+  assert.equal(pendingLaunchTimes(held).length, 1)
+  setPushHold(held, false)
+  await file()
+  assert.equal(pendingLaunchTimes(held).length, 0)
 }))
 
 // ── scripts/file-desk-problem.js: the one-line CLI entry point itself, run for real as a subprocess

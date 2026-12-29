@@ -67,6 +67,7 @@ import { gitDirs, readUpstreamRefs } from "./fast-refs.js"
 import { deskFailure } from "./desk-failure.js"
 import { hookRefusedFix, PUBLICATION_SLO_MS, publicationRecovery } from "./pr-publication.js"
 import { publicationDeferred } from "./publication-mode.js"
+import { pushesHeld } from "./push-hold.js"
 import { defaultBranchForPublication, deliveryIsPublication, finishesSavesLater, recoverCardPublication } from "../util/main-publish.js"
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -1539,6 +1540,8 @@ async function pushRound({
   // Task log entries are committed here, once they have been quiet a moment, so rapid entries are one commit and the server that wrote them may end.
   adoptMarkedEntries({ root, env, spawnGit })
   await settleLogs(root, { sleep: clock.sleep, spawnGit, quietMs, maxWaitMs })
+  // The session can have started a hold since this worker was scheduled.
+  if (pushesHeld(env)) return { result: { result: "skipped", reason: "pushes_held" } }
   if ((delivery.target && !pushable) || !delivery.onOriginalBranch()) return { result: { result: "skipped", reason: "upstream_gone" } }
   // Nobody waits for this process, so Git gets the time a busy machine needs.
   const saveGit = patientGit(spawnGit)
@@ -1694,7 +1697,8 @@ function recordNotStarted({ root, env, error }) {
 
 export const WORKTREE_SYNC = "linked worktree; Desk publishes card changes through a pull request from this branch"
 
-function describeSkipped(root) {
+function describeSkipped(root, reason) {
+  if (reason === "pushes_held") return "this session holds Desk's pushes until desk_doctor is called with `hold_pushes: false`"
   if (existsSync(root)) {
     if (isLinkedCheckout(root)) return WORKTREE_SYNC
     if (deliveryIsPublication(root, spawnSync)) return "this checkout is on a feature branch that publishes directly to the default branch on write"
@@ -1925,7 +1929,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
         if (outcome?.result === "skipped") {
           const why = outcome.reason === "upstream_gone"
             ? "upstream branch disappeared or the checkout changed. Return to the original branch and upstream, then retry sync for any remaining commits."
-            : `${describeSkipped(root)}; nothing was pushed.`
+            : `${describeSkipped(root, outcome.reason)}; nothing was pushed.`
           return { result: "skipped", reason: outcome.reason ?? null, text: redactCredentialLikeText(`sync-push.js: skipped: ${why}`) }
         }
         if (outcome?.result === "test_isolation_refused") return { result: "test_isolation_refused", text: `sync-push.js: skipped: test isolation guard refused the real state folder (${DESK_TEST_REAL_STATE}); nothing was pushed.` }
