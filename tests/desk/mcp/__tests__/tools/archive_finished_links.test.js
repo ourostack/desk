@@ -738,8 +738,17 @@ test("#4091: a file that repeats a link thousands of times is checked in seconds
   await check(true)
   for (const file of files) writeFileSync(path.join(f.root,file),right(file).replace("t/_archive/mode-proof/","t/mode-proof/"))
   await check(true)
+  // One in the middle, where everything around it is the same as around its neighbours.
+  for (const file of files) {
+    const links = right(file).split("t/_archive/mode-proof/")
+    writeFileSync(path.join(f.root,file),`${links.slice(0,count/2).join("t/_archive/mode-proof/")}t/mode-proof/${links.slice(count/2).join("t/_archive/mode-proof/")}`)
+  }
+  await check(true)
   // Many repeats that were edited since: their surroundings are narrowed until they're alike.
   for (const file of files) writeFileSync(path.join(f.root,file),repeated[file](count).split("\n").map(line => `${line} `).join("\n"))
+  await check(true)
+  // The same with every other one put right.
+  for (const file of files) writeFileSync(path.join(f.root,file),repeated[file](count).split("\n").map((line,n) => `${n % 2 ? line : line.replace("t/mode-proof/","t/_archive/mode-proof/")} `).join("\n"))
   await check(true)
   for (const file of files) writeFileSync(path.join(f.root,file),right(file))
   await check(false)
@@ -802,4 +811,79 @@ test("#4091: a long log whose links are all right isn't called old for a later n
   for (let run = 0; run < 2; run++) assert.ok(named(await retry(f)).includes("list.md"))
   save(-1)
   for (let run = 0; run < 2; run++) assert.ok(!named(await retry(f)).includes("list.md"))
+})
+
+test("#4091: without Git, a link that leads to its file from the new folder is never called wrong",async () => {
+  const text = "[Goals](../../plan.md#goals), [mine](../../my%20plan.md?raw) and [plain](../../plan.md)\n"
+  const f = await withFiles({"my plan.md":"x\n","my_f.md":"x\n",[`${source}/n.md`]:text,[`${source}/e.md`]:"[E](../../my\\_f.md), [F](../../my&#95;f.md#top), [G](<../../my plan.md#top>) and [desk](../../)\n"})
+  await removeTree(path.join(f.root,".git"))
+  await stopAt(f,"t/track.md")
+  assert.equal(read(f,`${destination}/n.md`),text.replaceAll("../../","../../../"))
+  // Desk can't rewrite the escaped ones, so they are named once until somebody does.
+  writeFileSync(path.join(f.root,`${destination}/e.md`),read(f,`${destination}/e.md`).replaceAll("../../../","../../").replaceAll("../../","../../../"))
+  const found = named(await retry(f))
+  for (const name of ["n.md","e.md"]) assert.ok(!found.includes(`${destination}/${name}`),name)
+})
+
+test("#4091: a retry says which record, track card or folder it couldn't check, and names the rest",unreadable,async () => {
+  for (const withGit of [true,false]) for (const [file,mode] of [["_shared/record.json",0o644],["t/track.md",0o644],["private",0o755]]) {
+    const f = await withFiles({"extra.md":"x\n"}), about = `${file}, with Git: ${withGit}`
+    await fs.mkdir(path.join(f.root,"private"))
+    if (!withGit) await removeTree(path.join(f.root,".git"))
+    await stops["stopped after the move"](f)
+    // Few enough are left that one reply names them all.
+    writeFileSync(path.join(f.root,"other.md"),LINKS["other.md"])
+    for (const inner of [card,inside]) writeFileSync(path.join(f.root,inner),read(f,inner).replace("](../../plan.md)","](../../../plan.md)"))
+    if (withGit) commitAll(f)
+    await fs.chmod(path.join(f.root,file),0o000)
+    const result = await retry(f)
+    if (file === "private") assert.match(JSON.stringify(result.links),/links were not checked/u,about)
+    else {
+      assert.match(reasons(result)[file] ?? "",/EACCES/u,about)
+      assert.ok(named(result).includes("plan.md"),about)
+      await retry(f)
+    }
+    await fs.chmod(path.join(f.root,file),mode)
+    const again = named(await retry(f))
+    for (const old of ["plan.md","_shared/record.json","t/track.md"]) assert.ok(again.includes(old),`${about}: ${old}`)
+  }
+})
+
+test("#4091: a file whose repeated links were all edited is checked in seconds, however often it was saved",async () => {
+  const count = 1900, line = `- [Notes](t/mode-proof/notes.md) ${"the plan and what it said ".repeat(5)}`
+  const f = await withFiles({"list.md":`${line}\n`.repeat(count)})
+  await stopAt(f)
+  commitMove(f)
+  for (const file of ["plan.md","other.md","_shared/record.json","t/track.md"]) await fs.unlink(path.join(f.root,file))
+  const save = text => { writeFileSync(path.join(f.root,"list.md"),`${text}\n`.repeat(count)); commitAll(f) }
+  for (const version of [1,2,3]) save(`${line}, version ${version}`)
+  const began = performance.now()
+  assert.ok(named(await retry(f)).includes("list.md"))
+  // It took a minute when each pair was compared character by character. A slow machine gets room.
+  assert.ok(performance.now() - began < 20_000,`${Math.round(performance.now() - began)} ms`)
+  save(line.replace("t/mode-proof/","t/_archive/mode-proof/"))
+  assert.ok(!named(await retry(f)).includes("list.md"))
+})
+
+test("#4091: without Git, a finished archive doesn't bring up a folder it can't list or an old path in backticks",unreadable,async () => {
+  const f = await withFiles({"said.md":"It was in `t/mode-proof/notes.md`\n"})
+  await removeTree(path.join(f.root,".git"))
+  await stops["stopped after the move"](f)
+  for (const [file,text] of Object.entries({...LINKS,"t/track.md":trackText("_archive/mode-proof"),"_shared/record.json":`${JSON.stringify({source:card})}\n`,[card]:read(f,card).replace("](../../plan.md)","](../../../plan.md)")})) writeFileSync(path.join(f.root,file),text)
+  assert.ok(!named(await retry(f)).includes("said.md"))
+  await fs.mkdir(path.join(f.root,"private"))
+  await fs.chmod(path.join(f.root,"private"),0o000)
+  await quiet(f)
+  await fs.chmod(path.join(f.root,"private"),0o755)
+})
+
+test("#4091: an updated file that nobody can read for now doesn't stop a retry",unreadable,async () => {
+  const f = await linkedTask("done")
+  await stopAt(f,"t/track.md")
+  commitMove(f)
+  await fs.chmod(path.join(f.root,"plan.md"),0o000)
+  const during = await retry(f)
+  await fs.chmod(path.join(f.root,"plan.md"),0o644)
+  assert.equal(during.status,"already_archived")
+  assert.match(reasons(await retry(f))["plan.md"] ?? "",/commit this file/u)
 })
