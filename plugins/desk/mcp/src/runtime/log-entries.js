@@ -576,7 +576,8 @@ function otherTextIn(checkout, place, spawnGit, staged) {
 // old place, or another task's, which HEAD has where it is. An archive changes only a committed log, so that text holds nobody's draft. It counts only while HEAD's log is still the one the archive read: otherwise a line committed since would be lost.
 function archivedLogs(top, file, inHead, spawnGit) {
   const git = logGit(top, spawnGit)
-  const root = Buffer.from(git(["rev-parse", "--show-toplevel"]) ?? "", "latin1").toString("utf8").trim()
+  // With no answer from Git this throws, which the caller reads as "can't tell".
+  const root = Buffer.from(git(["rev-parse", "--show-toplevel"]), "latin1").toString("utf8").trim()
   return archiveWrites({ stateDir: resolveDeskStateDir(), root, file }).filter(({ was }) => (was === file) === inHead).flatMap(({ was, before, sha }) => {
     const [then, now] = (git(["rev-parse", `${before}:${was}`, `HEAD:${was}`]) ?? "").split("\n")
     const wrote = then && then === now ? logText(git, file, { sha }) : null

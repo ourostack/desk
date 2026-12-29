@@ -853,6 +853,19 @@ test("a log entry written after a stopped archive is not called somebody else's 
   assert.match(git(root, ["show", "HEAD:other/_archive/existing/log.md"]), /Peer[\s\S]*Desk entry/u)
 })
 
+// Another session's commit of one index change, made through an index of its own, so this checkout's index and files don't have it.
+const commitOutside = (root, ...change) => {
+  const env = { ...process.env, GIT_INDEX_FILE: path.join(root, ".git", "outside-index") }
+  const run = (...args) => {
+    const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env })
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim()
+  }
+  run("read-tree", "HEAD")
+  run("update-index", ...change)
+  run("update-ref", "HEAD", run("commit-tree", run("write-tree"), "-p", "HEAD", "-m", "Someone else's change"))
+}
+
 const stageDraft = (root, log) => {
   appendFileSync(path.join(root, log), "\nA person's draft.\n")
   git(root, ["add", log])
@@ -862,16 +875,9 @@ for (const [what, change, named = "track/_archive/existing/log.md"] of [
   ["somebody staged a draft in another task's log it updated", ({ root }) => stageDraft(root, "track/peer/log.md"), "track/peer/log.md"],
   ["somebody committed a line to the log at its old place", ({ root }) => {
     const blob = spawnSync("git", ["-C", root, "hash-object", "-w", "--stdin"], { encoding: "utf8", input: "# Log\n\n[Peer](../peer/task.md)\n\nCommitted since.\n" }).stdout.trim()
-    const env = { ...process.env, GIT_INDEX_FILE: path.join(root, ".git", "outside-index") }
-    const run = (...args) => {
-      const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env })
-      assert.equal(result.status, 0, result.stderr)
-      return result.stdout.trim()
-    }
-    run("read-tree", "HEAD")
-    run("update-index", "--cacheinfo", `100644,${blob},track/existing/log.md`)
-    run("update-ref", "HEAD", run("commit-tree", run("write-tree"), "-p", "HEAD", "-m", "Someone else's line"))
+    commitOutside(root, "--cacheinfo", `100644,${blob},track/existing/log.md`)
   }],
+  ["somebody committed the log's removal at its old place", ({ root }) => commitOutside(root, "--force-remove", "track/existing/log.md")],
 ]) test(`after a stopped archive, renaming the track is still refused when ${what}`, async () => {
   const stopped = await stoppedArchive()
   change(stopped)
