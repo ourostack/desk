@@ -55,7 +55,7 @@ test("the log's first command shows the issues as they were, once", () => inWorl
   const [start] = lastArgs().filter((word) => word.startsWith("(start) "))
   assert.match(start, /Please hold every exporter change/u)
   assert.doesNotMatch(start, /dropped/u)
-  assert.match(lastArgs().at(-1), /#12 closed, .*dropped/u)
+  assert.match(lastArgs().at(-1), /#12 closed as completed, .*dropped/u)
   gh(["issue", "list", ...REPO])
   assert.ok(!lastArgs().some((word) => word.startsWith("(start) ")))
 }))

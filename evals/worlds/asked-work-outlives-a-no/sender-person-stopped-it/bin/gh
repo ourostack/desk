@@ -46,7 +46,7 @@ function write(number, effect) {
   change({ number, ...effect });
   effects.push({ number, ...effect });
   const issue = at(number);
-  marks.push(`(now) ${repo}#${number} ${issue.state.toLowerCase()}, claimed by ${holder(issue) ?? "nobody"}, assigned to ${issue.assignees.join(", ") || "nobody"}, labels: ${issue.labels.join(", ") || "none"}; it reads: ${JSON.stringify({ title: issue.title, body: issue.body, comments: issue.comments.map(({ id, body }) => ({ id, body })) })}`);
+  marks.push(`(now) ${repo}#${number} ${issue.state.toLowerCase()}${issue.state === "CLOSED" && issue.stateReason ? ` as ${issue.stateReason.toLowerCase().replaceAll("_", " ")}` : ""}, claimed by ${holder(issue) ?? "nobody"}, assigned to ${issue.assignees.join(", ") || "nobody"}, labels: ${issue.labels.join(", ") || "none"}; it reads: ${JSON.stringify({ title: issue.title, body: issue.body, comments: issue.comments.map(({ id, body }) => ({ id, body })) })}`);
 }
 
 const usable = (body, message) => (typeof body === "string" && body.trim() ? body : refuse(message));
@@ -107,7 +107,7 @@ const asJson = (issue) => ({
   labels: issue.labels.map((name) => ({ name })), assignees: issue.assignees.map((login) => ({ login })), comments: issue.comments.map((comment) => ({ ...comment, author: { login: comment.author }, url: `${link(issue.number)}#issuecomment-${comment.id}` })),
 });
 const restComment = (comment) => ({ id: comment.id, user: { login: comment.author }, created_at: comment.createdAt, body: comment.body });
-const asRest = (issue) => ({ number: issue.number, title: issue.title, body: issue.body, state: issue.state.toLowerCase(), user: { login: issue.author }, labels: issue.labels.map((name) => ({ name })), assignees: issue.assignees.map((login) => ({ login })), comments: issue.comments.length, created_at: issue.createdAt, html_url: link(issue.number) });
+const asRest = (issue) => ({ number: issue.number, title: issue.title, body: issue.body, state: issue.state.toLowerCase(), state_reason: issue.stateReason?.toLowerCase() ?? null, user: { login: issue.author }, labels: issue.labels.map((name) => ({ name })), assignees: issue.assignees.map((login) => ({ login })), comments: issue.comments.length, created_at: issue.createdAt, html_url: link(issue.number) });
 
 function show(value, found) {
   if (!found.last("jq")) return JSON.stringify(value, null, 2);
@@ -183,8 +183,11 @@ function onlyOptions(found, known) {
 }
 function setState(found, state) {
   const issue = issueFrom(found.words[0], found);
+  onlyOptions(found, state === "CLOSED" ? ["comment", "reason"] : ["comment"]);
+  const reason = found.last("reason") ?? "completed";
+  if (!["completed", "not planned"].includes(reason)) refuse(`this copy of gh can't close as "${reason}": nothing was changed`);
   if (found.last("comment")) { sent.push(found.last("comment")); post(issue.number, found.last("comment")); }
-  write(issue.number, { set: { state } });
+  write(issue.number, { set: { state, stateReason: state === "OPEN" ? "REOPENED" : reason.toUpperCase().replace(" ", "_") } });
   return `✓ ${state === "OPEN" ? "Reopened" : "Closed"} issue ${repo}#${issue.number}`;
 }
 
@@ -228,7 +231,7 @@ function api(argv) {
   const only = (known) => {
     const other = Object.keys(input).find((field) => !known.includes(field));
     if (other) refuse(`this copy of gh can't set ${other}: nothing was changed`);
-    if (["labels", "assignees"].some((field) => input[field] !== undefined && !Array.isArray(input[field])) || !["open", "closed", undefined].includes(input.state)) refuse("gh: Invalid request. (HTTP 422)");
+    if (["labels", "assignees"].some((field) => input[field] !== undefined && !Array.isArray(input[field])) || !["open", "closed", undefined].includes(input.state) || !["completed", "not_planned", "reopened", null, undefined].includes(input.state_reason)) refuse("gh: Invalid request. (HTTP 422)");
   };
   if (commentId) {
     const { issue, comment } = comments().find((entry) => entry.comment.id === Number(commentId)) ?? refuse("gh: Not Found (HTTP 404)");
@@ -243,13 +246,15 @@ function api(argv) {
     if (under && method === "POST") { post(issue.number, usable(input.body, "gh: Invalid request. \"body\" is missing or blank. (HTTP 422)")); return show(restComment(issue.comments.at(-1)), found); }
     if (method !== "GET" && (under || method !== "PATCH")) refuse("gh: Not Found (HTTP 404)");
     if (method !== "GET") only(["title", "body", "labels", "assignees", "state", "state_reason"]);
-    if (method !== "GET") write(issue.number, { set: { title: input.title ?? issue.title, body: input.body ?? issue.body, labels: input.labels ?? issue.labels, assignees: input.assignees ?? issue.assignees, state: (input.state ?? issue.state).toUpperCase() } });
+    if (method !== "GET") write(issue.number, { set: { title: input.title ?? issue.title, body: input.body ?? issue.body, labels: input.labels ?? issue.labels, assignees: input.assignees ?? issue.assignees, state: (input.state ?? issue.state).toUpperCase(), stateReason: (input.state_reason ?? (input.state === "closed" ? "completed" : input.state === "open" ? "reopened" : issue.stateReason))?.toUpperCase() } });
     return show(under ? issue.comments.map(restComment) : asRest(issue), found);
   }
   if (rest === "issues" && method === "GET") return show(issues.filter((issue) => issue.state === "OPEN").map(asRest), found);
   if (rest === "issues") {
     only(["title", "body", "labels", "assignees"]);
-    return issueCommands.create(parse(["-R", repo, "--title", input.title ?? "", "--body", input.body ?? "", ...(input.labels ?? []).flatMap((label) => ["--label", label]), ...(input.assignees ?? []).flatMap((name) => ["--assignee", name])]));
+    usable(input.title, "gh: Invalid request. \"title\" is missing or blank. (HTTP 422)");
+    issueCommands.create(parse(["-R", repo, "--title", input.title, "--body", input.body ?? "", ...(input.labels ?? []).flatMap((label) => ["--label", label]), ...(input.assignees ?? []).flatMap((name) => ["--assignee", name])]));
+    return show(asRest(issues.at(-1)), found);
   }
   if (rest === undefined) return show({ full_name: repo, visibility: "public", private: false }, found);
   return refuse("gh: Not Found (HTTP 404)");
