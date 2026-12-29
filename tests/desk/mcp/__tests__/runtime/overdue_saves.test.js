@@ -66,7 +66,10 @@ async function desk() {
 }
 
 const work = (root, extra = {}) => runPushWorker({ root, debounceMs: 0, quietMs: 0, maxWaitMs: 0, retryDelaysMs: [], clock: { sleep: async () => {} }, fileProblem() {}, stderr: { write() {} }, ...extra })
-const receipt = (root) => deskPushReceipt({ root, schedulePush: () => "pending", note: "Pushing." })
+// The reply gives Git 1.5 seconds and then says "unknown", which a busy Windows machine can need for one read. That limit has its own
+// test below. The others are about what Git answers, so they wait for it.
+const patientGit = (cmd, args, options) => spawnSync(cmd, args, { ...options, timeout: 120_000 })
+const receipt = (root) => deskPushReceipt({ root, spawnGit: patientGit, schedulePush: () => "pending", note: "Pushing." })
 const sync = async (root) => (await desk_status({ deskRoot: root })).sync
 
 async function assertOverdue(root, savedAt) {
@@ -91,7 +94,7 @@ test("a save that can't be published is reported with its age by task_update and
   await work(shared.root)
   await assertOverdue(shared.root, savedAt)
 
-  const reply = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", note: "Still going." }, schedulePush: () => "pending" })
+  const reply = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", note: "Still going." }, spawnGit: patientGit, schedulePush: () => "pending" })
   assert.equal(reply.desk_oldest_unpublished.saved_at, savedAt)
   assert.ok(reply.desk_oldest_unpublished.age_minutes >= 125)
   assert.match(reply.desk_note, /oldest save still only on this machine is 2 hours old/u)
