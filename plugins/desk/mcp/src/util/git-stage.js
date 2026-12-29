@@ -275,7 +275,7 @@ export function stagedEntries(root, relPaths, spawnGit) {
 
 /** The files at `relPaths` that `git add` would stage, from the repository's top (`prefix` is `root` there), or null when Git fails. A submodule's own dirty files are left out: this repository can't stage them. `submodules: false` leaves submodules out altogether. */
 export function unstagedFiles(root, prefix, relPaths, spawnGit, { submodules = true } = {}) {
-  const tracked = run(spawnGit, root, ["diff", "--no-relative", "--name-only", "-z", `--ignore-submodules=${submodules ? "dirty" : "all"}`, "--", ...relPaths])
+  const tracked = run(spawnGit, root, ["diff", "--name-only", "--no-relative", "-z", `--ignore-submodules=${submodules ? "dirty" : "all"}`, "--", ...relPaths])
   const untracked = run(spawnGit, root, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...relPaths])
   if ([tracked, untracked].some((result) => result.error || result.status !== 0)) return null
   return [...nulList(tracked), ...nulList(untracked).map((file) => prefix + file)]

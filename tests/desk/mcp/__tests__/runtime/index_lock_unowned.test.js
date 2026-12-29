@@ -15,7 +15,7 @@ import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.j
 import { logAlreadyDirty } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
-import { hasUnstagedWork } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
+import { hasUnstagedWork, unstagedFiles } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { unownedLockAdvice } from "../../../../../plugins/desk/mcp/src/util/index-lock.js"
 import { changedNames, readOnlyEnv, unchanged } from "../../../../../plugins/desk/mcp/src/util/read-only-git.js"
 
@@ -166,6 +166,7 @@ for (const [name, read] of [
   ["the log check", desk => logAlreadyDirty(desk, "held.md", spawnSync)],
   ["the tidy check", desk => uncommittedPaths(desk, ".")],
   ["the check for unstaged work", desk => hasUnstagedWork(desk, ["held.md", "held.bin"], (...args) => spawnSync(...args))],
+  ["a save's list of files", desk => unstagedFiles(desk, "", ["held.md", "held.bin"], (...args) => spawnSync(...args))],
   ["the lane check", async desk => (await hostLanes(process.env).git(desk, ["status", "--porcelain"])).stdout],
   ["sync's status", desk => runner(spawnSync, desk)(["status", "--porcelain"])],
   ["sync's comparison", desk => unchanged(args => runner(spawnSync, desk)(args)) ? "" : "changed"],
@@ -221,6 +222,7 @@ test("#4101: changed files in a subfolder are named from that folder when asked 
   writeFileSync(path.join(desk, "sub", "text.md"), "other\n")
   const named = (...options) => changedNames(["diff", "--name-only", "-z", ...options, "--", "."], (argv, env) => spawnSync("git", ["-C", path.join(desk, "sub"), ...argv], { encoding: "utf8", env })).stdout
   assert.deepEqual([named(), named("--relative")], ["sub/text.md\0", "text.md\0"])
+  assert.deepEqual(unstagedFiles(path.join(desk, "sub"), "sub/", ["."], spawnSync), ["sub/text.md"])
 })
 
 test("#4101: a read keeps the Git settings its caller already passes", () => {

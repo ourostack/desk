@@ -17,7 +17,7 @@ export function readOnlyEnv(env = process.env) {
 export function changedNames(args, call) {
   const at = args.includes("--") ? args.indexOf("--") : args.length
   const options = args.slice(2, at)
-  const passed = options.filter((arg) => arg !== "-z" && arg !== "--relative")
+  const passed = options.filter((arg) => !["-z", "--relative", "--no-relative"].includes(arg))
   const answer = call(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=no", ...passed, ...args.slice(at)], readOnlyEnv())
   if (typeof answer.stdout !== "string") return answer
   // A row is `XY name`, and Y is blank when the file on disk is what the index holds.
