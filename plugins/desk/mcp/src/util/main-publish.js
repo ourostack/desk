@@ -232,7 +232,7 @@ function joinedAnswer({ joined, brought, over }, defaultBranch) {
   const replaced = [...over.values()].map(({ file, commit, lines, removed }) => {
     const change = [lines.length > 0 && `added ${quoted(lines)}`, removed.length > 0 && `took out ${quoted(removed)}`].filter(Boolean).join(" and ")
     const at = `${commit.slice(0, 12)}:${file}`.replaceAll("'", "'\\''")
-    return `In ${file}, this branch had ${change}, and ${defaultBranch} reads differently there, so ${defaultBranch}'s text was kept. If the branch's text should stand, copy only that part from \`git show '${at}'\` into the file as it is now, and save again.`
+    return `In ${file}, this branch had ${change}, and ${defaultBranch} reads differently there, so ${defaultBranch}'s text was kept. If the branch's edit should stand, make only that edit again in the file as it is now, taking out what it took out, and save. \`git show '${at}'\` has the branch's version.`
   })
   if (joined.size > 0) notes.unshift(`Read ${[...joined].join(", ")} again before you edit it: another session had changed it on ${defaultBranch}, so Desk ${over.size === 0 ? "kept both changes and saved them together" : "saved this together with that text"}.`)
   notes.push(...replaced)

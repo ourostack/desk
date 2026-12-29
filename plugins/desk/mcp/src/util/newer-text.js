@@ -244,7 +244,7 @@ const isHeading = (line) => /^#{1,6} /u.test(line)
 const indentOf = (line) => [.../^\s*/u.exec(line)[0]].reduce((column, char) => char === "\t" ? column + 4 - column % 4 : column + 1, 0)
 const placeLevel = (line) => {
   if (isHeading(line)) return -1
-  if (/^\s*(?:\*\*[^*]+\*\*|__[^_]+__)\s*:?\s*$/u.test(line)) return 0
+  if (/^\s*(?:\*\*[^*]+\*\*|__[^_]+__)\s*:?\s*$/u.test(line)) return indentOf(line)
   return /^\s*(?:[-+*]|\d+[.)])\s+/u.test(line) ? indentOf(line) + 1 : null
 }
 

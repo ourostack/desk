@@ -755,7 +755,7 @@ const saysWhatItReplaced = ({ answer, says, head, file, saved, wanted }) => {
   assert.match(answer.merge_note, says)
   assert.match(answer.merge_note, /main's text was kept/u)
   assert.doesNotMatch(answer.merge_note, /kept both changes/u)
-  assert.ok(answer.merge_note.includes(`copy only that part from \`git show '${head.slice(0, 12)}:${file}'\` into the file as it is now`), answer.merge_note)
+  assert.ok(answer.merge_note.includes(`make only that edit again in the file as it is now, taking out what it took out, and save. \`git show '${head.slice(0, 12)}:${file}'\` has the branch's version.`), answer.merge_note)
 }
 const LONG = "Published words. ".repeat(30).trim()
 for (const [what, track, steps, seconds, says] of [
@@ -779,6 +779,10 @@ for (const [what, track, steps, seconds, says] of [
   ["main adds the words inside a different new list item", inOrder("Intro."), [
     [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n\n  None yet."), "mine"],
     [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n\n  Fixed.\n\n- Asks\n\n  None yet."), "theirs"],
+  ], undefined, /None yet\./u],
+  ["main adds the words under the same bold label in a different new list item", inOrder("Intro."), [
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n\n  **Details:**\n\n  None yet."), "mine"],
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n\n  Fixed.\n\n- Asks\n\n  **Details:**\n\n  None yet."), "theirs"],
   ], undefined, /None yet\./u],
   ["main adds the words under a different new list item", inOrder("Intro."), [
     [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n  - None yet."), "mine"],
