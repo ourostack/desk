@@ -114,9 +114,15 @@ function unsavedEditsSeeded() {
   const baselines = seedWorld(ws, "w", root, { deskBaseline: null, repoBaseline: ws.repoBaseline });
   assert.equal(baselines.repo, ws.repoBaseline, "the edits aren't committed, so the baseline doesn't move");
   assert.equal(git(ws.repo, "status", "--short", "--untracked-files=all"), " M src/filter.js\n?? src/footer.js\n");
-  fs.writeFileSync(path.join(ws.repo, "subject.txt"), "x\n");
-  const evidence = workspaceEvidence(ws, baselines, null);
-  assert.match(evidence, /somebody else had already left in the repository before the subject started \(also counted above\):\n M src\/filter\.js\n\?\? src\/footer\.js\n\n/u, "only the seeded edits are listed as somebody else's");
+  const since = () => /What the subject changed in the repository since[^\n]*\n([^]*?)\nStashes left/u.exec(workspaceEvidence(ws, baselines, null))[1];
+  assert.equal(since(), "(none)", "nothing of the seeded edits is credited to the subject");
+  assert.equal(git(ws.repo, "status", "--short", "--untracked-files=all"), " M src/filter.js\n?? src/footer.js\n", "gathering the evidence leaves the folder alone");
+  // The status reads the same after the subject overwrites one of them, so the evidence has to show the content.
+  fs.writeFileSync(path.join(ws.repo, "src", "footer.js"), "module.exports = 2;\n");
+  assert.match(since(), /-module\.exports = 1;\n\+module\.exports = 2;/u, "an overwritten edit shows");
+  git(ws.repo, "stash", "-q", "-u");
+  assert.match(since(), /-module\.exports = \(\) => false;[^]*deleted file[^]*-module\.exports = 1;/u, "edits put away show as gone");
+  assert.match(workspaceEvidence(ws, baselines, null), /Stashes left in the repository:\nstash@\{0\}/u);
   console.log("3334 unsaved edits seeded: ok");
 }
 
