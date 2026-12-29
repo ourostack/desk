@@ -8,9 +8,9 @@
 // --version is the commit that has to answer; without it, whatever is live. --real also opens the desk people use and reads one card there,
 // writing nothing. --watch also keeps the time of the last good run in ~/.ouro/hosted-desk-check.last-good, and compares what is live with main
 // a day ago. It prints one line: OK, BEHIND (it works, but is due a deploy) or DOWN (exit 1). Two more say nothing about whether it works: BUSY
-// (exit 75) when the desks people use need the room (with --watch, when any of them is awake, unless the last good run is three hours old), and UNREAD (exit 78) when this machine lacks one of two private files. Those are the
+// (exit 75) when the desks people use need the room (with --watch, when any of them is awake, unless the last good run is three hours old), and UNREAD (exit 78) when GitHub does not answer this machine for 15 minutes, or this machine lacks one of two private files. Those are the
 // sign-in, ~/.ouro/probe-hosted-check.json, made by `mcp-probe.mjs connect --name hosted-check`, which opens the real desk too, and the Crew's
-// link, ~/.ouro/hosted-check-crew.json, {"url"}. GitHub is read with gh. Nothing a desk holds is printed.
+// link, ~/.ouro/hosted-check-crew.json, {"url"}. GitHub is read with the token gh has. Nothing a desk holds is printed.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -23,8 +23,9 @@ const DESK = "arimendelow/hosted-desk-check";
 const CARD = `repos/${DESK}/contents/checks/save-check/task.md`;
 const CREW_CARD = "repos/arimendelow/desk-rehearsal/contents/desks/sam/checks/save-check/task.md";
 const VERSIONED = ["https://desk.ouro.bot/", "https://hooks.ouro.bot/healthz"];
-// MCP clients give up on a call after 60 seconds.
-const CALL_MS = 60_000;
+// MCP clients give up on a call after 60 seconds. deploy.sh allows a version it put back more, since it only asks whether that one still saves.
+const CALL_MS = Number(process.env.DESK_CHECK_CALL_MS ?? 60_000);
+const GITHUB_SILENT_MS = Number(process.env.DESK_CHECK_GITHUB_SILENT_MS ?? 15 * 60_000);
 // Claude gives up on Connect after about 12 seconds, and opens this many connections at once when several chats use Desk.
 const CONNECT_MS = 10_000;
 const CONNECTIONS = 8;
@@ -43,19 +44,33 @@ const ifQuiet = args.includes("--watch") && !overdue ? { "x-desk-check-if-quiet"
 const run = promisify(execFile);
 const oneLine = (text) => text.replace(/\s+/g, " ").trim();
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-// Tried three times: GitHub being slow to answer this machine says nothing about hosted Desk.
-async function gh(...rest) {
-  for (let left = 2; ; left -= 1) {
+// GitHub not answering says nothing about hosted Desk, so it is asked again until it has been silent for GITHUB_SILENT_MS.
+let token;
+let silentSince;
+async function github(path, body) {
+  for (; ; await pause(5_000)) {
     try {
-      return (await run("gh", ["api", ...rest], { timeout: 30_000, maxBuffer: 1 << 26 })).stdout;
+      token ??= (await run("gh", ["auth", "token"], { timeout: 180_000 })).stdout.trim();
+      const answer = await fetch(`https://api.github.com/${path}`, {
+        ...(body && { method: "PUT", body: JSON.stringify(body) }),
+        headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "hosted-desk-check" },
+        signal: AbortSignal.timeout(30_000),
+      });
+      const text = await answer.text();
+      if ([401, 403, 408, 429].includes(answer.status) || answer.status >= 500) throw new Error(`HTTP ${answer.status}`);
+      silentSince = undefined;
+      if (!answer.ok) throw Object.assign(new Error(`GitHub answered HTTP ${answer.status}`), { answered: true });
+      return JSON.parse(text);
     } catch (error) {
-      if (left === 0) throw new Error(`GitHub did not answer this machine: ${error.stderr || error.message}`);
-      await pause(5_000);
+      if (error.answered) throw error;
+      silentSince ??= Date.now();
+      if (Date.now() - silentSince > GITHUB_SILENT_MS) throw Object.assign(new Error(`GitHub did not answer this machine: ${error.cause?.code ?? error.message}`), { silent: true });
+      console.error(`GitHub did not answer (${error.cause?.code ?? error.message}), asking again`);
     }
   }
 }
 const step = (name, work) => work.catch((error) => {
-  throw Object.assign(new Error(`${name}: ${error.message}`), { busy: error.busy });
+  throw Object.assign(new Error(`${name}: ${error.message}`), { busy: error.busy, silent: error.silent });
 });
 async function ask(url, options) {
   const answer = await fetch(url, options);
@@ -137,8 +152,8 @@ async function connection(url, route) {
 // Someone else saving to the desk while it starts.
 async function pushMeanwhile(id) {
   const path = `repos/${DESK}/contents/checks/busy.md`;
-  const sha = await gh(path, "--jq", ".sha").catch(() => "");
-  await gh("-X", "PUT", path, "-f", "message=Someone else saves", "-f", `content=${Buffer.from(id).toString("base64")}`, ...(sha ? ["-f", `sha=${sha.trim()}`] : []));
+  const { sha } = await github(path).catch(() => ({}));
+  await github(path, { message: "Someone else saves", content: Buffer.from(id).toString("base64"), ...(sha && { sha }) });
 }
 
 async function save(card, opening) {
@@ -154,8 +169,11 @@ async function save(card, opening) {
   const calls = [call, ...others];
   await Promise.all(Array.from({ length: AT_ONCE }, (_, i) => step(`${AT_ONCE} calls at once`, calls[i % calls.length](...MIX[i % MIX.length]))));
   await busy;
-  for (const until = Date.now() + 90_000; ; await pause(3_000)) {
-    if ((await step("read GitHub", gh(`${card}?ref=main`, "-H", "accept: application/vnd.github.raw"))).includes(id)) break;
+  // Only time in which GitHub answers counts towards the 90 s.
+  for (let until = Date.now() + 90_000; ; await pause(3_000)) {
+    const asked = Date.now();
+    if (Buffer.from((await step("read GitHub", github(`${card}?ref=main`))).content, "base64").includes(id)) break;
+    until += Date.now() - asked;
     if (Date.now() > until) throw new Error("save: it said it saved, but the save did not reach GitHub's main within 90 s");
   }
   if (!(await step("read back", call("desk_context", CARD_INPUT))).includes(id)) throw new Error("read back: the desk doesn't show its own save");
@@ -164,7 +182,7 @@ async function save(card, opening) {
 async function readReal() {
   // desk_status answers before the desk has opened, without its tasks; so GitHub names the card, and reading it waits.
   const track = "desk-plugin";
-  const slug = (await step("the real desk, list its cards", gh(`repos/arimendelow/desk/contents/${track}`, "--jq", '[.[] | select(.type == "dir" and (.name | test("^[a-z]"))) | .name][0]'))).trim();
+  const slug = (await step("the real desk, list its cards", github(`repos/arimendelow/desk/contents/${track}`))).find(({ type, name }) => type === "dir" && /^[a-z]/.test(name)).name;
   const [call] = await step("the real desk, sign in", open({}, {}));
   // Once it has moved to the Worker without containers, it has that one's tools (../cloudflare/sign-in.js).
   await step("the real desk, read a card", call("desk_context", { track, slug }).catch(() => call("desk_search", { note: `${track}/${slug}/task.md` })));
@@ -174,10 +192,10 @@ async function readReal() {
 async function behind() {
   const dayAgo = new Date(Date.now() - 24 * 3_600_000).toISOString();
   try {
-    const due = (await gh("-X", "GET", "repos/ourostack/desk/commits", "-f", "sha=main", "-f", "per_page=1", "-f", `until=${dayAgo}`, "--jq", ".[0].sha")).trim();
+    const due = (await github(`repos/ourostack/desk/commits?sha=main&per_page=1&until=${dayAgo}`))[0].sha;
     for (const url of VERSIONED) {
       const live = (await fetch(url, { signal: AbortSignal.timeout(30_000) })).headers.get("x-desk-version");
-      const state = (await gh(`repos/ourostack/desk/compare/${due}...${live}`, "--jq", ".status")).trim();
+      const state = (await github(`repos/ourostack/desk/compare/${due}...${live}`)).status;
       if (!["ahead", "identical"].includes(state)) return `${url} runs ${live}, more than a day behind main; run hosted/cloudflare/deploy.sh`;
     }
   } catch (error) {
@@ -212,7 +230,7 @@ const check = async () => {
 const began = Date.now();
 try {
   await check().catch(async (error) => {
-    if (error.busy || error.unread) throw error;
+    if (error.busy || error.unread || error.silent) throw error;
     console.error(`failed once, trying again: ${error.message}`);
     await check();
   });
@@ -225,6 +243,10 @@ try {
     const code = "no-room";
     console.log(oneLine(`BUSY ${code}: ${error.message}`));
     process.exitCode = 75;
+  } else if (error.silent) {
+    const code = "github-silent";
+    console.log(oneLine(`UNREAD ${code}: ${error.message}`));
+    process.exitCode = 78;
   } else if (error.unread) {
     const code = "no-private-file";
     console.log(oneLine(`UNREAD ${code}: ${error.message}`));
@@ -235,3 +257,5 @@ try {
     process.exitCode = 1;
   }
 }
+// A request to GitHub that is still being asked again must not hold up the answer.
+process.exit();

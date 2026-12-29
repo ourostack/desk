@@ -32,19 +32,20 @@ runs=$(cat "$STATE/$worker"); case "$url" in *crew*) [ "$FAIL" = address ] && ru
 printf 'x-desk-version: %s\\r\\n' "$runs"`,
   node: `case "$*" in
   *src/main.js*) echo > "$STATE/started";;
-  *save-check.mjs*"--version old"*) echo "checked old" >> "$STATE/log"; [ "$FAIL" != both ];;
-  *save-check.mjs*) echo "checked new" >> "$STATE/log"; case "$FAIL" in check|both|stuck) exit 1;; busy) [ "$(grep -c "checked new" "$STATE/log")" = 3 ] || exit 75;; esac;;
+  *save-check.mjs*"--version old"*) echo "checked old" >> "$STATE/log"; case "$FAIL" in both) exit 1;; silent) exit 78;; esac;;
+  *connected.mjs*) echo asked >> "$STATE/log"; case "$FAIL" in connected) exit 75;; leaves) [ "$(grep -c asked "$STATE/log")" -ge 3 ] || exit 75;; esac;;
+  *save-check.mjs*) echo "checked new" >> "$STATE/log"; case "$FAIL" in check|both|stuck) exit 1;; silent) exit 78;; busy) [ "$(grep -c "checked new" "$STATE/log")" = 3 ] || exit 75;; esac;;
 esac`,
 };
 
-function deploy(t, fail = "") {
+function deploy(t, fail = "", env = {}) {
   const dir = mkdtempSync(join(tmpdir(), "desk-deploy-sh-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of ["bin", "state", ".ouro"]) mkdirSync(join(dir, name));
   for (const [name, body] of Object.entries(FAKES)) writeFileSync(join(dir, "bin", name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   for (const name of ["probe-hosted-check.json", "hosted-check-crew.json"]) writeFileSync(join(dir, ".ouro", name), "{}");
   for (const [name, text] of [["hooks", "old\n"], ["desk", "old\n"], ["log", ""]]) writeFileSync(join(dir, "state", name), text);
-  const result = spawnSync("bash", [script], { env: { PATH: `${join(dir, "bin")}:${process.env.PATH}`, HOME: dir, STATE: join(dir, "state"), FAIL: fail }, encoding: "utf8" });
+  const result = spawnSync("bash", [script], { env: { ...env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, HOME: dir, STATE: join(dir, "state"), FAIL: fail }, encoding: "utf8" });
   const read = (name) => readFileSync(join(dir, "state", name), "utf8").trim();
   return { status: result.status, stderr: result.stderr, hooks: read("hooks"), desk: read("desk"), log: read("log").split("\n").filter(Boolean) };
 }
@@ -73,6 +74,7 @@ for (const [fail, says, log] of [
   ["deploy desk", "rolled-back:", ["restored hooks", "checked old"]],
   ["address", "rolled-back:", ["restored desk", "restored hooks", "checked old"]],
   ["check", "rolled-back:", ["checked new", "restored desk", "restored hooks", "checked old"]],
+  ["silent", "rolled-back-unchecked:", ["checked new", "restored desk", "restored hooks", "checked old"]],
   ["both", "rolled-back-and-down:", ["checked new", "restored desk", "restored hooks", "checked old"]],
 ]) {
   test(`when it fails at "${fail}", both Workers run what they ran before`, (t) => {
@@ -87,4 +89,17 @@ test("a rollback Cloudflare refuses names both versions to put back", (t) => {
   const { status, stderr } = deploy(t, "stuck");
   assert.equal(status, 1);
   assert.match(stderr, /not-rolled-back: .*put back old \(desk\) and old \(hooks\)/);
+});
+
+test("each Worker changes only once nobody is connected", (t) => {
+  const { status, stderr, desk, log } = deploy(t, "leaves", { CLOUDFLARE_LOGS_TOKEN: "made-up" });
+  assert.equal(status, 0, stderr);
+  assert.deepEqual({ desk, log }, { desk: "new", log: ["asked", "asked", "asked", "asked", "checked new", "recorded"] });
+});
+
+test("someone who stays connected keeps the version they use", (t) => {
+  const { status, stderr, hooks, desk } = deploy(t, "connected", { CLOUDFLARE_LOGS_TOKEN: "made-up" });
+  assert.deepEqual({ status, hooks, desk }, { status: 1, hooks: "old", desk: "old" });
+  assert.match(stderr, /^someone-is-connected: /m);
+  assert.match(stderr, /^nothing-went-live/m);
 });
