@@ -4,7 +4,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { commit, git, mkShared, write } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
@@ -222,6 +222,26 @@ test("#4249: a note another session has locked or changed is left as it is", asy
   assert.equal(held.state, "behind")
   assert.equal(note(desk), changed)
   assert.deepEqual(files(desk), KEPT)
+})
+
+test("#4249: an update that cannot take the time off its note writes nothing, and the next one finishes", async () => {
+  const shared = await interrupted("read-tree")
+  const { desk } = shared
+  await forcePush(shared)
+  await heldBack(desk)
+  await write(desk, "other.md", "old\n")
+  const before = note(desk)
+  // Desk writes the note beside itself first, so a folder of that name refuses it.
+  const beside = path.join(desk, ".git", `index.desk-unfinished-${process.pid}`)
+  const stopped = catchUpBehind({ root: desk, spawnGit(cmd, args, opts) {
+    if (!existsSync(beside) && read(desk, ".git/index.lock")?.includes("repairing")) mkdirSync(beside)
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.equal(existsSync(beside), true)
+  rmSync(beside, { recursive: true })
+  assert.deepEqual([stopped.state, stopped.reason], ["behind", "moved"])
+  assert.deepEqual([files(desk), read(desk, "other.md"), note(desk)], [KEPT, "old\n", before])
+  await settle(desk, UNDONE)
 })
 
 // Gives the note its time without moving anything: a branch lock refuses every update.
