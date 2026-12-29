@@ -1325,9 +1325,9 @@ function ownerGone(file) {
 // Close what an earlier Desk process left open when it stopped without closing.
 function sweep(s) {
   var names = fs.existsSync(s.tmpDir) ? fs.readdirSync(s.tmpDir) : [];
+  // The name is checked first: a shared temp folder can hold thousands of entries, and reading a file in each is slow on a busy machine.
   var stale = names.filter(function (name) {
-    var owner = readOwner(path.join(s.tmpDir, name));
-    return name.indexOf(PREFIX) === 0 && ID.test(name.slice(PREFIX.length)) && owner.browser === "fresh" &&
+    return name.indexOf(PREFIX) === 0 && ID.test(name.slice(PREFIX.length)) && readOwner(path.join(s.tmpDir, name)).browser === "fresh" &&
       ownerGone(path.join(s.tmpDir, name, "owner.json"));
   });
   try { pruneEvidence(s); } catch (error) { /* old pictures are retried at the next start */ }
@@ -1579,6 +1579,13 @@ function serve(o) {
   function send(id, body) {
     o.stdout.write(JSON.stringify(Object.assign({ jsonrpc: "2.0", id: id }, body)) + "\n");
   }
+  // The sweep reads the disk on this thread, so it waits until the host has its tool list: a busy machine can take longer over it than a
+  // host allows for the handshake. A call that comes first starts it, and it picks what to close before that call can open anything.
+  var swept = null;
+  function sweepOnce() {
+    if (!swept) swept = controller.sweep();
+    return swept;
+  }
   function handle(line) {
     var message;
     try {
@@ -1595,7 +1602,9 @@ function serve(o) {
       send(message.id, { result: {} });
     } else if (message.method === "tools/list") {
       send(message.id, { result: { tools: tools } });
+      setImmediate(sweepOnce);
     } else if (message.method === "tools/call") {
+      sweepOnce();
       var input = params.arguments;
       keepCurrent(params.name === "browser_context" && input && input.action === "open");
       var served = ownerOf(input);
@@ -1606,12 +1615,11 @@ function serve(o) {
       send(message.id, { error: { code: -32601, message: "Method not found: " + message.method } });
     }
   }
-  var swept = controller.sweep();
   return new Promise(function (resolve) {
     var finishing = null;
     function finish() {
       if (!finishing) {
-        finishing = Promise.all(pending.concat([swept])).then(function () {
+        finishing = Promise.all(pending.concat([sweepOnce()])).then(function () {
           return Promise.all(controllers.map(function (each) { return each.closeAll(); }));
         });
       }

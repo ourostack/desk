@@ -1,3 +1,0 @@
-**`schedule confirm` and `schedule retire` now work with a Shepherd installed by `shepherd install --cli`.** Desk used to accept only Shepherd's own `bin/shepherd.mjs`, so on such a machine it refused and told you to get a Shepherd you already had. It now follows the installed command on `PATH`, in `~/.local/bin` or in `DESK_DRAINS_SHEPHERD`. When it still can't use one, it says which Shepherd it found, its version and what to change ([#4013](https://github.com/ourostack/desk/issues/4013)).
-
-Running `schedule confirm` again on a finding it already confirmed now answers `"changed": false`. It used to say the receipt was unconfirmed ([#4014](https://github.com/ourostack/desk/issues/4014)).

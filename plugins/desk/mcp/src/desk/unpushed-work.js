@@ -1,0 +1,233 @@
+// Commits in a card's worktrees that no remote has. They exist on one machine only, so losing it loses them, and nobody else can see
+// them while their agent waits. Session start names them with the command that pushes them; Desk pushes nothing.
+//
+// Nothing is said unless Desk is sure: a worktree that isn't on this machine, a clone with no remote, or a remote that can't be read
+// in time all stay silent. The clone's own remote-tracking refs answer first, without the network. Only commits missing from those
+// are looked up with `git ls-remote`, because a push by address or another clone's push moves no ref here. That answer includes
+// GitHub's `refs/pull/<n>/head`, which outlives a branch that was squash-merged and deleted.
+
+import { execFile } from "node:child_process"
+import { realpathSync } from "node:fs"
+import { scan } from "../tools/task-body.js"
+import { shellQuote } from "../util/shell-quote.js"
+import { canonicalIdentity, readResources } from "./resources.js"
+
+// Generous, because a busy machine runs Git slowly and that is where several agents work; a healthy one answers in well under a second.
+const LOCAL_MS = 10_000
+const REMOTE_MS = 10_000
+const BUDGET_MS = 15_000
+const AT_ONCE = 4
+const MAX_QUOTE = 200
+const LOCATION_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]
+
+// Words that can keep the work off the remote, then a push later in the same sentence. A line this reads wrongly costs a command; one it
+// misses sends the agent against its instructions, so it leans towards a hold and the answer quotes the line for the agent to judge.
+const REFUSAL = /\b(?:(?:do not|don['’]t)(?! (?:wait|forget|hesitate))|(?:must|should|may|can) ?not|(?:must|should|ca)n['’]t|never|not to|no|without|avoid|stop|pause|(?<!n['’]t |not )wait|refrain|(?<!n['’]t |not )hold(?:ing|s)?)\b/iu
+const PUSH = /(?<!force[- ])\b(?:push(?:ing|es)?|(?:be|get) pushed)\b/giu
+// What only limits how or where to push: never by force, never to the default branch.
+const NARROW = /^\W*(?:(?:with|by|using)\W+)?(?:force\b|-f\b|(?:(?:straight|directly|anything|it|this)\s+)*(?:in)?to\s+\W*(?:origin\/)?(?:main|master|the (?:default|main|protected))\b)(?!.*\b(?:(?:any(?: other)?|other)\b(?! (?:other )?protected\b)|(?:anywhere|elsewhere|until|yet)\b))/iu
+const HOLDS = [
+  /\bpush(?:ing|es)?\b.{0,30}\b(?:on hold|waits?|only (?:after|once|when)|(?:not|isn['’]t|aren['’]t) allowed)\b/iu,
+  /\b(?:keep|stay|stays|leave|hold)\b.*\blocal(?:ly)?(?=\W*$|\s*[,:)]|\s+until\b|\s+for now\b)/iu,
+  /\blocal[- ]only\b/iu,
+  /\blocal (?:handoff|commits? only)\b/iu,
+]
+function holds(sentence) {
+  const refusal = sentence.match(REFUSAL)
+  if (refusal !== null) {
+    const rest = sentence.slice(refusal.index + refusal[0].length)
+    if ([...rest.matchAll(PUSH)].some((push) => push.index <= 60 && !NARROW.test(rest.slice(push.index + push[0].length)))) return true
+  }
+  return HOLDS.some((hold) => hold.test(sentence))
+}
+
+/** The card's last line that says not to push, shortened, or null. */
+export function pushHold(body) {
+  const { lines } = scan(body)
+  const line = lines.findLast((text) => text.replace(/[`*_~]/gu, "").split(/[.;!?](?=\s|$)|\||\bbut\b/iu).some(holds))?.trim()
+  if (line === undefined) return null
+  return line.length > MAX_QUOTE ? `${line.slice(0, MAX_QUOTE - 1)}…` : line
+}
+
+function gitRunner(env, signal) {
+  const childEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_SSH_COMMAND: `${env.GIT_SSH_COMMAND || "ssh"} -o BatchMode=yes`, LC_ALL: "C" }
+  for (const name of LOCATION_VARIABLES) delete childEnv[name]
+  return (cwd, args, timeout, input = "") => new Promise((resolve) => {
+    const child = execFile("git", ["-C", cwd, ...args], { env: childEnv, windowsHide: true, timeout, signal, killSignal: "SIGKILL", maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => resolve(error ? null : stdout.trim()))
+    // A Git that ends before it reads its input answers through its exit code.
+    child.stdin?.on("error", () => {})
+    child.stdin?.end(input)
+  })
+}
+
+// `ls-remote --symref` as `ref -> sha`, with the default branch's ref under `default`.
+function remoteRefs(text) {
+  const refs = new Map()
+  for (const line of listed(text)) {
+    const [value, name] = line.split("\t")
+    if (value.startsWith("ref: ")) refs.set("default", value.slice("ref: ".length))
+    else refs.set(name, value)
+  }
+  return refs
+}
+
+const listed = (text) => text.split(/\r?\n/u).filter((line) => line !== "")
+
+/** `{ worktree, branch, commits, push_command }` when the worktree has commits no remote has, otherwise null. No command when where they go isn't settled. */
+async function lookAt(dir, { git, slug, readRemote }) {
+  const [prefix, local] = await Promise.all([git(dir, ["rev-parse", "--show-prefix"], LOCAL_MS), git(dir, ["rev-list", "HEAD", "--not", "--remotes"], LOCAL_MS)])
+  // Only the top of a checkout: a folder inside another clone would answer for that clone.
+  if (prefix !== "" || local === null || local === "") return null
+  const [remoteNames, branch] = await Promise.all([git(dir, ["remote"], LOCAL_MS), git(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"], LOCAL_MS)])
+  if (!remoteNames) return null
+  const remotes = listed(remoteNames)
+  const answers = await Promise.all(remotes.map(async (name) => [name, await readRemote(dir, name)]))
+  if (answers.some(([, answer]) => answer === null)) return null
+  const refsOf = new Map(answers.map(([name, { fetch }]) => [name, fetch]))
+  // A remote can push somewhere other than where it fetches, and to several places at once.
+  const pushRefsOf = new Map(answers.map(([name, { push }]) => [name, push]))
+
+  // Through standard input, because a remote can list more refs than a command line holds. A tip this clone doesn't have is passed over.
+  const tips = new Set([...refsOf.values(), ...[...pushRefsOf.values()].flat()].flatMap((refs) => [...refs].filter(([name]) => name !== "default").map(([, sha]) => sha)))
+  const left = await git(dir, ["rev-list", "--ignore-missing", "--stdin", "HEAD", "--not", "--remotes"], LOCAL_MS, [...tips].map((sha) => `^${sha}\n`).join(""))
+  if (left === null || left === "") return null
+
+  const config = (name) => git(dir, ["config", "--get", name], LOCAL_MS)
+  const [tracked, trackedRef, pushRemote, pushDefault] = await Promise.all([
+    ...(branch === null ? [null, null, null] : [config(`branch.${branch}.remote`), config(`branch.${branch}.merge`), config(`branch.${branch}.pushRemote`)]),
+    config("remote.pushDefault"),
+  ])
+  const isDefaultRef = (refs, ref) => refs?.get("default") === undefined ? ref === "refs/heads/main" || ref === "refs/heads/master" : refs.get("default") === ref
+  // A branch cut from the default branch tracks it, which says where it pulls from and not where it goes.
+  const ownRef = remotes.includes(tracked) && trackedRef !== null && !isDefaultRef(refsOf.get(tracked), trackedRef) ? trackedRef : null
+  // Null when several remotes could take it and nothing says which, or the one that does pushes to several places.
+  const chosen = [pushRemote, pushDefault, ownRef === null ? null : tracked].find((name) => remotes.includes(name)) ?? (remotes.length === 1 ? remotes[0] : null)
+  const remote = pushRefsOf.get(chosen)?.length === 1 ? chosen : null
+  const refs = pushRefsOf.get(remote)?.[0]
+  const has = async (sha) => await git(dir, ["cat-file", "-e", `${sha}^{commit}`], LOCAL_MS) !== null
+  const goesTo = branch === null ? null : ownRef !== null && remote === tracked ? ownRef : `refs/heads/${branch}`
+  const same = goesTo === null ? undefined : refs?.get(goesTo)
+  // The branch moved on the remote and this clone hasn't fetched it, so whether it holds these commits can't be told.
+  if (same !== undefined && !await has(same)) return null
+
+  // A squash merge leaves the same content under another commit. Where the host keeps no pull request refs, compare the content.
+  // Commits that undo each other are quiet too: the remote has all the content there is to lose.
+  let compared = true
+  for (const answer of refsOf.values()) {
+    const main = answer.get("HEAD")
+    if (main === undefined) continue
+    const [merged, tree] = await has(main)
+      ? await Promise.all([git(dir, ["merge-tree", "--write-tree", main, "HEAD"], LOCAL_MS), git(dir, ["rev-parse", `${main}^{tree}`], LOCAL_MS)])
+      : [null, null]
+    if (merged === null) compared = false
+    else if (merged === tree) return null
+  }
+  // It was pushed once, its branch is gone from the remote and the content can't be compared: probably merged.
+  const home = refsOf.get(tracked)
+  if (!compared && ownRef !== null && !home.has(ownRef) && ![...home.keys()].some((name) => name.startsWith("refs/pull/"))) return null
+
+  const seen = { worktree: dir, branch: branch ?? "no branch", commits: listed(left).length }
+  if (remote === null) return seen
+  const tip = listed(left)[0].slice(0, 8)
+  const isDefault = goesTo !== null && isDefaultRef(refs, goesTo)
+  const refused = same !== undefined && await git(dir, ["merge-base", "--is-ancestor", same, "HEAD"], LOCAL_MS) === null
+  // A new name where the branch's own can't take the push: no branch, the default branch, or a remote branch with other commits.
+  const target = branch === null || isDefault ? `${slug}-${tip}` : refused ? `${branch}-${tip}` : goesTo === `refs/heads/${branch}` ? null : goesTo.slice("refs/heads/".length)
+  const push = target === null ? `push -u ${shellQuote(remote)} HEAD` : `push ${shellQuote(remote)} ${shellQuote(`HEAD:refs/heads/${target}`)}`
+  return { ...seen, push_command: `git -C ${shellQuote(dir)} ${push}` }
+}
+
+/**
+ * The commits no remote has, over `cards` (`{ name, slug, body, says? }`, `says` being what else the card holds): `[{ card, worktree, branch, commits, push_command }]`,
+ * with `held` (the card's own line) in place of `push_command` when a card that lists the worktree says not to push. Never throws. What isn't known by `budgetMs`, or when `stop` aborts, is left out.
+ */
+export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET_MS, stop, git: givenGit } = {}) {
+  const ended = new AbortController()
+  const git = givenGit ?? gitRunner(env, ended.signal)
+  const jobs = new Map()
+  for (const { name, slug, body, says = "" } of cards) {
+    const { rows = [] } = readResources(body)
+    let held
+    for (const row of rows) {
+      const dir = canonicalIdentity(row.identity)?.match(/^worktree:(.+)$/u)?.[1]
+      if (dir === undefined || /^(?:removed-and-absent|named transfer)\b/iu.test(row.terminal)) continue
+      // Two cards can spell one folder differently, in letter case too on Windows and macOS.
+      let place
+      try {
+        place = realpathSync.native(dir)
+      } catch {
+        continue
+      }
+      if (held === undefined) held = pushHold(says) ?? pushHold(body)
+      // Another card's hold on the same worktree counts too, and is the one to name.
+      if (!jobs.has(place) || (held !== null && jobs.get(place).held === null)) jobs.set(place, { card: name, slug, dir, held })
+    }
+  }
+  if (jobs.size === 0) return []
+
+  // Worktrees of one clone share its remotes, so each address is read once.
+  const reads = new Map()
+  const read = (dir, url, place) => {
+    if (!reads.has(url)) {
+      reads.set(url, git(dir, ["ls-remote", "--symref", place, "HEAD", "refs/heads/*", "refs/pull/*/head"], REMOTE_MS)
+        .then((text) => text === null ? null : remoteRefs(text)))
+    }
+    return reads.get(url)
+  }
+  // `{ fetch, push: [...] }`, the refs at each of the remote's addresses, or null when one can't be read.
+  const readRemote = async (dir, name) => {
+    const [url, pushUrls] = await Promise.all([git(dir, ["remote", "get-url", name], LOCAL_MS), git(dir, ["remote", "get-url", "--push", "--all", name], LOCAL_MS)])
+    if (url === null || pushUrls === null) return null
+    // By name, because Git would apply an `insteadOf` rewrite to an address it has already rewritten.
+    const [fetch, ...push] = await Promise.all([read(dir, url, name), ...listed(pushUrls).map((pushUrl) => read(dir, pushUrl, pushUrl === url ? name : pushUrl))])
+    return [fetch, ...push].includes(null) ? null : { fetch, push }
+  }
+
+  const found = new Map()
+  const queue = [...jobs]
+  let open = true
+  const worker = async () => {
+    for (let next = queue.shift(); open && next !== undefined; next = queue.shift()) {
+      const [place, job] = next
+      const seen = await lookAt(job.dir, { git, slug: job.slug, readRemote })
+      if (seen === null) continue
+      const { push_command: command, ...rest } = seen
+      found.set(place, { card: job.card, ...rest, ...(job.held !== null ? { held: job.held } : command === undefined ? {} : { push_command: command }) })
+    }
+  }
+  let timer
+  const limit = new Promise((resolve) => {
+    timer = setTimeout(resolve, budgetMs)
+    if (stop?.aborted) resolve()
+    stop?.addEventListener("abort", resolve, { once: true })
+  })
+  try {
+    await Promise.race([Promise.all(Array.from({ length: AT_ONCE }, worker)), limit])
+  } catch {
+    // A reminder is never a reason to fail the call that carries it.
+  } finally {
+    open = false
+    clearTimeout(timer)
+    ended.abort()
+  }
+  return [...jobs.keys()].filter((place) => found.has(place)).map((place) => found.get(place))
+}
+
+const count = (commits) => `${commits} commit${commits === 1 ? "" : "s"}`
+
+function nextFor({ held, push_command: command }) {
+  if (held !== undefined) return `Leave it here if this line of the card says not to push: "${held}"`
+  return command === undefined ? "It could go to several places: push to the one its pull request will come from." : `Push: \`${command}\``
+}
+
+/** Session start's lines, at most `shown` worktrees; none when every commit is on a remote. */
+export function unpushedLines(found, { shown = 5 } = {}) {
+  if (found.length === 0) return []
+  const more = found.length - shown
+  return [
+    "",
+    `Commits on this machine only${found.some((entry) => entry.push_command !== undefined) ? " (run each push command now; a pull request that has to wait doesn't hold up the push)" : ""}:`,
+    ...found.slice(0, shown).map((entry) => `- ${entry.card}: ${count(entry.commits)} on ${entry.branch} in ${entry.worktree}. ${nextFor(entry)}`),
+    ...(more > 0 ? [`- and ${more} more ${more === 1 ? "worktree" : "worktrees"}`] : []),
+  ]
+}

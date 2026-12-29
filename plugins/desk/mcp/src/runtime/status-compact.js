@@ -10,6 +10,7 @@
 import { shellQuote } from "../util/shell-quote.js"
 import { healthWord, syncDegradation } from "./health.js"
 import { blockingEntriesFor, failedWhen, formatBlockingSummary } from "./admission-isolation.js"
+import { alsoHeldBackWords, oldCopyWords } from "./checkout-words.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
 import { PUBLICATION_SLO_MS } from "./pr-publication.js"
 import { overdueWords } from "./overdue-words.js"
@@ -115,7 +116,10 @@ function notesFor(payload) {
     const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
     const failed = sync.failed_at ? ` The last push failed${failedWhen(sync.failed_at)}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${failed}${blockingClause}`)
+    const alsoHeldBack = alsoHeldBackWords(sync.checkout)
+    if (alsoHeldBack && !sync.checkout_warning) notes.push(alsoHeldBack)
   }
+  if (sync?.old_copies) notes.push(oldCopyWords(sync.old_copies))
   // An answer that isn't computed by this call: without this, a card just changed still reads the old way and nothing near the list says why.
   if (typeof payload.status_detail_from === "string") notes.push(`The cards waiting for a hold were read at ${payload.status_detail_from}, so a change made since then, your own task_update included, may not show here. Call desk_status again shortly.`)
   if (Array.isArray(payload.waiting_saves)) notes.push(waitingSavesNote(payload.waiting_saves))

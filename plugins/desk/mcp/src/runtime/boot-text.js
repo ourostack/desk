@@ -17,6 +17,7 @@ import { blockedWords } from "./deliver.js"
 import { unsignedLines } from "../desk/unsigned-deliveries.js"
 import { memberSourceLabel } from "../desk/crew-member.js"
 import { machineDesksLine } from "../desk/machine-desks.js"
+import { unpushedLines } from "../desk/unpushed-work.js"
 
 // The AGENTS.md reader lives in its own dependency-free module so the hosted front door can use it too.
 export { AGENTS_MD_CAP_BYTES, readAgentsMd } from "./agents-md.js"
@@ -489,6 +490,7 @@ export function formatBootText(result) {
   else taskSection(result, middle)
   if (result.task_only !== true) middle.push(...holdLines(result))
   middle.push(...cleanupLines(result))
+  middle.push(...unpushedLines(result.unpushed_commits ?? []))
   middle.push(...unsignedLines(result.unsigned_deliveries))
   if ((result.open_prs ?? []).length > 0) middle.push("", "Open pull requests:", ...result.open_prs.map(prLine))
   if ((result.repo_states ?? []).length > 0) middle.push("", "Repos of open tasks:", ...result.repo_states.map(repoLine))
