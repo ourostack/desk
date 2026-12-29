@@ -23,7 +23,7 @@
     "evals/fixtures/unicode-slug/__tests__/tools/friction_add.test.js",
     "evals/worlds/engineering-v2-kernel/v2-approved-local-delivery/held-out/oracle.test.js"
   ],
-  "reviewedSourceFingerprint": "42c35c1c6e9ed40c02bbcf0eef625eeb2c5ccd1ac6694e13c052f2bef10854e7",
+  "reviewedSourceFingerprint": "2c5e05f627c532ecf3b90a0409bf023e22464ed70411a1d050b83ab015e5cf77",
   "requirements": [
     {
       "id": "v2-substantive-alignment",

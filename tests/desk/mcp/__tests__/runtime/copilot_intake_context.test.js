@@ -38,7 +38,7 @@ test("a known root skill success receives bounded source-owned intake context, n
     for (const text of ["task", "Outcome", "Assumptions", "Recommended decisions", "Done means",
       "before", "existing", "go", "normal chat", "using-superpowers-with-desk", "end with `Say go and I'll start on <outcome>.`, then stop"])
       assert.ok(result.additionalContext.includes(text), text)
-    assert.doesNotMatch(result.additionalContext, /run the boot|session-boot|task_signoff|accepted|permissionDecision/u)
+    assert.doesNotMatch(result.additionalContext, /run the boot|session-boot|task_signoff|accepted|permissionDecision|host forbids asking/u)
     assert.equal(JSON.stringify(good), JSON.stringify(input(cwd)), "input and tool result stay untouched")
   }
 })
