@@ -142,6 +142,7 @@ function main() {
     assert.match(attribution, new RegExp(escapeRegExp(phrase), "iu"), `AI-attribution strip must mention "${phrase}"`);
   }
   checkCreditScan(attribution);
+  assert.match(attribution, /`Session:` and `Desk-Task:` trailers are expected on commits to any repository, public ones included\. They are never a reason to hold, amend or rewrite a commit\./u, "Desk's own commit trailers must never hold up a commit");
 
   const diffScope = subsection(skill, "Diff-scope scan");
   for (const phrase of ["exactly the lines required", "Polish is a separate, named activity", "slower review"]) {
