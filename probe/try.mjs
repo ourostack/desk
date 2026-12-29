@@ -36,7 +36,7 @@ for (const own of [false, true]) {
   const log = "ops/_archive/lamp/log.md"
   verdict(/\.\.\/\.\.\/peer/.test(git(desk, "show", `:${log}`)), "setup: the archive's own link change is staged in the log, uncommitted")
   if (own) { fs.appendFileSync(path.join(desk, log), "\nSomebody's own line.\n"); git(desk, "add", log) }
-  const r = await s.call("track_update", { track: "ops", rename_to: "harbor" })
+  const r = await s.call("track_update", { slug: "ops", rename_to: "harbor" })
   say(`rename: ${short(r)}`)
   if (own) verdict(r.error && has(desk, log) && !has(desk, "harbor"), "a log with somebody's own staged line is still refused, and nothing moved")
   else verdict(!r.error && has(desk, "harbor/_archive/lamp/log.md") && git(desk, "status", "--short") === "", "the rename goes ahead and leaves nothing uncommitted")
@@ -46,13 +46,14 @@ for (const own of [false, true]) {
 // A stand-in git that, once, writes in the folder just before Desk's first `mv` or `add -A`: after Desk's check, before its move.
 const racing = (name, mode) => {
   const bin = path.join(base, `${name}-bin`), real = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim(), flag = path.join(bin, "armed")
-  const act = mode === "draft" ? "printf 'Late draft.\\n' >> \"$F\"" : `printf 'Late commit.\\n' >> "$F" && ( cd "$PROBE_DESK" && env -u GIT_INDEX_FILE '${real}' commit -qm "Somebody else" -- ops/lamp/log.md )`
+  // The commit is made as from elsewhere: this checkout's own index and files don't have it.
+  const act = mode === "draft" ? "printf 'Late draft.\\n' >> \"$F\"" : `( cd "$PROBE_DESK" && export GIT_INDEX_FILE='${bin}/other-index' && '${real}' read-tree HEAD && B=$( { cat ops/lamp/log.md; echo 'Late commit.'; } | '${real}' hash-object -w --stdin ) && '${real}' update-index --cacheinfo "100644,$B,ops/lamp/log.md" && '${real}' update-ref HEAD "$('${real}' commit-tree "$('${real}' write-tree)" -p HEAD -m 'Somebody else')" )`
   write(path.join(bin, "git"), `#!/bin/sh\nif [ -f '${flag}' ]; then case " $* " in *" mv "*|*" add --sparse -A "*) rm '${flag}'; F="$PROBE_DESK/ops/lamp/log.md"; { ${act}; } >&2; echo "raced: $*" >> '${bin}/raced' ;; esac; fi\nexec '${real}' "$@"\n`)
   fs.chmodSync(path.join(bin, "git"), 0o755)
   return { bin, arm: () => write(flag, ""), raced: () => fs.existsSync(path.join(bin, "raced")) }
 }
 if (win) say("\n#4234 through the server is skipped on Windows; the race tests cover it there")
-else for (const [what, tool, input, to] of [["track rename", "track_update", { track: "ops", rename_to: "harbor" }, "harbor/lamp"], ["task move", "task_update", { track: "ops", slug: "lamp", to_slug: "lantern" }, "ops/lantern"]]) for (const mode of ["draft", "commit"]) {
+else for (const [what, tool, input, to] of [["track rename", "track_update", { slug: "ops", rename_to: "harbor" }, "harbor/lamp"], ["task move", "task_update", { track: "ops", slug: "lamp", to_slug: "lantern" }, "ops/lantern"]]) for (const mode of ["draft", "commit"]) {
   const name = `${what.replace(" ", "-")}-${mode}`, race = racing(name, mode)
   say(`\n--- #4234: ${what}, a late ${mode}`)
   const { s, desk } = await open(name, "processing", [race.bin], { PROBE_DESK: path.join(base, name, "mine") })
@@ -64,7 +65,7 @@ else for (const [what, tool, input, to] of [["track rename", "track_update", { t
   const committed = spawnSync("git", ["-C", desk, "show", `HEAD:${at}`], { encoding: "utf8" }).stdout
   say(`log at ${at}; committed: ${JSON.stringify(committed)}; on disk: ${JSON.stringify(read(path.join(desk, at)))}\nstatus: ${git(desk, "status", "--short") || "clean"}`)
   if (mode === "draft") verdict(!/Late draft/.test(git(desk, "log", "-p")) && /Late draft/.test(read(path.join(desk, at))), "the late draft is in the file and in no commit")
-  else verdict(/Late commit/.test(committed) && /Late commit/.test(read(path.join(desk, at))) && (!r.error || (at.startsWith("ops/lamp") && !has(desk, to) && git(desk, "status", "--short") === "")), "the late commit's line is kept; if refused, nothing moved")
+  else verdict(/Late commit/.test(committed) && (!r.error || (at.startsWith("ops/lamp") && !has(desk, to))), "the late commit's line is still in the log; if refused, nothing moved")
   await s.stop()
 }
 say(`\n${bad} failed`)

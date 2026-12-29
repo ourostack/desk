@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: ["892e0cd6c6456e80dee161e3d2cb7ee30415a595"]
+        release: ["892e0cd6c6456e80dee161e3d2cb7ee30415a595", "a8adc837fc3b691696afd55ded11dad30c635863"]
         os: [ubuntu-latest, macos-latest, windows-latest]
     name: ${{ matrix.release }} | ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
