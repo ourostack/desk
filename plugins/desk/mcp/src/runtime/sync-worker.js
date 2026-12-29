@@ -153,6 +153,7 @@ function combineLogHolds(current, incoming, desk) {
   const previous = new Set(current.ids ?? [])
   const next = new Set(incoming.ids)
   const copies = { ...current.copies, ...incoming.copies }
+  const both = key => [...new Set([...current[key] ?? [], ...incoming[key] ?? []])]
   // A delayed worker can finish last. Use the observation that matches the file still on disk.
   const live = current.version && current.version === logVersion(path.join(desk, incoming.path)) ? current : incoming
   for (const key of Object.keys(copies)) {
@@ -163,6 +164,7 @@ function combineLogHolds(current, incoming, desk) {
     ...incoming, target: incoming.target ?? current.target, headerId: incoming.headerId ?? current.headerId,
     version: live.version, queueVersion: live.queueVersion,
     copies, ids: [...new Set([...previous, ...next])],
+    placeIds: both("placeIds"), unwrittenIds: both("unwrittenIds"),
   }
 }
 
@@ -252,6 +254,22 @@ export async function readLogGit(root, args, signal) {
     env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS, maxBuffer: LOG_CHECK_BYTES,
   }, { signal })
   return result.status === 0 ? result.stdout : null
+}
+
+/** What Git said. Throws when it gave no answer, which a check must never take for a no. */
+export function answered(value) {
+  if (value === null) throw Object.assign(new Error("Call desk_ready, then ask again: Git gave no answer"), { code: "git_gave_no_answer" })
+  return value
+}
+
+/** Whether an ignore rule covers `file`, which need not exist. Never for a file the index holds. Throws when Git could not say. */
+export async function isIgnoredPath(root, file, signal) {
+  // With these options Git names every path it is asked about, so no output means that it gave no answer.
+  const { stdout } = await gitReads.read({
+    root, args: ["--no-optional-locks", "check-ignore", "-v", "-n", "--", file],
+    env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS, maxBuffer: LOG_CHECK_BYTES,
+  }, { signal })
+  return !/^(?:::\t|[^\t]*?:\d+:!)/u.test(answered(stdout || null))
 }
 
 // `signal` is the status run that asks. Once it aborts, the read throws its reason instead of answering: a read that was killed or never started looks the same as a desk with no remote, and that must not reach a status payload.
@@ -711,7 +729,7 @@ export function caughtUpStatus(current, checkout, observed) {
   const refused = checkout.followed && !checkout.backup && current?.crew_delivery?.head === checkout.followed && verifiedRefusal(current)
   const setAside = checkout.unpublished && current?.crew_delivery && current.reason === "conflict"
   // These say only that an attempt had no usable answer, so following every save answers them. A checkout never follows past held-back files.
-  const answered = checkout.followed && !checkout.backup && RETRYABLE.has(current?.reason)
+  const answered = checkout.followed && !checkout.backup && (RETRYABLE.has(current?.reason) || current?.reason === "replay_failed")
   const resolved = setAside || refused || answered || current?.reason === "publication_unverified" || ((settled || merged) && current.reason === "publication_blocked")
   return {
     delivered: [], checkout, crew_delivery: undefined, ...(settled ? { publication: null } : {}),
@@ -1295,6 +1313,7 @@ function recordBlocked({
     if (changed) return {}
     const failure = {
       blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at: new Date().toISOString(),
+      replay_safe_error: reason === "replay_failed" ? error : undefined,
       pending_read_retry: retryPendingRead || undefined,
       ...blockedRef(root),
     }
@@ -1311,6 +1330,8 @@ function recordBlocked({
     }
   })
   if (changed) return { result: "blocked", reason: after.reason ?? reason, unpushed: after.unpushed ?? null, preserved: true }
+  // This worker may go round again before it ends.
+  if (reason === "replay_failed") noteReplayRetry({ root, env }, after.at)
   // Only the retry loop sees "deadline". A restart still sees the unreadable list and its scrubbed cause.
   if (retryPendingRead) return { result: "blocked", reason: "deadline", unpushed: null }
   if (!NOT_A_DESK_DEFECT.has(reason)) {
@@ -1363,6 +1384,39 @@ function handOffToNewerRelease({ root, env, delivery, findNewerScript, spawnImpl
   }
 }
 
+const replayRetriesPath = ({ root, env }) => path.join(path.dirname(syncStatusPath({ root, env })), `${lastStartRootKey(root)}.replays.json`)
+
+// Kept apart from the sync record, which workers compare whole to notice each other's deliveries. `failed_at` is the failure
+// the workers are retrying. A killed worker cannot take its own entry out, so every change also drops those of ended processes.
+function noteReplayRetry({ root, env }, failedAt) {
+  const file = replayRetriesPath({ root, env })
+  try {
+    assertNotRealStateUnderTest(path.dirname(file), { env })
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    updateFileSync(file, (text) => {
+      const stored = jsonObject(text)
+      if (failedAt === undefined && stored === null) return null
+      const others = (Array.isArray(stored?.retries) ? stored.retries : []).filter(retry => retry?.pid !== process.pid && processLives(retry?.pid))
+      const retries = failedAt === undefined ? others : [...others, { pid: process.pid, at: new Date().toISOString() }]
+      return `${JSON.stringify({ failed_at: failedAt ?? stored.failed_at, retries })}\n`
+    }, { newestWins: true })
+  } catch {
+    // Only the wording of a status depends on this file, so a worker delivers without it.
+  }
+}
+
+/**
+ * Whether a worker is still retrying the replay that failed at `failedAt`: `trying`, `stopped`, or `unknown` when no worker noted
+ * that failure or a process number may have been reused.
+ */
+export function replayRetryState({ root, env, failedAt, now = Date.now() }) {
+  const stored = readJsonIfPresent(replayRetriesPath({ root, env }))
+  if (!Array.isArray(stored?.retries) || !failedAt || stored.failed_at !== failedAt) return "unknown"
+  const live = stored.retries.filter(retry => processLives(retry?.pid))
+  if (live.length === 0) return "stopped"
+  return live.some(retry => now - Date.parse(retry.at) < LONGEST_WAIT_S * 1000) ? "trying" : "unknown"
+}
+
 /**
  * Runs the whole worker cycle for `root`: debounce, commit the task logs waiting for a commit once they
  * are quiet (`runtime/append-lane.js`), skip the push when there is no remote
@@ -1376,6 +1430,17 @@ function handOffToNewerRelease({ root, env, delivery, findNewerScript, spawnImpl
  * `fileProblem`, `stderr`, `quietMs` and `maxWaitMs` are test seams.
  */
 export async function runPushWorker(options) {
+  const desk = { root: options.root, env: options.env ?? process.env }
+  const recorded = readSyncStatus(desk)
+  if (recorded?.reason === "replay_failed" && recorded.at) noteReplayRetry(desk, recorded.at)
+  try {
+    return await runPushWorkerLoop(options)
+  } finally {
+    noteReplayRetry(desk)
+  }
+}
+
+async function runPushWorkerLoop(options) {
   const env = options.env ?? process.env
   const delays = options.retryDelaysMs ?? RETRY_DELAYS_MS
   const sleep = (options.clock ?? REAL_CLOCK).sleep
