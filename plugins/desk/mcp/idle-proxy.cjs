@@ -107,6 +107,9 @@ function createIdleProxy(options) {
   var pendingInitial = [];
   var detachListeners;
   var front = options.front || null;
+  // The tool list the host was last given, and whether a server still has to confirm it.
+  var toldTools = front === null ? null : front.tools;
+  var checkingList = false;
   // Whether some server has answered the handshake and listed its tools. Until then, with a front, a server that ends failed to start.
   var everUp = false;
   var launchTimer = null;
@@ -298,7 +301,7 @@ function createIdleProxy(options) {
     finished = { code: 1 };
     clearTimer();
     detachListeners();
-    fn(arg, entries.map(function (entry) {
+    fn(arg, entries.filter(function (entry) { return !isListCheck(entry); }).map(function (entry) {
       return entry.line;
     }));
     // Lines that came in the same read go to whoever listens now.
@@ -406,6 +409,7 @@ function createIdleProxy(options) {
     windowTimer = null;
     hold = null;
     resuming = false;
+    oweListCheck();
     flush();
     if (clientEnded && !stopping) return stop();
     armIdle(options.idleMs);
@@ -525,8 +529,33 @@ function createIdleProxy(options) {
     serverGens = {};
   }
 
+  function isListCheck(entry) {
+    return entry.listCheck === true;
+  }
+
+  function listCheckEntry() {
+    return { line: JSON.stringify({ jsonrpc: "2.0", id: LIST_ID, method: "tools/list" }), message: null, listCheck: true };
+  }
+
+  // A check the last server never answered goes to the next one, first.
+  function oweListCheck() {
+    if (checkingList && !queue.some(isListCheck)) queue.unshift(listCheckEntry());
+  }
+
+  // Answers the host's request for the tool list while no server is ready to: a restart on a busy machine can take longer than the 60 seconds Copilot waits, and Copilot then drops every Desk tool from the chat. The server that starts confirms the list.
+  function answerKnownList(message) {
+    if (!initAnswered || toldTools === null || message === null || message.method !== "tools/list" || !hasId(message)) return false;
+    toClient(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools: toldTools } }));
+    if (!checkingList) {
+      checkingList = true;
+      queue.push(listCheckEntry());
+    }
+    return true;
+  }
+
   function requeueToolsList() {
     var listEntries = [];
+    oweListCheck();
     Object.keys(inFlightToolsList).forEach(function (key) {
       delete clientCalls[key];
       listEntries.push(inFlightToolsList[key]);
@@ -578,7 +607,7 @@ function createIdleProxy(options) {
     }
     // A child that ended by itself or by a crash: the host keeps its tools. Calls it never answered get an error the host can retry, and the next message starts a new child, as after an idle stop.
     var reason = signal ? "ended on " + signal : "exited with code " + code;
-    var hasToolsList = Object.keys(inFlightToolsList).length > 0;
+    var hasToolsList = checkingList || Object.keys(inFlightToolsList).length > 0;
     if (!clientEnded && !signalled && (!g.answered || hasToolsList || notUpYet()) && options.onChildStartupFailed && options.onChildStartupFailed(reason)) {
       if (!initAnswered) {
         clientCalls = {};
@@ -601,7 +630,7 @@ function createIdleProxy(options) {
       requeueToolsList();
     }
     if (clientEnded || signalled || quickCrashes >= MAX_QUICK_CRASHES) {
-      if (!clientEnded && !signalled && options.onStartupFailure && (!initAnswered || notUpYet() || queue.some(function (entry) { return entry.message !== null && entry.message.method === "tools/list"; }))) {
+      if (!clientEnded && !signalled && options.onStartupFailure && (!initAnswered || notUpYet() || queue.some(function (entry) { return isListCheck(entry) || (entry.message !== null && entry.message.method === "tools/list"); }))) {
         failLostCalls(reason);
         handoffToDegraded(options.onStartupFailure, reason, queue);
         return;
@@ -643,10 +672,14 @@ function createIdleProxy(options) {
         beginHold();
         return;
       }
-      if (message.id === LIST_ID && message.method === undefined && notUpYet()) {
+      if (message.id === LIST_ID && message.method === undefined && (notUpYet() || checkingList)) {
         everUp = true;
+        checkingList = false;
         // The server can be a newer Desk than this copy, with tools the host was not told about.
-        if (initialized !== null && message.result && JSON.stringify(message.result.tools) !== JSON.stringify(front.tools)) toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }));
+        if (message.result && message.result.tools && JSON.stringify(message.result.tools) !== JSON.stringify(toldTools)) {
+          toldTools = message.result.tools;
+          if (initialized !== null) toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }));
+        }
         return;
       }
       if (message.method !== undefined) {
@@ -655,6 +688,7 @@ function createIdleProxy(options) {
       } else {
         var key = JSON.stringify(message.id);
         delete clientCalls[key];
+        if (inFlightToolsList[key] && message.result && message.result.tools) toldTools = message.result.tools;
         delete inFlightToolsList[key];
         if (!initAnswered) {
           if (initRequestId !== null && key === initRequestId) {
@@ -751,7 +785,7 @@ function createIdleProxy(options) {
       }
     }
     if (child === null || stopping || resuming) {
-      queue.push({ line: line, message: message });
+      if (!answerKnownList(message)) queue.push({ line: line, message: message });
       if (child === null) ensureChild();
       return;
     }
