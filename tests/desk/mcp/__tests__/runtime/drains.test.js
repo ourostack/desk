@@ -2052,7 +2052,7 @@ test("an ack for an older batch does not clear a newer one, and an ack with noth
   assert.equal(w.state().pending.length, 1)
   const current = ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wakeId(DRAIN.repo, w.state().pending), now: NOW })
   assert.equal(current.changed, true)
-  assert.deepEqual(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: "x", now: NOW }), { ok: true, changed: false, reason: "nothing is waiting" })
+  assert.deepEqual(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: "x", now: NOW }), { ok: true, changed: false, over: true, reason: "nothing is waiting" })
   assert.deepEqual(ackWake({ paths: w.paths, repo: "other/repo", wake: "x", now: NOW }), { ok: true, changed: false, reason: "nothing is waiting" })
 })
 
@@ -3721,7 +3721,10 @@ test("a stale first sighting never says new issue, and a passed time still calls
   assert.deepEqual((await w.poll(NOW + 24 * HOUR + 60_000)).wakes, [])
   const [due] = (await w.poll(NOW + 24 * HOUR + 120_000)).wakes
   assert.match(due.message, /a reminder to check/u)
-  assert.doesNotMatch(due.message, /open the pull request|release the claim/u)
+  assert.doesNotMatch(due.message, /open the pull request|Drain them/u)
+  // housesitter#1649, 29 December: twice in three hours a drain with no machine free set a new time on work another Mac could have done.
+  // It has to meet the question before it's told to set a new time, and may let go only of its own claim.
+  assert.match(due.message, /^New or changed.*If the claim on the issue is yours, first ask.*part of it could start now.*hand the issue on.*--as <your claim's name>.*Otherwise, write what you found/u)
 })
 
 test("the checkpoint supersedes pending new work; an old receipt cannot remove a replacement or revive a release", async () => {

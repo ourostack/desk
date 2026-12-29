@@ -207,3 +207,14 @@ test("tools/list serves the declared annotations before and after the handshake:
     for (const [name, annotations] of Object.entries(ADMITTED_ANNOTATIONS)) assert.deepEqual(list[name], annotations, name)
   }
 })
+
+test("tools/list tells clients which tools can reach outside the desk", async () => {
+  const { lines, send, input, door } = serve({ callTool: () => ({}) })
+  send({ id: 1, method: "tools/list" })
+  input.end()
+  await door.closed
+  const { tools } = lines[0].result
+  for (const tool of tools) assert.equal(typeof tool.annotations?.openWorldHint, "boolean", tool.name)
+  assert.deepEqual(tools.filter((tool) => tool.annotations.openWorldHint).map((tool) => tool.name).sort(),
+    ["friction_add", "improvement_open", "improvement_update", "lesson_add", "note"])
+})
