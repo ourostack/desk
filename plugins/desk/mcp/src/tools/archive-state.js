@@ -360,6 +360,7 @@ function recordedArchive(git, source, destination) {
     // Desk records a write just before it makes it, so only the last one can be missing from the disk.
     wrote.set(file, [...wrote.get(file) ?? [], { mode, sha, path: file, stage: "0", before: record.before, ...(line === record.wrote.at(-1) ? { recordedAt: Date.parse(record.created) } : {}) }])
   }
+  // A record an earlier Desk wrote has no `found`.
   wrote.found = record.found ?? []
   return wrote
 }
@@ -520,7 +521,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
         // Desk records what it writes to a file Git ignores too, but that file never enters the index.
         if (moved.has(key)) moved.set(key, own)
       }
-      for (const line of recorded?.found ?? []) found.add(line)
+      if (recorded) for (const line of recorded.found) found.add(line)
       // What is committed at the new place, and unchanged on disk since, is nobody's unsaved work: a log entry or note Desk saved after the stop,
       // or a change someone committed.
       const published = headEntries(git, archiveDir)

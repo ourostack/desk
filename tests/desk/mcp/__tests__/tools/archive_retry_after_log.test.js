@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { archiveFixture, archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
@@ -10,6 +10,7 @@ import { mkTempDeskRoot } from "./_helpers.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
+import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { otherTextState, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", card = `${destination}/task.md`, log = `${destination}/log.md`
@@ -200,4 +201,21 @@ test("#4143: a moved log whose recorded text is already saved waits for its arch
   const recovered = await retry(f)
   assert.equal(recovered.status,"archived",recovered.publication?.reason)
   assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+test("#4143: a retry finishes what an earlier Desk stopped, whose record names nothing found since",async () => {
+  const f = await stopped(await openTask()), records = path.join(resolveDeskStateDir(),"pending-captures")
+  const ours = readdirSync(records).map(name => path.join(records,name)).filter(file => readFileSync(file,"utf8").includes(JSON.stringify(f.root).slice(1,-1)))
+  assert.ok(ours.length > 0)
+  for (const file of ours) writeFileSync(file,`${JSON.stringify({...JSON.parse(readFileSync(file,"utf8")),found:undefined})}\n`)
+  assertFinished(f,await retry(f,CANCEL))
+})
+
+test("#4143: in another desk, the call that saves a change names that desk",async () => {
+  const f = await stopped(await openTask())
+  appendFileSync(at(f,`${destination}/companion.txt`),"mine\n")
+  const waiting = await retry(f,{...CANCEL,statusContext:{desk:"other"}})
+  const step = waiting.route_around.steps.find(entry => entry.tool === "desk_save")
+  assert.equal(step.arguments.desk,"other")
+  assert.equal(waiting.route_around.steps.at(-1).arguments.desk,"other")
 })

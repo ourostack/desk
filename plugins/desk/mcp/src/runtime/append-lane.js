@@ -233,7 +233,7 @@ export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync,
   const own = entryIn(`${head}`)?.sha
   if (published === undefined || own === published.sha || git(["hash-object", "--path", file, "--", file])?.trim() !== published.sha) return
   const staged = indexEntries(top, [file], spawnGit)
-  const before = moved ? entriesAt(git, head, [archivedFrom(top, file)].filter(Boolean))?.values().next().value?.sha : undefined
+  const before = entriesAt(git, head, [archivedFrom(top, file)].filter(Boolean))?.values().next().value?.sha
   if (staged === null || staged.some((entry) => ![own, published.sha, before].includes(entry.sha))) return
   const entry = { ...published, stage: "0", path: file }
   if (setIndexEntries(top, [entry], spawnGit)) commitIndexPaths(top, [file], [entry], commitMessage([file]), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
