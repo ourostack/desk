@@ -50,7 +50,7 @@ A host may use path-level folder trust to load repository-owned executable confi
 
 When a checked-out branch modifies a command-bearing file, such as a hook, pipeline, task runner, package script, or policy, diff it against the protected base and verify explicit approval before executing the changed command. Reading a branch is not running it.
 
-**During work**: the selected Superpowers implementation owner commits and pushes only within the recorded publication authority. Where the task allows pushing, push the branch at its first commit and after each later one: until then the work exists on one machine, and nobody else can see or continue it. Opening the pull request is a separate, later step, so a pull request that has to wait (for a hold, a read or a freeze) doesn't hold up the push. Unfinished work can go up before its tests pass; its commit message says what isn't done. The pre-push gate below is for a push you call ready. Push a finished branch you are handed before you wait on anything. If the task says not to push, leave it local and say so in your report.
+**During work**: the selected Superpowers implementation owner commits and pushes only within the recorded publication authority.
 
 **At the delivery endpoint**: use `superpowers:verification-before-completion` and the recorded repository policy, not the literal finishing menu of a provider skill or the retired integration contract. Resolve that policy through `repo-handling`, existing PR and host-specific skills; do not invent another delivery engine. If the endpoint or contribution authority is unknown, resolve that specific gap before publication or deletion rather than guessing.
 
@@ -144,7 +144,7 @@ The three layers:
 2. **Test.** Run the test projects that cover the touched code. The scope is set by the diff, not by the closest test project (see `## Test scope — cover consumers` below). If the full suite is too slow, filter — but filter across every test project touched by the change, not one.
 3. **Formatter.** Run the style gate the CI pipeline enforces (`dotnet csharpier --check`, `prettier --check`, `gofmt -l`, `rustfmt --check`, etc.). A Release .NET build that invokes csharpier-as-MSBuild-target covers this inside layer 1; standalone formatter runs are the fallback when the build config doesn't.
 
-Fix a red layer and rerun it before a push you call ready.
+Fix a red layer and rerun it before you push.
 
 ### Pre-push gate is not an iteration gate
 
