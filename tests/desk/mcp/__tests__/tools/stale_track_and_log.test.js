@@ -1124,6 +1124,32 @@ test("a branch's own child session line is shown when its task moves and the log
   assert.throws(() => main(OTHER))
 })
 
+for (const [what, log, own, reworded, shown] of [
+  ["entry it took out", HEADER + entry(1, "Seed entry") + entry(2, "Second entry"), (text) => text.replace(entry(2, "Second entry"), ""), (text) => text.replace("Seed entry", "Seed entry, corrected"), /took out .*Second entry/u],
+  ["child session line under a shortened heading", HEADER + entry(1, "Seed entry"), (text) => text + entry(2, "Child session: child-0001"), (text) => text.replace("Seed entry", "Corrected").replace("2026-01-02 09:00", "2026-01-02"), /Child session: child-0001/u],
+]) test(`a branch's own change is shown when its task moves and every other line is reworded: ${what}`, async () => {
+  const { mine, main } = await fixture({ log })
+  await commitOwn(mine, LOG, own)
+  git(mine, "mv", "track/outcome", "track/result")
+  await fs.writeFile(path.join(mine, OTHER), reworded(await fs.readFile(path.join(mine, OTHER), "utf8")))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, shown)
+  assert.equal(main(LOG), log)
+})
+
+test("a row this branch took out of a track is shown when the track is renamed and its other lines are reworded", async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, TRACK, (text) => text.replace("| [b](b/task.md) | processing |\n", ""))
+  git(mine, "mv", "track", "garden")
+  const there = path.join(mine, "garden/track.md")
+  await fs.writeFile(there, (await fs.readFile(there, "utf8")).replace("title: Track", "title: Garden").replace("garden work", "yard work").replace("Why it exists.", "Why it's here.").replace("| processing |", "| done |").replace("First note.", "Another note."))
+  const answer = await saveFolder(mine, ["track", "garden"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /took out .*b\/task\.md/u)
+  assert.equal(main(TRACK), TABLE)
+})
+
 test("a moved log can be saved beside another task's log that says what an entry taken back here said", async () => {
   const { mine, main } = await fixture()
   await commitOwn(mine, LOG, (text) => text + entry(2, "Tests pass."))

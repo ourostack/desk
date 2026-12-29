@@ -198,7 +198,8 @@ function ownLines(head, published, text, { among = linesUnder, placed = false })
  * was added or cut, and a log can be split, so every file the save publishes is looked at, whatever its name. One line in common is enough: a needless question costs
  * less than text published unseen.
  */
-function ownTextElsewhere({ git, scratch, file, head, main, entries, theirs, full, pair }) {
+function ownTextElsewhere({ git, scratch, file, head, main, entries, theirs, full, moved }) {
+  const pair = moved.get(file)
   const read = (...versions) => versions.map((version) => (version ? git(["cat-file", "blob", version.sha]) : { status: 0, out: "" }))
   const unread = (answers) => answers.find((answer) => answer.status !== 0)
   const failed = (answer) => ({ failed: `Git could not read ${file}: ${answer.said}` })
@@ -210,8 +211,10 @@ function ownTextElsewhere({ git, scratch, file, head, main, entries, theirs, ful
     const here = keysOf(linesUnder(text))
     return said.some((line) => here.has(line))
   }
-  // One that says nothing went wherever Git pairs it with, and so did one whose other lines were all reworded when a line of this branch's is still in its place.
-  const kept = pair !== undefined && (said.length === 0 || holds(paired) || ownLines(mine, published, paired, { placed: true }).length > 0)
+  // Git also pairs two short logs that share only Desk's header, as when one is deleted and another task's is new. A log is the same one when its task's card went along, or
+  // with a line in common, or when it says nothing.
+  const cardWent = () => path.posix.dirname(moved.get(`${path.posix.dirname(file)}/task.md`) ?? "") === path.posix.dirname(pair)
+  const kept = pair !== undefined && (path.posix.basename(file) !== "log.md" || said.length === 0 || holds(paired) || cardWent() || ownLines(mine, published, paired, { placed: true }).length > 0)
   if (said.length === 0) return { kept }
   // Git searches what is staged, so nothing but a file with one of the lines is read here. `-a`, because `.gitattributes` can call a log binary.
   const found = git(["--literal-pathspecs", "grep", "--cached", "--no-color", "-a", "-l", "-z", "-F", "--full-name", "-f", "-", "--", ...full], Buffer.from(said.map((line) => `${line}\n`).join(""), "latin1"))
@@ -578,7 +581,7 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       // Removing what this branch had of it removes nobody's newer text, whatever the branch then committed to it.
       const head = held.get(file)
       if (gone.includes(file) && shared?.get(file)?.sha === main.sha) {
-        const elsewhere = head.sha === main.sha ? {} : ownTextElsewhere({ git, scratch, file, head, main, entries, theirs, full, pair: moved.get(file) })
+        const elsewhere = head.sha === main.sha ? {} : ownTextElsewhere({ git, scratch, file, head, main, entries, theirs, full, moved })
         if (elsewhere.failed) return elsewhere
         const { target, own, cut, kept } = elsewhere
         if (target) return { clash: { file, target, known: true, own: true, main: cut.join("\n"), mine: own.join("\n") } }
