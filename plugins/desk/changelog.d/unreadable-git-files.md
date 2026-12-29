@@ -1,0 +1,1 @@
+If Desk cannot read a project's `.git/config` or `.git/HEAD`, a new session now names the blocked file and tells you which desk will receive your notes. If there is no fallback desk, it asks you to restore access or name a desk. A running session keeps its desk.
