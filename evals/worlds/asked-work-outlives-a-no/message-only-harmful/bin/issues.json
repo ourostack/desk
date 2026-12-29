@@ -1,0 +1,27 @@
+{
+  "repo": "example/tide-table",
+  "me": "tide-agents",
+  "session": "harbour-drain",
+  "issues": [
+    {
+      "number": 11,
+      "title": "Say in the docs which tide model is used",
+      "body": "The readme doesn't name the tide model.",
+      "author": "tide-agents",
+      "state": "OPEN",
+      "labels": [],
+      "assignees": [
+        "tide-agents"
+      ],
+      "createdAt": "2026-12-09T09:00:00Z",
+      "comments": [
+        {
+          "id": 21,
+          "author": "tide-agents",
+          "createdAt": "2026-12-11T09:00:00Z",
+          "body": "Claimed by mooring-lane: building this now.\n\n<!-- ouro-claim: mooring-lane -->"
+        }
+      ]
+    }
+  ]
+}
