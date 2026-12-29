@@ -5,7 +5,7 @@
 
 import { existsSync, appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import { createHash } from "node:crypto"
-import { chatPlace, ensurePlace, newPlace, savePlace } from "../desk/record-place.js"
+import { chatPlace, ensurePlace, newPlace, savePlace, logOccurrence } from "../desk/record-place.js"
 import { updateFileSync } from "../util/update-file.js"
 import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
@@ -95,12 +95,13 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     let [otherText, recorded] = [false, null]
     const texts = exists ? [entry] : [header, entry]
     if (onGit || lane) {
-      const occurrence = copy(`${exists ? readFileSync(file, "utf8") : header}${entry}`)
+      const after = `${exists ? readFileSync(file, "utf8") : header}${entry}`
+      const occurrence = logOccurrence(after, entry)
       if (onGit) {
         otherText = exists && otherTextState(deskRoot, rel, spawnGit) === true
         const made = newPlace(place, file, "log", { part: entry, occurrence })
         // Recorded first: the push worker commits only text it can tell is Desk's (`runtime/log-entries.js`).
-        recorded = recordLogEntry(deskRoot, rel, texts, { place: made, occurrence })
+        recorded = recordLogEntry(deskRoot, rel, texts, { place: made, occurrence: copy(after) })
         // A branch that publishes to the default branch stages its entry with the card and records nothing.
         if (!recorded) rememberLogEntry(deskRoot, rel, texts)
         try {
@@ -125,7 +126,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
       }, { mode: 0o666, newestWins: true })
       // Git may only have been too slow to say this is a checkout, and the text is Desk's all the same.
       rememberLogEntry(deskRoot, rel, started ? [header, entry] : [entry])
-      savePlace(place, file, "log", { part: entry, occurrence: copy(whole.toString()) })
+      savePlace(place, file, "log", { part: entry, occurrence: logOccurrence(whole.toString(), entry) })
     }
     written.set(file, digest(file))
     search?.noteChange(rel)

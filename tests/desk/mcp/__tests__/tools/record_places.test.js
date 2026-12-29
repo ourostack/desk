@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { osEnv } from "../_os_env.js"
-import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { task_archive, task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { prepareCardLog } from "../../../../../plugins/desk/mcp/src/tools/task-log.js"
 import { improvement_open } from "../../../../../plugins/desk/mcp/src/tools/improvement.js"
 import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
@@ -15,7 +15,7 @@ import { archiveFrictionEntries, scanOpenFriction } from "../../../../../plugins
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { friction_add } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
 import { lesson_add } from "../../../../../plugins/desk/mcp/src/tools/lesson.js"
-import { readPlace as read, chatPlace } from "../../../../../plugins/desk/mcp/src/desk/record-place.js"
+import { logOccurrence, readPlace as read, chatPlace } from "../../../../../plugins/desk/mcp/src/desk/record-place.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { checkoutOf, otherTextState, readLogRecords } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { checkSafetyNet } from "../../../../../plugins/desk/hooks/lib/safety-net.cjs"
@@ -203,6 +203,31 @@ test("each entry has its own place, including repeated text, without a worker ad
   assert.equal(read(copiedLog, "log", "Keep the list.").status, "unknown")
   assert.equal(readFileSync(copiedLog, "utf8").replaceAll("\r\n", "\n"), first + second)
   assert.doesNotMatch(git(copy, "log", "--all", "-p"), /second-chat|held draft/u)
+})
+
+test("an entry still leads to its chat after an archive updates its links, and entries that differ only in a link keep their own", async () => {
+  const { deskRoot, env, schedulePush } = await fixture()
+  for (const slug of ["book-flights", "other", "third"]) await task_create({ deskRoot, input: { ...card, slug }, env, schedulePush })
+  const now = new Date("2026-12-29T10:00:00Z")
+  const other = { ...env, COPILOT_AGENT_SESSION_ID: "another-synthetic-chat" }
+  const texts = ["See [it](../other/task.md) and `travel/book-flights/task.md`.", "See [it](../third/task.md) and `travel/book-flights/task.md`.", "See [the site](https://example.invalid/a)."]
+  for (const [index, text] of texts.entries()) {
+    const append = await prepareCardLog({ deskRoot, track: card.track, slug: card.slug, text, spawnGit: spawnSync, env: index === 1 ? other : env, schedulePush, now })
+    append()
+  }
+  commitWaitingLogs(deskRoot)
+  const folder = path.dirname(cardFile(deskRoot)), archived = path.join(deskRoot, "travel/_archive/book-flights")
+  const chats = (file) => {
+    const parts = readFileSync(file, "utf8").split(/(?=\n## )/u).slice(1)
+    return parts.map((part, index) => read(file, "log", part, logOccurrence(parts.slice(0, index + 1).join(""), part)))
+  }
+  const before = chats(path.join(folder, "log.md"))
+  assert.deepEqual(before.map(({ status }) => status), ["known", "known", "known"])
+  assert.notEqual(before[0].session, before[1].session)
+  assert.equal(before[0].session, before[2].session)
+  const answer = await task_archive({ deskRoot, input: { track: card.track, slug: card.slug, outcome: "cancelled" }, env, schedulePush, spawnGit: spawnSync })
+  assert.match(readFileSync(path.join(archived, "log.md"), "utf8"), /\.\.\/\.\.\/other\/task\.md.*travel\/_archive\/book-flights/u, JSON.stringify(answer))
+  assert.deepEqual(chats(path.join(archived, "log.md")), before)
 })
 
 test("a deferred log and a track take their places through local commits", async () => {

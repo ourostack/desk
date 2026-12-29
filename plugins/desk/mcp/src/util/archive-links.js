@@ -120,6 +120,15 @@ export function linkSpots(text) {
     .sort((left, right) => left.start - right.start)
 }
 
+/** `text` with the path taken out of every link and backticked path that `rewriteForMove` could change, so it reads the same after any move. */
+export function withoutLinkPaths(text) {
+  let plain = text
+  for (const { target, start, end } of linkSpots(text).reverse()) {
+    if (target.startsWith("`") ? target.includes("/") : !SCHEME.test(target) && !/^[#?/]/u.test(target)) plain = plain.slice(0, start) + plain.slice(end)
+  }
+  return plain
+}
+
 // Where a link leads from the folder `dir`, as a desk-relative path.
 const targetFrom = (dir, link) => normalize(dir, link.destination.split(/[?#]/u)[0].split("/").map(decodeSegment).join("/"))
 
