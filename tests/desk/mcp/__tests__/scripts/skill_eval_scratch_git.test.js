@@ -694,7 +694,7 @@ test("with --print-replies the reader's whole reply reaches the log before the j
   await assert.rejects(runCaseIn({ id: "reply", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /could not gather the workspace evidence/u)
   const header = lines.findIndex((line) => /^ {2}REPLY reply 1 reply-\d+-[0-9a-f]{8} \(print-replies on; synthetic material only\):$/u.test(line))
   assert.ok(header !== -1, `a REPLY header must be logged:\n${lines.join("\n")}`)
-  assert.equal(lines[header + 1], "the four things: ...")
+  assert.equal(lines[header + 1], "  | the four things: ...")
   // A card edit is shown too, so a line the card reader can't recognize can be read in the log. Other tool requests are not.
   const edits = lines.filter((line) => line.startsWith("  CARD EDIT reply 1: "))
   assert.equal(edits.length, 1, lines.join("\n"))
