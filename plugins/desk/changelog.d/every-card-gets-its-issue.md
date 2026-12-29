@@ -1,1 +1,0 @@
-Desk's daily check now opens the public issue for improvement cards beyond the first 200 files in a desk's card folder; it used to skip them and say nothing. It reads up to 2,000 card files, and when a desk has more it reports `cards_not_all_read` with how many it didn't read.

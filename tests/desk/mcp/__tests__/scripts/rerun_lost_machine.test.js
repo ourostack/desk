@@ -56,11 +56,13 @@ test("a run someone cancelled stays cancelled", () => {
 test("the workflow wakes for a first attempt GitHub calls cancelled, and runs only main's code", () => {
   const workflow = readFileSync(path.join(scripts, "..", "workflows", "rerun-lost-machine.yml"), "utf8").replaceAll("\r\n", "\n")
   assert.match(workflow, /workflows: \["Main tests", "desk MCP tests", /u, "main's runs are named Main tests")
-  assert.match(workflow, /if: contains\(fromJSON\('\["failure", "cancelled"\]'\), github\.event\.workflow_run\.conclusion\) && github\.event\.workflow_run\.run_attempt == 1\n/u)
+  assert.match(workflow, /if: contains\(fromJSON\('\["failure", "cancelled"\]'\), github\.event\.workflow_run\.conclusion\) && github\.event\.workflow_run\.run_attempt == \(github\.event\.workflow_run\.name == 'Main tests' && 2 \|\| 1\)\n/u)
   assert.match(workflow, /ref: refs\/heads\/main\n\s+persist-credentials: false/u)
   assert.deepEqual(workflow.match(/run: .+/gu), ["run: node .github/scripts/rerun-lost-machine.mjs"])
 })
 
 test("a lost machine on main is rerun without looking for a pull request", () => {
-  assert.equal(rerun({ jobs: [lost()], run: { event: "push" }, prs: [] }).posts.length, 1)
+  const path = ".github/workflows/main-tests.yml"
+  assert.equal(rerun({ jobs: [lost()], run: { event: "push", path, run_attempt: 2 }, prs: [] }).posts.length, 1, "main's first attempt skips itself, so the second is the first that ran")
+  assert.deepEqual(rerun({ jobs: [lost()], run: { event: "push", path, run_attempt: 3 }, prs: [] }).posts, [])
 })
