@@ -105,6 +105,20 @@ export function archiveCaptureRecord({ stateDir, root, source, destination, usab
     .sort((a, b) => b.created.localeCompare(a.created))[0] ?? null
 }
 
+/** What the archives recorded in the checkout `root` wrote to `file`, a path in the folder they moved to: `[{ was, before, sha }]`, `was` its path in the commit `before`, ahead of the move. */
+export function archiveWrites({ stateDir, root, file }) {
+  let names
+  try {
+    names = readdirSync(dirOf(stateDir))
+  } catch {
+    return []
+  }
+  return names.filter((name) => name.endsWith(".json")).map((name) => readCaptureRecord({ stateDir, id: name.slice(0, -5) }).record)
+    .filter((record) => record?.wrote && record.root === root && file.startsWith(`${record.paths[1]}/`))
+    .flatMap((record) => record.wrote.filter((line) => line.endsWith(`\t${file}`))
+      .map((line) => ({ was: `${record.paths[0]}${file.slice(record.paths[1].length)}`, before: record.before, sha: line.split(/[ \t]/u)[1] })))
+}
+
 /** Removes the record for `id`, a valid id Desk issued; a missing record is already removed. */
 export function removeCaptureRecord({ stateDir, id }) {
   rmSync(fileOf(stateDir, id), { force: true })
