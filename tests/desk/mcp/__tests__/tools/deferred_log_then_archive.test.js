@@ -595,11 +595,13 @@ test("in a shared desk, the log a move names can be passed to desk_save as it is
   assert.match(git(root, ["show", "HEAD:desks/kim/track/renamed/log.md"]), /person's draft/u)
 })
 
-// An archive that updated a link in the task's log and then could not move the branch, so its move is staged and not committed (#4178).
-async function stoppedArchive() {
+// An archive that updated a link in the task's log and in its peer's, and then could not move the branch, so its move is staged and not committed (#4178).
+async function stoppedArchive(prepare = async () => {}) {
   const { root } = await fixture(["peer"])
   writeFileSync(path.join(root, "track/track.md"), TRACK_CARD)
   writeFileSync(path.join(root, "track/existing/log.md"), "# Log\n\n[Peer](../peer/task.md)\n")
+  writeFileSync(path.join(root, "track/peer/log.md"), "# Log\n\n[Existing](../existing/task.md)\n")
+  await prepare(root)
   git(root, ["add", "."])
   git(root, ["commit", "-qm", "Log with a link"])
   const lock = path.join(root, ".git/refs/heads/main.lock")
@@ -611,14 +613,16 @@ async function stoppedArchive() {
   }
   const log = "track/_archive/existing/log.md"
   assert.match(git(root, ["show", `:${log}`]), /\(\.\.\/\.\.\/peer\/task\.md\)/u)
+  assert.match(git(root, ["show", ":track/peer/log.md"]), /\(\.\.\/_archive\/existing\/task\.md\)/u)
   return { root, log }
 }
 const renameStopped = (root) => renameTrack({ deskRoot: root, input: { track: "track", to: "other" }, schedulePush() {} })
 
-test("renaming a track goes ahead when a stopped archive updated a link in a task's log", async () => {
+test("renaming a track goes ahead when a stopped archive updated a link in the task's log and another task's", async () => {
   const { root } = await stoppedArchive()
   assert.equal((await renameStopped(root)).commit, undefined)
   assert.match(git(root, ["show", "HEAD:other/_archive/existing/log.md"]), /\(\.\.\/\.\.\/peer\/task\.md\)/u)
+  assert.match(git(root, ["show", "HEAD:other/peer/log.md"]), /\(\.\.\/_archive\/existing\/task\.md\)/u)
   assert.equal(git(root, ["status", "--porcelain"]), "")
 })
 
@@ -631,11 +635,13 @@ test("a log entry written after a stopped archive is not called somebody else's 
   assert.match(git(root, ["show", "HEAD:other/_archive/existing/log.md"]), /Peer[\s\S]*Desk entry/u)
 })
 
-for (const [what, change] of [
-  ["somebody staged a draft in the log", ({ root, log }) => {
-    appendFileSync(path.join(root, log), "\nA person's draft.\n")
-    git(root, ["add", log])
-  }],
+const stageDraft = (root, log) => {
+  appendFileSync(path.join(root, log), "\nA person's draft.\n")
+  git(root, ["add", log])
+}
+for (const [what, change, named = "track/_archive/existing/log.md"] of [
+  ["somebody staged a draft in the log", ({ root, log }) => stageDraft(root, log)],
+  ["somebody staged a draft in another task's log it updated", ({ root }) => stageDraft(root, "track/peer/log.md"), "track/peer/log.md"],
   ["somebody committed a line to the log at its old place", ({ root }) => {
     const blob = spawnSync("git", ["-C", root, "hash-object", "-w", "--stdin"], { encoding: "utf8", input: "# Log\n\n[Peer](../peer/task.md)\n\nCommitted since.\n" }).stdout.trim()
     const env = { ...process.env, GIT_INDEX_FILE: path.join(root, ".git", "outside-index") }
@@ -652,7 +658,19 @@ for (const [what, change] of [
   const stopped = await stoppedArchive()
   change(stopped)
   const head = git(stopped.root, ["rev-parse", "HEAD"])
-  await assert.rejects(renameStopped(stopped.root), { code: "move_commit_or_finish_that_work", message: /track\/_archive\/existing\/log\.md has staged text that Desk did not write/u })
+  await assert.rejects(renameStopped(stopped.root), { code: "move_commit_or_finish_that_work", message: new RegExp(`${named} has staged text that Desk did not write`, "u") })
   assert.equal(git(stopped.root, ["rev-parse", "HEAD"]), head)
   assert.equal(await exists(path.join(stopped.root, "other")), false)
+})
+
+// Windows allows no tab in a file name.
+test("a stopped archive's record of one file doesn't vouch for a log whose path ends that file's name", { skip: process.platform === "win32" }, async () => {
+  const odd = "nested\ttrack/_archive/existing/log.md"
+  const { root, log } = await stoppedArchive(async (desk) => {
+    await fs.mkdir(path.join(desk, "track/existing", path.dirname(odd)), { recursive: true })
+    writeFileSync(path.join(desk, "track/existing", odd), "[Peer](../../../../peer/task.md) and a line of its own.\n")
+  })
+  writeFileSync(path.join(root, log), readFileSync(path.join(root, "track/_archive/existing", odd)))
+  git(root, ["add", log])
+  await assert.rejects(renameStopped(root), { code: "move_commit_or_finish_that_work", message: /track\/_archive\/existing\/log\.md has staged text that Desk did not write/u })
 })
