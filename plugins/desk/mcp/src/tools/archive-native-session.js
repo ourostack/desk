@@ -549,14 +549,18 @@ async function openArchiveHandleAttempt({ source, destination }, {
   async function retire() {
     if (retirePromise) return retirePromise
     retirePromise = (async () => {
-      let failure
+      let failure, resultAtDeadline
       mode = "closing"
       waiting = undefined
       const stalled = receipt.captureTimeout?.readinessMs === stallProbeMs
       if (!stalled && !receipt.close) {
         if (!state.released) { event("close_requested"); send("close\n", true) }
-        try { await bounded(closed, state.released ? 5000 : CLOSE_GRACE_MS, "native close unconfirmed") }
-        catch (error) { failure = error }
+        try {
+          await bounded(closed, state.released ? receipt.bounds.ackAndCloseMs : CLOSE_GRACE_MS, () => {
+            resultAtDeadline = result
+            return problem("native close unconfirmed")
+          })
+        } catch (error) { failure = error }
       }
       if (!receipt.close && state.released) {
         try { await bounded(closed, 2000, "native close unconfirmed") } catch { /* Direct-handle retirement below. */ }
@@ -635,8 +639,11 @@ async function openArchiveHandleAttempt({ source, destination }, {
         if (state.released) {
           if (result.disposition === "moved" && result.moved === true && receipt.close.code === 0 &&
               rename.attempted && rename.success === true && rename.byHandle && rename.bufferValidated &&
-              Object.values(receipt.comparisons).every(Boolean) && result.failure === null) state.movement = "confirmed"
-          else if (result.disposition === "refused" && result.moved === false && receipt.close.code === 3 &&
+              Object.values(receipt.comparisons).every(Boolean) && result.failure === null) {
+            state.movement = "confirmed"
+            // Retirement can confirm a slow exit, but cannot make a late move ACK timely.
+            if (resultAtDeadline) failure = undefined
+          } else if (result.disposition === "refused" && result.moved === false && receipt.close.code === 3 &&
               receipt.failure && receipt.failure.kind !== "exception" && rename.success !== true) {
             state.movement = "refused"; state.refusal = receipt.failure
           } else throw problem("released outcome uncertain")

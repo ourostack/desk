@@ -9,6 +9,9 @@ import { CANNOT_BE_OPENED, folderProblem } from "../util/folder-problem.js"
 import { normalizeReadinessPolicy } from "../activation/readiness-policy.js"
 import { readCopilotSession } from "./copilot-session.js"
 import {
+  DESK_ROOT_NOT_FOUND,
+  HOME_FALLBACK,
+  OVERLAY_HOME_FALLBACK,
   REPO_OWNER_DESK,
   detectCwdBindingMismatch,
   expandHome,
@@ -91,7 +94,20 @@ export function resolveSessionDeskRoot({ args, env, homeDir, cwd = process.cwd()
   const previous = launchBinding && JSON.parse(launchBinding)
   const config = resolveStartupActivationConfigPath({ args, env })
   const options = { args, env, homeDir, cwd, activationConfigPath: config, readActivationConfig }
-  const replaced = previous && previous.project === project && previous.projectId && previous.projectId !== projectIdentity(project, previous.root.source)
+  const priorId = previous?.project === project ? previous.projectId : null
+  let replaced = priorId && priorId !== projectIdentity(project, previous.root.source)
+  let resolved
+  if (priorId && !replaced && previous.root.source === REPO_OWNER_DESK) {
+    // Access can change while Git looks up the owner. Keep the original desk if the project is now
+    // inaccessible; if access is back, confirm a missing owner once before trusting a weaker answer.
+    try {
+      resolved = resolveProjectRoot({ ...options, hostProjectRoot: host })
+    } catch (error) {
+      if (error.code !== "project_unopenable" && error.code !== DESK_ROOT_NOT_FOUND) throw error
+    }
+    replaced = priorId !== projectIdentity(project, previous.root.source)
+    if (replaced || resolved?.source === HOME_FALLBACK || resolved?.source === OVERLAY_HOME_FALLBACK) resolved = undefined
+  }
   if (previous && (replaced || retain)) {
     // A folder recreated under the old name is not the project the host opened. Leave it out of selection, even if it looks like a desk.
     const prior = previous.root
@@ -100,13 +116,13 @@ export function resolveSessionDeskRoot({ args, env, homeDir, cwd = process.cwd()
       code: "root_unavailable", path: prior.root, source: prior.source, activation_config: previous.config,
     })
     if (config !== previous.config || directoryId(prior.root) !== previous.rootId || (pinned && !isDeskWorkspace(prior.root))) throw unavailable()
-    const root = resolveProjectRoot({ ...options, args: pinned ? { ...args, root: prior.root } : args, hostProjectRoot: replaced ? null : host })
+    const root = resolved ?? resolveProjectRoot({ ...options, args: pinned ? { ...args, root: prior.root } : args, hostProjectRoot: replaced ? null : host })
     if (root.root !== prior.root || root.worktree?.gitDir !== prior.worktree?.gitDir) throw unavailable()
     return { root: { ...root, source: prior.source, hint: prior.hint }, launchBinding }
   }
-  const root = resolveProjectRoot({ ...options, hostProjectRoot: host })
+  const root = resolved ?? resolveProjectRoot({ ...options, hostProjectRoot: host })
   return { root, launchBinding: JSON.stringify({
-    project, projectId: projectIdentity(project, root.source), config, rootId: directoryId(root.root),
+    project, projectId: resolved ? priorId : projectIdentity(project, root.source), config, rootId: directoryId(root.root),
     root: { root: root.root, source: root.source, hint: root.hint, worktree: root.worktree },
   }) }
 }

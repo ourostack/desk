@@ -68,7 +68,7 @@ test("every job that checks out the repository recovers from a stalled checkout 
   const upload = keep.find(step => step.uses?.startsWith("actions/upload-artifact@"))
   assert.equal(shared[0].with.name, upload.with.name)
 
-  const others = Object.entries(jobs).filter(([id, job]) => id !== "checkout-copy" && job.steps.some(isCheckout))
+  const others = Object.entries(jobs).filter(([id, job]) => id !== "checkout-copy" && job.steps?.some(isCheckout))
   assert.ok(others.length >= 14, "the jobs were found")
   for (const [id, job] of others) {
     const checkouts = job.steps.filter(isCheckout)
@@ -300,9 +300,9 @@ test("no job is skipped for a pull request except by what the change can affect,
   assert.equal(scope.env.BASE, "${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}")
 })
 
-test("the Windows suite runs on every pull request, starts on main only through main-tests.yml, and a red main report follows a push", () => {
+test("the Windows suite starts only through the Linux workflow, main-tests.yml or by hand, and a red main report follows a push", () => {
   const workflow = read("desk-windows-suite.yml")
-  assert.ok("pull_request" in workflow.on)
+  assert.equal("pull_request" in workflow.on, false, "a run of its own would not wait for the Ubuntu tests")
   for (const name of ["desk-windows-suite.yml", "desk-mcp-tests.yml"]) assert.equal("push" in read(name).on, false, `${name} would run beside main-tests.yml on every merge`)
   assert.ok("workflow_dispatch" in workflow.on)
   const report = workflow.jobs["report-main-health"]
