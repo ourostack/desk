@@ -3506,8 +3506,9 @@ function untrackedInWay(git, from, to, env = {}) {
   }
   const written = ask(["diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--diff-filter=AMT", "-z", from, to])
   if (!written?.length) return written && { lost: [], same: [] }
-  const top = ask(["rev-parse", "--show-toplevel"])?.toString().trimEnd()
-  if (!top || !path.isAbsolute(top)) return null
+  const layout = git(["rev-parse", "--show-toplevel"], CHECKOUT_TIMEOUT_MS, env)
+  const top = layout.stdout.trimEnd()
+  if (layout.status !== 0 || layout.error || !path.isAbsolute(top)) return null
   // One character per byte, so a name that is not UTF-8 still finds its file.
   const fields = written.toString("latin1").split("\0")
   // Each folder on the way, and whether it is in another repository, whose files Git does not list.
