@@ -4,6 +4,7 @@
 // canonical ISO-timestamp helper, plus small file-IO conveniences so each
 // tool module stays focused on its contract.
 
+import { isUtf8 } from "node:buffer"
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { randomBytes } from "node:crypto"
@@ -48,14 +49,27 @@ export function today() {
   return new Date().toISOString().slice(0, 10)
 }
 
+// A lossy decode would turn an unrelated byte into U+FFFD on the next save.
+export function assertCardUtf8(bytes, filePath) {
+  if (!isUtf8(bytes)) {
+    throw Object.assign(new Error(`Save ${path.basename(filePath)} as UTF-8 after opening it in its original encoding, then try again. The file is not valid UTF-8, so Desk left it unchanged.`), { code: "fm_invalid_utf8" })
+  }
+}
+
+export async function readCardTextForUpdate(filePath) {
+  const bytes = await fs.readFile(filePath)
+  assertCardUtf8(bytes, filePath)
+  return bytes.toString("utf8")
+}
+
 /**
  * Read a markdown file and return its parsed frontmatter + body.
- * Throws a clear error if the file doesn't exist.
+ * A read for an update must be lossless. Read-only tools can still show the card.
  */
-export async function readMarkdown(filePath) {
+export async function readMarkdown(filePath, { forUpdate = false } = {}) {
   let raw
   try {
-    raw = await fs.readFile(filePath, "utf8")
+    raw = forUpdate ? await readCardTextForUpdate(filePath) : await fs.readFile(filePath, "utf8")
   } catch (err) {
     if (err.code === "ENOENT") {
       throw Object.assign(new Error(`file does not exist: ${filePath}`), { code: "fm_file_does_not_exist" })
@@ -324,7 +338,7 @@ export function patchFrontmatterFields(rawText, fields) {
  * has no pre-existing byte layout worth preserving anyway.
  */
 export async function patchMarkdownFrontmatter(filePath, fields) {
-  const raw = await fs.readFile(filePath, "utf8")
+  const raw = await readCardTextForUpdate(filePath)
   const patched = patchFrontmatterFields(raw, fields)
   if (patched !== null) {
     await fs.writeFile(filePath, patched, "utf8")
@@ -344,7 +358,7 @@ export async function patchMarkdownFrontmatter(filePath, fields) {
  * patches them calls this first, so a broken card stops it before the move.
  */
 export async function assertFrontmatterPatchable(filePath, fields) {
-  const raw = await fs.readFile(filePath, "utf8")
+  const raw = await readCardTextForUpdate(filePath)
   if (patchFrontmatterFields(raw, fields) === null) parseCard(raw, filePath)
 }
 
