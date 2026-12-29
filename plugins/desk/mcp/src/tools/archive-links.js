@@ -2,7 +2,7 @@
 // checked or rewritten is reported in the `links` report; it never stops the archive.
 import { existsSync, promises as fs } from "node:fs"
 import * as path from "node:path"
-import { linkSpots, movedLinks, rewriteForMove } from "../util/archive-links.js"
+import { linkSpots, linkTargets, movedLinks, rewriteForMove } from "../util/archive-links.js"
 import { git } from "../util/cas-commit.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { planCitationRewrites, rewriteCitations } from "../util/citations.js"
@@ -236,7 +236,7 @@ export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, trac
         noteMiss(state, { file: rel, reason: error.message })
       }
     }
-    for (const cited of await planCitationRewrites({ root: effectiveRoot, pairs: [[sourcePrefix, destinationPrefix]] }))
+    for (const cited of await planCitationRewrites({ root: effectiveRoot, pairs: [[sourcePrefix, destinationPrefix]], unread: (rel, error) => noteMiss(state, { file: rel, reason: error.message }) }))
       plan.inbound.push({ ...cited, unresolved: [] })
     const nextTrackPlan = trackText === null ? trackPlan
       : await composeTrackLinks({ plan, trackPlan, trackFile, trackRel, trackText, effectiveRoot, spawnGit })
@@ -256,15 +256,39 @@ const NEW_OLD_LINK = "it links to the task's old folder"
 const spotsOf = (text, rel) => rel.endsWith(".md") ? linkSpots(text)
   : [...text.matchAll(/[A-Za-z0-9_./-]+/gu)].map((match) => ({ target: match[0], start: match.index, end: match.index + match[0].length }))
 
-// How many characters `one` from `i` and `other` from `j` share, reading in the direction `step`. Both ending there counts as one more.
+// The text that ends where a link starts, read backwards, and the text that starts where it ends. Half a character marks the end of the file, because
+// a whole text never has one there: two links that both end their file share that too.
 const NEARBY = 200
-function shared(one, i, other, j, step) {
-  for (let n = 0; n < NEARBY; n++) {
-    const char = one[i + n * step]
-    if (char !== other[j + n * step]) return n
-    if (char === undefined) return n + 1
+const beforeLink = (text, { start }) => (text.slice(Math.max(0, start - NEARBY), start).split("").reverse().join("") + "\ud800").slice(0, NEARBY)
+const afterLink = (text, { end }) => (text.slice(end, end + NEARBY) + "\udc00").slice(0, NEARBY)
+function shared(one, other) {
+  let n = 0
+  while (n < one.length && one[n] === other[n]) n++
+  return n
+}
+/**
+ * Says how many characters a text shares with the start of each of `texts`: `fill(text, sums)` adds the counts to `sums`. The texts are sorted once. What a
+ * text shares with one further away in that order is the least any two neighbours on the way share, so no pair is compared character by character.
+ */
+function sharers(texts) {
+  const order = texts.map((_, index) => index).sort((one, other) => texts[one] < texts[other] ? -1 : 1)
+  const steps = order.map((index, at) => at === 0 ? 0 : shared(texts[order[at - 1]], texts[index]))
+  return (text, sums) => {
+    let low = 0, high = order.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (texts[order[middle]] < text) low = middle + 1
+      else high = middle
+    }
+    if (low < order.length) for (let at = low, least = shared(text, texts[order[at]]); at < order.length; at++) {
+      if (at > low) least = Math.min(least, steps[at])
+      sums[order[at]] += least
+    }
+    if (low > 0) for (let at = low - 1, least = shared(text, texts[order[at]]); at >= 0; at--) {
+      if (at < low - 1) least = Math.min(least, steps[at + 1])
+      sums[order[at]] += least
+    }
   }
-  return NEARBY
 }
 // The text around a link, `radius` characters each way, and the link itself: the same for two links means nothing near them differs.
 const around = (text, { target, start, end }, radius) =>
@@ -304,13 +328,22 @@ function leftOver({ before, after, now, rel }) {
     }
   }
   const [open, spots] = free()
-  const fit = (spot, text, place) => shared(texts[2], spot.start - 1, text, place.start - 1, -1) + shared(texts[2], spot.end, text, place.end, 1)
+  const leading = sharers(spots.map((spot) => beforeLink(texts[2], spot))), trailing = sharers(spots.map((spot) => afterLink(texts[2], spot)))
+  const fits = (text, link) => {
+    const sums = new Uint16Array(spots.length)
+    leading(beforeLink(text, link), sums)
+    trailing(afterLink(text, link), sums)
+    return sums
+  }
   // Kept by how well they fit, as numbers: an object for each pair would take far longer than comparing them.
   const pairs = Array.from({ length: 2 * NEARBY + 3 }, () => [])
-  open.forEach(({ place, moved }, p) => spots.forEach((spot, s) => {
-    if (spot.target === place.target) pairs[fit(spot, texts[0], place)].push(2 * (p * spots.length + s) + 1)
-    if (spot.target === moved.target) pairs[fit(spot, texts[1], moved)].push(2 * (p * spots.length + s))
-  }))
+  open.forEach(({ place, moved }, p) => {
+    const asBefore = fits(texts[0], place), asAfter = fits(texts[1], moved)
+    spots.forEach((spot, s) => {
+      if (spot.target === place.target) pairs[asBefore[s]].push(2 * (p * spots.length + s) + 1)
+      if (spot.target === moved.target) pairs[asAfter[s]].push(2 * (p * spots.length + s))
+    })
+  })
   for (const same of pairs.toReversed()) for (const pick of same) {
     const at = pick >> 1, { place } = open[Math.floor(at / spots.length)], spot = spots[at % spots.length]
     if (!taken.has(place) && !taken.has(spot)) pair(place, spot, pick % 2 === 1)
@@ -329,8 +362,8 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
   const state = { rewritten: [], not_rewritten: [] }
   if (finished && archive.git && !archive.stopped) return state
   const { plan, state: planned } = await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan: null, spawnGit, relocated: true })
-  /* istanbul ignore next -- see planFailed. */
-  if (plan === null) return state
+  // The desk couldn't be listed, so nothing was checked. An ordinary archive has said so itself.
+  if (plan === null) return archive.stopped || archive.open ? planned : state
   const { sourcePrefix, destinationPrefix } = plan
   const fileOf = (rel) => path.join(effectiveRoot, rel)
   const rewrite = (text, rel, mentions) => rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix, mentions })
@@ -352,7 +385,10 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
   }
   // `old` is named until it is put right, and `once` only until it has been said.
   const old = new Map(), once = [...planned.not_rewritten]
-  const trackRel = `${track}/track.md`, trackText = await fs.readFile(trackFile, "utf8").catch(() => ""), trackLinks = rewrite(trackText, trackRel)
+  const trackRel = `${track}/track.md`, trackText = await fs.readFile(trackFile, "utf8").catch((error) => {
+    if (error.code !== "ENOENT") once.push({ file: trackRel, reason: error.message })
+    return ""
+  }), trackLinks = rewrite(trackText, trackRel)
   if (finished && !archive.git && !archive.open && trackLinks.rewritten === 0) return state
   const outside = [...plan.inbound, { rel: trackRel, before: trackText, ...trackLinks }]
   // Said first, so a reason found below replaces it.
@@ -378,7 +414,10 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
       if (text === null) once.push(unread)
       else if (led(text, rel).old) old.set(rel, INNER_OLD)
       // A link that leads somewhere from the new folder has been put right.
-      else for (const miss of rewrite(text, rel).unresolved) if (miss.destination === null || !existsSync(path.resolve(path.dirname(file), miss.destination))) once.push({ file: rel, ...miss })
+      else {
+        const targets = linkTargets(text, rel)
+        for (const miss of rewrite(text, rel).unresolved) if (miss.destination === null || !existsSync(fileOf(targets.get(miss.destination)))) once.push({ file: rel, ...miss })
+      }
       continue
     }
     const before = beforeOf(rel)
@@ -411,8 +450,8 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
     const before = beforeOf(rel), committed = archive.committed(fileOf(rel))
     return before !== null && committed !== null && keepsOld(rel, before, committed)
   })
-  // Without Git, nor is it while a file can't be read: its links may still be old.
-  const unread = async () => archive.open && (await Promise.all(once.map(({ file }) => fs.readFile(fileOf(file)).then(() => false, () => true)))).includes(true)
+  // Nor is it while a file can't be read: its links may still be old.
+  const unread = async () => (await Promise.all(once.map(({ file }) => fs.readFile(fileOf(file)).then(() => false, () => true)))).includes(true)
   if (old.size === 0 && saying.length === untold.length && !hidden() && !await unread()) archive.settle()
   else if (saying.length > 0) archive.tell([...archive.told, ...saying.map(keyOf)])
   return state

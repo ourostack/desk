@@ -120,6 +120,14 @@ export function linkSpots(text) {
     .sort((left, right) => left.start - right.start)
 }
 
+// Where a link leads from the folder `dir`, as a desk-relative path.
+const targetFrom = (dir, link) => normalize(dir, link.destination.split(/[?#]/u)[0].split("/").map(decodeSegment).join("/"))
+
+/** Where each relative link of the file `filePath` leads, by the link as written. */
+export function linkTargets(text, filePath) {
+  return new Map(extractMarkdownLinks(text).links.map((link) => [link.raw, targetFrom(dirOf(filePath), link)]))
+}
+
 /**
  * Where the links Desk could update in a file of the moved folder lead now. `old` says one leads nowhere from the new folder and somewhere from the
  * old one, so the move left it behind. `either` lists the ones, as written, that lead somewhere from both, which alone says nothing.
@@ -130,8 +138,7 @@ export function movedLinks({ text, filePath, sourcePrefix, destinationPrefix, ex
   let old = false
   for (const link of extractMarkdownLinks(text).links) {
     if (typeof relinkDestination(link, { filePath, oldPath, sourcePrefix, destinationPrefix }) !== "string") continue
-    const target = link.destination.split(/[?#]/u)[0].split("/").map(decodeSegment).join("/")
-    const here = normalize(dirOf(filePath), target), there = moved(normalize(dirOf(oldPath), target), sourcePrefix, destinationPrefix)
+    const here = targetFrom(dirOf(filePath), link), there = moved(targetFrom(dirOf(oldPath), link), sourcePrefix, destinationPrefix)
     if (here === there || !exists(there)) continue
     if (exists(here)) either.push(link.raw)
     else old = true

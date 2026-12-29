@@ -33,12 +33,20 @@ export function rewriteCitations(text, sourcePrefix, destinationPrefix) {
   return { text: after, count }
 }
 
-/** The JSON records under `_shared/` and `pages/` that cite a path of `pairs` (`[from, to]`, applied in order), as `[{ file, rel, before, after, rewritten }]`; `before` is a Buffer. */
-export async function planCitationRewrites({ root, pairs }) {
+/** The JSON records under `_shared/` and `pages/` that cite a path of `pairs` (`[from, to]`, applied in order), as `[{ file, rel, before, after, rewritten }]`; `before` is a Buffer.
+ * A record that can't be read goes to `unread(rel, error)`. */
+export async function planCitationRewrites({ root, pairs, unread }) {
   const planned = []
   for (const top of CITING_ROOTS) {
     for (const file of await jsonFiles(path.join(root, top), [])) {
-      const before = await fs.readFile(file)
+      const rel = path.relative(root, file).split(path.sep).join("/")
+      let before
+      try {
+        before = await fs.readFile(file)
+      } catch (error) {
+        unread(rel, error)
+        continue
+      }
       let text = before.toString("utf8")
       if (!Buffer.from(text, "utf8").equals(before)) continue
       let rewritten = 0
@@ -47,7 +55,7 @@ export async function planCitationRewrites({ root, pairs }) {
         text = linked.text
         rewritten += linked.count
       }
-      if (rewritten > 0) planned.push({ file, rel: path.relative(root, file).split(path.sep).join("/"), before, after: text, rewritten })
+      if (rewritten > 0) planned.push({ file, rel, before, after: text, rewritten })
     }
   }
   return planned
