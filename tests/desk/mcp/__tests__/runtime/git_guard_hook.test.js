@@ -2266,7 +2266,7 @@ test("a merge GitHub is too slow to answer about comes with Desk's own lookup, a
     assert.equal(askedBranch(calls[0]), branch, command)
     assert.match(lines[0], /^If this merge conflicts, look up how your PR's merge queue merges before you settle anything\./u)
     assert.equal(lines[1].replaceAll("'", ""), `gh ${calls[0].join(" ")}`, "the lookup Desk ran")
-    assert.match(lines[2], /^REBASE on your PR: follow desk:git-hygiene.*rebase on the PR's baseRefName as it is in the repository listed with the PR, and push to the PR's own branch\.$/u)
+    assert.match(lines[2], /^REBASE on your PR: follow desk:git-hygiene.*rebase on the PR's baseRefName in the repository the PR goes into, not its headRepository, and push to the PR's own branch\.$/u)
     assert.match(lines[3], /^SQUASH, MERGE or a null mergeQueue on your PR: settle the conflict here/u)
     assert.match(lines[4], /^Your PR isn't listed: if you have one open, ask again .*Settle the conflict here only if you have none\.$/u)
     assert.match(lines[5], /^An error or a null repository says nothing about the queue: ask again/u)

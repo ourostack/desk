@@ -3091,7 +3091,7 @@ function slowQueueLookupNote(lookup) {
   return [
     "If this merge conflicts, look up how your PR's merge queue merges before you settle anything. GitHub didn't answer Desk in time, and a queue that rebases drops merge commits and the conflict fixes in them:",
     `gh ${lookup.map(shellWord).join(" ")}`,
-    'REBASE on your PR: follow desk:git-hygiene ("Fix a conflict in place when the queue rebases"). Whatever names it uses, rebase on the PR\'s baseRefName as it is in the repository listed with the PR, and push to the PR\'s own branch.',
+    'REBASE on your PR: follow desk:git-hygiene ("Fix a conflict in place when the queue rebases"). Whatever names it uses, rebase on the PR\'s baseRefName in the repository the PR goes into, not its headRepository, and push to the PR\'s own branch.',
     "SQUASH, MERGE or a null mergeQueue on your PR: settle the conflict here and push normally.",
     "Your PR isn't listed: if you have one open, ask again with its own owner, repo and branch. Settle the conflict here only if you have none.",
     "An error or a null repository says nothing about the queue: ask again before you settle.",
