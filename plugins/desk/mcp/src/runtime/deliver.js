@@ -3095,8 +3095,15 @@ function forgetMove({ file, text }, restore) {
   } catch { /* Leave the evidence for the next sync. */ }
 }
 
-// What a successful move leaves on record: only an earlier repair whose index is not finished yet.
-const stillUnfinished = move => move?.from ? { text: `${move.to}\n${move.branch}\n${move.line}\n` } : null
+// What a successful move from `head` leaves on record: repairs that had landed by then and whose index is not finished yet.
+// One that never landed must go. Files that match it later are somebody's own, not what Desk wrote.
+function stillUnfinished(git, move, branch, head) {
+  if (move?.branch && move.branch !== branch) return move
+  const landed = (move?.repairs ?? []).filter(({ to }) => git(["merge-base", "--is-ancestor", to, head], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status === 0)
+  if (!landed.length) return null
+  const [first, ...later] = landed.map(({ to }) => to)
+  return { text: [first, branch, ...later, ...landed.map(({ line }) => line), ""].join("\n") }
+}
 
 function unfinishedMove(git, index, upstream, head, fetched) {
   let move
@@ -3118,14 +3125,14 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     return !read.error && !read.signal && read.status === 1
   }
   const targets = []
-  let landed = false
+  const landed = new Set()
   let rewritten = false
   for (const target of move.targets) {
     if (pruned(target)) continue
     const local = reached(target, head)
     if (local !== 0 && local !== 1) return UNVERIFIED_MOVE
     if (local === 0) {
-      landed ||= target === move.to
+      landed.add(target)
       continue
     }
     const remote = target === fetched ? 0 : reached(target, fetched)
@@ -3144,8 +3151,13 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     targets.push(target)
     rewritten = true
   }
-  const finished = landed ? finishLandedMove(git, index, move) : "finished"
-  if (finished === "later") return UNVERIFIED_MOVE
+  let finished = "finished"
+  for (const repair of move.repairs) {
+    if (!landed.has(repair.to)) continue
+    finished = finishLandedMove(git, index, move, repair)
+    if (finished === "later") return UNVERIFIED_MOVE
+    if (finished === "failed") break
+  }
   if (targets.length) return { ...move, targets, rewritten }
   // Going on without it stops nothing that would have worked before, and the next sync tries again.
   if (finished === "failed") return null
@@ -3159,9 +3171,8 @@ function unfinishedMove(git, index, upstream, head, fetched) {
 // The repair wrote and deleted every file first, so one that is missing now was removed or renamed since, and one that is back
 // was put back. That staging is somebody's own.
 // "later" while another writer has the index or Git is too slow to answer, and "failed" when trying again soon may not help.
-function finishLandedMove(git, index, move) {
-  const { from, to, branch } = move
-  const taken = lockIndex(index, `moving this checkout to ${to}`, `Branch: ${branch}\n`)
+function finishLandedMove(git, index, move, { line, from, to }) {
+  const taken = lockIndex(index, `moving this checkout to ${to}`, `Branch: ${move.branch}\n`)
   if (taken !== "locked") return taken === "held" ? "later" : "failed"
   const failed = () => git.slow ? "later" : "failed"
   const prepared = `${index}.desk-${process.pid}`
@@ -3190,9 +3201,9 @@ function finishLandedMove(git, index, move) {
       renameWithRetry(prepared, index)
     }
     // Once is enough: anything staged from here on is somebody's own.
-    move.text = move.text.replace(`${move.line}\n`, "")
+    move.text = move.text.replace(`${line}\n`, "")
     writeMove(move.file, move.text)
-    move.from = undefined
+    move.repairs = move.repairs.filter(repair => repair.line !== line)
     return "finished"
   } catch {
     return "failed"
@@ -3368,7 +3379,7 @@ function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, t
     if (base === head && unfinished.targets.length === 1 && !unfinished.rewritten) {
       const finished = catchUp({ git, index, upstream, head, target: prior })
       if (finished.state !== "caught_up") return finished
-      forgetMove(unfinished, stillUnfinished(unfinished))
+      forgetMove(unfinished, stillUnfinished(git, unfinished, upstream.branch, head))
       return catchUp({ git, index, upstream, head: prior, target })
     }
     // Never rewind a save, or mistake a file changed only by that save for
@@ -3378,7 +3389,7 @@ function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, t
     earlier.push({ target: prior, entries })
   }
   const followed = catchUp({ git, index, upstream, head, target, earlier })
-  if (unfinished && followed.state !== "behind") forgetMove(unfinished, stillUnfinished(unfinished))
+  if (unfinished && followed.state !== "behind") forgetMove(unfinished, stillUnfinished(git, unfinished, upstream.branch, head))
   return followed
 }
 
@@ -3427,7 +3438,7 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     // Until the branch moves, either version may be left on disk.
     let installing
     // So can a move beside the note of one whose index is not finished yet.
-    if (ordinary && (earlier.length || !existsSync(unfinishedFile(index)) || readMove(index)?.from)) {
+    if (ordinary && (earlier.length || !existsSync(unfinishedFile(index)) || readMove(index)?.repairs.length)) {
       try {
         installing = recordUnfinished(index, { target, branch: upstream.branch })
       } catch (error) {
@@ -3436,7 +3447,7 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     }
     const settled = result => {
       // A refusal or successful rollback undoes only this attempt.
-      if (installing) forgetMove(installing, result.state === "caught_up" || result.state === "current" ? stillUnfinished(installing.previous) : installing.previous)
+      if (installing) forgetMove(installing, result.state === "caught_up" || result.state === "current" ? stillUnfinished(git, installing.previous, upstream.branch, head) : installing.previous)
       return result
     }
     // A repair still holds the lock naming its target. If it cannot put the

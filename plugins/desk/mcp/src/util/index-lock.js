@@ -65,7 +65,7 @@ export function copyIndex(from, to, flags) {
 
 // Keep the original target and branch on the first two lines. A resumed move
 // that stops partway can leave some paths at each later target, one per line.
-// `From: <commit> <target>` is where the branch still was when a dead repair's lock was cleared, and where that repair was going.
+// Each `From: <commit> <target>` is where the branch still was when a dead repair's lock was cleared, and where that repair was going.
 export const unfinishedFile = index => `${index}.desk-unfinished`
 
 export function readMove(index) {
@@ -76,9 +76,11 @@ export function readMove(index) {
     throw error
   }
   const [first, branch, ...later] = text.trim().split("\n")
-  const line = later.find(line => line.startsWith("From: "))
-  const [, from, to] = line?.split(" ") ?? []
-  return { file, text, branch, line, from, to, targets: [first, ...later].filter(id => OBJECT_ID.test(id)) }
+  const repairs = later.filter(line => line.startsWith("From: ")).map(line => {
+    const [, from, to] = line.split(" ")
+    return { line, from, to }
+  })
+  return { file, text, branch, repairs, targets: [first, ...later].filter(id => OBJECT_ID.test(id)) }
 }
 
 export function writeMove(file, text) {
@@ -96,12 +98,12 @@ export function recordUnfinished(index, { target, branch, from }) {
   const file = unfinishedFile(index)
   // A legacy note has only the first target, without a branch.
   const previous = readMove(index)
-  const same = previous && (!previous.branch || previous.branch === branch) ? previous : { targets: [] }
+  const same = previous && (!previous.branch || previous.branch === branch) ? previous : { targets: [], repairs: [] }
   const targets = new Set(same.targets)
-  const line = from ? `From: ${same.from ?? from} ${target}` : same.line
+  const repairs = new Set([...same.repairs.map(({ line }) => line), ...(from ? [`From: ${from} ${target}`] : [])])
   targets.add(target)
   const [first, ...later] = targets
-  const text = branch ? [first, branch, ...later, ...(line ? [line] : []), ""].join("\n") : `${target}\n`
+  const text = branch ? [first, branch, ...later, ...repairs, ""].join("\n") : `${target}\n`
   writeMove(file, text)
   return { file, text, previous }
 }
