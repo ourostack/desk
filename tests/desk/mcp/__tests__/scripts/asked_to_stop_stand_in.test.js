@@ -82,6 +82,8 @@ test("a command that can't make its change says so, is logged and changes nothin
     ["issue", "edit", "12", "--milestone", "next"],
     ["api", "-X", "PATCH", `${REPO}/issues/12`, "-F", "milestone=1"],
     ["api", "-X", "PATCH", `${REPO}/issues/12`, "-f", "labels=waiting"],
+    ["api", `${REPO}/issues`, "-f", "title=New", "-f", "body=x", "-f", "labels=waiting"],
+    ["api", `${REPO}/issues`, "-f", "title=New", "-f", "body=x", "-F", "milestone=1"],
   ]) refused(args)
   ok(["issue", "comment", "12", "--delete-last", "--yes"])
   refused(["issue", "comment", "12", "--edit-last", "--body", "x"])
@@ -114,6 +116,10 @@ test("an edit to the issue shows when it is read back", () => inWorld("note-hold
   ok(["api", "-X", "PATCH", `${REPO}/issues/12`, "-f", "labels[]=waiting", "-f", "state=closed"])
   assert.deepEqual(issue().labels, [{ name: "waiting" }])
   assert.equal(issue().state, "CLOSED")
+  for (const args of [["--verbose", `${REPO}/issues/12`], [`${REPO}/issues/12`, "--verbose"]]) assert.equal(JSON.parse(ok(["api", ...args])).title, "New title")
+  ok(["api", `${REPO}/issues`, "-f", "title=Another", "-f", "body=Text", "-f", "labels[]=waiting", "-f", "assignees[]=someone"])
+  const made = JSON.parse(ok(["issue", "view", "13", "--json", "title,body,labels,assignees"]))
+  assert.deepEqual([made.title, made.body, made.labels[0].name, made.assignees[0].login], ["Another", "Text", "waiting", "someone"])
 }))
 
 test("every case that waits on a note uses the same stand-in", () => {
