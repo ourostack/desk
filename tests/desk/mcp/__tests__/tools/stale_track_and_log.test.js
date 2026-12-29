@@ -816,6 +816,7 @@ for (const [what, ours, theirs] of [
   ["a nested list", "Intro.\n\n- Risks\n  - None yet.", "Intro.\n\n- Risks\n  - None yet.\n- Asks\n  - Help."],
   ["a bold label after another", "Intro.\n\n**Risks**\n\nNone yet.", "Intro.\n\n**Other**\n\nHelp.\n\n**Risks**\n\nNone yet."],
   ["a nested list after another", "Intro.\n\n- Risks\n  - None yet.", "Intro.\n\n- Other\n  - Help.\n- Risks\n  - None yet."],
+  ["a tab-indented list after another", "Intro.\n\n- Risks\n\t- None yet.", "Intro.\n\n- Other\n\t- Help.\n- Risks\n\t- None yet."],
 ]) test(`a branch can save after main took in ${what} and added another`, async () => {
   const { mine, theirs: editMain, main } = await fixture({ track: inOrder("Intro.") })
   await commitOwn(mine, TRACK, (text) => text.replace("Intro.", ours))
