@@ -60,6 +60,14 @@ When you stop work, reuse searchable wording for the same reason where it's safe
 5. **Schedule the retry through the [existing issue review](../../docs/issue-drains.md#review-a-wait).** A private date cannot wake the drain. Where authorized and reachable, use your own comment under the polling account on a related, watched open issue you have confirmed is unclaimed. A reminder anywhere on a claimed issue hides its finished work from the drain. Leave uncertain matches untouched. Put `Look again by: YYYY-MM-DDTHH:MMZ` on its own line with the actual UTC time. Say who will recheck what on the next line. Share only permitted details. Reuse a matching reminder, leave independent waits intact and read back the saved lines. If there is no eligible issue or you cannot send or confirm the reminder, keep the attempt and reason in the private record. Report it as unsent or unconfirmed, not scheduled.
 6. On the next turn or backlog review, check current permissions, retry permitted reads and recheck ownership and instructions. Retry an edit only if a fresh read confirms your own note still needs it and the edit is allowed. If still pending, check for an existing reminder before adding one. Renew a due reminder in place only if the issue is still eligible. If it has been claimed, remove only your correction reminder where permitted and repeat step 5. Once a read confirms the correction or shows why it no longer applies, remove only its reminder, if any, and verify the result before clearing the pending item.
 
+## When another change overlaps yours
+
+Put this in the instructions of every worker you start, and follow it yourself:
+
+> Stop if someone else is building the same thing: the same issue or the same fault, however differently it's written. Push your branch first, link it on the issue, open no pull request, and agree there who goes on. If they claimed it first, it stays theirs unless they offer it. If another change only touches the same lines, push yours, open its pull request, say so on both, and carry on. Whoever merges second sorts out the clash.
+
+A finished change is never left on one machine. A trial merge that clashes is no reason to hold it back; only its turn in the merge queue may wait.
+
 ## Who is doing the work you need?
 
 Before waiting on another issue, check your permission to read it and to comment there separately. Where you can read it, check for a live claim, an assignee actively working on the fix or an open pull request that supplies it. In every case, do the independent parts of your issue now and say what you are doing, even if access is denied. Do so only within your existing permissions; a denial does not grant access to the other issue.

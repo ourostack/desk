@@ -108,7 +108,7 @@ This section consumes the cross-repository plan's Markdown DAG, whose table cont
 8. A candidate-changing repair invalidates affected descendants and re-enters at the same owner.
 ```
 
-Stable table order means the DAG's row order, not inferred priority. Reserve complete writes and resources before dispatch; overlaps, contention, missing conflict data or unavailable parallelism serialize the ready set. This concurrency policy is Desk's, not an upstream Superpowers change.
+Stable table order means the DAG's row order, not inferred priority. Reserve complete writes and resources before dispatch; overlaps, contention, missing conflict data or unavailable parallelism serialize the ready set. This concurrency policy is Desk's, not an upstream Superpowers change. It decides only what one coordinator starts at the same time: a finished change is still pushed when it overlaps another (`draining-issues`, "When another change overlaps yours").
 
 For dispatch, `superpowers:using-git-worktrees` gives each node in a code repository its own worktree, so no two share a writer; `superpowers:dispatching-parallel-agents` fans independent nodes out; `superpowers:subagent-driven-development` and `superpowers:executing-plans` carry out one dispatched node's own implement/fix loop; `superpowers:verification-before-completion` runs before any acceptance. One coherent task's implement/fix loop stays sequential; independent non-conflicting nodes may run concurrently in stable table order.
 

@@ -284,7 +284,7 @@ function main() {
   // updating this digest.
   assert.equal(
     crypto.createHash("sha256").update(drain).digest("hex"),
-    "85626370b170cdbf1134c339bb5c234465885fd79e9a605ce7d9c9ac72da5b4d",
+    "631324581f7240b68abe6e52170d75dfdcb382e6693445fe6dc78dbf1a4396cd",
     "draining-issues must match the reviewed copy",
   );
   assert.ok(fs.existsSync(skillPath), `missing skill file: ${path.relative(repoRoot, skillPath)}`);
@@ -512,8 +512,8 @@ function main() {
   }
 
   assertSectionPhrases(section(skill, "Claims"), "using-desk Claims", [
-    "Every factual claim, drafts included,",
-    "inline link to its primary source and the why behind any number",
+    "Every factual claim, drafts too,",
+    "inline link to its primary source and any number's why",
     "labeled inference or unverified",
     "`evidence-discipline`",
   ]);
@@ -530,7 +530,7 @@ function main() {
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
     "file it (`friction_add`)",
-    "unless it's taken",
+    "unless taken",
     "a child tells its parent",
   ]);
   assert.match(owned("desk-problem"), /An agent that doesn't work for Ari starts no lane: it files the problem and pings Ari, whose agents own the fix\./u);
@@ -596,7 +596,7 @@ function main() {
   assertSectionPhrases(section(skill, "Child agents"), "using-desk Child agents", [
     "`work-orchestration`",
     "A child agent with a bounded brief follows the brief, not this text",
-    "skips session-start, sync and boot",
+    "skips boot",
   ]);
 
   // The foundation opens by saying what system this is and when to read its RFC (2026-11-10: an agent redesigning
