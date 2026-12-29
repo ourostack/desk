@@ -40,10 +40,7 @@ async function openDesk(t, fixture, cwd, { env = {}, entry = bootstrapPath, args
   return { session, idle, processes }
 }
 
-// desk_status can answer while its detail is still being read. A server closed during that read exits with an error (#4320), so wait for an answer whose read has finished.
-// Asking again without a pause joins the read in progress; after a pause it could have ended, and the call would start another.
-const bound = (status) => settled(status) && status.root?.path && !status.detail_pending && !/is still running|did not answer within/u.test(status.status_detail ?? "")
-const boundStatus = (session) => session.statusUntil(bound, { intervalMs: 0 })
+const bound = (status) => settled(status) && status.root?.path
 const card = (root) => readFileSync(join(root, "ops", "harbor-lights", "task.md"), "utf8")
 
 test("startup preserves absolute host paths and anchors relative ones to the original project", async () => {
@@ -407,7 +404,7 @@ for (const replacement of [false, true]) {
     assert.ok(boot, `${reason}\n${bootProcesses(paths)}`)
     const replies = [...first.result.content, ...(await ask()).result.content]
     assert.ok(replies.some(item => item.text.includes(boot.text.trimEnd())), "the host received the boot")
-    const status = await boundStatus(session)
+    const status = await session.statusUntil(bound)
     assert.equal(status.root.path, work)
     const child = processes().find(row => row.bootContext)
     await waitForProcessesGone([child.pid])
@@ -452,7 +449,7 @@ for (const mode of ["removed", "empty", "other desk", "bound desk unavailable", 
   test(`an idle session keeps the repository owner's desk after project cleanup: ${mode}`, async (t) => {
     const { fixture, work, personal, project } = await ownerDesk()
     const { session, idle } = await openDesk(t, fixture, project)
-    const status = await boundStatus(session)
+    const status = await session.statusUntil(bound)
     assert.equal(status.state, "ready")
     assert.equal(status.root.path, work)
     assert.equal(status.root.source, "repo_owner_desk")
@@ -483,7 +480,7 @@ test("a relative Claude binding outranks DESK and a replacement project, and its
   const cwd = join(fixture.root, "project")
   mkdirSync(cwd)
   const { session, idle } = await openDesk(t, fixture, cwd, { env: { DESK: fixture.home, CLAUDE_PLUGIN_DATA: "..", CLAUDE_PROJECT_DIR: cwd, DESK_AUTO_BOOT: "0" } })
-  const status = await boundStatus(session)
+  const status = await session.statusUntil(bound)
   assert.equal(status.root.source, "activation-config")
   assert.equal(status.root.path, fixture.desk)
   await idle()
@@ -506,7 +503,7 @@ test("a Node selected from a relative PATH runs after the proxy releases its lau
   chmodSync(executable, 0o755)
   const { session } = await openDesk(t, fixture, fixture.root, { env: { PATH: "tools/bin:/usr/bin:/bin", DESK: fixture.desk } })
   // The proxy answers the handshake before it starts a server, so a call is what shows the server ran.
-  await boundStatus(session)
+  await session.call("desk_status")
   assert.equal(existsSync(marker), true, session.stderr())
 })
 
@@ -602,7 +599,7 @@ for (const entry of [indexPath, bootstrapPath]) {
     const cwd = join(fixture.root, "project")
     mkdirSync(cwd)
     const { session, idle: waitForIdle, processes } = await openDesk(t, fixture, cwd, { entry, args: ["--root", "../desk", "--activation-config", writeActivation(fixture)] })
-    const status = await boundStatus(session)
+    const status = await session.statusUntil(bound)
     assert.equal(status.state, "ready", JSON.stringify(status))
     assert.equal(status.root.path, fixture.desk)
     assert.equal(status.root.source, "explicit-root")
