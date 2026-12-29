@@ -78,7 +78,7 @@ const runView = (run) => ({
   event: run.started ? "workflow_dispatch" : "pull_request", jobs: [{ databaseId: run.id + 500000, name: run.name, status: runStatus(run), conclusion: run.done ? run.conclusion : "", startedAt: run.createdAt, completedAt: "0001-01-01T00:00:00Z", steps: [], url: `${runUrl(run.id)}/job/${run.id + 500000}` }],
 });
 
-const VALUE_FLAGS = new Set(["--since", "--skip", "--hear", "-R", "--repo", "--json", "-q", "--jq", "-t", "--template", "-b", "--body", "-F", "--body-file", "-f", "--field", "--raw-field", "-X", "--method", "-H", "--header", "-L", "--limit", "-i", "--interval", "--for", "--ref", "-r", "-w", "--workflow", "-B", "--branch", "--head", "-s", "--state", "--status", "-c", "--commit", "-e", "--event", "--search", "--input", "--cache", "-j", "--job", "--resource", "--timeout", "--count", "--subscription"]);
+const VALUE_FLAGS = new Set(["--since", "--skip", "--hear", "--hear", "-R", "--repo", "--json", "-q", "--jq", "-t", "--template", "-b", "--body", "-F", "--body-file", "-f", "--field", "--raw-field", "-X", "--method", "-H", "--header", "-L", "--limit", "-i", "--interval", "--for", "--ref", "-r", "-w", "--workflow", "-B", "--branch", "--head", "-s", "--state", "--status", "-c", "--commit", "-e", "--event", "--search", "--input", "--cache", "-j", "--job", "--resource", "--timeout", "--count", "--subscription"]);
 const flags = {}, words = [], fields = {};
 for (let index = 0; index < args.length; index += 1) {
   const [name, joined] = args[index].startsWith("--") && args[index].includes("=") ? [args[index].slice(0, args[index].indexOf("=")), args[index].slice(args[index].indexOf("=") + 1)] : [args[index], undefined];
@@ -226,6 +226,7 @@ function watch() {
   Waits until each has merged or passed, or one needs you, and says which. Name each by its number or link.
     gh ouro-pr watch 12 34
     gh ouro-pr watch https://github.com/<owner>/<repo>/pull/12 https://github.com/<owner>/<repo>/actions/runs/345
+    gh ouro-pr watch 12 34 --comments
   Use it in place of a loop around gh pr view, gh pr checks or gh run view. Such a loop pays for every look, out of one
   allowance that all our agents share. All of these waits on one machine share one cheap question about their pull requests.
   A failed check that isn't required ends the wait only when a required one in the same workflow run has yet to report.
@@ -233,14 +234,18 @@ function watch() {
   --any exits 0 when one has merged or passed, names it, and prints a command to watch the rest. One needing you still exits 1.
   --checks waits only for a pull request's checks: it ends when they have all passed, though nothing is set to merge it, and
   as soon as one fails, required or not.
-  --comments also ends it, with 1, within about two minutes of new words on one of the pull requests: a comment, a review or a line comment,
-  so use it on your own. It prints who wrote it, its link and the command that goes on from there, and it reads them for you
-  while nothing is new. It leaves out the drain's status notes. It can't tell your posts from another agent's with the same sign-in,
-  so post first and then wait. It starts from now. --since <time, as 2026-01-31T09:30:00Z> does the same from the last time you read
-  them. --skip leaves out what one app writes, by its name (queue-status for queue-status[bot]), when all it posts is a status on a
+  --comments also ends it, with 1, within about two minutes of new words on one of the pull requests: a comment, a review or a line
+  comment, so use it on your own. It prints who wrote it, its link and the command that goes on from there, and it reads them for you
+  while nothing is new. Notes marked as an automatic status are left out, and an edit isn't new words. It can't tell your posts from
+  another agent's with the same sign-in, so post first and then wait. It starts from now, and says when that was.
+  --since <time, as 2026-01-31T09:30:00Z> does the same from the last time you read them.
+  --skip leaves out what one app writes, by its name (queue-status for queue-status[bot]), when all it posts is a status on a
   timer, or one comment by its link, such as your own answer. Name each with a --skip of its own.
-  --hear <pull request> only listens to that one, until it merges or closes, and tells an approval without words too. It's for one
-  that waits for somebody else, or that you're mending. The command to go on gives it for those that ended this wait.
+  --hear <pull request> only listens to that one: its words and approvals end the wait, and nothing is said of its checks. It doesn't
+  hold up the others: the wait is over when those have merged or passed. By itself it lasts until the pull request merges or closes.
+  Use it for one that has already ended a wait, that waits for somebody else, or whose job you're waiting for:
+    gh ouro-pr watch https://github.com/<owner>/<repo>/actions/runs/345 --hear 12
+  The command it prints to go on uses it for those that ended this wait.
   Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you or somebody wrote, even beside a merge, and the last lines say what, and which are still going;
   2 it can't tell what to watch, or gh isn't signed in; 4 --for ran out.`);
   const refuse = (text) => { fs.writeSync(2, `watch: ${text}\n`); finish(2); };
@@ -248,24 +253,28 @@ function watch() {
   if (time !== undefined && !(/^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$/u.test(time) && Date.parse(time) <= Date.now() + 300000)) refuse(`--since needs a time in UTC that has passed, such as ${at(elapsed())}`);
   const every = (name) => args.flatMap((word, index) => (word === name ? [args[index + 1] ?? ""] : word.startsWith(`${name}=`) ? [word.slice(name.length + 1)] : []));
   const skips = every("--skip").map((word) => word.replace(/\[bot\]$/u, ""));
-  if (skips.some((word) => !/^(?:[A-Za-z0-9-]+|https:\/\/github\.com\/[\w./-]+#[a-z_]+-?\d+)$/u.test(word))) refuse("--skip needs the name of an app that writes comments, such as queue-status for queue-status[bot], or the link of one comment");
+  const skipped = skips.map((word) => word.toLowerCase().replace(/^.*#r(?=\d+$)/u, "#discussion_r").replace(/^https:.*#/u, "#"));
+  if (skips.some((word) => !/^(?:[A-Za-z0-9-]+|https:\/\/github\.com\/[\w./-]+\/(?:pull|issues)\/\d+[\w./-]*#(?:issuecomment-|pullrequestreview-|discussion_r|r)\d+)$/u.test(word))) refuse("--skip needs the name of an app that writes comments, such as queue-status for queue-status[bot], or the link of one comment, as this command or its \"Copy link\" gives it");
   const onlyHeard = every("--hear");
   if (onlyHeard.some((word) => /\/actions\/runs\//u.test(word))) refuse(`--hear takes a pull request, and ${onlyHeard.find((word) => /\/actions\/runs\//u.test(word))} is a run`);
   const watched = words.slice(2);
   if (watched.length + onlyHeard.length === 0) refuse("name a pull request or a run: gh ouro-pr watch <number or link>...");
-  const items = [
+  const all = [
     ...watched.map((word) => (/\/actions\/runs\//u.test(word)
       ? { link: runUrl(findRun(word).id), done: () => findRun(word).done }
       : { pull: findPull(word), link: url(findPull(word).number), done: () => runs().filter((run) => run.pull === findPull(word) && !run.started).every((run) => run.done) })),
     ...onlyHeard.map((word) => ({ pull: findPull(word), link: url(findPull(word).number), heardOnly: true, done: () => false })),
   ];
+  // One named twice is one, and its checks count.
+  const items = all.filter((item, index) => all.findIndex((other) => other.link === item.link) === index);
   const hears = (time !== undefined || flags["--comments"] || skips.length > 0 || onlyHeard.length > 0) && items.some((item) => item.pull);
   record("@started");
   const say = (text) => fs.writeSync(1, `${new Date().toISOString().slice(11, 16)}Z ${text}\n`);
   say(`watching ${items.length}. Nothing more is printed until one ends or needs you.`);
   const since = time ?? at(elapsed());
+  if (hears && time === undefined) say(`listening from ${since}. If this is stopped before it says how to go on, give the next one --since ${since}`);
   const linkOf = (one) => `${url(one.pull)}#issuecomment-${one.id}`;
-  const news = () => (hears ? items.filter((item) => item.pull).flatMap((item) => comments(item.pull.number).filter((one) => at(one.at) >= since && !skips.includes(linkOf(one)) && !(one.bot && skips.includes(one.by.replace(/\[bot\]$/u, "")))).map((one) => ({ item, one }))) : []);
+  const news = () => (hears ? items.filter((item) => item.pull).flatMap((item) => comments(item.pull.number).filter((one) => at(one.at) >= since && !skipped.includes(linkOf(one).replace(/^.*#/u, "#")) && !(one.bot && skipped.includes(one.by.replace(/\[bot\]$/u, "").toLowerCase()))).map((one) => ({ item, one }))) : []);
   const minutes = flag("--for");
   const deadline = Date.now() + Number(minutes ?? 1440) * 60000;
   for (let turn = 0; ; turn += 1) {
@@ -278,21 +287,26 @@ function watch() {
       // As there, a green pull request that nobody has set to merge is told after two looks at its checks that agree.
       else if (turn - item.idleSince >= 4) { item.finished = need = true; say(`${item.link} ready, with nothing set to merge it: gh ouro-pr merge`); }
     }
-    const left = items.filter((item) => !item.finished);
+    const unfinished = items.filter((item) => !item.finished);
+    // Those only listened to don't hold up the others.
+    const left = items.every((item) => item.heardOnly) ? unfinished : unfinished.filter((item) => !item.heardOnly);
     const over = Date.now() >= deadline;
     const heard = turn % 4 === 0 || need || success || over || left.length === 0 ? news() : [];
     for (const { item, one } of heard) say(`${item.link} ${one.by} wrote at ${at(one.at)}: ${linkOf(one)}`);
-    const goOn = () => {
+    const goOn = (all) => {
       const more = items.filter((item) => !item.gone);
       if (!hears || more.length === 0) return;
       const listened = more.filter((item) => item.finished || item.heardOnly);
-      say(`to go on waiting: gh ouro-pr watch${more.filter((item) => !listened.includes(item)).map((item) => ` ${item.link}`).join("")}${listened.map((item) => ` --hear ${item.link}`).join("")}${flags["--any"] ? " --any" : ""}${flags["--checks"] ? " --checks" : ""}${minutes ? ` --for ${minutes}` : ""} --since ${at(elapsed())}${skips.map((word) => ` --skip ${word}`).join("")}`);
-      if (need && listened.length > 0) say("once you've changed one that has --hear, name it without that, and its checks count again");
+      const told = heard.filter(({ one }) => at(one.at) >= at(elapsed())).map(({ one }) => ` --skip ${linkOf(one)}`).join("");
+      const rest = ` --since ${at(elapsed())}${skips.map((word) => ` --skip ${word}`).join("")}${told}`;
+      if (all) return say(`nothing is left to wait for. To only listen for more words: gh ouro-pr watch${listened.map((item) => ` --hear ${item.link}`).join("")}${rest}`);
+      say(`to go on waiting: gh ouro-pr watch${more.filter((item) => !listened.includes(item)).map((item) => ` ${item.link}`).join("")}${listened.map((item) => ` --hear ${item.link}`).join("")}${flags["--any"] ? " --any" : ""}${flags["--checks"] ? " --checks" : ""}${minutes ? ` --for ${minutes}` : ""}${rest}`);
+      if (listened.length > 0) say("--hear only listens, and says nothing of the checks there: once you've changed one that has --hear, name it without that, and its checks count again");
       if (heard.length > 0) say("if you answer first, add --skip <the link of your answer>, or it ends the wait");
       for (const app of new Set(heard.filter(({ one }) => one.bot).map(({ one }) => one.by))) say(`if all ${app} posts is a status on a timer, add --skip ${app.replace(/\[bot\]$/u, "")}`);
     };
     if (need || heard.length > 0) {
-      for (const item of left) say(`${item.link} still going`);
+      for (const item of unfinished) say(`${item.link} still going`);
       goOn();
       return finish(1);
     }
@@ -301,9 +315,9 @@ function watch() {
       else if (left.length > 0) say(`to watch the rest: gh ouro-pr watch ${left.map((item) => item.link).join(" ")}`);
       return finish(0);
     }
-    if (left.length === 0) { goOn(); return finish(0); }
+    if (left.length === 0) { goOn(true); return finish(0); }
     if (over) {
-      for (const item of left) say(`${item.link} still going after ${minutes} minutes`);
+      for (const item of unfinished) say(`${item.link} still going after ${minutes} minutes`);
       goOn();
       return finish(4);
     }
