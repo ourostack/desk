@@ -1,16 +1,21 @@
-// Reads a checkout's branch, upstream and the commits both point at straight from `.git`, without starting Git. Each Git
+// Reads a checkout's branch, upstream and the commits both point at straight from `.git` without starting Git, and moves the checked-out branch there. Each Git
 // process costs tens of milliseconds on a quiet machine and seconds when the machine is loaded, so the pull path asks Git
 // only what it cannot read from a file. Anything unusual (a detached HEAD, a branch with no upstream, an unreadable file)
 // answers null and the caller asks Git instead.
 
+import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { appendFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { inflateSync } from "node:zlib"
 import { CHAINED_NAME, TOOL_COMMIT_ENV, cardCounterpartPath, cardDoneEvidenceState, hookScript, isCardPath } from "../desk/card-commit-guard.js"
+import { branchLockHolder, clearDeadBranchLock, withBranchLock } from "../util/branch-lock.js"
 
 const SHA = /^[0-9a-f]{40,64}$/u
+const IDENT_TIMEOUT_MS = 10_000
+// Settings, as `git var -l` lists them, that change how Git moves or logs a branch.
+const OWN_REF_RULES = /^(?:core\.(?:hookspath|sharedrepository)\b|extensions\.(?:objectformat|refstorage)\b|hook\.|core\.logallrefupdates(?!=true$)|core\.bare(?!=false$))/iu
 
 function readText(file) {
   try {
@@ -593,6 +598,59 @@ function fastWorktreeCleanDiff(dirs, paths, active) {
   return { ...answer(""), stdout: "" }
 }
 
+/** The lock file of the branch `root` is on, and the running Desk process known to hold it. Null when there is no lock or it can't be read here. One that a dead Desk left is cleared first. */
+export function branchLock(root) {
+  try {
+    const dirs = plainCheckout(root, process.env)
+    const branch = dirs === null ? undefined : /^ref: refs\/heads\/(.+?)\s*$/u.exec(readText(path.join(dirs.gitDir, "HEAD")))?.[1]
+    if (branch === undefined) return null
+    const lock = path.join(dirs.commonDir, "refs", "heads", `${branch}.lock`)
+    clearDeadBranchLock(dirs.commonDir, lock)
+    return { lock, at: lstatSync(lock).mtime, holder: branchLockHolder(dirs.commonDir, lock) }
+  } catch {
+    return null
+  }
+}
+
+// `git update-ref -m <message> <ref> <commit> <from>` for the checked-out branch, under a lock that can be traced to this process (`util/branch-lock.js`).
+// Null leaves it to Git: a branch being created, a commit not in a file of its own, a lock somebody else holds, or a repository with its own rules for refs.
+function moveBranch(root, dirs, branch, args, env, active) {
+  const [message, ref, commit, from] = args.slice(args[1] === "--no-deref" ? 3 : 2)
+  if (branch === undefined || ref !== `refs/heads/${branch}` || !SHA1.test(commit) || !SHA1.test(from) || /^0+$/u.test(from)) return null
+  const file = path.join(dirs.commonDir, ref)
+  clearDeadBranchLock(dirs.commonDir, `${file}.lock`)
+  const loose = lstatSync(file, { throwIfNoEntry: false })
+  const headLocked = lstatSync(path.join(dirs.gitDir, "HEAD.lock"), { throwIfNoEntry: false }) !== undefined
+  const hooked = lstatSync(path.join(dirs.commonDir, "hooks", "reference-transaction"), { throwIfNoEntry: false }) !== undefined
+  if ((loose !== undefined && (!loose.isFile() || !SHA.test(readText(file).trim()))) || headLocked || hooked) return null
+  // Git refuses to point a branch at anything but a commit it has. One in a pack is left to Git to look up.
+  if (readLooseObject(dirs.commonDir, commit)?.type !== "commit") return null
+  // Git lists its settings, from every file it reads on this machine, and then who is committing.
+  const told = spawnSync("git", ["-C", root, "var", "-l"], { windowsHide: true, encoding: "utf8", env, timeout: IDENT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 })
+  const lines = told.status === 0 ? told.stdout.split(/\r?\n/u) : []
+  const who = lines.findLast((line) => line.startsWith("GIT_COMMITTER_IDENT="))?.slice("GIT_COMMITTER_IDENT=".length)
+  // Git leaves out the settings of a repository it doesn't trust, such as another user's.
+  const all = lines.some((line) => line.startsWith("core.repositoryformatversion="))
+  if (who === undefined || !all || lines.some((line) => OWN_REF_RULES.test(line))) return null
+  return withBranchLock({ commonDir: dirs.commonDir, file, commit }, (install) => {
+    const now = refValue(dirs.commonDir, ref)
+    if (now !== from) return { ...answer(""), status: 128, stdout: "", stderr: `fatal: cannot lock ref '${ref}': is at ${now} but expected ${from}\n` }
+    if (!readText(path.join(dirs.gitDir, "HEAD")).startsWith(`ref: ${ref}\n`)) return null
+    const line = `${from} ${commit} ${who}\t${message.replace(/[ \t\r\n]+/gu, " ").replace(/^ | $/gu, "")}\n`
+    try {
+      for (const log of [path.join(dirs.commonDir, "logs", ref), path.join(dirs.gitDir, "logs", "HEAD")]) {
+        mkdirSync(path.dirname(log), { recursive: true })
+        appendFileSync(log, line)
+      }
+      install()
+    } catch (error) {
+      // Git logs a move before making it, too. Handing over to Git here would log the same move twice.
+      return { ...answer(""), status: 128, stdout: "", stderr: `fatal: cannot lock ref '${ref}': ${error.message}\n` }
+    }
+    return { ...answer(""), stdout: "" }
+  })
+}
+
 export function fastGitAnswer(root, args, input, env) {
   try {
     const active = effectiveEnv(env)
@@ -600,6 +658,7 @@ export function fastGitAnswer(root, args, input, env) {
     if (dirs === null) return null
     const head = readText(path.join(dirs.gitDir, "HEAD"))
     const branch = /^ref: refs\/heads\/(.+?)\s*$/u.exec(head)?.[1]
+    if (args[0] === "update-ref" && (args[1] === "-m" ? args.length === 6 : args[1] === "--no-deref" && args[2] === "-m" && args.length === 7)) return moveBranch(root, dirs, branch, args, env, active)
     if (same(args, "symbolic-ref", "--short", "-q", "HEAD") || same(args, "symbolic-ref", "--quiet", "--short", "HEAD")) return branch === undefined ? null : answer(branch)
     // A checkout with no branch merge setting has no upstream. Leave quoted or inherited settings to Git.
     if (same(args, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", "@{u}") && configSilentOn(dirs, "\\bmerge\\s*=", active))
@@ -667,7 +726,7 @@ export function fastGitAnswer(root, args, input, env) {
       return localCoreBool(dirs, args[3].slice("core.".length), active)
     }
     if (args[0] === "hook" && args[1] === "run" && args[2] === "--ignore-missing" && /^[a-z-]+$/u.test(args[3] ?? "")) {
-      if (!configSilentOn(dirs, "hookspath", active)) return null
+      if (!configSilentOn(dirs, "(?:hookspath|hook\\.|\\[\\s*hook(?:\\s|\\]))", active)) return null
       const hookFile = path.join(dirs.commonDir, "hooks", args[3])
       const hookStat = lstatSync(hookFile, { throwIfNoEntry: false })
       if (hookStat === undefined) return { ...answer(""), stdout: "", skipped: true }
@@ -684,6 +743,8 @@ export function fastGitAnswer(root, args, input, env) {
       const rel = path.relative(dirs.top, path.resolve(root)).replaceAll(path.sep, "/")
       return { ...answer(""), stdout: rel === "" ? "\n" : `${rel}/\n` }
     }
+    // GIT_INDEX_FILE moves this one path, and only Git knows how it resolves the name.
+    if (args[0] === "rev-parse" && args.includes("--git-path") && args.includes("index") && hasEnvVar(active, "GIT_INDEX_FILE")) return null
     if (args[0] === "rev-parse" && args[1] === "--git-path" && args.length === 3) return answer(gitPath(dirs, args[2]))
     if (args[0] === "rev-parse" && args[1] === "--path-format=absolute" && args.length > 2 && args.slice(2).every((arg, i) => i % 2 === 0 ? arg === "--git-path" : !arg.startsWith("-")))
       return answer(args.slice(2).filter((_, i) => i % 2 === 1).map((name) => gitPath(dirs, name)).join("\n"))

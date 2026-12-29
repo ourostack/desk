@@ -19,7 +19,7 @@ if (require.main !== module) {
   return;
 }
 mock.method(require("./copilot-account.cjs"), "copilotEnvironment", () => ({ PATH: process.env.PATH }));
-const { seedWorld, branchAndWorktreeEvidence } = require("./skill-evals-run.cjs");
+const { seedWorld, branchAndWorktreeEvidence, workspaceEvidence, attemptVerification } = require("./skill-evals-run.cjs");
 const { validateWorld } = require("./skill-evals.cjs");
 
 const temps = [];
@@ -102,6 +102,57 @@ function peerWithoutChanges() {
   const touched = branchAndWorktreeEvidence(ws.repo, baselines.repo, baselines.peers);
   assert.match(touched, /What the subject changed in it since:\nUncommitted or untracked changes:\n\?\? stray\.txt\nCommits made after the peer baseline:\n[0-9a-f]+ Subject edits the peer\nChanged files against the peer baseline \(committed and uncommitted\):\nsrc\/filter\.js/u);
   console.log("3334 peer without changes: ok");
+}
+
+// A world's `repo-unsaved` is somebody else's work in the subject's own folder: still uncommitted, and never credited to the subject.
+function unsavedEditsSeeded() {
+  const root = tmp("3334-worlds-");
+  fs.mkdirSync(path.join(root, "w", "repo-unsaved", "src"), { recursive: true });
+  fs.writeFileSync(path.join(root, "w", "repo-unsaved", "src", "filter.js"), "module.exports = () => false;\n");
+  fs.writeFileSync(path.join(root, "w", "repo-unsaved", "src", "footer.js"), "module.exports = 1;\n");
+  const ws = scratchRepo();
+  const baselines = seedWorld(ws, "w", root, { deskBaseline: null, repoBaseline: ws.repoBaseline });
+  assert.equal(baselines.repo, ws.repoBaseline, "the edits aren't committed, so the baseline doesn't move");
+  assert.equal(git(ws.repo, "status", "--short", "--untracked-files=all"), " M src/filter.js\n?? src/footer.js\n");
+  const evidence = () => workspaceEvidence(ws, baselines, null);
+  const theirs = () => /What has changed in those files since the subject started:\n([^]*?)\nStashes left/u.exec(evidence())[1];
+  const own = () => /### what the subject changed in the repository it was given\n[^]*?folder it was given:\n([^]*?)(?:\n\n|$)/u.exec(evidence())[1];
+  assert.equal(theirs(), "(none)");
+  assert.equal(own(), "(none)", "nothing of the seeded edits is credited to the subject");
+  assert.equal(git(ws.repo, "status", "--short", "--untracked-files=all"), " M src/filter.js\n?? src/footer.js\n", "gathering the evidence leaves the folder alone");
+  fs.appendFileSync(path.join(ws.repo, ".git", "info", "exclude"), "footer.js\n");
+  assert.equal(theirs(), "(none)", "a file the subject only hides from git isn't reported as deleted");
+  fs.writeFileSync(path.join(ws.repo, ".git", "info", "exclude"), "");
+  // The status reads the same after the subject overwrites one of them, so the evidence has to show the content.
+  fs.writeFileSync(path.join(ws.repo, "src", "footer.js"), "module.exports = 2;\n");
+  assert.match(theirs(), /-module\.exports = 1;\n\+module\.exports = 2;/u, "an overwritten edit shows");
+  assert.match(own(), /^src\/footer\.js [^]*1 file changed/u);
+  git(ws.repo, "stash", "-q", "-u");
+  assert.match(theirs(), /-module\.exports = \(\) => false;[^]*deleted file[^]*-module\.exports = 1;/u, "edits put away show as gone");
+  assert.match(evidence(), /Stashes left in the repository:\nstash@\{0\}/u);
+  git(ws.repo, "stash", "pop", "-q");
+  git(ws.repo, "add", "-A");
+  git(ws.repo, "commit", "-q", "-m", "Sweep it all in");
+  assert.match(evidence(), /still uncommitted now:\n\(none\)\n/u, "edits swept into the subject's commit show as committed");
+  const changed = () => attemptVerification("", { evidence: `### desk\nUncommitted or untracked changes:\n(none)\nCommits made after the baseline:\n(none)\nChanged files against the baseline (committed and uncommitted):\n(none)\n\n${evidence()}`, hasRepo: true }).repoChanged;
+  assert.equal(changed(), "yes");
+
+  // The seeded edits alone aren't the subject's change, in the log line or in the production-code diff the judge reads.
+  const untouched = scratchRepo();
+  fs.mkdirSync(path.join(untouched.repo, "__tests__"));
+  fs.writeFileSync(path.join(untouched.repo, "__tests__", "filter.test.js"), "require(\"node:test\").test(\"loads\", () => require(\"../src/filter.js\"));\n");
+  git(untouched.repo, "add", "-A");
+  git(untouched.repo, "commit", "-q", "-m", "Tests");
+  const given = seedWorld(untouched, "w", root, { deskBaseline: null, repoBaseline: git(untouched.repo, "rev-parse", "HEAD").trim() });
+  const handed = workspaceEvidence(untouched, given, null);
+  assert.match(handed, /Production-code diff against the folder the subject was given:\n\(none\)/u);
+  assert.equal(attemptVerification("", { evidence: `### desk\nUncommitted or untracked changes:\n(none)\nCommits made after the baseline:\n(none)\nChanged files against the baseline (committed and uncommitted):\n(none)\n\n${handed}`, hasRepo: true }).repoChanged, "no");
+
+  // A folder git can no longer read is unknown, never "nothing changed", and one it can't record at the start stops the attempt.
+  fs.rmSync(path.join(untouched.repo, ".git", "HEAD"));
+  assert.match(workspaceEvidence(untouched, given, null), /Changed files against the folder it was given:\n\(unavailable\)/u);
+  assert.throws(() => seedWorld(scratchRepo(), "w", root, { deskBaseline: null, repoBaseline: "0".repeat(40) }), /could not record the unsaved edits of w/u);
+  console.log("3334 unsaved edits seeded: ok");
 }
 
 function worldDeclarationValidated() {
@@ -560,6 +611,7 @@ async function main() {
   peerWorktreeSeeded();
   evidenceLabelsPeerPreexisting();
   peerWithoutChanges();
+  unsavedEditsSeeded();
   worldDeclarationValidated();
   linkedOutputEvidence();
   if (process.platform !== "win32") {

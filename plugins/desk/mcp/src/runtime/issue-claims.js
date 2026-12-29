@@ -3,23 +3,37 @@ import { withoutFences } from "../desk/card-text.js"
 import { hasReview, LOCAL_REVIEW, remainingReview } from "./issue-waits.js"
 
 export const CARRY = "carry on"
-export const handoffDue = marker => marker.claim?.handoff && !marker.notifiedHandoffs?.includes(marker.claim.handoff)
+// `marker.pull` is the last answer about the claim's pull requests: the merged ones' names once none is open, or true when a wake
+// found one that keeps the claim out, until the claim is read again. A claim that names a pull request stays out until it merged.
+const mergedPull = marker => typeof marker.pull === "string" ? marker.pull : undefined
+const inPull = marker => marker.pull === true || Boolean(marker.pulls && !mergedPull(marker))
+export const carriable = marker => Boolean(marker.claim) && !inPull(marker)
+const mergeDue = marker => Boolean(mergedPull(marker)) && !marker.claim.waiting && !marker.notifiedMerges?.includes(marker.pull)
+export const claimDue = marker => carriable(marker) &&
+  (mergeDue(marker) || Boolean(marker.claim.handoff && !marker.notifiedHandoffs?.includes(marker.claim.handoff)))
 export const claimOwner = drain => drain?.claimAs && JSON.stringify([drain.account.toLowerCase(), drain.claimAs, drain.session])
 const DAY_MS = 24 * 3_600_000
-export const offeredDaily = claim => Boolean(claim?.accepted || claim?.waiting)
+export const offeredDaily = claim => Boolean(claim?.accepted || claim?.waiting || claim?.merged)
 // A blocked or waiting claim is never news in itself.
-export const offersNow = claim => Boolean(claim && !claim.waiting)
+export const offersNow = marker => carriable(marker) && !marker.claim.waiting
 // Every wake carries the other claims. These rest for a day once delivered. An edit offers an accepted one
-// again at once. One that says it is blocked or waiting rests for a day after an edit too.
-export function claimAtRest({ claim, dailyOffer: last }, now) {
-  if (!offeredDaily(claim)) return false
+// again at once. One that says it is blocked or waiting rests for a day after an edit too. A merge ends the rest once.
+export function claimAtRest(marker, now) {
+  const { claim, dailyOffer: last } = marker
+  if (!(offeredDaily(claim) || mergedPull(marker)) || mergeDue(marker)) return false
   const offered = last?.id === claim.id && last.at === claim.at ? Date.parse(last.offeredAt) : -Infinity
   return now - Math.max(offered, claim.waiting ? Date.parse(claim.at) : -Infinity) < DAY_MS
 }
 
 const held = /^drain:\s*needs /iu
 const paused = /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/imu
-const stopped = /^(?:(?:pull request|PR):? (?:#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)|claim released)(?:[:. ]|$)/imu
+const released = /^claim released(?:[:. ]|$)/imu
+const pullLine = /^(?:pull request|PR):? (?:#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+)(?:[:., ].*|$)/gimu
+const pullLink = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/giu
+const pullRef = /(?<![\w/.-])([\w.-]+\/[\w.-]+)?#(\d+)\b/gu
+// Every pull request the claim says carries its work, as `owner/name#number`.
+const pullsNamed = (repo, ...texts) => [...new Set(texts.flatMap(text => [...text.matchAll(pullLine)]).flatMap(([line]) =>
+  [...line.replace(pullLink, " $1#$2 ").matchAll(pullRef)].map(([, where, id]) => `${where ?? repo}#${id}`.toLowerCase())))]
 const accepted = /^review accepted\b/imu
 const claimed = /^\s*<!-- ouro-claim: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 export const DRAIN_STATUS_MARKER = "<!-- ouro-drain-status -->"
@@ -51,10 +65,10 @@ function standingClaims(claims, comments) {
   return held
 }
 
-// The comment `gh ouro-pr` posts when this drain claims, takes over or releases an issue is the drain's own doing.
+// The comment `gh ouro-pr` posts when this drain claims, renews, takes over or releases an issue is the drain's own doing.
 export const ownClaimComment = (comment, login, claimAs) => Boolean(claimAs) &&
   comment.user?.login?.toLowerCase() === login.toLowerCase() &&
-  /^(?:Claimed|Taken over|Released) by /u.test(comment.body) &&
+  /^(?:Claimed|Claim renewed|Taken over|Released) by /u.test(comment.body) &&
   new RegExp(`^<!-- ouro-claim(?:-release)?: ${claimAs.replaceAll(".", "\\.")} -->\\s*$`, "mu").test(comment.body)
 
 // Only a live claim identifies the drain. Several drains can post with the same GitHub login.
@@ -78,7 +92,7 @@ export function readClaim(drain, issue, everyComment, waits) {
   const { comment, text } = standing.findLast(item => item.text.endsWith(DRAIN_STATUS_MARKER)) ?? standing.at(-1) ?? {}
   if (!comment || issue.labels?.some(label => held.test(label.name ?? label))) return assigned
 
-  if (stopped.test(text)) return assigned
+  if (released.test(text)) return assigned
   // Only legacy claim-only footers need a separate progress report. A generic status cannot replace
   // the named drain's own marked report, even when both were posted with the same GitHub login.
   let latest = comment
@@ -89,7 +103,7 @@ export function readClaim(drain, issue, everyComment, waits) {
     }
   }
   const body = withoutFences(latest.body)
-  if (!Number.isSafeInteger(latest.id) || latest.id <= 0 || !(Date.parse(latest.updated_at) <= Date.parse(issue.updated_at)) || stopped.test(body)) return assigned
+  if (!Number.isSafeInteger(latest.id) || latest.id <= 0 || !(Date.parse(latest.updated_at) <= Date.parse(issue.updated_at)) || released.test(body)) return assigned
 
   // Without a time to look again, nothing else brings a blocked or waiting claim back.
   const waiting = paused.test(text) || paused.test(body)
@@ -99,26 +113,29 @@ export function readClaim(drain, issue, everyComment, waits) {
   if (waits.times || text.split("\n").includes(LOCAL_REVIEW)) {
     if ((waits.times && waits.localReviewComment !== comment.id) || !text.endsWith(DRAIN_STATUS_MARKER) || waits.invalidHold ||
         waiting || accepted.test(text) || /^Ready for review:/mu.test(text)) return assigned
-    return { ...assigned, claim: { ...claim, localReview: true } }
+    claim.localReview = true
   }
   if (waiting) claim.waiting = true
   else if (accepted.test(body)) claim.accepted = true
   const ready = !waiting && latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Ready for review: (.+)$/u.exec(text.split("\n").filter(line => line.trim()).at(-3))?.[1]
   const link = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\/([a-f0-9]{40})(?!\w)/u.exec(ready || body)
-  if (link?.[1].toLowerCase() === drain.repo.toLowerCase()) claim.commit = link[2]
+  if (!claim.localReview && link?.[1].toLowerCase() === drain.repo.toLowerCase()) claim.commit = link[2]
   if (ready && ((claim.commit && ready === link[0]) || /^coordinator verified transfer [a-f0-9]{64}$/u.test(ready))) {
     claim.handoff = createHash("sha256").update(JSON.stringify([drain.claimAs, claim.id, ready])).digest("hex")
   }
-  return { ...assigned, claim }
+  const pulls = pullsNamed(drain.repo, text, body)
+  return { ...assigned, claim, ...(pulls.length ? { pulls } : {}), ...(standing[0].comment.created_at ? { claimedAt: standing[0].comment.created_at } : {}) }
 }
 
 export function claimText(repo, event, span, reason) {
-  const { number, carryOn: { id, at, commit, handoff, accepted, waiting, localReview } } = event
+  const { number, carryOn: { id, at, commit, handoff, accepted, waiting, localReview, merged } } = event
   const source = `https://github.com/${repo}/${commit ? `commit/${commit}` : `issues/${number}#issuecomment-${id}`}`
   const age = span(Date.parse(event.seenAt) - Date.parse(at))
   const news = reason ? `; ${reason}` : ""
-  const step = localReview ? "local review only; do not publish" :
-    waiting ? "blocked or waiting, with no time to look again" : accepted ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"
+  const state = waiting ? "blocked or waiting, with no time to look again" : merged && !handoff ? "" : accepted && !merged ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"
+  const step = localReview
+    ? ["local review only; do not publish", merged && "merged, issue still open"].filter(Boolean).join("; ")
+    : [merged && "merged, issue still open: finish what's left, or close it", state].filter(Boolean).join("; ")
   return `#${number} (${step}; quiet ${age}${news}) ${source}`
 }
 
@@ -133,19 +150,47 @@ export function aliasFailures(errors, pattern = /^i\d+$/u) {
   return failed
 }
 
+const PULL_STATES = new Set(["OPEN", "CLOSED", "MERGED"])
+// A line can also mention an issue, which is no pull request: its state is absent and counts for nothing.
+// A pull request GitHub will not show us could still be open, so it keeps the claim out. Any other failed read is null: ask again.
+const pullState = (pull, error) => error ? (["NOT_FOUND", "FORBIDDEN"].includes(error.type) ? "OPEN" : null) : pull?.__typename === "Issue" ? undefined : PULL_STATES.has(pull?.state) ? pull.state : null
+
+// What the claim's pull requests say about it: true while one is open, the merged ones' names once none is, false when there are
+// none, null when a read failed. Closed is not merged: a claim that names only closed ones stays out, as it always has.
+function pullAnswer(named, linked, claimedAt) {
+  const states = [...named.map(pull => pull.state), ...linked.map(pull => pull.state)]
+  if (states.includes("OPEN")) return true
+  if (states.includes(null)) return null
+  // One that merged before this claim was taken is an earlier fix, not this claim's work, unless the claim names it.
+  const merged = [...named, ...linked.filter(pull => !(Date.parse(pull.mergedAt) < Date.parse(claimedAt)))].filter(pull => pull.state === "MERGED")
+  return merged.length ? [...new Set(merged.map(pull => pull.name))].sort().join(",") : named.length > 0
+}
+
+// Linked pull requests closed without merging are not in GitHub's list, which is how they always were left out.
+function linkedPulls({ totalCount, nodes }) {
+  const listed = (nodes ?? []).map(pull => ({ name: `${pull?.repository?.nameWithOwner}#${pull?.number}`.toLowerCase(), state: pullState(pull) ?? "OPEN", mergedAt: pull?.mergedAt }))
+  return listed.length < totalCount ? [...listed, { state: "OPEN" }] : listed
+}
+
 export async function checkClaims(graphql, repo, candidates, account, batchSize, affordable, deferred) {
   const [owner, name] = repo.split("/")
   const result = new Map()
   for (let start = 0; start < candidates.length; start += batchSize) {
     const batch = candidates.slice(start, start + batchSize)
+    const named = [...new Set(batch.flatMap(item => item.pulls ?? []))]
+    const pullFields = named.map((pull, index) => {
+      const [where, id] = pull.split("#")
+      const [pullOwner, pullRepo] = where.split("/")
+      return ` q${index}: repository(owner: ${JSON.stringify(pullOwner)}, name: ${JSON.stringify(pullRepo)}) { issueOrPullRequest(number: ${id}) { __typename ... on PullRequest { state } } }`
+    }).join("")
     const fields = batch.map(({ number, claim }) => {
       const commit = claim.handoff && claim.commit ? `c${number}: object(oid: ${JSON.stringify(claim.commit)}) { ... on Commit { oid } }` : ""
-      return `i${number}: issue(number: ${number}) { number state updatedAt closedByPullRequestsReferences(first: 1) { totalCount } } ${commit}`
+      return `i${number}: issue(number: ${number}) { number state updatedAt closedByPullRequestsReferences(first: 100) { totalCount nodes { number state mergedAt repository { nameWithOwner } } } } ${commit}`
     })
     let answer
     try {
       if (!affordable()) throw Object.assign(new Error("Wait for GitHub's quota to reset before checking the claims."), { code: "drains_rate_limited" })
-      answer = await graphql(`query($owner: String!, $name: String!) { viewer { login } repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, { owner, name }, { allowPartial: true })
+      answer = await graphql(`query($owner: String!, $name: String!) { viewer { login } repository(owner: $owner, name: $name) { ${fields.join(" ")} }${pullFields} }`, { owner, name }, { allowPartial: true })
     } catch (error) {
       if (error.status === 401) throw error
       for (const { number } of candidates.slice(start)) deferred.push({ number, message: error.message, code: error.code })
@@ -155,18 +200,81 @@ export async function checkClaims(graphql, repo, candidates, account, batchSize,
     if (data?.viewer?.login?.toLowerCase() !== account.toLowerCase() || errors.some(error => error.path?.[0] === "viewer")) {
       throw Object.assign(new Error("Check the polling account before resuming its claims."), { code: "drains_claim_account" })
     }
-    const failed = aliasFailures(errors, /^[ic]\d+$/u)
-    for (const { number, updatedAt, claim } of batch) {
+    const ofPull = error => typeof error?.path?.[0] === "string" && /^q\d+$/u.test(error.path[0])
+    const failed = aliasFailures(errors.filter(error => !ofPull(error)), /^[ic]\d+$/u)
+    const states = new Map(named.map((pull, index) => [pull, pullState(data[`q${index}`]?.issueOrPullRequest, errors.find(error => ofPull(error) && error.path[0] === `q${index}`))]))
+    for (const { number, updatedAt, claim, pulls = [], claimedAt } of batch) {
       const issue = data.repository?.[`i${number}`]
       const count = issue?.closedByPullRequestsReferences?.totalCount
+      const answer = Number.isSafeInteger(count) && count >= 0
+        ? pullAnswer(pulls.map(name => ({ name, state: states.get(name) })), linkedPulls(issue.closedByPullRequestsReferences), claimedAt) : null
+      // A merge is worth telling even when the commit a later handoff names isn't on GitHub.
+      if (typeof answer === "string" && claim.commit && failed && !failed.has(`c${number}`) && claim.handoff && data.repository?.[`c${number}`]?.oid !== claim.commit) {
+        delete claim.commit
+        delete claim.handoff
+      }
       if (!failed || failed.has(`i${number}`) || failed.has(`c${number}`) ||
           issue?.number !== number || issue.state !== "OPEN" || Date.parse(issue.updatedAt) !== Date.parse(updatedAt) ||
-          !Number.isSafeInteger(count) || count < 0 || (!count && claim.handoff && claim.commit && data.repository[`c${number}`]?.oid !== claim.commit)) {
+          answer === null || (answer !== true && claim.handoff && claim.commit && data.repository[`c${number}`]?.oid !== claim.commit)) {
         deferred.push({ number, code: "drains_claim_unverified", message: "Check the issue, linked PRs and saved commit before resuming this claim." })
-      } else result.set(number, count > 0)
+      } else result.set(number, answer)
     }
   }
   return result
+}
+
+/** A merge changes nothing on the issue it leaves open, so a quiet drain has to ask. Six reads an hour for each batch of claims is little of GitHub's hourly 5,000, and a merge is noticed within ten minutes. */
+const PULL_CHECK_MS = 10 * 60_000
+
+// Ask what became of the claims' pull requests, and leave the answer on each marker. A merge found here makes the claim due,
+// so the next poll reads the claim again, checks it like any other and offers it. `limit` keeps a slow answer from costing this
+// poll its wake. Only a merge is kept: every wake asks again about the rest.
+export async function checkPulls(api, drain, state, now, affordable, limit) {
+  const claims = Object.entries(state.seen).filter(([, marker]) => marker.claim && marker.goneAt === undefined)
+  if (!claims.length) {
+    delete state.pullCheck
+    return
+  }
+  const last = state.pullCheck
+  if (now - Date.parse(last?.triedAt) < PULL_CHECK_MS) return
+  const triedAt = new Date(now).toISOString()
+  const left = []
+  let answers = new Map()
+  let timer
+  const stop = new AbortController()
+  const slow = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(Object.assign(new Error("Wait ten minutes for Desk to check again: GitHub took too long to answer."), { code: "drains_pulls_timeout" }))
+      stop.abort()
+    }, limit)
+  })
+  try {
+    // The saved commit matters only to an offer, which checks it again.
+    answers = await Promise.race([slow, api.claimChecks(drain.repo, claims.map(([key, { updatedAt, claim, pulls, claimedAt }]) =>
+      ({ number: Number(key), updatedAt, claim: { id: claim.id }, pulls, claimedAt })), drain.account, () => !stop.signal.aborted && affordable(), left, stop.signal)])
+  } catch (error) {
+    left.push({ message: error.message })
+  } finally {
+    clearTimeout(timer)
+  }
+  for (const [number, answer] of answers) savePull(state.seen[number], typeof answer === "string" ? answer : answer && state.seen[number].pull === true)
+  state.pullCheck = { triedAt, ...(left.length ? { ...(last?.at ? { at: last.at } : {}), error: left[0].message } : { at: triedAt }) }
+}
+
+function savePull(marker, answer) {
+  if (answer) marker.pull = answer
+  else delete marker.pull
+}
+
+/** For `status`: claims whose pull request has merged while the issue is open, and when Desk last could not tell. */
+export function pullWarning(state, span, now, staleAfter) {
+  const claims = Object.entries(state.seen ?? {}).filter(([, marker]) => marker.claim && marker.goneAt === undefined)
+  if (!claims.length) return ""
+  const merged = claims.filter(([, marker]) => mergedPull(marker)).map(([key]) => `#${key}`)
+  const { at, error } = state.pullCheck ?? {}
+  const stale = !(now - Date.parse(at) < staleAfter)
+  const checked = at ? `last checked ${span(now - Date.parse(at))} ago` : "not checked yet"
+  return `${merged.length ? `, pull request merged but issue still open: ${merged.join(", ")}` : ""}${error || stale ? `, claims' pull requests ${checked}${error ? ` (${error})` : ""}` : ""}`
 }
 
 // Only a new, explicit checkpoint is news on its own. Every real wake also carries the outstanding
@@ -176,11 +284,11 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
   const pending = new Map(state.pending.map(event => [event.number, event]))
   const claims = []
   for (const [key, marker] of Object.entries(state.seen)) {
-    if (!marker.claim || marker.goneAt !== undefined) continue
-    const { claim, updatedAt } = marker
+    if (!carriable(marker) || marker.goneAt !== undefined) continue
+    const { claim, updatedAt, pulls, claimedAt } = marker
     const number = Number(key)
     if (!pending.has(number) && claimAtRest(marker, now)) continue
-    claims.push({ number, updatedAt, claim, due: handoffDue(marker) })
+    claims.push({ number, updatedAt, claim, pulls, claimedAt, due: claimDue(marker) })
   }
   if (!state.pending.some(event => !event.waitForRead) && !claims.some(item => item.due)) return
   const checks = claims.filter(item => !left.has(item.number))
@@ -196,30 +304,36 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
       }
     }
   }
-  for (const { number } of claims) {
-    if (!linked?.get(number)) continue
+  for (const item of claims) {
+    const { number } = item
+    if (!linked?.has(number)) continue
+    const marker = state.seen[number]
+    savePull(marker, linked.get(number))
+    item.checked = true
+    item.due = claimDue(marker)
     const event = pending.get(number)
-    if ([CARRY, "new issue"].includes(event?.why)) {
+    if (!carriable(marker) && [CARRY, "new issue"].includes(event?.why)) {
       const review = remainingReview(event)
       if (review) pending.set(number, review)
       else pending.delete(number)
     }
-    delete state.seen[number].claim
   }
   // A lost delivery does not turn accompanying context into independent work. Rebuild the batch
   // from live triggers before adding context, even when a PR has superseded the original trigger.
-  const trigger = [...pending.values()].some(event => !event.waitForRead && !state.seen[event.number].claim) ||
-    claims.some(({ number, due }) => (due || pending.has(number)) && linked?.get(number) === false)
+  const trigger = [...pending.values()].some(event => !event.waitForRead && !carriable(state.seen[event.number])) ||
+    claims.some(({ number, due, checked }) => (due || pending.has(number)) && checked && carriable(state.seen[number]))
   const offers = []
-  for (const { number, updatedAt, claim, due } of claims) {
-    const hasPull = linked?.get(number)
-    if (hasPull) continue
+  for (const { number, updatedAt, claim: noted, due, checked } of claims) {
+    if (!carriable(state.seen[number])) continue
+    const merged = mergedPull(state.seen[number])
+    const claim = merged ? { ...noted, merged } : noted
     const old = previous.get(number)
     const event = pending.get(number)
     if (!event && !trigger && !due) continue
     // A status refresh is not a new operation. Preserve the exact original offer until delivery.
     const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff &&
-      old.carryOn.accepted === claim.accepted && old.carryOn.waiting === claim.waiting && old.carryOn.localReview === claim.localReview
+      old.carryOn.accepted === claim.accepted && old.carryOn.waiting === claim.waiting &&
+      old.carryOn.localReview === claim.localReview && old.carryOn.merged === claim.merged
     const carryOn = same ? old.carryOn : claim
     // Only the current poll knows which reminders survived. Never restore one from a failed delivery.
     const current = event ?? (same && !hasReview(old) && old)
@@ -228,7 +342,7 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
     if (offer.why === "new issue") offer.why = CARRY
     if (!claim.handoff && [CARRY, "new issue"].includes(event?.why)) offer.firstClaim = true
     offer.carryOn = carryOn
-    if (hasPull !== false) offer.waitForRead = true
+    if (!checked) offer.waitForRead = true
     else {
       delete offer.waitForRead
       if ((!same || old.waitForRead) && !event) state.history.push(desk ? { ...offer, desk } : offer)

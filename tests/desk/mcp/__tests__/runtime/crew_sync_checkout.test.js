@@ -4,7 +4,7 @@ import fs, { readFileSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { join } from "node:path"
 import { test } from "node:test"
-import { mine, shared, other, pushCli, git, write, save, crew, publishedCrew } from "./_crew_sync_fixtures.js"
+import { mine, shared, other, pushCli, git, write, save, crew, mixedSquash, publishedCrew } from "./_crew_sync_fixtures.js"
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { catchUpBehind, deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
@@ -498,6 +498,47 @@ for (const step of ["update-ref", "displacement", "private refusal", "checkout-i
   assert.equal(git(root, "status", "--porcelain"), "")
 })
 
+// A Git that is killed outright leaves the lock it took on the index it was using.
+const killGit = (root, step, seen) => (cmd, args, opts) => {
+  const result = spawnSync(cmd, args, opts)
+  if (seen.killed || !args.includes(step) || !opts.env.GIT_INDEX_FILE?.endsWith("index.lock")) return result
+  seen.killed = true
+  writeFileSync(join(root, ".git/index.lock.lock"), "")
+  return { ...result, status: null, signal: "SIGKILL" }
+}
+
+test("a Crew update goes through after an earlier one's Git was killed (#4117)", async () => {
+  const { root, peer, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD"), seen = {}
+  assert.equal(catchUpBehind({ root, env, spawnGit: killGit(root, "read-tree", seen) }).state, "behind")
+  assert.ok(seen.killed)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Cobalt: waiting")
+  assert.equal(git(root, "status", "--porcelain"), "")
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(git(root, "rev-parse", "HEAD"), git(peer, "rev-parse", "HEAD"))
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("explicit Crew recovery goes through after an earlier one's Git was killed (#4117)", async () => {
+  const { root, env, head, target, recover } = await mixedSquash()
+  const seen = {}
+  assert.equal((await pushCli(root, env, { recover, spawnGit: killGit(root, "update-index", seen) })).code, 1)
+  assert.ok(seen.killed)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  const again = await pushCli(root, env, { recover })
+  assert.equal(again.code, 0, again.output)
+  assert.equal(git(root, "rev-parse", "HEAD"), target)
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("a leftover Crew lock stays while another writer holds the index (#4117)", async () => {
+  const { root, env } = await crew()
+  for (const name of ["index.lock", "index.lock.lock"]) write(root, `.git/${name}`, "Another writer")
+  assert.equal(catchUpBehind({ root, env }).state, "behind")
+  for (const name of ["index.lock", "index.lock.lock"]) assert.equal(readFileSync(join(root, `.git/${name}`), "utf8"), "Another writer")
+})
+
 for (const conversion of ["required filter", "existing file filter", "clean filter", "CRLF"]) test(`a new file uses the target's changed attributes: ${conversion} (#3254)`, async () => {
   const { root, peer, env } = await crew({ seed: [".gitattributes", "old.bin"] })
   const head = git(root, "rev-parse", "HEAD")
@@ -588,6 +629,24 @@ test("a competing commit and an ignored draft survive a refused branch update (#
   assert.equal(catchUpBehind({ root, env, spawnGit }).reason, "moved")
   assert.equal(git(root, "rev-parse", "HEAD"), winner)
   assert.equal(readFileSync(join(root, shared), "utf8"), "New draft")
+})
+
+test("a refused branch update brings the files to the commit that won, even when only their times changed since (#4101)", async () => {
+  const { root, env } = await crew()
+  const target = git(root, "rev-parse", "@{upstream}")
+  let winner
+  const spawnGit = (cmd, args, opts) => {
+    if (!winner && args.includes("update-ref")) {
+      assert.equal(readFileSync(join(root, shared), "utf8"), git(root, "show", `${target}:${shared}`))
+      winner = save(root, "other", "Another writer")
+      fs.utimesSync(join(root, shared), 1e9, 1e9)
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(catchUpBehind({ root, env, spawnGit }).reason, "moved")
+  assert.equal(git(root, "rev-parse", "HEAD"), winner)
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Cobalt: waiting")
+  assert.equal(git(root, "status", "--porcelain", "--untracked-files=no"), "")
 })
 
 for (const [action, draft, edit] of [

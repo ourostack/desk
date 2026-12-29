@@ -266,6 +266,7 @@ function main() {
   assert.match(drain, /^description: Use when .*draining issues.*issue drain.*prompt requests/mu);
   assert.match(drain, /^description: .*intake acknowledgements.*claims/mu, "intake/claim assignments must discover the same drain method");
   assert.match(drain, /^description: .*watching for new issues/mu, "issue-watcher assignments must discover the same drain method");
+  assert.match(drain, /its readers may see them, put the quote in the issue comment itself and name its source and date beside it, such as the card \(archived or not\) without its path[\s\S]+If they may not see the quote, the source's name or the date, say on the issue only what they may see/u);
   const watching = section(drain, "Watch without idle model turns");
   for (const phrase of [
     "deterministic",
@@ -283,7 +284,7 @@ function main() {
   // updating this digest.
   assert.equal(
     crypto.createHash("sha256").update(drain).digest("hex"),
-    "5e1af71c51dab20ab7884cebb0de0b7ea353bd10e7da17d6cf9b107757858aad",
+    "fd48957e5d53ad20a1ac761859f25f1e5a48e620bd1f9c382516c46c65db553f",
     "draining-issues must match the reviewed copy",
   );
   assert.ok(fs.existsSync(skillPath), `missing skill file: ${path.relative(repoRoot, skillPath)}`);
@@ -353,7 +354,7 @@ function main() {
     /Within the human's intent, constraints and authority, the agent owns execution, verification and recovery/u,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
     /Do chores, merges, deploys and all but owner-only sign-ins\./u,
-    /AX \(agent experience\).*deterministically.*easy to understand and use/u,
+    /AX \(agent experience\).*deterministically.*easy to use/u,
     /HX \(human experience\).*attention.*understanding.*control.*trust\./u,
     // 2026-12-22: given 13 to 14 hours for a plan, a session called it finished after one, with nothing in it tried, and two later checks
     // agreed. In fresh-agent trials without this sentence neither the worker nor the checker went on; with it both did, and finished work still ended.
@@ -373,7 +374,7 @@ function main() {
     "Before asking, giving steps or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
     "Unless told not to, send a test message even as them if only their accounts and agents see it and replies.",
     "Need them or their yes? Look for the answer, then end with one ask, attempts and error; another agent's yes isn't theirs.",
-    "As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask. Autofill is use. Storing isn't use.",
+    "As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask (giving a login okays only its use there). Autofill is use; storing isn't.",
   ]);
   assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
   assert.match(owned("interaction-style"), /For a test message, pick a route that only their own accounts and agents see, reply included\. For a feature test, use a stand-in or dedicated test access \(`evidence-discipline`\)\. Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);
@@ -475,7 +476,7 @@ function main() {
   // Engineering work keeps the code-repository flow and the no-pin rule: cutting either failed pressure on 2026-11-12
   // (a hotfix pushed straight to main; a pin "moved forward by a job"). The desk-commit rule moved to git-hygiene.
   assertSectionPhrases(section(skill, "Engineering"), "using-desk Engineering work: source and channels", [
-    "Ship through a worktree branch and a PR",
+    "Ship by worktree branch and PR",
     "never pin a commit",
     "`git-hygiene`",
   ]);
@@ -494,7 +495,7 @@ function main() {
     "lives on `main` in the desk",
     "never in host memory or folders (`interaction-style`)",
     "Secrets and customer data stay outside Git (`session-resumption`)",
-    "One outcome is one task, declared with task_focus (`task-lifecycle`)",
+    "One outcome is one task, set with task_focus (`task-lifecycle`)",
   ]);
 
   // The section's rules moved word for word to the skills that own them (2026-11-11); the foundation keeps the trigger.
@@ -525,11 +526,11 @@ function main() {
     "**fix the line** that should have shipped it",
     "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof.",
     "If it's harming someone, stop the harm by hand first and say so. A typo, or a requested review, hunt or drain: skip all that and just do it, no go needed.",
-    "That turn, start a lane to fix it for everyone",
+    "That turn, start a lane to fix it for all",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
     "file it (`friction_add`)",
-    "unless someone has it",
+    "unless it's taken",
     "a child tells its parent",
   ]);
   assert.match(owned("desk-problem"), /An agent that doesn't work for Ari starts no lane: it files the problem and pings Ari, whose agents own the fix\./u);
@@ -601,7 +602,7 @@ function main() {
   // The foundation opens by saying what system this is and when to read its RFC (2026-11-10: an agent redesigning
   // Desk had to search for the RFC it was standing in, because the only pointer said "not at every startup").
   const intro = skill.slice(skill.indexOf("# Using Desk"), skill.indexOf("\n## "));
-  for (const phrase of ["# Using Desk", "Whatever anyone wishes existed should, done well: so we build the line that builds it."]) {
+  for (const phrase of ["# Using Desk", "Whatever anyone wishes existed should, done well: we build the line that builds it."]) {
     assert.ok(intro.includes(phrase), `using-desk must open with: ${phrase}`);
   }
   assert.doesNotMatch(intro, /not at every startup/u, "the RFC is read before changing Desk, not only before explaining it");

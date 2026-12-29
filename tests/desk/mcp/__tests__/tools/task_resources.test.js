@@ -20,6 +20,7 @@ import { removeTree, removeTreeSync } from "../_remove_tree.js"
 
 // A path as a regular expression that matches it literally, whatever separator or characters it holds.
 const literal = (value) => value.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&")
+const THIS_MACHINE = os.hostname().toLowerCase().replace(/(?:\.(?:local|lan|home))+$/u, "")
 const REPOS = [{ name: "widgets" }]
 const PR = "https://github.com/o/widgets/pull/7"
 // A GitHub where pull request 7 is merged and released: Desk derives a step with that PR in Evidence as delivered.
@@ -192,7 +193,7 @@ test("any resource and any disposition is recorded in the caller's words, and th
   const vm = await update(root, { resource: { identity: "vm:build-box\n(ssh)", step: "nope", intended: "keep" } })
   assert.deepEqual(vm.resource, { identity: "vm:build-box (ssh)", owner: "step nope", intended: "keep", disposition: "" })
   assert.deepEqual(vm.resource_notes, [
-    'Clean up "vm:build-box (ssh)" without a reminder: Desk reminds only about `worktree:<absolute path>` and `branch:<owner/repo>#<name>`. It is recorded as you named it.',
+    'Clean up "vm:build-box (ssh)" without a reminder: Desk reminds only about `worktree:<absolute path>`, `branch:<owner/repo>#<name>` and `folder:<machine>:<absolute path>` (this machine is `' + THIS_MACHINE + "`). It is recorded as you named it.",
   ])
   const owned = await update(root, { resource: { identity: "branch:o/r#y", step: "nope" } })
   assert.deepEqual(owned.resource_notes, ['Name a step on this card in `step` if one owns branch:o/r#y: "nope" isn\'t one, so its cleanup comes due only when the task ends.'])
@@ -812,6 +813,80 @@ test("a state folder that cannot be written never fails the card write", async (
   }
 })
 
+test("a folder set aside on two machines is two rows, each due when its step or task ends until its own is dealt with (#4118)", async () => {
+  const { root, file } = await newCard()
+  const where = worktree("old builds")
+  const here = `folder:${THIS_MACHINE}:${where}`
+  const there = `folder:other-mac:${where}`
+  const added = await update(root, { resources: [{ identity: `folder:${os.hostname()}:${where}/`, step: "api" }, { identity: `folder:Other-Mac.local:${where}`, step: "api" }] })
+  assert.deepEqual(added.resources.map((row) => row.identity), [here, there])
+  assert.equal(added.resource_notes, undefined)
+  const answer = await update(root, { step: { id: "api", state: "dropped", reason: "the hold ended" } })
+  assert.deepEqual(answer.cleanup_due.map((item) => [item.identity, item.why, item.stale]), [[here, "step api is dropped", undefined], [there, "step api is dropped", undefined]])
+  assert.match(answer.cleanup_due[1].action, new RegExp(`^on other-mac: if '${literal(where)}' holds no unsaved work and nothing is using it, remove it;`, "u"))
+  await update(root, { resource: { identity: here, disposition: "removed-and-absent", details: "ls finds nothing" } })
+  assert.equal((await activeTasks(root)).tracks[0].tasks[0].cleanup_due_count, 1, "session start still counts the other machine's")
+  assert.deepEqual(openResources(await text(file)), [there])
+})
+
+test("machines that share a first name keep their own rows, and the agent is told they may be one machine (#4118)", () => {
+  const add = (body, identity, more = {}) => applyResource(body, { identity, ...more }, "task_update", "t/c")
+  const east = "folder:build.east.example.com:/old"
+  const west = "folder:build.west.example.com:/old"
+  const one = add("", east)
+  const two = add(one.body, west)
+  assert.deepEqual(two.notes, [`Use ${east} instead if it is the same machine as in ${west}: both rows are now on this card, and each is due until it has its own disposition. Desk can't tell from the names.`])
+  const cleared = add(two.body, east, { disposition: "removed-and-absent", details: "ls says no such file" })
+  assert.deepEqual(cleared.notes, [], "a row already on the card needs no warning")
+  const due = (body, machine) => dueResources(body, { status: "done", exists: () => false, machine })
+  assert.deepEqual(due(cleared.body, "build.west.example.com").map((row) => [row.identity, row.stale]), [[west, true]])
+  assert.deepEqual(due(one.body, "build.west.example.com").map((row) => row.stale), [false])
+  assert.match(due(one.body, "build.west.example.com")[0].action, /^on build\.east\.example\.com: /u)
+
+  assert.deepEqual(add(one.body, "folder:build.west.example.com:/other").notes, [], "another folder")
+  assert.deepEqual(add(one.body, "worktree:/old").notes, [])
+  assert.deepEqual(add(add("", "worktree:/old").body, east).notes, [])
+  assert.deepEqual(add(add("", "vm:build").body, east).notes, [])
+  assert.deepEqual(add(add("", "folder:192.0.2.10:/old").body, "folder:192.0.2.11:/old").notes, [], "two addresses are two machines")
+  assert.equal(add(add("", "folder:mac-a:/old").body, "folder:mac-a.example.com:/old").notes.length, 1)
+})
+
+test("a machine named with two home-network endings is recorded, found stale and cleared under the name it prints (#4118)", () => {
+  for (const name of ["nas.home.lan", "mac.home.local", "mac.local.lan"]) {
+    const identity = `folder:${name}:/old`
+    assert.equal(canonicalIdentity(canonicalIdentity(identity)), canonicalIdentity(identity), name)
+    const { body } = applyResource("", { identity }, "task_update", "t/c")
+    const due = (text) => dueResources(text, { status: "done", exists: () => false, hostname: name })
+    assert.deepEqual(due(body).map((row) => row.stale), [true], name)
+    const cleared = applyResource(body, { identity, disposition: "removed-and-absent", details: "ls says no such file" }, "task_update", "t/c")
+    assert.equal(cleared.created, false, name)
+    assert.deepEqual(due(cleared.body), [], name)
+  }
+  assert.equal(canonicalIdentity("folder:nas.home.arpa:/old"), "folder:nas.home.arpa:/old")
+})
+
+test("a hand-written row for a one-letter machine is not reminded about, and never as a worktree", () => {
+  const { body } = applyResource("", { identity: "folder:mac-a:/old" }, "task_update", "t/c")
+  assert.deepEqual(dueResources(body.replace("folder:mac-a:", "folder:a.lan:"), { status: "done" }), [])
+})
+
+test("only a folder's own machine can say it is gone, and a folder needs a machine and an absolute path", () => {
+  const { body } = applyResource("", { identity: "folder:mac-a:/old" }, "task_update", "t/c")
+  const stale = (machine) => dueResources(body, { status: "done", exists: () => false, hostname: machine })[0].stale
+  for (const own of ["Mac-A.local", "mac-a.lan", "mac-a"]) assert.equal(stale(own), true, own)
+  assert.equal(applyResource(body, { identity: "folder:Mac-A.lan:/old", disposition: "removed-and-absent" }, "task_update", "t/c").created, false, "one machine, whatever home network named it")
+  assert.equal(stale("mac-b"), false)
+  const action = (hostname, exists, text = body) => dueResources(text, { status: "done", exists: () => exists, hostname })[0].action
+  assert.match(action("mac-a", false), /^stale row: \/old is gone from this machine/u)
+  assert.match(action("mac-a", null), /cannot verify this folder here/u)
+  for (const [host, exists] of [["mac-a", true], ["mac-b", null]]) assert.match(action(host, exists), /^on mac-a: if '\/old' holds no unsaved work/u)
+  const kept = applyResource(body, { identity: "folder:mac-a:/old", disposition: "retained-with-trigger", details: "Sam's", review_on: "2026-01-01" }, "task_update", "t/c").body
+  assert.match(action("mac-a", true, kept), /renew|review/iu, "a folder somebody keeps is reviewed, not removed")
+  assert.equal(canonicalIdentity("folder:PC:C:\\old\\"), "folder:pc:C:\\old")
+  assert.equal(canonicalIdentity("folder:192.0.2.10:/old"), "folder:192.0.2.10:/old")
+  for (const identity of ["folder:/old", "folder:C:\\old", "folder:C:/old", "folder:mac-a:old", "folder:mac-a:/", "folder:a.lan:/old"]) assert.equal(canonicalIdentity(identity), null, identity)
+})
+
 test("suggested commands quote paths and branch names, and a branch's action names its clone", () => {
   assert.equal(shellQuote("a b'c"), "'a b'\\''c'")
   const body = applyResource("", { identity: "worktree:/tmp/it's here" }, "task_update", "t/c").body
@@ -1038,4 +1113,13 @@ test("table notes are said once, leave another table alone, and the two headings
   assert.match((await steps(`${head}\n${row("a")}\n\n${head}\n${row("b")}\n${row("c")}`)).table_notes[0], /misses 2 rows below/u)
   assert.equal((await update(root, { replace_section: { heading: "RESOURCES", markdown: `${HEADER}\n${SEP}` } })).table_notes, undefined)
   assert.match(await text(file), /^## Resources$/mu)
+})
+
+test("words somebody wrote in the disposition cell by hand stay with what is added to them", () => {
+  const card = (cell) => `# T\n\n## Resources\n\n| Exact resource / generation identity | Owning task / attempt / generation | Active writers / consumers | Intended disposition | Evidence pointer | Terminal disposition details |\n| --- | --- | --- | --- | --- | --- |\n| branch:o/r#x | task t/c | — | — | — | ${cell} |\n`
+  const after = (cell, input) => applyResource(card(cell), { identity: "branch:o/r#x", ...input }, "task_update", "t/c").row.disposition
+  assert.equal(after("gone already", { disposition: "removed-and-absent" }), "removed-and-absent: gone already")
+  assert.equal(after("gone already", { details: "checked today" }), "gone already: checked today")
+  assert.equal(after("gone already", { details: "gone already" }), "gone already")
+  assert.equal(after("by hand: gone", { details: "checked today" }), "checked today")
 })

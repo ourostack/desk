@@ -233,7 +233,8 @@ test("the public workflow reports relevant-revision status without carrying any 
   const end = lines.findIndex((line, index) => index > start && /^  [A-Za-z0-9_-]+:\s*$/u.test(line));
   const job = lines.slice(start, end === -1 ? lines.length : end).join("\n");
   assert.match(job, /node scripts\/skill-evals\.cjs revision --request/);
-  assert.match(job, /permissions:\n {6}contents: read/);
+  // These two and nothing else: `actions` lets a stalled checkout recover the kept copy.
+  assert.match(job, /\n {4}permissions:\n {6}actions: read\n {6}contents: read\n {4}\S/);
   assert.doesNotMatch(job, /secrets\./);
   assert.doesNotMatch(workflow, /\/Users\/|\.local\/state|private-reports/);
   // Every pull request runs the workflow so main's required "CI gate" check always reports, and a push to main skips only the docs
@@ -349,7 +350,8 @@ test("every path the status routing calls relevant also starts the public workfl
   assert.match(main, /^ {4}uses: \.\/\.github\/workflows\/desk-mcp-tests\.yml$/mu, "a push to main starts it through main-tests.yml");
   assert.equal(workflowPathFilters(main).length, 0);
   const blocks = workflowPathFilters(main, "paths-ignore");
-  assert.match(workflow, /^on:\n  pull_request:\n  # .*\n  workflow_call:\n/mu, "every pull request starts the workflow, so no path can miss it");
+  const uncommented = workflow.replace(/^ *#.*\n/gmu, "");
+  assert.match(uncommented, /^on:\n  pull_request:\n    types: \[opened, synchronize, reopened, ready_for_review\]\n  workflow_call:\n/mu, "every pull request starts the workflow, so no path can miss it");
   assert.equal(blocks.length, 1, "only the push to main declares path filters");
   const probes = [
     "AGENTIC-ENGINEERING-V2.md", "evals/offline/cases/v2-alpha-v1/dataset.json", "evals/engineering-v2-kernel.json",

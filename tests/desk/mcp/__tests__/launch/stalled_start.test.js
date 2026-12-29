@@ -1,0 +1,43 @@
+// A server stalled in startup, replaced by the idle proxy once it has answered (#4199). It drives the real bootstrap.cjs, idle proxy and server over stdio. The stall is made by the preload: it shows the recovery, not what stalled the reported Mac.
+
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import * as path from "node:path"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+import { git, makeGitDesk, startDesk } from "../runtime/_admission_fixtures.js"
+
+// The first call covers the server's launch as well as its 10 s wait, which a loaded runner can stretch past the usual limit.
+const SLOW_RUNNER = { timeout: 60_000 }
+const preload = fileURLToPath(new URL("./stalled_start_preload.cjs", import.meta.url))
+
+test("a server stuck starting is replaced after it answers, and resending the refused call saves the entry once on the same connection (#4199)", async (t) => {
+  const fixture = await makeGitDesk("desk-stalled-start-")
+  git(fixture.desk, "config", "user.name", "Desk Test")
+  git(fixture.desk, "config", "user.email", "desk-test@example.invalid")
+  const held = path.join(fixture.root, "held")
+  const session = await startDesk(fixture, {
+    entry: "bootstrap",
+    args: ["--root", fixture.desk],
+    env: { NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, DESK_TEST_STALLED_START: held },
+  })
+  t.after(() => session.close())
+  const call = { track: "ops", slug: "harbor-lights", log: "Ferry departed late" }
+
+  const refused = await session.call("task_update", call, SLOW_RUNNER)
+  assert.equal(refused.isError, true, JSON.stringify(refused.payload))
+  assert.equal(refused.payload.phase, "resolving_inputs")
+  assert.equal(refused.payload.restarting, true)
+  assert.match(refused.payload.fix, /^Send any refused call again now/u)
+
+  // A cold start on a slow runner can outlast one call's wait. Every call is answered: none is lost with the old server.
+  let saved = null
+  for (const until = Date.now() + 120_000; saved === null && Date.now() < until;) {
+    const reply = await session.call("task_update", call, SLOW_RUNNER)
+    if (reply.payload.code !== "admitting") saved = reply
+  }
+  assert.equal(saved?.payload.status, "logged", JSON.stringify(saved?.payload))
+
+  assert.equal(readFileSync(path.join(fixture.desk, "ops/harbor-lights/log.md"), "utf8").split(call.log).length - 1, 1)
+  assert.equal(readFileSync(`${held}.servers`, "utf8").trim().split("\n").length, 2)
+})

@@ -48,14 +48,14 @@
 // it found is healthy.
 
 import { execFile, spawn as nodeSpawn, spawnSync } from "node:child_process"
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { axCli } from "./ax-cli.js"
 import { normalizeRemote } from "../factory/binding.js"
-import { ghRunner, chooseAccount, signedInAccounts } from "../factory/flush.js"
+import { ghReportedAuthFailure, ghRunner, ghStatusProblem, chooseAccount, signedInAccounts } from "../factory/flush.js"
 import { PATTERNS } from "../factory/schema.js"
 import { activeTasks } from "../desk/active-tasks.js"
 import { folderHandle } from "../desk/handles.js"
@@ -73,6 +73,7 @@ import { readRemotes } from "../util/git-config-file.js"
 import { startupChangesNothing } from "../factory/headless-flag.js"
 import { isNoninteractive } from "../factory/session-kind.js"
 import { improvementPerson } from "../desk/improvement-person.js"
+import { ghConfigDir, githubUsesKeychain, MAX_HOSTS_BYTES } from "../desk/gh-logins.js"
 import { memberMessage, resolveMember } from "../desk/crew-member.js"
 import { personAgentsCap } from "./agents-md.js"
 import { shelfIndex } from "./lessons-shelf.js"
@@ -88,7 +89,7 @@ import { staleCheckoutWarning } from "./sync-worker.js"
 import { recordLocalOnlyOnCards } from "../tools/local-only.js"
 import { resolveSessionDeskRoot, resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
 import { installCardGuard } from "../desk/card-commit-guard.js"
-import { NEW_WORK_INSTRUCTION, NEW_WORK_INSTRUCTION_UNATTENDED, NO_TASK_INSTRUCTION, NO_TASK_INSTRUCTION_TEXT, ROUTE_CHECKED, UNMATCHED_TASK_INSTRUCTION, UNMATCHED_TASK_INSTRUCTION_TEXT, formatBootText, lastSyncedAt, notesInstruction, pushRoute, readAgentsMd, shownRepoPath, syncSummary } from "./boot-text.js"
+import { NEW_WORK_INSTRUCTION, NEW_WORK_INSTRUCTION_UNATTENDED, NO_TASK_INSTRUCTION, NO_TASK_INSTRUCTION_TEXT, ROUTE_CHECKED, UNMATCHED_TASK_INSTRUCTION, UNMATCHED_TASK_INSTRUCTION_TEXT, formatBootText, lastSyncedAt, notesInstruction, pushCheckSummary, pushRoute, readAgentsMd, shownRepoPath, syncSummary } from "./boot-text.js"
 import { checkStaleDesk } from "./stale-desk.js"
 import { healReleaseCopies } from "./newest-release.js"
 import { checkPluginUpdate } from "./plugin-update.js"
@@ -98,12 +99,15 @@ import { deferredToolsHint, deferredToolsHintShort } from "../util/deferred-tool
 import { recordUnsigned, signoffInstructions } from "../desk/unsigned-deliveries.js"
 import { noteSignoffListed } from "./signoff-listed.js"
 import { ownerWarningNote, stuckSaves } from "./unmerged-saves.js"
+import { logConflictFields } from "./log-conflicts.js"
 import { otherSessions } from "./other-sessions.js"
 import { readMachineDesks } from "../desk/machine-desks.js"
 import { readDesks } from "../desk/read-desks.js"
+import { unpushedWork } from "../desk/unpushed-work.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { applyPublicationMode } from "./publication-mode.js"
 import { renameWithRetry } from "../util/rename-retry.js"
+import { readOnlyEnv } from "../util/read-only-git.js"
 
 const parseFrontmatter = loadFrontmatterParser()
 // Without gray-matter (a plugin run straight from its install folder) the
@@ -222,29 +226,34 @@ export function probeHost({
 
 // ── Prerequisite probe ──────────────────────────────────────────────────
 
-/** A generic subprocess runner shaped like `factory/flush.js`'s `ghRunner`, for commands other than `gh`. */
-const backgroundChildren = new Set()
 const ENDINGS = ["exit", "SIGTERM", "SIGINT", "SIGHUP"]
 
-function stopWithProcess(child) {
-  if (backgroundChildren.size === 0) for (const ending of ENDINGS) process.on(ending, stopBackgroundChildren)
-  backgroundChildren.add(child)
-  const ended = () => {
-    backgroundChildren.delete(child)
-    if (backgroundChildren.size === 0) for (const ending of ENDINGS) process.off(ending, stopBackgroundChildren)
+/** Returns `(child) => void`, which stops that child when `host`, the process it is given, ends or is told to end. It listens only while a child runs. */
+export function stopsWith(host) {
+  const children = new Set()
+  const stop = (ending) => {
+    for (const child of children) child.kill("SIGKILL")
+    children.clear()
+    for (const name of ENDINGS) host.off(name, stop)
+    // A signal someone else still listens for is theirs to act on. Otherwise it is sent again, so it still ends the process.
+    if (typeof ending === "string" && host.listenerCount(ending) === 0) host.kill(host.pid, ending)
   }
-  child.once("close", ended)
-  child.once("error", ended)
+  return (child) => {
+    // First in line, and gone before the others hear it: a listener that ends the process only when nobody else listens would otherwise wait for this one while this one waits for it.
+    if (children.size === 0) for (const ending of ENDINGS) host.prependListener(ending, stop)
+    children.add(child)
+    const ended = () => {
+      children.delete(child)
+      if (children.size === 0) for (const ending of ENDINGS) host.off(ending, stop)
+    }
+    child.once("close", ended)
+    child.once("error", ended)
+  }
 }
 
-// A signal someone else listens for is theirs to act on. Otherwise it is sent again, so it still ends the process.
-function stopBackgroundChildren(ending) {
-  for (const child of backgroundChildren) child.kill("SIGKILL")
-  backgroundChildren.clear()
-  for (const name of ENDINGS) process.off(name, stopBackgroundChildren)
-  if (typeof ending === "string" && process.listenerCount(ending) === 0) process.kill(process.pid, ending)
-}
+const stopWithProcess = stopsWith(process)
 
+/** A generic subprocess runner shaped like `factory/flush.js`'s `ghRunner`, for commands other than `gh`. */
 export function commandRunner(cmd, { spawn = nodeSpawn, env = process.env, maxOutput = 1024 * 1024 } = {}) {
   // With `background`, a command still running doesn't keep this process open, and stops when it ends.
   return (args, { timeoutMs = 5000, background = false } = {}) => new Promise((resolve) => {
@@ -319,29 +328,30 @@ function evaluateJq(result) {
   return { ok: true }
 }
 
-// gh says the host has no usable sign-in: the one answer that is a hard stop.
-const AUTH_STALE = /no longer valid|not logged into|you are not logged|no accounts? (?:are |is )?(?:logged|found|configured)|gh auth login/iu
-const RATE_LIMITED = /rate limit|\bHTTP 429\b|\bHTTP 403\b|\b(?:429|403)\b|secondary rate|abuse detection/iu
-const NETWORK_ERROR = /timed? ?out|timeout|dial tcp|no such host|connection (?:refused|reset)|ECONN|ENOTFOUND|EAI_AGAIN|network|TLS|EOF|temporary failure|unreachable|HTTP 5\d\d/iu
-
-/** Why `gh auth status` could not tell, in words for a warning line. */
-function authTransientWhy(result) {
-  if (result.timedOut) return "timed out"
-  const text = `${result.stdout ?? ""}\n${result.stderr ?? ""}`
-  if (RATE_LIMITED.test(text)) return "rate limited"
-  if (NETWORK_ERROR.test(text)) return "network error"
-  return "unrecognised gh error"
+function evaluateAuth(result, problem) {
+  if (!problem) return { ok: true }
+  if (problem === "gh_missing") return { ok: false, reason: problem, detail: "the `gh` binary was not found on PATH" }
+  if (problem === "signed_out") return { ok: false, reason: "auth_stale", detail: "gh reports no signed-in account" }
+  const why = { deadline: "timed out", rate_limited: "rate limited", access_denied: "GitHub denied the request (HTTP 403)", offline: "network error" }[problem]
+    ?? (ghReportedAuthFailure(result) ? "gh reported a login problem without confirming it sent a token" : "gh auth status gave no clear reason")
+  return { ok: false, reason: "auth_unverified", soft: true, why }
 }
 
-function evaluateAuth(result) {
-  if (result.spawnError) return { ok: false, reason: "gh_missing", detail: "the `gh` binary was not found on PATH" }
-  const text = `${result.stdout ?? ""}\n${result.stderr ?? ""}`
-  // Not logged in is judged on gh's own words, even after a timeout or an exit 0: the output says what gh found.
-  if (AUTH_STALE.test(text) && (result.code === 0 || !RATE_LIMITED.test(text))) return { ok: false, reason: "auth_stale", detail: trimmed(text, 500) }
-  if (result.code === 0 && result.timedOut !== true) return { ok: true }
-  // Anything else (a timeout, the network, a rate limit, an exit gh gave no reason for) is a failure to check, not a failure to sign in.
-  const why = authTransientWhy(result)
-  return { ok: false, reason: "auth_unverified", soft: true, detail: `${why}${trimmed(text, 300) === "" ? "" : `: ${trimmed(text, 300)}`}`, why }
+// Only gh's normal github.com profile with no alternative token source points to the login keychain.
+async function loginKeychainFault({ platform, homeDir, env, security }, timeoutMs) {
+  if (platform !== "darwin" || !homeDir || !env || env.GH_TOKEN || env.GITHUB_TOKEN) return false
+  let profile
+  try {
+    // Don't ask macOS to open a keychain under a substituted HOME.
+    if (!security && os.userInfo().homedir !== homeDir) return false
+    profile = readSmallText(path.join(ghConfigDir({ platform, homeDir, env }), "hosts.yml"), MAX_HOSTS_BYTES)
+  } catch {
+    return false
+  }
+  if (!githubUsesKeychain(profile)) return false
+  const info = security ?? commandRunner("/usr/bin/security", { env, maxOutput: 0 })
+  const result = await info(["show-keychain-info", path.join(homeDir, "Library", "Keychains", "login.keychain-db")], { timeoutMs: Math.min(timeoutMs, 1000) })
+  return result.timedOut === true || (typeof result.code === "number" && result.code !== 0)
 }
 
 const AUTH_RETRY_BACKOFF_MS = 750
@@ -353,19 +363,26 @@ const sleepFor = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
  * `gh auth status` (an online check) run. A failure that is not "not logged in" gets one retry after a short backoff, then
  * resolves as `auth_unverified` (a warning, never a hard stop). The token itself is never read into the result.
  */
-export async function checkAuth(ghAuth, { timeoutMs = 8000, sleep = sleepFor, backoffMs = AUTH_RETRY_BACKOFF_MS } = {}) {
+export async function checkAuth(ghAuth, { timeoutMs = 8000, sleep = sleepFor, backoffMs = AUTH_RETRY_BACKOFF_MS, ...host } = {}) {
   // The three calls share the one budget the old single call had (`timeoutMs`), so a slow GitHub never makes boot slower than it was:
   // the offline check gets a quarter, the online check half, and the retry what is left after the backoff.
   const offlineMs = Math.floor(timeoutMs / 4)
   const onlineMs = Math.floor(timeoutMs / 2)
   const offline = await ghAuth(["auth", "token", "--hostname", "github.com"], { timeoutMs: offlineMs })
   if (offline.spawnError === undefined && offline.code === 0 && offline.timedOut !== true && String(offline.stdout ?? "").trim() !== "") return { ok: true }
-  let verdict = evaluateAuth(await ghAuth(["auth", "status", "--hostname", "github.com"], { timeoutMs: onlineMs }))
-  if (verdict.soft === true) {
+  let status = await ghAuth(["auth", "status", "--hostname", "github.com"], { timeoutMs: onlineMs })
+  let problem = ghStatusProblem(status)
+  // Overlap the metadata check with the retry. Don't override a recovery or a specific GitHub answer.
+  const possibleKeychain = new Set(["account_unverified", "deadline", "signed_out"])
+  const keychain = possibleKeychain.has(problem)
+    ? loginKeychainFault(host, Math.max(1, timeoutMs - offlineMs - onlineMs)) : false
+  if (problem && problem !== "gh_missing" && problem !== "signed_out" && problem !== "access_denied") {
     await sleep(backoffMs)
-    verdict = evaluateAuth(await ghAuth(["auth", "status", "--hostname", "github.com"], { timeoutMs: Math.max(1, timeoutMs - offlineMs - onlineMs - backoffMs) }))
+    status = await ghAuth(["auth", "status", "--hostname", "github.com"], { timeoutMs: Math.max(1, timeoutMs - offlineMs - onlineMs - backoffMs) })
+    problem = ghStatusProblem(status)
   }
-  return verdict
+  if (await keychain && possibleKeychain.has(problem)) return { ok: false, reason: "auth_keychain", soft: true, why: "gh returned no token and the login keychain check did not succeed. The keychain may be locked or unresponsive" }
+  return evaluateAuth(status, problem)
 }
 
 /**
@@ -390,6 +407,12 @@ export async function checkPrereqs({ gh = ghRunner(), jq = commandRunner("jq"), 
 // ── Task-card frontmatter validation ────────────────────────────────────
 
 const MAX_CARD_BYTES = 64 * 1024
+const UNPUSHED_BUDGET_MS = 10_000
+// How much longer it may take once everything else is ready, so a remote that never answers doesn't hold up the report. The Claude Code
+// hook gives boot 7 seconds and leaves it to finish in the background after that, so this wait must not be what makes boot miss them.
+const UNPUSHED_LAST_WAIT_MS = 1500
+const HOOK_WAIT_MS = 7000
+export const unpushedLastWait = (elapsedMs) => elapsedMs >= HOOK_WAIT_MS ? UNPUSHED_LAST_WAIT_MS : Math.max(0, Math.min(UNPUSHED_LAST_WAIT_MS, HOOK_WAIT_MS - 500 - elapsedMs))
 const VALID_STATUSES = new Set(LIFECYCLE_STATES)
 const TERMINAL_STATUSES = new Set(TERMINAL_STATES)
 const REQUIRED_TEXT_FIELDS = ["title", "status", "created", "updated", "track"]
@@ -530,7 +553,7 @@ function resolveCommittedBaseline(root, spawnGit) {
   }
   const prefixResult = git(["rev-parse", "--show-prefix"])
   if (prefixResult.status !== 0) return { state: "unreadable", reason: "git rev-parse --show-prefix failed" }
-  const prefix = prefixResult.stdout.trim()
+  const prefix = prefixResult.stdout.replace(/\r?\n$/u, "")
 
   const commitOf = (ref) => {
     const res = git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])
@@ -638,6 +661,18 @@ function scanTracks(scanRoot, deskRaw) {
     }
   }
   return cards
+}
+
+// The open cards' text, for the worktrees their `## Resources` rows name.
+function openCardBodies(cards) {
+  return cards.filter((card) => !TERMINAL_STATUSES.has(card.data.status)).flatMap((card) => {
+    // Whole, because a later note that says not to push is at the end.
+    try {
+      return [{ name: `${redactName(card.track)}/${redactName(card.slug)}`, slug: card.slug, body: readFileSync(card.file, "utf8") }]
+    } catch {
+      return []
+    }
+  })
 }
 
 /**
@@ -803,8 +838,6 @@ export async function resolvePushAccounts({
     : chooseAccount({ store, runner, deadlineMs: Math.min(remaining, perCallTimeoutMs), now }))))
   const resolved = new Map(stores.map((store, index) => [store, answers[index]]))
   for (const entry of entries) results.push({ ...entry.label, store: entry.store, ...resolved.get(entry.store) })
-  // With no account listed, nothing was checked: push access is unknown, not refused.
-  for (const entry of results) if (entry.result === "no_account_can_deliver" && entry.accounts.length === 0) entry.result = "no_account_found"
   return results
 }
 
@@ -968,7 +1001,7 @@ export async function repoStates({ cards, root, spawnGit = spawnSync, homeDir = 
   const states = []
   for (const [index, { repo, label, dir }] of repos.entries()) {
     const fetched = fetches[index]
-    const status = spawnGit("git", ["-C", dir, "status", "--porcelain", "-b"], { windowsHide: true, encoding: "utf8", timeout: 5000 })
+    const status = spawnGit("git", ["-C", dir, "status", "--porcelain", "-b"], { env: readOnlyEnv(), windowsHide: true, encoding: "utf8", timeout: 5000 })
     if (!status || status.status !== 0 || typeof status.stdout !== "string") {
       states.push({ ...label, local_path: repo.local_path, path: dir, ...(cloneUrl(repo.url) === null ? {} : { url: cloneUrl(repo.url) }), present: false })
       continue
@@ -990,9 +1023,6 @@ export async function repoStates({ cards, root, spawnGit = spawnSync, homeDir = 
   return { states, pending }
 }
 
-// What gh prints when GitHub refuses the credential itself (a revoked or expired token, a bad GH_TOKEN), as opposed to a rate limit or a network failure.
-const AUTH_REJECTED = /HTTP 401|bad credentials|requires authentication|token[^.\n]{0,40}(?:invalid|expired|revoked)|no longer valid/iu
-
 const PR_SEARCH_QUERY = "query($q: String!) { search(query: $q, type: ISSUE, first: 100) { issueCount nodes { ... on PullRequest { number title url isDraft reviewDecision repository { nameWithOwner } } } } }"
 const PR_SEARCH_TIMEOUT_MS = 8000
 
@@ -1008,8 +1038,7 @@ export async function openPullRequests({ stores, runner, timeoutMs = PR_SEARCH_T
   if (result.timedOut) return { prs: [], pending: ["open pull requests: timeout"] }
   if (result.code !== 0) {
     const said = `${result.stderr ?? ""}\n${result.stdout ?? ""}`
-    // The offline sign-in check cannot see a token GitHub has revoked, or an invalid GH_TOKEN; this call can, so say it once, as a warning.
-    if (AUTH_REJECTED.test(said)) return { prs: [], pending: [`auth: GitHub rejected the sign-in gh uses (gh said: ${redactCredentialLikeText(trimmed(said, 200).replace(/\s+/gu, " "))}); pushes will fail until you run \`gh auth login --hostname github.com\`, or unset or replace GH_TOKEN if it is set`] }
+    if (ghReportedAuthFailure(result)) return { prs: [], pending: [`auth: Pull request search failed${/HTTP 401\b/iu.test(said) ? " (HTTP 401)" : ""}. Check whether gh sent a token before reporting a refusal.`] }
     return { prs: [], pending: ["open pull requests: GitHub search failed"] }
   }
   let search
@@ -1043,9 +1072,12 @@ function notePushAccounts(pushAccounts, degraded, pending) {
       degraded.push(`push account: ${entry.store} (${where}) — ${entry.result}`)
     }
   }
-  for (const account of new Set(pushAccounts.flatMap((entry) => (Array.isArray(entry.accounts) ? entry.accounts.filter((item) => item.reason === "auth_failed").map((item) => item.account) : [])))) {
-    pending.push(`auth: GitHub rejected the stored sign-in for ${account}; pushes as ${account} will fail until you run \`gh auth login --hostname github.com\``)
+  const warnings = new Set()
+  for (const { account, reason } of pushAccounts.flatMap((entry) => entry.accounts ?? [])) {
+    if (reason === "auth_failed") warnings.add(`auth: gh returned no token for ${account}, so Desk never sent the access check to GitHub. Check the credential store on this machine.`)
+    if (reason === "token_refused") warnings.add(`auth: GitHub refused the token for ${account} (HTTP 401). Check which credential source gh used.`)
   }
+  pending.push(...warnings)
 }
 
 /** `result.task` for `--task <query>`: the resolved task with its remote-only repos and whether its Host line names another host, or why none resolved. */
@@ -1183,7 +1215,7 @@ function prereqAction(name, check) {
     return "Install jq: `brew install jq`, `winget install jqlang.jq`, or `sudo apt install jq`."
   }
   if (name === "auth" && check.reason === "auth_stale") {
-    return `Re-authenticate: run \`gh auth login --hostname github.com\` (gh said: ${check.detail.replace(/\s+/gu, " ")}).`
+    return `Re-authenticate: run \`gh auth login --hostname github.com\` (${check.detail}).`
   }
   return `Repair ${name} (${[check.reason, check.detail.replace(/\s+/gu, " ")].filter(Boolean).join(": ")}).`
 }
@@ -1310,7 +1342,7 @@ function pushInstruction(entry, where) {
     return null
   }
   if (entry.result === "pending" || entry.result === "not_a_github_repo") return null
-  return `Push access for ${store} (${where}) is unknown (${entry.result}). Only if you come to push there, call task_focus again: it checks every account.`
+  return `Push access for ${store} (${where}) is unknown (${pushCheckSummary(entry)}). Only if you come to push there, call task_focus again: it checks every account.`
 }
 
 // One line per store and outcome: boot checks push routes only for the task the operator named, so every line is that task's.
@@ -1517,6 +1549,7 @@ export async function bootOnce({
   healCopiesFn = healReleaseCopies,
   pluginUpdateFn = checkPluginUpdate,
   otherSessionsFn = otherSessions,
+  unpushedFn = unpushedWork,
   releaseAlertFn = checkReleaseAlert,
   nestedCards = NESTED_CARD_FIELDS,
   unsignedFn = recordUnsigned,
@@ -1524,7 +1557,8 @@ export async function bootOnce({
 } = {}) {
   const gh = ghArg ?? ghRunner({ env })
   const ghAuth = ghAuthArg ?? (ghArg ?? commandRunner("gh", { env }))
-  const deadline = now() + budgetMs
+  const startedAt = now()
+  const deadline = startedAt + budgetMs
   const host = { ...probeHost({ env, now, cwd: () => cwd }), agent: detectAgentHost(env) }
 
   const degraded = []
@@ -1608,7 +1642,7 @@ export async function bootOnce({
   //     checks no push routes: the route matters only before a push, and the task_focus reply carries it (runtime/startup-boot.js
   //     runs `--task <track/slug> --task-only` for it) once the operator picks one.
   // The card list read here, before the sync, only decides what to start; everything shown is read after the sync.
-  const prereqsStarted = checkPrereqs({ gh, jq, ghAuth, authOptions })
+  const prereqsStarted = checkPrereqs({ gh, jq, ghAuth, authOptions: { platform, homeDir, env, ...authOptions } })
   let earlyCards = []
   try {
     earlyCards = walkFn(root.path)
@@ -1654,7 +1688,9 @@ export async function bootOnce({
   const prereqs = await prereqsStarted
   for (const [name, check] of Object.entries(prereqs)) {
     if (check.ok || sameGhFault(name, prereqs)) continue
-    if (check.soft === true) {
+    if (check.reason === "auth_keychain") {
+      pending.push(`auth: On ${host.hostname ?? "this Mac"}, ${check.why}. Join the existing card or issue for that Mac. Don't request a sign-in. For authorized publication, push the branch over verified SSH and open the pull request as the same account on another machine you already have permission to use. Respect access denials.`)
+    } else if (check.soft === true) {
       pending.push(`${name}: Could not verify GitHub sign-in (${check.why}); only steps that need GitHub are affected, so check it then`)
     } else if (check.reason.endsWith("_timeout")) {
       pending.push(`${name}: ${check.reason}`)
@@ -1775,6 +1811,9 @@ export async function bootOnce({
     return !rel.startsWith("..") && !path.isAbsolute(rel)
   }
   const own = member?.crew === false ? cards : ownDesk === null ? [] : cards.filter(isOwn)
+  // Runs alongside the rest of boot, with its own limit; it never rejects.
+  const unpushedStop = new AbortController()
+  const unpushed = headless ? Promise.resolve([]) : Promise.resolve().then(() => unpushedFn(openCardBodies(own), { env, budgetMs: UNPUSHED_BUDGET_MS, stop: unpushedStop.signal })).catch(() => [])
   try {
     if (!root.worktree) await localOnlyFn({ cards: own, deskRoot: root.path, spawnGit, homeDir, stateBranch: stateBranchFn({ args: launch?.args, env, cwd, homeDir }) })
   } catch {
@@ -1823,6 +1862,9 @@ export async function bootOnce({
   const pluginUpdate = headless ? null : (() => { try { return pluginUpdateFn({ env, pluginRoot, agentHost: host.agent, homeDir, skip: staleFinding === null ? [] : ["desk"] }) ?? null } catch { return null } })()
   const otherWork = await others
   const releaseFinding = await releaseAlert
+  const lastWait = setTimeout(() => unpushedStop.abort(), unpushedLastWait(now() - startedAt))
+  const unpushedFound = await unpushed
+  clearTimeout(lastWait)
   const status = healthWord(degraded)
   const instructionContext = { root, prereqResults: prereqs, pushAccounts, cardValidationResult, sync, task, host, migrationEntries, pluginRoot, platform, env, taskQuery, agentHost: host.agent, noninteractive: isNoninteractive(env), repoStateList, syncSummaryText, unsigned, signoffSeen, notes }
   const instructions = buildInstructions(instructionContext)
@@ -1855,12 +1897,14 @@ export async function bootOnce({
     stale_desk: staleFinding,
     plugin_update: pluginUpdate,
     other_sessions: otherWork,
+    unpushed_commits: unpushedFound,
     machine_desks: readMachineDesks({ homeDir, root: root.path, env }),
     recall_desks: readDesks({ deskRoot: root.path, homeDir, env, person: member?.person, primary: root.primary }).targets.map(desk => desk.name),
     release_alert: releaseFinding?.release_alert ?? null,
     desk_problems: releaseFinding?.desk_problems ?? null,
     unmerged_saves: headless ? [] : stuckSaves({ root: root.path, env, now: Date.now }),
     unmerged_warnings: headless ? "" : ownerWarningNote({ root: root.path, env }),
+    ...await logConflictFields({ root: root.path, env, person: member?.person, excerpts: true }),
     needs_operator: needsOperator(instructionContext),
     // Only for the plain-text boot (`runBootCli` leaves it out of `--json`).
     text_instructions: buildTextInstructions(instructionContext),
@@ -1929,7 +1973,8 @@ export async function runBootCli({ argv = [], env = process.env, io = process, b
       full = result
       if (deliverTo !== null) {
         quiet = true
-        const output = formatBootText(result)
+        // This text can be attached much later, even to a doctor report. Only live replies may show excerpts and recovery commands.
+        const output = formatBootText({ ...result, desk_log_conflicts: undefined, check_waiting_logs: Boolean(result.desk_log_conflicts?.length) })
         try {
           deliverText(deliverTo, output)
         } catch (error) {

@@ -711,3 +711,17 @@ test("C4: remote edit to quarantined path clears cleanly when local repair match
   assert.equal(readSyncStatus({ root: md.desk, env: process.env }).blocked, false)
   assert.equal(readSyncStatus({ root: md.desk, env: process.env }).quarantine, null)
 })
+
+test("a timed-out commit for the saves that can go is made again instead of holding them back (#4181)", async () => {
+  const { desk } = await mkCrewFixture({ prPolicy: false })
+  await commitFiles(desk, {
+    "desks/alice/track-a/t1/workbench.html": "<html>bad</html>\n",
+    "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- ok\n",
+  }, "mixed")
+  let tries = 0
+  const spawnGit = (cmd, args, opts) => cmd === "git" && args.includes("commit-tree") && ++tries === 1
+    ? { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: { code: "ETIMEDOUT" } }
+    : spawnSync(cmd, args, opts)
+  assert.equal(deliver({ root: desk, env: process.env, spawnGit }).state, "partial")
+  assert.equal(tries, 2)
+})

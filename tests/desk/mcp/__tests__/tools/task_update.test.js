@@ -937,12 +937,12 @@ test("task_update reports a real staging failure without losing the write, when 
     assert.equal(data.status, "processing", "the frontmatter merge is on disk despite the lock")
     assert.equal(result.commit.status, "failed", "a real `git add` failure is reported, not swallowed as a silent success")
     assert.match(result.commit.reason, /index\.lock/)
-    // The route never touches the lock. Desk captured nothing (the stage failed), so it reads, stops and is held (R2, 0972 on
-    // #625); the stop step says task_update commits the card once the lock is gone.
-    assert.equal(result.commit.route_around.held, true)
-    assert.equal(result.commit.route_around.steps.some((step) => step.tool), false)
-    assert.match(result.commit.route_around.steps.at(-1).step, /task_update for t\/book-flights/u)
-    assert.equal(JSON.stringify(result.commit.route_around).includes("index.lock"), false)
+    // Nobody owns this empty lock, so the route waits for it to go and then saves the card as it is on disk (#4101). No step touches the lock.
+    const { held, steps } = result.commit.route_around
+    assert.equal(held, undefined)
+    assert.deepEqual(steps.filter((step) => step.tool).map((step) => [step.tool, step.arguments.paths]), [["desk_save", ["t/book-flights/task.md"]]])
+    assert.equal(JSON.stringify(steps.map((step) => [step.argv, step.arguments])).includes("index.lock"), false)
+    assert.equal(await fs.readFile(lockPath, "utf8"), "")
   } finally {
     await fs.rm(lockPath, { force: true })
   }

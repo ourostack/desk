@@ -399,7 +399,7 @@ function createClient({ runner, deadline, now, anonymousLookup = anonymousGithub
     const match = /gh version (\d+)\.(\d+)\.(\d+)/u.exec(String(version.stdout))
     if (match === null || compareVersion(match.slice(1).map(Number), MIN_GH_VERSION) < 0) stop("gh_too_old")
     const auth = await call(["auth", "token", "--user", account])
-    const token = auth.code === 0 ? String(auth.stdout).trim() : ""
+    const token = auth.code === 0 && !auth.timedOut ? String(auth.stdout ?? "").trim() : ""
     if (token === "") stop("auth_failed")
     state.token = token
   }
@@ -1648,23 +1648,66 @@ export async function finalize(env, {
 // ---------------------------------------------------------------------------
 
 /** Every result `chooseAccount` can return. */
-export const ACCOUNT_RESULTS = Object.freeze(["account_found", "no_account_can_deliver", "gh_missing", "gh_too_old", "rate_limited", "offline", "deadline", "unexpected"])
+export const ACCOUNT_RESULTS = Object.freeze(["account_found", "account_unverified", "no_account_found", "signed_out", "no_account_can_deliver", "gh_missing", "gh_too_old", "rate_limited", "access_denied", "offline", "deadline", "unexpected"])
+
+// gh can print these even when it could not get a token to send.
+const AUTH_UNCERTAIN = /HTTP 401\b|bad credentials|requires authentication|token[^.\n]{0,40}(?:invalid|expired|revoked)|no longer valid|failed to log in/iu
+const STATUS_ACCOUNT = /(Logged in|Failed to log in) to github\.com account ([A-Za-z0-9][A-Za-z0-9_-]{0,38})(?=\s|$)/u
+
+// gh repeats logins in both account headings and suggested commands. Neither is a diagnostic.
+function statusDiagnostics(text) {
+  return text.split(/\r?\n/u).filter((line) => !/^\s*(?:-\s*)?(?:To .+run:\s*gh auth |Active account:|Git operations protocol:|Token(?: scopes)?:)/iu.test(line))
+    .map((line) => line.replace(STATUS_ACCOUNT, "$1")).join("\n")
+}
+
+export function ghReportedAuthFailure(status) {
+  return AUTH_UNCERTAIN.test(statusDiagnostics(`${status.stdout ?? ""}\n${status.stderr ?? ""}`))
+}
+
+/** Only a completed, unambiguous status check can establish that gh is signed out. */
+export function ghStatusProblem(status) {
+  if (status.spawnError === "ENOENT" || status.code === 127) return "gh_missing"
+  if (status.timedOut) return "deadline"
+  if (status.spawnError || status.code === null) return "unexpected"
+  const text = `${status.stdout ?? ""}\n${status.stderr ?? ""}`
+  const diagnostics = statusDiagnostics(text)
+  if (status.code !== 0) {
+    if (/rate limit|\bHTTP 429\b|secondary rate|abuse detection/iu.test(diagnostics)) return "rate_limited"
+    if (/\bHTTP 403\b/iu.test(diagnostics)) return "access_denied"
+    if (/timed? ?out|timeout|dial tcp|no such host|connection (?:refused|reset)|ECONN|ENOTFOUND|EAI_AGAIN|\b(?:network|TLS|EOF)\b|temporary failure|unreachable|HTTP 5\d\d/iu.test(diagnostics)) return "offline"
+  }
+  if (AUTH_UNCERTAIN.test(diagnostics)) return "account_unverified"
+  if (/^You are not logged into (?:any GitHub hosts|github\.com)\.?(?:\s+To log in, run:\s*gh auth login(?: (?:-h|--hostname) github\.com)?)?$/iu.test(text.trim())) return "signed_out"
+  return status.code === 0 ? null : "account_unverified"
+}
+
+export function tokenRefusalEvidence(accounts = []) {
+  const refused = accounts.filter(({ reason }) => reason === "token_refused").map(({ account }) => account)
+  return refused.length ? `GitHub refused the token for ${refused.join(", ")} (HTTP 401). ` : ""
+}
 
 /** The github.com logins in `gh auth status` output, the active one first. */
 export function signedInAccounts(text) {
-  const accounts = []
+  return statusAccounts(text).filter((entry) => !entry.failed).map((entry) => entry.login)
+}
+
+// A failed account is evidence of a gap in the check, never an identity to act as.
+function statusAccounts(text) {
+  const accounts = new Map()
   let current = null
   for (const line of String(text).split("\n")) {
-    const login = /Logged in to github\.com account ([A-Za-z0-9][A-Za-z0-9_-]{0,38})(?:\s|$)/u.exec(line)
+    const login = STATUS_ACCOUNT.exec(line)
     if (login) {
-      current = { login: login[1], active: false }
-      if (!accounts.some((entry) => entry.login === current.login)) accounts.push(current)
+      const key = login[2].toLowerCase()
+      current = accounts.get(key) ?? { login: login[2], active: false, failed: false }
+      if (login[1] === "Failed to log in") current.failed = true
+      accounts.set(key, current)
       continue
     }
     if (/^\S/u.test(line)) current = null
     else if (current !== null && /Active account:\s*true/u.test(line)) current.active = true
   }
-  return [...accounts.filter((entry) => entry.active), ...accounts.filter((entry) => !entry.active)].map((entry) => entry.login)
+  return [...accounts.values()].sort((a, b) => Number(b.active) - Number(a.active))
 }
 
 /**
@@ -1673,20 +1716,29 @@ export function signedInAccounts(text) {
  * with its own token; one with push permission is preferred, then one that can fork, the active account first among
  * equals. Returns `{ result: "account_found", account, route, accounts }`, or `{ result: "no_account_can_deliver",
  * accounts }` where each account carries its `route` or the reason it cannot deliver (`store_not_visible`,
- * `auth_failed`, `forking_disabled`, `managed_account`), or another of `ACCOUNT_RESULTS` when gh cannot be asked.
+ * `forking_disabled`, `managed_account`). If a sign-in or token check failed (`auth_unverified`, `auth_failed`
+ * or `token_refused`) and no route was found, access is `account_unverified`. An empty list (`no_account_found`)
+ * is distinct from an explicit logout (`signed_out`). An interrupted search keeps the completed checks.
  * Tokens stay in memory and reach gh only as `GH_TOKEN`.
  */
 export async function chooseAccount({ store, runner, deadlineMs = 60000, now = Date.now }) {
   if (!isRepo(store)) throw Object.assign(new Error("chooseAccount: Pass store as <owner>/<repo>"), { code: "flush_chooseaccount_pass_store_as_owner" })
   const deadline = now() + deadlineMs
+  const accounts = []
   try {
     const status = await createClient({ runner, deadline, now }).call(["auth", "status", "--hostname", "github.com"])
-    if (status.spawnError === "ENOENT" || status.code === 127) stop("gh_missing")
-    const accounts = []
-    for (const account of signedInAccounts(`${status.stdout ?? ""}\n${status.stderr ?? ""}`)) {
+    const problem = ghStatusProblem(status)
+    if (problem && problem !== "account_unverified") stop(problem)
+    for (const { login: account, failed } of statusAccounts(`${status.stdout ?? ""}\n${status.stderr ?? ""}`)) {
+      if (failed) {
+        accounts.push({ account, reason: "auth_unverified" })
+        continue
+      }
       const client = createClient({ runner, deadline, now })
+      let tokenRead = false
       try {
         await client.session(account)
+        tokenRead = true
         const answer = await client.api("GET", `repos/${store}`)
         if (answer.status === 200 && isPlainObject(answer.json)) {
           const route = deliveryRoute(account, answer.json)
@@ -1698,12 +1750,15 @@ export async function chooseAccount({ store, runner, deadlineMs = 60000, now = D
         }
       } catch (error) {
         if (!(error instanceof Stop) || error.code !== "auth_failed") throw error
-        accounts.push({ account, reason: "auth_failed" })
+        accounts.push({ account, reason: tokenRead ? "token_refused" : "auth_failed" })
       }
     }
     const chosen = accounts.find((entry) => entry.route === "direct") ?? accounts.find((entry) => entry.route === "fork")
-    return chosen ? { result: "account_found", account: chosen.account, route: chosen.route, accounts } : { result: "no_account_can_deliver", accounts }
+    if (chosen) return { result: "account_found", account: chosen.account, route: chosen.route, accounts }
+    if (accounts.length === 0 && !problem) return { result: "no_account_found", accounts }
+    const unchecked = problem || accounts.some(({ reason }) => reason === "auth_failed" || reason === "auth_unverified" || reason === "token_refused")
+    return { result: unchecked ? "account_unverified" : "no_account_can_deliver", accounts }
   } catch (error) {
-    return { result: error instanceof Stop ? error.code : "unexpected" }
+    return { result: error instanceof Stop ? error.code : "unexpected", ...(accounts.length > 0 ? { accounts } : {}) }
   }
 }

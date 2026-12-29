@@ -1,1 +1,0 @@
-When a push to a Crew desk's remote lands but its reply is lost, the next sync that finds the saves published now clears the block and reports success. It used to keep saying the saves were blocked until a third sync.

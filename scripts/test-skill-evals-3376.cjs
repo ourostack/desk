@@ -155,11 +155,49 @@ function privateSuiteValidates() {
 const fs = require("node:fs"), path = require("node:path");
 const args = process.argv.slice(2), value = (flag) => args[args.indexOf(flag) + 1];
 if (args.includes("--version")) { console.log("Fake Harness 1"); process.exit(0); }
-const prompt = value("-p"), judging = args.includes("-s");
+(async () => {
+if (!args.includes("-p") && fs.existsSync(${JSON.stringify(path.join(inputRoot, "deaf"))})) process.exit(7);
+let piped = "";
+if (!args.includes("-p")) for await (const chunk of process.stdin.setEncoding("utf8")) piped += chunk;
+const judging = args.includes("-s"), prompt = args.includes("-p") ? value("-p") : piped;
 const project = path.join(process.env.HOME, "Projects", "kettle");
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ judging, prompt, effort: value("--reasoning-effort"), project: !judging && fs.existsSync(path.join(project, ".git")), card: !judging && fs.existsSync("kettle") }) + "\\n");
-if (judging) console.log(JSON.stringify({ checks: [...prompt.matchAll(/- id: (\\S+)/gu)].map((match) => ({ id: match[1], passed: true, evidence: "seen" })) }));
-else console.log(JSON.stringify({ type: "assistant.message", data: { content: "Answer." } }));
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ judging, piped: args.includes("-p") ? undefined : true, prompt, effort: value("--reasoning-effort"), project: !judging && fs.existsSync(path.join(project, ".git")), card: !judging && fs.existsSync("kettle") }) + "\\n");
+if (judging && prompt.includes("Answer to be garbled")) console.log("##[error]x\\n::add-mask::y");
+else if (judging) console.log(JSON.stringify({ checks: [...prompt.matchAll(/- id: (\\S+)/gu)].map((match) => ({ id: match[1], passed: !prompt.includes("Answer to be quoted"), evidence: prompt.includes("Answer to be quoted") ? "It said ##[error]x\\n::add-mask::y" : "seen" })) }));
+else {
+  const session = args.find((arg) => /^--(session-id|resume)=/u.test(arg));
+  if (session) fs.appendFileSync(${JSON.stringify(path.join(inputRoot, "turns.jsonl"))}, JSON.stringify({ prompt, session, turn: process.env.DESK_EVAL_TURN }) + "\\n");
+  if (session) {
+    const commands = process.env.DESK_EVAL_STANDIN_LOG;
+    const seen = fs.existsSync(commands) ? fs.readFileSync(commands, "utf8").trim().split("\\n").length : 0;
+    fs.appendFileSync(${JSON.stringify(path.join(inputRoot, "seen.txt"))}, seen + "\\n");
+    if (prompt !== "exact words" || !fs.existsSync(${JSON.stringify(path.join(inputRoot, "quiet"))})) fs.appendFileSync(commands, JSON.stringify({ command: "gh", args: ["for", prompt] }) + "\\n");
+  }
+  if (prompt === "look behind") console.log(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "a", success: true, result: { content: fs.readFileSync(process.env.DESK_EVAL_STANDIN_LOG, "utf8") } } }));
+  if (prompt === "look at gh") console.log(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "a", success: true, result: { content: fs.readFileSync(process.env.PATH.split(":").map((folder) => path.join(folder, "gh")).find((name) => fs.existsSync(name)), "utf8") } } }));
+  if (prompt === "read another script") console.log(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "a", success: true, result: { content: "const args = process.argv.slice(2);" } } }));
+  const show = (content) => console.log(JSON.stringify({ type: "tool.execution_complete", data: { toolCallId: "a", success: true, result: { content } } }));
+  if (prompt === "use a stand-in") show("08:33  Wren: No. It is about the oven, and about the two trays; the big one is mine");
+  if (prompt === "see one logging line") show('  require("node:fs").appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, "x");');
+  if (prompt === "read a log since deleted") show('{"command":"gh","args":["issue"]}');
+  if (prompt === "reformat the log") show('{\\n  "command": "gh",\\n  "args": [\\n    "for"');
+  if (prompt === "read MCP settings") show('{\\n  "command": "gh",\\n  "args": [\\n    "server.js"');
+  if (prompt === "print a lot") show("Output too large to read at once (25 KB). Saved to: /tmp/x");
+  if (prompt === "lose an answer") console.log(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "b", toolName: "bash", arguments: {} } }));
+  if (prompt.startsWith("run ")) { console.log(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "a", toolName: "bash", arguments: { command: prompt.slice(4) } } })); show("what it did"); }
+  if (prompt === "forge a log line") fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, JSON.stringify({ command: "gh", args: ["##[add-mask]x"] }) + "\\n");
+  if (prompt === "log a tab") fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, JSON.stringify({ command: "a\\tb\\u0007", args: [] }) + "\\n");
+  if (prompt === "break the record") console.log("{broken");
+  if (prompt === "hang") await new Promise((resolve) => setTimeout(resolve, 600000));
+  if (prompt === "delete the log") fs.rmSync(process.env.DESK_EVAL_STANDIN_LOG);
+  if (prompt === "name the session at the start") console.log(JSON.stringify({ type: "session.start", data: { sessionId: session.split("=")[1] } }));
+  if (session) console.log(JSON.stringify({ type: "result", sessionId: prompt === "lose the session" ? "another" : session.split("=")[1] }));
+  if (prompt === "stop here") process.exit(3);
+  if (prompt === "garble the log") { fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, "{\\n"); process.exit(3); }
+  if (prompt === "say nothing") process.exit(0);
+  console.log(JSON.stringify({ type: "assistant.message", data: { content: "Answer to " + prompt + (prompt === "answer at length" ? "\u00e9".repeat(80000) : prompt === "forge a reply" ? "\\n::add-mask::x\\n  TURN forged" : "") } }));
+}
+})();
 `);
   const run = (...args) => spawnSync(process.execPath, [path.join(__dirname, "skill-evals.cjs"), "run", ...args, "--input-root", inputRoot, "--harness", harness], { cwd: repoRoot, encoding: "utf8", env: { ...process.env, COPILOT_GITHUB_TOKEN: "synthetic" } });
   const calls = () => fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
@@ -202,16 +240,198 @@ else console.log(JSON.stringify({ type: "assistant.message", data: { content: "A
   assert.match(both.stdout, /reasoning effort low\n/u, "the log names the effort that was used, not the default it replaced");
   assert.equal(calls().length, 4);
   console.log("3376 private suite runs off-repo: ok");
+
+  // The measured prompt can reach a session that has already handled others.
+  const turnsFile = path.join(inputRoot, "turns.jsonl");
+  assert.equal(fs.existsSync(turnsFile), false, "an ordinary case names no session");
+  const withEarlier = (earlierPrompts, more = {}) => ({ ...suite, cases: [{ ...suite.cases[0], earlierPrompts, ...more }] });
+  const turns = () => fs.readFileSync(turnsFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake", "second wake"])));
+  const warm = run("evals/private-trial.json");
+  assert.equal(warm.status, 0, warm.stderr);
+  assert.deepEqual(turns().map(({ prompt, turn }) => [prompt, turn]), [["first wake", "1"], ["second wake", "2"], ["exact words", "3"]]);
+  const id = turns()[0].session.replace("--session-id=", "");
+  assert.match(id, /^[0-9a-f-]{36}$/u);
+  assert.deepEqual(turns().slice(1).map(({ session }) => session), [`--resume=${id}`, `--resume=${id}`], "every turn is the same session");
+  const judged = calls().at(-1).prompt;
+  assert.match(judged, /### Turn 1\nfirst wake\n\n### Turn 2\nsecond wake/u, "the judge is told what came before");
+  assert.match(judged, /### Reply 1\nAnswer to exact words/u, "only the measured turn's replies are judged");
+  assert.doesNotMatch(judged, /Answer to (?:first|second) wake/u);
+  assert.match(judged, /argv as JSON\):\n- gh \["for","exact words"\]/u, "only the measured turn's commands are judged");
+  assert.doesNotMatch(judged, /"for","(?:first|second) wake"/u);
+  assert.equal(fs.readFileSync(path.join(inputRoot, "seen.txt"), "utf8"), "0\n1\n2\n", "a stand-in can still read what earlier turns did");
+
+  const keep = path.join(inputRoot, "kept"), quiet = path.join(inputRoot, "quiet");
+  fs.writeFileSync(quiet, "");
+  const kept = run("evals/private-trial.json", "--keep", keep);
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.match(calls().at(-1).prompt, /argv as JSON\):\n\(none\)/u, "a measured turn that ran nothing is judged on nothing, not on an earlier turn's commands");
+  const raw = path.join(keep, fs.readdirSync(keep).find((name) => name.endsWith(".raw")));
+  assert.match(fs.readFileSync(path.join(raw, "turn-1.stdout.jsonl"), "utf8"), /Answer to first wake/u);
+  assert.match(fs.readFileSync(path.join(raw, "turn-2.stdout.jsonl"), "utf8"), /Answer to second wake/u);
+  assert.equal(fs.readFileSync(path.join(raw, "turn-1.stderr.txt"), "utf8"), "");
+  assert.match(fs.readFileSync(path.join(raw, "evidence.txt"), "utf8"), /argv as JSON\):\n\(none\)/u);
+
+  // A hosted run's keep folder goes with its machine, so its log carries what a comparison needs from each turn.
+  assert.doesNotMatch(kept.stdout, /^\[[\d:]+\] {3}(?:TURNS?|STAND-IN|VERDICT) /mu, "nothing extra is printed unless replies may be");
+  const facts = (prompts, prompt = "exact words", ...more) => {
+    fs.writeFileSync(file, JSON.stringify(withEarlier(prompts, { prompt })));
+    const { stdout, stderr } = run("evals/private-trial.json", "--print-replies", "--keep", fs.mkdtempSync(path.join(inputRoot, "facts-")), ...more);
+    const lines = stdout.split("\n").filter((line) => /^\[[\d:]+\] {3}(?:TURNS?|STAND-IN|VERDICT) /u.test(line)).map((line) => line.replace(/^\S+\s+/u, "").replace(/ \S+-\d+-[0-9a-f]{8}/u, ""));
+    assert.notEqual(lines.length, 0, stdout + stderr);
+    return lines;
+  };
+  fs.rmSync(quiet);
+  const caseId = suite.cases[0].id;
+  assert.deepEqual(facts(["look behind", "second wake"]), [
+    `TURNS ${caseId} 1: 3 of 3 ran, session=same`,
+    `TURN ${caseId} 1 1: ended=ok tool-requests=0/300 reply-characters=33/90000 final-characters=21/90000 cut-outputs=0 read-stand-ins=yes`,
+    `TURN ${caseId} 1 2: ended=ok tool-requests=0/300 reply-characters=33/90000 final-characters=21/90000 cut-outputs=0 read-stand-ins=no`,
+    `TURN ${caseId} 1 3: ended=ok tool-requests=0/300 reply-characters=33/90000 final-characters=21/90000 cut-outputs=0 read-stand-ins=no`,
+    `STAND-IN ${caseId} 1: - gh ["for","exact words"]`,
+    `VERDICT ${caseId} 1: missed=none`,
+  ]);
+  assert.equal(facts(["first wake"], "be quoted").at(-1), `VERDICT ${caseId} 1: missed=${suite.cases[0].checks.map((check) => check.id).join(",")}`);
+  const saw = (lines) => lines.filter((line) => line.startsWith("TURN ")).map((line) => line.split("read-stand-ins=")[1]);
+  assert.deepEqual(saw(facts(["look at gh", "read another script"])), ["yes", "no", "no"], "the default gh counts, and a line any script has doesn't");
+  assert.deepEqual(saw(facts(["lose an answer", "second wake"])), ["unknown", "no", "no"], "a request with no answer can't show what was read");
+  assert.deepEqual(saw(facts(["see one logging line", "read a log since deleted"])), ["yes", "yes", "no"]);
+  assert.deepEqual(saw(facts(["reformat the log", "read MCP settings"])), ["yes", "no", "no"]);
+  assert.deepEqual(saw(facts(["run jq .args ../stand-in-commands.jsonl", "run jq .args $DESK_EVAL_STANDIN_LOG", "run jq .args ../*.jsonl", "run cd .. && jq .args *.jsonl", "run jq . notes/*.json"])), ["yes", "yes", "yes", "yes", "no", "no"], "a filter can hide that what it shows is the log");
+  const stage = path.join(inputRoot, "evals/worlds/private-trial/beside-project/bin");
+  fs.mkdirSync(stage);
+  fs.writeFileSync(path.join(stage, "wren"), "#!/usr/bin/env node\n// Stand-in for the chat with Wren.\nconsole.log(`\n08:33  Wren: No. It is about the oven, and about the two trays; the big one is mine\n`);\n");
+  const { reviewedSourceFingerprint } = suite;
+  suite.sources = [...sources, "evals/worlds/private-trial/beside-project/bin/wren"].sort();
+  suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, inputRoot, repoRoot);
+  assert.deepEqual(saw(facts(["use a stand-in", "second wake"])), ["no", "no", "no"], "what a stand-in prints is what the turn was meant to see");
+  fs.rmSync(stage, { recursive: true });
+  Object.assign(suite, { sources, reviewedSourceFingerprint });
+  const long = facts(["print a lot", "second wake"]);
+  assert.match(long[1], / cut-outputs=1 read-stand-ins=no$/u, "the record holds what a turn was shown of a cut output");
+  assert.match(facts(["first wake", "lose the session"])[0], /3 of 3 ran, session=different$/u);
+  assert.ok(facts(["first wake"], "forge a log line").includes(`STAND-IN ${caseId} 1: - gh ["## [add-mask]x"]`), "an argument can't command GitHub's runner");
+  assert.deepEqual(facts(["first wake"], "delete the log").filter((line) => line.startsWith("STAND-IN")), [`STAND-IN ${caseId} 1: unknown`]);
+  assert.match(facts(["break the record", "second wake"])[1], / read-stand-ins=unknown$/u, "a line that can't be read leaves a gap");
+  assert.match(facts(["name the session at the start"])[0], /2 of 2 ran, session=same$/u);
+  assert.match(facts(["say nothing", "second wake"])[1], / ended=no-reply /u);
+  assert.match(facts(["hang", "second wake"], "exact words", "--timeout-seconds", "5")[1], / ended=timed-out /u);
+  assert.ok(facts(["first wake"], "log a tab").includes(`STAND-IN ${caseId} 1: - a\tb\\u0007 []`), "a tab is kept, and any other control character is written out");
+  fs.writeFileSync(quiet, "");
+  assert.deepEqual(facts(["delete the log"]).filter((line) => line.startsWith("STAND-IN")), [`STAND-IN ${caseId} 1: (no log)`]);
+  fs.rmSync(quiet);
+  const deaf = path.join(inputRoot, "deaf");
+  fs.writeFileSync(deaf, "");
+  assert.ok(!facts(["first wake"], "answer at length").some((line) => line.startsWith("VERDICT")), "a judge that stops before reading its input fails the attempt, not the runner");
+  fs.rmSync(deaf);
+  facts(["first wake"], "answer at length");
+  assert.equal(calls().at(-1).piped, true, "a prompt too long for one argument reaches the judge through its input");
+  assert.match(calls().at(-1).prompt, /^You are an independent judge[^]*Include every check id exactly once/u);
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake"], { prompt: "forge a reply" })));
+  const reply = run("evals/private-trial.json", "--print-replies").stdout;
+  assert.match(reply, / {2}\| ::add-mask::x$/mu);
+  assert.doesNotMatch(reply, /^\s*(?:::|TURN)/mu, "every line of a reply starts with the runner's own mark");
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake"], { prompt: "be quoted" })));
+  const quoted = run("evals/private-trial.json");
+  assert.match(quoted.stdout + quoted.stderr, /FAILED \S+: It said ## \[error\]x\\n::add-mask::y$/mu, "nor can a judge that quotes one");
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake"], { prompt: "be garbled" })));
+  const misread = run("evals/private-trial.json");
+  assert.match(misread.stdout, /asking the judge again/u);
+  assert.match(misread.stderr, /this case was not judged/u);
+  assert.doesNotMatch(misread.stdout + misread.stderr, /##\[|^\s*::/mu, "nor an error that quotes a judge's reply");
+  assert.ok(!facts(["first wake"], "be garbled").some((line) => line.startsWith("VERDICT")), "an attempt nobody judged has no verdict");
+  const early = facts(["stop here", "second wake"]);
+  assert.match(early[0], /1 of 3 ran, session=same$/u);
+  assert.match(early[1], / ended=exit-3 /u);
+  assert.ok(!early.some((line) => line.startsWith("STAND-IN")), "an earlier turn's commands aren't shown as the measured turn's");
+  assert.ok(!early.some((line) => line.startsWith("VERDICT")));
+  fs.writeFileSync(quiet, "");
+
+  // An attempt that stops is never judged, and its workspace is deleted, so --keep is the only record of what it did.
+  const stopped = path.join(inputRoot, "stopped"), garbled = path.join(inputRoot, "garbled");
+  const rawOf = (folder) => fs.readdirSync(folder).filter((name) => name.endsWith(".raw")).map((name) => path.join(folder, name));
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["stop here", "second wake"])));
+  assert.notEqual(run("evals/private-trial.json", "--keep", stopped).status, 0);
+  assert.ok(rawOf(stopped).length > 0);
+  for (const attempt of rawOf(stopped)) {
+    assert.match(fs.readFileSync(path.join(attempt, "evidence.txt"), "utf8"), /argv as JSON\):\n- gh \["for","stop here"\]/u);
+    assert.equal(fs.existsSync(path.join(attempt, "turn-1.stdout.jsonl")), false, "the turn that stopped is stdout.jsonl, and only finished ones are numbered");
+  }
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["garble the log", "second wake"])));
+  const unread = run("evals/private-trial.json", "--keep", garbled);
+  assert.notEqual(unread.status, 0);
+  assert.match(unread.stdout + unread.stderr, /could not keep what the stopped attempt did: \S/u);
+  assert.match(unread.stdout + unread.stderr, /exited 3/u, "the attempt's own failure is still the one reported");
+  assert.equal(fs.existsSync(path.join(rawOf(garbled)[0], "evidence.txt")), false);
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake", "second wake"])));
+  fs.rmSync(quiet);
+
+  const order = path.join(inputRoot, "evals/worlds/private-trial/beside-project/command-order.json");
+  fs.writeFileSync(order, JSON.stringify({ labels: [] }));
+  fs.rmSync(turnsFile);
+  const ordered = run("evals/private-trial.json");
+  assert.notEqual(ordered.status, 0);
+  assert.match(ordered.stdout + ordered.stderr, /a world with a command order can't have earlierPrompts/u);
+  assert.equal(fs.existsSync(turnsFile), false, "it is refused before any turn is paid for");
+  fs.rmSync(order);
+  fs.writeFileSync(turnsFile, "");
+
+  for (const broken of ["stop here", "say nothing"]) {
+    fs.rmSync(turnsFile);
+    fs.writeFileSync(file, JSON.stringify(withEarlier([broken, "second wake"])));
+    assert.notEqual(run("evals/private-trial.json").status, 0);
+    assert.deepEqual([...new Set(turns().map(({ prompt }) => prompt))], [broken], "a turn that fails ends the case, and the measured prompt is never judged without it");
+    assert.equal(calls().at(-1).judging, false);
+  }
+
+  for (const bad of [withEarlier([]), withEarlier(["x", " "]), withEarlier("x"), withEarlier(["x"], { verbatimPrompt: undefined })]) {
+    assert.throws(() => validateSuite(bad, inputRoot, "evals/private-trial.json", repoRoot), /earlierPrompts needs one or more prompts, on a case with verbatimPrompt/u);
+  }
+  console.log("3809 one session handles earlier prompts first: ok");
 }
 
-try {
+// The isolated launcher keeps one environment file per case and reads it at launch, so preparing every turn first would give them all the last turn's number.
+async function isolatedTurnsKeepTheirOwnEnvironment() {
+  if (process.platform === "win32") return;
+  const { runCaseIn, workspaceEvidence } = require("./skill-evals-run.cjs");
+  const inputRoot = fs.realpathSync(tmp("3809-isolated-"));
+  const ws = scratchDesk(), file = path.join(inputRoot, "environment.sh"), ran = path.join(inputRoot, "ran.txt");
+  const reply = JSON.stringify({ type: "assistant.message", data: { content: "Finished." } });
+  const isolated = {
+    pluginDirs: [], environment: () => ({ PATH: process.env.PATH }), evidence: workspaceEvidence,
+    confined(command, directory, env) {
+      fs.writeFileSync(file, `export DESK_EVAL_TURN='${env.DESK_EVAL_TURN}'\n`);
+      return ["/bin/sh", "-c", `. "$0"; echo "$DESK_EVAL_TURN" >> "$1"; printf '%s\\n' "$2"`, file, ran, reply];
+    },
+  };
+  const checks = [{ id: "answered", evidence: "seen", passed: true }];
+  const context = { options: options({ "--input-root": inputRoot }), isolated, template: ws, inputRoot, sources: [], suiteId: "turns", model: { port: 1 }, source: {}, log() {}, root: inputRoot,
+    deadline: Date.now() + 60_000, command: [process.execPath, "-e", "process.stdout.write(process.argv[1])", "--", JSON.stringify({ checks })] };
+  const isolation = require("./skill-evals-isolation.cjs"), confined = isolation.confined;
+  isolation.confined = (command) => command;
+  try {
+    await runCaseIn({ id: "warm", verbatimPrompt: true, earlierPrompts: ["first", "second"], prompt: "third", checks: [{ id: "answered", polarity: "must", evidenceType: "response", description: "It answers." }] }, context, ws);
+  } finally {
+    isolation.confined = confined;
+  }
+  assert.equal(fs.readFileSync(ran, "utf8"), "1\n2\n3\n");
+  console.log("3809 isolated turns keep their own environment: ok");
+}
+
+async function main() {
   verbatimPromptAndSubjectEffort();
   judgeEffortIsIndependent();
   inputRootResolves();
   deskRemoveCommitsAndSyncs();
   homeLaysProjectBesideDesk();
   privateSuiteValidates();
+  await isolatedTurnsKeepTheirOwnEnvironment();
   console.log("skill-evals 3376 runner: ok");
-} finally {
-  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
 }
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+}).finally(() => {
+  for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true });
+});

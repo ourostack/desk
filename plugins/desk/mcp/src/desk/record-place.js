@@ -72,6 +72,9 @@ function recordAddress(file, kind, part, occurrence) {
 }
 const prefix = (kind, address) => `.desk-place-${kind}-${address}-`
 
+/** Whether `file` is the place file of a log entry, by its name. */
+export const isLogPlace = file => /^\.desk-place-log-[0-9a-f]{64}-[0-9a-f-]{36}\.json$/u.test(path.basename(file))
+
 export function placeNames(file, kind, part = "", occurrence = 1) {
   const start = prefix(kind, recordAddress(file, kind, part, occurrence))
   return readdirSync(path.dirname(file)).filter(name => name.startsWith(start) && /^[0-9a-f-]{36}\.json$/u.test(name.slice(start.length)))
@@ -109,8 +112,15 @@ export function ensurePlace(file, { name, text }) {
   } catch {
     // Already there, or not writable. What is there now decides.
   }
+  return placeOnDisk(file, { name, text }) === "intact"
+}
+
+/** What is where the place file `made` belongs: `"intact"`, `"missing"`, or `"changed"` for anything but a plain file with exactly those bytes. */
+export function placeOnDisk(file, { name, text }) {
+  const target = path.join(path.dirname(file), name)
   const stat = lstatSync(target, { throwIfNoEntry: false })
-  return stat?.isFile() === true && stat.nlink === 1 && stat.size === Buffer.byteLength(text) && readFileSync(target, "utf8") === text
+  if (!stat) return "missing"
+  return stat.isFile() && stat.nlink === 1 && stat.size === Buffer.byteLength(text) && readFileSync(target, "utf8") === text ? "intact" : "changed"
 }
 
 function validPlace(row, record) {

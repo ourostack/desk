@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { mkdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
+import { compactStatus, replaceAfterMs } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { TOOL_INPUT_SCHEMAS } from "../../../../../plugins/desk/mcp/src/tool-schemas.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -337,4 +337,31 @@ test("a ready session whose background re-check is slow still reports ready", as
     assert.doesNotMatch(status.summary, /still starting/u)
   }
   await session.admission.idle()
+})
+
+test("startup recovery replaces retry advice after a minute in the same step", (t) => {
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ["Date"], now })
+  const status = (phase, ms) => compactStatus({
+    status: "admitting", state: "admitting",
+    admission: { starting: true, phase, phase_since: new Date(now - ms).toISOString() },
+  })
+  assert.match(status("resolving_inputs", 59999).fix, /retry it then/u)
+  for (const phase of ["resolving_inputs", "importing_runtime", "verifying_authority", "future_step"]) {
+    const slow = status(phase, 60000)
+    assert.match(slow.summary, /60 s so far.*stop waiting and restart it/u)
+    assert.match(slow.fix, /^Reconnect this session's Desk MCP server/u)
+    assert.match(slow.fix, /A refused call saved nothing.*Do not write the card's files by hand/u)
+    assert.doesNotMatch(slow.summary + slow.fix, /again in about|retry it then/u)
+  }
+  const proxied = (restarting) => compactStatus({
+    status: "admitting", state: "admitting",
+    admission: { starting: true, phase: "loading_runtime", phase_since: new Date(now - 90000).toISOString(), restarting },
+  })
+  assert.match(proxied(true).summary, /90 s so far.*Desk is restarting itself now/u)
+  assert.match(proxied(true).fix, /^Send any refused call again now.*nothing for you to restart.*A refused call saved nothing/u)
+  assert.match(proxied(false).fix, /retry it then/u, "a replacement waits longer before it is replaced")
+  assert.deepEqual([0, 1, 2, 3, 4, 40].map((stalls) => replaceAfterMs(stalls) / 60000), [1, 2, 4, 8, 8, 8])
+  assert.match(status("loading_runtime", 3000).summary, /loading Desk, 3 s so far/u)
+  assert.match(status("loading_runtime", -1000).summary, /0 s so far/u)
 })

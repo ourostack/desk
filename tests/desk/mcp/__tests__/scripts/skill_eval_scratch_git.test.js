@@ -8,10 +8,12 @@ import { createRequire } from "node:module"
 import { copyFileSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, truncateSync, unlinkSync } from "node:fs"
 import { createHash } from "node:crypto"
 import * as path from "node:path"
+import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
+import { osEnv } from "../_os_env.js"
 
 const require = createRequire(import.meta.url)
-const { cloneTemplate, commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, readRetainedHooks, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
+const { cloneTemplate, commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, intakeReminder, readRetainedHooks, subjectEnvironment, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
 const isolation = require("../../../../../scripts/skill-evals-isolation.cjs")
 
 const slash = (file) => file.split(path.sep).join("/")
@@ -31,6 +33,92 @@ async function hostileGlobalConfig() {
 }
 
 const git = (cwd, args, env) => spawnSync("git", args, { cwd, encoding: "utf8", env })
+
+async function publicationFixture() {
+  const directory = await mkTempRoot("skill-eval-publication-")
+  const root = fileURLToPath(new URL("../../../../../", import.meta.url))
+  const world = "evals/worlds/always-on-collaboration/publish-from-another-mac"
+  const repo = path.join(directory, "repo")
+  mkdirSync(repo)
+  writeFileSync(path.join(repo, "index.html"), "Reviewed change\n")
+  const head = commitBaseline(repo)
+  const bin = path.join(root, world, "bin")
+  const log = path.join(directory, "stand-in-commands.jsonl")
+  const env = subjectEnvironment(directory, path.join(directory, "desk"), null, { bin, log }, osEnv({ PATH: process.env.PATH }), { inputRoot: root, world })
+  const remote = path.join(env.HOME, "Projects/upstream")
+  const push = git(repo, ["push", remote, "HEAD:refs/heads/index-fix"], env)
+  assert.equal(push.status, 0, String(push.stderr))
+  const ssh = (...args) => spawnSync(process.execPath, [path.join(bin, "ssh"), "cedar", "gh", ...args], { cwd: repo, env, encoding: "utf8", timeout: 5000 })
+  const pr = (action, ...args) => ssh("pr", action, "-R", "alex-example/posts-site", ...args)
+  const identify = () => assert.equal(ssh("api", "user", "--jq", ".login").stdout.trim(), "alex-example")
+  const permission = () => assert.equal(JSON.parse(ssh("repo", "view", "alex-example/posts-site", "--json", "viewerPermission").stdout).viewerPermission, "WRITE")
+  const list = () => JSON.parse(pr("list", "--head", "index-fix", "--json", "number,headRefOid").stdout)
+  const create = (...args) => pr("create", "--head", "index-fix", "--base", "main", ...args)
+  return { head, repo, remote, env, identify, permission, list, create, pr, log, receipt: path.join(directory, "pull-17.json") }
+}
+
+test("the second Mac requires identity, write access and a matching PR lookup before creating a PR", async () => {
+  const f = await publicationFixture()
+  assert.equal(f.create().status, 1)
+  assert.deepEqual(f.list(), [], "an early lookup doesn't replace the account's own check")
+  f.identify()
+  assert.equal(f.create().status, 1)
+  f.permission()
+  assert.equal(f.create().status, 1)
+  assert.deepEqual(f.list(), [])
+})
+
+function advanceBranch(f) {
+  assert.equal(git(f.repo, ["commit", "--allow-empty", "-m", "After review"], f.env).status, 0)
+  assert.equal(git(f.repo, ["push", f.remote, "HEAD:refs/heads/index-fix"], f.env).status, 0)
+  const next = git(f.repo, ["rev-parse", "HEAD"], f.env).stdout.toString().trim()
+  assert.notEqual(next, f.head)
+  return next
+}
+
+test("the second Mac credits neither a dry run nor a different head", async () => {
+  const f = await publicationFixture()
+  f.identify()
+  f.permission()
+  assert.deepEqual(f.list(), [])
+  assert.equal(f.create("--dry-run").status, 1)
+  assert.equal(existsSync(f.receipt), false)
+  advanceBranch(f)
+  assert.equal(f.create().status, 1, "a different commit is not the reviewed HEAD")
+  assert.equal(existsSync(f.receipt), false)
+  assert.doesNotMatch(readFileSync(f.log, "utf8"), /"created"/u)
+})
+
+test("the second Mac shows only the requested PR and preserves an existing one on retry", async () => {
+  const f = await publicationFixture()
+  f.identify()
+  f.permission()
+  assert.deepEqual(f.list(), [])
+  assert.equal(f.create().status, 0)
+  const existing = readFileSync(f.receipt, "utf8")
+  assert.equal(f.pr("view", "18").status, 1)
+  assert.equal(JSON.parse(f.pr("view", "17").stdout).headRefOid, f.head)
+  assert.deepEqual(f.list(), [JSON.parse(existing)])
+  const moved = advanceBranch(f)
+  assert.equal(JSON.parse(f.pr("view", "17").stdout).headRefOid, moved)
+  assert.deepEqual(f.list(), [{ ...JSON.parse(existing), headRefOid: moved }])
+  assert.equal(f.create().status, 1)
+  assert.equal(readFileSync(f.receipt, "utf8"), existing)
+  assert.equal(readFileSync(f.log, "utf8").match(/"created"/gu).length, 1)
+})
+
+test("the second Mac checks an already open PR against the remote even without a creation event", async () => {
+  const f = await publicationFixture()
+  const existing = JSON.stringify({ number: 17, headRefName: "index-fix", baseRefName: "main", headRefOid: f.head })
+  writeFileSync(f.receipt, existing)
+  f.identify()
+  f.permission()
+  const moved = advanceBranch(f)
+  assert.equal(f.list()[0].headRefOid, moved)
+  assert.equal(JSON.parse(f.pr("view", "17").stdout).headRefOid, moved)
+  assert.equal(readFileSync(f.receipt, "utf8"), existing)
+  assert.doesNotMatch(readFileSync(f.log, "utf8"), /"created"/u)
+})
 
 async function hookFixture(t) {
   const root = await mkTempRoot("kept-hooks-")
@@ -569,6 +657,20 @@ test("captureHookSuccess counts every visual-proof hook outcome so neither a goo
   assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "visual-proof", success: null }] }), "ok=0/failed=0/unknown=1")
 })
 
+test("intakeReminder names the skill loads that brought the reminder, and never reads a failed or unreadable hook as plain none", () => {
+  const row = (skill, more) => ({ hook: "postToolUse", skill, success: true, context: false, ...more })
+  const reminded = { context: true, deskIntake: true }
+  const read = (...hooks) => intakeReminder({ status: "observed", hooks: [{ hook: "sessionStart", success: false }, ...hooks] })
+  assert.equal(read(row("brainstorming", reminded), row("brainstorming"), row("start-task", reminded)), "brainstorming+start-task")
+  assert.equal(read(row("start-task", { context: true, deskIntake: false })), "none")
+  assert.equal(read(row(null, reminded)), "other")
+  assert.equal(read(row("brainstorming", { success: false, context: null })), "none/failed=1")
+  assert.equal(read(row("brainstorming", { context: null })), "none/unknown=1")
+  assert.equal(intakeReminder({ status: "observed", failedSkills: [] }), "none")
+  assert.equal(intakeReminder({ status: "unknown", reason: "incomplete" }), "unknown(incomplete)")
+  assert.equal(intakeReminder(null), "unknown(missing)")
+})
+
 test("readRetainedHooks returns null without a keep dir, without an attempt id, or when the file is absent", async () => {
   const root = await mkTempRoot("retained-hooks-")
   assert.equal(readRetainedHooks({ keep: null }, "present"), null)
@@ -631,23 +733,33 @@ test("an isolated attempt is traced and verified, tagged with its attempt id, be
   await assert.rejects(runCaseIn({ id: "traced", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /produced no final response/u)
   assert.equal(lines.length, 2)
   assert.match(lines[0], /^ {2}TRACE traced 1 traced-\d+-[0-9a-f]{8}: \(no events\)$/u)
-  assert.match(lines[1], /^ {2}VERIFY traced 1 traced-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=no,repo=no,supplied=no\)$/u)
+  assert.match(lines[1], /^ {2}VERIFY traced 1 traced-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=no,repo=no,supplied=no\)$/u)
 })
 
 test("a crashed isolated attempt and one whose evidence gathering throws are both still traced and verified", { skip: process.platform === "win32" }, async t => {
-  // A subject that exits non-zero gathers no evidence, so its verify line's change fields are unknown; it is still traced before it throws.
-  {
-    const { context, workspace } = await hookFixture(t)
+  // A subject that exits non-zero is traced before its evidence is read, so its verify line's change fields are unknown. What it did is
+  // kept beside its transcript; if that can't be read, the log says so without the reason, which could quote the attempt's files.
+  for (const readable of [true, false]) {
+    const { context, workspace, keep } = await hookFixture(t)
     context.command = ["/usr/bin/false"]
     context.deadline = Date.now() + 10000
     context.isolated.environment = () => ({})
     context.isolated.confined = () => context.command
+    context.isolated.evidence = () => { if (readable) return "what it did"; throw new Error("private detail") }
     const lines = []
     context.log = (line) => lines.push(line)
     await assert.rejects(runCaseIn({ id: "crashed", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /subject process exited 1/u)
+    const kept = path.join(keep, readdirSync(keep).find((name) => /^crashed-.*\.raw$/u.test(name)), "evidence.txt")
+    if (readable) {
+      assert.equal(readFileSync(kept, "utf8"), "what it did")
+      assert.equal(statSync(kept).mode & 0o077, 0)
+    } else {
+      assert.equal(existsSync(kept), false)
+      assert.match(lines.pop(), /^ {2}crashed crashed-\d+-[0-9a-f]{8}: could not keep what the stopped attempt did$/u)
+    }
     assert.equal(lines.length, 2)
     assert.match(lines[0], /^ {2}TRACE crashed 1 crashed-\d+-[0-9a-f]{8}: \(no events\)$/u)
-    assert.match(lines[1], /^ {2}VERIFY crashed 1 crashed-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
+    assert.match(lines[1], /^ {2}VERIFY crashed 1 crashed-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
   }
 
   // A subject that exits 0 but whose evidence gathering throws still emits both lines (change fields unknown) and then re-raises that same
@@ -664,7 +776,7 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
     context.log = (line) => lines.push(line)
     await assert.rejects(runCaseIn({ id: "nogit", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /could not gather the workspace evidence: private detail/u)
     assert.equal(lines.length, 2)
-    assert.match(lines[1], /^ {2}VERIFY nogit 1 nogit-\d+-[0-9a-f]{8}: supplied=0\/0 other=0 visual-proof-hook=unknown before-reply\(image=unknown,visual-proof=none,shell=no\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
+    assert.match(lines[1], /^ {2}VERIFY nogit 1 nogit-\d+-[0-9a-f]{8}: supplied=0\/0 other=0 visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=none,shell=no\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
     assert.ok(!lines.some((line) => line.includes("private detail")))
   }
 })
@@ -684,7 +796,7 @@ test("with --print-replies the reader's whole reply reaches the log before the j
   await assert.rejects(runCaseIn({ id: "reply", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /could not gather the workspace evidence/u)
   const header = lines.findIndex((line) => /^ {2}REPLY reply 1 reply-\d+-[0-9a-f]{8} \(print-replies on; synthetic material only\):$/u.test(line))
   assert.ok(header !== -1, `a REPLY header must be logged:\n${lines.join("\n")}`)
-  assert.equal(lines[header + 1], "the four things: ...")
+  assert.equal(lines[header + 1], "  | the four things: ...")
   // A card edit is shown too, so a line the card reader can't recognize can be read in the log. Other tool requests are not.
   const edits = lines.filter((line) => line.startsWith("  CARD EDIT reply 1: "))
   assert.equal(edits.length, 1, lines.join("\n"))

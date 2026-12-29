@@ -384,7 +384,7 @@ export function readGitTimestampContext(deskRoot, candidatePaths = [], { spawnGi
   }
 
   const prefixRes = runGitSync(deskRoot, ["rev-parse", "--show-prefix"], spawnGit)
-  const prefix = prefixRes?.status === 0 ? String(prefixRes.stdout).trim() : ""
+  const prefix = prefixRes?.status === 0 ? String(prefixRes.stdout).replace(/\r?\n$/u, "") : ""
   const statusRes = runGitSync(deskRoot, statusArgs(candidatePaths), spawnGit)
   if (statusRes?.status !== 0) return EMPTY_GIT_CONTEXT
   return { head, commitTimes, dirty: parseGitDirtyPaths(statusRes.stdout, prefix) }
@@ -414,7 +414,7 @@ export async function readGitTimestampContextAsync(deskRoot, candidatePaths = []
   }
 
   const prefixRes = await runGitAsync(deskRoot, ["rev-parse", "--show-prefix"], execGit)
-  const prefix = prefixRes?.status === 0 ? String(prefixRes.stdout).trim() : ""
+  const prefix = prefixRes?.status === 0 ? String(prefixRes.stdout).replace(/\r?\n$/u, "") : ""
   const statusRes = await runGitAsync(deskRoot, statusArgs(person ? roots : candidatePaths), execGit)
   if (statusRes?.status !== 0) return EMPTY_GIT_CONTEXT
   return { head, commitTimes, dirty: parseGitDirtyPaths(statusRes.stdout, prefix) }

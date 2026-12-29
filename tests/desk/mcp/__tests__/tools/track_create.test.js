@@ -7,6 +7,7 @@ import * as path from "node:path"
 import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { track_create } from "../../../../../plugins/desk/mcp/src/tools/track.js"
+import { task_create } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { mkTempDeskRoot, readFront, exists } from "./_helpers.js"
 import { assertNextFirst, notCommitted } from "./_route_around.js"
 
@@ -310,4 +311,37 @@ test("track_create schedules a push exactly once after a successful, silent comm
   assert.equal(result.status, "created")
   assert.equal(result.commit, undefined, "no commit field on a normal, silent success")
   assert.deepEqual(calls, [{ root }])
+})
+
+for (const linked of [false, true]) test(`a track whose name starts with a space is committed${linked ? " and published from a worktree" : ""}, and so are its tasks`, async () => {
+  const outer = await mkTempDeskRoot()
+  const git = (cwd, ...args) => {
+    const run = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true })
+    assert.equal(run.status, 0, `git ${args.join(" ")}: ${run.stderr}`)
+    return run.stdout.trim()
+  }
+  const origin = path.join(outer, "origin.git")
+  const main = path.join(outer, "main")
+  await fs.mkdir(main)
+  await fs.mkdir(origin)
+  git(origin, "init", "-q", "--bare", "-b", "main")
+  git(main, "init", "-q", "-b", "main")
+  git(main, "config", "user.email", "test@example.com")
+  git(main, "config", "user.name", "Test")
+  await fs.writeFile(path.join(main, "README.md"), "A desk\n")
+  git(main, "add", ".")
+  git(main, "commit", "-qm", "Start")
+  git(main, "remote", "add", "origin", origin)
+  git(main, "push", "-q", "-u", "origin", "main")
+  git(main, "remote", "set-head", "origin", "main")
+  const root = linked ? path.join(outer, "linked") : main
+  if (linked) git(main, "worktree", "add", "-q", "-b", "feature", root)
+  const [where, commit] = linked ? [origin, "main"] : [main, "HEAD"]
+
+  const track = await track_create({ deskRoot: root, input: { slug: " spaced", title: "Spaced" }, schedulePush() {} })
+  assert.equal(track.commit?.status ?? "committed", "committed", JSON.stringify(track.commit))
+  assert.match(git(where, "show", `${commit}: spaced/track.md`), /title: Spaced/u)
+  const task = await task_create({ deskRoot: root, input: { track: " spaced", slug: "one", title: "One" }, schedulePush() {} })
+  assert.equal(task.commit?.status ?? "committed", "committed", JSON.stringify(task.commit))
+  assert.match(git(where, "show", `${commit}: spaced/one/task.md`), /title: One/u)
 })

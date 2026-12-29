@@ -10,6 +10,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileS
 import { removeTreeSync } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import { bootstrapPath } from "./_mcp_handshake.js"
+import { startFrontDoor } from "../../../../../plugins/desk/mcp/src/runtime/front-door.js"
 
 const require = createRequire(import.meta.url)
 const bootstrap = require(bootstrapPath)
@@ -19,7 +20,7 @@ const IDLE = 1000
 const GRACE = 5000
 const HOUR = 3600000
 
-function harness({ idleMs: idle = IDLE, failSpawnAt = [], watchesParent = true, ipc = false } = {}) {
+function harness({ idleMs: idle = IDLE, failSpawnAt = [], watchesParent = true, ipc = false, front } = {}) {
   const clock = { now: 0 }
   const timers = new Map()
   let nextTimer = 1
@@ -37,12 +38,13 @@ function harness({ idleMs: idle = IDLE, failSpawnAt = [], watchesParent = true, 
   let spawns = 0
 
   const launchTokens = []
-  function launchChild(token, binding) {
+  function launchChild(token, binding, stalls) {
     launchTokens.push(token)
     spawns += 1
     if (failSpawnAt.includes(spawns)) throw new Error(`spawn ${spawns} failed`)
     const child = new EventEmitter()
     child.binding = binding
+    child.stalls = stalls
     child.written = []
     child.ended = false
     child.killed = []
@@ -83,6 +85,7 @@ function harness({ idleMs: idle = IDLE, failSpawnAt = [], watchesParent = true, 
   }
 
   const proxy = createIdleProxy({
+    front,
     launchChild,
     stdin,
     stdout,
@@ -553,8 +556,9 @@ test("bootstrap.cjs runs the proxy when its own Node is the right one, index.js 
     ...base, stdin, stdout: new PassThrough(), stderr: { write() {} }, signals: new EventEmitter(),
     chdir: (next) => { directory = next },
     setTimer: () => 1, clearTimer() {}, exit() {}, kill() {},
-    spawn: (...call) => { spawns.push(call); return Object.assign(new EventEmitter(), { stdin: new EventEmitter(), stdout: new PassThrough(), kill() {} }) },
+    spawn: (...call) => { spawns.push(call); return Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill() {} }) },
   })
+  stdin.write(`${JSON.stringify(INIT)}\n${JSON.stringify(CALL(2))}\n`)
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(spawns.length, 1)
   assert.notEqual(directory, process.cwd(), "the proxy must release the host's working folder")
@@ -575,6 +579,7 @@ test("bootstrap.cjs runs the proxy when its own Node is the right one, index.js 
     signals: new EventEmitter(), exit() {}, kill() {}, setTimer: () => 1, clearTimer() {},
     spawn: () => { throw new Error("EACCES") },
   })
+  failingInput.write(`${JSON.stringify(INIT)}\n${JSON.stringify(CALL(2))}\n`)
   await new Promise((resolve) => setImmediate(resolve))
   failingInput.end()
   await new Promise((resolve) => setImmediate(resolve))
@@ -794,6 +799,38 @@ test("the next child gets only the authenticated desk binding, even with no decl
   assert.ok(h.sent.every(line => !line.includes("original")))
 })
 
+test("a server stuck starting is replaced once its calls are answered, and a call sent meanwhile goes only to the next one (#4199)", async () => {
+  const h = harness({ ipc: true })
+  await handshaken(h)
+  const first = h.last()
+  first.hello()
+  await h.host(CALL(2))
+  await h.host(CALL(3))
+  first.ipc("stalled", {}, "wrong-token")
+  first.ipc("stalled")
+  answer(first, 2)
+  await h.flush()
+  assert.equal(ipcOps(first, "snapshot").length, 0, "a call is still waiting for its answer")
+  answer(first, 3)
+  await h.flush()
+  const [asked] = ipcOps(first, "snapshot")
+  first.ipc("snapshot-result", { id: asked.id, snapshot: SNAPSHOT })
+  first.ipc("stalled")
+  assert.equal(first.ended, true)
+  await h.host(CALL(4))
+  assert.equal(delivered(first, CALL(4)), 0)
+  first.leave(0)
+  await h.flush()
+  const next = h.last()
+  next.say({ jsonrpc: "2.0", id: RESUME, result: {} })
+  next.hello()
+  next.ipc("restore-result", { id: ipcOps(next, "restore")[0].id, outcome: "restored" })
+  await h.flush()
+  assert.equal(delivered(next, CALL(4)), 1)
+  assert.deepEqual(h.children.map((child) => child.stalls), [0, 1])
+  assert.equal(h.sees().filter((message) => message.error).length, 0)
+})
+
 test("each server gets its own private token, and nothing of the handoff reaches the host's stream", async () => {
   const h = harness({ ipc: true })
   const first = await idleWithFocus(h)
@@ -837,6 +874,112 @@ test("an idle stop keeps the server's stdin open until its focus arrives, then e
   assert.deepEqual(silent.last().killed, [])
   await silent.advance(1)
   assert.deepEqual(silent.last().killed, ["SIGKILL"], "killed 5000 ms after the stop began, not 5000 ms after the stdin closed")
+  await resumedAfter(silent, silent.last())
+  assert.match(silent.stderr.join(""), /snapshot_unavailable: no answer before the server left/u)
+})
+
+test("a focus that arrives after the server's stdin was closed, or just after its exit, still reaches the next server (#4115)", async () => {
+  for (const when of ["before it leaves", "with its exit"]) {
+    const h = harness({ ipc: true })
+    const busy = await idleWithFocus(h, null)
+    await h.advance(when === "before it leaves" ? TOTAL - 1 : WINDOW)
+    assert.equal(busy.ended, true)
+    if (when === "with its exit") busy.leave(0)
+    busy.ipc("snapshot-result", { id: ipcOps(busy, "snapshot")[0].id, snapshot: SNAPSHOT })
+    busy.emit("disconnect")
+    const next = await resumedAfter(h, busy)
+    next.hello()
+    await h.flush()
+    assert.deepEqual(ipcOps(next, "restore")[0].snapshot, SNAPSHOT, when)
+    assert.doesNotMatch(h.stderr.join(""), /snapshot_unavailable/u, when)
+  }
+})
+
+test("a host that leaves while the server is being asked for its focus ends both, and no lost focus is reported", async () => {
+  for (const channel of ["closes before the exit", "closes after the exit", "is never seen to close"]) {
+    const h = harness({ ipc: true })
+    const asked = await idleWithFocus(h, null)
+    h.stdin.end()
+    await h.flush()
+    assert.equal(asked.ended, true, channel)
+    if (channel === "closes before the exit") asked.emit("disconnect")
+    asked.leave(0)
+    if (channel === "closes after the exit") asked.emit("disconnect")
+    await h.flush()
+    assert.deepEqual(h.exits, [0], channel)
+    assert.doesNotMatch(h.stderr.join(""), /snapshot_unavailable/u, channel)
+  }
+})
+
+test("a signal or the end of the host's stream just after an unanswered server left ends the proxy (#4115)", async () => {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    const h = harness({ ipc: true })
+    const gone = await idleWithFocus(h, null)
+    gone.leave(0)
+    h.signals.emit(signal)
+    assert.deepEqual(h.kills, [signal])
+    assert.deepEqual(gone.killed, [])
+  }
+  const asked = harness({ ipc: true })
+  const running = await idleWithFocus(asked, null)
+  asked.signals.emit("SIGTERM")
+  assert.deepEqual(running.killed, ["SIGTERM"], "a server still running gets the signal")
+  assert.deepEqual(asked.kills, [])
+
+  const h = harness({ ipc: true })
+  const gone = await idleWithFocus(h, null)
+  gone.leave(1)
+  h.stdin.emit("end")
+  await h.flush()
+  assert.deepEqual(h.exits, [0])
+  assert.doesNotMatch(h.stderr.join(""), /snapshot_unavailable/u)
+})
+
+test("a signal during an idle stop reaches the server, then ends the proxy without starting another", async () => {
+  for (const focus of ["answered", "unanswered"]) {
+    for (const waiting of [false, true]) {
+      for (const [code, signal, exit] of [[null, "SIGTERM", 1], [0, null, 0]]) {
+        const h = harness({ ipc: true })
+        const old = focus === "answered" ? await idleWithFocus(h) : await idleWithFocus(h, null)
+        if (waiting) await h.host(CALL(3))
+        h.signals.emit("SIGTERM")
+        assert.deepEqual(old.killed, ["SIGTERM"])
+        assert.deepEqual(h.exits, [])
+        old.leave(code, signal)
+        await h.flush()
+        const name = `${focus}, ${waiting ? "a call waiting" : "nothing waiting"}, exit ${exit}`
+        assert.deepEqual(h.exits, [exit], name)
+        assert.equal(h.children.length, 1, name)
+        assert.doesNotMatch(h.stderr.join(""), /snapshot_unavailable/u, name)
+      }
+    }
+  }
+})
+
+test("a channel that closed before the idle stop is named in the log, and the next server is told the focus is unknown (#4115)", async () => {
+  for (const [name, calls, hostLeft, reports] of [["served a call", true, false, true], ["served none", false, false, false], ["host left", true, true, false]]) {
+    const h = harness({ ipc: true })
+    await handshaken(h)
+    const old = h.last()
+    old.hello()
+    if (calls) {
+      await h.host(CALL(2))
+      answer(old, 2)
+      await h.flush()
+    }
+    old.emit("disconnect")
+    if (hostLeft) {
+      h.stdin.end()
+      await h.flush()
+    } else await h.advance(IDLE)
+    assert.equal(old.ended, true, name)
+    assert.equal(h.stderr.join("").includes("snapshot_unavailable: the channel closed\n"), reports, name)
+    if (hostLeft) continue
+    const next = await resumedAfter(h, old)
+    next.hello()
+    await h.flush()
+    assert.deepEqual(ipcOps(next, "restore").map((message) => message.unknown), reports ? ["snapshot_unavailable"] : [], name)
+  }
 })
 
 test("a supporting server's idle stop taken after the host's stream ended, or from a server with no private channel, keeps nothing and waits for nothing", async () => {
@@ -1244,6 +1387,8 @@ test("a snapshot that cannot be asked for or read leaves the focus unknown after
     next.hello()
     await h.flush()
     assert.equal(ipcOps(next, "restore")[0].unknown, "snapshot_unavailable", fail)
+    const why = { sendFails: "the request could not be sent", sendThrows: "the request could not be sent", disconnect: "the channel closed", malformed: "the answer could not be read" }
+    assert.ok(h.stderr.join("").includes(`snapshot_unavailable: ${why[fail]}\n`), fail)
   }
   const h = harness({ ipc: true })
   await handshaken(h)
@@ -1805,7 +1950,8 @@ test("a broken selected Node falls back to the compatible current Node on sync t
 
 test("chosen.current async spawn error and repeated pre-handshake crashes degrade cleanly to bootstrap_failed instead of hanging or dropping tools (#2446)", async () => {
   const current = { path: process.execPath, version: process.version, abi: process.versions.modules }
-  const base = { env: { PATH: "", HOME: "/nonexistent", DESK_NODE_SYSTEM_PREFIX: "/nonexistent-prefix" }, args: [], current, mcpRoot: path.dirname(bootstrapPath) }
+  // A hosted Desk is the one whose first server still answers the handshake itself.
+  const base = { env: { DESK_HOSTED: "1", PATH: "", HOME: "/nonexistent", DESK_NODE_SYSTEM_PREFIX: "/nonexistent-prefix" }, args: [], current, mcpRoot: path.dirname(bootstrapPath) }
 
   // 1. Async spawn error when chosen.current is true must hand off to degraded:bootstrap_failed with buffered lines.
   const spawnIn = new PassThrough()
@@ -1963,6 +2109,270 @@ test("chosen.current async spawn error and repeated pre-handshake crashes degrad
   postChildren[2].emit("exit", 3, null)
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(postExits, [3])
+})
+
+// ---- the host is answered before any server is up ----
+
+const FRONT = { version: "3.2.1", tools: [{ name: "desk_status" }] }
+const turn = () => new Promise((resolve) => setImmediate(resolve))
+const RESUMED = { jsonrpc: "2.0", id: "desk-idle-proxy-resume", result: {} }
+const LISTED = (tools) => ({ jsonrpc: "2.0", id: "desk-idle-proxy-list", result: { tools } })
+
+test("the proxy answers the handshake and the tool list itself, then starts the first server through the replayed handshake and lists its tools so admission starts", async () => {
+  const h = harness({ front: FRONT })
+  h.proxy.begin()
+  await h.host(INIT)
+  await h.host(INITIALIZED)
+  await h.host({ jsonrpc: "2.0", id: 9, method: "ping" })
+  await h.host(TOOLS_LIST(2))
+  assert.equal(h.children.length, 0, "the host is answered before a server is started")
+  assert.deepEqual(h.sees().map((message) => [message.id, message.result.serverInfo?.version ?? message.result.tools]), [[1, "3.2.1"], [9, undefined], [2, FRONT.tools]])
+  await h.advance(0)
+  assert.equal(h.children.length, 1)
+  await h.host(CALL(3))
+  assert.deepEqual(h.last().written, [{ ...INIT, id: RESUMED.id }])
+  h.last().say(RESUMED)
+  await h.flush()
+  assert.deepEqual(h.last().written.slice(1), [INITIALIZED, { jsonrpc: "2.0", id: "desk-idle-proxy-list", method: "tools/list" }, CALL(3)])
+  h.last().say(LISTED([{ name: "desk_status" }, { name: "a_newer_tool" }]))
+  h.last().say({ jsonrpc: "2.0", id: 3, result: {} })
+  await h.flush()
+  assert.deepEqual(h.sees().slice(3), [{ jsonrpc: "2.0", method: "notifications/tools/list_changed" }, { jsonrpc: "2.0", id: 3, result: {} }])
+  await h.host(TOOLS_LIST(4))
+  assert.deepEqual(h.last().written.at(-1), TOOLS_LIST(4), "a running server answers for itself")
+
+  const quiet = harness({ front: FRONT })
+  quiet.proxy.begin()
+  await quiet.host(INIT)
+  await quiet.advance(10000)
+  assert.equal(quiet.children.length, 1, "a host that asks for nothing still gets its server")
+  quiet.last().say(RESUMED)
+  await quiet.flush()
+  quiet.last().say(LISTED([{ name: "a_newer_tool" }]))
+  await quiet.flush()
+  assert.deepEqual(quiet.sees().map((message) => message.id), [1], "a host that has not finished its handshake is sent no notification")
+
+  const late = harness({ front: FRONT })
+  late.proxy.begin()
+  await late.host(INIT)
+  await late.host(CALL(2))
+  await late.host(INITIALIZED)
+  await late.host(TOOLS_LIST(3))
+  assert.deepEqual(late.sees().map((message) => message.id), [1, 3], "a host that calls first still gets its list while the server starts")
+  late.last().say(RESUMED)
+  await late.flush()
+  assert.deepEqual(late.last().written.slice(1).map((message) => message.method), ["notifications/initialized", "tools/list", "tools/call"])
+  await late.advance(HOUR)
+  assert.equal(late.children.length, 1)
+
+  const pinged = harness({ front: FRONT })
+  pinged.proxy.begin()
+  await pinged.host({ jsonrpc: "2.0", id: 0, method: "ping" })
+  await pinged.host(INIT)
+  assert.deepEqual(pinged.last().written.map((message) => message.id), [0, 1], "a host that opens with anything else gets every answer from the server")
+})
+
+test("a tool list asked for after an idle stop is answered at once from the last one given, and the server that starts confirms it", async () => {
+  const TOOLS = [{ name: "desk_status" }]
+  const CHECK = { jsonrpc: "2.0", id: "desk-idle-proxy-list", method: "tools/list" }
+  const idled = async () => {
+    const h = harness()
+    await handshaken(h)
+    await h.host(TOOLS_LIST(2))
+    h.last().say({ jsonrpc: "2.0", id: 2, result: { tools: TOOLS } })
+    await h.flush()
+    await h.advance(IDLE)
+    h.sent.length = 0
+    return h
+  }
+
+  const h = await idled()
+  h.last().leave()
+  await h.host(TOOLS_LIST(3))
+  assert.deepEqual(h.sees(), [{ jsonrpc: "2.0", id: 3, result: { tools: TOOLS } }], "answered before the new server says anything")
+  assert.equal(h.children.length, 2)
+  await h.host(TOOLS_LIST(4))
+  await h.host(CALL(5))
+  h.last().say(RESUMED)
+  await h.flush()
+  assert.deepEqual(h.last().written.slice(1), [INITIALIZED, CHECK, CALL(5)], "the server is asked once, before the calls that waited")
+  h.last().say(LISTED(TOOLS))
+  await h.flush()
+  assert.deepEqual(h.sees().map((message) => message.id), [3, 4], "an unchanged list is not announced")
+
+  await h.advance(HOUR)
+  h.last().leave()
+  await h.host(TOOLS_LIST(6))
+  h.last().say(RESUMED)
+  await h.flush()
+  h.last().say(LISTED([{ name: "a_newer_tool" }]))
+  await h.flush()
+  assert.deepEqual(h.sees().at(-1), { jsonrpc: "2.0", method: "notifications/tools/list_changed" })
+
+  const stopping = await idled()
+  await stopping.host(TOOLS_LIST(3))
+  assert.deepEqual(stopping.sees().map((message) => message.id), [3], "answered while the old server is still ending")
+  stopping.last().leave()
+  assert.equal(stopping.children.length, 2)
+  stopping.last().say(RESUMED)
+  await stopping.flush()
+  assert.deepEqual(stopping.last().written.at(-1), CHECK)
+  stopping.last().leave(1)
+  assert.equal(stopping.children.length, 3, "a server that crashes before it confirms the list is replaced")
+  stopping.last().say(RESUMED)
+  await stopping.flush()
+  assert.deepEqual(stopping.last().written.at(-1), CHECK)
+  await stopping.advance(IDLE)
+  stopping.last().leave()
+  assert.equal(stopping.children.length, 3, "no server is started only to confirm the list")
+  await stopping.host(CALL(4))
+  stopping.last().say(RESUMED)
+  await stopping.flush()
+  assert.deepEqual(stopping.last().written.slice(1), [INITIALIZED, CHECK, CALL(4)], "a server stopped before it confirmed the list leaves that to the next one")
+  assert.deepEqual(stopping.sees().map((message) => message.id), [3], "the host never sees the proxy's own request")
+})
+
+test("a host that opens with server/discover, as Copilot does, is refused at once with the server's own answer and still gets its handshake before a server starts", async () => {
+  const h = harness({ front: FRONT })
+  h.proxy.begin()
+  const DISCOVER = { jsonrpc: "2.0", id: 0, method: "server/discover", params: {} }
+  await h.host(DISCOVER)
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const door = startFrontDoor({ callTool: () => ({}), input, output })
+  input.end(`${JSON.stringify(DISCOVER)}\n`)
+  await door.closed
+  assert.deepEqual(h.sees(), [JSON.parse(output.read().toString("utf8"))])
+  await h.host(INIT)
+  await h.host(INITIALIZED)
+  await h.host(TOOLS_LIST(2))
+  assert.deepEqual(h.sees().slice(1).map((message) => [message.id, message.result.serverInfo?.version ?? message.result.tools]), [[1, "3.2.1"], [2, FRONT.tools]])
+  assert.equal(h.children.length, 0)
+})
+
+test("a host that sends its calls and closes the stream before the first server is ready still gets them answered, and one whose server never gets ready is not left running", async () => {
+  for (const ready of [true, false]) {
+    const h = harness({ front: FRONT })
+    h.proxy.begin()
+    await h.host(INIT)
+    h.stdin.end(`${JSON.stringify(CALL(2))}\n`)
+    await h.flush()
+    assert.equal(h.last().ended, false)
+    if (ready) {
+      h.last().say(RESUMED)
+      await h.flush()
+      assert.deepEqual(h.last().written.at(-1), CALL(2))
+    } else await h.advance(GRACE)
+    assert.equal(h.last().ended, true)
+    await h.advance(GRACE)
+    assert.deepEqual(h.last().killed, ["SIGKILL"])
+  }
+})
+
+function answeredFirst(options) {
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  const chunks = []
+  const children = []
+  const spawns = []
+  const exits = []
+  let time = 0
+  stdout.on("data", (chunk) => chunks.push(chunk.toString("utf8")))
+  const done = bootstrap.run({
+    env: { PATH: "", HOME: "/nonexistent", DESK_NODE_SYSTEM_PREFIX: "/nonexistent-prefix" },
+    current: { path: process.execPath, version: process.version, abi: process.versions.modules },
+    mcpRoot: path.dirname(bootstrapPath),
+    args: [], stdin, stdout, stderr: { write() {} }, signals: new EventEmitter(),
+    now: () => time, setTimer: () => 1, clearTimer() {}, exit: (code) => exits.push(code), kill() {},
+    spawn: (node, argv) => {
+      const child = Object.assign(new EventEmitter(), { pid: 900 + children.length, stdin: Object.assign(new EventEmitter(), { write() {}, end() {} }), stdout: new PassThrough(), kill() {} })
+      spawns.push([node, argv[1]])
+      children.push(child)
+      return child
+    },
+    ...options,
+  })
+  return {
+    stdin, done, children, spawns, exits,
+    pass: (ms) => { time += ms },
+    replies: () => chunks.join("").split("\n").filter(Boolean).map((line) => JSON.parse(line)),
+  }
+}
+
+const stateOf = (reply) => JSON.parse(reply.result.content[0].text).state
+
+test("once the host has been answered, a first server that cannot start gives every call the degraded answer once, however slowly it fails", async () => {
+  const crashing = answeredFirst()
+  crashing.stdin.write(`${JSON.stringify(INIT)}\n${JSON.stringify(INITIALIZED)}\n${JSON.stringify(TOOLS_LIST(2))}\n${JSON.stringify(CALL(3))}\n`)
+  await turn()
+  for (const child of [0, 1, 2]) {
+    crashing.pass(60000)
+    crashing.children[child].emit("exit", 1, null)
+    await turn()
+  }
+  crashing.stdin.end(`${JSON.stringify(CALL(4))}\n`)
+  await crashing.done
+  assert.deepEqual(crashing.replies().map((reply) => reply.id), [1, 2, 3, 4])
+  assert.deepEqual(crashing.replies().slice(2).map(stateOf), ["degraded:bootstrap_failed", "degraded:bootstrap_failed"])
+  assert.deepEqual(crashing.exits, [])
+
+  // The calls arrive in one read, so the first one's failed spawn must not lose or repeat the second.
+  const unspawnable = answeredFirst({ spawn: () => { throw new Error("spawn EAGAIN") } })
+  unspawnable.stdin.write(`${JSON.stringify(INIT)}\n${JSON.stringify(CALL(2))}\n${JSON.stringify(CALL(3))}\n`)
+  await turn()
+  unspawnable.stdin.end()
+  await unspawnable.done
+  assert.deepEqual(unspawnable.replies().map((reply) => reply.id), [1, 2, 3])
+  assert.deepEqual(unspawnable.replies().slice(1).map(stateOf), ["degraded:bootstrap_failed", "degraded:bootstrap_failed"])
+
+  // A hosted Desk leaves the handshake to its server, so this failure comes before any answer.
+  const hosted = answeredFirst({ env: { DESK_HOSTED: "1", PATH: "", HOME: "/nonexistent", DESK_NODE_SYSTEM_PREFIX: "/nonexistent-prefix" }, spawn: () => { throw new Error("spawn EAGAIN") } })
+  hosted.stdin.end(`${JSON.stringify(INIT)}\n${JSON.stringify(CALL(2))}\n`)
+  await hosted.done
+  assert.deepEqual(hosted.replies().map((reply) => reply.id), [1, 2])
+  assert.equal(stateOf(hosted.replies()[1]), "degraded:bootstrap_failed")
+})
+
+test("a Desk whose version cannot be read still answers the handshake", async () => {
+  const run = answeredFirst({ env: { DESK_PLUGIN_ROOT: "/nonexistent", PATH: "", HOME: "/nonexistent", DESK_NODE_SYSTEM_PREFIX: "/nonexistent-prefix" } })
+  run.stdin.write(`${JSON.stringify(INIT)}\n`)
+  await turn()
+  assert.equal(run.replies()[0].result.serverInfo.version, "0.0.0")
+  assert.equal(run.children.length, 0)
+})
+
+test("the host is answered before the search for a Node runs one, and the older copy and the fallback Node are still tried afterwards", async () => {
+  const s = sessions({ own: { version: "3.2.1022", abis: ["any"] }, newer: { version: "3.2.1023", abis: ["any"], package: { engines: { node: ">=24" } } } })
+  writeFileSync(path.join(s.mcp("own"), "desk-catalog.json"), JSON.stringify({ tools: FRONT.tools }))
+  const bin = path.join(s.scanRoot, "bin")
+  mkdirSync(bin, { recursive: true })
+  const fake24 = path.join(bin, process.platform === "win32" ? "node.exe" : "node")
+  writeFileSync(fake24, "")
+  if (process.platform !== "win32") chmodSync(fake24, 0o755)
+  let probes = 0
+  const run = answeredFirst({
+    mcpRoot: s.mcp("own"),
+    scanRoot: s.scanRoot,
+    env: { PATH: bin, HOME: "/nonexistent", DESK_NODE_SYSTEM_PREFIX: "/nonexistent-prefix" },
+    current: { path: "/current-22", version: "v22.18.0", abi: "127" },
+    probe: () => { probes += 1; return { version: "24.5.0", abi: "137" } },
+  })
+  run.stdin.write(`${JSON.stringify(INIT)}\n${JSON.stringify(TOOLS_LIST(2))}\n`)
+  await turn()
+  assert.equal(probes, 0)
+  assert.equal(run.replies()[0].result.serverInfo.version, "3.2.1022")
+  assert.deepEqual(run.replies()[1].result.tools, FRONT.tools)
+  run.stdin.write(`${JSON.stringify(CALL(3))}\n`)
+  await turn()
+  assert.ok(probes > 0)
+  run.children[0].emit("exit", 1, null)
+  run.children[1].emit("exit", 1, null)
+  assert.deepEqual(run.spawns, [
+    [fake24, path.join(s.mcp("newer"), "index.js")],
+    [fake24, path.join(s.mcp("own"), "index.js")],
+    ["/current-22", path.join(s.mcp("own"), "index.js")],
+  ])
+  removeTreeSync(s.scanRoot)
 })
 
 function isolatedNativeEnv(root) {

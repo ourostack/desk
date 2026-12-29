@@ -9,6 +9,7 @@ import { rmSync } from "node:fs"
 import * as path from "node:path"
 import { isGitRepository, hasUnstagedWork, headHoldsStaged, keepsUnstagedWork, indexLockHeld, stagePaths, commitPaths, yieldsGitLock } from "../util/git-stage.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { changedNames, readsWorktreeNames } from "../util/read-only-git.js"
 import { commitFailure, commitRoute } from "../util/route-around.js"
 import { chatPlace, savePlace } from "../desk/record-place.js"
 import { pendingImprovementPlace, queuePlace } from "../runtime/improvement-places.js"
@@ -44,7 +45,7 @@ export function stageAndCommitFiles(dir, names, message, spawnGit, deskRoot = di
   const committed = staged.ok ? commitPaths(dir, names, message, spawnGit) : staged
   if (committed.ok || committed.inHead || ((staged.ok || !hasUnstagedWork(dir, names, spawnGit)) && headHoldsStaged(dir, names, spawnGit))) return undefined
   if (staged.ok) return commitFailure({ root: dir, paths: names, message, committed, deskRoot })
-  return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: names, message, readback: "absent", deskRoot }) }
+  return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: names, message, readback: "absent", deskRoot, reason: staged.stderr }) }
 }
 
 /** The fixed commit message for a card: `improvement: <verb> <card file name>`; never any title text. `verb` is a short lowercase word. */
@@ -57,15 +58,15 @@ const posix = (rel) => rel.split(path.sep).join("/")
 const CARD_NAME = /^[a-z_]+--[0-9a-f]{12}\.md$/u
 const SET_ASIDE_NAME = /^[^/]+\.[0-9a-f]{6}$/u
 
-function git(spawnGit, root, args) {
-  return spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS })
+function git(spawnGit, root, args, env = process.env) {
+  return spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env })
 }
 
 // The files under `folder` that hold unstaged or staged changes or are untracked; null when Git cannot say.
 function dirtyUnder(spawnGit, root, folder) {
   const found = []
   for (const args of [["diff", "--name-only", "-z", "--relative", "--", folder], ["diff", "--cached", "--name-only", "-z", "--relative", "--", folder], ["ls-files", "--others", "--exclude-standard", "-z", "--", folder]]) {
-    const run = git(spawnGit, root, args)
+    const run = readsWorktreeNames(args) ? changedNames(args, (read, env) => git(spawnGit, root, read, env)) : git(spawnGit, root, args)
     if (run.status !== 0) return null
     for (const name of run.stdout.split("\0")) if (name !== "" && !found.includes(name)) found.push(name)
   }

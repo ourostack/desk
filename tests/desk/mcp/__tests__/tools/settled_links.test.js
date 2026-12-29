@@ -3,8 +3,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
+import { EventEmitter } from "node:events"
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
+import { stopsWith } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
 import { linksIn, settledLinks, stepRuns } from "../../../../../plugins/desk/mcp/src/tools/settled-links.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -406,6 +408,45 @@ test("a card edit says that a finished check is an earlier answer", async () => 
   assert.match(first.report_as, /a GitHub Actions check has finished\.$/u)
   const second = await task_update({ deskRoot, input: { ...input, note: "Checked it again" }, gh })
   assert.match(second.report_as, /had finished at \d{4}-.*GitHub hasn't answered since\.$/u)
+})
+
+test("a background command stops with its process, and a signal is passed on only when nobody else listens for it", () => {
+  const host = Object.assign(new EventEmitter(), { pid: 7, sent: [], kill(pid, signal) { this.sent.push([pid, signal]) } })
+  const child = () => Object.assign(new EventEmitter(), { killed: [], kill(signal) { this.killed.push(signal) } })
+  const listening = () => ["exit", "SIGTERM", "SIGINT", "SIGHUP"].map((name) => host.listenerCount(name)).join("")
+  const stopWith = stopsWith(host)
+  const [done, failed] = [child(), child()]
+  stopWith(done)
+  stopWith(failed)
+  assert.equal(listening(), "1111")
+  done.emit("close")
+  assert.equal(listening(), "1111", "one still runs")
+  failed.emit("error", new Error("gone"))
+  assert.equal(listening(), "0000")
+
+  const told = child()
+  stopWith(told)
+  host.emit("SIGTERM", "SIGTERM")
+  assert.deepEqual([told.killed, host.sent, listening()], [["SIGKILL"], [[7, "SIGTERM"]], "0000"])
+
+  const ours = child()
+  stopWith(ours)
+  host.once("SIGINT", () => {})
+  host.on("SIGHUP", () => {})
+  host.emit("SIGHUP", "SIGHUP")
+  assert.deepEqual([ours.killed, host.sent.length], [["SIGKILL"], 1], "somebody else handles it")
+
+  // A library such as signal-exit also passes a signal on only when it is the last one listening.
+  host.removeAllListeners("SIGTERM")
+  host.on("SIGTERM", () => { if (host.listenerCount("SIGTERM") === 1) host.kill(7, "passed on by the other") })
+  stopWith(child())
+  host.emit("SIGTERM", "SIGTERM")
+  assert.deepEqual(host.sent.splice(1), [[7, "passed on by the other"]], "the two don't wait for each other")
+
+  const last = child()
+  stopWith(last)
+  host.emit("exit", 0)
+  assert.deepEqual([last.killed, host.sent.length], [["SIGKILL"], 1])
 })
 
 for (const [how, last, signal] of [["ends by itself", "", null], ["is told to end", "process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 100000)", "SIGTERM"]])
