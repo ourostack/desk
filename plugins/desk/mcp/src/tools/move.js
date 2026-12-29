@@ -318,7 +318,8 @@ function gitStepFailed(step, what, stderr) {
 function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }) {
   const shown = (rel) => shownRelPath(deskRoot, path.join(root, rel))
   if (!isGitRepository(root, spawnGit)) return
-  const apart = unstagedLogs(root, paths, spawnGit).map((rel) => ({ rel, only: stagedOnlyState(root, rel, spawnGit) })).find(({ only }) => only !== false)
+  const changed = unstagedLogs(root, paths, spawnGit)
+  const apart = changed === null ? { rel: null, only: null } : changed.map((rel) => ({ rel, only: stagedOnlyState(root, rel, spawnGit) })).find(({ only }) => only !== false)
   // Moving a folder stages its files as they are, so this change would be gone, whatever the caller allows.
   if (apart?.only === true) {
     throw Object.assign(new Error(`${tool}: Add the staged change in ${shown(apart.rel)} to the file, or unstage it, then move again: Git's index holds a change to that log that the file doesn't show, and the move would drop it. ` +
@@ -326,10 +327,10 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }
   }
   if (allowDirty) {
     if (apart === undefined) return
-    throw Object.assign(new Error(`${tool}: Run the move again: a Git call failed or was cut off, so Desk can't tell whether ${shown(apart.rel)} has a staged change that the move would drop. Nothing was moved`), { code: "move_commit_or_finish_that_work" })
+    throw Object.assign(new Error(`${tool}: Run the move again: a Git call failed or was cut off, so Desk can't tell whether ${apart.rel === null ? "a log there" : shown(apart.rel)} has a staged change that the move would drop. Nothing was moved`), { code: "move_commit_or_finish_that_work" })
   }
   if (hasUnstagedWork(root, paths.map((p) => relPath(root, p)), spawnGit)) {
-    const logs = unstagedLogs(root, paths, spawnGit).map((rel) => `, in ${shown(rel)}`).join("")
+    const logs = (changed ?? []).map((rel) => `, in ${shown(rel)}`).join("")
     throw Object.assign(new Error(
       `${tool}: Commit or finish that work first, or pass allow_dirty: true: ${what} has unstaged changes or untracked files${logs}, so another session may be working there; ` +
         "commit or finish that work first, or pass allow_dirty: true to move it anyway"), { code: "move_commit_or_finish_that_work" })
@@ -342,11 +343,11 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }
   throw Object.assign(new Error(`${tool}: Commit or finish that work first, or pass allow_dirty: true: ${why.join("; ")}`), { code: "move_commit_or_finish_that_work" })
 }
 
-// The logs under `paths` that hold unstaged or untracked text, relative to `root`. None when Git can't say.
+// The logs under `paths` that hold unstaged or untracked text, relative to `root`. Null when Git can't say.
 function unstagedLogs(root, paths, spawnGit) {
   const listed = spawnGit("git", ["-C", root, "--literal-pathspecs", "ls-files", "--modified", "--others", "--exclude-standard", "-z", "--", ...paths.map((p) => relPath(root, p))],
     { encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 1 << 28 })
-  return listed.status === 0 ? listed.stdout.split("\0").filter((rel) => path.posix.basename(rel) === "log.md") : []
+  return listed.status === 0 ? listed.stdout.split("\0").filter((rel) => path.posix.basename(rel) === "log.md") : null
 }
 
 // The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell. Null when there is none. A log whose removal is staged,

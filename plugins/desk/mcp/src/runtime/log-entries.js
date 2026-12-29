@@ -289,37 +289,57 @@ export function otherTextState(root, rel, spawnGit, { staged = false } = {}) {
 }
 
 /**
- * Whether the version of the log at `rel` that Git's index holds has a change that isn't Desk's and that the file doesn't show, so that staging the
- * file would drop it. Null when that cannot be told. An index left at a version already committed holds nobody's change.
+ * Whether Git's index holds a change to the log at `rel` that isn't Desk's and that the file doesn't show, so that staging the file would drop it: text,
+ * a removal, another order, or the whole log taken out. Null when that cannot be told. An index left at a version already committed holds nobody's change.
  */
 export function stagedOnlyState(root, rel, spawnGit) {
-  const other = otherTextState(root, rel, spawnGit, { staged: true })
-  if (other !== true) return other
   try {
-    const { top } = checkoutOf(root)
-    const place = placeInCheckout({ top }, root, rel)
-    const file = gitSpelling(top, [place], spawnGit)(place)
-    const [head, staged] = ["HEAD", ""].map((commit) => textIn(top, commit, file, spawnGit, { sure: true }))
-    const [was, now, disk] = [head, staged, logOnDisk(top, file)].map((text) => lineCounts(text ?? ""))
-    const dropped = [...now].some(([line, times]) => times > (disk.get(line) ?? 0))
-    const putBack = [...was].some(([line, times]) => times > (now.get(line) ?? 0) && (disk.get(line) ?? 0) > (now.get(line) ?? 0))
-    if (!dropped && !putBack) return false
+    const checkout = checkoutOf(root)
+    const { top } = checkout
+    const records = knownEntries(checkout)
+    const spell = gitSpelling(top, [placeInCheckout(checkout, root, rel), ...records.map((record) => record.path)], spawnGit)
+    const file = spell(placeInCheckout(checkout, root, rel))
+    const read = (commit, place) => textIn(top, commit, place, spawnGit, { sure: true })
+    const [staged, disk] = [read("", file), logOnDisk(top, file)]
+    let [was, head] = [file, read("HEAD", file)]
+    if (staged === null) return head !== null && disk !== null
+    const other = otherTextState(root, rel, spawnGit, { staged: true })
+    if (other !== true) return other
+    // An earlier step may have moved the log without committing it.
+    if (head === null) {
+      was = movedFrom(top, file, records.map((record) => spell(record.path)), spawnGit)[0] ?? file
+      head = read("HEAD", was)
+    }
+    // Desk's own entries are left out, so a line somebody staged isn't taken for the same line in one of them.
+    const own = records.filter((record) => [file, was].includes(spell(record.path))).flatMap((record) => record.texts)
+    const [before, now, here] = [head, staged, disk].map((text) => compareLog("", text ?? "", own).rest.split("\n").filter((line) => line !== ""))
+    if (inOrder(now, here) && !putsBack(before, now, here)) return false
     const git = logGit(top, spawnGit)
-    const committed = git(["log", "-1", "--format=%H", `--find-object=${git(["rev-parse", "--verify", `:${file}`])?.trim()}`, "HEAD", "--", file])
+    const committed = git(["log", "-1", "--format=%H", `--find-object=${git(["rev-parse", "--verify", `:${file}`])?.trim()}`, "HEAD", "--", file, was])
     return committed === null ? null : committed.trim() === ""
   } catch {
     return null
   }
 }
 
-function lineCounts(text) {
-  const counts = new Map()
-  for (const line of lf(text).split("\n")) if (line !== "") counts.set(line, (counts.get(line) ?? 0) + 1)
-  return counts
+// Whether `there` has all of `lines` in their order, whatever it has between them.
+function inOrder(lines, there) {
+  let at = 0
+  for (const line of there) if (line === lines[at]) at += 1
+  return at === lines.length
 }
 
+// Whether `here` has back a line of `before` that `now` took out.
+function putsBack(before, now, here) {
+  const count = (lines, line) => lines.filter((other) => other === line).length
+  return [...new Set(before)].some((line) => count(now, line) < Math.min(count(before, line), count(here, line)))
+}
+
+// Every entry of Desk's that has a record, on disk or in this process.
+const knownEntries = (checkout) => [...readLogRecords(checkout), ...(unrecorded.get(checkout.dir) ?? [])]
+
 function otherTextIn(checkout, place, spawnGit, staged) {
-  const records = [...readLogRecords(checkout), ...(unrecorded.get(checkout.dir) ?? [])]
+  const records = knownEntries(checkout)
   const spell = gitSpelling(checkout.top, [place, ...records.map((record) => record.path)], spawnGit)
   if (spell === null) return null
   const file = spell(place)

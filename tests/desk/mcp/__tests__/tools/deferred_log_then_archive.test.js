@@ -471,15 +471,51 @@ test("a move never commits a staged draft in a log Git is told to skip on disk",
   assert.equal(git(root, ["rev-parse", "HEAD"]), head)
 })
 
-for (const allowed of [{}, { allow_dirty: true }]) test(`a move${allowed.allow_dirty ? " with allow_dirty" : ""} waits when Git can't say whether a staged change would be dropped`, async () => {
+for (const [what, call] of [["whose text is staged", "--find-object"], ["which logs changed", "--modified"]]) for (const allowed of what.startsWith("whose") ? [{}, { allow_dirty: true }] : [{ allow_dirty: true }]) test(`a move${allowed.allow_dirty ? " with allow_dirty" : ""} waits when Git can't say ${what}`, async () => {
   const { root } = await fixture()
   const { log, draft } = await draftLog(root)
   draft()
   git(root, ["add", "."])
   await fs.writeFile(log, "# Log\n\nseed\n")
-  const spawnGit = (command, args, options) => args.some((arg) => String(arg).startsWith("--find-object")) ? { status: null, error: new Error("timed out"), stdout: "", stderr: "" } : spawnSync(command, args, options)
+  const spawnGit = (command, args, options) => args.some((arg) => String(arg).startsWith(call)) ? { status: null, error: new Error("timed out"), stdout: "", stderr: "" } : spawnSync(command, args, options)
   await assert.rejects(moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed", ...allowed }, schedulePush() {}, env: ordinaryEnv, spawnGit }), { code: "move_commit_or_finish_that_work" })
   assert.match(git(root, ["show", ":track/existing/log.md"]), /person's draft/u)
+})
+
+for (const [what, staged] of [["text that Desk's entry repeats", "# Log\n\nseed\n\nDesk entry.\n"], ["another order of the same lines", "# Log\n\nsecond\n\nseed\n"], ["the log taken out of Git", null]]) {
+  test(`a move keeps a staged change that the file doesn't show: ${what}`, async () => {
+    const { root } = await fixture()
+    const { log } = await draftLog(root)
+    const committed = "# Log\n\nseed\n\nsecond\n"
+    await fs.writeFile(log, committed)
+    git(root, ["commit", "-qam", "Second"])
+    if (staged === null) git(root, ["rm", "-q", "--cached", "track/existing/log.md"])
+    else {
+      await fs.writeFile(log, staged)
+      git(root, ["add", "."])
+    }
+    await fs.writeFile(log, committed)
+    const index = git(root, ["ls-files", "-s", "track/existing/log.md"])
+    await update(root, { log: "Desk entry." }, ordinaryEnv)
+    const head = git(root, ["rev-parse", "HEAD"])
+    for (const allowed of [{}, { allow_dirty: true }]) {
+      await assert.rejects(moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed", ...allowed }, schedulePush() {}, env: ordinaryEnv }), /Add the staged change in track\/existing\/log\.md to the file, or unstage it/u)
+    }
+    assert.equal(git(root, ["ls-files", "-s", "track/existing/log.md"]), index)
+    assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+    assert.match(readFileSync(log, "utf8"), /seed\n\nsecond[\s\S]*Desk entry/u)
+  })
+}
+
+test("a move keeps a staged removal after an earlier step staged the folder's move", async () => {
+  const { root } = await fixture()
+  const { log } = await draftLog(root)
+  await fs.writeFile(log, "# Log\n")
+  git(root, ["add", "."])
+  await fs.writeFile(log, "# Log\n\nseed\n")
+  git(root, ["mv", "track/existing", "track/half"])
+  await assert.rejects(moveTask({ deskRoot: root, input: { track: "track", slug: "half", to_slug: "renamed", allow_dirty: true }, schedulePush() {}, env: ordinaryEnv }), /Add the staged change in track\/half\/log\.md to the file/u)
+  assert.equal(git(root, ["show", ":track/half/log.md"]), "# Log")
 })
 
 test("renaming a track never commits a staged draft in one of its logs", async () => {
