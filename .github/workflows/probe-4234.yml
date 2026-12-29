@@ -9,8 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
-        code: [main]
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        code: [fix]
     name: ${{ matrix.code }} | ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -35,7 +35,7 @@ jobs:
           T=../../../tests/desk/mcp/__tests__
           node --import $T/_isolated_env.mjs --test --test-reporter=spec $T/tools/move_overtaken.test.js
       - name: Existing tests that move something
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.code == 'fix' }}
         working-directory: plugins/desk/mcp
         run: |
           T=../../../tests/desk/mcp/__tests__

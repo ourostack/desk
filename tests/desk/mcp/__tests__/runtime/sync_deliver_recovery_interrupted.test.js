@@ -180,7 +180,9 @@ for (const first of ["moving"]) test(`#3802: retries after a Desk died while ${f
       const installed = stop === "installed" || stop === "ref timeout after install"
       assert.equal(catchUpBehind({ root, spawnGit }).state, installed ? "caught_up" : "behind")
       assert.ok(started)
-      if (stop === "refused" || stop === "rolled back") assert.equal(readFileSync(marker, "utf8"), previous)
+      // Whose files are whose may be noted anew: somebody put these back after the first interruption.
+      const targets = text => text.replace(/^(?:Written|Kept): .*\n/gmu, "")
+      if (stop === "refused" || stop === "rolled back") assert.equal(targets(readFileSync(marker, "utf8")), targets(previous))
       if (installed) assert.ok(!existsSync(marker))
     }
     if (existsSync(lock)) await fs.utimes(lock, 1, 1)
