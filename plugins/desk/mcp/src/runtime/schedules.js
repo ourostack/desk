@@ -8,7 +8,7 @@ import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { constants, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import * as path from "node:path"
-import { callbackCopy, legacyCallback, reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
+import { callbackCopy, legacyCallback, reservePoll, withheldPoll, withoutCallbackReceipt } from "../../scripts/drains-launcher.mjs"
 import { shellQuote } from "../util/shell-quote.js"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
@@ -894,7 +894,7 @@ export async function confirmSchedule(options) {
         pin.occurrence === occurrence && pin.offerId === offer && pin.phase === "landed" &&
         pin.name === name && pin.session === session && pin.message === manifest.message &&
         JSON.stringify(pin.manifest) === JSON.stringify(manifest) && Boolean(callbackCopy(dir, script)) &&
-        JSON.stringify(done.with(1, script)) === JSON.stringify(pin.done) && lstatSync(script).isFile()
+        JSON.stringify(done.with(1, script)) === JSON.stringify(withoutCallbackReceipt(pin.done)) && lstatSync(script).isFile()
       return authorized
     }
     const result = await confirm({ occurrence, offerId: offer, authorize })

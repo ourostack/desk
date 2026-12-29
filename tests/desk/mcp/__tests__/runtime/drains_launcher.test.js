@@ -782,7 +782,10 @@ test("a poll protects its copy before printing, even before Shepherd has written
   const output = JSON.stringify({ wakes: [{ ...manifest, done }, { ...other, done: secondDone }] })
   const printed = []
   refresh({ output, printed: text => printed.push(String(text)) })
-  assert.deepEqual(printed, [output])
+  const protectedWakes = JSON.parse(printed[0]).wakes
+  assert.equal(protectedWakes.length, 2)
+  assert.ok(protectedWakes.every(wake => wake.done.at(-2) === "--callback-receipt" && /^[0-9a-f-]{36}$/u.test(wake.done.at(-1))))
+  assert.notEqual(protectedWakes[0].done.at(-1), protectedWakes[1].done.at(-1))
   const next = commit("2")
   const result = refresh()
   assert.equal(result.calls[0][1][0], script(next))
@@ -790,14 +793,17 @@ test("a poll protects its copy before printing, even before Shepherd has written
   assert.match(result.err.join(""), /callback/u)
   assert.doesNotMatch(readFileSync(result.log, "utf8"), /private-token/u)
   mkdirSync(records, { recursive: true })
-  const ack = (command, wake) => saveSlot(records, offerRecord(wake, command, acknowledged))
-  ack(secondDone, other)
+  const ack = wake => {
+    const { done: command, ...manifest } = wake
+    saveSlot(records, offerRecord(manifest, command, acknowledged))
+  }
+  ack(protectedWakes[1])
   refresh()
   assert.ok(existsSync(script(first)), "one confirmed callback cannot release another")
-  ack(["/node", script(next), ...done.slice(2)], manifest)
+  ack({ ...protectedWakes[0], done: ["/node", script(next), ...protectedWakes[0].done.slice(2)] })
   refresh()
   assert.ok(existsSync(script(first)), "legacy offers require the exact original command")
-  ack(done, manifest)
+  ack(protectedWakes[0])
   refresh()
   assert.equal(existsSync(script(first)), false, "the next refresh can reclaim a settled release")
 })
@@ -809,19 +815,24 @@ test("only explicit retirement frees each blocked schedule callback, never the o
   const manifest = { receipt: "desk-schedule-v1", id, occurrence: "one", name: "example", session: "11111111-2222-4333-8444-555555555555", message: "wake" }
   const done = sha => ["/node", script(sha), "schedule", "ack", "--config", "/config", "--name", "example", "--wake", id, "--state", "/state"]
   const output = sha => JSON.stringify({ wakes: [{ ...manifest, done: done(sha) }] })
-  refresh({ output: output(first) })
-  const pin = offerRecord(manifest, done(first))
+  const emittedDone = sha => {
+    const printed = []
+    refresh({ output: output(sha), printed: text => printed.push(String(text)) })
+    return JSON.parse(printed[0]).wakes[0].done
+  }
+  const pinDone = emittedDone(first)
+  const pin = offerRecord(manifest, pinDone)
   saveSlot(records, pin)
   const next = commit("2")
-  refresh({ output: output(next) })
+  const secondDone = emittedDone(next)
   saveSlot(records, Object.assign(pin, acknowledged))
   const third = commit("3")
-  refresh({ output: output(third) })
+  const thirdDone = emittedDone(third)
   assert.ok(existsSync(script(first)), "a schedule pin needs the confirmed receipt, not just an acked phase")
   assert.ok(existsSync(script(next)), "the second offer has not reached Shepherd yet")
   const blocked = { generation: 2, blocked: true, attempts: 0, lastError: "checking the original only" }
-  const secondOffer = offerRecord(manifest, done(next), blocked)
-  const thirdOffer = offerRecord(manifest, done(third), { ...blocked, generation: 3 })
+  const secondOffer = offerRecord(manifest, secondDone, blocked)
+  const thirdOffer = offerRecord(manifest, thirdDone, { ...blocked, generation: 3 })
   const file = saveSlot(records, pin, [secondOffer, thirdOffer])
   const slot = JSON.parse(readFileSync(file, "utf8"))
   commit("4")
@@ -867,14 +878,20 @@ test("a trailing --json in the original schedule must also be in the retired cal
   const first = commit("1")
   const manifest = { id: randomUUID(), receipt: "desk-schedule-v1", name: "fixture", occurrence: "one", session: "11111111-2222-4333-8444-555555555555", message: "wake" }
   const done = sha => ["/node", script(sha), "schedule", "ack", "--name", manifest.name, "--wake", manifest.id, "--json"]
-  const pin = offerRecord(manifest, done(first), acknowledged)
-  refresh()
+  const output = sha => JSON.stringify({ wakes: [{ ...manifest, done: done(sha) }] })
+  const emittedDone = sha => {
+    const printed = []
+    refresh({ output: output(sha), printed: text => printed.push(String(text)) })
+    return JSON.parse(printed[0]).wakes[0].done
+  }
+  const pin = offerRecord(manifest, emittedDone(first), acknowledged)
   const next = commit("2")
-  refresh({ output: JSON.stringify({ wakes: [{ ...manifest, done: done(next) }] }) })
+  const nextDone = emittedDone(next)
   commit("3")
   const file = saveSlot(records, pin)
   const slot = JSON.parse(readFileSync(file, "utf8"))
-  for (const command of [done(next).slice(0, -1), done(next)]) {
+  const withoutJson = [...nextDone.slice(0, -3), ...nextDone.slice(-2)]
+  for (const command of [withoutJson, nextDone]) {
     const retired = [offerRecord(manifest, command, { generation: 2, attempts: 0, blocked: true })]
     writeFileSync(file, JSON.stringify({ ...slot, scheduleReport: digest(JSON.stringify(command)), scheduleSettlement: { id: manifest.id, retired } }))
     refresh()
@@ -977,6 +994,82 @@ test("local receipts release only the matching invocation after the producer con
   await record(schedule, { ...positive, id })
   assert.deepEqual(refresh().err, [])
   assert.equal(existsSync(script(first)), false)
+})
+
+test("a local receipt selects one manifest, keeps its sibling, and survives later launcher starts", async () => {
+  const { commit, refresh, script } = await copies()
+  const first = commit("1")
+  const done = ["/node", script(first), "ack", "--repo", "owner/repo", "--wake", "shared"]
+  const firstManifest = { occurrence: "one", message: "private first message" }
+  const secondManifest = { occurrence: "two", message: "private second message" }
+  const counts = () => ({ kept: Number(existsSync(script(first))), released: Number(!existsSync(script(first))) })
+  const output = JSON.stringify({ wakes: [
+    { ...firstManifest, done },
+    { ...firstManifest, done },
+    { ...secondManifest, done },
+  ] })
+  const printed = []
+  refresh({ output, printed: text => printed.push(String(text)) })
+  const wakes = JSON.parse(printed[0]).wakes
+  const [firstReceipt, duplicateReceipt, siblingReceipt] = wakes.map(wake => wake.done.at(-1))
+  assert.ok(wakes.every(wake => wake.done.at(-2) === "--callback-receipt"))
+  assert.notEqual(firstReceipt, duplicateReceipt)
+  assert.notEqual(firstReceipt, siblingReceipt)
+
+  let acknowledgements = 0
+  const settle = receipt => withCallbackReceipt(done, async () => {
+    acknowledgements++
+    return { ok: true, changed: true }
+  }, receipt)
+  await withCallbackReceipt(done, async () => ({ ok: true, changed: true }))
+  const active = commit("2")
+  const afterLegacy = refresh()
+  assert.ok(existsSync(script(first)), "an old ambiguous callback stays held")
+  assert.equal(afterLegacy.calls[0][1][0], script(active))
+  assert.match(afterLegacy.err.join(""), /no matching local or remote callback receipt/u)
+  assert.deepEqual(counts(), { kept: 1, released: 0 })
+  await withCallbackReceipt(done, async () => ({ ok: true, changed: true }), randomUUID())
+  refresh()
+  assert.ok(existsSync(script(first)), "an unrelated nonce cannot clear a marker")
+
+  await settle(firstReceipt)
+  const history = path.join(path.dirname(path.dirname(path.dirname(path.dirname(path.dirname(script(first)))))), ".drains-callbacks")
+  assert.equal(readdirSync(history).length, 1, "same-manifest retries settle together, but a different manifest stays")
+  assert.equal(readFileSync(path.join(history, readdirSync(history)[0]), "utf8"), siblingReceipt)
+  const next = commit("3")
+  const afterOne = refresh()
+  assert.equal(acknowledgements, 1)
+  assert.ok(existsSync(script(first)), "the different manifest remains owed")
+  assert.equal(afterOne.calls[0][1][0], script(next))
+  assert.match(afterOne.err.join(""), /no matching local or remote callback receipt/u)
+  assert.doesNotMatch(afterOne.err.join(""), /private (?:first|second) message|shared/u)
+  assert.deepEqual(counts(), { kept: 1, released: 0 })
+
+  await settle(siblingReceipt)
+  const latest = commit("4")
+  const afterBoth = refresh()
+  assert.equal(acknowledgements, 2, "retention does not invoke or resend callbacks")
+  assert.equal(existsSync(script(first)), false)
+  assert.equal(existsSync(script(latest)), true)
+  assert.deepEqual(afterBoth.err, [])
+  assert.deepEqual(counts(), { kept: 0, released: 1 })
+})
+
+test("a callback for another pinned release stays tokenless", async () => {
+  const { commit, refresh, script } = await copies()
+  const first = commit("1")
+  const done = ["/node", script(first), "ack", "--wake", "old"]
+  refresh({ output: JSON.stringify({ wakes: [{ occurrence: "one", message: "wake", done }] }) })
+  const current = commit("2")
+  refresh()
+  const printed = []
+  refresh({
+    output: JSON.stringify({ wakes: [{ occurrence: "two", message: "changed wake", done }] }),
+    printed: text => printed.push(String(text)),
+  })
+  const wake = JSON.parse(printed[0]).wakes[0]
+  assert.deepEqual(wake.done, done)
+  assert.notEqual(script(first), script(current))
 })
 
 test("a local receipt cannot override a remote reporting hold or a changed manifest", async () => {
@@ -1313,6 +1406,31 @@ test("a callback that could not be protected is not published", async (t) => {
   assert.equal(result.status, 1)
   assert.match(result.err.join(""), /callback-unrecorded/u)
   assert.doesNotMatch(readFileSync(result.log, "utf8"), /private/u)
+})
+
+test("a partial callback-marker write withholds all output and leaves the written hold intact", async t => {
+  const { dir, commit, refresh, script } = await copies()
+  const first = commit("1")
+  refresh()
+  const write = fs.writeFileSync
+  let markers = 0
+  t.mock.method(fs, "writeFileSync", (file, ...args) => {
+    if (String(file).includes(".drains-callbacks") && ++markers === 2) throw new Error("private")
+    return write(file, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const done = ["/node", script(first), "ack", "--wake", "private"]
+  const output = JSON.stringify({ wakes: [
+    { occurrence: "one", message: "private first", done },
+    { occurrence: "two", message: "private second", done },
+  ] })
+  const history = path.join(dir, "releases", first, ".drains-callbacks")
+  const result = refresh({ output, printed: () => assert.fail("printed an incompletely protected callback set") })
+  assert.equal(result.status, 1)
+  assert.match(result.err.join(""), /callback-unrecorded/u)
+  assert.equal(readdirSync(history).length, 1, "the first marker remains as a fail-closed hold")
+  assert.doesNotMatch(result.err.join(""), /private/u)
 })
 
 test("a release that cannot be copied preserves the previous complete release and reports the failure", async () => {
