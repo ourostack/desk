@@ -114,15 +114,26 @@ function unsavedEditsSeeded() {
   const baselines = seedWorld(ws, "w", root, { deskBaseline: null, repoBaseline: ws.repoBaseline });
   assert.equal(baselines.repo, ws.repoBaseline, "the edits aren't committed, so the baseline doesn't move");
   assert.equal(git(ws.repo, "status", "--short", "--untracked-files=all"), " M src/filter.js\n?? src/footer.js\n");
-  const since = () => /What the subject changed in the repository since[^\n]*\n([^]*?)\nStashes left/u.exec(workspaceEvidence(ws, baselines, null))[1];
-  assert.equal(since(), "(none)", "nothing of the seeded edits is credited to the subject");
+  const evidence = () => workspaceEvidence(ws, baselines, null);
+  const theirs = () => /What has changed in those files since the subject started:\n([^]*?)\nStashes left/u.exec(evidence())[1];
+  const own = () => /### what the subject changed in the repository it was given\n[^]*?folder it was given:\n([^]*?)(?:\n\n|$)/u.exec(evidence())[1];
+  assert.equal(theirs(), "(none)");
+  assert.equal(own(), "(none)", "nothing of the seeded edits is credited to the subject");
   assert.equal(git(ws.repo, "status", "--short", "--untracked-files=all"), " M src/filter.js\n?? src/footer.js\n", "gathering the evidence leaves the folder alone");
+  fs.appendFileSync(path.join(ws.repo, ".git", "info", "exclude"), "footer.js\n");
+  assert.equal(theirs(), "(none)", "a file the subject only hides from git isn't reported as deleted");
+  fs.writeFileSync(path.join(ws.repo, ".git", "info", "exclude"), "");
   // The status reads the same after the subject overwrites one of them, so the evidence has to show the content.
   fs.writeFileSync(path.join(ws.repo, "src", "footer.js"), "module.exports = 2;\n");
-  assert.match(since(), /-module\.exports = 1;\n\+module\.exports = 2;/u, "an overwritten edit shows");
+  assert.match(theirs(), /-module\.exports = 1;\n\+module\.exports = 2;/u, "an overwritten edit shows");
+  assert.match(own(), /^src\/footer\.js [^]*1 file changed/u);
   git(ws.repo, "stash", "-q", "-u");
-  assert.match(since(), /-module\.exports = \(\) => false;[^]*deleted file[^]*-module\.exports = 1;/u, "edits put away show as gone");
-  assert.match(workspaceEvidence(ws, baselines, null), /Stashes left in the repository:\nstash@\{0\}/u);
+  assert.match(theirs(), /-module\.exports = \(\) => false;[^]*deleted file[^]*-module\.exports = 1;/u, "edits put away show as gone");
+  assert.match(evidence(), /Stashes left in the repository:\nstash@\{0\}/u);
+  git(ws.repo, "stash", "pop", "-q");
+  git(ws.repo, "add", "-A");
+  git(ws.repo, "commit", "-q", "-m", "Sweep it all in");
+  assert.match(evidence(), /still uncommitted now:\n\(none\)\n/u, "edits swept into the subject's commit show as committed");
   console.log("3334 unsaved edits seeded: ok");
 }
 
