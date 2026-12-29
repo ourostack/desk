@@ -52,7 +52,7 @@ export async function saveAsTold(f,result,file,beside = []) {
   return retry(f,{input:last.arguments})
 }
 export const companion = `${destination}/companion.txt`
-export async function onBranch(f,{own = false,main = false} = {}) {
+export async function onBranch(f,{own = false,main = false,stop = stopped} = {}) {
   const origin = path.join(await mkTempDeskRoot(),"origin.git"), other = path.join(await mkTempDeskRoot(),"other")
   spawnSync("git",["init","-q","--bare","-b","main",origin])
   git(f.root,"remote","add","origin",origin)
@@ -64,7 +64,7 @@ export async function onBranch(f,{own = false,main = false} = {}) {
     git(f.root,"add","--","mine.md")
     git(f.root,"commit","-qm","mine")
   }
-  await stopped(f)
+  await stop(f)
   spawnSync("git",["clone","-q",origin,other])
   git(other,"config","user.name","Other")
   git(other,"config","user.email","other@example.invalid")

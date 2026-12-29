@@ -413,6 +413,19 @@ test("#4056: a rewritten card whose move is only on this branch is saved after t
   assert.equal(git(f.root,"status","--porcelain"),"")
 }))
 
+test("#4143: a rewritten card is never published over one somebody changed on the default branch after the move got there",() => landedLate(async f => {
+  await onBranch(f,"HEAD")
+  const other = path.join(await mkTempDeskRoot(),"other")
+  git(f.root,"clone","-q",path.resolve(f.root,git(f.root,"remote","get-url","origin").trim()),other)
+  git(other,"config","user.name","Other"); git(other,"config","user.email","other@example.invalid")
+  appendFileSync(path.join(other,destination,"task.md"),"Theirs\n")
+  git(other,"commit","-qam","theirs"); git(other,"push","-q")
+  const waiting = await retry(f)
+  assert.equal(waiting.status,"archive_pending")
+  assertRoute(waiting.route_around)
+  assert.match(git(other,"ls-remote","origin","main"),new RegExp(`^${git(other,"rev-parse","HEAD").trim()}`,"u"))
+}))
+
 // A linked worktree with its own pull request, where the moved folder is committed but isn't on the default branch.
 const lane = { from:"track/existing",to:"track/_archive/existing" }
 async function movedInWorktree(t) {

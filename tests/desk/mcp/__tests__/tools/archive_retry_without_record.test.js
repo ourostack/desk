@@ -1,7 +1,7 @@
 // A stopped archive is finished even when Desk's own record of it is lost (#4239).
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { appendFileSync, cpSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { git, retry } from "./_archive_state_helpers.js"
@@ -172,6 +172,18 @@ test(`#4239: what each side did since is told apart${lost ? " without the record
   assert.equal(git(f.root,"for-each-ref","refs/worktree/desk-archive-took"),"")
 })
 
+for (const lost of [false,true])
+test(`#4239: a date somebody corrects on the card, here or there, doesn't make it another task${lost ? " without the record" : ""}`,async () => {
+  for (const there of [false,true]) {
+    const f = await openTask({log:true}), elsewhere = await elsewhereOn(f,"main"), corrected = "'2025-12-30T09:00:00Z'"
+    if (lost) forgetRecord(f,{began:true})
+    if (there) elsewhere(edits("task.md",text => text.replace(/^created: .*$/mu,`created: ${corrected}`)))
+    else stamp(f,card,corrected)
+    assertFinished(f,await follow(f))
+    assert.match(committed(f,card),/^created: '?2025-12-30T09:00:00Z'?$/mu)
+  }
+})
+
 for (const gone of [false,true])
 test(`#4239: an old record doesn't let a new task of the name into the archive somebody finished by hand${gone ? ", with its folder gone" : ""}`,async () => {
   const f = await openTask({log:true})
@@ -193,9 +205,12 @@ test(`#4239: an old record doesn't let a new task of the name into the archive s
   await renamed(f)
 })
 
-test("#4239: with the folder gone from the disk, cards that can't show one task are asked about once, before anything is written",async () => {
+for (const [what,created] of Object.entries({"only have the day":"2026-01-01","have no date":null,"are the same word for word":"2026-01-01"}))
+test(`#4239: with the folder gone from the disk, cards that ${what} are asked about once, before anything is written`,async () => {
+  const dated = (f,file) => created ? stamp(f,file,created) : writeFileSync(at(f,file),read(f,file).replace(/^created: .*\n/mu,""))
   const other = await reused("2026-01-01")
-  stamp(other,card,"2026-01-01")
+  for (const file of [card,`${source}/task.md`]) dated(other,file)
+  if (what.startsWith("are")) cpSync(at(other,`${source}/task.md`),at(other,card))
   writeFileSync(at(other,`${source}/plan.md`),"second plan\n")
   git(other.root,"add","-A"); git(other.root,"commit","-qm","older cards")
   await removeTree(other.source)
@@ -206,9 +221,15 @@ test("#4239: with the folder gone from the disk, cards that can't show one task 
   })
   assert.equal(git(other.root,"status","--porcelain","--","t/_archive"),"")
   await renamed(other)
+  // That answer was about those two. A third task of the name is asked about again.
+  mkdirSync(other.source)
+  writeFileSync(at(other,`${source}/task.md`),read(other,card).replace(/^title: .*$/mu,"title: A third one"))
+  git(other.root,"add","-A"); git(other.root,"commit","-qm","third task")
+  await removeTree(other.source)
+  await assert.rejects(retry(other,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
   // The same task: told so, the next call finishes it.
   const f = await openTask({log:true})
-  stamp(f,`${source}/task.md`,"2026-01-01")
+  dated(f,`${source}/task.md`)
   git(f.root,"commit","-qam","older card")
   await stopped(f)
   forgetRecord(f)
