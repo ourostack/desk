@@ -87,6 +87,11 @@ function destinationVacant(git, archiveDir) {
     throw Object.assign(new Error("task_archive: Remove or rename what occupies the archive destination, then run it again: archive destination is occupied in HEAD or the index (including a staged deletion); nothing was moved"), { code: "task_archive_archive_destination_is_occupied_in" })
 }
 const changedWhileRead = () => Object.assign(new Error("task_archive: Run it again: source changed while its bytes were being admitted"), { code: "task_archive_source_changed_while_its_bytes" })
+/** The name, inside an archived folder, of the file that holds its card's text: task.md, or the file a linked card names. Null when that is outside the folder. */
+export async function cardName(archiveDir) {
+  const folder = await fs.realpath(archiveDir), file = await fs.realpath(path.join(archiveDir, "task.md"))
+  return isPathContained(folder, file) ? relative(folder, file) : null
+}
 const readPayload = async (file, kind) => kind === "link" ? Buffer.from(await fs.readlink(file)) : fs.readFile(file)
 /** The admitted bytes of `entry`: kept for the card and what the archive rewrote, else read again and held to the admitted hash. */
 async function admittedBytes(file, entry) {
@@ -484,12 +489,18 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       capture: { before: git.unsavedHead ?? git.head, branch: git.branch || "HEAD", expected, wrote: [...[...wrote].filter(line => !lines.includes(line)), ...lines] } })
     return recordId
   }
+  // Returns how to take the entry back, for a write that then isn't made: the last one recorded has to be the last one written.
   const writing = (key, { mode, sha }) => {
-    const line = `${mode} ${sha}\t${key}`
+    const line = `${mode} ${sha}\t${key}`, before = [...wrote]
     // A version written again is the newest one again.
     wrote.delete(line)
     wrote.add(line)
     record()
+    return () => {
+      wrote.clear()
+      for (const earlier of before) wrote.add(earlier)
+      record()
+    }
   }
   if (git) {
     const source = gitPath(git, srcDir)
@@ -766,7 +777,10 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
      * archive, or another writer after it, has already updated them, and updating them twice would break them.
      */
     unsure: (name) => relocated && ignoredNames.has(name) && !rewritten.has(name),
-    /** Records the text this archive is about to write to the moved file `name`, unless the file holds edits from before the archive. */
+    /**
+     * Records the text this archive is about to write to the moved file `name`, unless the file holds edits from before the archive.
+     * Returns how to take that back when the text isn't written after all.
+     */
     async cardWriting(text, name = "task.md") {
       if (!git?.head) return
       // A linked card's text is in the file it links to, which this archive carries only when that file is in the folder too.
@@ -775,7 +789,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       const key = relative(folder, file)
       if (cardEdited && key === "task.md") return
       const original = originals.get(`${gitPath(git, srcDir)}/${key}`), sha = cleanHash(git, path.join(archiveDir, key), Buffer.from(text), original !== undefined)
-      writing(`${gitPath(git, archiveDir)}/${key}`, { sha, mode: gitMode(snapshot.get(key), original, git) })
+      return writing(`${gitPath(git, archiveDir)}/${key}`, { sha, mode: gitMode(snapshot.get(key), original, git) })
     },
     async cardWritten(expectedBytes, name = "task.md") {
       const real = await fs.realpath(path.join(archiveDir, name))
@@ -790,7 +804,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     // Rewrites one file outside the moved folder, but only when it still holds the bytes the plan read and, in a Git desk, has no
     // unstaged, staged or untracked work. Returns null once written, else the reason it was left alone.
     async relinkInbound(file, before, after) {
-      let key = null, mode = null, previous = null
+      let key = null, mode = null, previous = null, takeBack = null
       if (git) {
         followHead(git)
         key = gitPath(git, file)
@@ -806,14 +820,13 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
       const sha = git ? cleanHash(git, file, Buffer.from(after)) : null
       if (git) {
         git.scope.push(key)
-        writing(key, { sha, mode })
+        takeBack = writing(key, { sha, mode })
       }
       // Recording the text runs Git, which gives another writer time to save, so the file is checked last.
       const withdraw = () => {
         if (!git) return
         git.scope.pop()
-        wrote.delete(`${mode} ${sha}\t${key}`)
-        record()
+        takeBack()
       }
       if (!(await fs.readFile(file)).equals(Buffer.from(before))) {
         withdraw()
@@ -881,17 +894,19 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
 export async function publishRecordedCard({ effectiveRoot, deskRoot, srcDir, archiveDir, spawnGit, message }) {
   const git = await gitContext(effectiveRoot, spawnGit, deskRoot)
   if (!git?.branch) return null
-  const source = gitPath(git, srcDir), destination = gitPath(git, archiveDir), key = `${destination}/task.md`
+  // A linked card's text is in the file it names. One outside the folder has no name here, so nothing below finds it.
+  const name = await cardName(archiveDir)
+  const source = gitPath(git, srcDir), destination = gitPath(git, archiveDir), key = `${destination}/${name}`
   if (headEntries(git, srcDir).length > 0 || indexEntries(git.root, [source], spawnGit)?.length !== 0) return null
   const held = headEntries(git, archiveDir).find(entry => entry.path === key)
-  const file = path.join(archiveDir, "task.md"), stat = await present(file)
-  if (!held || !stat?.isFile()) return null
+  if (!held) return null
+  const file = path.join(archiveDir, name), stat = await fs.lstat(file, { bigint: true })
   const changed = args => readGit(git.root, [...args, "-z", "--", destination], spawnGit).split("\0").filter(Boolean)
   if ([["diff", "--name-only", "HEAD"], ["diff", "--cached", "--name-only", "HEAD"], ["ls-files", "--others", "--exclude-standard"]]
-    .some(args => changed(args).some(name => name !== key))) return null
+    .some(args => changed(args).some(other => other !== key))) return null
   const [line] = entryLines(byPath([held]))
   const versions = found => found.wrote.filter(entry => entry.endsWith(`\t${key}`))
-  const original = found => entryLines(byPath(headEntries({ ...git, head: found.before }, path.join(srcDir, "task.md")).map(entry => ({ ...entry, path: key }))))
+  const original = found => entryLines(byPath(headEntries({ ...git, head: found.before }, path.join(srcDir, name)).map(entry => ({ ...entry, path: key }))))
   const record = archiveCaptureRecord({ stateDir: resolveDeskStateDir(), root: git.root, source, destination,
     usable: found => [...original(found), ...versions(found)].includes(line) })
   const last = record && versions(record).at(-1)

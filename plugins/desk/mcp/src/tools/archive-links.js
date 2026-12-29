@@ -363,13 +363,14 @@ function noteStillUnresolved({ plan, prepared, name, rel }) {
 }
 
 /**
- * Applies a plan after the folder has moved: the task's other Markdown files are rewritten in place, and inbound files go through
+ * Applies a plan after the folder has moved: the task's Markdown files other than `card`, which holds its card, are rewritten in place, and inbound files go through
  * `prepared.relinkInbound`, which also stages them into the archive commit. Never throws.
  */
-export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChange }) {
+export async function relinkArchiveLinks({ plan, prepared, archiveDir, card, noteChange }) {
   const { state, sourcePrefix, destinationPrefix } = plan
   for (const name of plan.outbound) {
-    if (name === "task.md") continue
+    // The card's own text, wherever it is kept, is rewritten once, together with its status.
+    if (name === "task.md" || name === card) continue
     const file = path.join(archiveDir, name)
     const rel = `${destinationPrefix}/${name}`
     if (prepared.rewrote(name)) {
@@ -394,9 +395,10 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
       }
       noteUnresolved(state, rel, linked.unresolved)
       if (linked.rewritten === 0) continue
-      await prepared.cardWriting(linked.text, name)
+      const takeBack = await prepared.cardWriting(linked.text, name)
       // Recording the text runs Git, which gives another writer time to save.
       if (!prepared.holds(name, await fs.readFile(file))) {
+        takeBack?.()
         noteMiss(state, { file: rel, reason: "it changed after the archive read it" })
         continue
       }
@@ -426,10 +428,10 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, noteChang
   }
 }
 
-/** The task card's text, `text`, with its own links rewritten for the move. A card that isn't UTF-8 (`readable` false) stays as it is. */
-export function relinkedCardText({ plan, text, cardRel, readable, prepared }) {
-  if (prepared.rewrote("task.md")) {
-    noteStillUnresolved({ plan, prepared, name: "task.md", rel: cardRel })
+/** The task card's text, `text`, which the file `card` holds, with its own links rewritten for the move. A card that isn't UTF-8 (`readable` false) stays as it is. */
+export function relinkedCardText({ plan, text, cardRel, readable, prepared, card }) {
+  if (prepared.rewrote(card)) {
+    noteStillUnresolved({ plan, prepared, name: card, rel: cardRel })
     return text
   }
   if (!readable) {
