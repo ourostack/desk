@@ -140,6 +140,13 @@ export function blockingEntriesFor(recorded) {
   })))
 }
 
+/** Every path a recorded block names, also when none of them belongs to a task or a desk. */
+export function blockedPathsOf(recorded) {
+  const attributed = blockingEntriesFor(recorded)
+  if (attributed.length > 0) return attributed
+  return Array.isArray(recorded?.paths) ? recorded.paths.filter((p) => typeof p === "string" && p.trim() !== "").map((p) => ({ path: p, task: null })) : []
+}
+
 /** Formats one blocking entry with its full path (never truncated) and owning task/desk attribution. */
 function formatBlockingEntry(attr, { includeReason = false }) {
   const owners = []

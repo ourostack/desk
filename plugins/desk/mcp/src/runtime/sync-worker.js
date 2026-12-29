@@ -71,8 +71,9 @@ import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, undeliveredCommits, upstreamOf } from "./deliver.js"
-import { blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
-import { alsoHeldBackWords, oldCopyWords, recentOldCopies } from "./checkout-words.js"
+import { blockedPathsOf, blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
+import { shellQuote } from "../util/shell-quote.js"
+import { alsoHeldBackWords, heldBackFiles, oldCopyWords, recentOldCopies } from "./checkout-words.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
 import { adoptOlderEntries, checkoutOf, LOG_CHECK_BYTES, logVersion } from "./log-entries.js"
 import { SLOW_COMMIT_MS, finishWaitingSaves, patientGit } from "./waiting-saves.js"
@@ -1820,12 +1821,13 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
         const outcome = behind && !stillBehind ? { result: "ok" } : ran
         if (stillBehind) {
           const reason = outcome.reason ?? after?.checkout?.reason
+          const files = heldBackFiles(after?.checkout)
           throw new Error(deskFailure({
             code: "sync_push_checkout_behind",
             thing: outcome.published ? "sync-push.js: Crew saves published, but the checkout is still behind" : "sync-push.js: checkout is still behind",
             probably: reason === "upstream_changed" ? "the cards were published, then someone changed the same files upstream"
               : reason === "index_unverified" ? "Git may not have finished installing the checkout index"
-              : reason === "local_changes" ? "Desk left local changes in place instead of updating the checkout"
+              : reason === "local_changes" ? `Desk left ${files ? `uncommitted changes to ${files}` : "local changes"} in place instead of updating the checkout`
               : reason === "git_timed_out" ? after?.checkout?.detail ?? "a Git command did not answer in time"
               : "the checkout changed during sync",
             look: "compare the local files with the published versions using git diff HEAD '@{upstream}'",
@@ -1852,9 +1854,10 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           }))
           const status = readSyncStatus({ root, env })
           const partial = status?.partial_delivery === true
-          const blocking = blockingEntriesFor(status)
+          const blocking = blockedPathsOf(status)
           const unpushed = outcome.unpushed ?? null
-          const detail = text(status?.error_detail) ?? stripEmbeddedRecovery(text(status?.error) ?? outcome.reason)
+          const error = text(status?.error)
+          const detail = text(status?.error_detail) ?? (error === null ? blockedWords(outcome.reason) : stripEmbeddedRecovery(error))
           const needsBlockingClause = blocking.length > 0 && !blocking.every((entry) => detail.includes(entry.path))
           const blockingClause = needsBlockingClause ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}` : ""
           const countClause = typeof unpushed === "number" ? ` (${unpushed} local commit(s) remain unpushed)` : ""
@@ -1864,12 +1867,14 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             ? `partially delivered ${deliveredWhat}, but withheld work remains blocked${countClause}:${blockingClause} ${detail}`.trim()
             : `${detail}${countClause}${blockingClause}`.trim()
           const tasks = owningTasksOf(blocking)
-          const fixTarget = tasks.length > 0 ? `the blocking path(s) in ${tasks.join(", ")}` : "the reported cause"
+          const fixTarget = tasks.length > 0 ? `the blocking path(s) in ${tasks.join(", ")}` : blocking.length > 0 ? "the blocking path(s)" : "the reported cause"
+          const conflicts = outcome.reason === "conflict" && blocking.length > 0
           const message = redactCredentialLikeText(deskFailure({
             code: "sync_push_publication_blocked",
             thing: partial ? "sync-push.js: workspace publication partially delivered, remaining work blocked" : "sync-push.js: workspace publication blocked",
             probably,
-            look: "call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count",
+            look: conflicts ? `compare the saved version with the remote's using git diff HEAD '@{upstream}' -- ${blocking.map((entry) => shellQuote(entry.path)).join(" ")}`
+              : "call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count",
             keepWorking: "local commits are preserved and nothing was forced, so keep working in the workspace",
             fix: `resolve ${fixTarget}, then run ${publicationRecovery(root)}`,
           }) + (alsoHeldBack && ` ${alsoHeldBack}`) + newOldCopies(before, status))

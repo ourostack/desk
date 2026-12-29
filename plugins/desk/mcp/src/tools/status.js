@@ -10,7 +10,7 @@ import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
 import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, retrySaves, staleCheckoutWarning, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
-import { alsoHeldBackWords, recentOldCopies } from "../runtime/checkout-words.js"
+import { alsoHeldBackWords, heldBackFiles, recentOldCopies } from "../runtime/checkout-words.js"
 import { rootStatus } from "../runtime/status-root.js"
 import { savesStillWaiting } from "../runtime/waiting-saves.js"
 
@@ -90,7 +90,8 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
   return {
     blocked: false,
     ...(verified ? { checkout: { state: "behind", reason: recorded.checkout.reason }, unpushed: recorded.unpushed }
-      : delivery ? { unpushed: null } : {}),
+      : delivery ? { unpushed: null }
+      : counts?.behind > 0 && heldBackFiles(recorded?.checkout) ? { checkout: recorded.checkout } : {}),
     ahead: counts?.ahead ?? 0,
     behind: counts?.behind ?? 0,
     last_push_at: recorded?.last_push_at ?? null,
