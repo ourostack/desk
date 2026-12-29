@@ -260,6 +260,7 @@ test("a card that mentions pushing gets no command, and its agent is told to rea
 test("a refusal is noticed however it is worded, wrapped or placed", () => {
   for (const text of ["Do not push.", "Once Ari approves, push the branch.", "Push pending Ari's review.", "Leave this branch unpushed.", "Pushing is prohibited.", "Only Ari pushes this branch.", "Do not auto-push.", "Do not\n**push** this branch.", "> Do not\n> push this branch.", "Don't publish this yet.", "Local-only for now", "local\nonly", "Finish as a local handoff", "Keep this branch local because it has customer data.", "Keep all of this\nwork local.", "Staying local until Ari has read it.", "Keep the v2.0 branch local.", "This branch is local until Ari has read it.", "Must be local.", "Local work only.", "Keep it all locally.", "Keep these commits on this machine.", "Nothing leaves this Mac.", "Don't send this to GitHub yet.", "Do not upload this branch.", "Keep this work **local**.", "Keep this branch `local`.", "**Local** only.", "Keep it local and don't open a PR.", "Keep this local while Ari reviews it.", "Keep it local — Ari reads first.", "Keep this local (customer data).", "It is local pending a review.", "Just commit locally for now."]) assert.equal(pushMentions(text), 1, text)
   assert.equal(pushMentions("Never push to main.\nTests pass locally.\nDo not push or publish."), 2)
+  assert.equal(pushMentions("Do not push or publish.\nTests pass."), 1)
   assert.equal(pushMentions("Tests pass on the local simulator. Merge after the review."), 0)
   const started = process.cpuUsage().user
   for (const words of ["ask before ", "keep it held ", "keep ", "local "]) pushMentions(words.repeat(5000))
@@ -677,6 +678,29 @@ test("a card that writes the folder from the home folder has a say", async () =>
   const env = { ...process.env, HOME: path.dirname(dir) }
   assert.deepEqual((await unpushedWork(cards("Do not push ~/work tree yet."), { ...BUDGET, env }))[0].read_first, { cards: ["t/other"], lines: 1 })
   assert.equal((await unpushedWork(cards("Do not push ~/work tree-two."), { ...BUDGET, env }))[0].read_first, undefined)
+  // Windows sets no HOME.
+  const { HOME: _, ...homeless } = process.env
+  assert.deepEqual((await unpushedWork(cards(`Do not push ${dir} yet.`), { ...BUDGET, env: homeless }))[0].read_first, { cards: ["t/other"], lines: 1 })
+})
+
+test("a held folder that answers after the time is up changes nothing, and its card is still read first", async () => {
+  const { dir } = clone()
+  const free = path.join(path.dirname(dir), "free")
+  git(dir, "worktree", "add", "-q", "-b", "free", free, "main")
+  commit(free, "unrelated")
+  const stop = new AbortController()
+  const real = gitExcept(() => false)
+  const late = []
+  const slow = (cwd, ...rest) => cwd !== dir ? real(cwd, ...rest) : new Promise((resolve) => {
+    late.push(() => resolve(""))
+    stop.abort()
+  })
+  const cards = [{ name: "t/a", slug: "a", body: body([dir], { note: "Do not push.", terminal: "named transfer: t/x" }) }, { name: "t/b", slug: "b", body: body([free]) }]
+  const found = await unpushedWork(cards, { ...BUDGET, git: slow, stop: stop.signal })
+  assert.ok(late.length > 0)
+  for (const answer of late) answer()
+  await new Promise((resolve) => { setImmediate(resolve) })
+  assert.deepEqual(found.map(({ read_first: first }) => first), [{ cards: ["t/a"], lines: 1, unread: true }])
 })
 
 test("a held folder that isn't a checkout holds nothing, and a Git that fails outright fails no session start", async () => {
