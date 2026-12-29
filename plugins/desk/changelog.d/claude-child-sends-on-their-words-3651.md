@@ -1,0 +1,1 @@
+In Claude Code, every child agent is now told not to send anything in the operator's name, support requests and contact forms included, because another agent said yes. Without the operator's own words in its brief, it returns the text for them to approve. Briefs Desk writes already said so; one written by hand often didn't. (#3651)
