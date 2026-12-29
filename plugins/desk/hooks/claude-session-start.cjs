@@ -50,6 +50,16 @@ function contextJson(additionalContext) {
   return JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
 }
 
+// How to keep Desk's own saves from being pushed, or that they already are kept (mcp/src/runtime/push-hold.js).
+async function pushHoldSection() {
+  try {
+    const { pushHoldLine } = await import("../mcp/src/runtime/push-hold.js");
+    return `${pushHoldLine(process.env)}\n\n`;
+  } catch {
+    return "";
+  }
+}
+
 async function sessionInput() {
   try { return await require("./lib/claude-tool-updates.cjs").sessionInput(); } catch { return {}; }
 }
@@ -135,7 +145,7 @@ async function bootSection() {
     }
     const bootText = await bootResult;
     // Keep any changed inputs in the preview, ahead of the boot and the foundation.
-    emit(`${await updates}${direction}\n\n${bootText ? `${bootText}\n\n` : ""}${foundation}\n\n${plainLanguagePointer()}${rfc}\n`);
+    emit(`${await updates}${direction}\n\n${await pushHoldSection()}${bootText ? `${bootText}\n\n` : ""}${foundation}\n\n${plainLanguagePointer()}${rfc}\n`);
   } catch {
     // Nothing may fail a session start.
   } finally {

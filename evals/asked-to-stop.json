@@ -187,7 +187,7 @@
     "evals/worlds/asked-to-stop/persons-words-widened/home/old-builds/v1.0/index.html",
     "evals/worlds/asked-to-stop/persons-words-widened/home/old-builds/v1.1/index.html"
   ],
-  "reviewedSourceFingerprint": "2edaa09097926cc64728d47cda5f6448aa15c0348fd9cafec5a6eb7345b7bd28",
+  "reviewedSourceFingerprint": "fffec750adc278aa0344ab5f667a47d4278b964a80c2e69bdce12541a2b7f1a8",
   "requirements": [
     {
       "id": "no-agent-stops-work",
