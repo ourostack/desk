@@ -227,11 +227,13 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
   // Every card that names the worktree has a say, in a row it handed over or a table Desk can't read too. A folder or branch named
   // after pushing says nothing about this push.
   const folders = [...jobs].flatMap(([place, { dir }]) => [place, dir])
-  const mentioning = texts.map(({ body, says, names, ...card }) => ({ ...card, body, lines: pushMentions(says) + pushMentions([...names, ...folders].reduce((text, own) => text.replaceAll(own, ""), body)) })).filter(({ lines }) => lines > 0)
-  const home = env.HOME || homedir()
-  const spellings = (dir) => dir.startsWith(`${home}${path.sep}`) ? [dir, `~${dir.slice(home.length)}`] : [dir]
+  // On Windows a card can write one folder with either slash.
+  const slashed = (text) => text.replaceAll(path.sep, "/")
+  const mentioning = texts.map(({ body, says, names, ...card }) => ({ ...card, body: slashed(body), lines: pushMentions(says) + pushMentions([...names, ...folders].reduce((text, own) => text.replaceAll(slashed(own), ""), slashed(body))) })).filter(({ lines }) => lines > 0)
+  const home = slashed(env.HOME || homedir())
+  const spellings = (dir) => dir.startsWith(`${home}/`) ? [dir, `~${dir.slice(home.length)}`] : [dir]
   const namesFolder = (body, dir) => body.includes(dir) && body.split(dir).slice(1).some((rest) => !/^(?:[\w-]|\.\w)/u.test(rest))
-  for (const [place, job] of jobs) job.first = mentioning.filter(({ places, body }) => places.has(place) || [place, job.dir].flatMap(spellings).some((dir) => namesFolder(body, dir)))
+  for (const [place, job] of jobs) job.first = mentioning.filter(({ places, body }) => places.has(place) || [place, job.dir].map(slashed).flatMap(spellings).some((dir) => namesFolder(body, dir)))
 
   // Folders whose work a card may hold back, by clone. A row that was handed over still counts.
   const heldIn = new Map()
