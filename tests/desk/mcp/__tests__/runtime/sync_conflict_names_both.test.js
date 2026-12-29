@@ -4,7 +4,7 @@ import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { bare, commit, git, instantClock, intercept, mkShared, write } from "./_sync_delivery.js"
 import { deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
-import { deskPushNote, readSyncStatus, runPushWorker, runSyncPushCli } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { deskPushNote, readSyncStatus, runPushWorker, runSyncPushCli, stillHeldBackAsync } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { recentOldCopies } from "../../../../../plugins/desk/mcp/src/runtime/checkout-words.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
@@ -64,6 +64,8 @@ test("#3908: a conflict and an uncommitted file in the way are both named, and t
   await write(desk, "notes/shared.md", "settled since\n")
   git(desk, ["reset", "-q", "--hard", "HEAD"])
   assert.equal(compactStatus({ status: "ok", state: "ready", ...await desk_status({ deskRoot: desk, env }) }).sync, "4 commit(s) behind origin", "a file settled since the last sync is not blamed")
+  assert.equal(await stillHeldBackAsync({ root: path.join(desk, "missing"), checkout: first.checkout }), null, "a failed read blames no file")
+  assert.equal(await stillHeldBackAsync({ root: desk, checkout: null }), null)
   await write(desk, "notes/shared.md", "another session is mid-edit\n")
   git(desk, ["add", "--", "notes/shared.md"])
   const second = readSyncStatus({ root: desk, env })
