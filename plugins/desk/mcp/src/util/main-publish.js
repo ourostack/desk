@@ -298,7 +298,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
-  const prefix = probe(["rev-parse", "--show-prefix"]).stdout.trim()
+  const prefix = probe(["rev-parse", "--show-prefix"]).stdout.replace(/\r?\n$/u, "")
   const gitDir = probe(["rev-parse", "--absolute-git-dir"]).stdout.trim()
   const full = relPaths.map((rel) => path.posix.join(prefix, rel.split(path.sep).join("/"), "."))
   // A requested path that is the repository root would let the build remove every file on the remote.

@@ -52,7 +52,7 @@ function noteMiss(state, entry) {
 
 /**
  * The two texts an archive can have made of the track card `text`: `row` has only the Tasks table's link moved, `full` every link into the task.
- * Each is null when it changes nothing. An archive writes `full`, or `row` for a card that isn't UTF-8.
+ * Each is null when it changes nothing. An archive writes `full`.
  */
 export function archivedTrackTexts({ text, slug, effectiveRoot, trackFile, srcDir, archiveDir }) {
   const row = setTaskArchiveLinks(text, slug)
@@ -269,22 +269,27 @@ function shared(one, i, other, j, step) {
 
 /**
  * The targets the archive would have moved in `before` that `now` still has where they were. One link's new text can be another's old one, and a later
- * note can name the old folder, so each link is looked up by the text around it: as it was, or as `after` has it, whichever fits best.
+ * note can name the old folder, so each link is found again by the text around it: as it was, or as `after` has it. The best fit is taken first, and
+ * a link in `now` stands for one link of `before`.
  */
 function leftOver({ before, after, now, rel }) {
   const texts = [before, after, now].map((text) => text.replaceAll("\r\n", "\n")), [was, wanted, is] = texts.map((text) => spotsOf(text, rel))
   const fit = (spot, text, place) => shared(texts[2], spot.start - 1, text, place.start - 1, -1) + shared(texts[2], spot.end, text, place.end, 1)
-  return was.filter((place, index) => {
+  const pairs = was.flatMap((place, index) => {
     const moved = wanted[index]
-    if (moved.target === place.target) return false
-    let best = -1, old = false
-    for (const spot of is) for (const [text, held] of [[texts[0], place], [texts[1], moved]]) {
-      if (spot.target !== held.target) continue
-      const score = fit(spot, text, held)
-      if (score > best) [best, old] = [score, held === place]
-    }
-    return old
-  }).map((place) => place.target)
+    if (moved.target === place.target) return []
+    return is.flatMap((spot) => [
+      ...(spot.target === place.target ? [{ place, spot, old: true, score: fit(spot, texts[0], place) }] : []),
+      ...(spot.target === moved.target ? [{ place, spot, old: false, score: fit(spot, texts[1], moved) }] : []),
+    ])
+  }).sort((one, other) => other.score - one.score)
+  const taken = new Set(), kept = []
+  for (const { place, spot, old } of pairs) {
+    if (taken.has(place) || taken.has(spot)) continue
+    taken.add(place).add(spot)
+    if (old) kept.push(place.target)
+  }
+  return kept
 }
 
 /**
