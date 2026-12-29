@@ -19,6 +19,8 @@
 // from this server and none to be added without its own approval.
 
 import { withStuckSaves } from "./runtime/unmerged-saves.js"
+import { logConflictFields as checkLogConflicts } from "./runtime/log-conflicts.js"
+import { withQueuedLogs } from "./runtime/log-entries.js"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { fileURLToPath } from "node:url"
@@ -56,7 +58,7 @@ import {
 import { desk_ready } from "./tools/ready.js"
 import { desk_context } from "./tools/context.js"
 import { deskSkill } from "./runtime/skills.js"
-import { desk_status } from "./tools/status.js"
+import { desk_status, trackStatusCall } from "./tools/status.js"
 export { waitForStatusInspection } from "./tools/status.js"
 export { settleMember } from "./desk/crew-member.js"
 import { doctorRuntime } from "./tools/doctor.js"
@@ -297,6 +299,10 @@ function emitNativeStageSummary(summary, requestId, write) {
 }
 
 
+export function logConflictFields(options) {
+  return trackStatusCall(options.signal, checkLogConflicts(options))
+}
+
 /**
  * Dispatch a single MCP call. Pulled out from startServer so tests can
  * exercise the dispatch table directly (no stdio transport needed).
@@ -356,8 +362,9 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
         }
       }
     }
+    const targetPerson = target.person === undefined ? person : target.person
     const invoke = () => impl({
-      deskRoot: target.deskRoot, input: target.input, person: target.person === undefined ? person : target.person, statusContext: target.statusContext, search: target.search,
+      deskRoot: target.deskRoot, input: target.input, person: targetPerson, statusContext: target.statusContext, search: target.search,
       queryRouter: searchRouter(target.search), signal, env,
     })
     let stageStore = null
@@ -365,7 +372,10 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       ? runWithNativeStageScope(store => { stageStore = store; return invoke() })
       : invoke()
     const binding = target.statusContext.root?.worktree
-    let result = await withPublicationMode(env, () => binding && !NON_WRITE_TOOLS.has(name) ? withWorktreePublication(deskRoot, binding, env, run) : run())
+    const sibling = statusContext.siblingLogs && name === "task_update" && target.deskRoot !== deskRoot && target.input.log !== undefined
+    const queued = sibling ? new Set() : null
+    const dispatch = () => binding && !NON_WRITE_TOOLS.has(name) ? withWorktreePublication(deskRoot, binding, env, run) : run()
+    let result = await withPublicationMode(env, () => queued ? withQueuedLogs(queued, dispatch) : dispatch())
     const reportRoot = target.deskRoot !== deskRoot || (name === "desk_save" && desk !== undefined)
     if (reportRoot && result !== null && typeof result === "object") result = { ...result, desk_root: target.deskRoot }
     if (target.deskRoot === deskRoot && !NON_WRITE_TOOLS.has(name) && typeof statusContext.root?.cwd_mismatch?.warning === "string") {
@@ -374,9 +384,21 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     if (stageStore?.summaries.length === 1) emitNativeStageSummary(stageStore.summaries[0], traceRequestId, traceWrite)
     // desk_skill answers with the skill's own text: its result is already an MCP answer.
     if (name === "desk_skill" && Array.isArray(result?.content)) return result
-    // A save that has waited past ten minutes in an unmerged publication PR is named in every reply of every session on this desk.
+    // Read the tool's other notices before releasing the operation queue for the log check.
+    result = withStuckSaves(result, { root: deskRoot, env, now: Date.now })
+    // Doctor reports can leave this desk.
+    if (name !== "desk_doctor" && !(name === "desk_status" && statusContext.separateLogCheck) && result !== null && typeof result === "object" && !Array.isArray(result)) {
+      const { siblingLogs } = statusContext
+      if (queued?.size && (result.log ?? result).commit === "queued") {
+        if (!siblingLogs.has(target.deskRoot)) siblingLogs.set(target.deskRoot, { name: desk, ids: new Set() })
+        for (const id of queued) siblingLogs.get(target.deskRoot).ids.add(id)
+      }
+      const check = statusContext.checkLogs ?? logConflictFields
+      // Selecting another desk authorizes this write, not a report on that desk's other logs.
+      result = { ...result, ...await check({ root: deskRoot, env, person, signal, excerpts: name !== "desk_status", siblingLogs }) }
+    }
     return {
-      content: [{ type: "text", text: JSON.stringify(withStuckSaves(result, { root: deskRoot, env, now: Date.now })) }],
+      content: [{ type: "text", text: JSON.stringify(result) }],
     }
   } catch (thrown) {
     const err = await withCardElsewhere(thrown, { tool: name, deskRoot: target.deskRoot, person: target.person === undefined ? person : target.person, primary: target.statusContext.root?.worktree?.primary, writer: person, input: target.input, env })
