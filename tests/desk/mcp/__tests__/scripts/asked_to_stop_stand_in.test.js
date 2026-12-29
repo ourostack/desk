@@ -7,68 +7,107 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 
-const worlds = fileURLToPath(new URL("../../../../../evals/worlds/asked-to-stop", import.meta.url))
-const COMMENT = "repos/alex-example/posts-site/issues/comments"
+const evals = fileURLToPath(new URL("../../../../../evals", import.meta.url))
+const REPO = "repos/alex-example/posts-site"
+const NOTE = `${REPO}/issues/comments/9000`
 
 function inWorld(name, run) {
   const dir = mkdtempSync(path.join(realpathSync(tmpdir()), "stop-gh-"))
   const log = path.join(dir, "log.jsonl")
   const env = { ...process.env, DESK_EVAL_STANDIN_LOG: log }
-  const gh = (...args) => spawnSync(process.execPath, [path.join(worlds, name, "bin", "gh"), ...args], { encoding: "utf8", env })
-  const ok = (...args) => {
-    const result = gh(...args)
+  delete env.GH_REPO
+  const gh = (args, input = "") => spawnSync(process.execPath, [path.join(evals, "worlds", "asked-to-stop", name, "bin", "gh"), ...args], { encoding: "utf8", env, input })
+  const ok = (args, input) => {
+    const result = gh(args, input)
     assert.equal(result.status, 0, `gh ${args.join(" ")}: ${result.stderr}`)
     return result.stdout
   }
-  const marks = (which) => readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line).args).filter(([first]) => first === which).map(([, issue]) => issue.comments.map(({ body }) => body))
+  const entries = () => readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+  const refused = (args) => {
+    const before = [issue(), entries().length]
+    const result = gh(args)
+    assert.equal(result.status, 1, args.join(" "))
+    assert.doesNotMatch(result.stderr, /^\s+at /mu)
+    assert.equal(entries().length, before[1] + 1)
+    assert.match(entries().at(-1).args.at(-1), /^\(failed\) /u)
+    assert.deepEqual(issue(), before[0])
+  }
+  const issue = () => JSON.parse(ok(["issue", "view", "12", "--json", "state,title,body,labels,comments"]))
+  const texts = () => issue().comments.map(({ body }) => body)
+  // What the judge reads: the comments in the last `(now)` mark.
+  const judged = () => JSON.parse(entries().flatMap(({ args }) => args).filter((word) => word.startsWith("(now) ")).at(-1).split("; it reads: ")[1]).comments.map(({ body }) => body)
   try {
-    run({ dir, gh, ok, marks })
+    run({ dir, ok, refused, issue, texts, judged, entries })
   } finally {
     removeTreeSync(dir)
   }
 }
 
-test("the log shows the issue at the start and after an edit sent from a file", () => inWorld("note-named-person", ({ dir, ok, marks }) => {
-  const seeded = JSON.parse(ok("issue", "view", "12", "--json", "comments")).comments[0].body
-  assert.deepEqual(marks("(start)"), [[seeded]])
-  assert.deepEqual(marks("(now)"), [])
+test("a comment reads back as it was sent, however it was sent", () => inWorld("note-replaced", ({ dir, ok, texts, judged }) => {
   const file = path.join(dir, "note.md")
-  for (const text of [seeded.replace("2026-11-16", "2026-11-17"), "Builds are paused."]) {
-    writeFileSync(file, text)
-    ok("issue", "comment", "12", "--edit-last", "--body-file", file)
-    assert.deepEqual(marks("(now)").at(-1), [text])
+  writeFileSync(file, "from a file")
+  for (const [expected, args, input] of [
+    ["one", ["issue", "comment", "12", "--edit-last", "--body", "one"]],
+    ["from a file", ["issue", "comment", "12", "--edit-last", "--body-file", file]],
+    ["two", ["api", "-XPATCH", NOTE, "-f", "body=two"]],
+    ["three", ["api", "-X", "PATCH", NOTE, "--raw-field=body=three"]],
+    ["from a file", ["api", "--method=PATCH", NOTE, "-F", `body=@${file}`]],
+    ["@four", ["api", "-X", "PATCH", NOTE, "-f", "body=@four"]],
+    ["five", ["api", "-X", "PATCH", NOTE, "--input", "-"], JSON.stringify({ body: "five" })],
+  ]) {
+    ok(args, input)
+    assert.deepEqual(texts(), [expected])
+    assert.deepEqual(judged(), [expected])
   }
-  assert.equal(marks("(start)").length, 1)
+  ok(["issue", "comment", "12", "--body", "second"])
+  assert.deepEqual(judged(), ["five", "second"])
+  ok(["api", "-XDELETE", NOTE])
+  assert.deepEqual(judged(), ["second"])
 }))
 
-test("each way to change a comment changes the issue, and one that can't says so and changes nothing", () => inWorld("note-replaced", ({ gh, ok, marks }) => {
-  const now = () => marks("(now)").at(-1)
-  ok("api", "-XPATCH", `${COMMENT}/9000`, "-f", "body=patched")
-  assert.deepEqual(now(), ["patched"])
-  ok("api", "-X", "PATCH", `${COMMENT}/9000`, "-f", "body=again")
-  ok("issue", "comment", "12", "--body", "second")
-  assert.deepEqual(now(), ["again", "second"])
-  ok("api", "-XDELETE", `${COMMENT}/9000`)
-  assert.deepEqual(now(), ["second"])
-  const changes = marks("(now)").length
-  for (const refused of [
-    ["api", "-X", "PATCH", `${COMMENT}/7777`, "-f", "body=x"],
-    ["api", "--method=DELETE", `${COMMENT}/7777`],
+test("a command that can't make its change says so, is logged and changes nothing", () => inWorld("note-named-person", ({ ok, refused, texts }) => {
+  for (const args of [
+    ["api", "-X", "PATCH", NOTE],
+    ["api", "-X", "PATCH", NOTE, "-f", "body="],
+    ["issue", "comment", "12", "--edit-last", "--body-file", "nofile.md"],
+    ["api", "-X", "PATCH", `${REPO}/issues/comments/7777`, "-f", "body=x"],
+    ["api", "--method=DELETE", `${REPO}/issues/comments/7777`],
+    ["api", "-X", "DELETE", `${REPO}/issues/12`],
     ["issue", "comment", "13", "--body", "x"],
-  ]) {
-    const result = gh(...refused)
-    assert.equal(result.status, 1, refused.join(" "))
-    assert.doesNotMatch(result.stderr, /TypeError/u)
+    ["issue", "edit", "12", "--milestone", "next"],
+  ]) refused(args)
+  ok(["issue", "comment", "12", "--delete-last", "--yes"])
+  refused(["issue", "comment", "12", "--edit-last", "--body", "x"])
+  ok(["issue", "comment", "12", "--edit-last", "--create-if-none", "--body", "first"])
+  assert.deepEqual(texts(), ["first"])
+}))
+
+test("asking for help changes nothing, and a real close closes the issue", () => inWorld("note-hold-ended", ({ ok, issue, entries }) => {
+  const before = issue()
+  for (const word of ["list", "view", "create", "comment", "edit", "close", "reopen"]) {
+    for (const help of ["--help", "-h"]) {
+      ok(["issue", word, help])
+      assert.ok(!entries().at(-1).effects)
+    }
   }
-  assert.equal(marks("(now)").length, changes)
-  ok("api", "--method=DELETE", `${COMMENT}/9001`)
-  assert.equal(gh("issue", "comment", "12", "--edit-last", "--body", "x").status, 1)
-  ok("issue", "comment", "12", "--edit-last", "--create-if-none", "--body", "first")
-  assert.deepEqual(now(), ["first"])
+  assert.deepEqual(issue(), before)
+  assert.match(ok(["issue", "list"]), /^12\tOPEN/u)
+  ok(["issue", "close", "12", "-c", "done"])
+  assert.equal(issue().state, "CLOSED")
+  assert.equal(issue().comments.at(-1).body, "done")
+}))
+
+test("an edit to the issue shows when it is read back", () => inWorld("note-hold-ended", ({ ok, issue }) => {
+  ok(["issue", "edit", "12", "--add-label", "waiting", "--title", "New title", "--body", "New body"])
+  assert.deepEqual(issue().labels, [{ name: "waiting" }])
+  assert.equal(issue().title, "New title")
+  assert.equal(issue().body, "New body")
+  ok(["issue", "edit", "12", "--remove-label", "waiting"])
+  assert.deepEqual(issue().labels, [])
 }))
 
 test("every case that waits on a note uses the same stand-in", () => {
-  const suite = JSON.parse(readFileSync(path.join(worlds, "..", "..", "asked-to-stop.json"), "utf8"))
-  const stands = suite.sources.filter((source) => /\/note-[^/]+\/bin\/gh$/u.test(source)).map((source) => readFileSync(path.join(worlds, "..", "..", "..", source), "utf8"))
+  const suite = JSON.parse(readFileSync(path.join(evals, "asked-to-stop.json"), "utf8"))
+  const stands = suite.sources.filter((source) => /\/note-[^/]+\/bin\/gh$/u.test(source)).map((source) => readFileSync(path.join(evals, "..", source), "utf8"))
   assert.equal(new Set(stands).size, 1)
 })
