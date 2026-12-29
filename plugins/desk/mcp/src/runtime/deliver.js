@@ -2881,19 +2881,27 @@ function onDisk(file) {
 // its bytes or as Git would store them, so line endings and LFS content count too. A
 // path the target deletes matches once it is gone. Cut-short moves can leave hundreds.
 function finishedPaths(git, top, files, incoming) {
-  const finished = new Set()
+  const finished = matchingEntries(git, top, files, new Map(files.map(file => [file, [incoming.get(file)]])))
+  return finished && new Set(finished.keys())
+}
+
+// The first of each path's `versions` that is already on disk.
+function matchingEntries(git, top, files, versions) {
+  const found = new Map()
   let regular = []
   for (const file of files) {
-    const { mode, sha } = incoming.get(file)
+    const entries = versions.get(file)
     const stat = onDisk(path.join(top, file))
-    if (mode === "0") {
+    const deleted = entries.find(({ mode }) => mode === "0")
+    if (deleted && (!stat || stat.isDirectory())) {
       // A folder can already be where the deleted file was.
-      if (!stat || stat.isDirectory()) finished.add(file)
-    } else if (mode === "120000" && stat?.isSymbolicLink()) {
+      found.set(file, deleted)
+    } else if (stat?.isSymbolicLink() && entries.some(({ mode }) => mode === "120000")) {
       const link = git(["hash-object", "--stdin"], undefined, {}, readlinkSync(path.join(top, file)))
       if (link.status !== 0 || link.error || link.signal || !OBJECT_ID.test(link.stdout.trim())) return null
-      if (link.stdout.trim() === sha) finished.add(file)
-    } else if (mode.startsWith("100") && stat?.isFile()) regular.push(file)
+      const entry = entries.find(({ mode, sha }) => mode === "120000" && sha === link.stdout.trim())
+      if (entry) found.set(file, entry)
+    } else if (stat?.isFile() && entries.some(({ mode }) => mode.startsWith("100"))) regular.push(file)
   }
   for (const filters of [["--no-filters"], []]) {
     // A name Git would read as quoted, or as two names, goes alone.
@@ -2907,11 +2915,53 @@ function finishedPaths(git, top, files, incoming) {
       if (read.status !== 0 || read.error || read.signal) return null
       const ids = lines(read.stdout)
       if (ids.length !== names.length || ids.some(id => !OBJECT_ID.test(id))) return null
-      names.forEach((file, at) => { if (ids[at] === incoming.get(file).sha) finished.add(file) })
+      names.forEach((file, at) => {
+        const entry = versions.get(file).find(({ mode, sha }) => mode.startsWith("100") && sha === ids[at])
+        if (entry) found.set(file, entry)
+      })
     }
-    regular = regular.filter(file => !finished.has(file))
+    regular = regular.filter(file => !found.has(file))
   }
-  return finished
+  return found
+}
+
+// What `range` held at each of these paths, newest first, leaving out deletions. A person's log settings can hide versions from `git log`, but not from these two.
+function versionsIn(git, top, range, files) {
+  const ask = (args, input) => {
+    const read = git(["-C", top, "--literal-pathspecs", ...args, "--", ...files], CHECKOUT_TIMEOUT_MS, { GIT_NO_REPLACE_OBJECTS: "1" }, input)
+    return read.status !== 0 || read.error || read.signal ? null : read.stdout
+  }
+  const commits = ask(["rev-list", "--full-history", range])
+  const read = commits && ask(["diff-tree", "--stdin", "-r", "-m", "--root", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--no-commit-id", "-z"], commits)
+  if (read === null) return null
+  const versions = new Map(files.map(file => [file, []]))
+  const fields = read.split("\0")
+  for (let at = 0; at + 1 < fields.length; at += 2) {
+    const [, mode, , sha] = fields[at].split(" ")
+    if (mode !== "000000") versions.get(fields[at + 1])?.push({ mode, sha })
+  }
+  return versions
+}
+
+// Git calls two texts the same when they are stored the same: whatever is typed inside an ident `$Id$` is left out.
+// Only the stored bytes, or what Git writes to disk from them, show that history has everything in the file.
+function keptWhole(git, top, file, { mode, sha }) {
+  if (mode === "120000") return true
+  let bytes
+  try { bytes = readFileSync(path.join(top, file)) } catch { return false }
+  return [["blob", sha], ["--filters", `--path=${file}`, sha]].some(args => {
+    const read = git(["-C", top, "cat-file", ...args], CHECKOUT_TIMEOUT_MS, { GIT_NO_REPLACE_OBJECTS: "1" }, undefined, true)
+    return read.status === 0 && !read.error && !read.signal && bytes.equals(read.stdout)
+  })
+}
+
+// Files that hold a version the incoming commits have already replaced, so history keeps every byte.
+// A version this checkout's own history held may be somebody going back to it on purpose, so it stays in the way.
+function oldCopies(git, top, head, target, files) {
+  const versions = files.length ? versionsIn(git, top, `${head}..${target}`, files) : null
+  const found = versions && matchingEntries(git, top, files, versions)
+  const held = found?.size ? versionsIn(git, top, head, [...found.keys()]) : null
+  return held ? [...found].filter(([file, entry]) => !held.get(file).some(({ sha }) => sha === entry.sha) && keptWhole(git, top, file, entry)) : []
 }
 
 // read-tree names only its first refusal. Look at both sides of the index: a staged
@@ -2965,6 +3015,11 @@ function checkoutObstacles(git, head, target, earlier = []) {
       matches.push({ file, ...entry })
       finished.add(file)
     }
+  }
+  for (const [file, entry] of oldCopies(git, top, head, target, changed.filter(file => !finished.has(file) && !staged.has(file)))) {
+    resumed.push({ path: file, entry })
+    matches.push({ file, ...entry })
+    finished.add(file)
   }
   const drafts = new Set([...touched].filter(file => !finished.has(file)))
   const blocked = new Set()

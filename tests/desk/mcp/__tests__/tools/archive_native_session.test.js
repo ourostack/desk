@@ -345,11 +345,26 @@ for (const corruption of ["missing_live_baseline", "duplicate_disposal_role", "c
   })
 }
 
+test("synthetic: a timely move ACK survives a normal close during retirement", async () => {
+  const f = fakeNative({ finish({ packet, emit, close }) {
+    emit(packet)
+    setImmediate(close)
+  } })
+  const session = await openWithDeadlines(f.dependencies)
+  await session.admit()
+  const moved = await session.move(async () => {})
+  assert.equal(moved.movement, "confirmed")
+  assert.equal(moved.retirement, "confirmed")
+  assert.equal(session.receipt.cleanupConfirmed, true)
+  assert.equal(session.receipt.operationFailure, false)
+  await session.close()
+})
+
 test("synthetic: late positive ACK is an operation timeout, but independently confirmed cleanup remains quiet", async () => {
   const f = fakeNative({ finish({ packet, emit, close }) {
-    setTimeout(() => { emit(packet); close() }, 6)
+    setImmediate(() => { emit(packet); close() })
   } })
-  const session = await openArchiveHandleSession(pair, f.dependencies)
+  const session = await openWithDeadlines(f.dependencies)
   await session.admit()
   await assert.rejects(session.move(async () => {}), error => {
     assert.equal(error.archiveMove.movement, "unconfirmed")

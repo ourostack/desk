@@ -55,6 +55,7 @@ export function github() {
     thread: [],
     notModified: 0,
     on: (method, pattern, answer) => handlers.unshift({ method, pattern, answer }),
+    answer: (method, route) => handlers.find((candidate) => candidate.method === method && candidate.pattern.test(route)).answer(route),
     pull: (number, extra = {}) => world.on("GET", new RegExp(`/pulls/${number}$`, "u"), () => ({ state: "open", draft: false, mergeable: true, mergeable_state: "clean", commits: 1, comments: number === 7 ? world.thread.length : 0, labels: [{ name: "merge-when-green" }], title: "Fix pages", body: "Why.\r\n\r\nCo-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>\nCo-authored-by: Ana <ana@example.com>", head: { sha: SHA, ref: "feature/x", repo: { full_name: "o/pages" } }, base: { ref: "main", sha: HEAD_A, repo: { full_name: "o/pages" } }, ...extra })),
     connect: async () => ({
       login: "relay-bot",
