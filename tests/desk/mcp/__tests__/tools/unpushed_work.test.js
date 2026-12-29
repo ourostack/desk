@@ -192,6 +192,33 @@ test("an address Git rewrites is rewritten once", async () => {
   assert.equal(command, `git -C ${shellQuote(dir)} push -u origin HEAD`)
 })
 
+test("quiet when Git would rewrite the push address a second time, so another repository would be read", async () => {
+  const { remote, dir } = clone()
+  const at = path.dirname(remote)
+  for (const name of ["pushed", "elsewhere"]) execFileSync("git", ["init", "-q", "--bare", "-b", "main", path.join(at, `${name}.git`)])
+  git(dir, "config", `url.${at}/pushed.pushInsteadOf`, `${at}/remote`)
+  const [{ push_command: command }] = await look(dir)
+  assert.equal(command, `git -C ${shellQuote(dir)} push -u origin HEAD`)
+  git(dir, "config", `url.${at}/elsewhere.insteadOf`, `${at}/pushed`)
+  assert.deepEqual(await look(dir), [])
+})
+
+test("a relative remote address is read from each worktree", async () => {
+  const { remote, dir } = clone()
+  const deep = path.join(path.dirname(remote), "deep")
+  mkdirSync(deep)
+  const other = path.join(deep, "second tree")
+  git(dir, "worktree", "add", "-q", "-b", "second", other)
+  commit(other, "second")
+  // The same address leads the first worktree to `remote` and the second to a repository that already has its commits.
+  const near = path.join(deep, "remote.git")
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", near])
+  git(dir, "push", "-q", near, "second:refs/heads/second")
+  git(dir, "remote", "set-url", "origin", "../remote.git")
+  const found = await look([dir, other])
+  assert.deepEqual(found.map(({ worktree }) => worktree), [dir])
+})
+
 test("commits under a newer tip on the remote are not counted", async () => {
   const { remote, dir } = clone({ commits: 1 })
   git(dir, "checkout", "-q", "-b", "other")
@@ -223,8 +250,8 @@ test("a card that says not to push is quoted and gets no command", async () => {
 })
 
 test("only lines that keep the work local count as told not to push", () => {
-  for (const line of ["No push until the read is done", "Do not push.", "Commit without pushing", "Local-only for now", "Keep this branch local.", "Finish as a local handoff", "Do not commit or push", "Do not merge or push yet", "Do not open a PR or push", "Do not `git push`", "Do not **push**", "Hold the push until Thursday", "Hold off on pushing", "Wait to push until Ari reads it", "This must not be pushed", "You should not push", "We can't push", "no commits, pushes or comments", "Don't push to main or anywhere else until Ari says", "Pushing is on hold", "Do not force-push or push", "Do not push to main or to any other branch.", "Never push to main or any other protected branch until Ari says"]) assert.equal(pushHold(line), line)
-  for (const line of ["Never push to main", "Don't push straight to `main`", "Never push --force", "do not push directly to the default branch", "Not pushed yet", "Keep the local copy of the log", "Push at the first commit", "Never force-push", "Never push by force", "Never force-push or push to main", "Never push to main or any other protected branch", "Don't push to `main` or other protected branches", "Hold: no new pull requests until the release is out", "No pull request yet. Push the branch.", "No pull request yet, but push the branch", "A waiting pull request doesn't hold up the push", "Don't wait to push"]) assert.equal(pushHold(line), null, line)
+  for (const line of ["No push until the read is done", "Do not push.", "Commit without pushing", "Local-only for now", "Keep this branch local.", "Finish as a local handoff", "Do not commit or push", "Do not merge or push yet", "Do not open a PR or push", "Do not `git push`", "Do not **push**", "Hold the push until Thursday", "Hold off on pushing", "Wait to push until Ari reads it", "This must not be pushed", "You should not push", "We can't push", "no commits, pushes or comments", "Don't push to main or anywhere else until Ari says", "Pushing is on hold", "Do not force-push or push", "Do not push to main or to any other branch.", "Never push to main or any other protected branch until Ari says", "Never push to main or any other protected branch, or to `work`", "Don't push to main, work or release", "Never push to main and don't push `work`", "Never push to main or work"]) assert.equal(pushHold(line), line)
+  for (const line of ["Never push to main", "Don't push straight to `main`", "Never push --force", "do not push directly to the default branch", "Not pushed yet", "Keep the local copy of the log", "Push at the first commit", "Never force-push", "Never push by force", "Never force-push or push to main", "Never push to main or any other protected branch", "Never push to main or force-push", "Never push to main, master or any protected branch", "Don't push to `main` or other protected branches", "Hold: no new pull requests until the release is out", "No pull request yet. Push the branch.", "No pull request yet, but push the branch", "A waiting pull request doesn't hold up the push", "Don't wait to push"]) assert.equal(pushHold(line), null, line)
 })
 
 test("a long line that says not to push is shortened", () => {

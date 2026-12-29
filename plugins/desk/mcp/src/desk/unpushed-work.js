@@ -24,8 +24,12 @@ const LOCATION_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_C
 // misses sends the agent against its instructions, so it leans towards a hold and the answer quotes the line for the agent to judge.
 const REFUSAL = /\b(?:(?:do not|don['’]t)(?! (?:wait|forget|hesitate))|(?:must|should|may|can) ?not|(?:must|should|ca)n['’]t|never|not to|no|without|avoid|stop|pause|(?<!n['’]t |not )wait|refrain|(?<!n['’]t |not )hold(?:ing|s)?)\b/iu
 const PUSH = /(?<!force[- ])\b(?:push(?:ing|es)?|(?:be|get) pushed)\b/giu
-// What only limits how or where to push: never by force, never to the default branch.
-const NARROW = /^\W*(?:(?:with|by|using)\W+)?(?:force\b|-f\b|(?:(?:straight|directly|anything|it|this)\s+)*(?:in)?to\s+\W*(?:origin\/)?(?:main|master|the (?:default|main|protected))\b)(?!.*\b(?:(?:any(?: other)?|other)\b(?! (?:other )?protected\b)|(?:anywhere|elsewhere|until|yet)\b))/iu
+// What only limits how or where to push: by force, or to the default or a protected branch. It has to be all that follows "push" in the
+// sentence, because one more branch or a condition ("or to `work`", "until Thursday") can cover this push too.
+const FORCE = String.raw`(?:(?:with|by|using)\s+)?(?:(?:--)?force(?:-with-lease|-push(?:ing)?)?|-f)`
+const SHARED = String.raw`(?:(?:the|a|any|every)\s+)?(?:other\s+)?(?:origin\/)?(?:main|master|default|protected)(?:\s+branch(?:es)?)?`
+const TO_SHARED = String.raw`(?:(?:straight|directly|anything|it|this)\s+)*(?:in)?to\s+${SHARED}`
+const NARROW = new RegExp(String.raw`^\W*(?:${FORCE}|${TO_SHARED})(?:\W+(?:(?:or|and|nor)\s+)?(?:${FORCE}|${TO_SHARED}|${SHARED}))*\W*$`, "iu")
 const HOLDS = [
   /\bpush(?:ing|es)?\b.{0,30}\b(?:on hold|waits?|only (?:after|once|when)|(?:not|isn['’]t|aren['’]t) allowed)\b/iu,
   /\b(?:keep|stay|stays|leave|hold)\b.*\blocal(?:ly)?(?=\W*$|\s*[,:)]|\s+until\b|\s+for now\b)/iu,
@@ -165,21 +169,24 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
   }
   if (jobs.size === 0) return []
 
-  // Worktrees of one clone share its remotes, so each address is read once.
+  // Worktrees of one clone share its remotes, so each address is read once. A relative one means another place from each worktree.
   const reads = new Map()
   const read = (dir, url, place) => {
-    if (!reads.has(url)) {
-      reads.set(url, git(dir, ["ls-remote", "--symref", place, "HEAD", "refs/heads/*", "refs/pull/*/head"], REMOTE_MS)
+    const key = /^(?:[/\\]|[^/\\]+:)/u.test(url) ? url : `${dir}\n${url}`
+    if (!reads.has(key)) {
+      reads.set(key, git(dir, ["ls-remote", "--symref", place, "HEAD", "refs/heads/*", "refs/pull/*/head"], REMOTE_MS)
         .then((text) => text === null ? null : remoteRefs(text)))
     }
-    return reads.get(url)
+    return reads.get(key)
   }
   // `{ fetch, push: [...] }`, the refs at each of the remote's addresses, or null when one can't be read.
   const readRemote = async (dir, name) => {
     const [url, pushUrls] = await Promise.all([git(dir, ["remote", "get-url", name], LOCAL_MS), git(dir, ["remote", "get-url", "--push", "--all", name], LOCAL_MS)])
     if (url === null || pushUrls === null) return null
-    // By name, because Git would apply an `insteadOf` rewrite to an address it has already rewritten.
-    const [fetch, ...push] = await Promise.all([read(dir, url, name), ...listed(pushUrls).map((pushUrl) => read(dir, pushUrl, pushUrl === url ? name : pushUrl))])
+    // By name where it can be, because Git would apply an `insteadOf` rewrite to an address it has already rewritten. A push address
+    // has no name to read it by, so one that Git would rewrite again can't be read.
+    const readPush = async (pushUrl) => pushUrl === url ? read(dir, url, name) : await git(dir, ["ls-remote", "--get-url", pushUrl], LOCAL_MS) === pushUrl ? read(dir, pushUrl, pushUrl) : null
+    const [fetch, ...push] = await Promise.all([read(dir, url, name), ...listed(pushUrls).map(readPush)])
     return [fetch, ...push].includes(null) ? null : { fetch, push }
   }
 

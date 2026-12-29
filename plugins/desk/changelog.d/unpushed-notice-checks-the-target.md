@@ -1,0 +1,1 @@
+Session start's "Commits on this machine only" list no longer suggests a push your card forbids or one Desk hasn't checked. A line such as "Never push to main or any other protected branch, or to `work`" now counts as a no for `work`; before, Desk read it as being about `main` only. Desk stays quiet when Git would send the push to a repository other than the one Desk read.
