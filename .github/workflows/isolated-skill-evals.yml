@@ -1,5 +1,5 @@
 name: Isolated skill evals (hosted)
-run-name: "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }}, subject ${{ inputs.subject_model }}, judge ${{ inputs.judge_model }}, ${{ inputs.reasoning_effort }} effort (${{ inputs.suites }})"
+run-name: "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }}${{ inputs.second_ref != '' && format(' and {0}', inputs.second_ref) || '' }}, subject ${{ inputs.subject_model }}, judge ${{ inputs.judge_model }}, ${{ inputs.reasoning_effort }} effort (${{ inputs.suites }})"
 
 # Manually started, main only. Runs skill-eval suites under --isolated on GitHub's Linux runners, or its Macs for a suite that needs one, so the suites stop
 # queueing behind an operator's own Mac. The runner's own code and every privileged step come from this (main) checkout.
@@ -7,8 +7,9 @@ run-name: "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'can
 # isolation walls (the subject and the confined evidence gatherer are inside; the one privileged touch of its files is
 # `npm ci --ignore-scripts` on a fixture, which runs no fixture script and is handed an environment with the login
 # stripped). The Copilot login lives in an Environment that only main may use and reaches only the step that runs the
-# models. The repository is public, so nothing is uploaded; the runner prints every failed check (case, check, the
-# judge's reason), so a red is read from the log alone.
+# models. The repository is public, so nothing readable is uploaded; the runner prints every failed check (case, check, the
+# judge's reason), so a red is read from the log alone. With `transcripts_key`, each round's transcripts are encrypted to that
+# public key by a later step that has no login, and only the encrypted files are uploaded.
 
 on:
   workflow_dispatch:
@@ -68,9 +69,21 @@ on:
         type: boolean
         default: false
       print_replies:
-        description: "Print each reader's whole final reply to this public log, on a pass or a fail. Synthetic material only — the log is public."
+        description: "Print each reader's whole final reply to this public log, on a pass or a fail, with each turn's sizes and the stand-in commands it ran. Synthetic material only — the log is public."
         type: boolean
         default: false
+      second_ref:
+        description: "Optional second commit or branch, run in turns with ref in this one job: ref goes first in odd rounds, this one in even. Turns on one_attempt; writes no receipt."
+        required: false
+        default: ""
+      one_attempt:
+        description: "One try per case: nothing is asked again, and a suite run with a case that got no verdict stops every later suite run. A judged miss doesn't stop anything."
+        type: boolean
+        default: false
+      transcripts_key:
+        description: "Optional: the public key from `node scripts/eval-transcripts.cjs key <file>`. Uploads each round's transcripts, encrypted so only the private key opens them."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -86,6 +99,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       commit: ${{ steps.wording.outputs.commit }}
+      second_commit: ${{ steps.secondwording.outputs.commit }}
       machines: ${{ steps.machines.outputs.machines }}
     steps:
       - name: Check out the runner (this checkout = main)
@@ -98,6 +112,12 @@ jobs:
         with:
           node-version: "22.23.2"
 
+      - name: Check the transcripts key
+        if: inputs.transcripts_key != ''
+        env:
+          TRANSCRIPTS_KEY: ${{ inputs.transcripts_key }}
+        run: node scripts/eval-transcripts.cjs check
+
       # `actions/checkout` resolves a full SHA or a branch/tag name, but not an abbreviated (short) SHA (ourostack/desk#3460,
       # run 51983002544). Expand a short SHA to its full one here, through the runner's checkout, so the ref input works as its
       # description promises. The ref comes through an env var, never interpolated into the script.
@@ -105,12 +125,17 @@ jobs:
         id: resolveref
         env:
           REF: ${{ inputs.ref }}
+          SECOND_REF: ${{ inputs.second_ref }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu -o pipefail
           full="$(node scripts/eval-ref.cjs "$REF")"
           printf 'ref=%s\n' "$full" >> "$GITHUB_OUTPUT"
           [ "$full" = "$REF" ] || echo "A short commit SHA was given; checking out $full."
+          [ -n "$SECOND_REF" ] || exit 0
+          full="$(node scripts/eval-ref.cjs "$SECOND_REF")"
+          printf 'second=%s\n' "$full" >> "$GITHUB_OUTPUT"
+          [ "$full" = "$SECOND_REF" ] || echo "A short commit SHA was given for second_ref; checking out $full."
 
       - name: Check out the wording under test
         id: wording
@@ -120,8 +145,20 @@ jobs:
           path: wording-under-test
           persist-credentials: false
 
+      - name: Check out the second wording
+        id: secondwording
+        if: inputs.second_ref != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolveref.outputs.second }}
+          path: second-wording-under-test
+          persist-credentials: false
+
       - name: Preview every suite
         env:
+          SECOND_REF: ${{ inputs.second_ref }}
+          ONE_ATTEMPT: ${{ inputs.one_attempt }}
+          ALLOW_STALE: ${{ inputs.allow_stale_sources }}
           SUITES: ${{ inputs.suites }}
           CASES: ${{ inputs.cases }}
           PLUGINS_FROM: ${{ inputs.plugins_from }}
@@ -134,14 +171,37 @@ jobs:
           SUITE_TIMEOUT: ${{ inputs.suite_timeout_seconds }}
         run: |
           set -u -o pipefail
-          second="$PWD/wording-under-test"
-          opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY" --timeout-seconds "$CASE_TIMEOUT" --suite-timeout-seconds "$SUITE_TIMEOUT")
-          [ "$SUITES_FROM" = "candidate" ] && opts+=(--input-root "$second")
-          [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$second")
-          [ -n "$CASES" ] && opts+=(--case "$CASES")
+          trees="wording-under-test"
+          if [ -n "${SECOND_REF:-}" ]; then
+            trees="wording-under-test second-wording-under-test"
+            if [ "$SUITES_FROM" = main ] && [ "$PLUGINS_FROM" = main ]; then
+              echo "::error title=Nothing to compare::With suites_from and plugins_from both main, ref and second_ref would run the same thing. Set at least one to candidate."
+              exit 1
+            fi
+          fi
+          # The run refuses changed sources. Where each case has one try, that would end the series after others had used theirs.
+          [ -n "${SECOND_REF:-}" ] && ONE_ATTEMPT=true
+          refuse_stale=false
+          if [ "${ONE_ATTEMPT:-false}" = true ] && [ "${ALLOW_STALE:-false}" != true ]; then refuse_stale=true; fi
+          # With main's suites, the run checks every suite's sources against each version's plugins, not only the named ones shown here.
+          if [ -n "${SECOND_REF:-}" ] && [ "$refuse_stale" = true ] && [ "$SUITES_FROM" = main ]; then
+            echo "::error title=Changed sources::With suites_from main, a run refuses a version that changed the sources of any suite, even one you didn't name. Set allow_stale_sources to compare two versions this way. No model was used and no case ran."
+            exit 1
+          fi
           stopped=0
-          for suite in $SUITES; do
-            node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --dry-run || { stopped=1; echo "::error title=Suite can't start::$suite can't start (the line above says why). No model was used and no case ran."; }
+          for tree in $trees; do
+            opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY" --timeout-seconds "$CASE_TIMEOUT" --suite-timeout-seconds "$SUITE_TIMEOUT")
+            [ "$SUITES_FROM" = "candidate" ] && opts+=(--input-root "$PWD/$tree")
+            [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$PWD/$tree")
+            [ -n "$CASES" ] && opts+=(--case "$CASES")
+            for suite in $SUITES; do
+              if ! preview="$(node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --dry-run)"; then
+                stopped=1; echo "::error title=Suite can't start::$suite can't start from $tree (the line above says why). No model was used and no case ran."
+              elif [ "$refuse_stale" = true ] && [[ "$preview" == *"review changed sources before running"* ]]; then
+                stopped=1; echo "::error title=Changed sources::$suite in $tree has sources that changed since its last review, so the run would refuse it. Set allow_stale_sources to run it anyway. No model was used and no case ran."
+              fi
+              printf '%s\n' "$preview"
+            done
           done
           exit "$stopped"
 
@@ -151,6 +211,8 @@ jobs:
           MACHINE: ${{ inputs.machine }}
           SUITES: ${{ inputs.suites }}
           SUITES_FROM: ${{ inputs.suites_from }}
+          SECOND_REF: ${{ inputs.second_ref }}
+          ONE_ATTEMPT: ${{ inputs.one_attempt }}
         run: |
           set -eu -o pipefail
           root="$PWD"
@@ -159,6 +221,16 @@ jobs:
           # shellcheck disable=SC2086
           machines="$(node scripts/eval-machines.cjs "$MACHINE" "$root" $SUITES)"
           echo "$machines"
+          # Each machine is a job of its own, and one job can't stop another at the first run without a verdict.
+          if [ -n "${SECOND_REF:-}" ] || [ "${ONE_ATTEMPT:-false}" = true ]; then
+            also="$machines"
+            # shellcheck disable=SC2086
+            if [ -n "${SECOND_REF:-}" ] && [ "$SUITES_FROM" = candidate ]; then also="$(node scripts/eval-machines.cjs "$MACHINE" "$PWD/second-wording-under-test" $SUITES)"; fi
+            if [ "$also" != "$machines" ]; then echo "::error title=Two machines::ref and second_ref put these suites on different machines. Set machine to linux or macos."; exit 1; fi
+            case "$machines" in
+              (*'},{'*) echo "::error title=Two machines::These suites need two machines, and a run without a verdict on one couldn't stop the other. Set machine to linux or macos, or start one run for each."; exit 1;;
+            esac
+          fi
           printf 'machines=%s\n' "$machines" >> "$GITHUB_OUTPUT"
 
   run:
@@ -195,6 +267,14 @@ jobs:
           path: wording-under-test
           persist-credentials: false
 
+      - name: Check out the second wording
+        if: inputs.second_ref != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preview.outputs.second_commit }}
+          path: second-wording-under-test
+          persist-credentials: false
+
       - name: Install the Copilot CLI
         run: |
           npm install -g @github/copilot@1.0.130-9
@@ -207,9 +287,15 @@ jobs:
       # The only step given the Copilot login. It is used solely to reach the model, held outside the subject by the
       # isolation proxy; no `gh` login is placed here. Suite inputs come through env vars, never interpolated into the script.
       - name: Run the suites under --isolated
+        # When transcripts are kept, stop before the job's own limit so there is time left to encrypt and upload them.
+        timeout-minutes: ${{ inputs.transcripts_key != '' && 345 || 360 }}
         env:
           COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
           REF: ${{ inputs.ref }}
+          SECOND_REF: ${{ inputs.second_ref }}
+          COMMIT: ${{ needs.preview.outputs.commit }}
+          SECOND_COMMIT: ${{ needs.preview.outputs.second_commit }}
+          ONE_ATTEMPT: ${{ inputs.one_attempt }}
           SUITES: ${{ matrix.suites }}
           CASES: ${{ inputs.cases }}
           PLUGINS_FROM: ${{ inputs.plugins_from }}
@@ -223,6 +309,7 @@ jobs:
           CASE_TIMEOUT: ${{ inputs.case_timeout_seconds }}
           SUITE_TIMEOUT: ${{ inputs.suite_timeout_seconds }}
           VERIFY_RECEIPTS: ${{ inputs.verify_receipts }}
+          KEEPS_TRANSCRIPTS: ${{ inputs.transcripts_key != '' }}
           PRINT_REPLIES: ${{ inputs.print_replies }}
         run: |
           set +e -u -o pipefail
@@ -233,15 +320,27 @@ jobs:
           for pair in "CONCURRENCY:$CONCURRENCY" "ROUNDS:$ROUNDS" "CASE_TIMEOUT:$CASE_TIMEOUT" "SUITE_TIMEOUT:$SUITE_TIMEOUT"; do
             case "${pair#*:}" in (*[!0-9]*|'') echo "::error::${pair%%:*} must be a whole number"; exit 1;; esac
           done
+          [ -n "${SECOND_REF:-}" ] && ONE_ATTEMPT=true
+          if [ "${ONE_ATTEMPT:-false}" = true ] && [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ]; then
+            echo "::error title=Already ran::one_attempt gives each case one try, and this is a re-run, so its cases may already have had it. No round started. Start a new run if the old one shouldn't count."
+            exit 1
+          fi
           second="$PWD/wording-under-test"
-          opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY" --timeout-seconds "$CASE_TIMEOUT" --suite-timeout-seconds "$SUITE_TIMEOUT")
-          [ "$SUITES_FROM" = "candidate" ] && opts+=(--input-root "$second")
-          [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$second")
-          # A partial run of chosen cases, so a single case can run hosted without hand-cutting a suite file. It writes no receipt.
-          [ -n "${CASES:-}" ] && opts+=(--case "$CASES")
-          [ "$PRINT_REPLIES" = "true" ] && opts+=(--print-replies)
-          [ "$ALLOW_STALE" = "true" ] && opts+=(--allow-stale-sources)
+          # The runner's arguments for the version checked out at $1. Two versions differ only in the folder they come from.
+          options_for() {
+            opts=(--isolated --subject-model "$SUBJECT_MODEL" --judge-model "$JUDGE_MODEL" --reasoning-effort "$REASONING_EFFORT" --concurrency "$CONCURRENCY" --timeout-seconds "$CASE_TIMEOUT" --suite-timeout-seconds "$SUITE_TIMEOUT")
+            [ "$SUITES_FROM" = "candidate" ] && opts+=(--input-root "$1")
+            [ "$PLUGINS_FROM" = "candidate" ] && opts+=(--plugins-root "$1")
+            # A partial run of chosen cases, so a single case can run hosted without hand-cutting a suite file. It writes no receipt.
+            [ -n "${CASES:-}" ] && opts+=(--case "$CASES")
+            [ "$PRINT_REPLIES" = "true" ] && opts+=(--print-replies)
+            [ "$ALLOW_STALE" = "true" ] && opts+=(--allow-stale-sources)
+            [ "${ONE_ATTEMPT:-false}" = true ] && opts+=(--one-attempt)
+            [ -n "${SECOND_REF:-}" ] && opts+=(--no-receipt)
+            return 0
+          }
           echo "Wording under test: $REF (plugins from $PLUGINS_FROM, suites from $SUITES_FROM)."
+          [ -n "${SECOND_REF:-}" ] && echo "Two versions take turns: A is $REF (${COMMIT:-}), B is $SECOND_REF (${SECOND_COMMIT:-}). A goes first in odd rounds, B in even."
           echo "This runner carries $CONCURRENCY isolated subject(s) at once; per-case limit ${CASE_TIMEOUT}s, per-suite ${SUITE_TIMEOUT}s."
           # A receipt is written only by a passing full-suite run whose plugins and suite are one commit; mark now so we print just this run's.
           marker="$RUNNER_TEMP/run-start"; : > "$marker"
@@ -258,44 +357,61 @@ jobs:
           # disqualifies only the suite it belongs to, never a sibling that passed every round. A receipt is evals/receipts/<suite id>.json
           # and every real suite's id is its file's basename, so basename matches basename. Space-padded for whole-word match in bash 3.2.
           failed_suites=" "
+          stopped=0
           for round in $(seq 1 "$ROUNDS"); do
+            sides="only"
+            if [ -n "${SECOND_REF:-}" ]; then
+              if [ $((round % 2)) = 1 ]; then sides="A B"; else sides="B A"; fi
+            fi
             for suite in $SUITES; do
-              attempted=$((attempted + 1))
-              keep=$(mktemp -d "$RUNNER_TEMP/keep-r${round}-XXXXXX") || exit 1
-              echo "::group::round $round — $suite"
-              # The runner itself prints `FAILED <case>.<check>: <judge reason>` for every failed check, so a red reads from here.
-              output="$RUNNER_TEMP/round-output"
-              DESK_EVAL_HOSTED_ROUND=1 node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --keep "$keep" 2>&1 | tee "$output"
-              status=("${PIPESTATUS[@]}")
-              if [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ -f "$keep/.judged-pass" ]; then
-                echo "round $round — $suite: every case's checks passed"
-              elif [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ -f "$keep/.known-failure" ]; then
-                echo "round $round — $suite: completed with known failures (detail above)"
-              elif [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ "$suite" = --changed ] && [ -f "$keep/.no-suites" ]; then
-                skipped=$((skipped + 1))
-                echo "round $round — $suite: skipped: no suites changed. No cases were judged."
-              else
-                case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
-                # An attempt leaves files before judgment. Only a normal failure exit and the runner's own marker establish a scored miss.
-                if [ "${status[0]}" = 1 ] && [ "${status[1]}" = 0 ] && [ -f "$keep/.judged-failure" ]; then
-                  failed=1
-                  failed_rounds=$((failed_rounds + 1))
-                  echo "round $round — $suite: one or more cases failed (detail above)"
+              for side in $sides; do
+                attempted=$((attempted + 1))
+                tree="$second"; tag=""; label="$suite"
+                if [ "$side" != only ]; then tag="$side"; label="$suite, version $side"; fi
+                [ "$side" = B ] && tree="$PWD/second-wording-under-test"
+                options_for "$tree"
+                keep=$(mktemp -d "$RUNNER_TEMP/keep-r${round}${tag}-XXXXXX") || exit 1
+                echo "::group::round $round — $label"
+                [ "${KEEPS_TRANSCRIPTS:-false}" = true ] && echo "Transcripts: ${keep##*/}.sealed"
+                # The runner itself prints `FAILED <case>.<check>: <judge reason>` for every failed check, so a red reads from here.
+                output="$RUNNER_TEMP/round-output"
+                DESK_EVAL_HOSTED_ROUND=1 node scripts/skill-evals.cjs run "$suite" "${opts[@]}" --keep "$keep" 2>&1 | tee "$output"
+                status=("${PIPESTATUS[@]}")
+                if [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ -f "$keep/.judged-pass" ]; then
+                  echo "round $round — $label: every case's checks passed"
+                elif [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ -f "$keep/.known-failure" ]; then
+                  echo "round $round — $label: completed with known failures (detail above)"
+                elif [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ "$suite" = --changed ] && [ -f "$keep/.no-suites" ]; then
+                  skipped=$((skipped + 1))
+                  echo "round $round — $label: skipped: no suites changed. No cases were judged."
                 else
-                  setup_failed=1
-                  if grep -Eq '^(skill-evals: )?harness error in ' "$output"; then
-                    echo "round $round — $suite: a case was not judged. Scores cover only the judged cases."
-                  elif grep -Eq '^\[[0-9]+:[0-9]+\] UNFINISHED ' "$output"; then
-                    # A subject timeout still counts as a failed round.
+                  case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
+                  # An attempt leaves files before judgment. Only a normal failure exit and the runner's own marker establish a scored miss.
+                  if [ "${status[0]}" = 1 ] && [ "${status[1]}" = 0 ] && [ -f "$keep/.judged-failure" ]; then
                     failed=1
                     failed_rounds=$((failed_rounds + 1))
-                    echo "round $round — $suite: a case did not finish. Scores cover only the judged cases."
+                    echo "round $round — $label: one or more cases failed (detail above)"
                   else
-                    echo "round $round — $suite: incomplete result (runner exit ${status[0]}, log exit ${status[1]}). Check the errors above."
+                    setup_failed=1
+                    [ "${ONE_ATTEMPT:-false}" = true ] && stopped=1
+                    if grep -Eq '^(skill-evals: )?harness error in ' "$output"; then
+                      echo "round $round — $label: a case was not judged. Scores cover only the judged cases."
+                    elif grep -Eq '^\[[0-9]+:[0-9]+\] UNFINISHED ' "$output"; then
+                      # A subject timeout still counts as a failed round.
+                      failed=1
+                      failed_rounds=$((failed_rounds + 1))
+                      echo "round $round — $label: a case did not finish. Scores cover only the judged cases."
+                    else
+                      echo "round $round — $label: incomplete result (runner exit ${status[0]}, log exit ${status[1]}). Check the errors above."
+                    fi
                   fi
                 fi
-              fi
-              echo "::endgroup::"
+                echo "::endgroup::"
+                if [ "$stopped" = 1 ]; then
+                  echo "::error title=Stopped without a verdict::round $round — $label ended without a verdict. It was not tried again, and no later run was started."
+                  break 3
+                fi
+              done
             done
           done
           if [ "$attempted" = 0 ]; then echo "::error::The runner did not start any rounds."; exit 1; fi
@@ -337,18 +453,43 @@ jobs:
             echo "No receipt was written (a receipt needs a passing full-suite run whose plugins and suite are one commit with a matching fingerprint)."
             # A same-commit run with verify_receipts on is meant to certify the branch; if its cases passed yet it wrote no receipt,
             # nothing can be verified, so that is a red. A comparison (mixed trees) or a stale run never writes one — don't red those.
-            if [ "$VERIFY_RECEIPTS" = "true" ] && [ "$failed" = 0 ] && [ "$setup_failed" = 0 ] && [ "$SUITES_FROM" = "$PLUGINS_FROM" ] && [ "$ALLOW_STALE" != "true" ] && [ -z "${CASES:-}" ]; then
+            if [ "$VERIFY_RECEIPTS" = "true" ] && [ "$failed" = 0 ] && [ "$setup_failed" = 0 ] && [ "$SUITES_FROM" = "$PLUGINS_FROM" ] && [ "$ALLOW_STALE" != "true" ] && [ -z "${CASES:-}" ] && [ -z "${SECOND_REF:-}" ]; then
               echo "::error title=No receipt to verify::verify_receipts was requested and the runs passed, but no receipt was written — nothing can certify this branch."
               verify_failed=1
             fi
           fi
           # A suite that produced no result (validation or setup stopped it), or a receipt that failed to verify, is a red too: the job
           # must not look green when nothing ran or when a receipt it would hand back does not match its own sources.
-          # A comparison (mixed trees) or a stale run can't certify anything: its scores are the result, and a red would email the person
+          # A comparison (mixed trees or two versions) or a stale run can't certify anything: its scores are the result, and a red would email the person
           # whose account started it. Only fully judged failures can end green with a warning.
-          if [ "$failed" = 1 ] && [ "$setup_failed" = 0 ] && { [ "$SUITES_FROM" != "$PLUGINS_FROM" ] || [ "$ALLOW_STALE" = "true" ]; }; then
+          if [ "$failed" = 1 ] && [ "$setup_failed" = 0 ] && { [ "$SUITES_FROM" != "$PLUGINS_FROM" ] || [ "$ALLOW_STALE" = "true" ] || [ -n "${SECOND_REF:-}" ]; }; then
             echo "::warning title=Trial: cases failed::$failed_rounds suite round(s) had a failed case. This run can't write a receipt, so it ends green; read the scores in the log."
             failed=0
           fi
           { [ "$failed" = 1 ] || [ "$setup_failed" = 1 ] || [ "$verify_failed" = 1 ]; } && exit 1
           exit 0
+
+      # These run even when the run above failed, was cancelled or hit its limit, so a round that was cut off still sends what it kept.
+      # None is given the login, and the upload takes only the encrypted files.
+      - name: Stop an eval that outlived its step
+        # GitHub stops the shell first, so after a cancel or a time limit the eval could still be writing while its folder is encrypted.
+        if: ${{ always() && inputs.transcripts_key != '' }}
+        run: |
+          pkill -f 'scripts/skill-evals.cjs run' || exit 0
+          for _ in $(seq 1 10); do pgrep -f 'scripts/skill-evals.cjs run' > /dev/null || exit 0; sleep 1; done
+          pkill -KILL -f 'scripts/skill-evals.cjs run' || true
+
+      - name: Encrypt the transcripts
+        if: ${{ always() && inputs.transcripts_key != '' }}
+        env:
+          TRANSCRIPTS_KEY: ${{ inputs.transcripts_key }}
+        run: node scripts/eval-transcripts.cjs seal "$RUNNER_TEMP" "$RUNNER_TEMP/sealed-transcripts"
+
+      - name: Upload the encrypted transcripts
+        if: ${{ always() && inputs.transcripts_key != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-transcripts-${{ matrix.os }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sealed-transcripts/*.sealed
+          compression-level: 0
+          retention-days: 30

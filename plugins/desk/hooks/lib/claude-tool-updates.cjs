@@ -48,10 +48,16 @@ const removed = (before, after) => Object.keys(before).filter(key => !Object.has
 
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
 
-function earlierList(dir, key) {
-  if (!/^[a-f0-9]{64}$/u.test(key)) return null;
+// A list's name is the digest of its text, so a file that doesn't match isn't one Desk wrote.
+function listText(dir, key) {
+  if (!/^[a-f0-9]{64}$/u.test(key)) return "";
   const text = read(path.join(dir, `${key}.json`), 1024 * 1024);
-  if (!text || digest(text) !== key) return null;
+  return digest(text) === key ? text : "";
+}
+
+function earlierList(dir, key) {
+  const text = listText(dir, key);
+  if (!text) return null;
   try {
     const tools = JSON.parse(text);
     if (!object(tools)) return null;
@@ -85,24 +91,38 @@ function comparisonKey(first, loaded, current, alternate, replace) {
   return others.length === 1 ? others[0] : null;
 }
 
-function summary(label, names) {
+function removals(names) {
   if (!names.length) return "";
-  const shown = names.slice(0, 6).join(", ");
-  const rest = names.length > 6 ? ` and ${names.length - 6} more` : "";
-  return ` ${label}: ${shown}${rest}.`;
+  return ` Removed: ${names.slice(0, 6).join(", ")}${names.length > 6 ? ` and ${names.length - 6} more` : ""}.`;
 }
 
-function changes(before, current, file) {
-  // Claude's own file tools, not a shell command: a session that asks before commands could not follow this pointer.
-  const lookup = `Before using a Desk tool you loaded earlier, read its current description and inputs in \`${file}\`: Grep that file for the tool's name, such as \`"task_update": \\{\`, then Read it from that line. Its inputs there are the ones Desk takes, even if the description you have doesn't list them.`;
-  if (!before) return `${lookup} Desk has no reliable earlier list for this session.\n\n`;
+// Where each tool's entry is in the list's text: `{ task_update: "294-674" }`.
+function linesOf(text) {
+  const starts = [];
+  const lines = text.split("\n");
+  lines.forEach((line, index) => {
+    const name = /^ {2}"([^"]+)": \{$/u.exec(line)?.[1];
+    if (name) starts.push([name, index + 1]);
+  });
+  return Object.fromEntries(starts.map(([name, start], index) => [name, `${start}-${(starts[index + 1]?.[1] ?? lines.length) - 1}`]));
+}
+
+function changes(before, text, file) {
+  // Compare what the wire carries: JSON omits undefined properties from a descriptor.
+  const current = JSON.parse(text);
+  const places = linesOf(text);
+  // Only Claude's Read tool, by line number: some sessions have no Grep, and one that asks before commands can't run a shell search.
+  // hooks/claude-tool-list.cjs lets Read open this file without asking.
+  const lookup = `Before using a Desk tool you loaded earlier, Read its lines in \`${file}\`, with \`offset\` and \`limit\`. They hold its current description and the inputs Desk takes, even if the description you have doesn't list them.`;
+  const everyTool = `Lines: ${Object.entries(places).map(([name, place]) => `${name} ${place}`).join(", ")}.`;
+  if (!before) return `${lookup} Desk has no reliable earlier list for this session. ${everyTool}\n\n`;
   const names = [];
   const lines = [];
   for (const [name, tool] of Object.entries(current)) {
     const old = before[name];
     if (same(tool, old)) continue;
     const added = old ? Object.keys(tool.inputSchema.properties).filter(field => !Object.hasOwn(old.inputSchema.properties, field)) : [];
-    names.push(added.length ? `${name} (new inputs: ${added.slice(0, 4).join(", ")}${added.length > 4 ? ` and ${added.length - 4} more` : ""})` : name);
+    names.push(`${name} (lines ${places[name]}${added.length ? `; new inputs: ${added.slice(0, 4).join(", ")}${added.length > 4 ? ` and ${added.length - 4} more` : ""}` : ""})`);
     if (!old) {
       lines.push(`New tool ${name}: ${JSON.stringify(tool)}`);
       continue;
@@ -122,8 +142,8 @@ function changes(before, current, file) {
   const notice = `Desk tools changed. Use these updates even if an earlier description differs:\n${lines.join("\n")}\n\n`;
   // Claude shows only a 2 KB preview of a long hook reply. Never split an input schema there.
   if (Buffer.byteLength(notice) <= 1800) return notice;
-  const short = `${lookup}${summary("Changed or added", names)}${summary("Removed", gone)}\n\n`;
-  return Buffer.byteLength(short) <= 1800 ? short : `${lookup} Desk updated ${names.length} tools and removed ${gone.length}.\n\n`;
+  const short = `${lookup}${names.length ? ` Changed or added: ${names.join(", ")}.` : ""}${removals(gone)}\n\n`;
+  return Buffer.byteLength(short) <= 1800 ? short : `${lookup} Desk updated ${names.length} tools and removed ${gone.length}. ${everyTool}\n\n`;
 }
 
 async function advertised(root, dir) {
@@ -195,8 +215,22 @@ async function toolUpdates(pluginRoot, { source, session_id: id }) {
   const hidden = { HOME: "~", XDG_STATE_HOME: process.env.XDG_STATE_HOME?.trim() ? "$XDG_STATE_HOME" : undefined };
   const folder = redactCredentialLikeText(dir) === dir ? dir : path.join(resolveDeskStateDir({ env: hidden }), "claude-tools");
   const location = path.join(folder, path.basename(current.file)).split(path.sep).join("/");
-  // Compare what the wire carries: JSON omits undefined properties from a descriptor.
-  return changes(earlierList(dir, compare), JSON.parse(current.text), location);
+  return changes(earlierList(dir, compare), current.text, location);
 }
 
-module.exports = { sessionInput, toolUpdates };
+// Whether a Read call opens one of the lists above, which Desk wrote and points the agent to.
+// Compares the path as text and asks the disk only about Desk's own folder: looking up any other path here could
+// contact a machine on the network before the person is asked.
+async function opensToolList({ tool_name: tool, tool_input: input }) {
+  const file = input?.file_path;
+  if (tool !== "Read" || typeof file !== "string" || !path.isAbsolute(file) || file.split(/[\\/]/u).includes("..")) return false;
+  const { resolveDeskStateDir } = await import("../../mcp/src/runtime/last-start.js");
+  const dir = path.join(resolveDeskStateDir(), "claude-tools");
+  const inside = folder => /^([a-f0-9]{64})\.json$/u.exec(path.relative(folder, file))?.[1];
+  let key = inside(dir);
+  // Claude may give the folder's real path when Desk's own is a link.
+  try { key ??= inside(fs.realpathSync.native(dir)); } catch { /* Desk has written no list yet. */ }
+  return key !== undefined && listText(dir, key) !== "";
+}
+
+module.exports = { sessionInput, toolUpdates, opensToolList };

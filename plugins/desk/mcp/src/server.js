@@ -299,6 +299,8 @@ function emitNativeStageSummary(summary, requestId, write) {
 }
 
 
+export { savesStillWaiting } from "./runtime/waiting-saves.js"
+
 export function logConflictFields(options) {
   return trackStatusCall(options.signal, checkLogConflicts(options))
 }
@@ -349,7 +351,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       if (linked && [linked.primary, deskRoot].includes(sibling.deskRoot)) {
         if (sibling.person !== person) throw Object.assign(new Error("Reopen the registered desk as the same member: the worktree and desk roster disagree about who can write."), { code: "desk_worktree_member_mismatch" })
         target.input = rest
-      } else target = { deskRoot: sibling.deskRoot, person: sibling.person, input: rest, statusContext: {}, search: null }
+      } else target = { deskRoot: sibling.deskRoot, person: sibling.person, input: rest, statusContext: { desk }, search: null }
       if (target.deskRoot !== deskRoot && publicationDeferred(env)) {
         throw Object.assign(new Error(`${name}: Omit \`desk\` to write in the isolated checkout selected at launch. Another desk may sync automatically. Nothing was written.`), { code: "deferred_desk_override" })
       }

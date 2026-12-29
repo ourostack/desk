@@ -24,7 +24,7 @@ import { hostedRefusal, isHosted } from "./hosted.js"
 import { deskSkill } from "./skills.js"
 import { appendRepairLog, createLastStartWriter, lastStartPath, lastStartRootKey } from "./last-start.js"
 import { diagnosticFormat, previewRuntimeSnapshot } from "./preview-snapshot.js"
-import { compactStatus } from "./status-compact.js"
+import { compactStatus, startingStatus } from "./status-compact.js"
 import { memberMessage, settleMember } from "../desk/crew-member.js"
 import { readMachineDesks, resolveMachineDesk } from "../desk/machine-desks.js"
 import { startupChangesNothing } from "../factory/headless-flag.js"
@@ -64,6 +64,8 @@ const STATUS_WAIT_MS = 50
 const STATUS_BUDGET_MS = 90
 // A live reply can afford a cold Git worker and more than one read. The whole check shares this budget, not each log.
 const LOG_CHECK_BUDGET_MS = 500
+// What Git gets to confirm which saves still wait, on top of the budget above, when a reply's detail is not its own. This check holds up the whole process, so it has to be short.
+const WAITING_SAVES_BUDGET_MS = 60
 // A hosted Desk has no startup hook waiting on its status and a much smaller machine, so there desk_status waits for a detail that started after the call: one from before it can predate the chat's own last save.
 const HOSTED_STATUS_BUDGET_MS = 10000
 // How long one runtime status computation may run before desk_status stops waiting on it and starts another, so only a computation that is stuck (a filesystem read that never returns, say) is abandoned.
@@ -175,6 +177,7 @@ export function watchGitHead(gitDir, options, listener) {
 /**
  * Build a session. `deps` carries everything index.js resolved or was given:
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
+ * replaceStalled (`{ afterMs, ask() }` when the idle proxy can replace a server stuck starting: after that long in one step, a reply asks it to; otherwise null),
  * args, authorityProviders, readinessStateHome, deskStateDir, git, watch, timers, stderr, notifyToolsChanged, launcher.
  */
 function switchFailureReason(snapshot) {
@@ -1138,6 +1141,15 @@ export function createDeskSession(deps) {
     }, true)
   }
 
+  // Where the start is. A reply that finds it stuck asks the proxy for a new server, which comes once this reply is sent.
+  function startupPhase() {
+    const phase = { phase: context.phase?.name ?? null, phase_since: context.phase?.since ?? null }
+    if (!deps.replaceStalled) return phase
+    const restarting = Date.now() - Date.parse(phase.phase_since) >= deps.replaceStalled.afterMs
+    if (restarting) deps.replaceStalled.ask()
+    return { ...phase, restarting }
+  }
+
   function pendingRefusal(name) {
     const { state } = admission.snapshot()
     if (state === "ready") {
@@ -1145,6 +1157,16 @@ export function createDeskSession(deps) {
         status: "degraded", state, tool: name, code: "admitting",
         summary: `Desk is open but busy: ${name} did not get its turn in time and was not run.`,
         fix: `Send the same ${name} call again. Nothing was done, and there is nothing to repair.`,
+      }, true)
+    }
+    if (!disposed && state === "admitting") {
+      const phase = startupPhase()
+      const startup = startingStatus(phase)
+      return jsonResult({
+        status: "degraded", state, tool: name, code: "admitting",
+        ...phase,
+        summary: `${startup.summary} ${name} needs ${REQUIREMENT_TEXT[toolRequirement(name)] ?? "a verified desk destination"} and was not run.`,
+        fix: `${startup.fix} ${name} was not dispatched or saved.`,
       }, true)
     }
     return degradedResult(name, {
@@ -1290,6 +1312,14 @@ export function createDeskSession(deps) {
     if (payload.status_detail_from) delete payload.desk_log_conflicts
     if (logCheck && generation === contextGeneration && !context.resolutionFailed && context.phase?.name !== "resolving_inputs") {
       payload = { ...payload, ...logCheck }
+    }
+    // Only a detail this call computed itself knows the saves waiting now. An earlier one misses a save cut off since and repeats one that has landed (#3731).
+    // While the destination is verified again, an answer still gives the admitted desk's detail if it has one, so its saves are read again too.
+    if (logCheck && stamped === null && generation === contextGeneration && !context.resolutionFailed && context.runtimeServer.savesStillWaiting &&
+        (context.phase?.name !== "resolving_inputs" || detailFrom !== null)) {
+      const { waiting_saves: _earlier, ...rest } = payload
+      const saves = context.root.worktree ? [] : context.runtimeServer.savesStillWaiting({ root: context.root.root, env, budgetMs: WAITING_SAVES_BUDGET_MS })
+      payload = { ...rest, ...(saves.length > 0 ? { waiting_saves: saves } : {}) }
     }
     // Search status comes straight from the session's search engine, which answers at once. The runtime status run
     // also carries it, but on a large desk that run rarely finishes within this call's budget.
@@ -1484,26 +1514,29 @@ export function createDeskSession(deps) {
 
   function withAdmission(payload, snapshot) {
     const ready = snapshot.state === "ready"
+    const starting = !disposed && snapshot.state === "admitting" && admission.snapshot().state === "admitting"
+    const phase = starting ? startupPhase() : { phase: context.phase?.name ?? null, phase_since: context.phase?.since ?? null }
+    const startup = starting ? startingStatus(phase) : null
     return {
       ...payload,
       status: ready ? payload.status ?? "ok" : STATUS_BY_STATE[snapshot.code] ?? (snapshot.state === "admitting" ? "admitting" : "degraded"),
       state: snapshot.state,
       code: snapshot.code,
-      fix: snapshot.fix,
+      fix: startup?.fix ?? snapshot.fix,
+      ...(startup === null ? {} : { summary: startup.summary }),
       repair: snapshot.repair,
       admission: {
         state: snapshot.state,
         code: snapshot.code,
         // The session's first admission is still running (no attempt has settled yet): every tool call waits for it, so the compact answer says Desk is still starting. A re-check of an admitted desk is not a start.
-        starting: !disposed && admission.snapshot().state === "admitting",
-        summary: snapshot.summary,
+        starting,
+        summary: startup?.summary ?? snapshot.summary,
         blockers: snapshot.blockers,
         attempts: snapshot.attempts,
         failures: snapshot.failures,
         since: snapshot.since,
         next_retry_at: snapshot.next_retry_at,
-        phase: context.phase?.name ?? null,
-        phase_since: context.phase?.since ?? null,
+        ...phase,
         state_branch: branchSummary(context.stateBranch),
         search: context.search ? "started" : "not_started",
         writes: !disposed && !admission.running && requirementMet("write", context) ? "available" : "refused",

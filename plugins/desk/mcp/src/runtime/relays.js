@@ -1206,7 +1206,7 @@ async function runMerge(relay, state, ctx) {
       } else await handlePull(relay, state, ctx, number)
     } catch (error) {
       if (error === lostAdmission) continue
-      if (state.mergeRetryAt || ["relays_merge_throttled", "relays_journal_missing", "relays_journal_invalid", "work_journal_history_mismatch", "work_journal_sign_in"].includes(error.code)) throw error
+      if (state.mergeRetryAt || ["relays_merge_throttled", "relays_journal_missing", "relays_journal_invalid", "work_journal_history_mismatch", "work_journal_sign_in", "work_journal_unreachable"].includes(error.code)) throw error
       if (ctx.mergeJournalOf) errorCode ??= error.code
       errors.push(["relays_merge_unconfirmed", "relays_final_pending"].includes(error.code) ? error.message : `#${number}: ${error.message}`)
     }

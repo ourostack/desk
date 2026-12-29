@@ -1523,7 +1523,93 @@ test("refusals while admitting explain that Desk is still admitting", async (t) 
   const { session } = await makeSession(t, { timers, disposeAdmissionWaitMs: 0, loadRuntime: () => new Promise(() => {}) })
   const refused = payload(await session.callTool({ name: "desk_search" }))
   assert.equal(refused.code, "admitting")
-  assert.match(refused.fix, /still admitting/u)
+  assert.match(refused.summary, /still starting.*loading Desk/u)
+  assert.match(refused.fix, /not dispatched or saved/u)
+})
+
+test("under the idle proxy a refusal and desk_status ask for a new server only once the start has passed this server's own limit (#4199)", async (t) => {
+  const loading = Promise.withResolvers()
+  let asked = 0
+  const { session } = await makeSession(t, {
+    loadRuntime: () => loading.promise,
+    timers: { setTimeout: setImmediate, clearTimeout: clearImmediate },
+    disposeAdmissionWaitMs: 0,
+    replaceStalled: { afterMs: 120_000, ask: () => { asked += 1 } },
+  })
+  t.after(() => loading.resolve({ runtimeServer: fakeRuntime(), runtimeStatus: {} }))
+  void session.start()
+  await waitUntil(() => session.context.phase?.name === "loading_runtime")
+  const startedAgo = (ms) => { session.context.phase.since = new Date(Date.now() - ms).toISOString() }
+  startedAgo(90_000)
+  for (const name of ["task_update", "desk_status"]) assert.match(payload(await session.callTool({ name, input: harbor })).fix, /retry it then/u)
+  assert.equal(asked, 0)
+  startedAgo(121_000)
+  for (const [count, name] of [[1, "task_update"], [2, "desk_status"]]) {
+    assert.match(payload(await session.callTool({ name, input: harbor })).summary, /Desk is restarting itself now/u)
+    assert.equal(asked, count)
+  }
+})
+
+test("a forty-minute startup refusal names the step, and reconnecting writes the entry exactly once", async (t) => {
+  const { task_update } = await import("../../../../../plugins/desk/mcp/src/tools/task.js")
+  const fixture = await makeGitDesk()
+  fixtureGit(fixture.desk, "config", "user.name", "Desk Test")
+  fixtureGit(fixture.desk, "config", "user.email", "desk-test@example.invalid")
+  const calls = []
+  const runtime = fakeRuntime({ callTool: async (call) => {
+    calls.push(call.input.note)
+    const result = await task_update({ ...call, schedulePush() {} })
+    return { content: [{ type: "text", text: JSON.stringify(result) }] }
+  } })
+  const resolveInputs = async () => inputs({ root: fixture.desk })
+  const loading = Promise.withResolvers()
+  const { session } = await makeSession(t, {
+    runtime, resolveInputs,
+    loadRuntime: () => loading.promise,
+    timers: { setTimeout: setImmediate, clearTimeout: clearImmediate },
+    disposeAdmissionWaitMs: 0,
+  })
+  t.after(() => loading.resolve({ runtimeServer: runtime, runtimeStatus: {} }))
+  const started = session.start()
+  await waitUntil(() => session.context.phase?.name === "loading_runtime")
+  session.context.phase.since = new Date(Date.now() - 40 * 60 * 1000).toISOString()
+  const input = { ...harbor, note: "Delayed session progress" }
+  const refused = await session.callTool({ name: "task_update", input })
+  assert.equal(refused.isError, true)
+  const refusal = payload(refused)
+  assert.equal(refusal.code, "admitting")
+  assert.equal(refusal.phase, "loading_runtime")
+  assert.match(refusal.summary, /loading Desk, 240\d s so far/u)
+  assert.match(refusal.fix, /Reconnect this session's Desk MCP server.*send the refused call again/u)
+  assert.match(refusal.fix, /not dispatched or saved/u)
+  assert.deepEqual(calls, [])
+  const doctor = payload(await session.callTool({ name: "desk_doctor" }))
+  assert.equal(doctor.code, "admitting")
+  assert.match(doctor.summary, /240\d s so far.*desk_doctor needs a verified desk destination and was not run/u)
+  for (const detail of [false, true]) {
+    const status = payload(await session.callTool({ name: "desk_status", input: { detail } }))
+    assert.equal(status.state, "admitting")
+    assert.match(status.summary, /loading Desk, 240\d s so far/u)
+    assert.match(status.fix, /A refused call saved nothing/u)
+    assert.doesNotMatch(status.summary + status.fix, /again in about|retry it then/u)
+  }
+
+  const control = await makeSession(t, { runtime, resolveInputs })
+  await control.session.start()
+  assert.equal(payload(await control.session.callTool({
+    name: "task_update", input: { ...harbor, note: "Other session progress" },
+  })).status, "updated")
+  await session.dispose()
+  const reconnected = await makeSession(t, { runtime, resolveInputs })
+  await reconnected.session.start()
+  assert.equal(payload(await reconnected.session.callTool({ name: "task_update", input })).status, "updated")
+  loading.resolve({ runtimeServer: runtime, runtimeStatus: {} })
+  await started
+  assert.deepEqual(calls, ["Other session progress", "Delayed session progress"])
+  const card = readFileSync(path.join(fixture.desk, "ops", "harbor-lights", "task.md"), "utf8")
+  assert.equal(card.split("Delayed session progress").length - 1, 1)
+  assert.equal(card.split("Other session progress").length - 1, 1)
+  assert.equal(fixtureGit(fixture.desk, "show", "HEAD:ops/harbor-lights/task.md"), card.trim())
 })
 
 test("without a focus handoff, the first write refuses a binding that changes while loading the runtime", async (t) => {

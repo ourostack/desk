@@ -415,7 +415,7 @@ test("#3865: a retry leaves and reports a track another writer deleted after the
   assert.equal(git(f.root,"diff","--cached","--name-only"),"")
 })
 
-test("#3865: a retry of a staged move reports the plain links a clean track still holds",async () => {
+test("#4091: a retry of a staged move updates the plain links a clean track still holds",async () => {
   const f = await taskWithLog(), track = path.join(f.root,"t/track.md")
   await fs.writeFile(track,trackHead + trackLinks["a plain list"])
   git(f.root,"add","--","t/track.md")
@@ -424,8 +424,10 @@ test("#3865: a retry of a staged move reports the plain links a clean track stil
   git(f.root,"mv",source,destination)
   const recovered = await retry(f)
   assert.equal(recovered.status,"archived",recovered.publication?.reason)
-  assert.deepEqual(recovered.links.rewritten,[])
-  assert.deepEqual(recovered.links.not_rewritten.map(miss => miss.file),["t/track.md"])
+  assert.deepEqual(recovered.links.rewritten,["t/track.md"])
+  assert.deepEqual(recovered.links.not_rewritten,[])
+  assert.match(git(f.root,"show","HEAD:t/track.md"),/\]\(_archive\/mode-proof\/task\.md\)/u)
+  assert.doesNotMatch(git(f.root,"show","HEAD:t/track.md"),/\(mode-proof\//u)
   assert.equal(git(f.root,"status","--porcelain"),"")
 })
 
@@ -447,4 +449,21 @@ test("#3790: a track edit staged just before the archive stages its move is kept
   assert.ok(staged)
   assert.equal(result.status,"archive_pending")
   assert.equal(git(f.root,"rev-parse",":t/track.md"),draft)
+})
+
+test("#4101: task_archive says what an index lock that names nobody is, on the first call and the next, and leaves it there", async () => {
+  const f = await taskWithLog()
+  const lock = path.join(f.root,".git","index.lock")
+  writeFileSync(lock,"")
+  // The first call moves the task's folder. The next finds it moved.
+  for (let call = 0; call < 2; call++) {
+    const { commit } = await retry(f)
+    assert.match(commit.reason,/^fatal: Unable to create/u)
+    assert.match(commit.reason,/an empty file last changed \d+ seconds? ago/u)
+    assert.match(commit.reason,/move that file out of the \.git folder/u)
+  }
+  assert.equal(await fs.readFile(lock,"utf8"),"")
+  unlinkSync(lock)
+  assert.equal((await retry(f)).status,"archived")
+  assert.equal(git(f.root,"status","--porcelain"),"")
 })

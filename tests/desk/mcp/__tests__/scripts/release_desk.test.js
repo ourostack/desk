@@ -914,8 +914,8 @@ test("CI dry-runs auto, RC and stable on every pull request and on main through 
   // Every stage runs on every pull request, so the release can trust the pull request's dry runs.
   assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { stage: ["auto", "rc", "stable"] } })
   assert.equal(job.name, "Release dry run (${{ matrix.stage }})")
-  assert.equal(job["timeout-minutes"], 15)
-  assert.deepEqual(job.permissions, { contents: "read" })
+  assert.equal(job["timeout-minutes"], 20)
+  assert.deepEqual(job.permissions, { actions: "read", contents: "read" })
   assert.equal(job["continue-on-error"], undefined)
   assert.equal(job.if, "needs.quick-checks.outputs.code == 'true'")
   const step = stepNamed(job, "Build and check the release without keeping it")
