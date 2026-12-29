@@ -2114,6 +2114,7 @@ test("the issue-drain-intake eval wakes its agent with the text a drain really g
     ["wait-for-a-nameless-approval", photos], ["wait-for-a-named-approver", photos],
     ["wait-for-a-result-nobody-makes", [due(18, "Sort albums by the day they were taken")]],
     ["waits-with-someone-behind-them", [due(21, "Export a year as one file"), due(24, "Rename the shared albums")]],
+    ["wait-several-agents-repeat", [due(27, "Search misses entries with accents")]],
   ]) assert.ok(prompt(id).includes(wakeMessage("example/diary", waits)), id)
 })
 
