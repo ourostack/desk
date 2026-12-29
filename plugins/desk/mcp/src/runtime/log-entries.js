@@ -167,8 +167,9 @@ export function recordLogEntry(root, rel, texts) {
     const takeBack = () => rmSync(`${name}.json`, { force: true })
     if (log === null) return takeBack
     mkdirSync(folder, { recursive: true })
-    // Keep sub-millisecond order for identical entries written in quick succession.
-    writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: performance.timeOrigin + performance.now(), texts }))
+    // An identical entry can be withdrawn and replaced within one minute. Timestamps alone cannot identify its writer.
+    const offset = lstatSync(path.join(checkout.top, log), { throwIfNoEntry: false })?.size ?? 0
+    writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), offset, texts }))
     renameSync(`${name}.new`, `${name}.json`)
     queued.getStore()?.add(path.basename(`${name}.json`))
     return takeBack
@@ -195,8 +196,8 @@ export function rememberLogEntry(root, rel, texts) {
 const asBytes = (text) => Buffer.from(text, "utf8").toString("latin1")
 
 function parseRecord(file, data) {
-  const { path: log, at, texts } = JSON.parse(data)
-  return { file, path: log, at, texts: texts.map(asBytes) }
+  const { path: log, at, offset, texts } = JSON.parse(data)
+  return { file, path: log, at, offset, texts: texts.map(asBytes) }
 }
 
 /** The records in this checkout: `[{ file, path, at, texts }]`, `texts` as `logGit` reads bytes. */
@@ -304,27 +305,36 @@ export async function heldLogEntries(root, holds, signal) {
 }
 
 // Keep the ordinal of each copy the worker saw, not its text. A later identical append belongs to a different writer.
-export function logHoldReceipts(checkout, { path: file, records, occurrences, bases }) {
-  // The index check can span another append. Refresh the file and its receipts together for attribution only.
+export function logHoldReceipts(checkout, { path: file, records, occurrences, bases, disk }) {
+  // Read the file before listing receipts: writers record before appending.
   if (occurrences.some(part => part.copy > 1)) {
-    records = readLogRecords(checkout).filter(record => record.path === file || samePlace(checkout.top, record.path, file))
-    const disk = stillInPlace(checkout, file) && logOnDisk(checkout.top, file)
+    disk = stillInPlace(checkout, file) && logOnDisk(checkout.top, file)
     if (!disk) return { ids: [] }
+    records = readLogRecords(checkout).filter(record => record.path === file || samePlace(checkout.top, record.path, file))
     occurrences = compareLog(bases, disk, records.flatMap(record => record.texts)).occurrences
   }
-  const writers = records.toSorted((a, b) => a.at - b.at).flatMap(record =>
-    record.texts.map((text, index) => ({ id: path.basename(record.file), key: lf(text), index })))
+  const writers = records.flatMap(record => {
+    let offset = record.offset
+    return record.texts.map((text, index) => {
+      const at = Number.isSafeInteger(offset) && disk.startsWith(text, offset) ? lf(disk.slice(0, offset)).length : null
+      offset += text.length
+      return { id: path.basename(record.file), key: lf(text), index, at }
+    })
+  })
   const byText = Map.groupBy(writers, writer => writer.key)
   const ids = new Set()
   const copies = {}
   let headerId
-  for (const { key, copy, total } of occurrences) {
+  for (const { key, copy, total, at } of occurrences) {
     const matches = byText.get(key)
-    // Earlier committed copies may predate the receipts. A withdrawn tail must not displace a surviving writer.
-    const { id, index } = matches[copy - 1 - Math.max(0, total - matches.length)]
-    copies[`${id}:${index}`] = copy
-    if (HEADER.test(key)) headerId = id
-    else ids.add(id)
+    const exact = matches.filter(writer => writer.at === at)
+    // Two receipts at the same offset are ambiguous. Retain the hold, but confirm neither writer.
+    const candidates = exact.length ? exact : matches
+    for (const { id, index } of candidates) {
+      copies[`${id}:${index}`] = candidates.length === 1 && (exact.length || total === 1) ? copy : null
+      if (HEADER.test(key)) headerId = id
+      else ids.add(id)
+    }
   }
   return { ids: [...ids], headerId, copies }
 }

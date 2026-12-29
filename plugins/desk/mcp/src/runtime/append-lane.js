@@ -168,7 +168,13 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
     const { top } = checkout
     const hold = (log, cause, target) => {
       if (!report || cause === "unread") return
-      const receipts = logHoldReceipts(checkout, log)
+      let receipts
+      try {
+        receipts = logHoldReceipts(checkout, log)
+      } catch {
+        // The block is real even if its writer cannot be verified. Omit copy numbers and continue the other logs.
+        receipts = { ids: log.records.map(record => path.basename(record.file)) }
+      }
       if (receipts.ids.length) report.held.set(log.path, { gitPath: log.path, cause, target, ...receipts })
     }
     for (let again = 0; ; again += 1) {

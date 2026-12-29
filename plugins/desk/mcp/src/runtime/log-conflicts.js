@@ -100,13 +100,19 @@ async function current(root, record, excerpts, signal) {
   }
   if (indexType) return { ...record, cause: "index_type" }
   if (remoteType) return { ...record, cause: remote.startsWith("120000 ") ? "link" : "remote_type" }
-  const staged = await readLogGit(root, target
-    ? ["cat-file", "blob", stages[0][1]]
-    : ["diff", "--cached", "--no-renames", "--name-only", "--diff-filter=A", "-z", "--", file], signal)
-  if (staged === null) return unavailable(record)
-  if (target && Buffer.byteLength(staged) * record.entries.length > LOG_CHECK_BYTES) return { ...unavailable(record), limited: true }
-  const added = target ? compareLog("", Buffer.from(staged).toString("latin1"), record.entries.map(entry => entry.text)).rest : staged
-  return added ? { ...record, cause: "staged" } : null
+  // A local commit can preserve a staged addition. Only a rename has to wait for its author.
+  const [staged, renamed] = await Promise.all([
+    readLogGit(root, ["cat-file", "blob", stages[0][1]], signal),
+    !target && readLogGit(root, ["diff-index", "--cached", "-z", "--find-renames", "--diff-filter=R", "--name-only", "HEAD"], signal),
+  ])
+  if (staged === null || renamed === null) return unavailable(record)
+  if (!target && !renamed.split("\0").includes(record.gitPath)) return null
+  if (Buffer.byteLength(staged) * record.entries.length > LOG_CHECK_BYTES) return { ...unavailable(record), limited: true }
+  const text = Buffer.from(staged).toString("latin1")
+  const blocked = target
+    ? compareLog("", text, compared.missing).rest !== ""
+    : text.replaceAll("\r\n", "\n") !== compared.missing.join("").replaceAll("\r\n", "\n")
+  return blocked ? { ...record, cause: "staged" } : null
 }
 
 function notice(root, { path: file, cause, target, comparison = "", unavailable, limited }) {

@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { appendFileSync, existsSync, promises as fs, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, promises as fs, readFileSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { heldLogEntries, logHeader, recordLogEntry, withQueuedLogs } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { logConflictFields } from "../../../../../plugins/desk/mcp/src/runtime/log-conflicts.js"
@@ -96,6 +96,22 @@ test("waiting logs: staging only the first generated log clears a draft hold and
   assert.equal(commitPendingLogs({ root }), "committed")
   assert.equal(commitPendingLogs({ root }), "empty")
   assert.equal(main(LOG), generated)
+})
+
+test("waiting logs: a staged link replaced by the generated log on main clears before the worker runs", async () => {
+  const { other: root } = await fixture({ log: null })
+  await log(root, "First ruling")
+  const generated = await fs.readFile(path.join(root, LOG), "utf8")
+  git(root, "update-index", "--add", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.match((await notices(root))[0].reason, /not a regular file/u)
+  git(root, "update-index", "--cacheinfo", `100644,${blob(root, "A separate staged draft\n")},${LOG}`)
+  assert.deepEqual(await notices(root), [], "a staged addition on main is not a rename")
+  git(root, "add", LOG)
+  assert.deepEqual(await notices(root), [])
+  assert.equal(commitPendingLogs({ root }), "committed")
+  assert.equal(commitPendingLogs({ root }), "empty")
+  assert.equal(git(root, "show", `HEAD:${LOG}`), generated)
 })
 
 test("waiting logs: the generated header alone cannot keep a removed entry waiting", async () => {
@@ -241,8 +257,58 @@ test("waiting logs: a third copy during index inspection never takes the second 
   assert.deepEqual(await Promise.all([a, b, c].map(status)), [undefined, undefined, undefined])
 })
 
+test("waiting logs: a third copy arriving as the worker rereads the log cannot be attributed to a committed writer", async () => {
+  const { other: root, main } = await fixture()
+  const bound = await mkTempDeskRoot()
+  const [a] = queue(root).ids
+  git(root, "commit", "-qm", "Commit A", "--", LOG)
+  const [b] = queue(root).ids
+  const link = blob(root, "elsewhere")
+  git(root, "update-index", "--cacheinfo", `120000,${link},${LOG}`)
+  const read = readFileSync
+  let c, reads = 0
+  await withFs({ readFileSync: (file, ...args) => {
+    if (file === path.join(root, LOG) && ++reads === 2) c = queue(root).ids[0]
+    return read(file, ...args)
+  } }, () => assert.equal(commitPendingLogs({ root }), "stage_failed"))
+  assert.ok(c)
+  assert.equal(await writerNotice(bound, root, a), undefined)
+  for (const id of [b, c]) assert.equal((await writerNotice(bound, root, id))?.status, "waiting")
+  git(root, "restore", "--staged", "--", LOG)
+  assert.equal(commitPendingLogs({ root }), "committed")
+  git(root, "push", "-q", "origin", "main")
+  assert.equal(count(main(LOG), "Private entry"), 3)
+})
+
+test("waiting logs: an unreadable optional refresh cannot prevent another log from landing once", async () => {
+  const { other: root, main } = await fixture()
+  const bound = await mkTempDeskRoot()
+  const [a] = queue(root).ids
+  const [b] = queue(root).ids
+  const other = "track/other/log.md"
+  await fs.mkdir(path.dirname(path.join(root, other)))
+  queue(root, other, [entry(3, "Independent")])
+  git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
+  const read = readFileSync
+  let reads = 0
+  await withFs({ readFileSync: (file, ...args) => {
+    if (file === path.join(root, LOG) && ++reads === 2) throw Object.assign(new Error("Private"), { code: "EACCES" })
+    return read(file, ...args)
+  } }, () => assert.equal(commitPendingLogs({ root }), "committed"))
+  assert.ok(reads >= 2)
+  assert.equal(count(git(root, "show", `HEAD:${other}`), "Independent"), 1)
+  for (const id of [a, b]) assert.equal((await writerNotice(bound, root, id))?.status, "unknown")
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.equal((await notices(root))[0].status, "waiting")
+  git(root, "restore", "--staged", "--", LOG)
+  assert.equal(commitPendingLogs({ root }), "committed")
+  git(root, "push", "-q", "origin", "main")
+  assert.equal(count(main(other), "Independent"), 1)
+  assert.equal(count(main(LOG), "Private entry"), 2)
+})
+
 test("waiting logs: withdrawing the last copy cannot claim the earlier writer's hold", async () => {
-  const { other: root } = await fixture()
+  const { other: root, main } = await fixture()
   const bound = await mkTempDeskRoot()
   const [a] = queue(root).ids
   const file = path.join(root, LOG)
@@ -257,6 +323,14 @@ test("waiting logs: withdrawing the last copy cannot claim the earlier writer's 
     assert.equal((await writerNotice(bound, root, b))?.status, refresh ? undefined : "unknown")
     assert.equal((await notices(root))[0].status, "waiting")
   }
+  const [c] = queue(root).ids
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.equal((await writerNotice(bound, root, a))?.status, "waiting")
+  for (const id of [b, c]) assert.equal((await writerNotice(bound, root, id))?.status, "unknown")
+  git(root, "restore", "--staged", "--", LOG)
+  assert.equal(commitPendingLogs({ root }), "committed")
+  git(root, "push", "-q", "origin", "main")
+  assert.equal(count(main(LOG), "Private entry"), 2)
 })
 
 test("waiting logs: a log that enters another checkout during index inspection is no longer ours", async () => {
