@@ -1571,7 +1571,7 @@ contract("interaction-style opens the reply to a human who is leaving with what 
   );
   assert.match(
     text("plugins/desk/skills/interaction-style/SKILL.md"),
-    /They leave later .*A sign-in, setting or check is yours until every route you have has stopped at something only they can do, and until then no message says it's theirs or might be\. Write "I'm checking [^"]+", never "Before you leave, I need you to [^"]+" or "I may need you to [^"]+"\. Raise their decisions, reviews, approvals and access at once\. While they can still act on it, send a message that opens with everything that's theirs, then names any look still going and what depends on it\. Say "I need nothing from you for this" only when no look that could end with them is still going\./u,
+    /They leave later .*A sign-in, setting or check is yours while you have a route left to try, and until the last one has failed to settle it no message says it's theirs or might be\. Write "I'm checking [^"]+", never "Before you leave, I need you to [^"]+" or "I may need you to [^"]+"\. Raise their decisions, reviews, approvals and access at once\. While they can still act on it, send a message that opens with everything that's theirs, then names any look not settled yet and what depends on it\. Say "I need nothing from you for this" only when every look that could end with them is settled\./u,
   );
 });
 requires(
