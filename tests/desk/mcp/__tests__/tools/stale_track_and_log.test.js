@@ -992,6 +992,78 @@ for (const line of ["", "Child session: child-0001\n\n"]) test(`a log this branc
   assert.match(main("track/next/log.md"), /Other work/u)
 })
 
+for (const [what, change, shown] of [
+  ["status", (text) => text.replace("status: active", "status: paused"), /status: paused/u],
+  ["created date", (text) => text.replace("created: 2026-01-01", "created: 2026-01-05"), /created: 2026-01-05/u],
+  ["heading", (text) => text.replace("## Notes", "## Own notes"), /## Own notes/u],
+]) for (const more of ["", `\n${manyLines}\n`]) test(`a branch's own ${what} is shown when its track is renamed${more && " and much is added"}`, async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, TRACK, change)
+  const before = main(TRACK)
+  git(mine, "mv", "track", "garden")
+  appendFileSync(path.join(mine, "garden/track.md"), more)
+  const answer = await saveFolder(mine, ["track", "garden"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, shown)
+  assert.equal(main(TRACK), before)
+  assert.throws(() => main("garden/track.md"))
+})
+
+for (const line of ["## Own heading only", "status: checked"]) test(`a branch's own log line "${line}" is shown when its task moves`, async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => `${text}\n${line}\n`)
+  git(mine, "mv", "track/outcome", "track/result")
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, new RegExp(line, "u"))
+  assert.throws(() => main(OTHER))
+})
+
+for (const [what, set] of [
+  ["Git colours its output", (root) => git(root, "config", "color.ui", "always")],
+  [".gitattributes calls every log binary", (root) => {
+    writeFileSync(path.join(root, ".gitattributes"), "*.md -diff\n")
+    git(root, "add", ".gitattributes")
+    git(root, "commit", "-qm", "Attributes")
+  }],
+]) test(`a branch's own log text is shown when its task moves, much is added and ${what}`, async () => {
+  const { mine, main } = await fixture()
+  set(mine)
+  await commitOwn(mine, LOG, (text) => text + entry(2, "Own entry"))
+  git(mine, "mv", "track/outcome", "track/result")
+  appendFileSync(path.join(mine, OTHER), entry(4, manyLines))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /Own entry/u)
+  assert.throws(() => main(OTHER))
+})
+
+test("a branch's own log text is shown when its log is split over two files", async () => {
+  const seed = HEADER + entry(1, "Seed entry") + entry(2, "Second entry")
+  const { mine, main } = await fixture({ log: seed })
+  await commitOwn(mine, LOG, (text) => text + entry(3, "Own entry"))
+  await fs.rm(path.join(mine, LOG))
+  await fs.mkdir(path.join(mine, "track/result"))
+  await fs.writeFile(path.join(mine, OTHER), seed)
+  await fs.writeFile(path.join(mine, "track/result/history.md"), `Own entry\n\n${manyLines}\n`)
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /This branch added .*Own entry/u)
+  assert.throws(() => main("track/result/history.md"))
+})
+
+for (const [what, shared] of [["code block", "```\nnpm test\n```"], ["routine sentence", "Tests pass."]]) test(`a log this branch had edited can be deleted beside an unrelated plan with the same ${what}`, async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(2, `Own entry\n\n${shared}`))
+  await fs.rm(path.join(mine, LOG))
+  await fs.mkdir(path.join(mine, "track/next"))
+  await fs.writeFile(path.join(mine, "track/next/plan.md"), `# Plan\n\nOther work\n\n${shared}\n`)
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.throws(() => main(LOG))
+  assert.match(main("track/next/plan.md"), /Other work/u)
+})
+
 test("a log this branch had edited can be deleted beside one that only quotes part of its line", async () => {
   const { mine, main } = await fixture()
   await commitOwn(mine, LOG, (text) => text + entry(2, "Own entry"))
