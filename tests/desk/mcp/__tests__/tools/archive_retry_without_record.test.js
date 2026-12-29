@@ -251,6 +251,7 @@ for (const mode of ["main","feature"])
 test(`#4239: a change pulled into the old folder after its card was saved out comes in without a question (${mode})`,async () => {
   const f = await withFiles({"list.md":"one\n"}), elsewhere = await elsewhereOn(f,mode)
   assert.equal((await save(f,card,`${source}/task.md`)).status,"committed")
+  if (mode === "main") git(f.root,"push","-q","origin","main")
   elsewhere(edits("list.md",text => `${text}theirs\n`))
   if (mode === "feature") git(f.root,"pull","-q","--no-rebase","--no-edit","origin","main")
   assert.equal((await follow(f)).status,"archived")

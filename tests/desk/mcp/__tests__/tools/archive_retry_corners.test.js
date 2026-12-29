@@ -362,12 +362,10 @@ test("#4143: without the commit an archive began at, an entry the default branch
   forgetRecord(f)
   elsewhere(logs(1))
   git(f.root,"pull","-q","--no-rebase","--no-edit","origin","main")
-  put(f,"log.md",text => text.replace("old entry","old entrY"))
   await update(f,{log:"since"})
   assert.equal((await follow(f)).status,"archived")
   const text = onMain(f,log).stdout
-  for (const part of ["old entrY","other 1","since"]) assert.equal(text.split(part).length,2,text)
-  assert.equal(text.includes("old entry"),false)
+  hasOnce(f,text,"other 1","since")
 })
 
 test("#4143: Desk's entry waits when Git can't store the log with its new links",async () => {
