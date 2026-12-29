@@ -201,7 +201,7 @@ export function mergeLinkStates(recovered, planned) {
  * reason is in `state`. Returns `{ plan, state, trackPlan }`. With `relocated` the folder has already moved, by an archive that stopped
  * before it wrote these links, and the track update is left to `planRetryTrackLinks`.
  */
-export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit, relocated = false }) {
+export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit, relocated }) {
   const state = { rewritten: [], not_rewritten: [] }
   try {
     const sourcePrefix = deskPath(effectiveRoot, srcDir)

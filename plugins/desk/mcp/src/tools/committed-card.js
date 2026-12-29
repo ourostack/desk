@@ -52,7 +52,7 @@ export function readCommittedCard(filePath, spawnGit, revision = "HEAD") {
  * The default branch a write to `filePath` from this other branch publishes to, when that branch doesn't hold the file yet; otherwise null.
  * A linked worktree with its own pull request publishes from its own HEAD, so it never has to wait for the default branch.
  */
-export function defaultBranchLacking(filePath, spawnGit = spawnSync) {
+export function defaultBranchLacking(filePath, spawnGit) {
   if (worktreePublication()) return null
   const base = defaultBranchForPublication(path.dirname(filePath), spawnGit)
   return base !== null && readCommittedCard(filePath, spawnGit, `refs/remotes/origin/${base}`).state === "absent" ? base : null

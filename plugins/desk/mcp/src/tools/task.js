@@ -1179,11 +1179,11 @@ async function unfinishedArchiveAnswer({ deskRoot, effectiveRoot, srcDir, archiv
   return {
     next: [
       `${next}${dropped}.`,
-      `The folder is archived, but the card still says ${cardStatus ?? "no status"}; this call did not change it.`,
+      `The folder is archived, but the card still says ${cardStatus}; this call did not change it.`,
       ...(links ? [linksNext] : []),
       "Check the links inside the archived folder too.",
     ].join(" "),
-    card_status: cardStatus ?? null,
+    card_status: cardStatus,
     ...(links ? { links } : {}),
   }
 }
