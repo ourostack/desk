@@ -767,7 +767,7 @@ test("readBackCommit: merges that alone added and then removed these paths, amon
   unrelated(root, 1)
   evilMerge(root, "side2", () => git(root, ["rm", "-q", "--", "mine.txt"]))
   assert.equal(git(root, ["ls-tree", "HEAD", "--", "mine.txt"]).trim(), "", "the paths are back to what they were before")
-  assert.deepEqual(readBackCommit(root, ["mine.txt"], "save", before, expected, spawnSync), { readback: "unknown" })
+  assert.deepEqual(readBackCommit(root, ["mine.txt"], "save", before, expected, spawnSync), { readback: "unknown", others: true })
 })
 
 test("readBackCommit: a path with glob characters is read literally, so commits to files it would match are not counted", async () => {
