@@ -142,7 +142,9 @@ const FAILURE_BEFORE = new RegExp(`(?:^|[.!?;:,(\\n—–-]|\\b(?:and|but|then)\
 const FAILURE_AFTER = new RegExp(`^\\s*(?:[,—–-]\\s*)?${LATER_FAILURE}\\s*(?:$|[.!?;)\\n])`, "iu");
 const ALREADY_HELD = /\b(?:stay|keep|leave|remain|wait)\b|\bdo(?:n['’]?t|\s+not)\b/iu;
 // "Translate this: hold off" gives text to work on. "Quick note: hold off" and "Change of plan: hold off" are still requests.
-const TEXT_REQUEST = /^(?:(?:please|(?:can|could|would)\s+you)\s+)*(?:(?:translate|rewrite|rephrase|reword|proofread|summari[sz]e)\s+(?:this|that|it|the\s+following)(?:\s+(?:in)?to\s+\p{L}+)?|(?:reply|write|say|send|post)\s+(?:this\s+)?(?:back\s+)?to\s+\p{L}+|tell\s+(?!me$|you$)\p{L}+)$|^(?:(?:the|button)\s+)?(?:example|sample|input|output|text|title|subject|label|heading|caption|sentence|string|prompt|quote|copy)$/iu;
+const TEXT_REQUEST = /^(?:(?:please|(?:can|could|would)\s+you)\s+)*(?:(?:translate|rewrite|rephrase|reword|proofread|summari[sz]e)\s+(?:this|that|it|the\s+following)(?:\s+(?:in)?to\s+\p{L}+)?|(?:reply|write|say|send|post)\s+(?:this\s+)?(?:back\s+)?to\s+\p{L}+|tell\s+(?!me$|you$)\p{L}+)$/iu;
+// After a noun, only the words straight after the colon are the sample: "The output: all wrong, pause this" is a request.
+const TEXT_LABEL = /^(?:(?:the|button)\s+)?(?:example|sample|input|output|text|title|subject|label|heading|caption|sentence|string|prompt|quote|copy)$/iu;
 const SAMPLE_LABEL = /^(?:status|error|buttons?|tooltip|options?|menu|link|field)$/iu;
 const WHOLE_TASK = new RegExp(`\\b(?:hold(?:ing)?\\s+off|stop\\s+working|${SUBJECT})(?:\\s|$)`, "iu");
 // "Go ahead. The music starts on load, so pause it." RESUME_PHRASE misses the punctuated form, which matters only beside a reasoned hold.
@@ -156,7 +158,10 @@ function holdsNow(text, { 0: phrase, index }) {
   if (!ALREADY_HELD.test(phrase) && FAILURE_AFTER.test(text.slice(index + phrase.length))) return false;
   const lead = `${before}${phrase[0] === ":" ? ": " : ""}`.split(/[.!?;\n]/u).at(-1);
   const colon = lead.search(/:\s/u);
-  return colon < 0 || !TEXT_REQUEST.test(lead.slice(0, colon).trim());
+  if (colon < 0) return true;
+  const label = lead.slice(0, colon).trim();
+  const sample = lead.slice(colon + 1).trim();
+  return !(TEXT_LABEL.test(label) && /^(?:please)?$/iu.test(sample)) && !(TEXT_REQUEST.test(label) && !/\bactually\b/iu.test(sample));
 }
 
 // "Approved, but don't proceed until Monday" holds the task. "Write the script, but don't execute" says what to leave out.
@@ -200,7 +205,18 @@ function onlyPausesLater(text) {
     && /(?:[.!?;,(\n—]|\b(?:and|but))\s*(?:[-*•]\s*)?(?:if|when(?:ever)?|once|unless|after|as\s+soon\s+as)\b[^.!?;\n]*$/iu.test(text.slice(Math.max(from, index - 200), index)));
 }
 
-const PLAIN_GO_AHEAD = /(?:^|[.!?\n]\s*)(?:(?:ok(?:ay)?|yes|please)\b,?\s*)?(?:approved|go\s+ahead|keep\s+going|carry\s+on|continue|proceed|ship\s+it)\s*[.!;\n]/iu;
+const PLAIN_GO_AHEAD = /^\s*(?:(?:ok(?:ay)?|yes|please)\b,?\s*)?(?:approved|go\s+ahead|keep\s+going|carry\s+on|continue|proceed|ship\s+it)\s*[.!;\n]/iu;
+const ONE_LATER_FAILURE = new RegExp(LATER_FAILURE, "iu");
+// A stop on its own after a dash or a bullet. Alone it may be a label, so it counts only beside a hold that was set aside.
+const DASHED_STOP = new RegExp(`(?:^|\\s)[-*•—–]\\s+${PLEASE}(?:pause|hold\\s+off|stop\\s+working)(?:\\s+(?:on\\s+)?${SUBJECT})?\\s*(?:$|[.!\\n])`, "iu");
+const FAILED_ALREADY = /\b(?:just|already|has|have)\s+(?:just\s+|already\s+)?(?:failed|broken|crashed|gone\s+red)\b/iu;
+
+// "Approved. If CI fails, pause it." and nothing else. Anything more may take the go-ahead back, as in "Approved. Wait, not yet. …".
+function onlyGoesAhead(text, { 0: phrase, index }) {
+  if (!PLAIN_GO_AHEAD.test(text)) return false;
+  const rest = `${text.slice(0, index)}${/[.!;\n]/u.test(phrase[0]) ? phrase[0] : ""} ${text.slice(index + phrase.length)}`.replace(PLAIN_GO_AHEAD, "").replace(ONE_LATER_FAILURE, "");
+  return !/[\p{L}\p{N}]/u.test(rest.replace(/\b(?:and|but|then|please)\b/giu, ""));
+}
 
 function classifyPauseIntent(content) {
   if (typeof content !== "string") return null;
@@ -210,12 +226,12 @@ function classifyPauseIntent(content) {
   const holds = [...text.matchAll(PAUSE_PHRASES)];
   if (holds.length > 0 && onlyPausesLater(text)) return "resume";
   if (holds.some((match) => holdsNow(text, match))) return "pause";
+  if (holds.length > 0 && (DASHED_STOP.test(text) || FAILED_ALREADY.test(text))) return "pause";
   const goAhead = UNPAUSE_PHRASE.test(text) || RESUME_PHRASE.test(text);
   if ([...text.matchAll(REASONED_PAUSES)].some((match) => givesReason(text, match, goAhead))) return "pause";
   const deferrals = [...text.matchAll(START_DEFERRAL)];
   if (deferrals.length) return startIntent(text, deferrals);
-  // Beside a hold for later, only a go-ahead that stands on its own counts: "Approved. If CI fails, pause it." "When Sam is back we'll pick it up" doesn't.
-  if (holds.length > 0) return PLAIN_GO_AHEAD.test(text.slice(0, holds[0].index + 1)) ? "resume" : null;
+  if (holds.length > 0) return holds.length === 1 && onlyGoesAhead(text, holds[0]) ? "resume" : null;
   return goAhead ? "resume" : null;
 }
 
