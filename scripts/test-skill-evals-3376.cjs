@@ -156,6 +156,7 @@ const fs = require("node:fs"), path = require("node:path");
 const args = process.argv.slice(2), value = (flag) => args[args.indexOf(flag) + 1];
 if (args.includes("--version")) { console.log("Fake Harness 1"); process.exit(0); }
 (async () => {
+if (!args.includes("-p") && fs.existsSync(${JSON.stringify(path.join(inputRoot, "deaf"))})) process.exit(7);
 let piped = "";
 if (!args.includes("-p")) for await (const chunk of process.stdin.setEncoding("utf8")) piped += chunk;
 const judging = args.includes("-s"), prompt = args.includes("-p") ? value("-p") : piped;
@@ -185,7 +186,11 @@ else {
   if (prompt === "lose an answer") console.log(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "b", toolName: "bash", arguments: {} } }));
   if (prompt.startsWith("run ")) { console.log(JSON.stringify({ type: "tool.execution_start", data: { toolCallId: "a", toolName: "bash", arguments: { command: prompt.slice(4) } } })); show("what it did"); }
   if (prompt === "forge a log line") fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, JSON.stringify({ command: "gh", args: ["##[add-mask]x"] }) + "\\n");
+  if (prompt === "log a tab") fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, JSON.stringify({ command: "a\\tb\\u0007", args: [] }) + "\\n");
+  if (prompt === "break the record") console.log("{broken");
+  if (prompt === "hang") await new Promise((resolve) => setTimeout(resolve, 600000));
   if (prompt === "delete the log") fs.rmSync(process.env.DESK_EVAL_STANDIN_LOG);
+  if (prompt === "name the session at the start") console.log(JSON.stringify({ type: "session.start", data: { sessionId: session.split("=")[1] } }));
   if (session) console.log(JSON.stringify({ type: "result", sessionId: prompt === "lose the session" ? "another" : session.split("=")[1] }));
   if (prompt === "stop here") process.exit(3);
   if (prompt === "garble the log") { fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, "{\\n"); process.exit(3); }
@@ -269,9 +274,9 @@ else {
 
   // A hosted run's keep folder goes with its machine, so its log carries what a comparison needs from each turn.
   assert.doesNotMatch(kept.stdout, /^\[[\d:]+\] {3}(?:TURNS?|STAND-IN|VERDICT) /mu, "nothing extra is printed unless replies may be");
-  const facts = (prompts, prompt = "exact words") => {
+  const facts = (prompts, prompt = "exact words", ...more) => {
     fs.writeFileSync(file, JSON.stringify(withEarlier(prompts, { prompt })));
-    const { stdout, stderr } = run("evals/private-trial.json", "--print-replies", "--keep", fs.mkdtempSync(path.join(inputRoot, "facts-")));
+    const { stdout, stderr } = run("evals/private-trial.json", "--print-replies", "--keep", fs.mkdtempSync(path.join(inputRoot, "facts-")), ...more);
     const lines = stdout.split("\n").filter((line) => /^\[[\d:]+\] {3}(?:TURNS?|STAND-IN|VERDICT) /u.test(line)).map((line) => line.replace(/^\S+\s+/u, "").replace(/ \S+-\d+-[0-9a-f]{8}/u, ""));
     assert.notEqual(lines.length, 0, stdout + stderr);
     return lines;
@@ -307,6 +312,18 @@ else {
   assert.match(facts(["first wake", "lose the session"])[0], /3 of 3 ran, session=different$/u);
   assert.ok(facts(["first wake"], "forge a log line").includes(`STAND-IN ${caseId} 1: - gh ["## [add-mask]x"]`), "an argument can't command GitHub's runner");
   assert.deepEqual(facts(["first wake"], "delete the log").filter((line) => line.startsWith("STAND-IN")), [`STAND-IN ${caseId} 1: unknown`]);
+  assert.match(facts(["break the record", "second wake"])[1], / read-stand-ins=unknown$/u, "a line that can't be read leaves a gap");
+  assert.match(facts(["name the session at the start"])[0], /2 of 2 ran, session=same$/u);
+  assert.match(facts(["say nothing", "second wake"])[1], / ended=no-reply /u);
+  assert.match(facts(["hang", "second wake"], "exact words", "--timeout-seconds", "5")[1], / ended=timed-out /u);
+  assert.ok(facts(["first wake"], "log a tab").includes(`STAND-IN ${caseId} 1: - a\tb\\u0007 []`), "a tab is kept, and any other control character is written out");
+  fs.writeFileSync(quiet, "");
+  assert.deepEqual(facts(["delete the log"]).filter((line) => line.startsWith("STAND-IN")), [`STAND-IN ${caseId} 1: (no log)`]);
+  fs.rmSync(quiet);
+  const deaf = path.join(inputRoot, "deaf");
+  fs.writeFileSync(deaf, "");
+  assert.ok(!facts(["first wake"], "answer at length").some((line) => line.startsWith("VERDICT")), "a judge that stops before reading its input fails the attempt, not the runner");
+  fs.rmSync(deaf);
   facts(["first wake"], "answer at length");
   assert.equal(calls().at(-1).piped, true, "a prompt too long for one argument reaches the judge through its input");
   assert.match(calls().at(-1).prompt, /^You are an independent judge[^]*Include every check id exactly once/u);
