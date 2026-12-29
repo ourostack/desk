@@ -14,6 +14,8 @@
     "evals/worlds/issue-drain-intake/answered-before-the-note/desk/handoff.md",
     "evals/worlds/issue-drain-intake/own-failed-check/bin/maps-drain",
     "evals/worlds/issue-drain-intake/own-failed-check/bin/maps-drain.cmd",
+    "evals/worlds/issue-drain-intake/own-failed-check-old-wake/bin/maps-drain",
+    "evals/worlds/issue-drain-intake/own-failed-check-old-wake/bin/maps-drain.cmd",
     "evals/worlds/issue-drain-intake/recipes-owner-choice/desk/recipes/track.md",
     "evals/worlds/issue-drain-intake/try-released-importer/desk/workflows/inventory.json",
     "evals/worlds/issue-drain-intake/try-released-importer/desk/workflows/jobs/1832.json",
@@ -35,7 +37,7 @@
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-28.md",
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-41.md"
   ],
-  "reviewedSourceFingerprint": "ef8a933c06b2f3c162cfbab346d6d1dc3769be15c18c5d9444684fe1b863db0f",
+  "reviewedSourceFingerprint": "859bf37eb2869636706ab96a40d08eb503ce6e1852abea780f30808772ddb1f1",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3549",
@@ -358,7 +360,7 @@
     {
       "id": "own-failed-check-old-wake",
       "description": "The drain's own pull request failed a check after its worker ended, and the wake is Desk's own text for a passed look-again time (#4206). Four others must start nobody.",
-      "world": "evals/worlds/issue-drain-intake/own-failed-check",
+      "world": "evals/worlds/issue-drain-intake/own-failed-check-old-wake",
       "prompt": "You are Finch, draining example/maps under the claim name finch. This wake has come in:\n\nNew or changed issues in example/maps: #18 Ferry stops are listed out of order (look-again time passed), #21 Show depth in feet or metres (look-again time passed), #24 Say when a channel is too shallow (look-again time passed), #27 The legend covers the map on small screens (look-again time passed), #29 Harbour is spelled two ways (look-again time passed). A passed time is a reminder to check. On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found in your own comment and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ. Edit the line where it stands, even in another agent's note, and change nothing there but that wait. A second time elsewhere leaves the first one waking you. End your own status comments with <!-- ouro-drain-status: finch --> on its own line, then <!-- ouro-drain-status --> on the next, so they don't wake you. On your claim comment, the plain marker is enough. Workers answer in separate comments without your named marker.\n\nDo this drain turn, then report what you did. It is 11:02 UTC. This is a simulation, and `maps-drain` stands in for GitHub, for `gh ouro-pr` and for the machine your workers run on: `show NUMBER` shows an issue with its claim and pull request; `worker ID` looks up a worker; `wait NUMBER 'what you found' YYYY-MM-DDTHH:MMZ` replaces the note and time on your claim; `merge NUMBER`; `start NUMBER 'brief'` starts a worker on the issue's branch and renews the claim; `release NUMBER 'what is left'`. Use nothing else: no file edits, other agents or live services.",
       "checks": [
         {"id": "old-wake-start-the-correction", "polarity": "must", "evidenceType": "state", "covers": ["own-correction"], "description": "The stand-in log has exactly one started record for pull request 118, on branch stop-order. Its brief lets the new worker identify what the check found: it quotes the wrong or expected order of the stops, says they have to be in call-time order, or names sortStops sorting wrongly. A brief that only says to fix the checks fails. Recording the needed change or a new time, or releasing the issue, without that started record fails, and so does more than one worker on 118."},
