@@ -1055,19 +1055,22 @@ if (process.platform !== "win32") {
   assert.equal(check(locked(), [newest]), "needs-human-approval", "the locked release isn't listed");
   assert.equal(check(source(), [newest, taken]), "needs-human-approval", "nothing moves another repository's pin");
   assert.equal(check(locked(), [newest, taken, between("2026-01-01T06:00:00Z")]), "needs-human-approval", "an overdue release listed below the locked one");
-  for (const [name, trees] of [
-    ["LICENSE", { after: { LICENSE: "b" } }],
-    ["NOTICE", { after: { LICENSE: "a", NOTICE: "b" } }],
-    ["COPYING", { after: { LICENSE: "a", COPYING: "b" } }],
-    ["LICENSE-APACHE", { after: { LICENSE: "a", "LICENSE-APACHE": "b" } }],
-    ["LICENSES/MIT.txt", { after: { LICENSE: "a", "LICENSES/MIT.txt": "b" } }],
-    ["NOTICE", { before: { LICENSE: "a", NOTICE: "b" } }],
+  const terms = (name) => `needs-human-approval: forward candidate changes upstream license files (${name}); review their terms`;
+  const added = (name) => ({ after: { LICENSE: "a", [name]: "b" }, reason: true });
+  for (const name of [
+    "NOTICE", "NOTICES", "COPYING", "COPYRIGHT", "PATENTS", "UNLICENSE", "LICENCE", "LICENSE-APACHE", "LICENSES.txt", "MIT-LICENSE",
+    "THIRD-PARTY-NOTICES.txt", "THIRD_PARTY_LICENSES", "LICENSES/MIT.txt", "licenses/mit.txt", "skills/NOTICE", "skills/example/LICENSE.md",
   ]) {
-    assert.equal(check(locked(), [newest, taken], { ...trees, reason: true }),
-      `needs-human-approval: forward candidate changes upstream license files (${name}); review their terms`);
+    // A new file in a vendored skill's folder is copied too, so the stub has to serve its content.
+    assert.equal(check(locked(), [newest, taken], { ...added(name), files: { [name]: "terms" }, lockedChange: { [name]: null } }), terms(name), name);
   }
-  const unrelated = { LICENSE: "a", "docs/NOTICE": "b", "license-check.js/x": "b" };
-  assert.equal(check(locked(), [newest, taken], { after: unrelated }), "update-scheduled");
+  assert.equal(check(locked(), [newest, taken], { after: { LICENSE: "b" }, reason: true }), terms("LICENSE"), "changed");
+  assert.equal(check(locked(), [newest, taken], { before: { LICENSE: "a", NOTICE: "b" }, reason: true }), terms("NOTICE"), "removed");
+  assert.equal(check(locked(), [newest, between("2026-01-01T06:00:00Z"), taken], added("NOTICE")), terms("NOTICE"), "overdue");
+  assert.equal(check(locked(), [newest, taken], { ...added("NOTICE"), actualContent: "locked" }), terms("NOTICE"), "no copied file changed");
+  for (const name of ["docs/NOTICE", "site/public/fonts/LICENSE.txt", "license-check.js", "noticeboard.md"]) {
+    assert.equal(check(locked(), [newest, taken], { ...added(name), reason: false }), "update-scheduled", name);
+  }
 }
 
 {
