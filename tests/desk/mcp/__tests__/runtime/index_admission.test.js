@@ -424,6 +424,7 @@ test("closing a session again fails at once on a different error, and within its
   await assert.rejects(sessionClosed({ closed: unsettled(), session: { dispose: async () => { retries += 1; throw error } } }), error)
   assert.equal(retries, 1)
   await assert.rejects(sessionClosed({ closed: unsettled(), session: { dispose: () => new Promise(() => {}) } }, { deadlineMs: 20 }), { code: "status_call_not_settled", message: /still reading; still unsettled after 20 ms more/u })
+  await assert.rejects(sessionClosed({ session: { dispose: unsettled } }, { deadlineMs: 20 }), { code: "status_call_not_settled", message: /still unsettled after 20 ms more/u })
 })
 
 test("crash handlers keep recording errors during the search engine close wait", { timeout: 10000 }, async (t) => {

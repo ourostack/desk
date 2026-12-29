@@ -102,7 +102,8 @@ export async function openSession({ command, args = [], env, cwd, timeoutMs = 20
         resolve({ code, signal })
       })
       child.stdin.end()
-      setTimeout(() => { if (!exited) child.kill("SIGTERM") }, 2000).unref()
+      // Longer than the server's own 3 s shutdown limit, so a slow close ends its own way.
+      setTimeout(() => { if (!exited) child.kill("SIGTERM") }, 5000).unref()
     })
   }
 

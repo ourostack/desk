@@ -10,13 +10,16 @@ export async function sessionClosed({ session, closed = session.dispose() }, { d
   try {
     for (;;) {
       try {
-        await (expired ? Promise.race([closing, expired]) : closing)
+        await (expired ? Promise.race([expired, closing]) : closing)
         return
       } catch (error) {
         if (error?.code !== "status_call_not_settled" || error.expired) throw error
         expired ??= new Promise((_, reject) => {
           timer = setTimeout(() => reject(Object.assign(new Error(`${error.message}; still unsettled after ${deadlineMs} ms more`), { code: error.code, expired: true })), deadlineMs)
         })
+        expired.catch(() => {})
+        // Let timers run between tries, so a close that fails at once can't outlast the deadline.
+        await new Promise((resolve) => setImmediate(resolve))
         closing = session.dispose()
       }
     }
