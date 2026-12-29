@@ -266,36 +266,57 @@ function shared(one, i, other, j, step) {
   }
   return NEARBY
 }
+// The text around a link, `radius` characters each way, and the link itself: the same for two links means nothing near them differs.
+const around = (text, { target, start, end }, radius) =>
+  JSON.stringify([target, start < radius ? "^" : "", text.slice(Math.max(0, start - radius), start), text.slice(end, end + radius), text.length - end < radius ? "$" : ""])
 
 /**
  * The targets the archive would have moved in `before` that `now` still has where they were. One link's new text can be another's old one, and a later
  * note can name the old folder, so each link is found again by the text around it: as it was, or as `after` has it. The best fit is taken first, and
- * a link in `now` stands for one link of `before`.
+ * a link in `now` stands for one link of `before`. Links whose surroundings are all the same are paired first: nothing fits those better. Comparing every
+ * link left with every other would take minutes in a file that repeats one thousands of times, so there the surroundings are narrowed step by step.
  */
+const COMPARED = 10_000
 function leftOver({ before, after, now, rel }) {
   const texts = [before, after, now].map((text) => text.replaceAll("\r\n", "\n")), [was, wanted, is] = texts.map((text) => spotsOf(text, rel))
-  const fit = (spot, text, place) => shared(texts[2], spot.start - 1, text, place.start - 1, -1) + shared(texts[2], spot.end, text, place.end, 1)
-  const pairs = was.flatMap((place, index) => {
-    const moved = wanted[index]
-    if (moved.target === place.target) return []
-    return is.flatMap((spot) => [
-      ...(spot.target === place.target ? [{ place, spot, old: true, score: fit(spot, texts[0], place) }] : []),
-      ...(spot.target === moved.target ? [{ place, spot, old: false, score: fit(spot, texts[1], moved) }] : []),
-    ])
-  }).sort((one, other) => other.score - one.score)
+  const places = was.map((place, index) => ({ place, moved: wanted[index] })).filter(({ place, moved }) => moved.target !== place.target)
   const taken = new Set(), kept = []
-  for (const { place, spot, old } of pairs) {
-    if (taken.has(place) || taken.has(spot)) continue
+  const pair = (place, spot, old) => {
     taken.add(place).add(spot)
     if (old) kept.push(place.target)
   }
+  const free = () => [places.filter(({ place }) => !taken.has(place)), is.filter((spot) => !taken.has(spot))]
+  for (const radius of [NEARBY, 50, 10, 0]) {
+    const [open, spots] = free()
+    if (radius < NEARBY && open.length * spots.length <= COMPARED) break
+    const alike = new Map()
+    for (const { place, moved } of open) for (const [text, link, old] of [[texts[0], place, true], [texts[1], moved, false]]) {
+      const key = around(text, link, radius)
+      if (!alike.has(key)) alike.set(key, [])
+      alike.get(key).push({ place, old })
+    }
+    // The last one is taken first, so that nothing is moved up.
+    for (const same of alike.values()) same.reverse()
+    for (const spot of spots) {
+      const same = alike.get(around(texts[2], spot, radius)) ?? []
+      while (same.length > 0 && taken.has(same.at(-1).place)) same.pop()
+      if (same.length > 0) pair(same.at(-1).place, spot, same.pop().old)
+    }
+  }
+  const [open, spots] = free()
+  const fit = (spot, text, place) => shared(texts[2], spot.start - 1, text, place.start - 1, -1) + shared(texts[2], spot.end, text, place.end, 1)
+  const pairs = open.flatMap(({ place, moved }) => spots.flatMap((spot) => [
+    ...(spot.target === place.target ? [{ place, spot, old: true, score: fit(spot, texts[0], place) }] : []),
+    ...(spot.target === moved.target ? [{ place, spot, old: false, score: fit(spot, texts[1], moved) }] : []),
+  ])).sort((one, other) => other.score - one.score)
+  for (const { place, spot, old } of pairs) if (!taken.has(place) && !taken.has(spot)) pair(place, spot, old)
   return kept
 }
 
 /**
  * The files whose links are still old once a task's move is committed, as a link report. Changes no desk file. With `finished`, only a move Desk
- * recorded and never finished is asked about in a desk with Git, because an ordinary archive has already named what it had to leave. Without Git, the
- * track card tells: an archive writes it last.
+ * recorded and never finished is asked about, because an ordinary archive has already named what it had to leave. Without Git, a track card that still
+ * links to the old folder also tells of one, because an archive writes it last.
  * `archive` is `stoppedArchive`'s answer. A stopped archive never got to say what it had to leave, so that is named too, once: `state.once` says some
  * of the named files are of that kind.
  */
@@ -319,14 +340,15 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
     if (under(rel, destinationPrefix)) {
       const { old, either } = led(now, rel)
       if (old) return true
-      kept = kept.filter((target) => target.startsWith("`") || either.includes(target))
+      const undecided = new Set(either)
+      kept = kept.filter((target) => target.startsWith("`") || undecided.has(target))
     }
     return kept.length > 0 && !archive.versions(fileOf(rel)).some((text) => left(text).length === 0)
   }
   // `old` is named until it is put right, and `once` only until it has been said.
   const old = new Map(), once = [...planned.not_rewritten]
   const trackRel = `${track}/track.md`, trackText = await fs.readFile(trackFile, "utf8").catch(() => ""), trackLinks = rewrite(trackText, trackRel)
-  if (finished && !archive.git && trackLinks.rewritten === 0 && trackText.includes(`_archive/${slug}/`)) return state
+  if (finished && !archive.git && !archive.open && trackLinks.rewritten === 0) return state
   const outside = [...plan.inbound, { rel: trackRel, before: trackText, ...trackLinks }]
   // Said first, so a reason found below replaces it.
   if (archive.stopped) for (const file of archive.waiting) old.set(deskPath(effectiveRoot, file), UNCOMMITTED)
@@ -366,9 +388,12 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
       else if (updated === null) once.push({ file: rel, reason: UNSURE })
     }
   }
-  // The track card comes last, because putting it right is how a desk without Git tells that an archive finished.
+  // The track card comes last, because putting it right is how a desk without Git tells that an earlier Desk's archive finished.
   for (const [file, reason] of [...old].sort(([one], [other]) => (one === trackRel) - (other === trackRel))) noteMiss(state, { file, reason })
-  if (!archive.stopped) return state
+  if (!archive.stopped) {
+    if (archive.open && old.size === 0) archive.settle()
+    return state
+  }
   const keyOf = ({ file, destination }) => destination ? `${file}\n${destination}` : file
   const untold = once.filter((miss) => !archive.told.includes(keyOf(miss)))
   for (const miss of untold) noteMiss(state, miss)
