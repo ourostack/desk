@@ -202,8 +202,10 @@ test("an address Git rewrites is rewritten once", async () => {
 
 test("commits are named without a command when Git would rewrite the push address a second time, so another repository would be read", async () => {
   const { remote, dir } = clone()
-  const at = path.dirname(remote)
+  // Git rewrites an address by its first characters, so on Windows both must use the same slash.
+  const at = path.dirname(remote).replaceAll(path.sep, "/")
   for (const name of ["pushed", "elsewhere"]) execFileSync("git", ["init", "-q", "--bare", "-b", "main", path.join(at, `${name}.git`)])
+  git(dir, "remote", "set-url", "origin", `${at}/remote.git`)
   git(dir, "config", `url.${at}/pushed.pushInsteadOf`, `${at}/remote`)
   const [{ push_command: command }] = await look(dir)
   assert.equal(command, `git -C ${shellQuote(dir)} push -u origin HEAD`)

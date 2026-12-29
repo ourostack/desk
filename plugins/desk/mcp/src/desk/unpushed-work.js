@@ -240,13 +240,15 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
   // Every card that names the worktree has a say, in a row it handed over or a table Desk can't read too. A folder or branch named
   // after pushing says nothing about this push.
   const folders = [...jobs].flatMap(([place, { dir }]) => [place, dir])
-  const home = env.HOME || homedir()
-  const spellings = (dir) => dir.startsWith(`${home}${path.sep}`) ? [dir, `~${dir.slice(home.length)}`] : [dir]
-  const namesFolder = (body, dir) => body.includes(dir) && body.split(dir).slice(1).some((rest) => !/^(?:[\w-]|\.\w)/u.test(rest))
-  const namesAny = (body) => folders.flatMap(spellings).some((dir) => namesFolder(body, dir))
+  // On Windows a card can write one folder with either slash.
+  const slashed = (text) => text.replaceAll(path.sep, "/")
+  const home = slashed(env.HOME || homedir())
+  const spellings = (dir) => dir.startsWith(`${home}/`) ? [dir, `~${dir.slice(home.length)}`] : [dir]
+  const namesFolder = (body, dirs) => dirs.map(slashed).flatMap(spellings).some((dir) => body.includes(dir) && body.split(dir).slice(1).some((rest) => !/^(?:[\w-]|\.\w)/u.test(rest)))
   // Only a card with a worktree of its own or one that names a folder here can hold anything back; searching the rest is slow.
-  const mentioning = texts.filter(({ places, body }) => places.size > 0 || namesAny(body)).map(({ body, names, ...card }) => ({ ...card, body, lines: pushMentions([...names, ...folders].reduce((text, own) => text.replaceAll(own, ""), body)) })).filter(({ lines }) => lines > 0)
-  for (const [place, job] of jobs) job.first = mentioning.filter(({ places, body }) => places.has(place) || [place, job.dir].flatMap(spellings).some((dir) => namesFolder(body, dir)))
+  const mentioning = texts.map(({ body, ...card }) => ({ ...card, body: slashed(body) })).filter(({ places, body }) => places.size > 0 || namesFolder(body, folders))
+    .map(({ names, ...card }) => ({ ...card, lines: pushMentions([...names, ...folders].reduce((text, own) => text.replaceAll(slashed(own), ""), card.body)) })).filter(({ lines }) => lines > 0)
+  for (const [place, job] of jobs) job.first = mentioning.filter(({ places, body }) => places.has(place) || namesFolder(body, [place, job.dir]))
 
   // Folders whose work a card may hold back, by clone. A row that was handed over still counts.
   const heldIn = new Map()
