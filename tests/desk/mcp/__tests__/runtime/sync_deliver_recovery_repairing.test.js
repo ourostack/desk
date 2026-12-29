@@ -14,12 +14,13 @@ import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 
 // Runs a catch-up in its own process that dies, without unwinding, at a Git call: `when` is before or after that call.
-function dieAt(desk, call, when) {
+function dieAt(desk, call, when, refuse = "nothing") {
   const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
   const stopped = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { spawnSync } from "node:child_process"
     import { catchUpBehind } from ${JSON.stringify(module.href)}
     catchUpBehind({ root: process.cwd(), spawnGit(cmd, args, opts) {
+      if (args.includes(${JSON.stringify(refuse)})) return { status: 128, stdout: "", stderr: "refused" }
       const now = ${JSON.stringify(call)}.every(word => args.includes(word))
       if (now && ${when === "before"}) process.exit(79)
       const result = spawnSync(cmd, args, opts)
@@ -233,28 +234,64 @@ test("#3731: keeps the note of such a move until its index is finished", async t
   const index = path.join(desk, ".git/index")
   const before = readFileSync(index)
   const note = readFileSync(marker, "utf8")
-  const waits = (options = {}) => {
+  const waits = (options, ...expected) => {
     const result = catchUpBehind({ root: desk, ...options })
-    assert.deepEqual([result.state, result.reason], ["behind", "moved"])
+    assert.deepEqual([result.state, result.reason], expected)
     assert.deepEqual(readFileSync(index), before)
     assert.equal(readFileSync(marker, "utf8"), note)
   }
   await t.test("another writer holds the index", () => {
     writeFileSync(`${index}.lock`, "")
-    waits()
+    waits({}, "behind", "moved")
     unlinkSync(`${index}.lock`)
   })
-  for (const call of ["diff-index", "hash-object", "update-index"]) await t.test(`${call} is refused`, () => {
-    waits({ spawnGit: (cmd, args, opts) => args.includes(call) ? { status: 128, stdout: "", stderr: "refused" } : spawnSync(cmd, args, opts) })
+  const answering = (call, answer) => ({ spawnGit: (cmd, args, opts) => args.includes(call) ? answer : spawnSync(cmd, args, opts) })
+  await t.test("Git is too slow to answer", () => {
+    waits(answering("diff-index", { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }), "behind", "git_timed_out")
+    assert.ok(!existsSync(`${index}.lock`))
+  })
+  // Desk goes on as it would without the note, because these may not pass.
+  for (const call of ["diff-index", "hash-object", "commit-tree", "update-index"]) await t.test(`${call} is refused`, () => {
+    waits(answering(call, { status: 128, stdout: "", stderr: "refused" }), "current", undefined)
     assert.ok(!existsSync(`${index}.lock`))
   })
   await t.test("Git breaks off", () => {
     waits({ spawnGit(cmd, args, opts) {
       if (args.includes("diff-tree")) throw new Error("broke off")
       return spawnSync(cmd, args, opts)
-    } })
+    } }, "current", undefined)
     assert.ok(!existsSync(`${index}.lock`))
+  })
+  await t.test("the index cannot be locked", { skip: process.platform === "win32" || process.getuid() === 0 }, async () => {
+    const folder = path.join(desk, ".git")
+    await fs.chmod(folder, 0o555)
+    try { waits({}, "current", undefined) } finally { await fs.chmod(folder, 0o755) }
   })
   assert.equal(catchUpBehind({ root: desk }).state, "current")
   assert.equal(staged(desk), "")
+})
+
+test("#3731: keeps a rename and a deletion staged since such a move", async () => {
+  for (const change of ["renamed", "deleted"]) {
+    const { desk } = await lateMove()
+    await fs.rename(path.join(desk, "new.md"), path.join(desk, "renamed.md"))
+    if (change === "renamed") git(desk, ["add", "renamed.md"])
+    else unlinkSync(path.join(desk, "renamed.md"))
+    assert.equal(catchUpBehind({ root: desk }).state, "current")
+    assert.equal(git(desk, ["status", "--porcelain"]), change === "renamed" ? "R  new.md -> renamed.md\n" : "D  new.md\n")
+  }
+})
+
+test("#3731: a checkout still follows main when the index of such a move can never be finished", async () => {
+  const { desk, elsewhere, marker } = await lateMove()
+  const spawnGit = (cmd, args, opts) => args.includes("commit-tree") ? { status: 128, stdout: "", stderr: "no identity" } : spawnSync(cmd, args, opts)
+  await commit(elsewhere, "other.md", "other\n", "an unrelated file")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  // Stopped partway, that move is still on record beside the older one.
+  dieAt(desk, ["read-tree", "-u"], "after", "commit-tree")
+  assert.match(readFileSync(marker, "utf8"), /From: /u)
+  assert.equal(readFileSync(marker, "utf8").includes(git(desk, ["rev-parse", "origin/main"]).trim()), true)
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).state, "caught_up")
+  assert.equal(readFileSync(path.join(desk, "other.md"), "utf8"), "other\n")
 })

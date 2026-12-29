@@ -3141,8 +3141,11 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     targets.push(target)
     rewritten = true
   }
-  if (landed && move.from && !finishLandedMove(git, index, move, landed)) return UNVERIFIED_MOVE
+  const finished = landed && move.from ? finishLandedMove(git, index, move, landed) : "finished"
+  if (finished === "later") return UNVERIFIED_MOVE
   if (targets.length) return { ...move, targets, rewritten }
+  // Going on without it stops nothing that would have worked before, and the next sync tries again.
+  if (finished === "failed") return null
   forgetMove(move)
   return null
 }
@@ -3150,9 +3153,13 @@ function unfinishedMove(git, index, upstream, head, fetched) {
 // The Git of a repair that died can move the branch after another session cleared the repair's lock and prepared index (#3731).
 // The files and the branch are then right and the index is not, which looks like somebody's staging and holds back every later
 // update. Stage what the repair would have: each path it brought in whose file is there, or that is staged just as it was before.
+// The repair wrote every file first, so one that is missing now was removed or renamed since, and its staging is somebody's own.
+// "later" while another writer has the index or Git is too slow to answer, and "failed" when trying again soon may not help.
 function finishLandedMove(git, index, move, target) {
   const { from, branch } = move
-  if (lockIndex(index, `moving this checkout to ${target}`, `Branch: ${branch}\n`) !== "locked") return false
+  const taken = lockIndex(index, `moving this checkout to ${target}`, `Branch: ${branch}\n`)
+  if (taken !== "locked") return taken === "held" ? "later" : "failed"
+  const failed = () => git.slow ? "later" : "failed"
   const prepared = `${index}.desk-${process.pid}`
   const run = (args, timeout, env, input) => git(args, timeout, { ...env, GIT_INDEX_FILE: prepared }, input)
   try {
@@ -3166,22 +3173,23 @@ function finishLandedMove(git, index, move, target) {
     }
     const behind = staged(head)
     const changed = staged(from)
-    if (!incoming || !behind || !changed) return false
+    if (!incoming || !behind || !changed) return failed()
     const files = behind.filter(file => incoming.has(file))
     const finished = finishedPaths(git, top, files, incoming)
-    if (!finished) return false
-    const matches = files.filter(file => finished.has(file) || !changed.includes(file)).map(file => ({ file, ...incoming.get(file) }))
+    if (!finished) return failed()
+    const untouched = new Set(files.filter(file => !changed.includes(file) && (incoming.get(file).mode === "0" || onDisk(path.join(top, file)))))
+    const matches = files.filter(file => finished.has(file) || untouched.has(file)).map(file => ({ file, ...incoming.get(file) }))
     // What was staged is kept under refs/desk/abandoned-index/ first.
     if (matches.length) {
-      if (!stageMatchingFiles(run, head, matches)) return false
+      if (!stageMatchingFiles(run, head, matches)) return failed()
       renameWithRetry(prepared, index)
     }
     // Once is enough: anything staged from here on is somebody's own.
     move.text = move.text.replace(`From: ${from}\n`, "")
     writeMove(move.file, move.text)
-    return true
+    return "finished"
   } catch {
-    return false
+    return "failed"
   } finally {
     try { removeScratchIndex(prepared) }
     finally { removeWithRetry(`${index}.lock`, { force: true }) }
@@ -3412,7 +3420,8 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     // Even a clean retry can write a newer version than the one on record.
     // Until the branch moves, either version may be left on disk.
     let installing
-    if (ordinary && (earlier.length || !existsSync(unfinishedFile(index)))) {
+    // So can a move beside the note of one whose index is not finished yet.
+    if (ordinary && (earlier.length || !existsSync(unfinishedFile(index)) || readMove(index)?.from)) {
       try {
         installing = recordUnfinished(index, { target, branch: upstream.branch })
       } catch (error) {
