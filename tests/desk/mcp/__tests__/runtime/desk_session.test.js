@@ -1527,6 +1527,29 @@ test("refusals while admitting explain that Desk is still admitting", async (t) 
   assert.match(refused.fix, /not dispatched or saved/u)
 })
 
+test("under the idle proxy a refusal and desk_status ask for a new server only once the start has passed this server's own limit (#4199)", async (t) => {
+  const loading = Promise.withResolvers()
+  let asked = 0
+  const { session } = await makeSession(t, {
+    loadRuntime: () => loading.promise,
+    timers: { setTimeout: setImmediate, clearTimeout: clearImmediate },
+    disposeAdmissionWaitMs: 0,
+    replaceStalled: { afterMs: 120_000, ask: () => { asked += 1 } },
+  })
+  t.after(() => loading.resolve({ runtimeServer: fakeRuntime(), runtimeStatus: {} }))
+  void session.start()
+  await waitUntil(() => session.context.phase?.name === "loading_runtime")
+  const startedAgo = (ms) => { session.context.phase.since = new Date(Date.now() - ms).toISOString() }
+  startedAgo(90_000)
+  for (const name of ["task_update", "desk_status"]) assert.match(payload(await session.callTool({ name, input: harbor })).fix, /retry it then/u)
+  assert.equal(asked, 0)
+  startedAgo(121_000)
+  for (const [count, name] of [[1, "task_update"], [2, "desk_status"]]) {
+    assert.match(payload(await session.callTool({ name, input: harbor })).summary, /Desk is restarting itself now/u)
+    assert.equal(asked, count)
+  }
+})
+
 test("a forty-minute startup refusal names the step, and reconnecting writes the entry exactly once", async (t) => {
   const { task_update } = await import("../../../../../plugins/desk/mcp/src/tools/task.js")
   const fixture = await makeGitDesk()

@@ -45,14 +45,7 @@ const STEP_WORDS = {
 }
 
 // A minute in one startup step warrants a recovery option, not a claim that the work failed.
-const STARTUP_RECOVERY_AFTER_MS = 60000
-
-// Under the idle proxy the host's connection outlives this server, so an agent can end it by its process id and its next call starts another. `process.kill` with no signal is the form that also works in every Windows shell.
-function recoverySteps(pid) {
-  if (!Number.isInteger(pid)) return "Reconnect this session's Desk MCP server to start a fresh attempt, then send the refused call again. If your host cannot reconnect it, restart that session's Desk server through the host."
-  const command = process.platform === "win32" ? `node -e "process.kill(${pid})"` : `kill ${pid}`
-  return `Restart it yourself: run \`${command}\` in your shell while desk_status still says Desk is starting, then send the refused call again. It ends only the Desk server this chat uses. Your host stays connected, and the call you send starts a fresh server, even if that process had already ended; a chat or subagent sharing the server gets the fresh one too. If the fresh server stalls too, carry on with your work and send the call later. If you have no shell, reconnect this session's Desk MCP server through the host.`
-}
+export const STARTUP_RECOVERY_AFTER_MS = 60000
 
 export function startingStatus(admission) {
   const words = Object.hasOwn(STEP_WORDS, admission.phase ?? "") ? STEP_WORDS[admission.phase] : null
@@ -61,10 +54,18 @@ export function startingStatus(admission) {
   const elapsed = elapsedMs === null ? "" : `, ${Math.round(elapsedMs / 1000)} s so far`
   const progress = words === null ? elapsed.slice(2) : `${words}${elapsed}`
   const summary = `Desk is still starting${progress === "" ? "" : ` (${progress})`}.`
-  if (elapsedMs !== null && elapsedMs >= STARTUP_RECOVERY_AFTER_MS) {
+  const kept = "A refused call saved nothing, so sending it again cannot save it twice. Do not write the card's files by hand instead: that skips Desk's checks, and the entry can end up there twice."
+  // Under the idle proxy the session has settled whether this server is being replaced. Without it the server runs until the host ends it.
+  if (admission.restarting === true) {
+    return {
+      summary: `${summary} That is too long for one step, so Desk is restarting itself now.`,
+      fix: `Send any refused call again now: it goes to a fresh Desk server. Your host stays connected and there is nothing for you to restart. If the fresh server is slow too, carry on with your work and send the call later. ${kept}`,
+    }
+  }
+  if (admission.restarting === undefined && elapsedMs !== null && elapsedMs >= STARTUP_RECOVERY_AFTER_MS) {
     return {
       summary: `${summary} That is too long for one step: stop waiting and restart it, as the fix says.`,
-      fix: `${recoverySteps(admission.restart_pid)} A refused call saved nothing, so sending it again cannot save it twice. Do not write the card's files by hand instead: that skips Desk's checks, and the entry can end up there twice.`,
+      fix: `Reconnect this session's Desk MCP server to start a fresh attempt, then send the refused call again. If your host cannot reconnect it, restart that session's Desk server through the host. ${kept}`,
     }
   }
   return { summary: `${summary} Call desk_status again in about ${STARTING_WAIT}.`, fix: STARTING_FIX }

@@ -354,19 +354,13 @@ test("startup recovery replaces retry advice after a minute in the same step", (
     assert.match(slow.fix, /A refused call saved nothing.*Do not write the card's files by hand/u)
     assert.doesNotMatch(slow.summary + slow.fix, /again in about|retry it then/u)
   }
-  for (const [platform, command] of [["darwin", "`kill 4199`"], ["win32", '`node -e "process.kill(4199)"`']]) {
-    const real = Object.getOwnPropertyDescriptor(process, "platform")
-    Object.defineProperty(process, "platform", { ...real, value: platform })
-    try {
-      const { fix } = compactStatus({
-        status: "admitting", state: "admitting",
-        admission: { starting: true, phase: "loading_runtime", phase_since: new Date(now - 60000).toISOString(), restart_pid: 4199 },
-      })
-      assert.ok(fix.startsWith(`Restart it yourself: run ${command} in your shell while desk_status still says Desk is starting, then send the refused call again.`), fix)
-    } finally {
-      Object.defineProperty(process, "platform", real)
-    }
-  }
+  const proxied = (restarting) => compactStatus({
+    status: "admitting", state: "admitting",
+    admission: { starting: true, phase: "loading_runtime", phase_since: new Date(now - 90000).toISOString(), restarting },
+  })
+  assert.match(proxied(true).summary, /90 s so far.*Desk is restarting itself now/u)
+  assert.match(proxied(true).fix, /^Send any refused call again now.*nothing for you to restart.*A refused call saved nothing/u)
+  assert.match(proxied(false).fix, /retry it then/u, "a replacement waits longer before it is replaced")
   assert.match(status("loading_runtime", 3000).summary, /loading Desk, 3 s so far/u)
   assert.match(status("loading_runtime", -1000).summary, /0 s so far/u)
 })
