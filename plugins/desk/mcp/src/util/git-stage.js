@@ -630,7 +630,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
     if (held === null) return { ok: false, stderr: "git could not list the staged changes: its call failed or was cut off", readback: "absent" }
     const read = new Map(saves.staged.map((change) => [change.path, change.from]))
     const theirs = held.filter((change) => read.get(change.path) !== change.from).map((change) => change.path)
-    if (theirs.length > 0) return { ok: false, stderr: `another commit changed ${theirs.join(", ")} while Desk was saving, so nothing was committed; read that commit with \`git log -p -1 -- <file>\`, put its change into yours, then save again`, readback: "absent" }
+    if (theirs.length > 0) return { ok: false, stderr: `another commit changed ${theirs.join(", ")} while Desk was saving, so nothing was committed`, readback: "absent", overtaken: true }
   }
   const expected = capturedPaths(root, specs, spawnGit, entries)
   // A real run whose paths are staged and clean commits on a private index with the post-commit hook (Git LFS's whole-tree walk) detached, so a save on a big repository returns at once.

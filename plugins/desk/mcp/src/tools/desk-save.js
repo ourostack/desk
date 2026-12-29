@@ -258,6 +258,21 @@ function tidyTrailer(message) {
 }
 
 // A commit that did not finish is never "nothing_to_commit": that word means there was nothing to save. `commit_unknown` is a commit that was cut off and may have landed.
+// No capture is recorded for this one: committing it later would undo the other commit, so only a save that takes their change in can finish it.
+function overtaken(root, paths, reason) {
+  return {
+    status: "failed", reason,
+    route_around: {
+      summary: "Another commit changed these files while Desk was saving. Take that change in, then save again on top of it.",
+      steps: [
+        { step: "Read what the other commit changed.", argv: ["git", "-C", root, "log", "-p", "-1", "--", ...paths] },
+        { step: "Put its change into your version on disk. If you moved the file, put it in the new one. If you deleted the file, or can't keep both, decide whether yours should still go in. Then make the same desk_save call again, with their change in any `files` content you pass." },
+      ],
+      committed_locally_when: { argv: ["git", "-C", root, "diff", "--quiet", "HEAD", "--", ...paths], expect: "exits 0 once HEAD holds these files as they are here" },
+    },
+  }
+}
+
 function commitNotMade(commit) {
   return { status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", commit }
 }
@@ -491,6 +506,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const cards = savedCards(deskRoot, changes, spawnGit)
   const committed = commitPaths(deskRoot, [...changed, ...excluded], message, spawnGit, undefined, { keepLocal: true, saves: { files: savedFiles, staged, listing, folders: excluded.length > 0 ? [] : listed }, keepNewer: savedFiles.filter(isLiveCardPath) })
   if (!committed.ok) {
+    if (committed.overtaken && committed.readback === "absent") return commitNotMade(overtaken(deskRoot, savedFiles, committed.stderr))
     // Too many files for one command line were committed by the paths given, so what was captured there can hold unchanged files too.
     if (committed.capture) committed.capture.expected = committed.capture.expected.filter((line) => savedFiles.includes(line.slice(line.indexOf("\t") + 1)))
     return commitNotMade(commitFailure({ root: deskRoot, paths: savedFiles, message, committed }))
@@ -669,6 +685,7 @@ function commitTidy({ deskRoot, paths, message, spawnGit }) {
   }
   const cards = savedCards(deskRoot, changes, spawnGit)
   const committed = commitIndexPaths(deskRoot, rels, entries, tidyTrailer(message), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
+  if (committed.overtaken && committed.readback === "absent") return commitNotMade(overtaken(deskRoot, rels, committed.stderr))
   if (!committed.ok) return commitNotMade(commitFailure({ root: deskRoot, paths: rels, message: tidyTrailer(message), committed }))
   return { status: "committed", ...cards }
 }

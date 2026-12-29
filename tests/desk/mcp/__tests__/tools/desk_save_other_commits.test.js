@@ -75,6 +75,9 @@ for (const [name, { file, paths, tidy, change }] of Object.entries(CASES)) {
     assert.equal(git(root, ["show", `HEAD:${file}`]), THEIRS.trim())
     assert.notEqual(answer.status, "committed")
     assert.match(answer.commit.reason, /another commit changed/u)
+    const [read, again] = answer.commit.route_around.steps
+    assert.match(git(root, read.argv.slice(3)), /^\+their line$/mu)
+    assert.match(again.step, /desk_save call again/u)
   })
 
   test(`${name} is committed on top of a commit to another file`, async () => {
@@ -110,8 +113,21 @@ git update-ref HEAD "$(git commit-tree "$(git write-tree)" -p HEAD -m theirs)"
     assert.equal(git(root, ["show", `HEAD:${file}`]), THEIRS.trim())
     assert.equal(git(root, ["log", "--format=%s"]), "theirs\nseed")
     assert.notEqual(answer.status, "committed")
+    assert.match(answer.commit.route_around.steps[1].step, /desk_save call again/u)
   })
 }
+
+test("saving again with the other session's line taken in keeps both", async () => {
+  const root = await makeDesk()
+  const input = { paths: ["notes/a.md"], message: "ours" }
+  await CASES["an ordinary edit"].change(root)
+  const race = raceAfter(listsStaged, 2, () => commitElsewhere(root, "notes/a.md", THEIRS))
+  await desk_save({ deskRoot: root, input, spawnGit: race.spawn, schedulePush: () => {} })
+  await fs.writeFile(path.join(root, "notes/a.md"), `${THEIRS}our line\n`)
+  const answer = await desk_save({ deskRoot: root, input, schedulePush: () => {} })
+  assert.equal(answer.status, "committed")
+  assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "base\ntheir line\nour line")
+})
 
 test("a save whose text another session has already committed is not told that its files were changed", async () => {
   const root = await makeDesk()
