@@ -110,6 +110,7 @@ for (const argv of [
   [], ["--root"], ["--root", root], [...base, "--operation", "task_create"],
   ["--root", root, "--operation", "task_signoff"], [...base, "--override", "yes"],
   [...base, "--person", "--root"], [...base, "--person", ""],
+  ...["0", "-1", "1.5", "1e3", "2147483648"].map((value) => [...base, "--timeout-ms", value]),
 ]) {
   test(`argument refusal has no dispatch: ${JSON.stringify(argv)}`, async () => {
     const result = await recovery({ argv, launch: async () => assert.fail("must not launch") })
@@ -117,6 +118,79 @@ for (const argv of [
     assert.equal(result.exitCode, 1)
   })
 }
+
+test("a retryable status error is read again before sending one mutation", async () => {
+  let reads = 0
+  const message = "Call desk_status again: desk_status call did not settle within 1500 ms of its status run ending"
+  const fixture = mockTransport(() => ({ status: "nothing_to_commit" }), () =>
+    ++reads === 1 ? { ...status(), status_error: message } : status())
+  const result = await recovery({ launch: fixture.launch })
+  assert.equal(result.exitCode, 0)
+  assert.equal(reads, 2)
+  assert.equal(result.report.status_error, message)
+  assert.equal(fixture.sent.filter((request) => request.params?.name === "task_update").length, 1)
+})
+
+test("retryable status errors stop at the limit with a redacted reason and no write", async () => {
+  const secret = "PRIVATE_STATUS_VALUE"
+  const fixture = mockTransport(undefined, () => ({ ...status(), status_error: `Call desk_status again: ${secret}` }))
+  const result = await recovery({
+    argv: [...base, "--timeout-ms", "240"], timeoutMs: 20,
+    input: stream(JSON.stringify({ note: secret })), launch: fixture.launch,
+  })
+  assert.equal(result.report.code, "timeout")
+  assert.equal(result.report.effects.mutation, "not_dispatched")
+  assert.match(result.report.status_error, /Call desk_status again: \[input redacted\]/u)
+  assert.match(result.report.readback, /--timeout-ms/u)
+  assert.ok(fixture.sent.filter((request) => request.params?.name === "desk_status").length >= 2)
+  assert.equal(fixture.sent.filter((request) => request.params?.name === "task_update").length, 0)
+})
+
+test("the CLI timeout option lets a slow status finish despite a shorter default", async () => {
+  const fixture = mockTransport(() => ({ status: "nothing_to_commit" }))
+  const result = await recovery({
+    argv: [...base, "--timeout-ms", "500"], timeoutMs: 50,
+    launch: async (options) => {
+      const transport = await fixture.launch(options)
+      const write = transport.output.write.bind(transport.output)
+      transport.output.write = (text) => {
+        const message = JSON.parse(text)
+        if (message.result?.content && JSON.parse(message.result.content[0].text).state) {
+          setTimeout(() => write(text), 100)
+          return true
+        }
+        return write(text)
+      }
+      return transport
+    },
+  })
+  assert.equal(result.exitCode, 0)
+  assert.equal(fixture.sent.filter((request) => request.params?.name === "task_update").length, 1)
+})
+
+test("a timeout after a retryable status and dispatched write never resends it", async () => {
+  let reads = 0
+  const fixture = mockTransport(() => ({ status: "nothing_to_commit" }), () =>
+    ++reads === 1 ? { ...status(), status_error: "Call desk_status again: try shortly" } : status())
+  const result = await recovery({
+    argv: [...base, "--timeout-ms", "250"],
+    launch: async (options) => {
+      const transport = await fixture.launch(options)
+      const write = transport.output.write.bind(transport.output)
+      transport.output.write = (text) => {
+        const message = JSON.parse(text)
+        if (message.result?.content && JSON.parse(message.result.content[0].text).status === "nothing_to_commit") return true
+        return write(text)
+      }
+      return transport
+    },
+  })
+  assert.equal(result.report.code, "timeout")
+  assert.equal(result.report.effects.mutation, "unknown")
+  assert.match(result.report.readback, /Do not retry/u)
+  assert.match(result.report.readback, /--timeout-ms/u)
+  assert.equal(fixture.sent.filter((request) => request.params?.name === "task_update").length, 1)
+})
 
 test("explicit root that is a file is unavailable", async () => {
   const file = path.join(root, "not-a-directory")
@@ -650,6 +724,7 @@ test("the command line answers a wrong argument with one usage line and --help w
   const help = spawnSync(process.execPath, [script, "--help"], { encoding: "utf8" })
   assert.equal(help.status, 0)
   assert.match(help.stdout, /--operation/u)
+  assert.match(help.stdout, /--timeout-ms/u)
 })
 
 const CARD_MESSAGE = "task_update: greenhouse/watering-api"
