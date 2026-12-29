@@ -48,8 +48,8 @@ export function journalGitFailure(error) {
   if (["work_journal_sign_in", "work_journal_unreachable"].includes(error.code)) return error
   if (!["work_journal_git_failed", "work_journal_push_unconfirmed"].includes(error.code)) return undefined
   if (GIT_SIGN_IN_TEXT.test(error.message)) return Object.assign(new Error("Sign Git in to the journal's repository with an account that can read and push to it, then poll again. For GitHub, run these in the journal clone: git config --replace-all credential.https://github.com.helper '' && git config --add credential.https://github.com.helper '!gh auth git-credential'. The remote refused this machine's Git sign-in, that account has no access to the repository, or the clone's origin names the wrong one."), { code: "work_journal_sign_in" })
-  // A folder that is there but isn't a repository is damage, though Git also says it "could not read from remote".
-  if (error.timedOut || (GIT_UNREACHABLE_TEXT.test(error.message) && !/does not appear to be a git repository/iu.test(error.message))) return unreachable()
+  // When the far side's Git ran and couldn't use the repository, its own "fatal:" line comes before one of these. That is damage, not an outage.
+  if (error.timedOut || (GIT_UNREACHABLE_TEXT.test(error.message) && !/fatal: .*\n(?:.*\n)*fatal: (?:Could not read from remote|expected flush after ref listing)/iu.test(error.message))) return unreachable()
   return undefined
 }
 
