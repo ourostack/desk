@@ -126,6 +126,16 @@ function removeProject(fixture, project) {
   rmdirSync(project)
 }
 
+test("a session bound by repository owner reports a malformed saved binding that appears before boot", async () => {
+  const { fixture, project, work } = await ownerDesk()
+  const env = isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_DATA: fixture.root })
+  const { root, launchBinding } = resolveAdmissionInputs({ args: {}, cwd: fixture.home, homeDir: fixture.home, env })
+  assert.equal(root.root, work)
+  writeFileSync(join(fixture.root, "desk.activation.json"), "{")
+  const boot = resolveBootRoot({ env, launch: { cwd: fixture.home, launchBinding } })
+  assert.deepEqual([boot.status, boot.reason], ["degraded", "ACTIVATION_CONFIG_INVALID"])
+})
+
 test("the same session keeps the repository owner's desk across repeated rechecks until it is unavailable", async () => {
   const { fixture, work, project } = await ownerDesk()
   const input = { args: {}, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: project }) }
