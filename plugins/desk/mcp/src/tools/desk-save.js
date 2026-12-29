@@ -506,7 +506,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const cards = savedCards(deskRoot, changes, spawnGit)
   const committed = commitPaths(deskRoot, [...changed, ...excluded], message, spawnGit, undefined, { keepLocal: true, saves: { files: savedFiles, staged, listing, folders: excluded.length > 0 ? [] : listed }, keepNewer: savedFiles.filter(isLiveCardPath) })
   if (!committed.ok) {
-    if (committed.overtaken && committed.readback === "absent") return commitNotMade(overtaken(deskRoot, savedFiles, committed.stderr))
+    if (committed.overtaken && !committed.landed) return commitNotMade(overtaken(deskRoot, savedFiles, committed.stderr))
     // Too many files for one command line were committed by the paths given, so what was captured there can hold unchanged files too.
     if (committed.capture) committed.capture.expected = committed.capture.expected.filter((line) => savedFiles.includes(line.slice(line.indexOf("\t") + 1)))
     return commitNotMade(commitFailure({ root: deskRoot, paths: savedFiles, message, committed }))
@@ -685,7 +685,7 @@ function commitTidy({ deskRoot, paths, message, spawnGit }) {
   }
   const cards = savedCards(deskRoot, changes, spawnGit)
   const committed = commitIndexPaths(deskRoot, rels, entries, tidyTrailer(message), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
-  if (committed.overtaken && committed.readback === "absent") return commitNotMade(overtaken(deskRoot, rels, committed.stderr))
+  if (!committed.ok && committed.overtaken && !committed.landed) return commitNotMade(overtaken(deskRoot, rels, committed.stderr))
   if (!committed.ok) return commitNotMade(commitFailure({ root: deskRoot, paths: rels, message: tidyTrailer(message), committed }))
   return { status: "committed", ...cards }
 }
