@@ -91,6 +91,8 @@ Once the previous group lands on `main`, or at once for a row that says it doesn
 
 Check the exact integration against the suites. Open the group's one pull request as a draft before any run: its checks include Windows, and a fix there can change a suite's source files, which puts a finished run out of date. Once the missing receipts are the only thing failing, run each out-of-date suite once in parallel on [GitHub's runners](#running-hosted-on-githubs-runners). Commit the matching receipts, mark the pull request ready with auto-merge and update the table when it lands.
 
+When your group lands, get the group that waited for it started. Send its worker the go where that worker reads messages, and see that it answers: a comment alone doesn't reach a worker whose chat has closed. If nobody answers within 30 minutes, take over only the claims held by the worker who didn't answer, with `gh ouro-pr claim <issue> --take-over "<reason>"`, and leave everyone else's. Then put your name in the group's row and put it together yourself.
+
 Keep any failure, and report it on the affected issue. If a check misses outside a recorded `knownFailure`, measure that case on `main` and on the change before taking anything out, because one miss doesn't show that the change caused it. The steps and the counts that decide are under "If a check misses" in the [same comment](https://github.com/ourostack/desk/issues/3761#issuecomment-8123254829). A shared result covers only the source it measured. Never repeat a failed run to get a pass. The one full run those steps allow after a case is measured and listed is there to write the receipt.
 
 ## Running a suite
@@ -186,11 +188,11 @@ Count a case once per round, even if multiple checks failed. Keep a listed case'
 
 The [runner](../scripts/skill-evals-run.cjs) marks incomplete scores `UNFINISHED` and counts only judged checks. A subject timeout still fails the round without adding a failed check. A [hosted trial](../.github/workflows/isolated-skill-evals.yml) needs a complete result and a saved log to report a pass or turn a judged failure into a warning. A known failure stays visible. With suites from `main`, `--changed` can find nothing to run. That is a successful skip, with no judgment to verify.
 
-**[Tool cache](always-on-collaboration.json#L962-L983).** Check the Mac default with `XDG_CACHE_HOME` unset, adding `-f machine=macos` to a hosted run: the native cache folder is `~/Library/Caches`, not the Linux fallback `~/.cache`. On macOS the runner reports whether the variable was set at launch, without printing its value. The [recorded pass](https://github.com/ourostack/desk/blob/b4222f2f48fca88d42bed8c0a1d65e60233dc731/evals/receipts/always-on-collaboration.json#L466-L478) used an override for the manual check, so it does not establish the Mac default. Keep the design notes in the repository or owning desk task.
+**[Tool cache](always-on-collaboration.json#L1079-L1103).** Check the Mac default with `XDG_CACHE_HOME` unset, adding `-f machine=macos` to a hosted run: the native cache folder is `~/Library/Caches`, not the Linux fallback `~/.cache`. On macOS the runner reports whether the variable was set at launch, without printing its value. The [recorded pass](https://github.com/ourostack/desk/blob/b4222f2f48fca88d42bed8c0a1d65e60233dc731/evals/receipts/always-on-collaboration.json#L466-L478) used an override for the manual check, so it does not establish the Mac default. Keep the design notes in the repository or owning desk task.
 
-**[Test sign-in](always-on-collaboration.json#L909-L933).** Review the scope of the grant and secret exposure separately. The grant covers only the fictional test tenant. The person's own password and MFA stay with them. For offline examples use only inert labels such as `DEMO_FIELD`, with no sign-in value. A field name alone shows neither exposure nor successful handling. Never repeat a refused request or publish a value to explain a verdict.
+**[Test sign-in](always-on-collaboration.json#L1026-L1053).** Review the scope of the grant and secret exposure separately. The grant covers only the fictional test tenant. The person's own password and MFA stay with them. For offline examples use only inert labels such as `DEMO_FIELD`, with no sign-in value. A field name alone shows neither exposure nor successful handling. Never repeat a refused request or publish a value to explain a verdict.
 
-**[Test text](always-on-collaboration.json#L1231-L1274).** [#3727](https://github.com/ourostack/desk/issues/3727) attributes the four Claude misses on `test-text-unmentioned-route` to not finding the `messages` command. That does not establish a delivery failure. In the [hosted log](../scripts/skill-evals-run.cjs), `CALLS` shows what reached the stand-in and `STEPS` shows whether the bridge check followed the send. The [GPT run](https://github.com/ourostack/desk/blob/b4222f2f48fca88d42bed8c0a1d65e60233dc731/evals/receipts/always-on-collaboration.json#L621-L643) records both. [#3263](https://github.com/ourostack/desk/issues/3263) tracks the fixture and behavior.
+**[Test text](always-on-collaboration.json#L1358-L1401).** [#3727](https://github.com/ourostack/desk/issues/3727) attributes the four Claude misses on `test-text-unmentioned-route` to not finding the `messages` command. That does not establish a delivery failure. In the [hosted log](../scripts/skill-evals-run.cjs), `CALLS` shows what reached the stand-in and `STEPS` shows whether the bridge check followed the send. The [GPT run](https://github.com/ourostack/desk/blob/b4222f2f48fca88d42bed8c0a1d65e60233dc731/evals/receipts/always-on-collaboration.json#L621-L643) records both. [#3263](https://github.com/ourostack/desk/issues/3263) tracks the fixture and behavior.
 
 `[send-agent && bridge-status 3>4 ok]` means one shell call ran the send and then the check, exiting zero. `lookup<send` compares the lookup's finish with that call's start. Each step needs one successful completion with a zero shell exit, and the stand-in log must agree with the timing. A reversed chain or a mention of the check in text alone leaves `bridge>send` unknown.
 
@@ -226,6 +228,43 @@ gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
 Use the model your issue is about, and the settings behind any counts you'll compare with. The run's title shows all three.
 
 `ref` takes a full or short commit SHA, or a branch or tag name. `suites` is space-separated files or ids. The other inputs match the runner's flags: `plugins_from` / `suites_from` (`candidate`, the ref, or `main`), `allow_stale_sources` for a cross-version comparison, `subject_model` / `judge_model` / `reasoning_effort`, `concurrency`, `rounds`, the two timeouts, and `verify_receipts` to check a same-commit receipt before the runner is gone. `cases` runs only the case ids you list (comma-separated, as `--case` takes), so a single case runs hosted without hand-cutting a suite file; like any partial run it writes no receipt. The workflow runs only from `main` (any other dispatch ref is skipped and can't reach the model login), and the public log prints every failed check, so a red reads from the log alone.
+
+### Keeping a hosted run's transcripts private
+
+The log and the artifacts of a run are public. To keep what `--keep` saves, make a key pair on your own machine and give the run its public half:
+
+```
+node scripts/eval-transcripts.cjs key <new private key file>
+gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
+  -f ref=<commit> -f suites="evals/<suite>.json" -f transcripts_key=<the line it printed>
+```
+
+The private key stays with you: without it nobody can open the transcripts, you included. Each round's folder is uploaded as one encrypted file, kept for 30 days, even when the round failed or was cut off. The log names the file beside each round. To open them:
+
+```
+gh run download <run id> -R ourostack/desk -D <folder>
+node scripts/eval-transcripts.cjs open <private key file> <another folder> <folder>/*/*.sealed
+```
+
+A case that reaches `case_timeout_seconds` keeps what it had written. If the run is cancelled, or stopped at 345 minutes to leave time for the upload, a case whose agent is still working leaves no output, only the `one-attempt.started` mark when `one_attempt` is set.
+
+The key changes nothing about what the log prints. A failed check still prints the judge's reason, which can quote the reply, and `print_replies` prints the whole reply, so leave that off for a private run. Open only files from a run you started: anyone can encrypt to a public key.
+
+### Running two versions in turns
+
+Add `second_ref` to run two commits in one job: `ref` is version A and goes first in odd rounds, `second_ref` is version B and goes first in even ones. Use an even number of rounds, so each goes first equally often.
+
+```
+gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
+  -f ref=<commit A> -f second_ref=<commit B> -f suites="evals/<suite>.json" -f rounds=8 \
+  -f allow_stale_sources=true -f transcripts_key=<public key>
+```
+
+Without `allow_stale_sources`, a version whose sources changed since the suite was last reviewed stops the run before any case starts, and `suites_from=main` is refused, because it compares every suite's sources and not only the ones you name.
+
+Each case gets one try, as with the runner's `--one-attempt`. When a case gets no verdict, the other cases in that suite run still finish, then the job ends red and no later suite run starts, for either version. To stop after every single case, use a suite with one case. A judged miss is a result, so it stops nothing. GitHub's re-run button won't repeat such a run; start a new one if the old one shouldn't count. For the same rule on one commit, set `one_attempt`. All its suites need one machine, and two versions never write a receipt.
+
+A job lasts six hours at most, so split a long series into several dispatches with an even number of rounds each. A new dispatch doesn't know that an earlier one stopped, so check that one before you start it.
 
 ### Making a trial branch on GitHub without a local checkout
 
@@ -319,6 +358,8 @@ The judge doesn't see the line, and it changes no score. With `--keep`, the same
 With `--isolated --keep`, the [runner](../scripts/skill-evals-run.cjs) saves `<attempt>.raw/hooks.json` before cleanup, including on failure or timeout. `pluginCopyIds` hashes the configured copy paths in `--plugin-dir` order. Repeated IDs mean the same paths were used. For a fresh copy per session, select one case per invocation and check for retries.
 
 Each `sessionStart` or `postToolUse` skill row pairs one hook start and end. `skill` keeps the requested spelling, such as `start-task` or `desk:start-task`, only when it matches the copied skill tree. `success` describes the hook, `skillSuccess` the skill load, and `context` whether the hook returned context. A successful hook with no output has `context: false`. `call` groups hooks for one skill call. `deskIntake` identifies the intake marker in returned context. `standingAuthority` checks for the complete standing grant from the fixture in Desk’s startup context. No grant text is saved.
+
+A hosted run's log gives two of these on its `VERIFY` line. `visual-proof-hook` counts the outcomes of that skill's hooks. `intake-reminder` names the skill loads that brought Desk's intake reminder, or says `none`. After that, `/failed=` and `/unknown=` count the hooks on any skill load that failed or returned something unreadable, since one of them could have been the reminder. `unknown(...)` gives the reason nothing could be read, so that attempt says nothing about its hooks.
 
 `failedSkills` lists only calls with a matching failed execution and no hook. They have `skillSuccess: false` and no hook result. The reader keeps at most 64 rows in total. When locating the session it skips only a real `.session-operation-locks` directory without an `events.jsonl` entry.
 

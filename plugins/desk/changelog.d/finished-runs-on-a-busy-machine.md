@@ -1,0 +1,1 @@
+**On a busy machine, Desk can now tell you that a linked GitHub Actions run has ended.** Desk gave up on GitHub after 2 seconds, so where every command takes longer than that it always said the run's status was `unavailable`. The check now carries on after the reply, which says to open the card again in a minute, and when you do, you get the result (#3762).

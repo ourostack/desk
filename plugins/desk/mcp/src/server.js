@@ -30,7 +30,8 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js"
 
-import { TOOL_NAMES, TOOL_DESCRIPTIONS, TOOL_ANNOTATIONS } from "./tool-names.js"
+import { TOOL_NAMES, TOOL_DESCRIPTIONS } from "./tool-names.js"
+import { TOOL_ANNOTATIONS } from "./runtime/hosted.js"
 import { unknownToolMessage } from "./tool-refusal.cjs"
 import { TOOL_INPUT_SCHEMAS } from "./tool-schemas.js"
 import { ACTION_TOOLS } from "./actions/served.js"
@@ -351,7 +352,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
       if (linked && [linked.primary, deskRoot].includes(sibling.deskRoot)) {
         if (sibling.person !== person) throw Object.assign(new Error("Reopen the registered desk as the same member: the worktree and desk roster disagree about who can write."), { code: "desk_worktree_member_mismatch" })
         target.input = rest
-      } else target = { deskRoot: sibling.deskRoot, person: sibling.person, input: rest, statusContext: {}, search: null }
+      } else target = { deskRoot: sibling.deskRoot, person: sibling.person, input: rest, statusContext: { desk }, search: null }
       if (target.deskRoot !== deskRoot && publicationDeferred(env)) {
         throw Object.assign(new Error(`${name}: Omit \`desk\` to write in the isolated checkout selected at launch. Another desk may sync automatically. Nothing was written.`), { code: "deferred_desk_override" })
       }
@@ -455,7 +456,8 @@ export async function startServer({
       name,
       description: TOOL_DESCRIPTIONS[name],
       inputSchema: TOOL_INPUT_SCHEMAS[name],
-      ...(ACTION_TOOLS[name] ? { title: ACTION_TOOLS[name].title, annotations: TOOL_ANNOTATIONS[name] } : {}),
+      annotations: TOOL_ANNOTATIONS[name],
+      ...(ACTION_TOOLS[name] ? { title: ACTION_TOOLS[name].title } : {}),
     })),
   }))
 

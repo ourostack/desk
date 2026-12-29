@@ -17,9 +17,10 @@ import * as path from "node:path"
 
 import { branchLock, fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
 import { GIT_MAX_OUTPUT, budgeted, commitCaptured, detailsAndPath, operationAnswer, treeLines } from "./cas-commit.js"
-import { clearDeadLock, deadLockClearsAt } from "./index-lock.js"
+import { clearDeadLock, deadLockClearsAt, unownedLockAdvice } from "./index-lock.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
+import { changedNames, readOnlyEnv, readsWorktreeNames } from "./read-only-git.js"
 
 // Bounds every git call so a hung hook or a held lock can never block a tool
 // call indefinitely. Git hooks stay enabled — disabling them is not this
@@ -31,6 +32,12 @@ const GIT_TIMEOUT_MS = 10_000
 export const COMMIT_RETRY_TIMEOUT_MS = 60_000
 export const QUALIFY_AGAIN = 3
 const TOOL_COMMIT_ENV = "DESK_TOOL_COMMIT" // the same name `desk/card-commit-guard.js` exports; card_commit_guard.test.js checks they match
+
+/** `from` without the chat IDs, which installed prepare-commit-msg hooks copy verbatim into the commit. */
+export function withoutChatIds({ COPILOT_AGENT_SESSION_ID, AGENCY_SESSION_ID, ...from }) {
+  return from
+}
+const commitEnvironment = () => ({ ...withoutChatIds(process.env), [TOOL_COMMIT_ENV]: "1" })
 
 /**
  * Why Desk must not stage or commit in `root` right now, or null when it may. A detached HEAD is always refused. Beyond that, `stateBranch` says what the caller knows:
@@ -80,7 +87,10 @@ function run(spawnGit, root, args, extra = {}) {
   const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args) : null
   if (fast !== null) return fast
   const timeout = extra.timeout ?? (spawnGit.budgeted ? COMMIT_RETRY_TIMEOUT_MS : GIT_TIMEOUT_MS)
-  const once = (limit = timeout) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", maxBuffer: GIT_MAX_OUTPUT, ...extra, timeout: limit })
+  const once = (limit = timeout) => {
+    const call = (argv, env) => spawnGit("git", ["-C", root, ...argv], { windowsHide: true, encoding: "utf8", maxBuffer: GIT_MAX_OUTPUT, ...extra, ...(env ? { env } : {}), timeout: limit })
+    return readsWorktreeNames(args) ? changedNames(args, call) : call(args, args[0] === "diff" ? readOnlyEnv() : undefined)
+  }
   let result = once()
   if (READ_ONLY.has(args[0]) && timedOut(result) && !spawnGit.budgeted) return once(timeout * 3)
   if (!LOCK_RETRY_READS.has(args[0]) || result?.error || yieldsGitLock()) return result
@@ -111,11 +121,17 @@ export function indexLockHeld(root, spawnGit) {
 }
 
 /**
- * `stderr` from a save a lock refused, with the branch's own lock named when it is there too. A busy `index.lock` goes by itself; a branch lock
+ * `stderr` from a save a lock refused, with each lock that is there named, and what to do about it. A busy `index.lock` goes by itself; a branch lock
  * that Desk can't trace to a dead Desk may stay until a person moves it, and nothing is committed until then (#4088).
  */
-function withBranchLockNamed(root, stderr) {
+export function withLocksNamed(root, stderr, spawnGit) {
   if (!LOCK_HELD.test(String(stderr))) return stderr
+  const index = indexLockPath(root, spawnGit)
+  const advice = index === null ? null : unownedLockAdvice(indexOf(index))
+  return withBranchLockNamed(root, advice === null ? stderr : `${String(stderr).trim()}\n${advice}`)
+}
+
+function withBranchLockNamed(root, stderr) {
   const found = branchLock(root)
   if (found === null) return stderr
   const next = found.holder === null
@@ -265,7 +281,7 @@ export function stagedEntries(root, relPaths, spawnGit) {
 
 /** The files at `relPaths` that `git add` would stage, from the repository's top (`prefix` is `root` there), or null when Git fails. A submodule's own dirty files are left out: this repository can't stage them. `submodules: false` leaves submodules out altogether. */
 export function unstagedFiles(root, prefix, relPaths, spawnGit, { submodules = true } = {}) {
-  const tracked = run(spawnGit, root, ["diff", "--no-relative", "--name-only", "-z", `--ignore-submodules=${submodules ? "dirty" : "all"}`, "--", ...relPaths])
+  const tracked = run(spawnGit, root, ["diff", "--name-only", "--no-relative", "-z", `--ignore-submodules=${submodules ? "dirty" : "all"}`, "--", ...relPaths])
   const untracked = run(spawnGit, root, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...relPaths])
   if ([tracked, untracked].some((result) => result.error || result.status !== 0)) return null
   return [...nulList(tracked), ...nulList(untracked).map((file) => prefix + file)]
@@ -399,7 +415,7 @@ export function readBackCommit(root, relPaths, message, before, expected, spawnG
 const patiently = (spawnGit) => (command, args, options) => spawnGit(command, args, { windowsHide: true, ...options, timeout: options.timeout * 3 })
 
 function afterFailedCommit(why, root, relPaths, message, before, expected, spawnGit, branch, made = false) {
-  const stderr = withBranchLockNamed(root, why)
+  const stderr = withLocksNamed(root, why, spawnGit)
   let answer = findLandedCommit(root, relPaths, message, before, expected, spawnGit)
   if (answer.readback === "unknown" && answer.landed === undefined) answer = findLandedCommit(root, relPaths, message, before, expected, patiently(spawnGit))
   const { readback, landed, commit } = answer
@@ -456,7 +472,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   const operation = operationAnswer(step, root)
   if (operation) return failed(operation.reason, false)
   if (sameEntries(before === "" ? [] : treeEntries(root, before, relPaths, step), expected)) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead: true }
-  let answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
+  let answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
   // Another writer moved the branch while this commit was being qualified. Nothing was changed, so it is qualified again on the branch as it now is, here, within the same budget, rather than handed back.
   for (let again = 0; answer.state === "held" && answer.moved === true && again < QUALIFY_AGAIN; again += 1) {
     const now = headOf(root, step)
@@ -468,7 +484,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     if (overtaken && !inHead) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken }
     before = now
     if (inHead) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead }
-    answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
+    answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
   }
   if (answer.state === "finished") {
     recordToolCommit(root, process.env, answer.commit)
@@ -503,7 +519,7 @@ export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false 
   if (timedOut(result)) return { ok: false, stderr: "timeout" }
   const lock = lockHeld(result) ? indexLockPath(root, spawnGit) : null
   const clearsAt = lock === null ? null : deadLockClearsAt(indexOf(lock))
-  return { ok: result.status === 0, stderr: result.status === 0 ? result.stderr : withBranchLockNamed(root, result.stderr), ...(clearsAt === null ? {} : { clearsAt }) }
+  return { ok: result.status === 0, stderr: result.status === 0 ? result.stderr : withLocksNamed(root, result.stderr, spawnGit), ...(clearsAt === null ? {} : { clearsAt }) }
 }
 
 // A sparse-checkout pattern that matches every file under one folder, with Git's pattern characters escaped. `/dir/` alone would not: an exclusion
@@ -627,7 +643,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
   }
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) prints a note on a commit that changes a task card unless Desk is the one committing:
   // this is Desk's commit path, so it says so for the git call (and only for that call).
-  const env = { ...process.env, [TOOL_COMMIT_ENV]: "1" }
+  const env = commitEnvironment()
   branchLock(root) // Asked for what it clears: the lock of a Desk that died.
   let result = run(spawnGit, root, ["commit", "-m", message, "--", ...specs], { env })
   // Git takes the index lock before any hook runs, so a commit refused for it did nothing and is made again.

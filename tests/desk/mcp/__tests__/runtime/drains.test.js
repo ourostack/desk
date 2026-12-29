@@ -2052,7 +2052,7 @@ test("an ack for an older batch does not clear a newer one, and an ack with noth
   assert.equal(w.state().pending.length, 1)
   const current = ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wakeId(DRAIN.repo, w.state().pending), now: NOW })
   assert.equal(current.changed, true)
-  assert.deepEqual(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: "x", now: NOW }), { ok: true, changed: false, reason: "nothing is waiting" })
+  assert.deepEqual(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: "x", now: NOW }), { ok: true, changed: false, over: true, reason: "nothing is waiting" })
   assert.deepEqual(ackWake({ paths: w.paths, repo: "other/repo", wake: "x", now: NOW }), { ok: true, changed: false, reason: "nothing is waiting" })
 })
 
@@ -2513,13 +2513,16 @@ test("the drain's own gh ouro-pr comments don't wake it, and a peer's under the 
   w.events = async () => events
   w.issues[0] = { ...issue(7, T(1)), comments: 1 }
   assert.deepEqual((await w.poll()).wakes, [])
-  comments.push(releasePost(2, owner.claimAs, T(2)))
-  events.push(lifecycle("unassigned", T(2), "maintainer", self))
+  comments.push(ouroPrPost(2, `Claim renewed by ${owner.claimAs}: still working on this.`, `claim: ${owner.claimAs}`, T(2)))
   w.issues[0] = { ...issue(7, T(2)), comments: 2 }
   assert.deepEqual((await w.poll()).wakes, [])
-  comments.push(claimPost(3, "peer", T(3)))
+  comments.push(releasePost(3, owner.claimAs, T(3)))
+  events.push(lifecycle("unassigned", T(3), "maintainer", self))
   w.issues[0] = { ...issue(7, T(3)), comments: 3 }
-  assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.why), ["comment 3 by maintainer"])
+  assert.deepEqual((await w.poll()).wakes, [])
+  comments.push(claimPost(4, "peer", T(4)))
+  w.issues[0] = { ...issue(7, T(4)), comments: 4 }
+  assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.why), ["comment 4 by maintainer"])
 })
 
 test("an unassignment the drain's release didn't make still wakes it", async () => {
@@ -2591,8 +2594,8 @@ test("a wake with only quiet claims has the drain check each one, and release wh
   assert.doesNotMatch(message, /Claim each issue as you start/u)
   for (const said of [
     "Check that a worker or reviewer is on each claim now. This wake does not mean one is, and is no reason on its own to claim again.",
-    "If somebody is on it, do not start another writer. Run `gh ouro-pr claim <issue link> --as <the claim's name>`, which renews a lapsed claim and leaves a live one alone.",
-    "If nobody is, start one for the step that is left, and run the same command as it starts. If that says someone else has the issue, leave it to them.",
+    "If somebody is on it, do not start another writer. Run `gh ouro-pr claim <issue link> --as <the claim's name> --renew`. In the claim's last hour, or once it has lapsed, that gives it a fresh two hours. Before then it posts nothing and says when it can: check on the worker again a minute after that time, and renew if it is still going. Never renew on a timer alone. If it refuses, read why: someone else has the issue, or it was released. If someone else has it, leave it to them. Run it without `--renew` only if nobody has the issue and the work should go on. Editing the claim does not renew it.",
+    "If nobody is, start one for the step that is left, and run the same command without `--renew` as it starts. If that says someone else has the issue, leave it to them.",
     "If you will not start one now, hand it on: push the work, write the step that is left and its commit URL on the claim, then run `gh ouro-pr release <issue link> --as <the claim's name>`. If the change is ready, put the commit on its own line as `Ready for review: <commit URL>`, in place of any transfer line, so the next claim finds it.",
     "Others cannot fetch a transfer only you hold, so do not release that claim until its commit is pushed.",
     "Keep a claim that is really blocked or waiting.",
@@ -3721,7 +3724,10 @@ test("a stale first sighting never says new issue, and a passed time still calls
   assert.deepEqual((await w.poll(NOW + 24 * HOUR + 60_000)).wakes, [])
   const [due] = (await w.poll(NOW + 24 * HOUR + 120_000)).wakes
   assert.match(due.message, /a reminder to check/u)
-  assert.doesNotMatch(due.message, /open the pull request|release the claim/u)
+  assert.doesNotMatch(due.message, /open the pull request|Drain them/u)
+  // housesitter#1649, 29 December: twice in three hours a drain with no machine free set a new time on work another Mac could have done.
+  // It has to meet the question before it's told to set a new time, and may let go only of its own claim.
+  assert.match(due.message, /^New or changed.*If the claim on the issue is yours, first ask.*part of it could start now.*hand the issue on.*--as <your claim's name>.*Otherwise, write what you found/u)
 })
 
 test("the checkpoint supersedes pending new work; an old receipt cannot remove a replacement or revive a release", async () => {

@@ -54,6 +54,9 @@ assert.match(pluginSkill, /## Report work precisely/u);
 const workAttribution = pluginSkill.split("## Attribute work to the person\n", 2)[1]?.split("\n## ", 1)[0] ?? "";
 assert.match(workAttribution, /person the ordinary actor/u);
 assert.match(workAttribution, /Ownership does not claim manual execution/u);
+assert.match(workAttribution, /human-readable messages, documents, reports, reviews, commit prose and handoffs you write or edit/u);
+assert.match(workAttribution, /Preserve other people's credit, source provenance and exact quoted or structured records/u);
+assert.doesNotMatch(workAttribution, /this is writing guidance, not a reason to rewrite technical documentation wholesale/u);
 assert.match(workAttribution, /agent speaks in its own role/u);
 assert.match(workAttribution, /reached you through someone else, name who gave it and who passed it on/u);
 assert.match(workAttribution, /actual acting identity/u);
@@ -73,6 +76,8 @@ for (const file of ["SKILL.md", "human-voice.md"]) {
 }
 assert.match(pluginSkill, /## Preserve meaning/u);
 const firstPrinciples = pluginSkill.split("## Explain from first principles\n", 2)[1]?.split("\n## ", 1)[0] ?? "";
+assert.doesNotMatch(firstPrinciples, /A list of pipeline steps describes what happens, not why/u);
+assert.match(firstPrinciples, /lead with the fundamental reason[\s\S]+Asked why a site took about 7 minutes/u);
 assert.match(firstPrinciples, /everyday mental model[\s\S]+side-by-side tracks[\s\S]+separate tabs[\s\S]+one click deeper[\s\S]+end-of-block citations/u);
 assert.match(pluginSkill, /## Check before sending/u);
 assert.match(pluginSkill, /The integration test is still running/u);

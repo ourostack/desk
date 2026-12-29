@@ -4,26 +4,36 @@ import { spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import * as path from "node:path"
 import { LIFECYCLE_STATES, TERMINAL_STATES, invalidStatusMessage } from "../desk/lifecycle.js"
+import { cleanupLocations } from "../desk/cleanup-index.js"
 import { pathExists } from "../util/fm.js"
 import { isGitRepository } from "../util/git-stage.js"
-import { EFFECTIVE_ROOT_MISSING, deskRelativePath, personPrefix, resolveWriteTarget } from "../util/paths.js"
+import { EFFECTIVE_ROOT_MISSING, deskRelativePath, lstatIfExists, personPrefix, resolveWriteTarget } from "../util/paths.js"
 
 // The card at its live path, else under the track's `_archive`, else in a track that was archived whole into the desk's `_archive/`
 // (`trackArchived`; the track is archived once its tasks are terminal, often before the operator answers a delivery). A missing
 // person folder reads as a missing card.
-export async function findCard({ deskRoot, person, track, slug }) {
-  const layouts = [[track, slug, "task.md"], [track, "_archive", slug, "task.md"], ["_archive", track, slug, "task.md"], ["_archive", track, "_archive", slug, "task.md"]]
-  for (const segments of layouts) {
+export async function findCard({ deskRoot, person, track, slug, resourceTarget }) {
+  let found = null
+  const { archived_track, archived_task } = resourceTarget ?? {}
+  for (const location of cleanupLocations(track, slug)) {
+    if (archived_track !== undefined && archived_track !== location.archived_track) continue
+    if (archived_task !== undefined && archived_task !== location.archived_task) continue
     let file
     try {
-      file = await resolveWriteTarget({ deskRoot, person, segments, createPersonRoot: false })
+      file = await resolveWriteTarget({ deskRoot, person, segments: location.segments, createPersonRoot: false })
     } catch (error) {
       if (!String(error?.message).startsWith(EFFECTIVE_ROOT_MISSING)) throw error
       return null
     }
-    if (await pathExists(file)) return { file, archived: segments.includes("_archive"), trackArchived: segments[0] === "_archive" }
+    const present = resourceTarget ? await lstatIfExists(deskRoot, file) : await pathExists(file)
+    if (!present) continue
+    // A rename can leave a live card beside an archived namesake with the same resource identity.
+    if (found) throw Object.assign(new Error(`task_update: Pass both \`archived_track\` and \`archived_task\` from the cleanup reminder (both false for the live card). More than one card matches ${track}/${slug}; nothing was changed.`), { code: "task_update_ambiguous_resource_card" })
+    found = { file, archived: location.archived_track || location.archived_task, trackArchived: location.archived_track }
+    if (!resourceTarget) return found
   }
-  return null
+  if (!found && resourceTarget) throw Object.assign(new Error(`task_update: Check the track, slug and archive flags: task does not exist at ${track}/${slug} in the selected location (archived track: ${archived_track ?? "either"}, archived task: ${archived_task ?? "either"}). Nothing was changed.`), { code: "task_update_resource_card_missing" })
+  return found
 }
 
 /** The track card of the task whose card is `file`, wherever the task is. */

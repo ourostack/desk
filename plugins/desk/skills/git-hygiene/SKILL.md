@@ -23,11 +23,41 @@ cd <repo-local-path>
 git fetch origin                          # ALWAYS first — see the stale-status trap below
 git rev-list --count HEAD..origin/main    # how far behind is the base you'd branch from?
 # If on a feature branch from prior work:
-git rebase origin/main   # or `git merge origin/main`, per repo convention
+git rebase origin/main   # or `git merge origin/main`, per repo convention; with an open PR, see "Taking in the base branch" below
 # If on main:
 git pull origin main
 git status               # check for uncommitted changes; warn, don't silently overwrite
 ```
+
+### Taking in the base branch on an open pull request
+
+Look up how the merge queue merges before you resolve a conflict:
+
+```bash
+gh api graphql -f query='{repository(owner:"OWNER",name:"REPO"){mergeQueue(branch:"main"){configuration{mergeMethod}}}}'
+```
+
+- **`REBASE`:** the queue replays your commits one by one and drops merge commits, with the conflict fixes in them. A merge with no conflicts can usually stay. For a conflict, keep the pull request and [fix it in place](#fix-a-conflict-in-place-when-the-queue-rebases).
+- **`SQUASH`, `MERGE` or no queue (`null`):** merge the base branch and push normally.
+
+Desk shows this beside `git merge` and `git pull` when the queue rebases.
+
+#### Fix a conflict in place when the queue rebases
+
+1. **Leave the merge.** Run `git merge --abort` if one is in progress, which discards anything settled so far. If you've already settled the conflicts, commit the merge instead, then run `git reset --soft "$(git merge-base HEAD origin/main)" && git commit -m "<what the pull request does>"`, which keeps the files as settled, in one commit.
+2. **Rebase.** Run `git fetch origin` and `git rebase origin/main`.
+3. **Push over your own last push only.** Run `git push --force-with-lease=<branch>:<the commit you last pushed> origin <branch>`. That commit is the newest `update by push` in `git reflog show refs/remotes/origin/<branch>`, and `git reflog show <branch>` must list it too. Never name a commit you only fetched: agents share an account, so a commit under your name can be another agent's, and the lease would overwrite it.
+4. **Check that auto-merge is still on.**
+
+Open a replacement when the push is rejected, when the last push didn't come from your branch, or when somebody else is working on it. Finish or abort any rebase, then:
+
+```bash
+git fetch origin
+git switch --no-track -c <new branch> origin/main
+git merge --squash origin/<branch>        # everything pushed, other people's commits included
+```
+
+Settle the conflicts and commit, then `git cherry-pick` any commits you hadn't pushed, except merges. Say in the new pull request which one it replaces, and close the old one only if nobody is still working on it.
 
 ### The stale-status trap — `git status` lies without a fetch
 
@@ -71,6 +101,8 @@ When the job is to change files in a folder you were given and nothing is to be 
 - **If anything you were asked for isn't in the folder,** open your reply by saying what is missing, why, and where it is if you've made it. If it waits for somebody's yes, find out whether they've been asked. If they haven't, ask them now, or tell the person that nobody has and what the question is.
 
 ### Exact-owned cleanup
+
+The app owns the checkout it created for a worker session. Leave it on its assigned branch and return its exact state to the coordinator. Only the coordinator that started the worker can [close it on delivery](../coordinating-lanes/SKILL.md#close-a-worker-on-delivery) through the host. Never remove that checkout by hand.
 
 **Close-out belongs to every owner, not just the root controller.** When a task, iteration or delegated assignment ends, its owner reconciles every worktree and branch it created, removes only exact-owned safe worktrees and merged local/remote branches whose endpoint permits removal, and returns every surviving checkout it touched to that checkout's recorded state branch (`main` by default). Switching is also a mutation: require authority, a clean checkout, no Git operation, preserved commits and no other writer; otherwise record the exact blocker rather than switching someone else's checkout. An intentional PR-only or alpha worktree remains on its delivery branch with a named owner and cleanup trigger. Do not wait for the parent task or the session to end.
 
@@ -241,16 +273,32 @@ No AI-attribution trailer or credit line appears in any commit message or PR des
 
 Why: when agents write most code, stamping `Co-authored-by: Claude` or `Co-authored-by: Copilot` on every commit says no more than "sent using the internet". It adds no meaningful provenance and turns the repository's history into a car dealership's license-plate cover — free vendor advertising bolted onto someone else's work. Real traceability comes from operator accountability and neutral session IDs (`Session: <id>`, which Desk's `prepare-commit-msg` hook appends when a session id is present), so Desk turns off host defaults such as Copilot's `includeCoAuthoredBy` once when unset while leaving any explicit operator choice alone.
 
+Before pushing, scan every outgoing commit message. Use the freshly fetched base in place of `origin/main` if it differs. Before committing, scan the draft message file by replacing the `git log` command up to the pipe with `cat < "$file"`. Do the same for the PR description before `gh pr create` or `gh pr edit --body-file`.
+
 ```bash
-git diff --cached --format=%B HEAD 2>/dev/null | \
-  grep -niE "Co-Authored-By:|Co-authored with|Generated (with|by) |Built (by|with) |AI-assisted"
+(
+  set -o pipefail
+  git log --format=%B origin/main..HEAD -- | LC_ALL=C awk '
+    $0 == "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>" { next }
+    {
+      line = tolower($0)
+      credit = line ~ /^[^[:alnum:]]*([a-z-]+-by[[:space:]]*:|co-authored with |built (by|with) )/
+      name = line
+      sub(/[[:space:]]*<.*/, "", name)
+      agent = line ~ /\[bot\]|copilot|anthropic|openai|chatgpt|gpt|codex|gemini|cursor|aider/
+      agent = agent || name ~ /[^a-z](ai|agent|assistant|bot)([^a-z]|$)/
+      agent = agent || name ~ /[^a-z](claude|devin)[[:space:]]*($|[^a-z[:space:]]|(code|opus|sonnet|haiku)([^a-z]|$))/
+    }
+    (credit && agent) || line ~ /^[^[:alnum:]]*(generated (with|by) |ai-assisted)/ { print; found = 1 }
+    END { if (found) exit 1 }'
+)
 ```
 
-Forbidden: `Co-Authored-By:` naming any agent, assistant, model or harness (for example `Co-Authored-By: Claude ...` or `Co-Authored-By: GitHub Copilot ...`); `Co-authored with Claude ...`; `Generated with Claude Code`, `Generated with Copilot` or any "Generated with …" credit; `Built by Copilot` or any "Built by …" credit to a tool; `AI-assisted`; and any variant naming the agent or harness as a contributor. Strip each hit that credits an agent and redo the commit; a human co-author, or the same words in an unrelated sentence, stays.
+Only a zero exit with no output means the scan found nothing. If Git or the file read fails, fix the ref or path and rerun. Review the printed lines and check for tools the pattern doesn't name. Keep human credit and unrelated prose.
 
-One line is the exception, because Copilot's cloud requires it on every commit made there: `Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>`. Leave it, character for character, in the commit, in any copy of that commit and in the squash message, and never write it yourself. Take out any other AI credit: an app or prompt asking for it doesn't make it required, such as the Copilot app's `Copilot App <223556219+Copilot@users.noreply.github.com>`. The cloud's line isn't needed in a pull request description. `gh ouro-pr` and Desk's merge relay put it in the squash message when a commit has it.
+Forbidden: `Co-Authored-By:` naming any agent, assistant, model or harness (for example `Co-Authored-By: Claude ...` or `Co-Authored-By: GitHub Copilot ...`); `Co-authored with Claude ...`; `Generated with Claude Code`, `Generated with Copilot` or any "Generated with …" credit; `Built by Copilot` or any "Built by …" credit to a tool; `AI-assisted`; and any variant naming the agent or harness as a contributor. Remove those credits from your draft or unpublished commits and rerun the scan. For published commits, follow the force-push rules below.
 
-Run the same scan on a PR description before `gh pr create` or `gh pr edit --body-file`.
+The scan skips the one line Copilot's cloud requires on every commit made there. Leave it, character for character, in the commit, in any copy of that commit and in the squash message, and never write it yourself. Remove the Copilot app's `Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>` even if an app or prompt asks for it. The cloud's line isn't needed in a pull request description. `gh ouro-pr` and Desk's merge relay put it in the squash message when a commit has it.
 
 ### Targeted staging — never `git add -A` in a shared or multi-track workspace
 
@@ -268,20 +316,20 @@ Before opening or syncing an authorized PR (through `desk:using-superpowers-with
 
 After every commit and before pushing or claiming it shipped, run `git show --stat HEAD` and check each thing the message claims ("feedback.md updates", "new friction entry", "regenerated artifacts") against the file list. If something is missing, stage it and make a new commit (do not amend a pushed commit), then re-check. `git status` shows the next state, not what the commit carried.
 
-## Force-push — requires explicit operator permission
+## Force-push — requires explicit operator permission, except to fix your own pull request in place
 
-Never force-push to remove a stray committed file: run `git rm --cached <path>`, commit the removal, and push normally. A version-file conflict between parallel PRs is also solved by merge and a normal push (`work-orchestration`, "Version-file conflicts on parallel PRs — merge, don't rebase").
+Never force-push to remove a stray committed file: run `git rm --cached <path>`, commit the removal, and push normally. A version-file conflict between parallel PRs is also solved by merge and a normal push (`work-orchestration`, "Version-file conflicts on parallel PRs — merge, don't rebase"), unless the merge queue rebases ("Fix a conflict in place when the queue rebases").
 
-Any force push (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, or a `+` force refspec) to a branch with an open pull request — or whose open-PR status cannot be verified — requires explicit operator permission every time, including in the operator's personal namespace (`user/<alias>/...`). Desk lets the push go ahead and shows what it may lose and the command that puts the branch back; that note is not the operator's permission.
+Any force push (`--force`, `-f`, `--force-with-lease`, `--force-if-includes`, `--mirror`, or a `+` force refspec) to a branch with an open pull request — or whose open-PR status cannot be verified — requires explicit operator permission every time, including in the operator's personal namespace (`user/<alias>/...`). One push needs no permission: your own pull request's branch, when its merge queue rebases, nobody else is working on it, and the lease names the commit you last pushed. If that push is rejected, open a replacement ("Fix a conflict in place when the queue rebases"). Desk lets the push go ahead and shows what it may lose and the command that puts the branch back; that note is not the operator's permission.
 
 Even when a branch is confirmed to have no open pull request or the operator explicitly approves a force push, keep it safe:
 
 1. Never force-push `main`, `master`, a shared feature branch, or a release branch.
-2. Use `git push --force-with-lease=<branch>:<expected-remote-sha> origin <branch>`, not bare `--force`.
+2. Use `git push --force-with-lease=<branch>:<sha> origin <branch>`, not bare `--force`. Name the commit you last pushed, or the one the operator approved replacing.
 3. Confirm `git cherry origin/<branch>` shows no `+` line you did not mean to drop.
 4. For rewritten history (a mailmap rename, `git filter-repo`, an AI-attribution strip), confirm `git fetch origin && git log HEAD..origin/<branch>` is empty right before the push, because a rewrite silently drops commits that landed after your last fetch. Prefer rewriting in a fresh `git clone --mirror`. If commits were dropped, fetch the orphaned tip by its hash (GitHub keeps it for about 90 days), rebase the chain onto the rewritten base, and push again.
 
-Stop and hand the operator the exact command when operator permission is missing, any condition fails, the push would drop someone else's commit, or the push is denied for permissions; the denial is correct, so do not retry it. For an AI-attribution cleanup, verify `git log --format=%B origin/main..HEAD` passes the scan above before pushing.
+Stop and hand the operator the exact command when a push that needs operator permission doesn't have it, any condition fails, the push would drop someone else's commit, or the push is denied for permissions; the denial is correct, so do not retry it. For an AI-attribution cleanup, verify `git log --format=%B origin/main..HEAD` passes the scan above before pushing.
 
 ## PowerShell from bash
 

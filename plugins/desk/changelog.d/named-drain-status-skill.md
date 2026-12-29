@@ -1,0 +1,1 @@
+- `draining-issues` tells a drain whose configuration sets `claimAs` to put its name in the hidden marker on its status comments, so another worker's answer on the same account wakes it (#3960).
