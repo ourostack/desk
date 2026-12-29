@@ -330,18 +330,20 @@ async function publishExpected(git, files, expected, message, move, before) {
   if (target !== null) {
     // The publish fetch can reveal a reader declared after the worktree admitted this move.
     const [source, destination] = paths
-    // The log here was made from a newer version there than the one this branch shares, but it can have been put back to an older one since: then it lacks lines.
-    const holdsGained = (file, commit) => {
-      const textAt = (at, name) => `${runGit(git.root, ["show", `${at}:${name}`], git.spawnGit).stdout}`
-      // An entry Desk published may have been the first thing at the new place.
-      const after = textAt(commit, file), before = [file, `${source}/log.md`].map(name => textAt(lastShared(git, commit), name)).find(Boolean) ?? ""
+    // The log here was made from the newer version there in `made`, but it can have been put back to an older one since. Then it holds nothing of what came
+    // with that version. A log somebody corrected, or took an entry out of, still holds some of it, and what is missing is meant to be.
+    const holdsGained = (file, commit, made) => {
+      const show = (at, name) => `${runGit(git.root, ["show", `${at}:${name}`], git.spawnGit).stdout}`
+      const ask = (...args) => `${runGit(git.root, ["log", "-1", ...args], git.spawnGit).stdout}`.trim(), places = [source, destination].map(folder => `${folder}/log.md`)
+      // What this branch had committed by then is what it can have been put back to.
+      const until = Number(ask("--format=%ct", made)) - 1, older = [lastShared(git, commit), ask("--format=%H", `--until=${until}`, git.head, "--", ...places)]
       const moved = text => archivedText({ ...move, text, rel: relative(move.effectiveRoot, path.join(move.archiveDir, "log.md")) })
       const count = text => text.split(/\r?\n/u).filter(Boolean).reduce((lines, line) => lines.set(line, (lines.get(line) ?? 0) + 1), new Map())
-      const held = count([git.expected.get(`${destination}/log.md`)].filter(Boolean).map(({ sha }) => `${blobBytes(git, sha)}`).join(""))
-      return [text => text, moved].some(as => {
-        const had = count(as(before))
-        return [...count(as(after))].every(([line, times]) => times <= Math.max(had.get(line) ?? 0, held.get(line) ?? 0))
-      })
+      const had = older.flatMap(at => places.map(name => show(at, name))).flatMap(text => [text, moved(text)]).map(count)
+      const held = count([git.expected.get(places[1])].filter(Boolean).map(({ sha }) => `${blobBytes(git, sha)}`).join(""))
+      const more = (lines, line) => (lines.get(line) ?? 0) > Math.max(...had.map(before => before.get(line) ?? 0))
+      const there = count(show(commit, file)), gained = [...there.keys()].filter(line => more(there, line))
+      return gained.length === 0 || gained.some(line => more(held, line))
     }
     // Nothing on the default branch is lost when nobody has changed the file there since the archive, or Desk's own new log entry, took in what it holds,
     // or when this archive publishes exactly that version.
@@ -349,7 +351,8 @@ async function publishExpected(git, files, expected, message, move, before) {
       if (move === null) return false
       const shaAt = (at, name = file) => `${runGit(git.root, ["rev-parse", "--verify", "-q", `${at}:${name}`], git.spawnGit).stdout}`.trim()
       const there = shaAt(commit), known = [lastShared(git, commit), ...tookCommits(git, source)].map(at => shaAt(at))
-      if ([source, destination].some(folder => file === `${folder}/log.md`) && shaAt(textMadeFrom({ top: git.root, file, onto: commit, spawnGit: git.spawnGit })) === there && holdsGained(file, commit)) return true
+      const made = textMadeFrom({ top: git.root, file, onto: commit, spawnGit: git.spawnGit })
+      if ([source, destination].some(folder => file === `${folder}/log.md`) && shaAt(made) === there && holdsGained(file, commit, made)) return true
       // A task that is gone there altogether is only in this archive now.
       return known.includes(there) || (file.startsWith(`${source}/`) ? shaAt(commit, source) === "" : there === expected.get(file)?.sha)
     }

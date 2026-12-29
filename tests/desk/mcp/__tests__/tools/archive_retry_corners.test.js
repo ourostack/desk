@@ -390,6 +390,22 @@ test("#4143: a log put back to this branch's version after a Desk entry went out
   assert.deepEqual(text.match(/^(?:old entry|other \d|since)$/gmu).sort(),["old entry","other 1","since"],text)
 })
 
+for (const [what,change,once] of [
+  ["corrected",text => text.replace("since","sincE"),["old entry","other 1","sincE"]],
+  ["taken out",text => text.replace(/\n## [^\n]*\n\nsince\n/u,""),["old entry","other 1"]],
+]) test(`#4143: a Desk entry that went out and was then ${what} by hand stays so, and the archive finishes`,async () => {
+  const f = await openTask({log:true})
+  const elsewhere = await onBranch(f,{own:true,stop:async () => {}})
+  elsewhere(logs(1))
+  await update(f,{log:"since"})
+  assert.equal(commitWaitingLogs(f.root),"committed")
+  writeFileSync(at(f,`${source}/log.md`),change(read(f,`${source}/log.md`)))
+  git(f.root,"commit","-qam","by hand")
+  assert.equal((await follow(f)).status,"archived")
+  const text = onMain(f,log).stdout
+  assert.deepEqual(text.match(/^(?:old entry|other \d|sinc.)$/gmu).sort(),once,text)
+})
+
 for (const lost of [false,true])
 test(`#4143: a log only this branch had goes out whole, and what was taken out of it here stays out${lost ? ", also without the commit the archive began at" : ""}`,async () => {
   const f = await openTask({log:true}), bare = path.join(await mkTempDeskRoot(),"origin.git")
