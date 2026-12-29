@@ -102,6 +102,8 @@ test("#3908: a new session whose own pull is stopped by an uncommitted file has 
     assert.equal(status.state, "degraded", look)
     assert.equal(status.sync, `last pull failed (local_changes): not known to be in sync; uncommitted changes to ${card} kept this checkout from updating`, look)
     assert.match(status.fix, /^Review local edits/u, "a retry alone can't get past the file")
+    const crew = compactStatus({ status: "ok", state: "ready", sync: { last_pull: readSyncStatus({ root: desk, env }).last_pull } })
+    assert.match(crew.fix, /^Review local edits/u, "a Crew checkout doesn't record which file it was")
   }
   assert.equal(git(desk, ["show", `:${card}`]), "staged\n")
   assert.equal(await fs.readFile(path.join(desk, card), "utf8"), "still typing\n")
