@@ -233,6 +233,17 @@ test("#4101: changed files in a subfolder are named from that folder when asked 
   assert.equal(changedNames(["diff", "--name-only", "-z", "--relative", "--"], args => args[0] === "status" ? { status: 0, stdout: " M sub/text.md\0" } : cutOff), cutOff, "names aren't given from the wrong folder")
 })
 
+test("#4101: a comparison with the last commit counts staged changes too", async () => {
+  const desk = await fresh()
+  const call = (argv, env) => spawnSync("git", ["-C", desk, ...argv], { encoding: "utf8", env })
+  const named = (...options) => changedNames(["diff", "--name-only", ...options, "-z", "--", "."], call)
+  newTime(desk)
+  assert.deepEqual([named("HEAD").status, named("HEAD").stdout], [0, ""])
+  writeFileSync(path.join(desk, "held.md"), "staged\n")
+  git(desk, ["add", "held.md"])
+  assert.deepEqual([named().stdout, named("HEAD").stdout], ["", "held.md\0"])
+})
+
 test("#4101: a read keeps the Git settings its caller already passes", () => {
   const env = readOnlyEnv({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "desk.kept", GIT_CONFIG_VALUE_0: "yes" })
   const config = key => spawnSync("git", ["config", "--get", key], { encoding: "utf8", env: { ...process.env, ...env } }).stdout.trim()

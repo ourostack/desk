@@ -10,11 +10,13 @@ import { removeTreeSync } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { logHeader, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
+import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { markLogsPending, retrySaves, runPushWorker } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { finishWaitingSaves, hasWaitingSaves, patientGit, savesStillWaiting } from "../../../../../plugins/desk/mcp/src/runtime/waiting-saves.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
+import { callTool, logConflictFields, savesStillWaiting as savesFromServer, waitForStatusInspection } from "../../../../../plugins/desk/mcp/src/server.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { commitFailure } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
@@ -165,6 +167,139 @@ test("a save Git cut off says what it holds up, is named by desk_status, and is 
   // The agent may still be following the route it was given: its read-back says the change is committed.
   const [check] = result.commit.route_around.steps
   assert.equal(JSON.parse(spawnSync(check.argv[0], check.argv.slice(1), { encoding: "utf8" }).stdout).state, "committed")
+})
+
+// A session on `root` with the real tools. While `slow.on` is set, its status detail never arrives, as on a busy machine.
+async function sessionOn(t, root, slow, { worktree, verified = () => {} } = {}) {
+  const base = await mkTempRoot("desk-waiting-session-")
+  const slowCall = (request) => (slow.on && request.name === "desk_status" ? new Promise(() => {}) : callTool(request))
+  const session = createDeskSession({
+    args: { person: null }, env: process.env, deskStateDir: path.join(base, "state"), readinessStateHome: path.join(base, "readiness"),
+    resolveInputs: async () => (await verified(), { root: { root, source: "explicit-root", ...(worktree ? { worktree } : {}) }, activation: { activationStatus: null,
+      readinessPolicy: { lexical: "required", semantic: "unsupported", write_authority: "workspace", authority_provider: null, root: "workspace" }, stateBranch: null } }),
+    loadRuntime: async () => ({ runtimeServer: { callTool: slowCall, logConflictFields, savesStillWaiting: savesFromServer, waitForStatusInspection, createSearchEngine: () => ({ warm() {}, searchStatus: () => ({ state: "idle" }), async close() {} }) }, runtimeStatus: { state: "ready" } }),
+  })
+  const keepAlive = setInterval(() => {}, 1000)
+  t.after(async () => {
+    clearInterval(keepAlive)
+    await session.dispose()
+  })
+  await session.admission.refresh()
+  return async (detail = true) => JSON.parse((await session.callTool({ name: "desk_status", input: { detail } })).content[0].text)
+}
+
+test("the first desk_status after a cut-off save names it, though the rest of the detail is still being read", async (t) => {
+  const { root } = await desk()
+  const status = await sessionOn(t, root, { on: true })
+  await savedCutOff(root)
+  const first = await status()
+  assert.equal(first.detail_pending, true)
+  assert.deepEqual(first.waiting_saves?.map((save) => save.path), [CARD])
+  assert.ok((await status(false)).notes.some((note) => note.includes(CARD)), "the short answer says it too")
+})
+
+test("a session in a linked worktree names no waiting saves, in its first answer either", async (t) => {
+  const { root } = await desk()
+  const status = await sessionOn(t, root, { on: true }, { worktree: { path: root, branch: "topic", detached: false } })
+  await savedCutOff(root)
+  const first = await status()
+  assert.equal(first.detail_pending, true)
+  assert.equal(first.waiting_saves, undefined)
+})
+
+test("a desk_status that answers from an earlier detail names a save made since, and drops it once it lands", async (t) => {
+  const shared = await desk()
+  const slow = { on: false }
+  const status = await sessionOn(t, shared.root, slow)
+  // Read a detail in full before anything waits, so there is an earlier one to answer from.
+  await t.waitFor(async () => assert.equal((await status()).detail_pending, undefined), { timeout: 60_000, interval: 50 })
+  slow.on = true
+  await savedCutOff(shared.root)
+  const cached = await t.waitFor(async () => {
+    const answer = await status()
+    assert.match(answer.status_detail ?? "", /still running|did not answer/u)
+    return answer
+  }, { timeout: 60_000, interval: 50 })
+  assert.equal(typeof cached.status_detail_from, "string")
+  assert.deepEqual(cached.waiting_saves?.map((save) => save.path), [CARD])
+
+  await worker(shared.root)
+  assert.equal((await status()).waiting_saves, undefined)
+})
+
+test("a detail that named a save is not repeated once the save has landed", async (t) => {
+  const shared = await desk()
+  const slow = { on: false }
+  await savedCutOff(shared.root)
+  const status = await sessionOn(t, shared.root, slow)
+  await t.waitFor(async () => {
+    const answer = await status()
+    assert.equal(answer.detail_pending, undefined)
+    assert.deepEqual(answer.waiting_saves?.map((save) => save.path), [CARD])
+  }, { timeout: 60_000, interval: 50 })
+  slow.on = true
+  await worker(shared.root)
+  const later = await status()
+  assert.equal(typeof later.status_detail_from, "string")
+  assert.equal(later.waiting_saves, undefined)
+})
+
+test("while the desk is verified again, desk_status names a save made since its earlier detail, and drops it once it lands", async (t) => {
+  const shared = await desk()
+  const slow = { on: false }
+  const verifying = Promise.withResolvers()
+  let held = false
+  const status = await sessionOn(t, shared.root, slow, { verified: () => (held ? verifying.promise : undefined) })
+  await t.waitFor(async () => assert.equal((await status()).detail_pending, undefined), { timeout: 60_000, interval: 50 })
+  slow.on = true
+  held = true
+  await savedCutOff(shared.root)
+  const first = await status()
+  assert.match(first.status_detail, /Destination verification is pending/u)
+  assert.deepEqual(first.waiting_saves?.map((save) => save.path), [CARD])
+  await worker(shared.root)
+  const landed = await status()
+  assert.match(landed.status_detail, /Destination verification is pending/u)
+  assert.equal(landed.waiting_saves, undefined)
+  verifying.resolve()
+})
+
+test("running out of time in the middle of a check hides no log entry and keeps Desk's record of it", async () => {
+  const { root } = await desk()
+  const fresh = "tasks/new/log.md"
+  const entry = "\n## 2026-12-27 18:21\n\nours\n"
+  mkdirSync(path.join(root, "tasks/new"), { recursive: true })
+  assert.ok(recordLogEntry(root, fresh, [entry]))
+  writeFileSync(path.join(root, fresh), entry)
+  const folder = path.join(root, ".git/desk-log-entries")
+  const [name] = readdirSync(folder)
+  const record = JSON.parse(readFileSync(path.join(folder, name), "utf8"))
+  writeFileSync(path.join(folder, name), JSON.stringify({ ...record, at: Date.now() - 25 * 60 * 60_000 }))
+  const asked = []
+  const spawnGit = (command, args, options) => {
+    asked.push(args)
+    const answer = spawnSync(command, args, options)
+    // The log isn't in HEAD, and the time runs out just before Git is asked whether it is ignored.
+    if (args.includes("ls-tree") && args.at(-1) === fresh) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000)
+    return answer
+  }
+  assert.deepEqual(savesStillWaiting({ root, env: process.env, spawnGit, budgetMs: 2000 }).map((save) => save.path), [fresh])
+  assert.equal(asked.some((args) => args.includes("check-ignore")), false)
+  assert.deepEqual(readdirSync(folder), [name])
+})
+
+test("with a time limit, a Git that has used it up is not asked again, and the saves it was not asked about are named", async () => {
+  const { root } = await desk()
+  await savedCutOff(root)
+  const limits = []
+  const spawnGit = (command, args, options) => {
+    limits.push(options.timeout)
+    return cutOff()
+  }
+  assert.deepEqual(savesStillWaiting({ root, env: process.env, spawnGit, budgetMs: 2000 }).map((save) => save.path), [CARD])
+  assert.equal(limits.length, 1)
+  assert.ok(limits[0] >= 1 && limits[0] <= 2000, `${limits[0]}`)
+  assert.deepEqual(savesStillWaiting({ root, env: process.env, spawnGit: () => assert.fail("no time left to ask Git"), budgetMs: 0 }).map((save) => save.path), [CARD])
 })
 
 test("a save cut off where Desk publishes through a pull request promises no retry, and the worker leaves it for the route", async () => {

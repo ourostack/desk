@@ -12,16 +12,17 @@ export function readOnlyEnv(env = process.env) {
 
 /**
  * Answers `git diff --name-only …` on the working tree through `call(args, env)`, without the index lock. It asks `git status`, the one read that
- * compares contents, binary files' too, without saving what it learned. Names aren't quoted.
+ * compares contents, binary files' too, without saving what it learned. Names aren't quoted. With `HEAD`, a staged change counts as well, even one
+ * the file on disk has since undone.
  */
 export function changedNames(args, call) {
   const at = args.includes("--") ? args.indexOf("--") : args.length
   const options = args.slice(2, at)
-  const passed = options.filter((arg) => !["-z", "--relative", "--no-relative"].includes(arg))
+  const passed = options.filter((arg) => !["-z", "--relative", "--no-relative", "HEAD"].includes(arg))
   const answer = call(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=no", ...passed, ...args.slice(at)], readOnlyEnv())
   if (typeof answer.stdout !== "string") return answer
   // A row is `XY name`, and Y is blank when the file on disk is what the index holds.
-  let names = answer.stdout.split("\0").filter((row) => row !== "" && row[1] !== " ").map((row) => row.slice(3))
+  let names = answer.stdout.split("\0").filter((row) => row !== "" && (row[1] !== " " || options.includes("HEAD"))).map((row) => row.slice(3))
   if (names.length > 0 && options.includes("--relative")) {
     const folder = call(["rev-parse", "--show-prefix"], process.env)
     if (folder.status !== 0) return folder
