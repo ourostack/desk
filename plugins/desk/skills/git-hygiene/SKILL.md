@@ -132,7 +132,7 @@ It means every repo in the current investigation, code repos most of all when th
 Prove each change once, on the machine with room for it.
 
 - **On a machine other agent sessions share, CI builds and tests.** Run the formatter, push the branch, and read the CI run for that commit (open the pull request if a push starts none). Don't repeat CI's build, test, lint or type-check jobs there: dozens of lanes doing so push each other and the human's own agent into swap. Where a repository can run one command on a runner for you (Ouroboros: plain `cargo test`, `check` or `clippy`), use that between pushes. Run locally only what needs this machine's own sign-ins, hardware or running app, limited to the one test.
-- **On a machine you have to yourself,** run the three layers below before the push.
+- **On a machine you have to yourself,** run the three layers below before a push you call ready.
 
 **One push rule.** Push a branch with `git push -u origin HEAD`, never a bare `git push`: a branch with no upstream makes a bare push print nothing and send nothing. Then confirm `git rev-parse HEAD` equals the sha in `git ls-remote origin refs/heads/<branch>`. If they differ, the push failed; say so and fix it, never report a silent success, and never wait on CI for a commit the remote does not have. Never pass `--delete-branch` to `gh pr merge`: GitHub retargets stacked pull requests only when it deletes the head branch itself (the repo setting "Automatically delete head branches"), and a client-side delete closes them. Rely on that setting, or run `gh pr edit <n> --base <base>` on each dependent first.
 
