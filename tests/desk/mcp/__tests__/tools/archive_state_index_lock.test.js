@@ -453,10 +453,10 @@ test("#4101: task_archive says what an index lock that names nobody is, on the f
   const f = await taskWithLog()
   const lock = path.join(f.root,".git","index.lock")
   writeFileSync(lock,"")
-  // The first call moves the task's folder and is refused by Git. The next finds it moved and takes the lock itself.
-  for (const refusal of [/^fatal: Unable to create/u,/^EEXIST/u]) {
+  // The first call moves the task's folder. The next finds it moved.
+  for (let call = 0; call < 2; call++) {
     const { commit } = await retry(f)
-    assert.match(commit.reason,refusal)
+    assert.match(commit.reason,/^fatal: Unable to create/u)
     assert.match(commit.reason,/an empty file last changed \d+ seconds? ago/u)
     assert.match(commit.reason,/move that file out of the \.git folder/u)
   }

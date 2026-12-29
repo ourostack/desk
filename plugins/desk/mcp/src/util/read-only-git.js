@@ -3,15 +3,15 @@
 
 /**
  * `env` for a Git call that only reads. `GIT_OPTIONAL_LOCKS=0` covers `status`. `diff` ignores it and needs `diff.autoRefreshIndex=false`,
- * with which two forms also report files whose time alone changed: use `changedNames` for `--name-only`, and `COMPARE` for `--quiet --no-ext-diff`.
+ * with which `--name-only`, and any form with `--no-ext-diff`, also reports files whose time alone changed: use `changedNames` and `COMPARE`.
  */
 export function readOnlyEnv(env = process.env) {
   const at = Number.parseInt(env.GIT_CONFIG_COUNT, 10) || 0
   return { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_COUNT: String(at + 1), [`GIT_CONFIG_KEY_${at}`]: "diff.autoRefreshIndex", [`GIT_CONFIG_VALUE_${at}`]: "false" }
 }
 
-/** Asks through `readOnlyEnv` whether the working tree differs, by content and mode: exits 0 and prints nothing when it doesn't, 1 when it does. */
-export const COMPARE = ["diff", "--exit-code", "--numstat", "--no-ext-diff"]
+/** Asks through `readOnlyEnv` whether the working tree differs, by content and mode: exits 0 and prints nothing when it doesn't, 1 when it does. `--numstat` never starts an external diff program. */
+export const COMPARE = ["diff", "--exit-code", "--numstat"]
 
 const NUMSTAT = /^(?:\d+|-)\t(?:\d+|-)\t/u
 

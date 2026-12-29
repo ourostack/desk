@@ -193,8 +193,9 @@ for (const nul of [[], ["-z"]]) test(`#4101: changed files are named as \`git di
   assert.equal(changedNames(args, () => failed), failed)
 })
 
-test("#4101: a comparison still sees every kind of change", async () => {
+test("#4101: a comparison still sees every kind of change, and starts no external diff program", async () => {
   const desk = await fresh()
+  git(desk, ["config", "diff.external", "no-such-diff-program"])
   for (const [name, change] of [
     ["text.md", file => writeFileSync(file, "other\n")],
     ["image.bin", file => writeFileSync(file, "a\0c")],
