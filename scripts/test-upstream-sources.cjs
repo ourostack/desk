@@ -1036,7 +1036,14 @@ if (process.platform !== "win32") {
     const { commit } = client;
     client.commit = (repository, ref) => (shas.has(ref) ? { sha: shas.get(ref) } : commit(repository, ref));
     client.publishedReleases = () => releases.map(([tag_name, published_at]) => ({ tag_name, published_at }));
-    return inspectSource(lockedSource, client, Date.parse(now)).classification;
+    const { before = { LICENSE: "a" }, after = { LICENSE: "a" } } = options;
+    const { tree } = client;
+    client.tree = (repository, ref) => new Map([
+      ...tree(repository, ref),
+      ...Object.entries(ref === lockedCommit ? before : after).map(([name, sha]) => [name, { type: "blob", mode: "100644", sha }]),
+    ]);
+    const result = inspectSource(lockedSource, client, Date.parse(now));
+    return options.reason ? `${result.classification}: ${result.reason}` : result.classification;
   };
   const newest = ["v3", "2026-01-02T11:30:00Z", candidateCommit];
   const between = (publishedAt) => ["v2", publishedAt, "4".repeat(40)];
@@ -1047,8 +1054,20 @@ if (process.platform !== "win32") {
   assert.equal(check(locked(), [newest, between(undefined), taken]), "needs-human-approval", "an unreadable date");
   assert.equal(check(locked(), [newest]), "needs-human-approval", "the locked release isn't listed");
   assert.equal(check(source(), [newest, taken]), "needs-human-approval", "nothing moves another repository's pin");
-  const license = { sourcePath: "LICENSE", generatedPath: "plugins/example/LICENSE", sha256: hash("terms") };
-  assert.equal(check(locked({ files: [...source().files, license] }), [newest, taken], { files: { LICENSE: "new terms" } }), "needs-human-approval", "new license terms");
+  assert.equal(check(locked(), [newest, taken, between("2026-01-01T06:00:00Z")]), "needs-human-approval", "an overdue release listed below the locked one");
+  for (const [name, trees] of [
+    ["LICENSE", { after: { LICENSE: "b" } }],
+    ["NOTICE", { after: { LICENSE: "a", NOTICE: "b" } }],
+    ["COPYING", { after: { LICENSE: "a", COPYING: "b" } }],
+    ["LICENSE-APACHE", { after: { LICENSE: "a", "LICENSE-APACHE": "b" } }],
+    ["LICENSES/MIT.txt", { after: { LICENSE: "a", "LICENSES/MIT.txt": "b" } }],
+    ["NOTICE", { before: { LICENSE: "a", NOTICE: "b" } }],
+  ]) {
+    assert.equal(check(locked(), [newest, taken], { ...trees, reason: true }),
+      `needs-human-approval: forward candidate changes upstream license files (${name}); review their terms`);
+  }
+  const unrelated = { LICENSE: "a", "docs/NOTICE": "b", "license-check.js/x": "b" };
+  assert.equal(check(locked(), [newest, taken], { after: unrelated }), "update-scheduled");
 }
 
 {

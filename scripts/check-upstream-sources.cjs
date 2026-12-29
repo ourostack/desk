@@ -50,7 +50,6 @@ function createGitHubClient(run = spawnSync) {
     return get(`repos/${repository}`);
   }
 
-  // Newest first, as GitHub lists them.
   function publishedReleases(repository) {
     const releases = get(`repos/${repository}/releases?per_page=100`);
     if (!Array.isArray(releases)) {
@@ -118,6 +117,7 @@ function createGitHubClient(run = spawnSync) {
 // Apache-2.0 section 4(d) makes a NOTICE file's contents part of what a redistributor must carry, and a COPYING file can
 // add terms, so one that the lock does not vendor needs a person's review even when LICENSE itself is unchanged.
 const LICENSE_NOTICE = /^(?:NOTICE|COPYING)(?:\.|$)/iu;
+const LICENSE_FILE = /^(?:(?:UN)?LICEN[CS]E|NOTICE|COPYING)(?:[._-][^/]*)?$|^LICEN[CS]ES\//iu;
 
 function compareChecked(github, repository, base, head) {
   const comparison = github.compare(repository, base, head);
@@ -164,11 +164,22 @@ function candidateAncestry(github, source, head) {
 // The newest release's age alone would hide a stopped updater, because Ouro UI releases more than once a day.
 function updateIsScheduled(source, github, now) {
   if (source.repository !== OURO_CURRENT_REPOSITORY) return false;
-  for (const release of github.publishedReleases(source.repository)) {
+  const publishedAt = (release) => Date.parse(release.published_at) || Infinity;
+  const newestFirst = [...github.publishedReleases(source.repository)].sort((a, b) => (publishedAt(a) < publishedAt(b) ? 1 : -1));
+  for (const release of newestFirst) {
     if (github.commit(source.repository, release.tag_name).sha === source.commit) return true;
-    if (!(now - Date.parse(release.published_at) < DAY_MS)) return false;
+    if (publishedAt(release) === Infinity || now - publishedAt(release) >= DAY_MS) return false;
   }
   return false;
+}
+
+// License files at the top of the repository that differ between the locked commit and the candidate, vendored or not.
+// Ouro Current would take new terms along with the update, so a person reads them first.
+function changedLicenseFiles(source, github, candidateCommit) {
+  const [before, after] = [source.commit, candidateCommit].map((commit) => github.tree(source.repository, commit));
+  return [...new Set([...before.keys(), ...after.keys()])]
+    .filter((name) => LICENSE_FILE.test(name) && before.get(name)?.sha !== after.get(name)?.sha)
+    .sort();
 }
 
 function inspectSource(source, github, now = Date.now()) {
@@ -273,9 +284,12 @@ function inspectSource(source, github, now = Date.now()) {
   } else if (changedPaths.length === 0) {
     classification = "candidate-no-selected-payload-change";
     reason = "repository advanced without changing selected payload";
-  } else if (candidateRefType === "latest-release" && !changedPaths.includes("LICENSE") && updateIsScheduled(source, github, now)) {
-    classification = "update-scheduled";
-    reason = "forward candidate changes selected payload; Ouro Current moves this pin within a day of a release";
+  } else if (candidateRefType === "latest-release" && updateIsScheduled(source, github, now)) {
+    const licenseFiles = changedLicenseFiles(source, github, candidateCommit);
+    classification = licenseFiles.length === 0 ? "update-scheduled" : "needs-human-approval";
+    reason = licenseFiles.length === 0
+      ? "forward candidate changes selected payload; Ouro Current moves this pin within a day of a release"
+      : `forward candidate changes upstream license files (${licenseFiles.join(", ")}); review their terms`;
   } else {
     classification = "needs-human-approval";
     reason = "forward candidate changes selected payload";
