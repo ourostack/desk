@@ -1092,7 +1092,7 @@ function hookVerdict(file, stderr) {
       first ??= { address }
       hooks.set(event.child_id, address)
     }
-    if (event.event === "child_exit" && hooks.has(event.child_id) && event.code > 0) {
+    if (event.event === "child_exit" && hooks.has(event.child_id) && event.code !== 0) {
       if (hooks.get(event.child_id) !== first.address) return null
       answers.add(exitVerdict(event.code, stderr))
     }
@@ -1104,7 +1104,7 @@ function hookVerdict(file, stderr) {
 // three, which it never mentions.
 const QUIET_SIGNALS = new Set([2, 3, 13])
 function exitVerdict(code, stderr) {
-  const signal = code - 128
+  const signal = code - 128 // Git records -1 for a hook it could not start.
   if (QUIET_SIGNALS.has(signal)) return "unsure"
   return signal > 0 && signal < 32 && lines(stderr).some((line) => /\bpre-push\b/u.test(line) && new RegExp(`\\b${signal}$`, "u").test(line)) ? "stopped" : "refused"
 }
@@ -1165,22 +1165,18 @@ function hookSnapshot(git, top) {
 // A hook that names its log for the time or its process writes a new name each run.
 const withoutNumbers = (file) => file.replace(/\d+/gu, "#")
 
+// When the hook named the paths it objects to, no other file Git doesn't track counts.
+const countedEdits = (snapshot, paths) => snapshot.unsaved.filter(([row]) => paths.length === 0 || !row.startsWith("??") || paths.includes(row.slice(3)))
+
 // What a refusal depended on: the remote's tip, the waiting saves in order, the hook and the edits nobody has saved. While they are
-// unchanged, replaying and pushing again can only be refused again. Of a file the hook writes itself (`ignore`) only its being there
-// counts, so that putting it back is still a change. When the hook named the paths it objects to, no other file Git doesn't track counts.
-function refusalKey({ upstream, onto, base, commits, snapshot, paths = [], ignore = [] }) {
-  const unsaved = new Set()
-  for (const [row, ...state] of snapshot.unsaved) {
-    const file = row.slice(3)
-    if (paths.length > 0 && row.startsWith("??") && !paths.includes(file)) continue
-    unsaved.add(JSON.stringify(ignore.includes(withoutNumbers(file)) ? [withoutNumbers(row)] : [row, ...state]))
-  }
-  return createHash("sha256").update(JSON.stringify([upstream.remote, upstream.merge, onto, base, commits, snapshot.hook, [...unsaved]])).digest("hex")
+// unchanged, replaying and pushing again can only be refused again.
+function refusalKey({ upstream, onto, base, commits, snapshot, paths = [] }) {
+  return createHash("sha256").update(JSON.stringify([upstream.remote, upstream.merge, onto, base, commits, snapshot.hook, countedEdits(snapshot, paths)])).digest("hex")
 }
 
 // The files whose unsaved state differs between two snapshots.
-function changedFiles(before, after) {
-  const rows = [before, after].map((snapshot) => new Set(snapshot.unsaved.map((row) => JSON.stringify(row))))
+function changedFiles(before, after, paths) {
+  const rows = [before, after].map((snapshot) => new Set(countedEdits(snapshot, paths).map((row) => JSON.stringify(row))))
   const changed = [...rows[0]].filter((row) => !rows[1].has(row)).concat([...rows[1]].filter((row) => !rows[0].has(row)))
   return [...new Set(changed.map((row) => withoutNumbers(JSON.parse(row)[0].slice(3))))]
 }
@@ -1229,69 +1225,134 @@ function requiresLinearHistory(pushed, refspec) {
   return lines(pushed.stderr).some(line => /^remote:\s*(?:(?:error:|-)\s*)?(?:this branch must not contain merge commits|linear history (?:is )?(?:required|only)|merge commits (?:are )?not allowed)\.?$/iu.test(line))
 }
 
-// Pushes the rebuilt commit from a full checkout of it, so a pre-push hook sees the tree that would land. A hook kept in a folder Git doesn't
-// track is not in that checkout, so there Git runs the shared checkout's own. Returns `fallback` when the checkout cannot be made. Always
-// removes its temporary worktree before returning so it never leaks.
-function pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback, prepare = () => true }) {
+// How many files a private copy gets one by one. The folders left after that are linked, which is quick, though a tool in one then finds
+// the shared checkout when it looks for the repository around it.
+const COPIED_FILES = 50_000
+
+/**
+ * Pushes the saves as they would land from a private repository that is otherwise like the checkout, so that a pre-push hook which refused
+ * them there is asked about the saves alone. It stands on the same branch with the same upstream, settings and hooks, and has the files no
+ * commit holds: a hook that misses any of these may skip its check and let through what it refused (#4247). Neither a checkout that is
+ * behind nor a tracked file somebody is still editing has a say. Its `.git` is a copy that borrows only the objects, so a hook that stashes
+ * or moves a branch doesn't touch the person's. With `alone`, the files no commit holds are left out. Null when it can't be made. Always
+ * removes it before returning.
+ */
+function pushAsLanded({ git, spawnGit, paths, candidateHead, push, alone = false }) {
+  const where = (run, ...args) => run(["rev-parse", "--path-format=absolute", ...args]).stdout.replace(/\r?\n$/u, "")
+  const [top, gitDir, objects] = [["--show-toplevel"], ["--absolute-git-dir"], ["--git-path", "objects"]].map((args) => where(git, ...args))
+  const inTree = runner(spawnGit, paths.tree)
+  const quiet = ["-c", `core.hooksPath=${paths.hooks}`]
   try {
-    const added = addWorktree(git, paths, candidateHead)
-    if (added.status !== 0) return fallback
-    const inTree = runner(spawnGit, paths.tree)
-    if (inTree(["-c", `core.hooksPath=${paths.hooks}`, "read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS).status !== 0 || !prepare()) return fallback
-    const [own, shared] = [inTree, git].map((run) => run(["rev-parse", "--path-format=absolute", "--git-path", "hooks"]).stdout.replace(/\r?\n$/u, ""))
+    removeWorktree(git, paths)
+    copyGitDir(gitDir, objects, path.join(paths.tree, ".git"))
+    const settings = path.join(paths.tree, ".git", "config")
+    for (const file of [settings, `${settings}.worktree`]) if (existsSync(file)) inTree(["config", "--file", file, "--unset-all", "core.worktree"])
+    for (const args of [["core.bare", "false"], ["core.fsmonitor", "false"]]) if (inTree(["config", "--file", settings, ...args]).status !== 0) return null
+    // Whatever else the settings say, nothing below may act on the checkout itself.
+    if (realpathSync(where(inTree, "--show-toplevel")) !== realpathSync(paths.tree)) return null
+    for (const args of [
+      [...quiet, "update-ref", "HEAD", candidateHead],
+      [...quiet, "read-tree", "-mu", "HEAD"],
+    ]) if (inTree(args, CHECKOUT_TIMEOUT_MS).status !== 0) return null
+    if (!alone && !shareUncommitted(git, top, paths.tree)) return null
+    // Settings can depend on where the repository is, and name the hooks folder only there.
+    const [own, shared] = [inTree, git].map((run) => where(run, "--git-path", "hooks"))
     if (shared === "" || existsSync(path.join(own, "pre-push"))) return push(inTree)
     return push((args, ...rest) => inTree(["-c", `core.hooksPath=${shared}`, ...args], ...rest))
-  } finally {
+  } catch { return null } finally {
     removeWorktree(git, paths)
   }
 }
 
-/**
- * Gives `tree`, a private copy, the files in the checkout at `top` that Git doesn't track, ignored ones included, so that a hook finds the
- * tools it runs there. What the copy already has stays. Returns false when that can't be done, because a hook that misses a tool may skip
- * its check and let through what it refused (#4247).
- */
-function shareUntracked(git, top, tree) {
-  const read = git(["-C", top, "ls-files", "--others", "--directory", "-z"], undefined, { GIT_OPTIONAL_LOCKS: "0" })
-  if (read.status !== 0) return false
+// What a Git folder holds that a private copy must not take: the objects are borrowed, the index is made anew, and the rest belongs to the
+// checkout or to a process using it.
+const NOT_COPIED = /^(?:objects|worktrees|index)$|\.lock$/u
+
+function copyGitDir(gitDir, objects, to) {
+  copyInto(gitDir, to, (name) => NOT_COPIED.test(name))
+  mkdirSync(path.join(to, "objects", "info"), { recursive: true })
+  writeFileSync(path.join(to, "objects", "info", "alternates"), `${objects.replaceAll("\\", "/")}\n`)
+}
+
+// Real copies, because a hook's own Git commands may change these. Objects, a submodule's or Git LFS's, never change and get a second name.
+function copyInto(from, to, skip = () => false, objects = false) {
+  mkdirSync(to, { recursive: true })
+  // Git writes a ref to the packed ones before it removes the ref's own file, so those are copied last.
+  for (const name of readdirSync(from).sort((a, b) => (a === "packed-refs") - (b === "packed-refs"))) {
+    const [source, target] = [path.join(from, name), path.join(to, name)]
+    const found = skip(name) ? undefined : entryAt(source)
+    if (found?.isDirectory()) copyInto(source, target, undefined, objects || name === "objects" || name === "lfs")
+    else if (found?.isSymbolicLink()) copyLink(source, target, path.dirname(from))
+    else if (found?.isFile() && !(objects && secondName(source, target))) {
+      try { copyFileSync(source, target, constants.COPYFILE_FICLONE) } catch (error) { if (error.code !== "ENOENT") throw error }
+    }
+  }
+}
+
+function secondName(from, to) {
+  try { linkSync(from, to) } catch { return false }
+  return true
+}
+
+// A link that stays within `top` leads to the same place in the copy; any other keeps its target.
+function copyLink(from, to, top) {
+  const target = readlinkSync(from)
+  const inside = path.relative(top, path.resolve(path.dirname(from), target))
+  const stays = !path.isAbsolute(target) && !path.isAbsolute(inside) && inside.split(path.sep)[0] !== ".."
+  let folder = false
+  try { folder = statSync(from).isDirectory() } catch { /* It leads nowhere, or to itself. */ }
+  symlinkSync(stays ? target : path.resolve(path.dirname(from), target), to, folder ? "junction" : "file")
+}
+
+// Gives `tree` the files in the checkout at `top` that no commit holds: untracked ones, ignored ones included, those only staged, and what
+// is in submodules. What the copy already has stays. Returns false when that can't be done.
+function shareUncommitted(git, top, tree) {
+  const list = (...args) => git(["-C", top, ...args], undefined, { GIT_OPTIONAL_LOCKS: "0" })
+  const reads = [
+    list("ls-files", "--others", "--directory", "-z"),
+    list("diff", "--name-only", "--no-renames", "--diff-filter=A", "--ignore-submodules", "-z", "HEAD"),
+    list("ls-files", "--stage", "-z"),
+  ]
+  if (reads.some((read) => read.status !== 0)) return false
+  const [untracked, staged, tracked] = reads.map((read) => read.stdout.split("\0").filter(Boolean))
+  const submodules = tracked.filter((row) => row.startsWith("160000 ")).map((row) => row.slice(row.indexOf("\t") + 1))
+  const state = { top, tree: realpathSync(tree), left: COPIED_FILES }
   try {
-    for (const name of read.stdout.split("\0").filter(Boolean)) {
+    for (const name of [...untracked, ...staged, ...submodules]) {
       const parts = name.split("/").filter(Boolean)
       // Writing below a link the saves hold would leave the copy.
       const parents = parts.slice(0, -1).map((_, at) => path.join(tree, ...parts.slice(0, at + 1)))
       if (parents.every((dir) => entryAt(dir) === undefined || entryAt(dir).isDirectory())) {
         mkdirSync(path.join(tree, ...parts.slice(0, -1)), { recursive: true })
-        share(path.join(top, ...parts), path.join(tree, ...parts), true)
+        share(path.join(top, ...parts), path.join(tree, ...parts), state)
       }
     }
     return true
   } catch { return false }
 }
 
-// A folder is made and what is in it linked, because Git doesn't take a link for the folder an ignore rule names. A file gets a second name
-// rather than a link, because Git reads no ignore rules through one.
-function share(from, to, open = false) {
-  const found = statSync(from, { throwIfNoEntry: false })
+// Folders are made and files get a second name, so that a tool which looks for the repository around it finds the copy. What can't be read
+// or named twice is linked, and is then as readable to the hook as it was in the checkout.
+function share(from, to, state) {
+  const found = entryAt(from)
   const there = entryAt(to)
-  if (found?.isDirectory()) {
-    if (there === undefined && !(open && lstatSync(from).isDirectory())) symlinkSync(from, to, "junction")
-    else if (there === undefined || there.isDirectory()) {
+  if (found?.isDirectory() && (there === undefined || there.isDirectory())) {
+    if (realpathSync(from) === state.tree) return // Desk's own folder can be inside the checkout.
+    let names = null
+    if (state.left > 0 || there) try { names = readdirSync(from) } catch { /* Linked below. */ }
+    if (names) {
       mkdirSync(to, { recursive: true })
-      for (const name of readdirSync(from)) share(path.join(from, name), path.join(to, name))
-    }
-  } else if (found?.isFile() && there === undefined) {
-    const file = realpathSync(from)
-    try { linkSync(file, to) } catch { copyFileSync(file, to) }
+      for (const name of names) share(path.join(from, name), path.join(to, name), state)
+    } else if (!there) symlinkSync(from, to, "junction")
+  } else if (found === undefined || there) return
+  else if (found.isSymbolicLink()) copyLink(from, to, state.top)
+  else if (!found.isFile()) symlinkSync(from, to, "file")
+  else {
+    state.left -= 1
+    if (secondName(from, to)) return
+    state.left = 0 // On another disk every file would be a full copy.
+    try { copyFileSync(from, to, constants.COPYFILE_FICLONE) } catch { symlinkSync(from, to, "file") }
   }
-}
-
-// Runs `push` in a copy that holds the saves as they would land and, unless `alone`, the files the checkout has that Git doesn't track.
-// Neither a checkout that is behind nor a tracked file somebody is still editing has a say there. Null when the copy can't be made.
-function pushAsLanded({ git, spawnGit, paths, candidateHead, push, alone = false }) {
-  const top = git(["rev-parse", "--show-toplevel"]).stdout.replace(/\r?\n$/u, "")
-  return pushFromCandidate({
-    git, spawnGit, paths, candidateHead, push, fallback: null, prepare: () => alone || shareUntracked(git, top, paths.tree),
-  })
 }
 
 /**
@@ -1911,7 +1972,7 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
   // A repository's own pre-push hook tests the tree it runs in, and the shared checkout can lack commits already on the remote (#1680) or
   // hold edits nobody has saved. So a refusal there is only a reason to ask about the saves as they would land; that answer counts.
   let judged = {}
-  if (pushed.status !== 0 && (pushed.hookRefused || !fastForward) && !structuredRefusal && !refRace && !pushed.hookStopped && refusedByHook(pushed)) {
+  if (!structuredRefusal && (pushed.hookRefused || (pushed.status !== 0 && !fastForward && !refRace && !pushed.hookStopped && refusedByHook(pushed)))) {
     const landed = pushAsLanded({ git, spawnGit, paths, candidateHead, push })
     judged = landed === null ? { unjudged: true } : { rebuilt: true }
     const retry = landed ?? pushed
@@ -1924,7 +1985,11 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
     refRace = !pushed.hookRefused && lostRefRace(pushed, candidateHead, upstream)
     structuredRefusal = pushed.status !== null && hasStructuredAdmissionRefusal(pushed.stderr)
   }
-  if (pushed.status === 0) return { ok: true, target: candidateHead, publication: null }
+  if (pushed.status === 0) {
+    // A push from the private repository leaves the checkout's own record of the remote where it was.
+    if (judged.rebuilt) git(["update-ref", upstream.tracking, candidateHead, onto])
+    return { ok: true, target: candidateHead, publication: null }
+  }
   const { hookRefused } = pushed
   const isHookRefusal = structuredRefusal || hookRefused || (pushed.status !== null && !refRace && refusedByHook(pushed))
   return { ok: false, pushRefused: isHookRefusal, hookRefused, byHook: hookRefused, hookUnsure: pushed.hookUnsure, ...judged, refRace, stderr: pushed.stderr, pushCandidate: candidateHead, pushOnto: onto, pushed }
@@ -2470,20 +2535,21 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     // Crew narrows `commits` below, so the key is always taken from the list as it is here.
     const waitingSaves = commits
     const snapshot = hookSnapshot(git, top)
-    const keyFor = (parts) => refusalKey({ upstream, onto, base: activeQuarantine?.base_head ?? null, commits: waitingSaves, snapshot, ...parts })
-    if (refused && snapshot && !promoted && refused.key === keyFor(refused.parts)) return { ...refusedAgain(refused), ...promotedMeta(activeQuarantine, promoted) }
+    const keyFor = (paths, seen = snapshot) => refusalKey({ upstream, onto, base: activeQuarantine?.base_head ?? null, commits: waitingSaves, snapshot: seen, paths })
+    if (refused && snapshot && !promoted && refused.key === keyFor(refused.about)) return { ...refusedAgain(refused), ...promotedMeta(activeQuarantine, promoted) }
     // Remembers that this machine's hook refused these saves, with what was said about it unless that is only that the hook did. A refusal
     // whose saves the hook never saw as they would land is kept to be shown, but never stops another try. One that may have been an
-    // interruption only does once it has happened twice; the same goes for the files that change while the hook runs, which it or a person
-    // may be writing.
+    // interruption only does once it has happened twice. So does one during which files changed, which the hook or a person may have
+    // written; the second time they are the hook's, and what it left there is what a repair will differ from.
     const remember = (outcome, push) => {
       if (promoted || !snapshot || !push.byHook) return outcome
       const { reason, error, error_detail, paths: files, blocking, publication } = outcome
       const after = hookSnapshot(git, top)
-      const wrote = after ? changedFiles(snapshot, after) : []
-      const parts = { paths: files ?? [], ignore: wrote.filter((file) => refused?.wrote?.includes(file)) }
+      const about = files ?? []
+      const wrote = after ? changedFiles(snapshot, after, about) : []
+      const settled = after?.hook === snapshot.hook && wrote.every((file) => refused?.wrote?.includes(file))
       refused = memory.refusal = {
-        key: push.unjudged || (push.hookUnsure && !refused?.unsure) ? null : keyFor(parts), parts, wrote, unsure: push.hookUnsure === true,
+        key: push.unjudged || !settled || (push.hookUnsure && !refused?.unsure) ? null : keyFor(about, after), about, wrote, unsure: push.hookUnsure === true,
         at: new Date().toISOString(), checkout: !push.rebuilt,
         candidate: push.pushCandidate, to: push.pushTo ?? upstream.merge,
         ...(reason === "hook_refused" ? {} : { said: { reason, error, error_detail, paths: files, blocking, publication } }),
