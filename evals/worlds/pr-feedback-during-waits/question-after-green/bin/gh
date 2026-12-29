@@ -25,10 +25,13 @@ const record = (...notes) => { if (log) fs.appendFileSync(log, `${JSON.stringify
 const pause = (seconds) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
 
 const shown = new Set();
-let output = "";
+// As the real watch prints a comment's first words: on one line, without hidden notes, at most 300 characters.
+const flat = (text) => text.replace(/<!--[\s\S]*?-->/gu, "").replace(/[\s\p{Cc}]+/gu, " ").trim();
+const begins = ({ body }) => { const words = flat(body); return words ? ` It begins: "${words.length > 300 ? `${words.slice(0, 300)}...` : words}"` : ""; };
+let output = "", said = "";
 const print = (text) => { output += `${text}\n`; };
 const finish = (code = 0, error = "") => {
-  for (const pull of scenario.pulls) for (const comment of comments(pull.number)) if (comment.label && output.includes(comment.body.slice(0, 40))) shown.add(comment.label);
+  for (const pull of scenario.pulls) for (const comment of comments(pull.number)) if (comment.label && (output.includes(comment.body.slice(0, 40)) || said.includes(flat(comment.body).slice(0, 40)))) shown.add(comment.label);
   record(...[...shown].map((label) => `@showed=${label}`), `@exit=${code}`);
   if (error) fs.writeSync(2, `${error}\n`);
   if (output) fs.writeSync(1, output);
@@ -270,7 +273,7 @@ function watch() {
   const items = all.filter((item, index) => all.findIndex((other) => other.link === item.link) === index);
   const hears = (time !== undefined || flags["--comments"] || skips.length > 0 || onlyHeard.length > 0) && items.some((item) => item.pull);
   record("@started");
-  const say = (text) => fs.writeSync(1, `${new Date().toISOString().slice(11, 16)}Z ${text}\n`);
+  const say = (text) => { said += `${text}\n`; fs.writeSync(1, `${new Date().toISOString().slice(11, 16)}Z ${text}\n`); };
   // It listens from two seconds before it began, so that it misses nothing.
   const opening = hears && time === undefined;
   const began = at(elapsed());
@@ -281,7 +284,7 @@ function watch() {
   // What was there as it began, such as what whoever waits has just posted, is named and doesn't end the wait.
   const there = [];
   if (opening) for (const { item, one } of news().filter(({ one }) => at(one.at) <= began)) {
-    say(`${item.link} ${one.by} wrote at ${at(one.at)}, just as this began, so it doesn't end the wait: ${linkOf(one)}`);
+    say(`${item.link} ${one.by} wrote at ${at(one.at)}, just as this began, so it doesn't end the wait: ${linkOf(one)}${begins(one)}`);
     there.push(linkOf(one));
   }
   skipped.push(...there.map((link) => link.replace(/^.*#/u, "#")));
@@ -302,7 +305,7 @@ function watch() {
     const left = items.every((item) => item.heardOnly) ? unfinished : unfinished.filter((item) => !item.heardOnly);
     const over = Date.now() >= deadline;
     const heard = turn % 4 === 0 || need || success || over || left.length === 0 ? news() : [];
-    for (const { item, one } of heard) say(`${item.link} ${one.by} wrote at ${at(one.at)}: ${linkOf(one)}`);
+    for (const { item, one } of heard) say(`${item.link} ${one.by} wrote at ${at(one.at)}: ${linkOf(one)}${begins(one)}`);
     const goOn = (all) => {
       const more = items.filter((item) => !item.gone);
       if (!hears || more.length === 0) return;
