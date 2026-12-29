@@ -428,7 +428,7 @@ test("desk_context enforces strict token_budget cap on oversized cards and logs 
   assert.ok(tiny.log_tail.included_entries < 15)
   // The handover reminder is never cut, and it is the same one task_focus gives.
   const focused = await taskFocus({ deskRoot: root, input: { track: "interop", slug: "huge-card" } })
-  assert.match(tiny.task.before_handover, /isn't what they asked for yet\.$/u)
+  assert.match(tiny.task.before_handover, /not just in the log\.$/u)
   assert.equal(tiny.task.before_handover, focused.before_handover)
 
   // With room for some of the log, the newest entries come back whole and the older ones are left out.
@@ -457,6 +457,23 @@ test("desk_context enforces strict token_budget cap on oversized cards and logs 
     () => desk_context({ deskRoot: root, input: { track: "", slug: "huge-card" } }),
     (err) => err.code === "desk_context_invalid_segment",
   )
+})
+
+test("the smallest desk_context reply still says to name a gap right before the step it leaves the person", async () => {
+  const root = await mkTempDeskRoot()
+  const next = "Wait for #55. Tell Sam to run the first export by hand."
+  const input = { track: "studio", slug: "daily-report" }
+  await task_create({
+    deskRoot: root,
+    input: { ...input, title: "Daily report", body: `Sam: "Export every report automatically."\n\n${"Notes. ".repeat(200)}\n\n**Next step:** ${next}` },
+  })
+  const { task, budget } = await desk_context({ deskRoot: root, input: { ...input, token_budget: 200 } })
+  assert.deepEqual([budget.token_budget, budget.char_budget], [225, 900])
+  assert.ok(budget.used_chars <= 900, `expected used_chars (${budget.used_chars}) <= 900`)
+  assert.match(task.content, /Export every report automatically\./u)
+  assert.equal(task.next_step, next)
+  assert.ok(task.still_waiting)
+  assert.match(task.before_handover, /You asked for …; it doesn't do that yet.*say so right before that step, in the same message/u)
 })
 
 test("desk_context handles archived tracks, minimal/missing metadata, hidden files, artifact caps, and tiny log budgets", async () => {

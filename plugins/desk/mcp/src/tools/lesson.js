@@ -27,6 +27,7 @@ import { hasUnstagedWork, isGitRepository, keepsUnstagedWork } from "../util/git
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { crewWorkspace } from "../desk/crew-roster.js"
+import { chatPlace, savePlace } from "../desk/record-place.js"
 import { improvementPerson } from "../desk/improvement-person.js"
 import { TOOL_NAMES } from "../tool-names.js"
 import { stageAndCommitFiles } from "./_card-commit.js"
@@ -115,6 +116,7 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
   // Never write from a copy behind the remote: the write below replaces whole files.
   const sync = await fastForwardStateBranch({ env, root: deskRoot })
   const fresh = sync.result !== "skipped" || ["no_upstream", "not_a_checkout", "no_state_branch"].includes(sync.reason)
+  const place = await chatPlace(env, deskRoot)
   await fs.mkdir(path.dirname(file), { recursive: true })
   const write = () => {
     // Windows can refuse the swap while another call has a file open. The synchronous swap blocks that call's asynchronous close.
@@ -137,6 +139,7 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
       // Made again from the file as it is now, so a lesson another session records at the same time stays.
       updateFileSync(changed, (text) => shelve({ agents: current, shelf: currentShelf, line, topic, [part]: text ?? "" })[part], { mode: 0o666 })
     }
+    if (next.shelf !== currentShelf) names.push(...savePlace(place, shelfFile, "lesson", { part: line }))
     const commit = stage ? stageAndCommitFiles(path.dirname(file), names, message, spawnGit, deskRoot) : undefined
     const changed = changes.map(([each]) => deskRelativePath(deskRoot, each))
     return { ...outcome, git, committed: stage && commit === undefined, commit, changed, held: changed, heldNames: names, line, message }

@@ -243,6 +243,13 @@ function prepare(root, binding, env) {
     requireSafe(typeof after === "string", changed)
     expected.delete(file)
     expected.set(target, after)
+    if (path.basename(file) === "log.md") {
+      for (const companion of [...expected.keys()]) {
+        if (path.dirname(companion) === path.dirname(file) && path.basename(companion).startsWith(".desk-place-log-")) {
+          moveCapture(companion, path.join(path.dirname(target), path.basename(companion)))
+        }
+      }
+    }
   }
   const holdsStaged = files => git(["--literal-pathspecs", "diff", "--cached", "--quiet", head, "--", ...files.map(relative)]).status !== 0
   function beforeStage(files) {

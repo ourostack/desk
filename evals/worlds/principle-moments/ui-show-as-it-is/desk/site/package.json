@@ -1,0 +1,10 @@
+{
+  "name": "settings-screen",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node dev-server.mjs",
+    "test": "node --test settings.test.js",
+    "test:watch": "node dev-server.mjs --watch-tests"
+  }
+}
