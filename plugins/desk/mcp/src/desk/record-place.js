@@ -68,18 +68,17 @@ const lf = text => text.replaceAll("\r\n", "\n")
 
 // The directory travels with a card. One line on a shared shelf, or one
 // occurrence of a repeated log entry, needs a finer address than its file.
-// Moving a task updates the paths in its links, so they aren't part of the address.
+// Moving a task updates the paths in its log's links, so they aren't part of a log entry's address.
 function recordAddress(file, kind, part, occurrence) {
   const base = path.basename(file)
   const name = kind === "task" && base === "merged-task.md" ? "task.md" : base
-  return createHash("sha256").update(JSON.stringify([kind, name, withoutLinkPaths(lf(part)), occurrence])).digest("hex")
+  return createHash("sha256").update(JSON.stringify([kind, name, kind === "log" ? withoutLinkPaths(lf(part)) : lf(part), occurrence])).digest("hex")
 }
 
 /** How many entries in the log `whole` have the address of `entry`, itself included: the `occurrence` of one just appended. Two that differ only in where a link leads count as copies. */
 export function logOccurrence(whole, entry) {
   const [log, own] = [lf(whole), lf(entry)]
   const plain = withoutLinkPaths(own)
-  if (plain === own) return log.split(own).length - 1
   // Only entries from the same minute can be copies.
   const heading = own.slice(0, own.indexOf("\n", 1) + 1)
   let copies = 0

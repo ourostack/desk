@@ -230,6 +230,30 @@ test("an entry still leads to its chat after an archive updates its links, and e
   assert.deepEqual(chats(path.join(archived, "log.md")), before)
 })
 
+test("an entry from an unknown chat isn't credited to one whose text differs only by a path", async () => {
+  const { deskRoot, env, schedulePush } = await fixture()
+  await task_create({ deskRoot, input: card, env, schedulePush })
+  const now = new Date("2026-12-29T10:00:00Z"), unknown = { ...env, COPILOT_AGENT_SESSION_ID: undefined }
+  for (const [text, from] of [["See `travel/other`.", unknown], ["See .", env]]) {
+    const append = await prepareCardLog({ deskRoot, track: card.track, slug: card.slug, text, spawnGit: spawnSync, env: from, schedulePush, now })
+    append()
+  }
+  const file = path.join(path.dirname(cardFile(deskRoot)), "log.md")
+  const [first, second] = readFileSync(file, "utf8").split(/(?=\n## )/u).slice(1)
+  assert.equal(read(file, "log", first, logOccurrence(first, first)).status, "unknown")
+  assert.equal(read(file, "log", second, logOccurrence(first + second, second)).status, "known")
+})
+
+test("a lesson that replaces one with another path in it keeps its chat", async () => {
+  const options = await fixture()
+  const lesson = { scope: "personal", topic: "Building" }
+  await lesson_add({ ...options, input: { ...lesson, body: "Read `docs/a.md` before building." } })
+  const { path: rel } = await lesson_add({ ...options, input: { ...lesson, body: "Read `docs/b.md` before building." } })
+  const file = path.join(options.deskRoot, rel)
+  const line = readFileSync(file, "utf8").split(/\r?\n/u).find((text) => text.includes("docs/b.md"))
+  assert.equal(read(file, "lesson", line).status, "known")
+})
+
 test("a deferred log and a track take their places through local commits", async () => {
   const options = await fixture()
   const { deskRoot, env } = options
