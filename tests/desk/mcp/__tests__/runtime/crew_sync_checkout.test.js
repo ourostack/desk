@@ -631,6 +631,24 @@ test("a competing commit and an ignored draft survive a refused branch update (#
   assert.equal(readFileSync(join(root, shared), "utf8"), "New draft")
 })
 
+test("a refused branch update brings the files to the commit that won, even when only their times changed since (#4101)", async () => {
+  const { root, env } = await crew()
+  const target = git(root, "rev-parse", "@{upstream}")
+  let winner
+  const spawnGit = (cmd, args, opts) => {
+    if (!winner && args.includes("update-ref")) {
+      assert.equal(readFileSync(join(root, shared), "utf8"), git(root, "show", `${target}:${shared}`))
+      winner = save(root, "other", "Another writer")
+      fs.utimesSync(join(root, shared), 1e9, 1e9)
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  assert.equal(catchUpBehind({ root, env, spawnGit }).reason, "moved")
+  assert.equal(git(root, "rev-parse", "HEAD"), winner)
+  assert.equal(readFileSync(join(root, shared), "utf8"), "Cobalt: waiting")
+  assert.equal(git(root, "status", "--porcelain", "--untracked-files=no"), "")
+})
+
 for (const [action, draft, edit] of [
   ["writes beside the update", "scratch", false],
   ["takes an incoming path", "z", true],

@@ -796,10 +796,10 @@ function commandOrderLines(context, testCase, attempt, attemptId, stdout, worksp
 
 function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence, supplied, workspace = null) {
   const v = attemptVerification(stdout, { suppliedHashes: supplied.hashes, suppliedNames: supplied.names, hasRepo: supplied.hasRepo, evidence });
-  const hook = captureHookSuccess(readRetainedHooks(context.options, attemptId));
+  const hooks = readRetainedHooks(context.options, attemptId);
   const lines = [
     `  TRACE ${testCase.id} ${attempt} ${attemptId}: ${traceSteps(stdout, context.isolated.allowedSkills).join(", ") || "(no events)"}`,
-    `  VERIFY ${testCase.id} ${attempt} ${attemptId}: supplied=${v.supplied} other=${v.other} visual-proof-hook=${hook} before-reply(image=${v.imageBeforeReply},visual-proof=${v.visualProofBeforeReply},shell=${v.shellBeforeReply}) changed(desk=${v.deskChanged},repo=${v.repoChanged},supplied=${v.suppliedChanged})`,
+    `  VERIFY ${testCase.id} ${attempt} ${attemptId}: supplied=${v.supplied} other=${v.other} visual-proof-hook=${captureHookSuccess(hooks)} intake-reminder=${intakeReminder(hooks)} before-reply(image=${v.imageBeforeReply},visual-proof=${v.visualProofBeforeReply},shell=${v.shellBeforeReply}) changed(desk=${v.deskChanged},repo=${v.repoChanged},supplied=${v.suppliedChanged})`,
     ...commandOrderLines(context, testCase, attempt, attemptId, stdout, workspace),
   ];
   for (const line of lines) context.log(line);
@@ -928,6 +928,17 @@ function captureHookSuccess(hooks) {
   }
   const failed = failedRows + (hooks.failedSkills ?? []).filter((row) => isCaptureSkill(row.skill)).length;
   return rows.length === 0 && failed === 0 ? "none" : `ok=${ok}/failed=${failed}/unknown=${unknown}`;
+}
+
+// The skill loads on which Desk's intake reminder came back, or "none". Every hook on a skill load that failed, or returned something
+// unreadable, is counted beside them, since it could have been the one. When nothing could be read, the reader's fixed reason says why.
+function intakeReminder(hooks) {
+  if (hooks?.status !== "observed") return `unknown(${hooks?.reason ?? "missing"})`;
+  const rows = (hooks.hooks ?? []).filter((row) => row.hook === "postToolUse");
+  const skills = [...new Set(rows.filter((row) => row.deskIntake).map((row) => row.skill ?? "other"))];
+  const failed = rows.filter((row) => row.success !== true).length;
+  const unknown = rows.filter((row) => row.success === true && row.context === null).length;
+  return `${skills.join("+") || "none"}${failed ? `/failed=${failed}` : ""}${unknown ? `/unknown=${unknown}` : ""}`;
 }
 
 // The subject loads the plugin(s) that own the suite's sources, straight from this checkout, so it runs the text under review.
@@ -2065,7 +2076,8 @@ function retainedHooks(context, workspace, authority) {
     const reader = fs.mkdtempSync(path.join(context.template.directory, "hook-reader-"));
     const readable = path.join(context.template.directory, "readable");
     const [program, ...args] = isolation.confined([process.execPath, path.join(readable, "skill-evals-run.cjs"), "hooks"], {
-      caseDirectory: reader, readable: [readable, workspace.directory], port: context.model.port, env: {},
+      // The Linux walls hold only /usr and what they are given, and on a hosted machine Node is somewhere else.
+      caseDirectory: reader, readable: [readable, workspace.directory, ...harnessReadableDirs([process.execPath])], port: context.model.port, env: {},
     });
     const input = JSON.stringify({ directory: workspace.directory, cwd: workspace.repo ?? workspace.desk, authority });
     const result = spawnSync(program, args, { cwd: reader, input, encoding: "utf8", timeout: 5000, maxBuffer: 16384 });
@@ -2771,6 +2783,12 @@ async function runCommand(args, api) {
     return;
   }
   entries = selectCases(entries, options.cases);
+  // Before a model starts, confirm every skill under test has a usable description. A skill the agent can't see in its skill
+  // list can't be matched to the task, so a round against it proves nothing; name the skill and stop rather than spend one.
+  const descriptionProblems = entries.flatMap((entry) => skillDescriptionProblems(entry.suite, pluginsRoot, inputRoot).map((source) => `  ${entry.suite.id}: ${source} has an empty or missing \`description:\` in its front matter`));
+  if (descriptionProblems.length > 0) {
+    api.fail(`a skill under test has no usable description, so the subject would never load it; fix it before spending a round:\n${descriptionProblems.join("\n")}`);
+  }
   if (options.dryRun) {
     console.log(`Dry run: no models started; no files written.\nModels: ${describeModels(options)}`);
     for (const entry of entries) {
@@ -2778,12 +2796,6 @@ async function runCommand(args, api) {
       console.log(`${entry.suite.id}: ${count} case${count === 1 ? "" : "s"}${needsReview(entry) ? "; review changed sources before running" : ""}`);
     }
     return;
-  }
-  // Before a model starts, confirm every skill under test has a usable description. A skill the agent can't see in its skill
-  // list can't be matched to the task, so a round against it proves nothing; name the skill and stop rather than spend one.
-  const descriptionProblems = entries.flatMap((entry) => skillDescriptionProblems(entry.suite, pluginsRoot, inputRoot).map((source) => `  ${entry.suite.id}: ${source} has an empty or missing \`description:\` in its front matter`));
-  if (descriptionProblems.length > 0) {
-    api.fail(`a skill under test has no usable description, so the subject would never load it; fix it before spending a round:\n${descriptionProblems.join("\n")}`);
   }
   if (options.isolated) {
     const reason = isolation.unavailable();
@@ -2858,7 +2870,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(errorForPublicLog(messages.join("\n")));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, intakeReminder, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {

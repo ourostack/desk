@@ -1,0 +1,1 @@
+When an uncommitted file stops Desk from updating your checkout, `desk_status` now names that file in a new session too, and tells the agent to review it. It used to say only that the last pull failed and to retry, which couldn't work while the file was in the way. In a Crew workspace it gives the same advice, but may not know which file it was.

@@ -99,7 +99,7 @@ test("the final preflight Git reads catch a companion write after byte admission
   const f = await archiveFixture()
   let injected = false
   const spawnGit = (command,args,options) => {
-    if (!injected && args[2] === "diff" && !args.includes("--cached")) {
+    if (!injected && args[2] === "status") {
       const write = spawnSync(process.execPath,["-e",
         "require('node:fs').appendFileSync(process.argv[1], 'OUTSIDE_AFTER_HASH\\n')",f.file],{encoding:"utf8"})
       assert.equal(write.status,0,write.stderr)
