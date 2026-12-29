@@ -167,7 +167,7 @@ A brief gives the goal and why, acceptance evidence and real limits (time, permi
 
 Say how much checking the work needs:
 
-- **Ordinary:** targeted tests once, full suite once at the end; rerun only for changes, failures or unresolved concerns.
+- **Ordinary:** targeted tests once, full suite once at the end (both in CI on a shared machine, `git-hygiene`); rerun only for changes, failures or unresolved concerns.
 - **Migrations or hard-to-reproduce bugs:** name risks and check as needed.
 - **Visible work:** fresh reviewer, fixes, then another fresh reviewer; two look-and-wording rounds at most. Required checks, defect fixes and affected re-review still stand.
 
