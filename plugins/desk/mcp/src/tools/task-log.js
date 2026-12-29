@@ -15,7 +15,7 @@ import { publicationDeferred, withPublicationMode } from "../runtime/publication
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
 import { commitWaitingLogs } from "../runtime/append-lane.js"
-import { logHeader, otherTextState, recordLogEntry, rememberLogEntry } from "../runtime/log-entries.js"
+import { logHeader, otherTextState, recordLogEntry, rememberLogEntry, stagedOnlyState } from "../runtime/log-entries.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 
 // A call that is already deferred stays deferred, whatever `env` says.
@@ -52,7 +52,8 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
   // Desk's entries can't go out alone from a log whose rename is staged, so when that commit is refused the whole file is tried.
   if (publicationDeferred(env) && commitDeskLogLocally(root, rel, spawnGit, env)) return
   // This commits the whole file, so one that also holds somebody's draft, or may, stays as it is and the move refuses it.
-  if (otherTextState(root, rel, spawnGit) !== false) return
+  // The draft can be in the file or only in Git's index, where committing the file would replace it.
+  if (![otherTextState, stagedOnlyState].every((state) => state(root, rel, spawnGit) === false)) return
   inPublicationMode(env, () => stagePaths(root, [rel], spawnGit).ok && commitPaths(root, [rel], `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`, spawnGit))
 }
 
