@@ -489,15 +489,13 @@ function joinLog(sides) {
   // counts as met without the header, and the header stays. Anything else after a title is part of the entry, which is then added whole.
   const left = (part) => {
     const text = bare(part)
-    const titles = base === "" ? [text.search(/\n\n# Log: .*\n\nAppend-only.*$/u)].filter((end) => text.slice(0, end).includes("\n")) : []
-    for (const end of [text.length, ...titles]) {
-      const said = text.slice(0, end)
-      const at = gained.findIndex((entry) => entry === said || (base === "" && entry.startsWith(`${said}\n\n# Log: `)))
-      if (at === -1) continue
-      gained[at] = gained[at].slice(said.length + 2)
-      return text.slice(end + 2)
-    }
-    return part
+    const header = base === "" ? text.match(/^([^]*\n[^]*)\n\n(# Log: .*\n\nAppend-only.*)$/u) : null
+    // The same entry in `main` may have a second header under it too, which `main` keeps.
+    const whole = gained.findIndex((entry) => entry === text || (base === "" && entry.startsWith(`${text}\n\n# Log: `)))
+    const at = whole === -1 && header ? gained.indexOf(header[1]) : whole
+    if (at === -1) return part
+    gained[at] = gained[at].slice(text.length + 2)
+    return whole === -1 ? header[2] : ""
   }
   entriesOf(base).forEach(left)
   return { text: added.map(left).filter((part) => part !== "").reduce((all, part) => `${bare(all)}\n\n${withNewline(part.replace(/^[\r\n]+/u, ""))}`, text) }
@@ -657,9 +655,10 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       const texts = [base, main, mine].map((version) => (version ? git(["cat-file", "blob", version.sha]) : { status: 0, out: null }))
       const unread = texts.find((text) => text.status !== 0)
       if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
-      // The entries Desk took in from the old log must be in the one at the new place. Without them it isn't that log's next version: the session
-      // took them out, or the card only looks like the one that moved.
-      if (bring && base && !entriesOf(texts[0].out).every((part) => `\n${texts[2].out}`.includes(`\n${bare(part)}`))) return { clash: { ...clash, target: file } }
+      // The entries Desk took in from the old log must be in the one at the new place. Without them, or when it had none, nothing shows that this
+      // is that log's next version: the session took them out, or the card only looks like the one that moved.
+      const before = bring && base ? entriesOf(texts[0].out) : null
+      if (before && !(before.some((part) => part.startsWith("## ")) && before.every((part) => `\n${texts[2].out}`.includes(`\n${bare(part)}`)))) return { clash: { ...clash, target: file } }
       if (head) {
         const { lines, removed } = onlyOnBranch({ git, gitDir, spawnGit, top, file, onto, commit: from, head: base === head ? texts[0].out : git(["cat-file", "blob", head.sha]).out, main: texts[1].out, mine: texts[2].out })
         if (lines.length + removed.length > 0) return { clash: { ...clash, own: true, main: removed.join("\n"), mine: lines.join("\n") } }

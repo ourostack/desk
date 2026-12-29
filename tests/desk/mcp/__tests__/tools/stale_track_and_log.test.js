@@ -1432,6 +1432,36 @@ for (const [what, their, own, at = 3] of [
   assert.equal(await fs.readFile(path.join(mine, LOG), "utf8"), main(LOG))
 })
 
+for (const [what, their, own] of [
+  ["one more character", "Done", "Done."],
+  ["one character less", "Build 12", "Build 1"],
+  ["another quoted header", "Same\n\n# Log: track/other\n\nAppend-only.", "Same\n\n# Log: track/other\n\nAppend-only record."],
+]) test(`an entry that differs from another session's by ${what} is published as written`, async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(LOG, () => HEADER + entry(2, their) + entry(3, "Their later entry"))
+  await fs.writeFile(path.join(mine, LOG), HEADER + entry(2, own))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  for (const words of [entry(2, their), entry(2, own), entry(3, "Their later entry")]) assert.equal(count(main(LOG), words), 1, main(LOG))
+})
+
+test("a save is refused when the old log had no entries and the card moves to a log about something else", async () => {
+  const { mine, theirs, main } = await fixture({ log: "# Log\n" })
+  await theirs(LOG, (text) => text + "\nMore about this log.\n")
+  appendFileSync(path.join(mine, LOG), "\nMine.\n")
+  assert.equal((await saveFolder(mine, ["track"])).status, "committed")
+  const old = main(LOG)
+  await theirs(LOG, (text) => text + entry(4, "Late"))
+  await fs.mkdir(path.join(mine, "track/result"), { recursive: true })
+  await fs.rename(path.join(mine, "track/outcome/task.md"), path.join(mine, "track/result/task.md"))
+  await fs.unlink(path.join(mine, LOG))
+  await fs.writeFile(path.join(mine, OTHER), old + entry(5, "Something else"))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(main(LOG), /Late/u)
+  assert.throws(() => main(OTHER))
+})
+
 test("words after a quoted title stay under their own entry when both sessions start a log with the same words", async () => {
   const { mine, theirs, main } = await fixture({ log: null })
   await theirs(LOG, () => HEADER + entry(2, "Same words") + entry(3, "Their later entry"))
