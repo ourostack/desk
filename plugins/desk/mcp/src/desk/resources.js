@@ -225,7 +225,7 @@ function terminalOf(cell, disposition, details) {
 function openAlike(rows, identity) {
   const [, machine, where] = FOLDER.exec(canonicalIdentity(identity) ?? "") ?? []
   if (machine === undefined) return undefined
-  return rows.filter((row) => EMPTY.test(row.terminal)).map((row) => canonicalIdentity(row.identity)).find((other) => {
+  return rows.filter(needsFollowUp).map((row) => canonicalIdentity(row.identity)).find((other) => {
     const folder = FOLDER.exec(other ?? "")
     return folder !== null && folder[2] === where && firstLabel(folder[1]) === firstLabel(machine)
   })
@@ -260,7 +260,7 @@ export function applyResource(body, input, tool, taskRef) {
   const reminded = canonicalIdentity(identity) !== null
   if (!reminded && existing === undefined) notes.push(`Clean up ${JSON.stringify(identity)} without a reminder: Desk reminds only about ${KINDS} (this machine is \`${machineName(localHostname())}\`). It is recorded as you named it.`)
   const alike = existing === undefined ? openAlike(read.rows ?? [], identity) : undefined
-  if (alike !== undefined) notes.push(`Use ${alike} instead if it is the same machine as in ${identity}: both rows are now on this card, and each is due until it has its own disposition. Desk can't tell from the names.`)
+  if (alike !== undefined) notes.push(`Use ${alike} instead if it is the same machine as in ${identity}: both rows are now on this card, and each keeps its own reminder until it is settled. Desk can't tell from the names.`)
   if (disposition && terminal === disposition) notes.push(`Add \`details\` for ${identity}: how you checked it is gone, who took it over, or why it stays and what ends that. The row only says ${JSON.stringify(terminal)}.`)
   if (step !== undefined && reminded && !(readSteps(body).rows ?? []).some((row) => row.id === step)) notes.push(`Name a step on this card in \`step\` if one owns ${identity}: ${JSON.stringify(step)} isn't one, so its cleanup comes due only when the task ends.`)
   // A disposition may be the only permitted edit to an archived row. Keep the original identity and untouched cells.
@@ -318,7 +318,7 @@ const ACTIONS = {
 const REVIEW = "Check the recorded trigger, owner, evidence and active users. If it must stay, renew retained-with-trigger with a review_on date. A reminder does not authorize removal."
 const STALE = (where, evidence) => `stale row: ${where} is not on this machine. Check the path and Git registration on the owning host. Local evidence file: ${evidence}. Check other copies and record what survived or is missing in details. Use removed-and-absent only after confirming absence there. If confirmed elsewhere, renew retained-with-trigger with checkout_host and review_on.`
 const FOLDER_ACTION = (where, machine) => `on ${machine}: if ${shellQuote(where)} holds no unsaved work and nothing is using it, remove it; then record resource disposition removed-and-absent with the readback as details. If it must stay, record named transfer or retained-with-trigger instead`
-const FOLDER_STALE = (where) => `stale row: ${where} is gone from this machine, where it was recorded. Record resource disposition removed-and-absent with how you checked as details. If somebody moved it, record the new place as its own row first`
+const FOLDER_STALE = (where) => `stale row: ${where} is missing here, on the machine its row names. A drive that isn't connected looks the same. Record resource disposition removed-and-absent only once you know it was deleted, with how you checked as details. If somebody moved it, record the new place as its own row first`
 
 const needsFollowUp = (row) => EMPTY.test(row.terminal) || row.terminal.startsWith(PENDING) || RETAINED.test(row.terminal)
 
@@ -407,13 +407,14 @@ export function dueResources(body, { status, archived = false, truncated = false
     const stale = present === false
     if (stale && !why.length) why.push(`the ${folder === null ? "checkout" : "folder"} is missing here`)
     if (!why.length) continue
-    const evidence = stale ? evidenceStatus(row.evidence, cardDir, where) : undefined
+    const evidence = stale && folder === null ? evidenceStatus(row.evidence, cardDir, where) : undefined
     let action
     if (stale) action = folder === null ? STALE(where, evidence) : FOLDER_STALE(where)
-    else if (present === null && (folder === null || !elsewhere)) action = `Desk cannot verify this ${folder === null ? "checkout" : "folder"} here. Check the path, registration and evidence on the owning host before recording a disposition.`
+    else if (present === null && folder === null) action = "Desk cannot verify this checkout here. Check the path, registration and evidence on the owning host before recording a disposition."
+    else if (present === null && !elsewhere) action = `Desk can't tell whether ${where} is still a folder here. Look at it before recording a disposition.`
     else if (retained || row.terminal.startsWith(PENDING)) action = REVIEW
     else action = branch !== null ? ACTIONS.branch(where, branch[1]) : folder !== null ? FOLDER_ACTION(where, folder[1]) : ACTIONS.worktree(where)
-    due.push({ identity, why: why.join(" and "), action, stale, ...(stale && { evidence_status: evidence }), ...(retained && { retained: true }) })
+    due.push({ identity, why: why.join(" and "), action, stale, ...(evidence && { evidence_status: evidence }), ...(retained && { retained: true }) })
   }
   return due
 }

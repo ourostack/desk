@@ -835,10 +835,11 @@ test("machines that share a first name keep their own rows, and the agent is tol
   const west = "folder:build.west.example.com:/old"
   const one = add("", east)
   const two = add(one.body, west)
-  assert.deepEqual(two.notes, [`Use ${east} instead if it is the same machine as in ${west}: both rows are now on this card, and each is due until it has its own disposition. Desk can't tell from the names.`])
+  assert.deepEqual(two.notes, [`Use ${east} instead if it is the same machine as in ${west}: both rows are now on this card, and each keeps its own reminder until it is settled. Desk can't tell from the names.`])
+  for (const more of [{ details: "still copying" }, { disposition: "retained-with-trigger", details: "Sam's", review_on: "2027-01-04" }]) assert.equal(add(add("", east, more).body, west).notes.length, 1, "a row that still reminds is open")
   const cleared = add(two.body, east, { disposition: "removed-and-absent", details: "ls says no such file" })
   assert.deepEqual(cleared.notes, [], "a row already on the card needs no warning")
-  const due = (body, machine) => dueResources(body, { status: "done", exists: () => false, machine })
+  const due = (body, machine) => dueResources(body, { status: "done", exists: () => false, hostname: machine })
   assert.deepEqual(due(cleared.body, "build.west.example.com").map((row) => [row.identity, row.stale]), [[west, true]])
   assert.deepEqual(due(one.body, "build.west.example.com").map((row) => row.stale), [false])
   assert.match(due(one.body, "build.west.example.com")[0].action, /^on build\.east\.example\.com: /u)
@@ -877,8 +878,10 @@ test("only a folder's own machine can say it is gone, and a folder needs a machi
   assert.equal(applyResource(body, { identity: "folder:Mac-A.lan:/old", disposition: "removed-and-absent" }, "task_update", "t/c").created, false, "one machine, whatever home network named it")
   assert.equal(stale("mac-b"), false)
   const action = (hostname, exists, text = body) => dueResources(text, { status: "done", exists: () => exists, hostname })[0].action
-  assert.match(action("mac-a", false), /^stale row: \/old is gone from this machine/u)
-  assert.match(action("mac-a", null), /cannot verify this folder here/u)
+  assert.match(action("mac-a", false), /^stale row: \/old is missing here, on the machine its row names\..*only once you know it was deleted/u)
+  const [missing] = dueResources(body, { status: "processing", exists: () => false, hostname: "mac-a" })
+  assert.deepEqual([missing.why, missing.stale, missing.evidence_status], ["the folder is missing here", true, undefined], "session start's checkout advice leaves folders out")
+  assert.match(action("mac-a", null), /can't tell whether \/old is still a folder here/u)
   for (const [host, exists] of [["mac-a", true], ["mac-b", null]]) assert.match(action(host, exists), /^on mac-a: if '\/old' holds no unsaved work/u)
   const kept = applyResource(body, { identity: "folder:mac-a:/old", disposition: "retained-with-trigger", details: "Sam's", review_on: "2026-01-01" }, "task_update", "t/c").body
   assert.match(action("mac-a", true, kept), /renew|review/iu, "a folder somebody keeps is reviewed, not removed")
