@@ -381,20 +381,19 @@ async function ancestry(boundary, destination) {
   } }
 }
 
-// The row is edited as text, which would change every byte that isn't UTF-8, so such a card is refused before anything is written.
-async function assertTrackIsUtf8({ file }, git, deskRoot) {
+// The card is edited as text, which would change every byte that isn't UTF-8. Ask only once the archive is sure to update it: a card it leaves alone may hold any bytes.
+async function assertTrackIsUtf8(file, git, deskRoot) {
   const bytes = await fs.readFile(file)
   if (utf8Text(bytes) !== null) return
   const kept = Buffer.from(bytes.toString("utf8"))
   const line = bytes.subarray(0, bytes.findIndex((byte, at) => byte !== kept[at])).toString("latin1").split("\n").length
-  throw Object.assign(new Error(`task_archive: Save ${relative(deskRoot, file)} as UTF-8${git ? " and commit it" : ""}, then run it again: line ${line} has the first byte that isn't UTF-8, and updating the task's row would damage it; nothing was changed`), { code: "task_archive_the_track_card_is_not_utf_8" })
+  throw Object.assign(new Error(`task_archive: Save ${relative(deskRoot, file)} as UTF-8${git ? " and commit it" : ""}, then run it again: the archive can't update this card without damaging it while line ${line} has a byte that isn't UTF-8; nothing was changed`), { code: "task_archive_the_track_card_is_not_utf_8" })
 }
 
 export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveRoot, srcDir, archiveDir, srcFile, trackPlan, trackFile, slug, spawnGit, relocated = false }) {
   const snapshot = await tree(relocated ? archiveDir : srcDir)
   const fence = await ancestry(effectiveRoot, archiveDir)
   const git = await gitContext(effectiveRoot, spawnGit, deskRoot)
-  if (trackPlan) await assertTrackIsUtf8(trackPlan, git, deskRoot)
   let track = null
   let tracked = []
   let originals = new Map()
@@ -522,6 +521,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
           trackLeft = !mine && ((recorded !== null && !own) || (row === null && [written, ...staged()].every(text => archived(text) <= archived(before))))
           if (trackLeft) trackPlan = null
           else {
+            if (stat?.isFile()) await assertTrackIsUtf8(trackFile, git, deskRoot)
             const sha = cleanHash(git, trackFile, Buffer.from(after))
             const expected = stagedRelocation ? { ...held[0], sha } : held[0]
             // Allow only line-ending differences that Git also normalizes. Keep the actual bytes for the later disk checks.
@@ -544,6 +544,7 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
   if (trackPlan) {
     const stat = await fs.lstat(trackPlan.file, { bigint: true })
     if (!stat.isFile()) throw Object.assign(new Error("task_archive: Use a regular file, then run it again: a track link update requires a regular track card"), { code: "task_archive_a_track_link_update_requires" })
+    await assertTrackIsUtf8(trackPlan.file, git, deskRoot)
     track = { ...trackPlan, identity: identity(stat), mode: Number(stat.mode & 0o777n) }
   }
   if (git) {

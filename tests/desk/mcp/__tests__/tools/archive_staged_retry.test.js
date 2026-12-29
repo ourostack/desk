@@ -182,7 +182,7 @@ for (const [where, content] of [
 
   await assert.rejects(retry(f), error => {
     assert.equal(error.code, "task_archive_the_track_card_is_not_utf_8")
-    assert.match(error.message, new RegExp(`Save t/track\\.md as UTF-8 and commit it, then run it again: line ${content.split("\n").length + 1} `, "u"))
+    assert.match(error.message, new RegExp(`Save t/track\\.md as UTF-8 and commit it, then run it again: .* while line ${content.split("\n").length + 1} has a byte`, "u"))
     return true
   })
   assert.deepEqual(await fs.readFile(track), bytes)
@@ -205,7 +205,7 @@ test("a retry names a track card that stopped being UTF-8 after the move, and fi
 
   const pending = await retry(f)
   assert.equal(pending.status, "archive_pending")
-  assert.match(pending.publication.reason, /Save t\/track\.md as UTF-8 and commit it, then run it again: line 5 /u)
+  assert.match(pending.publication.reason, /Save t\/track\.md as UTF-8 and commit it, then run it again: .* while line 5 has a byte/u)
   assert.deepEqual(await fs.readFile(track), bytes)
   assert.equal(git(f.root, "ls-files", "-s"), index)
 
@@ -213,6 +213,40 @@ test("a retry names a track card that stopped being UTF-8 after the move, and fi
   git(f.root, "commit", "-q", "-m", "saved as UTF-8", "--", "t/track.md")
   assert.equal((await retry(f)).status, "archived")
   assert.equal(await fs.readFile(track, "utf8"), `${trackAfter}\nA café\n`)
+})
+
+for (const [stop, unstage] of [["staged", false], ["not staged", true]]) for (const saved of ["put back", "committed"])
+  test(`a retry names a track card that stopped being UTF-8 after its row was updated, with the move ${stop} and the card ${saved}`, async () => {
+    const f = await timedOutArchive({ trackContent: `${trackBefore}\nA café\n` })
+    if (unstage) git(f.root, "restore", "--staged", "--", "t")
+    const track = path.join(f.root, "t/track.md"), bytes = oddByte(trackAfter)
+    await fs.writeFile(track, bytes)
+    const index = git(f.root, "ls-files", "-s")
+
+    const pending = await retry(f)
+    assert.equal(pending.status, "archive_pending")
+    assert.match(pending.publication.reason, /Save t\/track\.md as UTF-8 and commit it, then run it again: .* while line 5 has a byte/u)
+    assert.deepEqual(await fs.readFile(track), bytes)
+    assert.equal(git(f.root, "ls-files", "-s"), index)
+    assert.equal(git(f.root, "rev-parse", "HEAD"), f.head)
+
+    await fs.writeFile(track, bytes.toString("latin1"))
+    if (saved === "committed") git(f.root, "commit", "-q", "-m", "saved as UTF-8", "--", "t/track.md")
+    assert.equal((await retry(f)).status, "archived")
+    assert.equal(await fs.readFile(track, "utf8"), `${trackAfter}\nA café\n`)
+    assert.equal(git(f.root, "diff", "HEAD", "--name-only"), "unrelated.txt")
+  })
+
+for (const committed of [true, false]) test(`a retry still finishes when it leaves a track card that isn't UTF-8 alone, with a row added since and ${committed ? "" : "not "}committed`, async () => {
+  const text = "\nSee [the job](mode-proof/task.md).\n"
+  const f = await timedOutArchive({ trackContent: oddByte(text) })
+  const track = path.join(f.root, "t/track.md"), bytes = oddByte(trackBefore + text)
+  await fs.writeFile(track, bytes)
+  if (committed) git(f.root, "commit", "-q", "-m", "someone adds a row", "--", "t/track.md")
+  const result = await retry(f)
+  assert.equal(result.status, "archived")
+  assert.deepEqual(await fs.readFile(track), bytes)
+  assert.ok(result.links.not_rewritten.some(miss => miss.file === "t/track.md"))
 })
 
 test("an archive with nothing to update in a track card that isn't UTF-8 leaves its bytes alone", async () => {
