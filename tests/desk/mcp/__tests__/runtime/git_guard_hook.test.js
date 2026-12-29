@@ -2223,6 +2223,19 @@ test("merging the base says nothing when the merge is kept, isn't one, or can't 
     assert.deepEqual(ask("git merge origin/main", reply).out, {}, label)
   }
 
+  // GitHub too slow to answer: the note can't say what the queue does, so it gives the check to run if the merge conflicts.
+  const slow = { status: null, signal: "SIGTERM", error: Object.assign(new Error("spawnSync gh ETIMEDOUT"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" }
+  for (const command of ["git merge origin/main", "git pull origin main"]) {
+    const { out, calls } = ask(command, slow)
+    const note = noteOf(out, command)
+    assert.equal(calls.length, 1, command)
+    assert.match(note, /^If this merge conflicts, look up how the merge queue merges before you settle anything\./u)
+    assert.match(note, /\ngh api graphql --hostname github\.com -f owner=acme -f repo=app -f base=main -f query='query\(/u)
+    assert.match(note, /says REBASE, follow desk:git-hygiene/u)
+    assert.doesNotMatch(note, /acme\/app#7|force-with-lease/u, "claims nothing it doesn't know")
+  }
+  assert.deepEqual(ask("git merge --squash origin/main", slow).out, {})
+
   // A failed lookup leaves the guard's other notes alone.
   assert.match(noteOf(ask("git merge origin/main && gh run watch 1", "<html>").out), /--interval 120/u)
 
