@@ -456,6 +456,8 @@ export function formatBootText(result) {
   for (const line of pendingSummaries) lines.push(`- ${line}`)
   for (const line of pendingRest) lines.push(line.startsWith("auth: ") ? `- warning: ${line.slice("auth: ".length)}` : `- pending (not finished in time, carry it): ${line}`)
   lines.push(...notesLines(result.notes))
+  if (result.check_waiting_logs) lines.push("A log needed attention at startup. Call desk_ready to check it before you edit the log.")
+  for (const conflict of result.desk_log_conflicts ?? []) lines.push(`- ${conflict.status === "unknown" ? "Log check unavailable" : "Waiting log"}: ${conflict.reason}`)
   // A save is not done until it is on main: any still waiting in a publication pull request past ten minutes gets its own heading.
   if ((result.unmerged_saves ?? []).length === 0 && result.unmerged_warnings) lines.push("", "## Unmerged saves", "", `- ${result.unmerged_warnings}`)
   else if (result.unmerged_warnings) lines.push("", `- ${result.unmerged_warnings}`)
