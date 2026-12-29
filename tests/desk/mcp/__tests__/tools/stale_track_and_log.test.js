@@ -955,6 +955,58 @@ for (const [what, change, card] of [
   assert.doesNotMatch(main(LOG), /Own entry/u)
 })
 
+const OTHER = "track/result/log.md"
+for (const lines of [1, 60]) for (const [what, own, prepare, to] of [
+  ["where main has another session's log", "Own entry", async ({ mine, theirs }) => {
+    await theirs(OTHER, () => HEADER + entry(5, "Another session's entry"))
+    git(mine, "pull", "-q", "--no-rebase", "origin", "main")
+  }, OTHER],
+  ["and its words repeat an entry main has", "Seed entry", async () => {}, OTHER],
+  ["under another file name", "Own entry", async () => {}, "track/result/history.md"],
+]) test(`a branch's own log text is shown when the log moves ${what} and the session adds ${lines} lines`, async () => {
+  const shared = await fixture()
+  const { mine, main } = shared
+  await commitOwn(mine, LOG, (text) => text + entry(2, own))
+  await prepare(shared)
+  await fs.mkdir(path.join(mine, "track/result"), { recursive: true })
+  const more = entry(4, Array.from({ length: lines }, (_, i) => `Line ${i} of what this session wrote down.`).join("\n"))
+  const there = existsSync(path.join(mine, to)) ? await fs.readFile(path.join(mine, to), "utf8") : ""
+  await fs.writeFile(path.join(mine, to), there + (await fs.readFile(path.join(mine, LOG), "utf8")) + more)
+  await fs.rm(path.join(mine, LOG))
+  const before = main(LOG)
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, new RegExp(`This branch added .*${own}`, "u"))
+  assert.equal(main(LOG), before)
+})
+
+for (const line of ["", "Child session: child-0001\n\n"]) test(`a log this branch had edited can be deleted beside a new log for another task${line && " with the same child session"}`, async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(2, `${line}Own entry`))
+  await fs.rm(path.join(mine, LOG))
+  await fs.mkdir(path.join(mine, "track/next"))
+  await fs.writeFile(path.join(mine, "track/next/log.md"), HEADER + entry(3, `${line}Other work`))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.throws(() => main(LOG))
+  assert.match(main("track/next/log.md"), /Other work/u)
+})
+
+test("the note on a joined log claims nothing of this branch's for text it took in from main", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(OTHER, () => HEADER + entry(1, "Their first entry"))
+  await fs.writeFile(path.join(mine, PLAN), "Own plan\n")
+  git(mine, "add", PLAN)
+  git(mine, "commit", "-qm", "Own plan", "--", PLAN)
+  git(mine, "pull", "-q", "--no-rebase", "origin", "main")
+  await theirs(LOG, () => HEADER + entry(2, "Their later entry"))
+  taskMoves(mine)
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(answer.merge_note, "Read track/result/log.md again before you edit it: it now also holds the entries main had in track/outcome/log.md.")
+  assert.match(main(OTHER), /Their first entry[\s\S]*Their later entry/u)
+})
+
 test("a save publishes nothing when Git can't read whether a removed log's own text is in its new place", async () => {
   const { mine, main } = await fixture()
   await commitOwn(mine, LOG, (text) => text + entry(2, "Own entry"))

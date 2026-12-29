@@ -171,10 +171,49 @@ function lineCounts(text) {
   return counts
 }
 
-// The lines `head` has and `main` doesn't that are still in `text`. A heading says nothing: every log has the same ones.
-function ownStillIn(text, head, main) {
-  const [published, here] = [main, text].map(lineCounts)
-  return [...lineCounts(head).keys()].filter((line) => !isHeading(line) && !published.has(line) && here.has(line))
+// Each line of a text that says something about whose text it is, also as `at`, under the heading it stands under: a dated entry can repeat an earlier one's words.
+// Every log or track card has the others.
+function tellingLines(text) {
+  let heading = ""
+  return text.split(/\r?\n/u).flatMap((line) => {
+    if (isHeading(line)) heading = line
+    return isHeading(line) || /^(?:Child session|schema_version|status|created|updated): |^[\s|:*_-]*$/u.test(line) ? [] : [{ line, at: `${heading}\n${line}` }]
+  })
+}
+
+// The lines of `head` that `published` doesn't have, or has only under another heading, and, with `text`, that are in it too.
+function ownLines(head, published, text) {
+  const [there, here] = [published, text ?? head].map((side) => new Set(tellingLines(side).flatMap(({ line, at }) => [line, at])))
+  const own = tellingLines(head).filter((entry) => [entry.line, entry.at].some((key) => !there.has(key) && here.has(key)))
+  return [...new Set(own.map(({ line }) => line))]
+}
+
+/**
+ * Where a save that takes `file` out would still publish what this branch wrote in it: `{ target, own }`, `{}` when nowhere, or `{ failed }`, and `cut` when the
+ * branch had taken lines out of it. Git sees no move once much was added or cut, so every file the save publishes is looked at, whatever its name.
+ */
+function ownTextElsewhere({ git, file, head, main, entries, theirs, full }) {
+  const read = (...versions) => versions.map((version) => (version ? git(["cat-file", "blob", version.sha]) : { status: 0, out: "" }))
+  const unread = (answers) => answers.find((answer) => answer.status !== 0)
+  const failed = (answer) => ({ failed: `Git could not read ${file}: ${answer.said}` })
+  const both = read(head, main)
+  if (unread(both)) return failed(unread(both))
+  const [mine, published] = both.map((answer) => answer.out)
+  const own = ownLines(mine, published)
+  const cut = ownLines(published, mine).length > 0
+  if (own.length === 0) return { cut }
+  // Git searches what is staged, so nothing but a file with one of the lines is read here, and no picture or video is.
+  const found = git(["--literal-pathspecs", "grep", "--cached", "-I", "-l", "-z", "-F", "--full-name", "-f", "-", "--", ...full], Buffer.from(own.map((line) => `${line}\n`).join(""), "latin1"))
+  if (found.status !== 0 && found.status !== 1) return failed(found)
+  for (const target of Buffer.from(found.out, "latin1").toString("utf8").split("\0")) {
+    const entry = entries.get(target)
+    if (!entry || entry.sha === theirs.get(target)?.sha) continue
+    const texts = read(entry, theirs.get(target))
+    if (unread(texts)) return failed(unread(texts))
+    const still = ownLines(mine, `${published}\n${texts[1].out}`, texts[0].out)
+    if (still.length > 0) return { target, own: still, cut }
+  }
+  return { cut }
 }
 
 const isHeading = (line) => /^#{1,6} /u.test(line)
@@ -506,7 +545,7 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
   const taken = new Map()
   const brought = []
   // The files this save takes out of their place here, and those as the default branch had them when this branch last took it in.
-  const gone = [...theirs.keys()].filter((file) => NEWER_TEXT_FILE.test(file) && held.has(file) && !entries.has(file) && !moved.has(file) && !found.includes(file))
+  const gone = [...theirs.keys()].filter((file) => NEWER_TEXT_FILE.test(file) && held.has(file) && !entries.has(file) && !found.includes(file))
   const shared = gone.length === 0 ? null : filesAt(spawnGit, top, git(["merge-base", "HEAD", onto]).out.trim(), gone)
   try {
     for (const [file, main] of theirs) {
@@ -514,16 +553,12 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       // Removing what this branch had of it removes nobody's newer text, whatever the branch then committed to it.
       const head = held.get(file)
       if (gone.includes(file) && shared?.get(file)?.sha === main.sha) {
-        // Git sees no move once much was added or cut, so any of the branch's own text that this save has in a new place is looked for there.
-        const places = head.sha === main.sha ? [] : [...entries.keys()].filter((name) => path.posix.basename(name) === path.posix.basename(file) && !theirs.has(name))
-        for (const target of places) {
-          const texts = [entries.get(target), head, main].map(({ sha }) => git(["cat-file", "blob", sha]))
-          const unread = texts.find((text) => text.status !== 0)
-          if (unread) return { failed: `Git could not read ${file}: ${unread.said}` }
-          const own = ownStillIn(...texts.map((text) => text.out))
-          if (own.length > 0) return { clash: { file, target, known: true, own: true, main: "", mine: own.join("\n") } }
-        }
-        continue
+        const elsewhere = head.sha === main.sha ? {} : ownTextElsewhere({ git, file, head, main, entries, theirs, full })
+        if (elsewhere.failed) return elsewhere
+        const { target, own, cut } = elsewhere
+        if (target && !moved.has(file)) return { clash: { file, target, known: true, own: true, main: "", mine: own.join("\n") } }
+        // Git takes two short logs for one that moved when they share a few lines. Nothing of this branch's is in the new one, so the old one was only deleted.
+        if (!moved.has(file) || (head.sha !== main.sha && !target && !cut)) continue
       }
       let target = entries.has(file) ? file : moved.get(file)
       let mine = entries.get(target)
@@ -574,8 +609,10 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       if (sha === "") return { failed: `Git could not store ${target}: ${stored.said}` }
       next.set(target, { mode: mine.mode, sha })
       taken.set(target, [file, target])
-      // What this branch had committed at the new place is published here for the first time.
-      const committed = Boolean(bring?.had) && ownStillIn(texts[2].out, git(["cat-file", "blob", bring.had.sha]).out, "").length > 0
+      // Whether something this branch had committed at the new place is published here for the first time. What it took in from the default branch isn't.
+      const textIn = (commit) => git(["cat-file", "blob", `${commit}:${bring.home}`]).out
+      const known = bring?.had && [texts[1].out, textIn(onto), textIn(git(["merge-base", "HEAD", onto]).out.trim())].join("\n")
+      const committed = Boolean(bring?.had) && ownLines(textIn("HEAD"), known, texts[2].out).length > 0
       if (bring && (sha !== mine.sha || committed)) brought.push({ home: bring.home, file, committed })
       else if (sha !== mine.sha) joined.push(target)
     }
