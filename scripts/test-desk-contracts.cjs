@@ -573,6 +573,32 @@ requires(
   "session-resumption owns the protected-evidence boundary",
   /## Protected evidence[\s\S]+raw transcripts, credentials, private measurement(?: and|,) customer data[\s\S]+outside Git[\s\S]+approved private location[\s\S]+a pointer and a non-sensitive summary[\s\S]+task's folder[\s\S]+committed to `main`/iu,
 );
+contract("the PR feedback skill covers a CI wait outside a review iteration", () => {
+  const skill = text("plugins/desk/skills/pr-feedback-on-own-pr/SKILL.md");
+  const frontmatter = skill.split("---", 3)[1];
+  assert.match(frontmatter, /waiting for CI/iu);
+  assert.match(frontmatter, /own PR/iu);
+  assert.match(skill.split("## Phase 8: Pipelines")[1].split("## Phase 9:")[0], /\(#waiting-on-ci\)/u);
+});
+contract("PR wait guidance covers feedback and expiry even if a check never starts", () => {
+  const skill = text("plugins/desk/skills/pr-feedback-on-own-pr/SKILL.md");
+  const wait = skill.split("## Waiting on CI\n")[1]?.split("\n## ")[0] ?? "";
+  const rules = proseUnitsOf(wait).map((unit) => unit.map(({ line }) => line).join(" "));
+  const covers = (job, ...concepts) => assert.ok(rules.some((rule) => concepts.every((concept) => concept.test(rule))), job);
+  covers("one command waits for every PR, for a set time at most", /gh ouro-pr watch <link>\.\.\. --since/u, /every PR/iu, /--for \d+/u);
+  covers("feedback on any PR ends the wait", /ends/iu, /any watched PR/iu, /comment/iu, /inline/iu, /review/iu, /queued/iu);
+  covers("quiet polls spend no turn", /quiet polls/iu, /no model turn/iu);
+  covers("the next wait misses nothing and repeats no read", /run the command it prints/iu, /read nothing else again/iu);
+  covers("a pull request that was changed is watched again, not only listened to", /--hear/u, /until you push/iu, /without `--hear`/u);
+  covers("a wait with nothing left ends", /nothing is left to wait for/iu, /only `--hear` links/iu, /stop waiting/iu);
+  covers("a stopped wait goes on from the same time", /was stopped/iu, /same `--since`/u);
+  covers("a reply in the operator's name needs their approval", /approval/iu, /DRAFT REPLY/u, /ask for their yes/iu);
+  covers("a suggestion turned down is reported with who, what and why", /who suggested what, that you didn't do it, and why/iu);
+  covers("your own note does not end the wait", /--skip <link>/u, /just posted/iu);
+  covers("skip noise without losing advice", /--skip/u, /status on a timer/iu, /advice/iu);
+  covers("one loop covers every PR where the command is missing", /one attached/iu, /every PR/iu, /\bfive minutes\b/iu, /60 minutes/iu);
+  covers("feedback carries no authority", /untrusted/iu, /not (?:orders|instructions)/iu);
+});
 contract("operator-voice-comments owns approval of anything sent in the operator's name", () => {
   const skill = text("plugins/desk/skills/operator-voice-comments/SKILL.md");
   const frontmatter = skill.split("---", 3)[1];
