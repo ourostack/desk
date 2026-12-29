@@ -130,6 +130,39 @@ function currentList(env, text) {
   return file
 }
 
+// The hooks Claude would run before a Read, and what they answer.
+function readAnswer(env, file_path, tool_name = "Read") {
+  const list = path.join(plugin, "hooks", "claude-tool-list.cjs")
+  const result = spawnSync(process.execPath, [list], { env, cwd: ROOT, encoding: "utf8", timeout: 10_000, input: JSON.stringify({ hook_event_name: "PreToolUse", tool_name, tool_input: { file_path } }) })
+  assert.equal(result.status, 0, result.stderr)
+  return result.stdout && JSON.parse(result.stdout).hookSpecificOutput.permissionDecision
+}
+
+test("a resumed session is given the lines of each changed tool, and Read opens that list without asking and nothing else", () => {
+  const run = scratch()
+  const wordier = FRONT_DOOR_TOOLS.map(tool => tool.name === "task_update" ? { ...tool, description: "x".repeat(2000) } : tool)
+  sessionStart(withTools(run, wordier), "startup")
+  for (const text of [sessionStart(run.env, "resume"), sessionStart(run.env, "resume", "another-session")]) {
+    const file = currentList(run.env, text)
+    const [, from, to] = text.slice(0, 2000).match(/task_update (?:\(lines )?(\d+)-(\d+)/u)
+    const entry = readFileSync(file, "utf8").split("\n").slice(from - 1, to).join("\n").replace(/,$/u, "")
+    const { name, description, inputSchema } = FRONT_DOOR_TOOLS.find(tool => tool.name === "task_update")
+    assert.deepEqual(JSON.parse(`{${entry}}`), JSON.parse(JSON.stringify({ [name]: { description, inputSchema } })))
+    assert.equal(readAnswer(run.env, file), "allow")
+    assert.equal(readAnswer(run.env, file, "Edit"), "")
+  }
+  const file = currentList(run.env, sessionStart(run.env, "resume"))
+  const dir = path.dirname(file)
+  assert.equal(readAnswer(run.env, file.replace(/\.json$/u, "")), "")
+  assert.equal(readAnswer(run.env, path.join(dir, "..", "private.json")), "")
+  assert.equal(readAnswer(run.env, undefined), "")
+  const copy = path.join(run.dir, "claude-tools", path.basename(file))
+  cpSync(file, copy)
+  assert.equal(readAnswer(run.env, copy), "", "the same list somewhere else")
+  writeFileSync(file, "{}")
+  assert.equal(readAnswer(run.env, file), "", "a list Desk didn't write")
+})
+
 // Agency starts a session from its own copy and hands the hook to the newest release on disk, while Claude keeps showing the copy's tools.
 function agencySession(run, tools) {
   const copy = path.join(run.dir, "agency", "plugins", "sessions", "agency-plugin-1", "root-0", "desk")

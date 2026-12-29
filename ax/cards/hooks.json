@@ -340,6 +340,20 @@
       ]
     },
     {
+      "id": "hook:desk claude PreToolUse claude-tool-list.cjs",
+      "group": "desk-tool-call-hooks",
+      "when": "A resumed Claude Code session reads Desk's current tool list, which session start pointed it to: lets Read open that list without asking",
+      "effect": "read",
+      "errors": [
+        {
+          "code": "not-desk-list",
+          "means": "The path isn't one of the lists Desk wrote, or its text was changed, so the hook says nothing and Claude asks as usual.",
+          "fix": "Read the exact path the latest session start gave, or resume again for a fresh one."
+        }
+      ],
+      "uses": []
+    },
+    {
       "id": "hook:desk claude PreToolUse claude-durable-files.cjs",
       "group": "desk-tool-call-hooks",
       "when": "Before Claude Code writes a durable draft to a session, plan or memory folder, or writes a Playwright script on macOS: gives shared-desk or browser HOME guidance",
