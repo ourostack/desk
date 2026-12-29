@@ -500,7 +500,7 @@ test("a sparse replay still delivers when the touched paths cannot be read, and 
 
   const second = await mkDiverged()
   const noPatternFile = intercept((args) => args.includes("--git-path"), () => ({ status: 128, stdout: "", stderr: "fatal: not a git repository\n" }))
-  assert.deepEqual(deliver({ root: second.desk, spawnGit: noPatternFile }), { state: "failed", reason: "replay_failed", error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file", delivered: [], skipped: [] })
+  assert.deepEqual(deliver({ root: second.desk, spawnGit: noPatternFile }), { state: "failed", reason: "replay_failed", error: "git rev-parse exited 128: not a git repository", delivered: [], skipped: [] })
   const noReadTree = intercept((args) => args.includes("read-tree"), () => ({ status: 128, stdout: "", stderr: "fatal: no space left on device\n" }))
   assert.deepEqual(deliver({ root: second.desk, spawnGit: noReadTree }), { state: "failed", reason: "replay_failed", error: "git read-tree exited 128: no space left on device", delivered: [], skipped: [] })
 })

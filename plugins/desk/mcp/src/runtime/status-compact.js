@@ -132,7 +132,7 @@ function notesFor(payload) {
       const attempt = sync.retry_state === "trying" ? "A recorded retry is still running."
         : sync.retry_state === "stopped" ? "The last recorded attempt stopped; other attempts may not be recorded."
           : "Whether another attempt is running is unknown."
-      notes.push(`${sync.error ? `${sync.error}. ` : ""}${attempt} Desk retries on the next write or session sync; call desk_status to check again.`)
+      notes.push(`${sync.error ? `${sync.error.replace(/[.]+$/u, "")}. ` : ""}${attempt} Desk retries on the next write or session sync; call desk_status to check again.`)
     }
     const alsoHeldBack = alsoHeldBackWords(sync.checkout)
     if (alsoHeldBack && !sync.checkout_warning) notes.push(alsoHeldBack)

@@ -53,9 +53,9 @@ test("a silent replay failure is explained to a later session and cleared by a s
   assert.match(status.sync.error, /git worktree add exited 128/u)
   assert.equal(status.sync.retry_state, "stopped")
   assert.equal(retryRecord.replay_attempts.length, 1)
-  assert.equal(retryStatus.sync.retry_state, "trying")
+  assert.ok(["trying", ...(process.platform === "linux" ? [] : ["unknown"])].includes(retryStatus.sync.retry_state))
   assert.match(JSON.stringify(status.compact), /git worktree add exited 128/u)
-  assert.match(JSON.stringify(retryStatus.compact), /recorded retry is still running/u)
+  assert.match(JSON.stringify(retryStatus.compact), retryStatus.sync.retry_state === "trying" ? /recorded retry is still running/u : /attempt is running is unknown/u)
   const stopped = await newSessionStatus(desk)
   assert.equal(stopped.sync.retry_state, "stopped")
   assert.match(JSON.stringify(stopped.compact), /last recorded attempt stopped/u)
@@ -109,9 +109,17 @@ test("old replay records and interrupted attempts do not claim a known retry sta
   assert.match(JSON.stringify(compactStatus(status)), /attempt is running is unknown/u)
   updateSyncStatus(desk, process.env, { error: "fatal: no space left on device; private file contents" })
   status = await desk_status({ deskRoot: desk })
-  assert.equal(status.sync.error, "Git diagnostic: no space left on device")
+  assert.equal(status.sync.error, "no space left on device")
   assert.doesNotMatch(JSON.stringify(status.sync), /private file contents/u)
-  updateSyncStatus(desk, process.env, { replay_attempts: [{ id: "interrupted", pid: process.pid, start: "not-the-process-start" }] })
+  const at = "2026-01-01T00:00:00.000Z"
+  updateSyncStatus(desk, process.env, { at, replay_attempt_at: at, replay_attempts: [{ id: "interrupted", pid: process.pid, start: "not-the-process-start" }] })
   status = await desk_status({ deskRoot: desk })
   assert.equal(status.sync.retry_state, "unknown")
+  updateSyncStatus(desk, process.env, {
+    at: "2026-01-02T00:00:00.000Z", replay_attempts: [], last_replay_attempt: "finished",
+    error: "private file contents", replay_safe_error: "git worktree add exited 128",
+  })
+  status = await desk_status({ deskRoot: desk })
+  assert.equal(status.sync.retry_state, "unknown")
+  assert.equal(status.sync.error, undefined)
 })

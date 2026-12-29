@@ -951,7 +951,9 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
     "-c", `core.hooksPath=${paths.hooks}`, "-c", "core.fsmonitor=false",
     "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args,
   ], timeout, { ...view, GIT_COMMITTER_DATE: date, ...env }, input)
-  const patternFile = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"]).stdout.trim()
+  const patternPath = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"])
+  if (patternPath.status !== 0 || patternPath.error || patternPath.signal) return { error: scrubGitFailureDetail({ command: "git rev-parse", ...replayFailureOf(patternPath) }) }
+  const patternFile = patternPath.stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
   // A pattern no file matches keeps the list from ever being empty, which some Git versions refuse.

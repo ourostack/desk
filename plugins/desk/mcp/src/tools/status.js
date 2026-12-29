@@ -74,7 +74,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       ...(recorded.reason === "replay_failed" ? {
         ...(recorded.replay_safe_error === recorded.error && typeof recorded.error === "string" && recorded.error.trim() !== ""
           ? { error: scrubPublicGitText(recorded.error) }
-          : replayDiagnostic(recorded.error) ? { error: `Git diagnostic: ${replayDiagnostic(recorded.error)}` } : {}),
+          : replayDiagnostic(recorded.error) ? { error: replayDiagnostic(recorded.error) } : {}),
         retry_state: await replayRetryState(recorded),
       } : {}),
       ...(recorded.reason === "publication_blocked" || recorded.reason === "admission_blocked"
