@@ -365,8 +365,11 @@ export async function checkPrereqs({ gh = ghRunner(), jq = commandRunner("jq"), 
 
 const MAX_CARD_BYTES = 64 * 1024
 const UNPUSHED_BUDGET_MS = 10_000
-// How much longer it may take once everything else is ready, so a remote that never answers doesn't hold up the report.
+// How much longer it may take once everything else is ready, so a remote that never answers doesn't hold up the report. The Claude Code
+// hook gives boot 7 seconds and leaves it to finish in the background after that, so this wait must not be what makes boot miss them.
 const UNPUSHED_LAST_WAIT_MS = 1500
+const HOOK_WAIT_MS = 7000
+export const unpushedLastWait = (elapsedMs) => elapsedMs >= HOOK_WAIT_MS ? UNPUSHED_LAST_WAIT_MS : Math.max(0, Math.min(UNPUSHED_LAST_WAIT_MS, HOOK_WAIT_MS - 500 - elapsedMs))
 const VALID_STATUSES = new Set(LIFECYCLE_STATES)
 const TERMINAL_STATUSES = new Set(TERMINAL_STATES)
 const REQUIRED_TEXT_FIELDS = ["title", "status", "created", "updated", "track"]
@@ -1514,7 +1517,8 @@ export async function bootOnce({
 } = {}) {
   const gh = ghArg ?? ghRunner({ env })
   const ghAuth = ghAuthArg ?? (ghArg ?? commandRunner("gh", { env }))
-  const deadline = now() + budgetMs
+  const startedAt = now()
+  const deadline = startedAt + budgetMs
   const host = { ...probeHost({ env, now, cwd: () => cwd }), agent: detectAgentHost(env) }
 
   const degraded = []
@@ -1816,7 +1820,7 @@ export async function bootOnce({
   const pluginUpdate = headless ? null : (() => { try { return pluginUpdateFn({ env, pluginRoot, agentHost: host.agent, homeDir, skip: staleFinding === null ? [] : ["desk"] }) ?? null } catch { return null } })()
   const otherWork = await others
   const releaseFinding = await releaseAlert
-  const lastWait = setTimeout(() => unpushedStop.abort(), UNPUSHED_LAST_WAIT_MS)
+  const lastWait = setTimeout(() => unpushedStop.abort(), unpushedLastWait(now() - startedAt))
   const unpushedFound = await unpushed
   clearTimeout(lastWait)
   const status = healthWord(degraded)
