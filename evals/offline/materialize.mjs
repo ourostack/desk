@@ -71,6 +71,7 @@ export async function materializeFixture({ manifest, fixtureId, sourceRoot, root
     const traceInit = phase === "init";
     const started = performance.now();
     try {
+      // Keep raw Trace2 out of stderr, which execFileSync includes in nonzero-exit messages.
       return childProcess.execFileSync("git", ["-C", actorRoot, "-c", "core.hooksPath=/dev/null", ...args], {
         env: traceInit ? { ...gitEnvironment, GIT_TRACE2_EVENT: "3" } : gitEnvironment,
         encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024,

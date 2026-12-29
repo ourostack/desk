@@ -101,6 +101,7 @@ const repairCi = f => {
 };
 
 test("an interrupted seed remains visible without contaminating the next case", async t => {
+  seeds.delete("retry-policy-v1");
   const failure = Object.assign(new Error("spawnSync git ETIMEDOUT"), { code: "ETIMEDOUT" });
   const execute = childProcess.execFileSync;
   let interruptedRoot;
