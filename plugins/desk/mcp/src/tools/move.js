@@ -916,6 +916,10 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
       throw Object.assign(new Error(
         `task_update: Check the track and slug, then try again: the task to merge into doesn't exist at ${shownRelPath(deskRoot, await target([toTrack, intoTask]))}`), { code: "task_update_move_the_task_to_merge_into" })
     }
+    // Through a link, the merge would rename the kept task's own card and leave no task.
+    if (await fs.realpath(srcFile) === await fs.realpath(await target([toTrack, intoTask, "task.md"]))) {
+      throw Object.assign(new Error(`task_update: Name a different task in \`into_task\`: ${shownRelPath(deskRoot, srcDir)} links to that task's own card, so it would be merged into itself. Nothing was moved`), { code: "task_update_move_a_task_cannot_be_merged" })
+    }
     const keeper = await readMarkdown(await target([toTrack, intoTask, "task.md"]))
     if (!TERMINAL_STATUSES.has(srcCard.data.status) && TERMINAL_STATUSES.has(keeper.data.status)) {
       mergeNote = `Use task_update to reopen the task you merged into if work is left. It is ${keeper.data.status} and the task merged into it was still live, so nothing on the active list carries that work now.`
@@ -942,6 +946,13 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
       : await folderLinkWouldChange(srcDir, srcDir, destDir) ? `The link would no longer lead to the same folder from ${shownRelPath(deskRoot, destDir)}` : null
     if (reason !== null) {
       throw Object.assign(new Error(`task_update: Use a real folder instead of the symlink at ${shownRelPath(deskRoot, srcDir)}: replace the link with the folder it leads to, then move again. ${reason}. Nothing was moved`), { code: "task_update_move_linked_task_folder" })
+    }
+  }
+  if (isGitRepository(effectiveRoot, spawnGit)) {
+    // Git can't hold files behind a link either: it would drop the link from its index to add them.
+    for (let parent = path.dirname(destDir); parent !== effectiveRoot; parent = path.dirname(parent)) {
+      if (!lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) continue
+      throw Object.assign(new Error(`task_update: Use a real folder instead of the symlink at ${shownRelPath(deskRoot, parent)}: replace the link with the folder it leads to, then move again. Nothing can be moved into a linked folder on a Git desk. Nothing was moved`), { code: "task_update_move_into_linked_folder" })
     }
   }
   if (await cardLinkWouldChange(srcDir, srcFile, destDir)) {

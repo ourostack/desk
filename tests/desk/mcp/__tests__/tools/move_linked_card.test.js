@@ -157,6 +157,19 @@ for (const git of [true, false]) {
     })
   }
 
+  test(`task_update refuses to merge a linked task folder into the task it leads to (${desk})`, async () => {
+    const f = await linkedFolder({ git, kept: "t/kept", link: (root) => path.join(root, "t", "kept") })
+    await assertRefused({ ...f, git, code: "task_update_move_a_task_cannot_be_merged", run: () => move(f, { into_task: "kept" }) })
+  })
+
+  test(`task_update ${git ? "refuses to merge" : "merges"} a task into one whose folder is a link (${desk})`, async () => {
+    const f = await linkedFolder({ git, link: () => "../kept" })
+    const run = () => moveTask({ deskRoot: f.root, input: { track: "t", slug: "keeper", into_task: "job" }, schedulePush: () => {} })
+    if (git) return assertRefused({ ...f, git, code: "task_update_move_into_linked_folder", run })
+    const { to } = await run()
+    assert.equal((await readFront(path.join(f.root, to, "merged-task.md"))).data.merged_into, "job")
+  })
+
   // Git stages nothing behind a link, so on a Git desk these are refused although the link would still work.
   for (const [name, options, to, folder] of [
     ["to another track by a relative link that still works", { link: () => "../kept" }, { to_track: "u" }, "u/job"],
