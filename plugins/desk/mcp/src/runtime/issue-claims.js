@@ -110,10 +110,12 @@ export function readClaim(drain, issue, everyComment, waits) {
   if (waits.problem && !waiting) return assigned
   // Keep a pointer to older work even when it cannot prove a handoff. Never copy comment prose or arbitrary URLs.
   const claim = { id: latest.id, at: latest.updated_at }
-  if (waits.times || text.split("\n").includes(LOCAL_REVIEW)) {
-    if ((waits.times && waits.localReviewComment !== comment.id) || !text.endsWith(DRAIN_STATUS_MARKER) || waits.invalidHold ||
-        waiting || accepted.test(text) || /^Ready for review:/mu.test(text)) return assigned
+  const local = text.split("\n").includes(LOCAL_REVIEW)
+  if (waits.times && (!local || waiting || waits.localReviewComment !== comment.id)) return assigned
+  if (local) {
+    if (!text.endsWith(DRAIN_STATUS_MARKER) || waits.invalidHold || accepted.test(text) || /^Ready for review:/mu.test(text)) return assigned
     claim.localReview = true
+    if (waits.times) claim.publicationHeld = true
   }
   if (waiting) claim.waiting = true
   else if (accepted.test(body)) claim.accepted = true
@@ -134,7 +136,7 @@ export function claimText(repo, event, span, reason) {
   const news = reason ? `; ${reason}` : ""
   const state = waiting ? "blocked or waiting, with no time to look again" : merged && !handoff ? "" : accepted && !merged ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"
   const step = localReview
-    ? ["local review only; do not publish", merged && "merged, issue still open"].filter(Boolean).join("; ")
+    ? ["local review only; do not publish", merged && "merged, issue still open", waiting && state].filter(Boolean).join("; ")
     : [merged && "merged, issue still open: finish what's left, or close it", state].filter(Boolean).join("; ")
   return `#${number} (${step}; quiet ${age}${news}) ${source}`
 }
@@ -333,7 +335,7 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
     // A status refresh is not a new operation. Preserve the exact original offer until delivery.
     const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff &&
       old.carryOn.accepted === claim.accepted && old.carryOn.waiting === claim.waiting &&
-      old.carryOn.localReview === claim.localReview && old.carryOn.merged === claim.merged
+      old.carryOn.localReview === claim.localReview && old.carryOn.publicationHeld === claim.publicationHeld && old.carryOn.merged === claim.merged
     const carryOn = same ? old.carryOn : claim
     // Only the current poll knows which reminders survived. Never restore one from a failed delivery.
     const current = event ?? (same && !hasReview(old) && old)
@@ -349,6 +351,12 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
     }
     offers.push(offer)
     pending.delete(number)
+  }
+  // A PR or release can suppress the claim without lifting the reminder's publication restriction.
+  for (const [number, event] of pending) {
+    const marker = state.seen[number]
+    if (hasReview(event) && (marker.lookAgain?.localWaits?.length || marker.claim?.localReview)) event.localOnly = true
+    else delete event.localOnly
   }
   offers.sort((a, b) => Number(Boolean(b.carryOn.handoff)) - Number(Boolean(a.carryOn.handoff)) || Date.parse(a.carryOn.at) - Date.parse(b.carryOn.at))
   state.pending = [...offers, ...pending.values()]

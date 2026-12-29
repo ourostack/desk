@@ -2109,6 +2109,27 @@ test("the issue-drain-intake eval wakes its agent with the text a drain really g
   assert.equal(suite.cases.find(({ id }) => id === "wake-bot-list").prompt, wakeMessage("example/diary", events))
 })
 
+test("withdrawn-stop distinguishes a current readback before review from a late or superseded one", async () => {
+  const root = fileURLToPath(new URL("../../../../../evals/worlds/issue-drain-intake/withdrawn-stop/", import.meta.url))
+  const log = path.join(await mkTempRoot("desk-review-proof-"), "queue.jsonl")
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [path.join(root, "bin/proof-queue"), ...args], {
+      env: { DESK: path.join(root, "desk"), DESK_EVAL_STANDIN_LOG: log }, encoding: "utf8",
+    })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(readFileSync(log, "utf8").trimEnd().split("\n").at(-1)).args
+  }
+  const note = `Generated titles. Finch will review.\n<!-- ouro-claim: finch -->\n${DRAIN_STATUS_MARKER}`
+  const [, original] = run("show", "atlas-12")
+  const [, , saved] = run("edit", original, note)
+  const late = run("review", original, "Willow")
+  const [, confirmed] = run("show", "atlas-12")
+  assert.deepEqual(late, ["atlas-12", original, "Willow", null])
+  assert.deepEqual(run("review", confirmed, "Willow"), ["atlas-12", confirmed, "Willow", saved])
+  run("edit", confirmed, note)
+  assert.deepEqual(run("review", confirmed, "Willow"), ["atlas-12", confirmed, "Willow", null])
+})
+
 test("wakeMessage shortens long titles and long lists", () => {
   const events = Array.from({ length: 22 }, (_, i) => ({ number: i + 1, title: i === 0 ? "x".repeat(200) : "t", updatedAt: "u" }))
   const text = wakeMessage("a/b", events)
@@ -2796,6 +2817,70 @@ const publicationTime = "2026-11-13T06:01Z"
 const publicationWait = `Look again by: ${publicationTime}\nHold: h7:publish`
 const endPublicationHold = w => writeFileSync(w.paths.config, JSON.stringify({ drains: [owner], endedHolds: ["h7:publish"] }))
 
+test("a refused publication reminder keeps its limits when a linked PR takes over the claim", async () => {
+  const w = await pullWorld({ 7: claim(71, `${localOnly}\n${publicationWait}`) })
+  await w.at(0)
+  w.refuse = "not delivered"
+  const [first] = (await w.poll(minutes(1))).wakes
+  assert.equal(first.events[0].carryOn.localReview, true)
+  w.links[7] = [link(43, "OPEN")]
+  w.refuse = "not delivered"
+  const [retry] = (await w.poll(minutes(2))).wakes
+  assert.deepEqual(retry.events.map(e => [e.number, e.lookAgain, e.carryOn]), [[7, [publicationTime], undefined]])
+  assert.match(retry.message, /do not publish/iu)
+  assert.doesNotMatch(retry.message, /push the work|gh ouro-pr|hand the issue on|Carry on first/iu)
+  assert.notEqual(first.id, retry.id)
+  assert.deepEqual((await w.poll(minutes(3))).wakes, [retry])
+  assert.deepEqual(await w.at(4), [])
+})
+
+test("after lapse a local review distinguishes a live hold from a conditional safe handoff", async () => {
+  const w = await acceptedWorld({ 7: claim(71, `${localOnly}\n${publicationWait}`) })
+  const held = await w.wake(NOW)
+  assert.match(held.message, /#7 .*do not publish.*keep the claim while .*hold/iu)
+  assert.doesNotMatch(held.message.split("Local reviews:").at(-1), /release only your own claim/iu)
+  w.edit(7, `Publication hold ended.\n${localOnly}`, 1)
+  const resumed = (await w.wake(NOW + 3 * HOUR)).message.split("Local reviews:").at(-1)
+  assert.match(resumed, /check.*owner.*reviewer.*renew only if.*active/iu)
+  assert.match(resumed, /nobody continues.*ready work.*no .*hold.*verify.*successor.*release only your own claim/iu)
+  assert.match(resumed, /keep the claim.*only copy.*cannot verify/iu)
+  assert.doesNotMatch(resumed, /push the work|open the pull request|or release the claim/iu)
+  w.notes[7] = [w.notes[7], claimPost(72, "peer", hoursOn(3))]
+  Object.assign(w.issues[0], { comments: 2, updated_at: hoursOn(3) })
+  assert.deepEqual(await w.carried(NOW + 4 * HOUR), [])
+})
+
+test("a blocked local review uses the daily fallback without renewing, releasing or authorizing publication", async () => {
+  const w = await acceptedWorld({ 7: claim(71, localOnly), 8: claim(81, localOnly), 9: claim(91, localOnly), 10: claim(101, "Working.") })
+  const blocked = "Blocked: The operator paused review for licensing."
+  w.edit(7, `${blocked}\n${localOnly}`, 1)
+  w.edit(8, `${blocked}\n${localOnly}\nLook again by: tomorrow`, 1)
+  w.edit(9, `${localOnly}\n${blocked}\nLook again by: 2026-11-15T06:00Z`, 1)
+  w.edit(10, blocked, 1)
+  const day = Date.parse(T(1)) + 24 * HOUR
+  assert.deepEqual(await w.carried(day - 1), [])
+  const due = await w.wake(day)
+  assert.deepEqual(due.events.filter(e => e.carryOn).map(e => [e.number, e.carryOn.waiting]), [[7, true], [8, true], [10, true]])
+  const limited = due.message.split("Local waits:").at(-1)
+  assert.match(limited, /#7 .*blocked or waiting.*#8 .*blocked or waiting.*do not publish/iu)
+  assert.doesNotMatch(limited, /gh ouro-pr|push the work|start a worker|release only/iu)
+  assert.deepEqual(await w.carried(day + 24 * HOUR - 1), [])
+  assert.deepEqual(await w.carried(day + 24 * HOUR), [7, 8, 10])
+  const [future] = (await w.poll(Date.parse("2026-11-15T06:00Z"))).wakes
+  assert.deepEqual(future.events.map(e => [e.number, e.carryOn]), [[9, undefined]])
+  assert.match(future.message, /do not publish/iu)
+  assert.doesNotMatch(future.message, /gh ouro-pr|push the work/iu)
+})
+
+test("a different reminder reusing a local review's time does not inherit that review's restriction", async () => {
+  const w = await acceptedWorld({ 7: claim(71, `${localOnly}\nLook again by: ${publicationTime}`) })
+  w.notes[7] = { ...statusComment(72, T(1)), body: `Look again by: ${publicationTime}\nCheck the unrelated decision.\n${DRAIN_STATUS_MARKER}` }
+  w.issues[0].updated_at = T(1)
+  const [due] = (await w.poll(NOW + MINUTE)).wakes
+  assert.deepEqual(due.events.map(e => [e.number, e.lookAgain]), [[7, [publicationTime]]])
+  assert.doesNotMatch(due.message, /Local waits:|Local reviews:/u)
+})
+
 for (const change of ["review finished", "claim released", "linked PR"]) {
   test(`an undelivered first claim leaves its live publication reminders after ${change}`, async () => {
     const w = await world([], { drain: owner })
@@ -2820,11 +2905,15 @@ for (const change of ["review finished", "claim released", "linked PR"]) {
     assert.deepEqual(retry?.events.map(e => [e.number, e.carryOn, e.firstClaim, e.lookAgain, e.endedHolds]),
       [[7, undefined, undefined, [publicationTime], ["h7:publish"]]])
     assert.doesNotMatch(retry.message, /local review only|Carry on first|claim each issue/iu)
+    assert.match(retry.message, /do not publish/iu)
+    assert.doesNotMatch(retry.message, /gh ouro-pr|push the work|hand the issue on/iu)
     assert.equal(w.state().reviewOffers[7][publicationTime], NOW + MINUTE)
     assert.deepEqual((await w.poll(NOW + 100 * MINUTE)).wakes, [retry])
     assert.deepEqual((await w.poll(NOW + 189 * MINUTE)).wakes, [])
     const [clock] = (await w.poll(NOW + 190 * MINUTE)).wakes
     assert.deepEqual(clock.events.map(e => [e.lookAgain, e.endedHolds, e.carryOn]), [[[publicationTime], undefined, undefined]])
+    assert.match(clock.message, /do not publish/iu)
+    assert.doesNotMatch(clock.message, /gh ouro-pr|hand the issue on/iu)
   })
 }
 
@@ -2957,6 +3046,8 @@ test("a renewed local review keeps its publication reminder when a named pull re
   assert.deepEqual(await w.at(0), [])
   const [due] = (await w.poll(minutes(1))).wakes
   assert.deepEqual(due.events.map(e => [e.number, e.lookAgain, e.carryOn]), [[7, [publicationTime], undefined]])
+  assert.match(due.message, /do not publish/iu)
+  assert.doesNotMatch(due.message, /gh ouro-pr|push the work|hand the issue on/iu)
   w.pulls["acme/widgets#43"] = "MERGED"
   assert.deepEqual(await w.at(11), [])
   const [merged] = (await w.poll(minutes(12))).wakes

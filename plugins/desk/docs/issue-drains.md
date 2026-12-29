@@ -260,7 +260,7 @@ Instead of `Blocked: Metadata concern.`, write `Blocked: The widget drain paused
 
 Once the drain verifies the line, [correct all its affected notes now](../skills/draining-issues/SKILL.md#when-you-withdraw-a-reason-for-stopping), including older notes the records tie to that check. Edit the original `Blocked:` or `Waiting for` line: appending a correction leaves the claim stopped. Remove the matching `Look again by:` line, not another wait with the same time. If licensing still blocks one review, keep its claim, blocker and reminder.
 
-Before starting a review, read back the corrected note. Check that the stop is gone and the claim remains visible. Keep the claim through follow-up. Even `Claim released: no` at the start of a line hides the review from the next wake.
+Before starting a review, read back the latest saved revision of the corrected note. Check that the stop is gone and the current writer's claim remains visible. A read after review starts is too late. Keep the claim through follow-up. Even `Claim released: no` at the start of a line hides the review from the next wake.
 
 If only publication is on hold and the current reviewer may continue locally, name what is held instead of marking the whole issue `Blocked:` or `Waiting for`. Keep the reason, time and any `Hold:` line. On your own claim, put the local review line directly above the reminder:
 
@@ -273,9 +273,11 @@ Hold: h7:publish
 <!-- ouro-drain-status -->
 ```
 
-The next wake lists that review separately, without offering publication or release. The line grants no permission. Another reminder, even at the same time, keeps the claim quiet. If the review itself must wait, keep its blocker.
+The next wake lists that review separately. Another reminder, even at the same time, keeps the claim quiet. If the review itself must wait, keep its blocker. Without a valid time, the blocked claim returns with other news after a day. A due reminder still forbids publication even when an open pull request or a release takes the claim out of the wake. The reminder does not restore ownership.
 
 The review and the hold can end in either order. When the local review finishes, remove its line, not the publication hold or its reminder. If you confirm the hold ended first, remove only its time and `Hold:` line. Keep `Local review only. Do not publish.` on the claim through follow-up. Neither a deadline nor a hold ending authorizes publication.
+
+After a lapse, recheck the owner and reviewer. Keep an active review, an independent hold and any work whose only copy is with you or the reviewer. If nobody continues ready work and no hold remains, verify that an authorized successor can retrieve the saved copy. Record what remains, then release only your own claim. This does not authorize a push or a pull request.
 
 If an edit times out or a record is unreadable, keep the correction and its next check in the private task record. A private date or a comment saying "pending" won't wake a quiet drain. Where permitted, use the [existing issue review](#review-a-wait) on a related, watched open issue you have confirmed is unclaimed. If you just released that issue, read back the release first. Save the reminder separately under the polling account, then read back that revision and its text. Keep the released work available for pickup. For example, if issue 19 is public:
 

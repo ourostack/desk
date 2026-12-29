@@ -32,6 +32,7 @@ export function issueWaits(issue, comments, login, previous) {
     const visible = withoutFences(body).replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
     const hidden = []
     const lines = visible.split("\n")
+    const restricted = Number.isSafeInteger(reply?.id) && lines.includes(LOCAL_REVIEW)
     for (const [index, line] of lines.entries()) {
       for (const tag of line.matchAll(/<(\/?)(pre|code|blockquote)\b[^>]*>/giu)) {
         const name = tag[2].toLowerCase()
@@ -47,15 +48,17 @@ export function issueWaits(issue, comments, login, previous) {
         waits.problem ??= time ? "invalid" : "missing"
         continue
       }
-      // Scope only the one reminder on the claim. Another wait counts even at the same time.
-      if (!times.size && Number.isSafeInteger(reply?.id) && lines[index - 1] === LOCAL_REVIEW) waits.localReviewComment = reply.id
+      // Only a single scoped reminder can coexist with an active review, even when two times match.
+      if (!times.size && restricted && lines[index - 1] === LOCAL_REVIEW) waits.localReviewComment = reply.id
       else delete waits.localReviewComment
       times.add(time)
       const hold = /^ {0,3}Hold:[ \t]*(.*)$/u.exec(lines[index + 1])
-      if (!hold) continue
-      const key = hold[1].trimEnd()
-      if (!validHoldKey(key)) waits.invalidHold = true
-      else holds.set(`${key} ${time}`, { key, time })
+      const key = hold?.[1].trimEnd()
+      if (hold && !validHoldKey(key)) waits.invalidHold = true
+      else if (hold) holds.set(`${key} ${time}`, { key, time })
+      // A reviewer can finish before the hold ends. Keep its restriction, never its ownership.
+      const identity = `${reply?.id}:${validHoldKey(key) ? key : time}`
+      if (restricted || previous?.localWaits?.includes(identity)) (waits.localWaits ??= []).push(identity)
     }
   }
   read(issue.body)
