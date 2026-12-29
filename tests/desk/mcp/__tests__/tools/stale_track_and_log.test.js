@@ -1127,11 +1127,11 @@ test("a branch's own child session line is shown when its task moves and the log
 for (const [what, log, own, reworded, shown] of [
   ["entry it took out", HEADER + entry(1, "Seed entry") + entry(2, "Second entry"), (text) => text.replace(entry(2, "Second entry"), ""), (text) => text.replace("Seed entry", "Seed entry, corrected"), /took out .*Second entry/u],
   ["child session line under a shortened heading", HEADER + entry(1, "Seed entry"), (text) => text + entry(2, "Child session: child-0001"), (text) => text.replace("Seed entry", "Corrected").replace("2026-01-02 09:00", "2026-01-02"), /Child session: child-0001/u],
-]) test(`a branch's own change is shown when its task moves and every other line is reworded: ${what}`, async () => {
+]) for (const more of ["", `\n${manyLines}\n`]) test(`a branch's own change is shown when its task moves${more && ", much is added"} and every other line is reworded: ${what}`, async () => {
   const { mine, main } = await fixture({ log })
   await commitOwn(mine, LOG, own)
   git(mine, "mv", "track/outcome", "track/result")
-  await fs.writeFile(path.join(mine, OTHER), reworded(await fs.readFile(path.join(mine, OTHER), "utf8")))
+  await fs.writeFile(path.join(mine, OTHER), reworded(await fs.readFile(path.join(mine, OTHER), "utf8")) + more)
   const answer = await saveFolder(mine, ["track"])
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
   assert.match(answer.commit.reason, shown)
@@ -1305,7 +1305,7 @@ test("the note on a joined log names the branch's own text when this session als
   assert.match(main("track/result/log.md"), /Their entry[\s\S]*Own entry[\s\S]*Session entry/u)
 })
 
-test("a log started afresh where its task moved replaces the one this branch had edited", async () => {
+test("a branch's own log text is shown when a log is started afresh where its task moved", async () => {
   const { mine, main } = await fixture()
   await commitOwn(mine, LOG, (text) => text + entry(2, "Own entry"))
   await fs.mkdir(path.join(mine, "track/result"))
@@ -1313,8 +1313,9 @@ test("a log started afresh where its task moved replaces the one this branch had
   git(mine, "rm", "-q", LOG)
   await fs.writeFile(path.join(mine, "track/result/log.md"), HEADER + entry(4, "Restarted"))
   const answer = await saveFolder(mine, ["track"])
-  assert.equal(answer.status, "committed", JSON.stringify(answer))
-  assert.equal(main("track/result/log.md"), HEADER + entry(4, "Restarted"))
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /Own entry/u)
+  assert.throws(() => main("track/result/log.md"))
 })
 
 test("a log whose removal is staged where the tool moves its task is not taken for one that is still there", async () => {

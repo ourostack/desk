@@ -574,6 +574,12 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
   const brought = []
   // The files this save takes out of their place here, and those as the default branch had them when this branch last took it in.
   const gone = [...theirs.keys()].filter((file) => NEWER_TEXT_FILE.test(file) && held.has(file) && !entries.has(file) && !found.includes(file))
+  // Git sees no move once much was added to a log, but its task's card says where it went.
+  for (const file of gone.filter((name) => path.posix.basename(name) === "log.md" && !moved.has(name))) {
+    const card = moved.get(`${path.posix.dirname(file)}/task.md`)
+    const log = card && `${path.posix.dirname(card)}/log.md`
+    if (entries.has(log) && !theirs.has(log)) moved.set(file, log)
+  }
   const shared = gone.length === 0 ? null : filesAt(spawnGit, top, git(["merge-base", "HEAD", onto]).out.trim(), gone)
   try {
     for (const [file, main] of theirs) {
