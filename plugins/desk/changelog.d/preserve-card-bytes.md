@@ -1,0 +1,1 @@
+Changing a task's status now keeps the text and line endings outside its State cell in `track.md`. If the track isn't valid UTF-8, Desk saves the task, leaves the track alone and tells you which row to update. A direct edit to a task or track card with invalid bytes leaves it unchanged. Open the card in its original encoding and save it as UTF-8 before retrying the edit.
