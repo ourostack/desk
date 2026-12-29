@@ -78,7 +78,7 @@ const runView = (run) => ({
   event: run.started ? "workflow_dispatch" : "pull_request", jobs: [{ databaseId: run.id + 500000, name: run.name, status: runStatus(run), conclusion: run.done ? run.conclusion : "", startedAt: run.createdAt, completedAt: "0001-01-01T00:00:00Z", steps: [], url: `${runUrl(run.id)}/job/${run.id + 500000}` }],
 });
 
-const VALUE_FLAGS = new Set(["--since", "--skip", "--hear", "--hear", "--hear", "-R", "--repo", "--json", "-q", "--jq", "-t", "--template", "-b", "--body", "-F", "--body-file", "-f", "--field", "--raw-field", "-X", "--method", "-H", "--header", "-L", "--limit", "-i", "--interval", "--for", "--ref", "-r", "-w", "--workflow", "-B", "--branch", "--head", "-s", "--state", "--status", "-c", "--commit", "-e", "--event", "--search", "--input", "--cache", "-j", "--job", "--resource", "--timeout", "--count", "--subscription"]);
+const VALUE_FLAGS = new Set(["--since", "--skip", "--hear", "-R", "--repo", "--json", "-q", "--jq", "-t", "--template", "-b", "--body", "-F", "--body-file", "-f", "--field", "--raw-field", "-X", "--method", "-H", "--header", "-L", "--limit", "-i", "--interval", "--for", "--ref", "-r", "-w", "--workflow", "-B", "--branch", "--head", "-s", "--state", "--status", "-c", "--commit", "-e", "--event", "--search", "--input", "--cache", "-j", "--job", "--resource", "--timeout", "--count", "--subscription"]);
 const flags = {}, words = [], fields = {};
 for (let index = 0; index < args.length; index += 1) {
   const [name, joined] = args[index].startsWith("--") && args[index].includes("=") ? [args[index].slice(0, args[index].indexOf("=")), args[index].slice(args[index].indexOf("=") + 1)] : [args[index], undefined];
@@ -240,9 +240,10 @@ function watch() {
   another agent's with the same sign-in, so post first and then wait. It starts from now, and says when that was.
   --since <time, as 2026-01-31T09:30:00Z> does the same from the last time you read them.
   --skip leaves out what one app writes, by its name (queue-status for queue-status[bot]), when all it posts is a status on a
-  timer, or one comment by its link, such as your own answer. Name each with a --skip of its own.
+  timer, or one comment by its link, such as your own answer; a review's link covers its line comments. Name each with a --skip of its own.
   --hear <pull request> only listens to that one: its words and approvals end the wait, and nothing is said of its checks. It doesn't
-  hold up the others: the wait is over when those have merged or passed. By itself it lasts until the pull request merges or closes.
+  hold up the others: the wait is over when those have merged or passed, or when somebody writes on one of them, as with --comments. By
+  itself it lasts until the pull request merges or closes.
   Use it for one that has already ended a wait, that waits for somebody else, or whose job you're waiting for:
     gh ouro-pr watch https://github.com/<owner>/<repo>/actions/runs/345 --hear 12
   The command it prints to go on uses it for those that ended this wait.
@@ -270,11 +271,20 @@ function watch() {
   const hears = (time !== undefined || flags["--comments"] || skips.length > 0 || onlyHeard.length > 0) && items.some((item) => item.pull);
   record("@started");
   const say = (text) => fs.writeSync(1, `${new Date().toISOString().slice(11, 16)}Z ${text}\n`);
-  say(`watching ${items.length}. Nothing more is printed until one ends or needs you.`);
-  const since = time ?? at(elapsed());
-  if (hears && time === undefined) say(`listening from ${since}. If this is stopped before it says how to go on, give the next one --since ${since}`);
+  // It listens from two seconds before it began, so that it misses nothing.
+  const opening = hears && time === undefined;
+  const began = at(elapsed());
+  const since = time ?? at(elapsed() - 2);
+  say(`watching ${items.length}${opening ? `, and listening from ${since}` : ""}. Nothing more is printed until one ends or needs you.${opening ? ` If this is stopped before it says how to go on, give the next one --since ${since}` : ""}`);
   const linkOf = (one) => `${url(one.pull)}#issuecomment-${one.id}`;
   const news = () => (hears ? items.filter((item) => item.pull).flatMap((item) => comments(item.pull.number).filter((one) => at(one.at) >= since && !skipped.includes(linkOf(one).replace(/^.*#/u, "#")) && !(one.bot && skipped.includes(one.by.replace(/\[bot\]$/u, "").toLowerCase()))).map((one) => ({ item, one }))) : []);
+  // What was there as it began, such as what whoever waits has just posted, is named and doesn't end the wait.
+  const there = [];
+  if (opening) for (const { item, one } of news().filter(({ one }) => at(one.at) <= began)) {
+    say(`${item.link} ${one.by} wrote at ${at(one.at)}, just as this began, so it doesn't end the wait: ${linkOf(one)}`);
+    there.push(linkOf(one));
+  }
+  skipped.push(...there.map((link) => link.replace(/^.*#/u, "#")));
   const minutes = flag("--for");
   const deadline = Date.now() + Number(minutes ?? 1440) * 60000;
   for (let turn = 0; ; turn += 1) {
@@ -298,7 +308,7 @@ function watch() {
       if (!hears || more.length === 0) return;
       const listened = more.filter((item) => item.finished || item.heardOnly);
       const told = heard.filter(({ one }) => at(one.at) >= at(elapsed())).map(({ one }) => ` --skip ${linkOf(one)}`).join("");
-      const rest = ` --since ${at(elapsed())}${skips.map((word) => ` --skip ${word}`).join("")}${told}`;
+      const rest = ` --since ${at(elapsed())}${[...skips, ...there].map((word) => ` --skip ${word}`).join("")}${told}`;
       if (all) return say(`nothing is left to wait for. To only listen for more words: gh ouro-pr watch${listened.map((item) => ` --hear ${item.link}`).join("")}${rest}`);
       say(`to go on waiting: gh ouro-pr watch${more.filter((item) => !listened.includes(item)).map((item) => ` ${item.link}`).join("")}${listened.map((item) => ` --hear ${item.link}`).join("")}${flags["--any"] ? " --any" : ""}${flags["--checks"] ? " --checks" : ""}${minutes ? ` --for ${minutes}` : ""}${rest}`);
       if (listened.length > 0) say("--hear only listens, and says nothing of the checks there: once you've changed one that has --hear, name it without that, and its checks count again");
@@ -321,6 +331,7 @@ function watch() {
       goOn();
       return finish(4);
     }
+    if (turn === 0 && there.length > 0) say(`if this is stopped before it says how to go on, give the next one --since ${at(elapsed())}${[...skips, ...there].map((word) => ` --skip ${word}`).join("")}`);
     pause(Math.max(1, Math.min(30, (deadline - Date.now()) / 1000)));
   }
 }
