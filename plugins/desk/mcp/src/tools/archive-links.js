@@ -2,7 +2,7 @@
 // checked or rewritten is reported in the `links` report; it never stops the archive.
 import { existsSync, promises as fs } from "node:fs"
 import * as path from "node:path"
-import { linkTargets, rewriteForMove, strandedLink } from "../util/archive-links.js"
+import { linkTargets, movedLinks, rewriteForMove } from "../util/archive-links.js"
 import { git } from "../util/cas-commit.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { planCitationRewrites, rewriteCitations } from "../util/citations.js"
@@ -15,6 +15,7 @@ const posixPath = (file) => file.split(path.sep).join("/")
 const deskPath = (root, file) => posixPath(path.relative(root, file))
 const under = (target, prefix) => target === prefix || target.startsWith(`${prefix}/`)
 const NOT_UTF8 = "the file is not UTF-8 text, so its links were not checked"
+const UNREADABLE = "the file couldn't be read, so its links were not checked"
 const UNSURE = "Git ignores this file, so Desk can't tell whether its links are already up to date; check them by hand"
 
 async function markdownFiles(dir, out = []) {
@@ -259,13 +260,11 @@ function targetsOf(text, rel) {
   return targets
 }
 
-// Whether `now` still has a link the archive would have updated in `before`. Counting where the links point, not lines, keeps this right through later
-// edits elsewhere in the file, and where one link's new text is another's old one: an old target is over, and the new one it should have become is missing.
-function leftOld({ before, now, after, rel }) {
-  const [was, is, wanted] = [before, now, after].map((text) => targetsOf(text, rel))
-  const count = (targets, target) => targets.get(target) ?? 0
-  return [...was.keys()].some((target) => count(was, target) > count(wanted, target) && count(is, target) > count(wanted, target)) &&
-    [...wanted.keys()].some((target) => count(wanted, target) > count(was, target) && count(is, target) < count(wanted, target))
+// The targets the archive would have moved in `before` that `now` still has, counted, because one link's new text can be another's old one.
+function leftOver({ before, after, now, rel }) {
+  const [was, wanted, is] = [before, after, now].map((text) => targetsOf(text, rel))
+  const more = (targets, target) => (targets.get(target) ?? 0) > (wanted.get(target) ?? 0)
+  return [...was.keys()].filter((target) => more(was, target) && more(is, target))
 }
 
 /**
@@ -282,44 +281,60 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
   if (plan === null) return state
   const { sourcePrefix, destinationPrefix } = plan
   const rewrite = (text, rel, mentions) => rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix, mentions })
-  const after = (text, rel) => archivedText({ text, rel, effectiveRoot, srcDir, archiveDir })
+  const led = (text, rel) => movedLinks({ text, filePath: rel, sourcePrefix, destinationPrefix, exists: (target) => existsSync(path.join(effectiveRoot, target)) })
+  const fileOf = (rel) => path.join(effectiveRoot, rel)
+  // The text the archive started from. A file of the moved folder was at its old place then.
+  const beforeOf = (rel) => archive.before(fileOf(under(rel, destinationPrefix) ? sourcePrefix + rel.slice(destinationPrefix.length) : rel))
+  // Whether `now` still has a link of `before` as it was. Once a commit has put them all right, one that looks the same was written since.
+  const keepsOld = (rel, before, now) => {
+    const after = archivedText({ text: before, rel, effectiveRoot, srcDir, archiveDir })
+    const left = (text) => leftOver({ before, after, now: text, rel })
+    let kept = left(now)
+    if (under(rel, destinationPrefix)) {
+      const { old, either } = led(now, rel)
+      if (old) return true
+      kept = kept.filter((target) => target.startsWith("`") || either.includes(target))
+    }
+    return kept.length > 0 && !archive.versions(fileOf(rel)).some((text) => left(text).length === 0)
+  }
   // `old` is named until it is put right, and `once` only until it has been said.
   const old = new Map(), once = [...planned.not_rewritten]
   const trackRel = `${track}/track.md`, trackText = await fs.readFile(trackFile, "utf8").catch(() => "")
-  const outside = [...plan.inbound, { file: trackFile, rel: trackRel, before: trackText, ...rewrite(trackText, trackRel) }]
+  const outside = [...plan.inbound, { rel: trackRel, before: trackText, ...rewrite(trackText, trackRel) }]
   // Said first, so a reason found below replaces it.
   if (archive.stopped) for (const file of archive.waiting) old.set(deskPath(effectiveRoot, file), UNCOMMITTED)
-  for (const { file, rel, before: held, rewritten, unresolved } of outside) {
+  for (const { rel, before: held, rewritten, unresolved } of outside) {
     const now = held.toString("utf8"), links = !rel.endsWith(".md") || rewrite(now, rel, false).rewritten > 0
     if (!archive.stopped) {
       // Nothing shows whether text in backticks was there before the archive, so a finished one leaves that alone.
       if (rewritten > 0 && (links || !finished)) old.set(rel, STILL_OLD)
       continue
     }
-    const before = rewritten > 0 ? archive.before(file) : null
-    if (before !== null && leftOld({ before, now, after: after(before, rel), rel })) old.set(rel, STILL_OLD)
+    const before = rewritten > 0 ? beforeOf(rel) : null
+    if (before !== null && keepsOld(rel, before, now)) old.set(rel, STILL_OLD)
     else if (rewritten > 0 && links) once.push({ file: rel, reason: NEW_OLD_LINK })
     for (const miss of unresolved) once.push({ file: rel, ...miss })
   }
   for (const name of plan.outbound) {
     const rel = `${destinationPrefix}/${name}`, file = path.join(archiveDir, name)
-    const text = utf8Text(await fs.readFile(file))
+    const bytes = await fs.readFile(file).catch(() => null), text = bytes && utf8Text(bytes)
     if (!archive.stopped) {
-      if (text !== null && strandedLink({ text, filePath: rel, sourcePrefix, destinationPrefix, exists: (target) => existsSync(path.join(effectiveRoot, target)) })) old.set(rel, INNER_OLD)
+      if (text !== null && led(text, rel).old) old.set(rel, INNER_OLD)
       continue
     }
-    const before = archive.before(path.join(srcDir, name))
+    const before = beforeOf(rel)
     // Git had no such file when the archive started. If Git ignores it, it may have moved with the folder; otherwise somebody has written it since.
     if (before === null && !archive.ignored(file)) continue
-    if (text === null) once.push({ file: rel, reason: NOT_UTF8 })
+    if (text === null) once.push({ file: rel, reason: bytes === null ? UNREADABLE : NOT_UTF8 })
     else if (before !== null) {
-      if (!old.has(rel) && leftOld({ before, now: text, after: after(before, rel), rel })) old.set(rel, INNER_OLD)
+      if (keepsOld(rel, before, text)) old.set(rel, INNER_OLD)
       const held = linkTargets(text)
       for (const miss of rewrite(before, rel).unresolved) if (miss.destination === null || held.has(miss.destination)) once.push({ file: rel, ...miss })
     } else {
-      const linked = rewrite(text, rel)
-      if (linked.rewritten === 0) continue
-      const updated = archive.updated(file, text, linked.text)
+      const { old: stranded, either } = led(text, rel)
+      if (stranded) old.set(rel, INNER_OLD)
+      if (either.length === 0) continue
+      const linked = rewrite(text, rel), updated = archive.updated(file, text, linked.text)
       if (updated === linked.text) old.set(rel, INNER_OLD)
       else if (updated === null) once.push({ file: rel, reason: UNSURE })
     }
@@ -331,7 +346,12 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
   for (const miss of untold) noteMiss(state, miss)
   const saying = untold.slice(0, Math.max(0, MAX_EXAMPLES - old.size))
   state.once = saying.length > 0
-  if (old.size === 0 && saying.length === untold.length) archive.settle()
+  // An unsaved draft can hide links that are still old in the last commit. Nobody is asked to commit it, but the archive isn't finished either.
+  const hidden = () => archive.drafts().map((file) => deskPath(effectiveRoot, file)).some((rel) => {
+    const before = beforeOf(rel), committed = archive.committed(fileOf(rel))
+    return before !== null && committed !== null && keepsOld(rel, before, committed)
+  })
+  if (old.size === 0 && saying.length === untold.length && !hidden()) archive.settle()
   else if (saying.length > 0) archive.tell([...archive.told, ...saying.map(keyOf)])
   return state
 }

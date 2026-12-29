@@ -122,15 +122,20 @@ export function linkTargets(text) {
 }
 
 /**
- * Whether a file of the moved folder has a link that leads nowhere from the new folder and somewhere from the old one, so the move left it behind.
- * `exists(path)` answers for a desk-relative path. A link that leads somewhere from both folders says nothing.
+ * Where the links Desk could update in a file of the moved folder lead now. `old` says one leads nowhere from the new folder and somewhere from the
+ * old one, so the move left it behind. `either` lists the ones, as written, that lead somewhere from both, which alone says nothing.
+ * `exists(path)` answers for a desk-relative path.
  */
-export function strandedLink({ text, filePath, sourcePrefix, destinationPrefix, exists }) {
-  const oldPath = sourcePrefix + filePath.slice(destinationPrefix.length)
-  return extractMarkdownLinks(text).links.some(({ destination }) => {
-    const target = destination.split(/[?#]/u)[0]
-    if (target === "" || SCHEME.test(target) || target.startsWith("/")) return false
-    const decoded = target.split("/").map(decodeSegment).join("/")
-    return !exists(normalize(dirOf(filePath), decoded)) && exists(moved(normalize(dirOf(oldPath), decoded), sourcePrefix, destinationPrefix))
-  })
+export function movedLinks({ text, filePath, sourcePrefix, destinationPrefix, exists }) {
+  const oldPath = sourcePrefix + filePath.slice(destinationPrefix.length), either = []
+  let old = false
+  for (const link of extractMarkdownLinks(text).links) {
+    if (typeof relinkDestination(link, { filePath, oldPath, sourcePrefix, destinationPrefix }) !== "string") continue
+    const target = link.destination.split(/[?#]/u)[0].split("/").map(decodeSegment).join("/")
+    const here = normalize(dirOf(filePath), target), there = moved(normalize(dirOf(oldPath), target), sourcePrefix, destinationPrefix)
+    if (here === there || !exists(there)) continue
+    if (exists(here)) either.push(link.raw)
+    else old = true
+  }
+  return { old, either }
 }

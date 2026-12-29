@@ -1145,8 +1145,8 @@ async function staleLinksAnswer({ deskRoot, effectiveRoot, srcDir, archiveDir, s
   const more = links.not_rewritten_count - links.not_rewritten.length
   return {
     next: [
-      `The task moved from ${relPath(deskRoot, srcDir)} to ${relPath(deskRoot, archiveDir)}: put right each file \`links.not_rewritten\` names, then commit it.`,
-      ...(archive.git ? [] : ["Check the links inside the archived folder too, because Desk can't tell about all of them without Git."]),
+      `The task moved from ${relPath(deskRoot, srcDir)} to ${relPath(deskRoot, archiveDir)}: put right each file \`links.not_rewritten\` names${archive.git ? ", then commit what Git tracks" : ""}.`,
+      ...(archive.git || !task.finished ? [] : ["Check the links inside the archived folder too, because Desk can't tell about all of them without Git."]),
       ...(state.once ? ["Desk names a file it can't check or update itself only this once."] : []),
       ...(more > 0 ? [`Then run task_archive again to see the other ${more}.`] : []),
     ].join(" "),
@@ -2226,6 +2226,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     const answer = published ? { status: result.status, desk_note: result.desk_note, ...result } : result
     return withArchiveFocus(statusContext, { track, slug }, answer)
   } catch (error) {
+    prepared?.notMoved()
     try { await closeSession() } catch { attachCleanup(error) }
     if (!prepared || !Object.isExtensible(error)) throw error
     throw await qualifyArchiveFailure(error, {

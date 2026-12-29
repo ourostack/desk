@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
-import { appendFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
@@ -468,4 +468,151 @@ test("#4091: a retry updates a file whose update was recorded just before the ar
   assert.equal(result.status,"archived",result.publication?.reason)
   assertLinks(f)
   assert.equal(named(result).length,0)
+})
+
+const records = f => {
+  const folder = path.join(resolveDeskStateDir(),"pending-captures")
+  return existsSync(folder) ? readdirSync(folder).filter(name => readFileSync(path.join(folder,name),"utf8").includes(f.root)) : []
+}
+const quiet = async f => {
+  for (let run = 0; run < 2; run++) {
+    const result = await retry(f)
+    assert.equal(result.status,"already_archived")
+    assert.equal(result.links,undefined,JSON.stringify(result.links))
+    assert.equal(result.next,undefined)
+  }
+}
+const inside = `${destination}/notes.md`
+// A second finished task beside the archived one, which its notes link to, and the archive of it.
+const PEER = {[`${source}/notes.md`]:"[Peer](../peer/task.md)\n","t/peer/task.md":"---\nschema_version: 1\ntitle: Peer\nstatus: cancelled\n---\n"}
+const archivePeer = async f => assert.equal((await retry(f,{input:{track:"t",slug:"peer"}})).status,"archived")
+async function withPeer() {
+  const f = await linkedTask("done")
+  await fs.mkdir(path.join(f.root,"t/peer"),{recursive:true})
+  for (const [file,text] of Object.entries(PEER)) await fs.writeFile(path.join(f.root,file),text)
+  commitAll(f)
+  return f
+}
+
+test("#4091: a link Desk or a person changed after the archive put it right isn't called old",async () => {
+  const f = await withPeer()
+  await stopAt(f,"t/track.md")
+  assert.equal(read(f,inside),"[Peer](../../peer/task.md)\n")
+  commitAll(f)
+  await archivePeer(f)
+  assert.equal(read(f,inside),"[Peer](../peer/task.md)\n")
+  await quiet(f)
+  const g = await withFiles({[`${source}/notes.md`]:"[Track](../)\n"})
+  await stopAt(g,"t/track.md")
+  commitAll(g)
+  writeFileSync(path.join(g.root,inside),"[The archive](../)\n")
+  commitAll(g)
+  await quiet(g)
+})
+
+test("#4091: a link the archive never reached isn't called old once another move has made it right",async () => {
+  const f = await withPeer()
+  await stopAt(f)
+  commitMove(f)
+  await archivePeer(f)
+  assert.equal(read(f,inside),"[Peer](../peer/task.md)\n")
+  assert.equal(reasons(await retry(f))[inside],undefined)
+})
+
+test("#4091: an old link is named until it is put right, whatever else its file gains",async () => {
+  const f = await withFiles({"log.md":"[Proof](t/mode-proof/task.md)\n","b.md":"See `t/mode-proof/notes.md`.\n"})
+  await stopAt(f)
+  commitMove(f)
+  for (const [file,text] of Object.entries({[inside]:"Later: [plan](../../../plan.md)\n","log.md":"[Now](t/_archive/mode-proof/task.md)\n","b.md":"Now `t/_archive/mode-proof/notes.md`.\n",
+    "_shared/record.json":`${JSON.stringify({source:card})}\n`,"t/track.md":"[Now](_archive/mode-proof/task.md)\n",[card]:"[Now](../../../plan.md)\n"})) appendFileSync(path.join(f.root,file),text)
+  for (const file of ["plan.md","other.md"]) writeFileSync(path.join(f.root,file),LINKS[file])
+  commitAll(f)
+  const old = ["_shared/record.json","b.md","log.md",inside,card,"t/track.md"].sort(), seen = new Set()
+  for (let run = 0; run < 2; run++) {
+    const result = await retry(f)
+    assert.equal(result.links.not_rewritten_count,old.length,JSON.stringify(result.links))
+    for (const file of named(result)) seen.add(file)
+  }
+  assert.ok([...seen].every(file => old.includes(file)))
+  for (const file of ["log.md","b.md","_shared/record.json","t/track.md"]) writeFileSync(path.join(f.root,file),read(f,file).replaceAll("t/mode-proof/","t/_archive/mode-proof/").replaceAll("](mode-proof/","](_archive/mode-proof/"))
+  for (const file of [inside,card]) writeFileSync(path.join(f.root,file),read(f,file).replace("](../../plan.md)","](../../../plan.md)"))
+  commitAll(f)
+  appendFileSync(path.join(f.root,"b.md"),"It used to be `t/mode-proof/notes.md`.\n")
+  commitAll(f)
+  await quiet(f)
+})
+
+test("#4091: an archive that ended right after the move leaves its links named, even once someone commits the folder",async () => {
+  const f = await linkedTask("done")
+  const moveArchive = async (from,to,check) => { await check(); await fs.rename(from,to); throw new Error("ended") }
+  await assert.rejects(retry(f,{moveArchive}),/ended/u)
+  commitMove(f)
+  assert.equal((await retry(f)).links.not_rewritten_count,6)
+})
+
+test("#4091: an archive that moved nothing leaves no record of itself",async () => {
+  const f = await linkedTask("done")
+  await assert.rejects(retry(f,{moveArchive:async (from,to,check) => { await check(); throw new Error("refused") }}),/refused/u)
+  assert.equal(records(f).length,0)
+  assert.equal((await retry(f)).status,"archived")
+  await quiet(f)
+})
+
+const unreadable = {skip:process.platform === "win32" || process.getuid?.() === 0}
+test("#4091: without Git, a file that can't be read is passed over and the others are still checked",unreadable,async () => {
+  const f = await linkedTask("done")
+  await removeTree(path.join(f.root,".git"))
+  assert.equal((await retry(f)).status,"archived")
+  await fs.chmod(path.join(f.root,inside),0o000)
+  await quiet(f)
+  writeFileSync(path.join(f.root,"other.md"),"[Notes](t/mode-proof/notes.md)\n")
+  assert.deepEqual(named(await retry(f)),["other.md"])
+})
+test("#4091: a file of the moved folder that can't be read is named once as unchecked",unreadable,async () => {
+  const f = await linkedTask("done")
+  await stopAt(f,"t/track.md")
+  commitAll(f)
+  await fs.chmod(path.join(f.root,inside),0o000)
+  const result = await retry(f)
+  assert.deepEqual(named(result),[inside])
+  assert.match(reasons(result)[inside],/couldn't be read/u)
+  await quiet(f)
+})
+
+test("#4091: without Git, links the archive already said it couldn't update aren't reported again",async () => {
+  const f = await withFiles({"my_file.md":"x\n",[`${source}/notes.md`]:"[Escaped](../../my\\_file.md) and [outside](../../../outside.md)\n"})
+  await removeTree(path.join(f.root,".git"))
+  assert.deepEqual(named(await retry(f)),[inside])
+  await quiet(f)
+})
+
+test("#4091: an old link under someone's draft is named once they drop the draft",async () => {
+  const f = await archiveWhileLocked(await linkedTask("done"))
+  git(f.root,"add","-A","--",source,destination,"other.md","_shared","t/track.md")
+  git(f.root,"commit","-qm","another session's save")
+  appendFileSync(path.join(f.root,"plan.md"),"A draft\n")
+  writeFileSync(path.join(f.root,"new.md"),"New\n")
+  git(f.root,"add","new.md")
+  await quiet(f)
+  git(f.root,"checkout","-q","HEAD","--","plan.md")
+  assert.deepEqual(named(await retry(f)),["plan.md"])
+})
+
+test("#4091: every step a retry gives can be followed, and is given once",async () => {
+  const f = await linkedTask("processing")
+  await removeTree(path.join(f.root,".git"))
+  await stops["left only the moved folder"](f)
+  const {next} = await retry(f)
+  assert.doesNotMatch(next,/commit/u)
+  assert.equal(next.split("Check the links inside the archived folder too").length,2)
+  const g = await withFiles({[`${source}/a.local.md`]:"[up](../)\n"},{ignore:"*.local.md\n"})
+  await stopAt(g)
+  commitMove(g)
+  writeFileSync(path.join(g.root,destination,"since.local.md"),"[Plan](../../../plan.md)\n")
+  writeFileSync(path.join(g.root,destination,"lost.local.md"),"[Plan](../../plan.md)\n")
+  await fs.unlink(path.join(g.root,"other.md"))
+  const result = await retry(g), said = reasons(result)
+  assert.match(said[`${destination}/lost.local.md`],/still written for the task's old folder/u)
+  assert.equal(said[`${destination}/since.local.md`],undefined)
+  assert.match(result.next,/then commit what Git tracks/u)
 })

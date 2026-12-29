@@ -379,7 +379,8 @@ function settleStopped(git, source, destination) {
  * What is known of an archive that stopped after moving a folder which HEAD now holds: `git` is false for a desk without Git, and `stopped` says
  * whether Desk has a record of such an archive that nothing has finished since. When it has, `waiting` lists the files that hold exactly what the
  * archive wrote and that nobody has committed, `before(file)` is a file's text when the archive started (null when Git has none), `ignored(file)`
- * whether Git ignores it, and `updated(file, ...texts)` the first of `texts` the archive recorded writing there (undefined for none of them, null
+ * whether Git ignores it, `versions(file)` the texts committed there since, `committed(file)` the last of them or the one from before, `drafts()` the
+ * Markdown and JSON files that differ from it, and `updated(file, ...texts)` the first of `texts` the archive recorded writing there (undefined for none of them, null
  * when it recorded nothing). `told` is what `tell` last kept, and `settle()` marks the record finished.
  */
 export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnGit }) {
@@ -389,19 +390,29 @@ export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnG
   const records = stoppedRecords(git, source, destination)
   if (records.length === 0) return { git: true, stopped: false }
   const wrote = new Set(records.flatMap(record => record.wrote)), waiting = []
+  const fileOf = key => path.join(effectiveRoot, path.relative(git.physicalRoot, path.join(git.root, key)))
+  const textAt = (commit, file) => {
+    const shown = runGit(git.root, ["show", `${commit}:${gitPath(git, file)}`], spawnGit)
+    return shown.status === 0 ? shown.stdout : null
+  }
   for (const key of new Set([...wrote].map(line => line.slice(line.indexOf("\t") + 1)))) {
-    const file = path.join(effectiveRoot, path.relative(git.physicalRoot, path.join(git.root, key)))
-    const stat = await present(file), [held] = headEntries(git, file)
-    if (!stat?.isFile() || !held) continue
-    const line = `${gitMode({ kind: "file", mode: Number(stat.mode & 0o777n) }, held, git)} ${cleanHash(git, file, await fs.readFile(file))}\t${key}`
+    const file = fileOf(key), stat = await present(file), [held] = headEntries(git, file)
+    const bytes = stat?.isFile() && held ? await fs.readFile(file).catch(() => null) : null
+    if (bytes === null) continue
+    const line = `${gitMode({ kind: "file", mode: Number(stat.mode & 0o777n) }, held, git)} ${cleanHash(git, file, bytes)}\t${key}`
     if (wrote.has(line) && line !== `${held.mode} ${held.sha}\t${key}`) waiting.push(file)
   }
   return {
     git: true, stopped: true, waiting,
-    before(file) {
-      const shown = runGit(git.root, ["show", `${records[0].before}:${gitPath(git, file)}`], spawnGit)
-      return shown.status === 0 ? shown.stdout : null
+    before: file => textAt(records[0].before, file),
+    committed: file => textAt(git.head, file),
+    versions(file) {
+      const log = runGit(git.root, ["log", "--format=", "--raw", "--no-renames", "--no-abbrev", "-m", `${records[0].before}..${git.head}`, "--", gitPath(git, file)], spawnGit)
+      return [...new Set([...`${log.stdout}`.matchAll(/^:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [AMT]/gmu)].map(([, sha]) => sha))]
+        .map(sha => runGit(git.root, ["cat-file", "blob", sha], spawnGit).stdout)
     },
+    drafts: () => `${runGit(git.physicalRoot, ["diff", "--relative", "--name-only", "-z", "HEAD"], spawnGit).stdout}`.split("\0")
+      .filter(key => /\.(?:md|json)$/u.test(key)).map(key => path.join(effectiveRoot, key)),
     ignored: file => runGit(git.root, ["check-ignore", "-q", "--", gitPath(git, file)], spawnGit).status === 0,
     updated(file, ...texts) {
       const lines = [...wrote].filter(line => line.endsWith(`\t${gitPath(git, file)}`))
@@ -709,6 +720,8 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     git, snapshot, fence, trackPlan: recoveredTrack ? null : trackPlan, stagedRelocation, linkedFiles: inbound,
     stagedLinks: retryLinks && retryLinkState({ state: retryLinks.state, trackLeft, effectiveRoot, trackFile, linkedFiles }),
     async atUse() {
+      // Recorded before the folder moves: a stop right after the move must leave a trace, however long the moved files then take to check.
+      if (!relocated) record()
       await fence.assert()
       await assertTrack()
       if (!sameTree(await tree(relocated ? archiveDir : srcDir), snapshot))
@@ -723,7 +736,10 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
     async afterMove() {
       await fence.assert()
       if (!sameTree(await tree(archiveDir), snapshot)) throw Object.assign(new Error("task_archive: Run it again: relocated payload changed; outside bytes retained"), { code: "task_archive_relocated_payload_changed_outside_bytes" })
-      if (!relocated) record()
+    },
+    /** Forgets this archive when nothing was moved. */
+    notMoved() {
+      if (recordId !== null && !existsSync(archiveDir)) changeRecord(stateDir => removeCaptureRecord({ stateDir, id: recordId }))
     },
     /** Records the track card this archive is about to write, then checks that nobody else has changed it. */
     async trackWriting() {
