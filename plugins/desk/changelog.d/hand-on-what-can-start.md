@@ -1,0 +1,1 @@
+When a look-again time passes, the wake now also asks whether any of the work left could start today. If it could and nobody is on it, the drain starts a worker or releases its claim with what is left. Before, it could only end the wait or set a new time, so a drain with no machine free kept work that another machine could have done.
