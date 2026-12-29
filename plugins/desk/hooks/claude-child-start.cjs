@@ -1,0 +1,10 @@
+#!/usr/bin/env node
+"use strict";
+
+// Runs the newest Desk release on disk when this session started on an older one (lib/current-release.cjs).
+if (require("./lib/current-release.cjs").delegate(__filename)) return;
+
+// Claude Code SubagentStart: gives every child agent the rule its brief may leave out (lib/child-agent.cjs), before its first step.
+// Copilot's children get it with their first prompt (copilot-boot-prompt.cjs).
+const { SHARED_COMPUTER_RULE } = require("./lib/child-agent.cjs");
+process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: `Desk: ${SHARED_COMPUTER_RULE}` } })}\n`);

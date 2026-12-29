@@ -705,6 +705,14 @@
       "uses": []
     },
     {
+      "id": "hook:desk claude SubagentStart claude-child-start.cjs",
+      "group": "desk-session-hooks",
+      "when": "Claude Code starts a child agent: tells it that other agents share the computer, and how to stop, delete and check out only what is its own",
+      "effect": "read",
+      "errors": [],
+      "uses": []
+    },
+    {
       "id": "hook:desk claude UserPromptSubmit claude-turn-end-note.cjs",
       "group": "desk-session-hooks",
       "when": "Claude Code receives a prompt, including a scheduled one: shows changed Desk skills once per change and any note the last turn left",

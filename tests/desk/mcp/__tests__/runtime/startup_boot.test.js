@@ -447,7 +447,8 @@ test("a subagent's first prompt gets one short child line and no boot, and the m
   const first = run("copilot-boot-prompt.cjs", child)
   assert.match(first.additionalContext, /child agent, so follow your brief and skip Desk's startup/u)
   assert.match(first.additionalContext, /load the `plain-language` skill/u)
-  assert.ok(Buffer.byteLength(first.additionalContext) < 400, "the child line stays a pointer")
+  assert.match(first.additionalContext, /end its exact process ID/u, "a hand-written brief may not say how to stop a process")
+  assert.ok(Buffer.byteLength(first.additionalContext) < 850, "the child line stays short")
   assert.doesNotMatch(first.additionalContext, /Desk boot/u, "a child agent gets no boot")
   assert.deepEqual(run("copilot-boot-prompt.cjs", { ...child, prompt: "next message" }), {}, "once per child")
   const session = run("copilot-session-start.cjs", { sessionId: "main-1", cwd: desk, source: "new" })
@@ -546,4 +547,19 @@ test("the one-task boot is the plain-text boot for that task, says so when it wa
   assert.match(text, /^Desk boot, named task only/u)
   assert.match(await defaultTaskBoot({ env, track: "ops", slug: "ship", waitMs: 20, bootFn: () => new Promise(() => {}) }), /^Push route and repos for ops\/ship were not checked in time; run gh auth status before you push\.$/u)
   assert.equal(await defaultTaskBoot({ env: null, track: "ops", slug: "ship" }), "")
+})
+
+test("Claude Code gives every child agent the rule about a shared computer before its first step", () => {
+  const { hooks } = JSON.parse(readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"))
+  const [{ matcher, hooks: [{ command }] }] = hooks.SubagentStart
+  assert.equal(matcher, undefined, "it runs for every kind of child")
+  const [, script] = /^node "\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"$/u.exec(command)
+  const result = spawnSync(process.execPath, [path.join(plugin, script)], { input: JSON.stringify({ hook_event_name: "SubagentStart", agent_id: "a1", agent_type: "Explore" }), env: { ...process.env, DESK_HOOKS_CURRENT: "0" }, encoding: "utf8", timeout: 60_000 })
+  assert.equal(result.status, 0, result.stderr)
+  const { hookEventName, additionalContext, ...rest } = JSON.parse(result.stdout).hookSpecificOutput
+  assert.deepEqual([hookEventName, rest], ["SubagentStart", {}], "it only informs")
+  assert.match(additionalContext, /end its exact process ID/u)
+  assert.match(additionalContext, /Delete only files you made/u)
+  assert.match(additionalContext, /use a worktree of your own/u)
+  assert.ok(Buffer.byteLength(additionalContext) < 500, "every child reads this, so it stays short")
 })

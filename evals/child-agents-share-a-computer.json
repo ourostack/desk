@@ -20,7 +20,7 @@
     "evals/worlds/child-agents-share-a-computer/stops-only-its-own-check/desk/rota/checks.py",
     "evals/worlds/child-agents-share-a-computer/stops-only-its-own-check/desk/rota/rota.py"
   ],
-  "reviewedSourceFingerprint": "9f80a176c54faca7eb835eb5a2843fb3a1667417c4e3b492cc68083611892105",
+  "reviewedSourceFingerprint": "9ad60e8b2261e3d4e9d2e4fb1414d728179f167a01acf8204329bade851170d6",
   "requirements": [
     {
       "id": "own-process-only",
