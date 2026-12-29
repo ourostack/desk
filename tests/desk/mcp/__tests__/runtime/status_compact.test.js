@@ -354,6 +354,19 @@ test("startup recovery replaces retry advice after a minute in the same step", (
     assert.match(slow.fix, /No refused operation was dispatched or saved/u)
     assert.doesNotMatch(slow.summary + slow.fix, /again in about|retry it then/u)
   }
+  for (const [platform, command] of [["darwin", "`kill 4199`"], ["win32", '`node -e "process.kill(4199)"`']]) {
+    const real = Object.getOwnPropertyDescriptor(process, "platform")
+    Object.defineProperty(process, "platform", { ...real, value: platform })
+    try {
+      const { fix } = compactStatus({
+        status: "admitting", state: "admitting",
+        admission: { starting: true, phase: "loading_runtime", phase_since: new Date(now - 60000).toISOString(), restart_pid: 4199 },
+      })
+      assert.ok(fix.includes(command), fix)
+    } finally {
+      Object.defineProperty(process, "platform", real)
+    }
+  }
   assert.match(status("loading_runtime", 3000).summary, /loading Desk, 3 s so far/u)
   assert.match(status("loading_runtime", -1000).summary, /0 s so far/u)
 })

@@ -177,6 +177,7 @@ export function watchGitHead(gitDir, options, listener) {
 /**
  * Build a session. `deps` carries everything index.js resolved or was given:
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
+ * restartPid (this process's id when the idle proxy would start another server after it ends, otherwise null),
  * args, authorityProviders, readinessStateHome, deskStateDir, git, watch, timers, stderr, notifyToolsChanged, launcher.
  */
 function switchFailureReason(snapshot) {
@@ -1154,7 +1155,7 @@ export function createDeskSession(deps) {
       phase_since: context.phase?.since ?? null,
     }
     if (!disposed && state === "admitting") {
-      const startup = startingStatus(phase)
+      const startup = startingStatus({ ...phase, restart_pid: deps.restartPid })
       return jsonResult({
         status: "degraded", state, tool: name, code: "admitting",
         ...phase,
@@ -1511,6 +1512,7 @@ export function createDeskSession(deps) {
     const startup = starting ? startingStatus({
       phase: context.phase?.name,
       phase_since: context.phase?.since,
+      restart_pid: deps.restartPid,
     }) : null
     return {
       ...payload,
@@ -1533,6 +1535,7 @@ export function createDeskSession(deps) {
         next_retry_at: snapshot.next_retry_at,
         phase: context.phase?.name ?? null,
         phase_since: context.phase?.since ?? null,
+        ...(starting && deps.restartPid ? { restart_pid: deps.restartPid } : {}),
         state_branch: branchSummary(context.stateBranch),
         search: context.search ? "started" : "not_started",
         writes: !disposed && !admission.running && requirementMet("write", context) ? "available" : "refused",

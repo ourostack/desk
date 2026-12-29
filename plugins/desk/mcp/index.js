@@ -284,6 +284,7 @@ export async function main({
     stderr,
     notifyToolsChanged: () => frontDoor?.notifyToolsChanged(),
     launcher,
+    restartPid: proxied ? process.pid : null,
     resumedBinding: launch.launchBinding ? JSON.parse(launch.launchBinding) : null,
     rememberBinding: (binding) => {
       if (binding === launch.launchBinding) return

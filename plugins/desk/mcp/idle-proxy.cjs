@@ -542,7 +542,7 @@ function createIdleProxy(options) {
       toClient(JSON.stringify({
         jsonrpc: "2.0",
         id: JSON.parse(key),
-        error: { code: -32603, message: "The Desk server ended " + reason + " before it answered. It restarts on the next call: retry this call. If it keeps happening, file it with friction_add (about: \"system\") including this message." }
+        error: { code: -32603, message: "The Desk server " + reason + " before it answered. It restarts on the next call: retry this call. If it keeps happening, file it with friction_add (about: \"system\") including this message." }
       }));
     });
   }

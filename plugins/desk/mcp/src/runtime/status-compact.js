@@ -47,6 +47,13 @@ const STEP_WORDS = {
 // A minute in one startup step warrants a recovery option, not a claim that the work failed.
 const STARTUP_RECOVERY_AFTER_MS = 60000
 
+// Under the idle proxy the host's connection outlives this server, so an agent can end it by its process id and its next call starts another. `process.kill` with no signal is the form that also works in every Windows shell.
+function recoverySteps(pid) {
+  if (!Number.isInteger(pid)) return "Reconnect this session's Desk MCP server to start a fresh attempt, then resend the same refused call. If your host cannot reconnect it, restart that session's Desk server through the host."
+  const command = process.platform === "win32" ? `node -e "process.kill(${pid})"` : `kill ${pid}`
+  return `You can: run \`${command}\` in your shell now. It ends only this session's Desk server, and your host stays connected. Then resend the same refused call, which starts a fresh server. If that one stalls too, carry on with your work and resend later. If you have no shell, reconnect this session's Desk MCP server through the host.`
+}
+
 export function startingStatus(admission) {
   const words = Object.hasOwn(STEP_WORDS, admission.phase ?? "") ? STEP_WORDS[admission.phase] : null
   const since = Date.parse(admission.phase_since ?? "")
@@ -57,7 +64,7 @@ export function startingStatus(admission) {
   if (elapsedMs !== null && elapsedMs >= STARTUP_RECOVERY_AFTER_MS) {
     return {
       summary: `${summary} This startup step has not finished; the cause is not yet known.`,
-      fix: "desk_status reports the running attempt but cannot restart it. Reconnect this session's Desk MCP server to start a fresh attempt, then resend the same refused call. If your host cannot reconnect it, restart that session's Desk server through the host. No refused operation was dispatched or saved; do not wait for it to appear on the card.",
+      fix: `desk_status reports the running attempt but cannot restart it. ${recoverySteps(admission.restart_pid)} No refused operation was dispatched or saved; do not wait for it to appear on the card.`,
     }
   }
   return { summary: `${summary} Call desk_status again in about ${STARTING_WAIT}.`, fix: STARTING_FIX }
