@@ -717,3 +717,15 @@ test("with no environment given, the finish reads the process's own and still co
     if (saved !== undefined) process.env[TOOL_COMMIT_ENV] = saved
   }
 })
+
+test("finishing a commit from an agent's own shell leaves its chat ID out", () => {
+  const root = repo()
+  // The hook older Desks installed, which copied the ID as it was.
+  writeFileSync(path.join(root, ".git", "hooks", "prepare-commit-msg"), `#!/bin/sh\nid="$COPILOT_AGENT_SESSION_ID$AGENCY_SESSION_ID"\n[ -z "$id" ] || printf '\\nSession: %s\\n' "$id" >> "$1"\n`, { mode: 0o755 })
+  writeFileSync(path.join(root, "a.md"), "changed\n")
+  git(root, ["add", "a.md"])
+  const failed = capturedFailure(root, ["a.md"], "Update a")
+  const answer = finish(root, ["a.md"], "Update a", failed, { commit: true, env: { ...env, COPILOT_AGENT_SESSION_ID: "synthetic-chat", AGENCY_SESSION_ID: "synthetic-agency" } })
+  assert.equal(answer.state, "finished", answer.reason)
+  assert.doesNotMatch(git(root, ["log", "-1", "--format=%B"]), /synthetic/u)
+})

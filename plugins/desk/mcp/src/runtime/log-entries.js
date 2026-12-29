@@ -9,6 +9,7 @@ import { AsyncLocalStorage } from "node:async_hooks"
 import { createHash, randomBytes } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, promises as fs, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { ensurePlace } from "../desk/record-place.js"
 import { detailsAndPath } from "../util/cas-commit.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { textMadeFrom } from "../util/newer-text.js"
@@ -23,6 +24,8 @@ const GIT_MAX_OUTPUT = 64 * 1024 * 1024
 const SETTLED_MS = 60_000
 // An entry somebody took out of the file before its commit is not put back. Its record goes after this long.
 const FORGET_MS = 24 * 60 * 60_000
+// How long a place waits for the branch that has its entry. A squash merge or an archived task can look unpublished for good.
+const BRANCH_MS = 30 * 24 * 60 * 60_000
 
 /** Git at `root`, with bytes kept as they are (`latin1`), so a log is never re-encoded. Its answer's stdout, or null when it did not succeed. */
 export function logGit(root, spawnGit) {
@@ -179,22 +182,25 @@ const queued = new AsyncLocalStorage()
 /** Track only the records this call created, never a later entry at the same path. */
 export const withQueuedLogs = (ids, run) => queued.run(ids, run)
 
-/** Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own, and returns a function that says whether Desk has finished with that record, which right after a commit means the commit holds the texts. Null when it could not be recorded. A log in another repository needs no record. */
-export function recordLogEntry(root, rel, texts) {
+/**
+ * Records `texts`, about to be appended to `rel` (relative to `root`, with `/`), as Desk's own. `place`, `{ name, text }`, is the file beside the log that says which chat wrote the entry, and `occurrence` which copy of that text it is.
+ * Returns `finished`, which says whether Desk has finished with that record (right after a commit, that the commit holds the texts and their place), and `takeBack`, which removes it. Null when it could not be recorded. A log in another repository needs no record.
+ */
+export function recordLogEntry(root, rel, texts, { place, occurrence } = {}) {
   try {
     const checkout = checkoutOf(root)
     const log = placeInCheckout(checkout, root, rel)
     const folder = path.join(checkout.dir, FOLDER)
     const name = path.join(folder, `${Date.now()}-${randomBytes(8).toString("hex")}`)
-    const finished = () => !existsSync(`${name}.json`)
-    if (log === null) return finished
+    const record = { finished: () => !existsSync(`${name}.json`), takeBack: () => rmSync(`${name}.json`, { force: true }) }
+    if (log === null) return record
     mkdirSync(folder, { recursive: true })
     // An identical entry can be withdrawn and replaced within one minute. Timestamps alone cannot identify its writer.
     const offset = lstatSync(path.join(checkout.top, log), { throwIfNoEntry: false })?.size ?? 0
-    writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), offset, texts }))
+    writeFileSync(`${name}.new`, JSON.stringify({ path: log, at: Date.now(), offset, texts, place, occurrence }))
     renameSync(`${name}.new`, `${name}.json`)
     queued.getStore()?.add(path.basename(`${name}.json`))
-    return finished
+    return record
   } catch {
     return null
   }
@@ -218,11 +224,14 @@ export function rememberLogEntry(root, rel, texts) {
 const asBytes = (text) => Buffer.from(text, "utf8").toString("latin1")
 
 function parseRecord(file, data) {
-  const { path: log, at, offset, texts } = JSON.parse(data)
-  return { file, path: log, at, offset, texts: texts.map(asBytes) }
+  const { path: log, at, offset, texts, place, occurrence } = JSON.parse(data)
+  return { file, path: log, at, offset, texts: texts.map(asBytes), place, occurrence }
 }
 
-/** The publisher can skip records it cannot read. A refresh that attributes copies to writers requires a complete listing. */
+/**
+ * The records in this checkout: `[{ file, path, at, offset, texts, place, occurrence }]`, `texts` as `logGit` reads bytes.
+ * The publisher can skip records it cannot read. A refresh that attributes copies to writers requires a complete listing.
+ */
 export function readLogRecords({ dir }, { strict = false } = {}) {
   const folder = path.join(dir, FOLDER)
   let names
@@ -337,10 +346,13 @@ export async function heldLogEntries(root, holds, signal) {
       const file = path.resolve(top, hold.gitPath)
       if (path.relative(desk, file).split(path.sep).join("/") !== hold.path || !stillInPlace(checkout, hold.gitPath)) continue
       const candidates = []
+      const places = []
       let budget = LOG_CHECK_BYTES
       const receipts = new Set(hold.ids)
       if (hold.headerId) receipts.add(hold.headerId)
-      for (const id of receipts) {
+      // An entry that is already committed holds the log back too while its place can't go out.
+      const known = new Set([...receipts, ...hold.placeIds ?? []])
+      for (const id of known) {
         const receipt = path.join(checkout.dir, FOLDER, id)
         const bytes = await readForNotice(receipt, budget, signal)
         if (bytes === null) continue
@@ -348,14 +360,15 @@ export async function heldLogEntries(root, holds, signal) {
         budget -= bytes.length
         const record = parseRecord(receipt, bytes.toString("utf8"))
         if (record.path !== hold.gitPath && !samePlace(top, record.path, hold.gitPath)) continue
+        if (record.place) places.push({ id, made: record.place, texts: record.texts })
         for (const [index, text] of record.texts.entries()) {
           const copy = hold.copies?.[`${id}:${index}`]
-          if (text && (hold.ids.includes(id) || HEADER.test(lf(text)))) candidates.push({ id, text, copy })
+          if (text && (hold.ids.includes(id) || (id === hold.headerId && HEADER.test(lf(text))))) candidates.push({ id, text, copy })
         }
       }
-      if (budget && !candidates.length) continue
+      if (budget && !candidates.length && !places.length) continue
       // Bound the matching work as well as the read: each recorded entry can cost one pass over the log.
-      const bytes = budget ? await readForNotice(file, budget / candidates.length, signal) : undefined
+      const bytes = budget ? await readForNotice(file, budget / Math.max(1, candidates.length), signal) : undefined
       if (bytes === null) continue
       if (!bytes) {
         held.push({ ...hold, unavailable: true, limited: true })
@@ -367,9 +380,11 @@ export async function heldLogEntries(root, holds, signal) {
       const entries = candidates.filter(entry => normalized.includes(lf(entry.text)))
       // The generated header counts when comparing staged text, but never identifies a waiting writer on its own.
       const ids = entries.filter(entry => !HEADER.test(lf(entry.text))).map(entry => entry.id)
-      if (!ids.length) continue
-      const changed = await possibleReplacement(queue, hold, receipts, signal)
-      held.push({ ...hold, ids, entries, disk, changed })
+      // An entry somebody took out of the log again needs no place. Its heading can change without that.
+      const written = places.filter(({ texts }) => normalized.includes(lf(texts.at(-1))))
+      if (!ids.length && !written.length) continue
+      const changed = await possibleReplacement(queue, hold, known, signal)
+      held.push({ ...hold, ids, entries, disk, changed, places: written, file })
     } catch {
       held.push({ ...hold, unavailable: true })
     }
@@ -440,6 +455,34 @@ function placesOf(text, part) {
   const places = []
   for (let at = text.indexOf(part); at !== -1; at = text.indexOf(part, at + part.length)) places.push(at)
   return places
+}
+
+const placePath = (record) => path.posix.join(path.posix.dirname(record.path), record.place.name)
+
+/**
+ * The records of one log whose entry is on `disk` as their writer left it, so its place can be saved with it. A writer that stopped before its
+ * entry was in the file leaves a record that a later identical entry would fit. Of two records of the same copy, only one whose writer got as far
+ * as its place counts, which `placed(record)` tells.
+ */
+function recordsWithPlace(records, disk, placed) {
+  const copy = (record) => JSON.stringify([record.occurrence, lf(record.texts.at(-1))])
+  return records.filter((record) => record.place && placesOf(lf(disk), lf(record.texts.at(-1))).length >= record.occurrence &&
+    (placed(record) || records.filter((other) => copy(other) === copy(record)).length === 1))
+}
+
+/** The place files that belong in a commit of the whole log at `rel`, relative to `root` as `rel` is. Null when Git ignores one, or may, when one is not as Desk wrote it, or outside Git. */
+export function logPlaces(root, rel, spawnGit) {
+  const checkout = checkoutOf(root)
+  if (checkout === null) return null
+  const log = placeInCheckout(checkout, root, rel)
+  const file = path.join(root, rel)
+  const own = recordsWithPlace(readLogRecords(checkout).filter((record) => record.path === log), readFileSync(file, "latin1"),
+    (record) => existsSync(path.join(path.dirname(file), record.place.name)))
+  const inCheckout = own.map((record) => path.posix.join(path.posix.dirname(log), record.place.name))
+  // Asked before anything is staged: `git add` of the log with an ignored file fails, and still stages the log.
+  const ignored = inCheckout.length === 0 ? new Set() : ignoredLogs(checkout.top, inCheckout, spawnGit)
+  if (ignored === null || inCheckout.some((place) => ignored.has(place))) return null
+  return own.every((record) => ensurePlace(file, record.place)) ? own.map((record) => path.posix.join(path.posix.dirname(rel), record.place.name)) : null
 }
 
 /**
@@ -636,11 +679,12 @@ function addsOtherText(versions, disk, texts) {
 
 /**
  * The recorded entries and what the commit `head` (`""` for an unborn branch) holds of them, one item per log:
- * `[{ path, before, disk, entry, inHead, base, records, missing, whole }]`. `before` is where `archivedFrom` finds an archived log that no commit has there yet, else null. `inHead` is the `{ mode, sha }` in HEAD or null, `entry` that of the version the entries go on top of
+ * `[{ path, before, disk, entry, inHead, base, records, missing, whole, places }]`. `before` is where `archivedFrom` finds an archived log that no commit has there yet, else null. `inHead` is the `{ mode, sha }` in HEAD or null, `entry` that of the version the entries go on top of
  * (HEAD's, or the default branch's when this checkout publishes there), and `base` its text as a
  * checkout would write it. Null when Git could not read them. Drops the records that are finished with: that version holds the entry, or
  * somebody took it out of the file a day ago. A log Git keeps out, or one whose folder is now a link or
  * another repository, has nothing missing: Desk never publishes it. Neither has one whose entries the default branch has already had: what is gone from there now was taken out. An entry somebody has committed on another branch goes to the default branch with that branch: published on its own too, it could come back there after someone took it out. `landed` names records this process has just committed, which need no settling time.
+ * `places` are the place files that go in the same commit as the entries, `[{ path, place, ignored, id }]` with the name of the entry's record as `id`, also for an entry somebody committed without its place.
  */
 export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   const git = logGit(checkout.top, spawnGit)
@@ -648,13 +692,14 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   if (records === null) return null
   const paths = [...new Set(records.map((record) => record.path))]
   const before = new Map(paths.map((file) => [file, archivedFrom(checkout.top, file)]))
-  const places = [...new Set([...paths, ...[...before.values()].filter((file) => file !== null)])]
-  const entries = entriesAt(git, head, places)
-  const ignored = entries === null ? null : ignoredLogs(checkout.top, paths, spawnGit)
+  const beside = records.filter((record) => record.place).map(placePath)
+  const all = [...new Set([...paths, ...[...before.values()].filter((file) => file !== null), ...beside])]
+  const entries = entriesAt(git, head, all)
+  const ignored = entries === null ? null : ignoredLogs(checkout.top, [...paths, ...beside], spawnGit)
   if (ignored === null) return null
   const logs = []
   const onto = publishesTo(checkout.top, spawnGit)
-  const published = onto === null ? entries : entriesAt(git, onto, places)
+  const published = onto === null ? entries : entriesAt(git, onto, all)
   if (published === null) return null
   for (const file of paths) {
     const at = (known) => known.get(file) ?? known.get(before.get(file)) ?? null
@@ -670,13 +715,18 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
     const had = from === "HEAD" ? "" : git(["cat-file", "--filters", `${from}:${file}`]) ?? ""
     const bases = [base, had, committed]
     const compared = compareLog(bases, disk, own.flatMap((record) => record.texts))
+    const unsaved = recordsWithPlace(own, disk, (record) => existsSync(path.join(checkout.top, placePath(record)))).filter((record) => !published.has(placePath(record)))
+    const places = unsaved.filter((record) => record.texts.every((text) => compared.missing.includes(text) || lf(base).includes(lf(text))))
+      .map((record) => ({ path: placePath(record), place: record.place, ignored: ignored.has(placePath(record)), id: path.basename(record.file) }))
     for (const record of own) {
       const age = Date.now() - record.at
-      const done = record.texts.every(compared.settled) && (landed.has(record.file) || age > SETTLED_MS)
+      // Somebody committed this entry on a branch that isn't published yet. Its place can go out only once the entry has.
+      const waits = age < BRANCH_MS && unsaved.includes(record) && !places.some((item) => item.path === placePath(record))
+      const done = record.texts.every(compared.settled) && (landed.has(record.file) || age > SETTLED_MS) && (age > FORGET_MS || !unsaved.includes(record))
       const gone = age > FORGET_MS && !record.texts.some((text) => compared.missing.includes(text))
-      if (done || gone) rmSync(record.file, { force: true })
+      if (!waits && (done || gone)) rmSync(record.file, { force: true })
     }
-    logs.push({ path: file, before: entries.has(file) ? null : before.get(file), disk, entry, inHead, base, bases, records: own, missing: compared.missing, whole: compared.whole })
+    logs.push({ path: file, before: entries.has(file) ? null : before.get(file), disk, entry, inHead, base, bases, records: own, missing: compared.missing, whole: compared.whole, places })
   }
   return logs
 }
@@ -699,7 +749,7 @@ export function relinkedLog(git, { path: file, before, disk, records }, from, ba
   return { from: { ...from, sha }, base: sha ? moved : null }
 }
 
-/** The logs at `paths` in the commit `head` (`""` for an unborn branch), as a map of path to `{ mode, sha }`. Null when Git could not say. */
+/** The files at `paths` in the commit `head` (`""` for an unborn branch), as a map of path to `{ mode, sha }`. Null when Git could not say. */
 export function entriesAt(git, head, paths) {
   if (head === "" || paths.length === 0) return new Map()
   const listed = git(["ls-tree", "-z", head, "--", ...paths])

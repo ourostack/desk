@@ -1,0 +1,4 @@
+{
+  "words": ["Settings", "Notifications", "Appearance"],
+  "paths": ["/", "/index.html", "/site/", "/site/index.html"]
+}

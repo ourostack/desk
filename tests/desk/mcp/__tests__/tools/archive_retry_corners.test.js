@@ -421,7 +421,7 @@ test(`#4143: a log put back to ${older ? "a copy that has only some of the publi
   if (older) git(f.root,"commit","-qam","by hand")
   let step
   await assert.rejects(retry(f,CANCEL),error => { step = /`git show (\S+)`/u.exec(error.message)[1]; return error.code === LACKS.code })
-  writeFileSync(at(f,here),git(f.root,"show",step))
+  writeFileSync(at(f,here),spawnSync("git",["-C",f.root,"show",step],{encoding:"utf8"}).stdout)
   assert.equal((await follow(f)).status,"archived")
   assert.deepEqual(entriesIn(f),older ? ["newest","old entry","other 1","other 2","since"] : ["old entry","other 1","since"])
 })

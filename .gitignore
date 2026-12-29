@@ -10,8 +10,11 @@ coverage/
 # Guard tests' fake "real" (non-temp) state-home fixtures; see tests/desk/mcp/__tests__/_fake_real_root.js.
 .test-fake-real/
 
+# Local recovery test fixtures.
+.local-recovery-evidence/
+
 # Repository-level tooling install (knip).
-node_modules/
+node_modules
 
 # Node trace-event output (node --trace-events-enabled, --cpu-prof runs)
 node_trace.*.log

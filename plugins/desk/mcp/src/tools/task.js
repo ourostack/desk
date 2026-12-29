@@ -61,13 +61,14 @@ import { nextStepOf } from "../desk/active-tasks.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { focusNote, shelvedLessons } from "./task-focus.js"
 import { stepRuns } from "./settled-links.js"
-import { applyStep, readSteps, readyOf, setDerived } from "../desk/steps.js"
+import { applyStep, nextStepGaps, readSteps, readyOf, setDerived, stepAdvice } from "../desk/steps.js"
 import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
 import { isHosted } from "../runtime/hosted.js"
 import { applyResource, cleanupAnswer, dueResources, openResources } from "../desk/resources.js"
 import { unpushedAnswer, unpushedWork } from "../desk/unpushed-work.js"
 import { tableNotes } from "../desk/table-notes.js"
 import { recordCleanupCard } from "../desk/cleanup-index.js"
+import { chatPlace, savePlace } from "../desk/record-place.js"
 import { onlyDispositions, recordArchivedDisposition } from "./task-archived-resource.js"
 import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer, archivedReadersAnswer, archiveMessage, archiveReaders, validLiveReaders } from "./task-archive-due.js"
@@ -390,7 +391,7 @@ const OPTIONAL_RUNTIME_FIELDS = [
 // __tests__/tool_schema_parity.test.js checks these against the tool's
 // declared schema in tool-schemas.js.
 export const TASK_CREATE_FIELDS = ["track", "slug", "title", "status", "pause_reason", "body", "focus", "steps", "intake_proposal", "display_label", "desk", ...OPTIONAL_RUNTIME_FIELDS]
-export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "pause_reason", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "correct", "replace_section", "content_home", "log", "child_session", "resources", "desk", "expected_hash", "expected_mtime"]
+export const TASK_UPDATE_FIELDS = ["track", "slug", "status", "frontmatter", "body_append", "note", "next_step", "evidence", "pause_reason", "repos_removed_reason", "return_reason", "step", "resource", "display_label", "correct", "replace_section", "content_home", "log", "child_session", "resources", "archived_track", "archived_task", "desk", "expected_hash", "expected_mtime"]
 export const TASK_ARCHIVE_FIELDS = ["track", "slug", "file", "evidence", "outcome", "desk"]
 
 // The three outcome records are written only by the task tools; a caller never supplies them.
@@ -517,7 +518,7 @@ function stepsRef(rows) {
   return `${settled === rows.length ? "all" : `${settled} of`} ${rows.length} steps settled: ${count("delivered")} delivered, ${count("dropped")} dropped`
 }
 
-const NO_DERIVATION = Object.freeze({ changes: new Map(), notes: [], why: new Map(), blocks: new Map() })
+const NO_DERIVATION = Object.freeze({ changes: new Map(), notes: [], why: new Map(), blocks: new Map(), deliveredCards: new Map() })
 
 // A card's steps with their states derived from their pull requests and delegated cards (nothing derived when the body has no readable, non-empty table).
 // `mode` is "close" when the call moves the card to done (every step with a PR is read again); `ask` is the set of steps whose PR is read even when they say delivered, because this call wrote them.
@@ -721,7 +722,9 @@ function cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) {
 // is meant to be repeated to the operator), and cut at a word once it passes the cap, pointing at the card for the rest.
 const REPORT_STEP_CAP = 300
 function reportStep(step, runs) {
-  if (runs) return runs.some((run) => run.status === "completed") ? "a GitHub Actions check has finished." : "GitHub Actions status is unavailable."
+  const finished = runs?.filter((run) => run.status === "completed")
+  if (finished?.length > 0) return finished.some((run) => !run.seen_at) ? "a GitHub Actions check has finished." : `a GitHub Actions check had finished at ${finished[0].seen_at}. GitHub hasn't answered since.`
+  if (runs) return "GitHub Actions status is unavailable."
   if (step === null) return "no next step recorded"
   const text = redactCredentialLikeText(step)
   if (text.length <= REPORT_STEP_CAP) return text
@@ -1014,10 +1017,12 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   if (data.repos !== undefined) data.repos = withLocalOnlyRecorded(data.repos, { spawnGit, homeDir: env.HOME, deskRoot })
 
   if (bornDone.length > 0) setDone(data, { evidence: null, gaps: bornDone }, ts)
+  const place = await chatPlace(env, deskRoot)
   await writeMarkdown(filePath, data, body)
+  const companions = savePlace(place, filePath, "task", { lane: worktreePublication() })
   const result = { status: "created", path: relPath(deskRoot, filePath) }
   if (isGitRepository(path.dirname(filePath), spawnGit)) {
-    const { commit, published, ref } = commitCard(filePath, `task_create: ${track}/${slug}`, spawnGit, [], `${track}/${slug}`, deskRoot)
+    const { commit, published, ref } = commitCard(filePath, `task_create: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
     if (commit) result.commit = commit
     else {
       const hash = headSha(path.dirname(filePath), spawnGit, ref)
@@ -1261,9 +1266,10 @@ function patchedCardText(raw, existing, fields) {
  * "failed", reason }` on the result, omitted entirely on a normal, silent
  * success or on a non-Git desk.
  *
- * Returns: { status: "updated" | "commit_failed" | "commit_unknown", path, commit?, next_step?, next_step_note?, report_as?, report_note?, desk_commit?, desk_push?, desk_pushed?, desk_note?, included_uncommitted_changes?, factory_report?, factory_report_unavailable? } (`included_uncommitted_changes` says the card was already changed or untracked before this call and the commit took that along; `factory_report_unavailable` is the reason code a card that reached done has no report link, and `factory_report` the link when this call filled it in on such a card; when Desk committed the card, `desk_note` is the second field, right after `status`; `desk_commit` is the short sha of that commit, and `desk_push` distinguishes pending, deferred, blocked and confirmed publication; `next_step` and
+ * Returns: { status: "updated" | "commit_failed" | "commit_unknown", path, commit?, next_step?, next_step_note?, next_step_gaps?, report_as?, report_note?, desk_commit?, desk_push?, desk_pushed?, desk_note?, included_uncommitted_changes?, factory_report?, factory_report_unavailable? } (`included_uncommitted_changes` says the card was already changed or untracked before this call and the commit took that along; `factory_report_unavailable` is the reason code a card that reached done has no report link, and `factory_report` the link when this call filled it in on such a card; when Desk committed the card, `desk_note` is the second field, right after `status`; `desk_commit` is the short sha of that commit, and `desk_push` distinguishes pending, deferred, blocked and confirmed publication; `next_step` and
  * `next_step_note` when the call added a note or changed the status without passing `next_step`: the card's current next
- * step, or null, and a reminder; `report_as` and `report_note` whenever the status is not terminal: the sentence to
+ * step, or null, and a reminder; `next_step_gaps` for omitted ready steps and those waiting only for delivery of merged dependencies;
+ * `report_as` and `report_note` whenever the status is not terminal: the sentence to
  * report the task with, and a line against calling it done)
  */
 // `note` and `next_step` are checked before any write: an empty one would record progress that says nothing.
@@ -1349,11 +1355,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   let logText = values.log === undefined ? undefined : requiredText(values.log, "log")
   const lane = worktreePublication()
-  const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env })
+  const logCompanions = []
+  const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env, logCompanions })
   if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
     logged = (await prepareLog())()
     if (lane) {
-      const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, [], `${track}/${slug}`, deskRoot)
+      const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, logCompanions, `${track}/${slug}`, deskRoot)
       if (failure) return withNext({ status: failure.status === "unknown" ? "commit_unknown" : "commit_failed", commit: failure })
     }
     if (contentAdmission !== null) logged.content_admission = contentAdmission
@@ -1392,6 +1399,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const step = objectInput(values.step, STEP_INPUT)
   const resource = objectInput(values.resource, RESOURCE_INPUT)
   const resourceRows = resourceList(values.resources, resource)
+  for (const key of ["archived_track", "archived_task"]) {
+    if (values[key] !== undefined && (typeof values[key] !== "boolean" || resourceRows === undefined)) {
+      throw Object.assign(new Error(`task_update: Pass \`${key}\` as true or false only with \`resource\` or \`resources\`. Copy both archive flags from the cleanup reminder.`), { code: "task_update_archive_flags_resources_only" })
+    }
+  }
   const corrections = correctionList(values.correct)
   const section = objectInput(values.replace_section, REPLACE_SECTION_INPUT)
   const nextStep = nextStepValue === undefined ? undefined : requiredText(nextStepValue, nextStepKey)
@@ -1408,7 +1420,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (frontmatter != null && Object.hasOwn(frontmatter, "status")) assertKnownStatus(frontmatter.status)
 
   // An archived card is changed where it is and stays archived.
-  const found = await findCard({ deskRoot, person, track, slug })
+  const found = await findCard({ deskRoot, person, track, slug, resourceTarget: resourceRows === undefined ? undefined : values })
   if (found === null) throw noSuchTask({ deskRoot, person, track, slug })
   const { file: filePath, archived } = found
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
@@ -1426,7 +1438,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
 
   // A disposition on one of its existing resource rows leaves the rest of the archived card byte for byte (task-archived-resource.js).
   if (archived && resourceRows !== undefined) {
-    const about = ["content_home", "display_label", "expected_hash", "expected_mtime"]
+    const about = ["content_home", "display_label", "expected_hash", "expected_mtime", "archived_track", "archived_task"]
     if (await onlyDispositions({ file: filePath, values: Object.fromEntries(Object.entries(values).filter(([key]) => !about.includes(key))), resources: resourceRows })) {
       const result = await recordArchivedDisposition({ deskRoot, file: filePath, track, slug, resources: resourceRows, search, env, spawnGit, helpers: { relPath, stagingAllowed, commitCard, cardReceipt, schedulePush } })
       if (contentAdmission !== null) result.content_admission = contentAdmission
@@ -1541,7 +1553,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   let newBody = edited.body
   if (edited.log !== undefined) logText = [logText, edited.log].filter(Boolean).join("\n\n")
   // Due rows are counted on the card as it is now, before this call's step and refreshed cells, so a step Desk finds delivered makes its rows due once.
-  const dueBefore = dueResources(existing.content, { status: recordBaseline.status }).map((item) => item.identity)
+  const dueBefore = dueResources(existing.content, { status: recordBaseline.status, archived }).map((item) => item.identity)
   const repoNames = recordedRepos(merged.repos).map((repo) => repo.name)
   if (step !== undefined) {
     stepResult = applyStep(newBody, step, "task_update", repoNames, stepVerdict(merged.repos, { spawnGit, homeDir: env.HOME, deskRoot }))
@@ -1550,18 +1562,15 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const applied = applyRefresh(newBody, refresh.derived)
   newBody = applied.body
   const refreshed = applied.answer
-  // The step row and what is ready are read from the card as it now stands, after the refresh: a step the refresh derived reports its committed state, a step added and derived past pending is not ready, and a step the refresh unblocked is.
+  // Report the step's state after the refresh. Both ready notices use the final table below.
   const rowsAfter = readSteps(newBody).rows ?? []
-  const readyNow = readyOf(rowsAfter)
   if (stepResult !== null) {
     stepResult = {
       ...stepResult,
       row: rowsAfter.find((row) => row.id === stepResult.row.id),
-      ready: stepResult.ready.filter((id) => readyNow.includes(id)),
     }
     if (stepResult.reopened !== null && stepResult.row.state !== stepResult.reopened.from) stepResult.notes.push(stepResult.reopened.note)
   }
-  refreshed.ready = refreshed.ready.filter((id) => readyNow.includes(id))
   const stepsNow = stepsView(newBody, refresh)
   const movingToDone = merged.status === "done" && (existing.data.status !== "done" || uncommittedDoneOnDisk)
   // A card already done takes evidence too, which is how a gap is filled later, and its steps are looked at again when they change.
@@ -1655,21 +1664,18 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
   const appendLog = logText === undefined ? null : await prepareLog()
   lane?.capture(filePath, serializeMarkdown(merged, newBody))
-  if (appendLog) logged = appendLog()
+  if (appendLog) logged = appendLog(filePath)
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
   await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
-  // The per-machine index of cards with open resource rows follows each change to them; a state folder that cannot be written never fails the card write.
-  if (resourceRows !== undefined || !isDeepStrictEqual(openResources(existing.content), openResources(newBody))) {
-    try {
-      recordCleanupCard(deskRoot, relPath(deskRoot, path.dirname(filePath)), openResources(newBody).length > 0, env)
-    } catch {
-      // The reminder still comes from the card itself while it is unfinished.
-    }
-  }
+  const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
+  const open = openResources(newBody)
+  const resourceWrite = resourceRows !== undefined || !isDeepStrictEqual(openResources(existing.content), open)
+  const cleanupIndex = resourceWrite || (finishes && open.length > 0)
+    ? recordCleanupCard(deskRoot, relPath(deskRoot, path.dirname(filePath)), open.length > 0, env) : {}
   // A status change also moves the task's row in the track card's Tasks table (`track-row.js`), committed with the card.
   const trackRow = statusChanged ? await updateTrackRow({ trackFile, slug, status: merged.status, spawnGit }) : null
   const companions = trackRow?.file ? [path.relative(path.dirname(filePath), trackFile).split(path.sep).join("/")] : []
-  if (lane && logged) companions.push("log.md")
+  if (lane && logged) companions.push("log.md", ...logCompanions)
   const { commit, published, ref } = stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
     : conflicted ? { commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } } : {}
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
@@ -1707,6 +1713,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (reposRemoved && removedReason === "") result.repos_note = `Say why this task needs none of its code repos: they were removed with no reason. Call task_update ${JSON.stringify({ track, slug, repos_removed_reason: "<reason>" })}.`
   Object.assign(result, replacedStepAnswer(replacedNextStep))
   Object.assign(result, reportResult(report, delivered === null))
+  const finalSteps = readSteps(newBody)
+  const advice = stepAdvice(finalSteps.rows ?? [], refresh.derived)
+  const stillReady = (id) => advice.ready.has(id)
+  if (stepResult !== null) stepResult.ready = stepResult.ready.filter(stillReady)
+  refreshed.ready = refreshed.ready.filter(stillReady)
   if (stepResult !== null) Object.assign(result, stepAnswer(stepResult))
   Object.assign(result, refreshedAnswer(refreshed, result))
   if (resourceResults !== null) {
@@ -1715,10 +1726,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     if (resourceNotes.length > 0) result.resource_notes = resourceNotes
   }
   if (tablesNow.length > 0) result.table_notes = tablesNow
-  // A call that makes something due lists the card's due rows and the safe action for each; Desk never performs it. A call that finishes the card lists all of them.
-  const due = dueResources(newBody, { status: merged.status })
-  const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
-  if (finishes || due.some((item) => !dueBefore.includes(item.identity))) Object.assign(result, cleanupAnswer(due))
+  // A review date or a missing path can become due between writes, so the before/after comparison alone would miss it.
+  Object.assign(result, cleanupIndex)
+  const due = dueResources(newBody, { status: merged.status, archived, cardDir: path.dirname(filePath) })
+  if (finishes || due.some(item => item.stale || item.retained || !dueBefore.includes(item.identity))) Object.assign(result, cleanupAnswer(due))
   // Said on each update for as long as it is true. Cancelled work isn't wanted, so nothing asks for it to be pushed.
   if (merged.status !== "cancelled") {
     Object.assign(result, await unpushedOn({ name: `${track}/${slug}`, slug, body: serializeMarkdown(merged, newBody) }, { env, file: filePath, root: personPrefix(deskRoot, person), everyDesk: personPrefix(deskRoot, person) === deskRoot }))
@@ -1748,6 +1759,12 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (nextStep === undefined && !terminal && (note !== undefined || merged.status !== existing.data.status)) {
     result.next_step = currentStep
     result.next_step_note = "next_step unchanged \u2014 update it if this work changed it"
+  }
+  if (!terminal && !commit) {
+    const gaps = finalSteps.reason === undefined
+      ? nextStepGaps(advice, currentStep)
+      : { unreadable: `Fix the \`## Steps\` table to check which steps are ready: ${redactCredentialLikeText(finalSteps.reason)}.` }
+    if (gaps !== null) result.next_step_gaps = gaps
   }
   // Agents rarely reread a skill when they reply, so the cue sits in the response they have just read: the sentence to
   // report an unfinished task with, and a line against calling it done (the reply opened "Done." over a validating card
@@ -2239,7 +2256,6 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         throw Object.assign(new Error("task_archive: Call task_archive again: card changed after admission; outside edits were retained"), { code: "task_archive_card_changed_after_admission_outside" })
       const raw = sourceCardBytes.toString("utf8"), existing = parseMarkdownText(raw, filePath)
       finalStatus = existing.data.status
-      cardBody = existing.content
       delivered = pendingDeliveryAnswer(existing.data, slug)
       const patchFields = {}
       if (archiveBump) {
@@ -2291,6 +2307,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
         search?.noteChange(relPath(deskRoot, filePath))
       }
       await prepared.cardWritten(cardReadable ? expected : sourceCardBytes)
+      cardBody = parseMarkdownText(expected, filePath).content
     }
     if (trackPlan) {
       await prepared.trackWriting()
@@ -2325,7 +2342,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       if (cardReadable) Object.assign(result, reportResult(report, archiveBump?.status !== "done"))
     }
     Object.assign(result, replacedStepAnswer(replacedNextStep))
-    Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))
+    if (openResources(cardBody).length > 0) Object.assign(result, recordCleanupCard(deskRoot, relPath(deskRoot, archiveDir), true, env))
+    Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus, cardDir: archiveDir })))
     const linkState = prepared.stagedLinks ? mergeLinkStates(prepared.stagedLinks, linkWork.state) : linkWork.state
     const links = linksReport(linkState, (rel) => relPath(deskRoot, path.join(effectiveRoot, rel)))
     if (links) result.links = links

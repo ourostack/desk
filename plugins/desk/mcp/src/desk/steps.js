@@ -14,6 +14,7 @@
 import { scan } from "../tools/task-body.js"
 import { isDerivable } from "./step-delivery.js"
 import { findPullRequests } from "../tools/delivery-gate.js"
+import { extractMarkdownLinks } from "../util/markdown-links.cjs"
 
 const STEP_STATES = ["pending", "in progress", "blocked", "in review", "merged", "delivered", "dropped"]
 const DERIVED_STATES = ["in review", "merged", "delivered"]
@@ -179,6 +180,52 @@ export function mergeStepTables({ base, ours, theirs, newerIsOurs, union }) {
 export function readyOf(rows) {
   const known = byId(rows)
   return rows.filter((row) => row.state === "pending" && row.depends_on.every((id) => SETTLED.includes(known.get(id).state))).map((row) => row.id)
+}
+
+// Evidence may change during refresh. Only apply a delivery check to the exact reference it checked.
+export function stepAdvice(rows, { deliveredCards, blocks }) {
+  const known = byId(rows)
+  const unconfirmed = (row) => {
+    if (row.state === "delivered" && blocks.get(row.id) === row.evidence) return true
+    return row.state !== "dropped" && TASK_REF.test(row.evidence) &&
+      (row.state !== "delivered" || deliveredCards.get(row.id) !== row.evidence)
+  }
+  const ready = new Set(readyOf(rows))
+  const waiting = []
+  for (const row of rows) {
+    if (row.state !== "pending") continue
+    if (unconfirmed(row) || row.depends_on.some((id) => unconfirmed(known.get(id)))) {
+      ready.delete(row.id)
+      continue
+    }
+    if (ready.has(row.id)) continue
+    const open = row.depends_on.filter((id) => !SETTLED.includes(known.get(id).state))
+    if (open.every((id) => known.get(id).state === "merged")) {
+      waiting.push({ step: row.id, merged: open })
+    }
+  }
+  return { ready, waiting }
+}
+
+/** Match step names in prose and link labels, not destinations or titles. */
+export function nextStepGaps(advice, nextStep) {
+  if (advice.ready.size === 0 && advice.waiting.length === 0) return null
+  const text = nextStep ?? ""
+  let prose = ""
+  let from = 0
+  for (const { start, uses } of extractMarkdownLinks(text).links) {
+    prose += text.slice(from, start)
+    from = uses[0].end
+  }
+  prose += text.slice(from)
+  const named = new Set(prose.toLowerCase().replace(/\bhttps?:\/\/[^\s<>`]+/gu, " ").match(/[a-z0-9-]+/gu))
+  const ready = [...advice.ready].filter((id) => !named.has(id))
+  const waiting = advice.waiting.filter(({ step }) => !named.has(step))
+  if (ready.length === 0 && waiting.length === 0) return null
+  return {
+    ...(ready.length > 0 && { ready }),
+    ...(waiting.length > 0 && { waiting_for_delivery: waiting }),
+  }
 }
 
 /** A compact summary for boot and desk_status: the steps that count (not dropped), how many are delivered, what is ready, how many are moving (in progress, in review or merged), what is blocked and why. */
