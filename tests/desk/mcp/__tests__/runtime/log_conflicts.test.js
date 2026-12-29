@@ -29,6 +29,15 @@ const blob = (root, text) => {
   return git(root, "hash-object", "-w", "version").trim()
 }
 
+// Successive writes can share a timestamp on Windows, both in the worker and on a live reply.
+function fixedLogTimes(t, file) {
+  const stat = lstatSync, inspect = fs.lstat
+  const { mtimeNs, ctimeNs } = stat(file, { bigint: true })
+  const fixed = (name, options, current) => name === file && options?.bigint ? Object.assign(current, { mtimeNs, ctimeNs }) : current
+  t.mock.method(fs, "lstat", async (name, options) => fixed(name, options, await inspect(name, options)))
+  return (name, options) => fixed(name, options, stat(name, options))
+}
+
 function stages(root, versions) {
   const input = [`0 ${"0".repeat(40)}\t${LOG}`, ...versions.map(([stage, sha]) => `100644 ${sha} ${stage}\t${LOG}`), ""].join("\n")
   const result = spawnSync("git", ["-C", root, "update-index", "--index-info"], { input, encoding: "utf8" })
@@ -384,19 +393,25 @@ test("waiting logs: withdrawing the last copy cannot claim the earlier writer's 
   assert.equal(count(main(LOG), "Private entry"), 2)
 })
 
-test("waiting logs: an identical replacement cannot revive a withdrawn writer between inspections", async () => {
-  const { other: root, main } = await fixture()
+test("waiting logs: an identical replacement cannot revive a withdrawn writer between inspections even with fixed timestamps", async t => {
+  const { other, main } = await fixture()
+  const root = await fs.realpath(other)
   const bound = await mkTempDeskRoot()
   const [a] = queue(root).ids
   const file = path.join(root, LOG)
   const first = await fs.readFile(file)
   const [b] = queue(root).ids
   git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
-  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  const stat = fixedLogTimes(t, file)
+  const original = stat(file, { bigint: true })
+  await withFs({ lstatSync: stat }, () => assert.equal(commitPendingLogs({ root }), "stage_failed"))
   assert.equal((await writerNotice(bound, root, b)).status, "waiting")
   await fs.writeFile(file, first)
   assert.equal((await writerNotice(bound, root, b)).status, "unknown")
   const [c] = queue(root).ids
+  const replacement = await fs.lstat(file, { bigint: true })
+  for (const key of ["dev", "ino", "size", "mtimeNs", "ctimeNs"]) assert.equal(replacement[key], original[key], key)
+  const opened = t.mock.method(fs, "opendir")
   const scans = []
   const list = readdirSync
   await withFs({ readdirSync: (folder, ...args) => {
@@ -405,9 +420,13 @@ test("waiting logs: an identical replacement cannot revive a withdrawn writer be
   } }, async () => {
     assert.equal((await writerNotice(bound, root, b)).status, "unknown")
     assert.equal(await writerNotice(bound, root, c), undefined)
-    assert.equal((await notices(root))[0].status, "waiting")
+    const [notice] = await notices(root)
+    assert.equal(notice.status, "waiting")
+    assert.match(notice.reason, /not a regular file/u)
+    assert.equal(notice.route_around.held, true)
   })
   assert.deepEqual(scans, [])
+  assert.ok(opened.mock.callCount() <= 1, "replies must not rescan an unchanged queue")
   assert.equal(commitPendingLogs({ root }), "stage_failed")
   assert.equal((await writerNotice(bound, root, a)).status, "waiting")
   for (const id of [b, c]) assert.equal((await writerNotice(bound, root, id)).status, "unknown")
@@ -416,6 +435,34 @@ test("waiting logs: an identical replacement cannot revive a withdrawn writer be
   git(root, "push", "-q", "origin", "main")
   assert.equal(count(main(LOG), "Private entry"), 2)
   assert.deepEqual(await notices(root), [])
+})
+
+test("waiting logs: a busy or unreadable queue cannot confirm a writer or hide a verified block", async t => {
+  const { other: root } = await fixture()
+  const bound = await mkTempDeskRoot()
+  const [id] = queue(root).ids
+  git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  const other = "track/other/log.md"
+  await fs.mkdir(path.dirname(path.join(root, other)))
+  const check = async () => {
+    assert.equal((await writerNotice(bound, root, id))?.status, "unknown")
+    assert.equal((await notices(root))[0].route_around.held, true)
+  }
+  queue(root, other)
+  assert.equal((await writerNotice(bound, root, id))?.status, "waiting")
+  const folder = path.join(root, ".git/desk-log-entries")
+  await fs.writeFile(path.join(folder, "broken.json"), "{")
+  await check()
+  await fs.rename(path.join(folder, "broken.json"), path.join(folder, "half.new"))
+  const [large] = queue(root, other, ["x".repeat(128 * 1024)]).ids
+  await check()
+  await fs.rename(path.join(folder, large), path.join(folder, "large.new"))
+  assert.equal((await writerNotice(bound, root, id))?.status, "waiting")
+  for (let n = 0; n < 64; n++) queue(root, other)
+  const open = t.mock.method(fs, "open")
+  await check()
+  assert.ok(open.mock.callCount() < 40, "do not read the entire queue or repeat the check for the next reply")
 })
 
 test("waiting logs: a single entry replaced during the index check cannot confirm either writer", async () => {
@@ -452,22 +499,15 @@ test("waiting logs: a single entry replaced during the index check cannot confir
   assert.equal(count(main(LOG), "Private entry"), 1)
 })
 
-test("waiting logs: repeated changes during attribution keep the blocker without guessing or retrying forever", async () => {
+test("waiting logs: repeated changes during attribution keep the blocker without guessing or retrying forever", async t => {
   const { other: root } = await fixture()
   const bound = await mkTempDeskRoot()
   const [id] = queue(root).ids
   git(root, "update-index", "--cacheinfo", `120000,${blob(root, "elsewhere")},${LOG}`)
   const file = path.join(root, LOG)
   const read = readFileSync
-  const stat = lstatSync
-  const initial = stat(file, { bigint: true })
   let reads = 0
-  await withFs({ lstatSync: (name, options) => {
-    const current = stat(name, options)
-    if (name !== file || !options?.bigint) return current
-    // Successive writes can share a timestamp on Windows.
-    return Object.assign(current, { mtimeNs: initial.mtimeNs, ctimeNs: initial.ctimeNs })
-  }, readFileSync: (name, ...args) => {
+  await withFs({ lstatSync: fixedLogTimes(t, file), readFileSync: (name, ...args) => {
     const data = read(name, ...args)
     if (name === file && ++reads > 1 && reads <= 4) appendFileSync(file, "A concurrent edit\n")
     return data

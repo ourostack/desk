@@ -96,6 +96,7 @@ function missingFrom(top, commit, file, spawnGit) {
 }
 
 const utf8Paths = (listed) => listed.split("\0").filter(Boolean).map((file) => Buffer.from(file, "latin1").toString("utf8"))
+const fold = (file) => file.normalize("NFC").toLowerCase()
 
 function samePlace(top, a, b) {
   try {
@@ -121,7 +122,6 @@ function gitSpelling(top, paths, spawnGit) {
   if (untracked === null) return null
   // HEAD still has a file whose removal is only staged. An unborn branch has none.
   const files = utf8Paths(tracked).concat(utf8Paths(git(["ls-tree", "-r", "-z", "--name-only", "HEAD"]) ?? ""), utf8Paths(untracked))
-  const fold = (file) => file.normalize("NFC").toLowerCase()
   const spellings = new Map()
   for (const file of files) {
     for (let end = file.length; end > 0; end = file.lastIndexOf("/", end - 1)) {
@@ -258,7 +258,42 @@ async function readForNotice(file, limit, signal) {
   }
 }
 
-/** Check only the receipts named by this notice. Never enumerate the queue or settle a record on the reply path. */
+// A replacement can leave every byte and timestamp of the log unchanged. When the queue changes,
+// check whether another receipt names this log. Keep only names for one small queue, never entry text.
+let lastQueue
+async function queuedPaths(folder, signal) {
+  const paths = new Map()
+  let remaining = 64 * 1024, count = 0
+  try {
+    for await (const { name } of await fs.opendir(folder)) {
+      if (++count > 32) return null
+      if (!name.endsWith(".json")) continue
+      const bytes = await readForNotice(path.join(folder, name), remaining, signal)
+      if (!bytes) return null
+      remaining -= bytes.length
+      paths.set(name, fold(JSON.parse(bytes.toString("utf8")).path))
+    }
+    return paths
+  } catch {
+    // A partial list cannot establish ownership, but the Git block can still be verified.
+    return null
+  }
+}
+
+async function possibleReplacement(folder, hold, receipts, signal) {
+  if (!hold.queueVersion) return false
+  const version = versionOf(await fs.lstat(folder, { bigint: true }))
+  if (version === hold.queueVersion) return false
+  if (lastQueue?.folder !== folder || lastQueue.version !== version) {
+    lastQueue = { folder, version, paths: queuedPaths(folder, signal) }
+  }
+  const paths = await lastQueue.paths
+  if (!paths || versionOf(await fs.lstat(folder, { bigint: true })) !== version) return true
+  const file = fold(hold.gitPath)
+  return [...paths].some(([name, log]) => log === file && !receipts.has(name))
+}
+
+/** Only receipts named by the notice can identify a writer. Never settle a record on the reply path. */
 export async function heldLogEntries(root, holds, signal) {
   const checkout = checkoutOf(root)
   if (!checkout) return []
@@ -302,10 +337,7 @@ export async function heldLogEntries(root, holds, signal) {
       // The generated header counts when comparing staged text, but never identifies a waiting writer on its own.
       const ids = entries.filter(entry => !HEADER.test(lf(entry.text))).map(entry => entry.id)
       if (!ids.length) continue
-      // New receipts and a rewritten log can put identical bytes back at an old offset between worker passes.
-      // Check metadata only; listing the queue on a live reply would make every desk pay for every writer.
-      const changed = hold.version && versionOf(await fs.lstat(file, { bigint: true })) !== hold.version &&
-        versionOf(await fs.lstat(path.join(checkout.dir, FOLDER), { bigint: true })) !== hold.queueVersion
+      const changed = await possibleReplacement(path.join(checkout.dir, FOLDER), hold, receipts, signal)
       held.push({ ...hold, ids, entries, disk, changed })
     } catch {
       held.push({ ...hold, unavailable: true })
