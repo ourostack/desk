@@ -4,7 +4,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { commitFiles, mkCrewFixture, prPublicationServer, readGuardLog } from "./_admission_isolation_helpers.js"
@@ -133,6 +133,64 @@ test("a save the hook refused is not published from a copy where the hook, or wh
     await work(own.desk)
     assert.equal(status(own.desk).reason, "hook_refused", make.name)
     assert.equal(subjectsOnOrigin(own.origin).includes("theirs"), false, make.name)
+  }
+})
+
+test("a save is held when the hook refused it with a tool the clean copy lacks, and says so (#4247)", async () => {
+  for (const [label, ignored] of [["untracked", false], ["ignored", true]]) {
+    const { origin, desk } = await mkDiverged()
+    if (ignored) writeFileSync(path.join(desk, ".git", "info", "exclude"), ".tools\n")
+    mkdirSync(path.join(desk, ".tools"))
+    writeFileSync(path.join(desk, ".tools", "check"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+    const hook = await hookOn(desk, "[ -x .tools/check ] || exit 0\nexec .tools/check")
+    await work(desk)
+    assert.equal(status(desk).reason, "hook_refused", label)
+    assert.equal(subjectsOnOrigin(origin).includes("desk: local change"), false, label)
+    const runs = hook.runs()
+    await work(desk)
+    assert.equal(hook.runs(), runs, label)
+    writeFileSync(path.join(desk, ".tools", "check"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+    assert.equal((await work(desk, { retryRefused: true })).result, "ok", label)
+    assert.ok(subjectsOnOrigin(origin).includes("desk: local change"), label)
+  }
+})
+
+test("an unsaved edit of any kind to a tracked file does not hold back saves that are fine without it", async () => {
+  const kinds = {
+    changed: [(desk) => writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n"), "grep -q half-written notes/shared.md && exit 1\nexit 0"],
+    staged: [(desk) => { writeFileSync(path.join(desk, "new.md"), "half-written\n"); git(desk, ["add", "new.md"]) }, "[ -e new.md ] && exit 1\nexit 0"],
+    deleted: [(desk) => rmSync(path.join(desk, "notes", "shared.md")), "[ -e notes/shared.md ] || exit 1\nexit 0"],
+    ...(process.platform === "win32" ? {} : {
+      linked: [(desk) => { rmSync(path.join(desk, "notes", "shared.md")); symlinkSync("gone.md", path.join(desk, "notes", "shared.md")) }, "[ -L notes/shared.md ] && exit 1\nexit 0"],
+    }),
+  }
+  for (const [kind, [edit, body]] of Object.entries(kinds)) {
+    const { origin, desk } = await mkDiverged()
+    edit(desk)
+    const before = git(desk, ["status", "--porcelain"])
+    await hookOn(desk, body)
+    await work(desk)
+    assert.ok(subjectsOnOrigin(origin).includes("desk: local change"), kind)
+    assert.equal(git(desk, ["status", "--porcelain"]), before, kind)
+  }
+})
+
+test("a save stays here when Desk can't rebuild the checkout the hook refused it in, or can't reach the remote to ask", async () => {
+  for (const [label, stop, reason] of [
+    ["unreadable edits", (args) => args.includes("diff") && args.includes("--no-ext-diff") && args.includes("--ignore-submodules=all"), "hook_refused"],
+    ["remote gone", (args) => args.includes("--dry-run"), "unreachable"],
+  ]) {
+    const { origin, desk } = await mkDiverged()
+    writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
+    await hookOn(desk, "grep -q half-written notes/shared.md && exit 1\nexit 0")
+    const spawnGit = (cmd, args, opts) => stop(args)
+      ? { status: 128, stdout: "", stderr: "fatal: unable to access 'x': Could not resolve host: x\n" }
+      : spawnSync(cmd, args, opts)
+    await work(desk, { spawnGit })
+    assert.equal(status(desk).reason, reason, label)
+    assert.equal(subjectsOnOrigin(origin).includes("desk: local change"), false, label)
+    await work(desk, { retryRefused: true })
+    assert.ok(subjectsOnOrigin(origin).includes("desk: local change"), label)
   }
 })
 

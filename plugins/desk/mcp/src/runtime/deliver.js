@@ -1176,17 +1176,54 @@ function requiresLinearHistory(pushed, refspec) {
 // Pushes the rebuilt commit from a full checkout of it, so a pre-push hook sees the tree that would land. Returns `fallback`, the
 // first push's result, when that checkout cannot be made or, with `needsHook`, lacks the hook: one kept in an ignored folder is not in it,
 // and a push it never looked at has not been accepted. Always removes its temporary worktree before returning so it never leaks.
-function pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback, needsHook }) {
+function pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback, needsHook, prepare = () => true }) {
   try {
     const added = addWorktree(git, paths, candidateHead)
     if (added.status !== 0) return fallback
     const inTree = runner(spawnGit, paths.tree)
     if (inTree(["-c", `core.hooksPath=${paths.hooks}`, "read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS).status !== 0) return fallback
     if (needsHook && !existsSync(path.join(inTree(["rev-parse", "--path-format=absolute", "--git-path", "hooks"]).stdout.replace(/\r?\n$/u, ""), "pre-push"))) return fallback
+    if (!prepare()) return fallback
     return push(inTree)
   } finally {
     removeWorktree(git, paths)
   }
+}
+
+// Copies the edits to tracked files that nobody has saved from the checkout at `top` into `tree`, a clean checkout of the same commit.
+// Returns false when that can't be done exactly.
+function copyUnsavedEdits(git, top, tree) {
+  const read = git(["diff", "HEAD", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=all", "-z"], undefined, { GIT_OPTIONAL_LOCKS: "0" })
+  if (read.status !== 0) return false
+  const files = read.stdout.split("\0").filter(Boolean)
+  try {
+    // All of them go first, so that nothing is written through a link one of them used to be.
+    for (const file of files) rmSync(path.join(tree, file), { recursive: true, force: true })
+    for (const file of files) {
+      const [from, to] = [path.join(top, file), path.join(tree, file)]
+      const found = lstatSync(from, { throwIfNoEntry: false })
+      if (!found?.isFile() && !found?.isSymbolicLink()) continue
+      mkdirSync(path.dirname(to), { recursive: true })
+      if (found.isFile()) copyFileSync(from, to)
+      else symlinkSync(readlinkSync(from), to)
+    }
+    return true
+  } catch { return false }
+}
+
+/**
+ * Asks the hook again, without publishing, in a private copy of the checkout that refused `candidateHead`: the same commit with the same
+ * edits to tracked files, but nothing Git doesn't track. A hook that refuses there too works without those files, so what it says about a
+ * clean copy counts. One that accepts there was decided by a file no clean copy has, such as a tool it skips itself without (#4247).
+ */
+function refusedWithoutUntracked({ git, spawnGit, paths, candidateHead, upstream, env, fallback }) {
+  const top = git(["rev-parse", "--show-toplevel"]).stdout.replace(/\r?\n$/u, "")
+  const head = git(["rev-parse", "HEAD"]).stdout.trim()
+  return pushFromCandidate({
+    git, spawnGit, paths, candidateHead: head, fallback, needsHook: true,
+    prepare: () => copyUnsavedEdits(git, top, paths.tree),
+    push: (run) => tracedPush(paths, run, ["push", "--dry-run", "--force", upstream.remote, `${candidateHead}:${upstream.merge}`], NETWORK_TIMEOUT_MS, env),
+  })
 }
 
 /**
@@ -1806,7 +1843,12 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
   // replay the checkout already holds these saves, and the rebuilt tree would only lack files the hook may need to do its work (#4217).
   let rebuiltRefused = false
   if (pushed.status !== 0 && !fastForward && !structuredRefusal && !refRace && refusedByHook(pushed)) {
-    const retry = pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback: pushed, needsHook: pushed.hookRefused })
+    const accepted = { status: 0 }
+    const checked = pushed.hookRefused ? refusedWithoutUntracked({ git, spawnGit, paths, candidateHead, upstream, env: pushEnv, fallback: accepted }) : pushed
+    // Neither an acceptance nor a copy that couldn't be made explains the refusal, so it stands. Any other failure is the remote's.
+    const retry = checked.status === 0 ? pushed
+      : pushed.hookRefused && !checked.hookRefused ? checked
+        : pushFromCandidate({ git, spawnGit, paths, candidateHead, push, fallback: pushed, needsHook: pushed.hookRefused })
     // A refusal on the second connection says nothing about the first.
     if (reserved && retry.status !== 0) {
       const hookRefused = pushed.hookRefused && retry.hookRefused
