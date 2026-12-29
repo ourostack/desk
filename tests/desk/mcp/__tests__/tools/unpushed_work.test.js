@@ -748,7 +748,7 @@ test("an update waits for a remote that doesn't answer once, not every time", { 
     assert.equal((await task_update({ deskRoot: root, env, input: { track: "t", slug: "fix", note: "waiting" } })).unpushed_commits, undefined)
     return Date.now() - started
   }
-  assert.ok(await took() >= 5_000)
+  assert.ok(await took() >= 4_900)
   assert.ok(await took() < 5_000)
 })
 

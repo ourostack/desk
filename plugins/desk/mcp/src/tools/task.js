@@ -1200,7 +1200,8 @@ async function unpushedOn(card, { env, file, root, everyDesk }) {
   const started = Date.now()
   if (started < (unpushedRest.get(file) ?? 0)) return {}
   const answer = unpushedAnswer(await unpushedWork([card], { env, budgetMs: UNPUSHED_BUDGET_MS, others: () => otherOpenCards(root, file, everyDesk) }))
-  if (Date.now() - started >= UNPUSHED_BUDGET_MS) unpushedRest.set(file, Date.now() + UNPUSHED_REST_MS)
+  // A timer can end a moment early.
+  if (Date.now() - started >= UNPUSHED_BUDGET_MS - 100) unpushedRest.set(file, Date.now() + UNPUSHED_REST_MS)
   return answer
 }
 
@@ -1627,7 +1628,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (finishes || due.some((item) => !dueBefore.includes(item.identity))) Object.assign(result, cleanupAnswer(due))
   // Said on each update for as long as it is true. Cancelled work isn't wanted, so nothing asks for it to be pushed.
   if (merged.status !== "cancelled") {
-    Object.assign(result, await unpushedOn({ name: `${track}/${slug}`, slug, body: serializeMarkdown(merged, newBody) }, { env, file: filePath, root: personPrefix(deskRoot, person), everyDesk: person === null }))
+    Object.assign(result, await unpushedOn({ name: `${track}/${slug}`, slug, body: serializeMarkdown(merged, newBody) }, { env, file: filePath, root: personPrefix(deskRoot, person), everyDesk: personPrefix(deskRoot, person) === deskRoot }))
   }
   if (returnReason !== undefined) {
     const line = parseReturn(merged.returns.at(-1))
