@@ -6,15 +6,19 @@ import * as path from "node:path"
 import { heldLogEntries, logHeader, recordLogEntry, withQueuedLogs } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { logConflictFields } from "../../../../../plugins/desk/mcp/src/runtime/log-conflicts.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
-import { commitPendingLogs, readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { commitPendingLogs, isIgnoredPath, readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { isLogPlace } from "../../../../../plugins/desk/mcp/src/desk/record-place.js"
 import { friction_add } from "../../../../../plugins/desk/mcp/src/tools/friction.js"
 import { factoryStateRoot } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { removeTree } from "../_remove_tree.js"
+import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
+import { savesStillWaiting } from "../../../../../plugins/desk/mcp/src/runtime/waiting-saves.js"
 import { mkTempDeskRoot, readFriction } from "../tools/_helpers.js"
 import { count, entry, fixture, git, log, LOG, withFs } from "../tools/_stale_checkouts.js"
 
-function queue(root, file = LOG, texts = [entry(2, "Private entry")]) {
+function queue(root, file = LOG, texts = [entry(2, "Private entry")], origin) {
   const ids = new Set()
-  withQueuedLogs(ids, () => recordLogEntry(root, file, texts))
+  withQueuedLogs(ids, () => recordLogEntry(root, file, texts, origin))
   appendFileSync(path.join(root, file), texts.join(""))
   return { path: file, gitPath: file, ids: [...ids] }
 }
@@ -815,7 +819,7 @@ test("waiting logs: interrupted or damaged checks never disclose a sibling's pat
   } }, () => notices(bound, { siblingLogs }))
   assert.equal(failed.status, "unknown")
   assert.doesNotMatch(JSON.stringify(failed), /track|private/u)
-  for (const invalid of [{ ids: [] }, { headerId: "../private" }, { target: "../private" }, { target: 1 }]) {
+  for (const invalid of [{ ids: [] }, { headerId: "../private" }, { placeIds: "../private" }, { placeIds: ["../private"] }, { target: "../private" }, { target: 1 }]) {
     updateSyncStatus(root, process.env, { log_conflicts: [{ ...held, ...invalid }] })
     const [damaged] = await notices(bound, { siblingLogs })
     assert.equal(damaged.status, "unknown")
@@ -857,4 +861,174 @@ test("waiting logs: a nested desk, a disappearing checkout and a failed status w
     } }), "stage_failed"))
   assert.ok(inspected)
   assert.deepEqual(readSyncStatus({ root }), before)
+})
+
+const PLACE = { name: `.desk-place-log-${"a".repeat(64)}-00000000-0000-4000-8000-000000000000.json`, text: "{}\n" }
+
+for (const branch of ["mine", "other"]) {
+  test(`waiting logs: an entry held back by its ignored or changed place says so (${branch})`, async () => {
+    const { [branch]: root } = await fixture()
+    const place = path.join(root, path.dirname(LOG), PLACE.name)
+    const exclude = git(root, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude").trim()
+    await fs.mkdir(path.dirname(exclude), { recursive: true })
+    writeFileSync(exclude, ".desk-place-log-*\n")
+    assert.ok(isLogPlace(place))
+    queue(root, LOG, undefined, { place: PLACE, occurrence: 1 })
+    writeFileSync(place, PLACE.text)
+    assert.equal(commitPendingLogs({ root }), "stage_failed")
+    const [ignored] = await notices(root)
+    assert.equal(ignored?.status, "waiting")
+    assert.match(ignored.reason, /Git ignores the file beside it that says which chat wrote an entry/u)
+    assert.deepEqual(ignored.route_around.steps[0].argv.slice(3), ["check-ignore", "-v", "--", path.posix.join(path.posix.dirname(LOG), PLACE.name)])
+    assert.match(git(root, ...ignored.route_around.steps[0].argv.slice(3)), /:1:\.desk-place-log-\*\t/u, "the check names the rule")
+    await fs.rm(place)
+    assert.equal((await notices(root))[0]?.status, "waiting", "an ignored place that is gone still holds the log")
+    writeFileSync(exclude, ".desk-place-log-*\n!.desk-place-log-*\n")
+    assert.deepEqual(await notices(root), [], "a later rule lets it in again")
+    writeFileSync(place, PLACE.text)
+
+    writeFileSync(exclude, "")
+    assert.deepEqual(await notices(root), [], "nothing holds it back any more")
+    writeFileSync(place, "somebody's draft")
+    assert.equal(commitPendingLogs({ root }), "stage_failed")
+    assert.match((await notices(root))[0]?.reason, /somebody changed the file beside it/u)
+    assert.equal(readFileSync(place, "utf8"), "somebody's draft")
+
+    await fs.rm(place)
+    assert.deepEqual(await notices(root), [], "the worker writes a missing place itself")
+    assert.equal(commitPendingLogs({ root }), "committed")
+    assert.equal(readFileSync(place, "utf8"), PLACE.text)
+  })
+}
+
+for (const branch of ["mine", "other"]) {
+  test(`waiting logs: an entry held back by an earlier entry's changed place says so (${branch})`, async () => {
+    const { [branch]: root } = await fixture()
+    const place = path.join(root, path.dirname(LOG), PLACE.name)
+    queue(root, LOG, [entry(2, "Committed by hand")], { place: PLACE, occurrence: 1 })
+    git(root, "add", LOG)
+    git(root, "commit", "-qm", "By hand")
+    if (branch === "mine") git(root, "push", "-q", "origin", "HEAD:main")
+    writeFileSync(place, "somebody's draft")
+    const { ids } = queue(root, LOG, [entry(3, "Still waiting")])
+    assert.equal(commitPendingLogs({ root }), "stage_failed")
+    const [held] = readSyncStatus({ root }).log_conflicts
+    assert.deepEqual(held.ids, ids, "only the new entry waits")
+    assert.equal(held.placeIds.length, 1)
+    const [named] = await notices(root)
+    assert.match(named.reason, /somebody changed the file beside it/u)
+    const another = path.join(path.dirname(path.dirname(LOG)), "another", "log.md")
+    await fs.mkdir(path.join(root, path.dirname(another)), { recursive: true })
+    queue(root, another)
+    assert.deepEqual((await notices(root)).filter(item => item.path === LOG), [named], "another card's entry leaves its writer known")
+    await removeTree(path.join(root, path.dirname(another)))
+    git(root, "add", "-f", place)
+    git(root, "commit", "-qm", "Their copy")
+    if (branch === "mine") git(root, "push", "-q", "origin", "HEAD:main")
+    assert.deepEqual(await notices(root), [], "a committed place holds nothing back")
+    git(root, "reset", "-q", "--soft", "HEAD~1")
+    git(root, "reset", "-q", "--", place)
+    if (branch === "mine") git(root, "push", "-qf", "origin", "HEAD:main")
+    assert.equal((await notices(root)).length, 1)
+    await fs.rm(place)
+    assert.deepEqual(await notices(root), [])
+    assert.equal(commitPendingLogs({ root }), "committed")
+  })
+}
+
+// Long enough after the entries were logged for desk_status to name what still waits.
+const later = () => Date.now() + 10 * 60_000
+
+for (const branch of ["mine", "other"]) {
+  test(`waiting logs: a committed entry whose place alone is stuck says so (${branch})`, async () => {
+    const { [branch]: root } = await fixture()
+    const place = path.join(root, path.dirname(LOG), PLACE.name)
+    const shown = path.posix.join(path.posix.dirname(LOG), PLACE.name)
+    queue(root, LOG, [entry(2, "Committed by hand")], { place: PLACE, occurrence: 1 })
+    git(root, "add", LOG)
+    git(root, "commit", "-qm", "By hand")
+    if (branch === "mine") git(root, "push", "-q", "origin", "HEAD:main")
+    writeFileSync(place, "somebody's draft")
+    assert.equal(commitPendingLogs({ root }), "stage_failed")
+    const [stuck, ...others] = await notices(root)
+    assert.deepEqual(others, [])
+    assert.ok(stuck.reason.startsWith(`The entry in ${LOG} is already committed, but ${shown} is not: somebody changed`), stuck.reason)
+    assert.match(stuck.reason, /Move their copy aside\./u)
+    assert.match(stuck.reason, /Don't save or change the log/u)
+    assert.doesNotMatch(stuck.reason, /which writer owns/u)
+    assert.equal(stuck.route_around.committed_locally_when.argv.at(-1), shown)
+    assert.deepEqual(savesStillWaiting({ root, env: process.env, now: later() }), [], "a clean log is not named as a file to save")
+    await fs.rm(place)
+    assert.deepEqual(await notices(root), [])
+    assert.equal(commitPendingLogs({ root }), "committed")
+    assert.equal(readFileSync(place, "utf8"), PLACE.text)
+  })
+
+  test(`waiting logs: a place Desk could not write says so (${branch})`, async () => {
+    const { [branch]: root } = await fixture()
+    const place = path.join(root, path.dirname(LOG), PLACE.name)
+    queue(root, LOG, undefined, { place: PLACE, occurrence: 1 })
+    const write = writeFileSync
+    await withFs({ writeFileSync: (file, ...args) => {
+      if (path.basename(String(file)) === PLACE.name) throw Object.assign(new Error("EACCES"), { code: "EACCES" })
+      return write(file, ...args)
+    } }, () => assert.equal(commitPendingLogs({ root }), "stage_failed"))
+    assert.equal(existsSync(place), false)
+    const [stuck] = await notices(root)
+    assert.match(stuck.reason, /Desk couldn't create the file beside it/u)
+    assert.match(stuck.reason, /Check that Desk can write in the log's folder/u)
+    assert.doesNotMatch(stuck.reason, /commit the entry locally/u, "that would leave the place behind")
+    assert.equal(stuck.route_around.steps[0].argv.at(-1), path.posix.join(path.posix.dirname(LOG), PLACE.name))
+    const waiting_saves = savesStillWaiting({ root, env: process.env, now: later() })
+    assert.deepEqual(waiting_saves.map(save => save.path), [LOG])
+    const note = conflicts => compactStatus({ status: "ok", state: "ready", root: { path: root }, waiting_saves, ...conflicts }).notes.join()
+    assert.match(note({}), /desk_save/u)
+    assert.doesNotMatch(note({ desk_log_conflicts: [stuck] }), /desk_save/u, "a save can't free it")
+    assert.match(note({ desk_log_conflicts: [{ ...stuck, status: "unknown" }] }), /desk_save/u)
+    assert.equal(commitPendingLogs({ root }), "committed")
+    assert.deepEqual(await notices(root), [])
+  })
+}
+
+test("asking whether a path is ignored fails where Git has no answer", async () => {
+  await assert.rejects(isIgnoredPath(await mkTempDeskRoot(), "log.md"), /Git gave no answer/u)
+})
+
+test("waiting logs: an edited heading doesn't hide a stuck place", async () => {
+  const { other: root } = await fixture({ log: null })
+  const heading = logHeader("track", "outcome")
+  queue(root, LOG, [heading, entry(2, "First")], { place: PLACE, occurrence: 1 })
+  git(root, "add", LOG)
+  git(root, "commit", "-qm", "By hand")
+  writeFileSync(path.join(root, path.dirname(LOG), PLACE.name), "somebody's draft")
+  const file = path.join(root, LOG)
+  const edit = () => writeFileSync(file, readFileSync(file, "utf8").replace(/^# Log: .*/u, "# Our log"))
+  edit()
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.match((await notices(root))[0]?.reason, /is already committed, but .*somebody changed/u)
+  queue(root, LOG, [entry(3, "Second")])
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.match((await notices(root))[0]?.reason, /waiting because somebody changed the file beside it/u)
+})
+
+test("waiting logs: an entry taken out of the log again needs no place", async () => {
+  const { other: root } = await fixture()
+  const before = readFileSync(path.join(root, LOG), "utf8")
+  queue(root, LOG, undefined, { place: PLACE, occurrence: 1 })
+  writeFileSync(path.join(root, path.dirname(LOG), PLACE.name), "somebody's draft")
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.equal((await notices(root)).length, 1)
+  writeFileSync(path.join(root, LOG), before)
+  assert.deepEqual(await notices(root), [])
+})
+
+test("waiting logs: an unmerged log is named before its changed place", async () => {
+  const { other: root } = await fixture()
+  queue(root, LOG, undefined, { place: PLACE, occurrence: 1 })
+  writeFileSync(path.join(root, path.dirname(LOG), PLACE.name), "somebody's draft")
+  assert.equal(commitPendingLogs({ root }), "stage_failed")
+  assert.match((await notices(root))[0].reason, /which chat wrote/u)
+  const sha = git(root, "rev-parse", `HEAD:${LOG}`).trim()
+  stages(root, [["2", sha], ["3", blob(root, "# Theirs\n")]])
+  assert.match((await notices(root))[0].reason, /unmerged/u)
 })

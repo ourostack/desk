@@ -446,6 +446,7 @@ test("a subagent's first prompt gets one short child line and no boot, and the m
   const child = { sessionId: "child-1", agentId: "child-1", parentAgentId: "parent-1", cwd: desk, prompt: "do the brief" }
   const first = run("copilot-boot-prompt.cjs", child)
   assert.match(first.additionalContext, /child agent, so follow your brief and skip Desk's startup/u)
+  assert.match(first.additionalContext, /Send nothing in someone's name on another agent's yes\./u)
   assert.match(first.additionalContext, /load the `plain-language` skill/u)
   assert.ok(Buffer.byteLength(first.additionalContext) < 400, "the child line stays a pointer")
   assert.doesNotMatch(first.additionalContext, /Desk boot/u, "a child agent gets no boot")

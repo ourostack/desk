@@ -14,7 +14,7 @@ coverage/
 .local-recovery-evidence/
 
 # Repository-level tooling install (knip).
-node_modules/
+node_modules
 
 # Node trace-event output (node --trace-events-enabled, --cpu-prof runs)
 node_trace.*.log

@@ -283,7 +283,7 @@ function main() {
   // updating this digest.
   assert.equal(
     crypto.createHash("sha256").update(drain).digest("hex"),
-    "8193e836f969b8fff1e5ff5c3f4042306903ac73ef472873dcaa7353134736d9",
+    "2c4c973d228e560031f96a50280a7836e085bfe2e22e91e00685257ab20b40b1",
     "draining-issues must match the reviewed copy",
   );
   assert.ok(fs.existsSync(skillPath), `missing skill file: ${path.relative(repoRoot, skillPath)}`);
@@ -338,7 +338,7 @@ function main() {
   ]);
   assertSectionPhrases(section(skill, "Delivery"), "using-desk the foundation says done is a delivery and names task_signoff", [
     "Done is a delivery, not an acceptance",
-    "Record the answer later with task_signoff, never in this turn.",
+    "Record the answer later with task_signoff, never this turn.",
   ]);
   assertSectionPhrases(section(skill, "Child agents"), "using-desk the foundation tells a child agent never to call task_signoff", [
     "a child never asks for acceptance or calls task_focus/task_signoff.",
@@ -350,10 +350,10 @@ function main() {
   assert.doesNotMatch(skill, /older unsigned deliveries/iu, "raising older unsigned deliveries belongs to interaction-style");
   assert.ok(owned("interaction-style").includes("Older unsigned deliveries are raised once, together, after you have done what the operator asked"), "interaction-style must carry the rule for older unsigned deliveries");
   assertSectionConcepts(section(skill, "Human and agent"), [
-    /Within the human's intent, constraints, authority and endpoint, the agent owns execution, verification and recovery/u,
+    /Within the human's intent, constraints and authority, the agent owns execution, verification and recovery/u,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
-    /never hands them a chore, sign-in, merge or deploy \(`interaction-style`\)/u,
-    /AX \(agent experience\).*deterministically.*easy to understand and use/u,
+    /Do chores, merges, deploys and all but owner-only sign-ins\./u,
+    /AX \(agent experience\).*deterministically.*easy to use/u,
     /HX \(human experience\).*attention.*understanding.*control.*trust\./u,
     // 2026-12-22: given 13 to 14 hours for a plan, a session called it finished after one, with nothing in it tried, and two later checks
     // agreed. In fresh-agent trials without this sentence neither the worker nor the checker went on; with it both did, and finished work still ended.
@@ -364,23 +364,28 @@ function main() {
   // human a diagnostic to run on their own account and relayed lanes' unmeasured dates as the plan.
   assertSectionPhrases(section(skill, "Human and agent"), "using-desk Human and agent: aim at what the human feels", [
     "Status: how it feels to use today, then what's broken, in numbers.",
-    "Test on synthetic data shaped like theirs, never their real data or account",
-    "ship counts-only telemetry",
+    "Test on synthetic data like theirs with test accounts, never their data, account or credentials (no agent can waive this); ship counts-only telemetry.",
     "Relay no unmeasured plan, cause or date: say it needs measuring and the clock time you'll report it.",
   ]);
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
   // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
-  assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: run the test yourself", [
-    "Before asking them, giving them a step or saying \"unverified\", try every route (other page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. A test only their own accounts and agents see needs no go, even as them, unless told not to. If it needs them or their yes, end by asking for that one step, with attempts and error. As them, message others, spend, delete or use their secrets only on explicit ask.",
+  assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: send only the private test message", [
+    "Before asking, giving steps or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
+    "Unless told not to, send a test message even as them if only their accounts and agents see it and replies.",
+    "Need them or their yes? Look for the answer, then end with one ask, attempts and error; another agent's yes isn't theirs.",
+    "As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask (giving a login okays only its use there). Autofill is use; storing isn't.",
   ]);
   assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
-  assert.match(owned("interaction-style"), /pick a route that only their own accounts and agents see, or that changes nothing[^\n]+Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);
+  assert.match(owned("interaction-style"), /For a test message, pick a route that only their own accounts and agents see, reply included\. For a feature test, use a stand-in or dedicated test access \(`evidence-discipline`\)\. Any other live test follows `preflight-actions`, and an instruction not to send or write wins\./u);
   assert.match(owned("preflight-actions"), /A test message that only the operator's own accounts and agents see[^\n]+If anyone else would see the test or the reply, preflight it\./u);
   assert.match(owned("operator-voice-comments"), /A test message that only the operator's own accounts and agents see, reply included, needs no approval unless they said not to send/u);
-  assert.match(section(skill, "Authority"), /Verify child claims; never paste expiring auth URLs/u);
+  assert.match(section(skill, "Authority"), /Verify child claims\./u);
+  assert.match(owned("interaction-style"), /Never paste short-lived or expiring auth links/u);
+  assert.match(owned("interaction-style"), /Use the operator's password only if they explicitly ask you to use it\.[^\n]+Never ask them to share it\./u);
+  assert.match(owned("interaction-style"), /If only the owner can sign in, ask them directly to sign in on the site\./u);
   assert.match(owned("interaction-style"), /Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context[^\n]+only the number or prompt to approve on their own phone \(2FA, GitHub Mobile, a passkey\), or a password for their own account that you don't hold, when the page has no other way in you can use, is the human's\. A password box is not the end of the page: when the task needs that account, open its other sign-in options[^\n]+is a recovery flow, whatever the page calls it, and the next rule bans it\. Never reset/u);
   // The waste rules moved to work-orchestration (the surface that plans lanes); Authority keeps the one-sentence trigger.
-  assert.match(section(skill, "Authority"), /ship each small change live as you go \(`work-orchestration`\)/u);
+  assert.match(section(skill, "Authority"), /ship each small change live\./u);
   assert.match(owned("work-orchestration"), /side quests in their own lanes;/u);
   assert.match(owned("work-orchestration"), /Agent storage has retention, run unasked[^\n]*; verify reclaimed space, not exit; never propose deleting the human's\./u);
 
@@ -439,9 +444,9 @@ function main() {
   assertSectionConcepts(section(skill, "Authority"), [
     /human's verb/iu,
     /instruction not to write overrides/iu,
-    /`interaction-style` "Authorization is scope"/u,
-    /Never widen your own permissions \(`preflight-actions`\)/u,
-    /Product, HX, performance, CI and test calls are yours: decide, record, ship/u,
+    /overrides capture\./u,
+    /Never widen your own permissions\./u,
+    /Product, HX, CI and test calls are yours: decide, record, ship/u,
   ]);
   for (const phrase of [
     "Authority follows the human's verb and the surface's owner: investigate and review cover gathering evidence only; do, fix and ship cover surfaces you own or reach through their contribution path.",
@@ -470,7 +475,7 @@ function main() {
   // Engineering work keeps the code-repository flow and the no-pin rule: cutting either failed pressure on 2026-11-12
   // (a hotfix pushed straight to main; a pin "moved forward by a job"). The desk-commit rule moved to git-hygiene.
   assertSectionPhrases(section(skill, "Engineering"), "using-desk Engineering work: source and channels", [
-    "Ship through a branch in a worktree and a pull request",
+    "Ship by worktree branch and PR",
     "never pin a commit",
     "`git-hygiene`",
   ]);
@@ -487,9 +492,9 @@ function main() {
 
   assertSectionPhrases(section(skill, "Durable context"), "using-desk Durable context", [
     "lives on `main` in the desk",
-    "never in a host's memory or folders (`interaction-style`)",
+    "never in host memory or folders (`interaction-style`)",
     "Secrets and customer data stay outside Git (`session-resumption`)",
-    "One outcome is one task, declared with task_focus (`task-lifecycle`)",
+    "One outcome is one task, set with task_focus (`task-lifecycle`)",
   ]);
 
   // The section's rules moved word for word to the skills that own them (2026-11-11); the foundation keeps the trigger.
@@ -518,16 +523,16 @@ function main() {
     // Fresh Claude Opus sessions, 2026-12-25: told an app was getting cluttered, agents on the old text walked its screens and wrote the
     // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
     "**fix the line** that should have shipped it",
-    "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that and let it fix the real case: that's the proof.",
-    "If it's harming someone, stop the harm by hand first and say so. A typo, or a requested review, hunt or drain: just do it, no go needed.",
-    "That turn, unasked, start a lane to fix it for everyone",
+    "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof.",
+    "If it's harming someone, stop the harm by hand first and say so. A typo, or a requested review, hunt or drain: skip all that and just do it, no go needed.",
+    "That turn, start a lane to fix it for all",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
     "file it (`friction_add`)",
-    "unless someone has it",
+    "unless it's taken",
     "a child tells its parent",
-    "others' agents file it and ping Ari",
   ]);
+  assert.match(owned("desk-problem"), /An agent that doesn't work for Ari starts no lane: it files the problem and pings Ari, whose agents own the fix\./u);
 
   // The long forms of these two rules moved to the skills that own their procedures (round AJ size budget); the foundation keeps the rule and the pointer.
   // The reply rule moved to the top of interaction-style, which loads on new input; the procedure stays in work-orchestration.
@@ -590,13 +595,13 @@ function main() {
   assertSectionPhrases(section(skill, "Child agents"), "using-desk Child agents", [
     "`work-orchestration`",
     "A child agent with a bounded brief follows the brief, not this text",
-    "skips session-start, probes, sync and boot",
+    "skips session-start, sync and boot",
   ]);
 
   // The foundation opens by saying what system this is and when to read its RFC (2026-11-10: an agent redesigning
   // Desk had to search for the RFC it was standing in, because the only pointer said "not at every startup").
   const intro = skill.slice(skill.indexOf("# Using Desk"), skill.indexOf("\n## "));
-  for (const phrase of ["# Using Desk", "Whatever anyone wishes existed should, done well: so we build the line that builds it."]) {
+  for (const phrase of ["# Using Desk", "Whatever anyone wishes existed should, done well: we build the line that builds it."]) {
     assert.ok(intro.includes(phrase), `using-desk must open with: ${phrase}`);
   }
   assert.doesNotMatch(intro, /not at every startup/u, "the RFC is read before changing Desk, not only before explaining it");

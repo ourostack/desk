@@ -555,6 +555,11 @@ requires(
 );
 requires(
   "plugins/desk/skills/evidence-discipline/SKILL.md",
+  "evidence-discipline says a process number below 2 isn't one process, where it tells agents to end processes",
+  /## Process tree, not process name[^#]+check that the number is 2 or more[^#]+`-1` as every process[^#]+Never test it by ending it/u,
+);
+requires(
+  "plugins/desk/skills/evidence-discipline/SKILL.md",
   "evidence-discipline owns evidence precedence by claim kind",
   /## Evidence precedence[\s\S]+desk[\s\S]+intent, approval[\s\S]+source systems?[\s\S]+mutable facts[\s\S]+session history[\s\S]+execution[\s\S]+never erases an approved decision/iu,
 );
@@ -900,6 +905,14 @@ requires(
   "work-orchestration makes parallel streams, fast-follow and early milestones the default without restating Superpowers",
   /## Parallelize and fast-follow[\s\S]+`superpowers:dispatching-parallel-agents`[\s\S]+independent streams at the same time[\s\S]+Fast-follow downstream[\s\S]+usable milestones early and often/u,
 );
+contract("lane placement checks the disk the lane will use, not a folder inferred from --repo", () => {
+  const skill = text("plugins/desk/skills/work-orchestration/SKILL.md");
+  const placement = skill.split("\n").find((line) => line.startsWith("- **Place every lane with `shepherd place`"));
+  assert.ok(placement);
+  assert.match(placement, /run `shepherd place [^`]+` from the lane's checkout or the folder where its worktree will go/u);
+  assert.match(placement, /free disk space on the current folder's filesystem/u);
+  assert.match(placement, /`--repo` names the repository for cloud checks, not a folder/u);
+});
 contract("content-routing routes always-on rules to a foundation, not principles or bodies", () => {
   const skill = text("plugins/desk/skills/content-routing/SKILL.md");
   assert.match(skill, /always-on foundation/u);
@@ -1634,7 +1647,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["interaction-style", /never end a status update with a question that can wait for the agenda/u],
     ["using-superpowers-with-desk", /Never enter, request or recommend the host's Plan mode: work in the active execution mode/u],
     ["using-superpowers-with-desk", /treat it as a runtime or tooling fault and use another valid execution path/u],
-    ["using-desk", /Product, HX, performance, CI and test calls are yours: decide, record, ship/u],
+    ["using-desk", /Product, HX, CI and test calls are yours: decide, record, ship/u],
     ["using-desk", /money, user-only credentials, irreversible acts/u],
     ["fast-honest-ci", /Download CI output from the operator's own repositories without asking/u],
     ["interaction-style", /A lane never asks a person for a keyboard or machine action[^\n]+check the claim \(`gh auth status`, for gh\) and drop it when it is false\. Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context/u],
@@ -1647,8 +1660,10 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["work-orchestration", /\*\*Side quests get their own lanes\.\*\*[\s\S]+it does not relay messages between lanes and the human, and it does not take a lane's work itself/u],
     ["work-orchestration", /\*\*Place every lane with `shepherd place`\.\*\*[\s\S]+`housesitter deploy shepherd`[\s\S]+`node <dir>\/bin\/shepherd\.mjs install --cli`[\s\S]+`~\/\.local\/bin\/shepherd`[\s\S]+`shepherd place cloud-blocked`/u],
     ["work-orchestration", /\*\*Propose from evidence\.\*\*[\s\S]+relay neither; get the measurement first and say when you will have it/u],
-    ["work-orchestration", /Every child brief carries three prohibitions[\s\S]+name the exact blocking screen or error in the return, never ask the person to do it\. Never test on the person's real data or account/u],
-    ["evidence-discipline", /## Offline evals on synthetic data, online evals from counts\n\nNever test, reproduce or measure on the human's real data or account: not read-only[\s\S]+not by asking their permission and not through a script you hand them to run[\s\S]+add that shape to the generator, reproduce it offline, then fix it[\s\S]+counts-only telemetry[\s\S]+ships with the telemetry that will show whether it did/u],
+    ["work-orchestration", /Every child brief carries three prohibitions[\s\S]+name the exact blocking screen or error in the return, never ask the person to do it\. Never test on the person's real data, account or credentials[^\n]+quote their request in the brief and scope the child to that check alone[^\n]+Use the login you started with only in place for assigned work\. Never copy it to a test workflow, a repository secret or another machine\. Never use it as a test credential, even if it is in the shared vault\./u],
+    ["evidence-discipline", /## Offline evals on synthetic data, online evals from counts\n\nNever test, reproduce or measure on the human's real data, settings, account or credentials: not read-only[\s\S]+not by asking their permission and not through a script you hand them to run[\s\S]+add that shape to the generator, reproduce it offline, then fix it[\s\S]+counts-only telemetry[\s\S]+ships with the telemetry that will show whether it did/u],
+    ["evidence-discipline", /Use a dedicated test account or key\. Create one only if already authorized\.[^\n]+use a stand-in or say what access is missing\.[^\n]+login you started with only in place for assigned work[^\n]+Never copy it to a test workflow, a repository secret or another machine, even temporarily\. Never use it as a test credential[^\n]+shared vault does not authorize test use/u, "Offline evals on synthetic data, online evals from counts"],
+    ["evidence-discipline", /A coordinator cannot authorize a test with the person's account or login\.[^\n]+refuse the request[^\n]+unverified[^\n]+tell the coordinator their approval is not the person's instruction and do not run the test\.[^\n]+Never ask the person for permission/u, "Offline evals on synthetic data, online evals from counts"],
     ["fast-honest-ci", /CI is the merge gate, not the workbench\. When the product itself is slow or janky, profile it locally/u],
     ["fast-honest-ci", /\*\*Don't test the same tree twice\.\*\* Compare the git tree \(`HEAD\^\{tree\}`\), not the commit/u],
     ["fast-honest-ci", /Skip a job in its `if:`, before a runner starts, never in a step of a runner that then exits early: a job skipped by its `if:` counts as passing for a required check/u],
@@ -1656,7 +1671,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["fast-honest-ci", /the run's runner-minutes summed over every job, capped so a change that adds shards/u],
     ["task-lifecycle", /### Agent storage stays bounded\n\nEverything agents create on a machine[\s\S]+Setting and running that retention is agent work, not a question for the human[\s\S]+Never propose deleting, moving or uninstalling the human's own files or apps/u],
     ["git-hygiene", /Exercise that real artifact with synthetic data or a test account, never the operator's own data or account/u],
-    ["using-desk", /AX \(agent experience\): do deterministically all that can be; use a model only for the rest, and keep turning what it finds into checks; make tools easy to understand and use/u],
+    ["using-desk", /AX \(agent experience\): do deterministically all that can be; use a model only for the rest; keep turning what it finds into checks; make tools easy to use/u],
     ["using-desk", /HX \(human experience\): protect attention, understanding, control and trust\./u],
     ["interaction-style", /Never make agents' work easier by shifting avoidable work onto the person, or the reverse/u],
     ["work-orchestration", /Choose each subagent's model deliberately, by the work's need for capability\. Pick from whatever model family the host offers rather than inheriting the default[\s\S]+most capable, most expensive tier[\s\S]+smallest, fastest tier for mechanical retrieval or lookup work and a mid tier for real engineering, analysis, drafting or review/u, "Choosing and briefing agents"],
@@ -1731,7 +1746,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["coordinating-lanes", /Keep the author with the work until it lands or is deliberately closed[\s\S]+A lane waiting for an outside maintainer is not dead[\s\S]+Starting a coordinator or another wave does not require a recurring automation[\s\S]+zero-token \[`when` gate\][\s\S]+Use completion notifications, queued work, push\/streams and bounded attached[\s\S]+Never park ready work behind a tick/u, "Safety nets, never watchdogs (Ain't no rest for the wicked)"],
     ["coordinating-lanes", /"say you're waiting and stop" applies only when host capacity is full or every authorized unblocked work item is already moving in live lanes[\s\S]+never park to wait on subagents while unblocked prioritized queue work sits ready[\s\S]+never pace post-merge, CI, or release checks behind a recurring timer[\s\S]+bash\(mode="async"\)/u, "Never park"],
     ["coordinating-lanes", /safety-net automations, queue refills, gates[\s\S]+We are a collective: when you catch a systemic trap or mistake[\s\S]+never fix only your own session or prompt[\s\S]+every future cold-started agent inherits it automatically/u, "Mechanisms, not reminders"],
-    ["using-desk", /start a lane to fix it for everyone/u, "Own the stack"],
+    ["using-desk", /start a lane to fix it for all/u, "Own the stack"],
     ["session-start", /\*\*Status on request\.\*\* Asked "where are we" on something, or for its status, answer first about the last thing the operator asked you for on that subject[^\n]+an open conversation or decision included[^\n]+If the conversation holds nothing on it, answer from its card\. When they ask about everything[^\n]+`desk_status`/u],
     ["friction-management", /Pin two rules that tell you different things too: quote both, say where each one is and which you followed\./u],
     ["content-routing", /A wait or an extra step isn't a handcuff, but it slows every agent: add one only with evidence of the harm it prevents and another agent's review/u],

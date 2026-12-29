@@ -153,6 +153,7 @@ function combineLogHolds(current, incoming, desk) {
   const previous = new Set(current.ids ?? [])
   const next = new Set(incoming.ids)
   const copies = { ...current.copies, ...incoming.copies }
+  const both = key => [...new Set([...current[key] ?? [], ...incoming[key] ?? []])]
   // A delayed worker can finish last. Use the observation that matches the file still on disk.
   const live = current.version && current.version === logVersion(path.join(desk, incoming.path)) ? current : incoming
   for (const key of Object.keys(copies)) {
@@ -163,6 +164,7 @@ function combineLogHolds(current, incoming, desk) {
     ...incoming, target: incoming.target ?? current.target, headerId: incoming.headerId ?? current.headerId,
     version: live.version, queueVersion: live.queueVersion,
     copies, ids: [...new Set([...previous, ...next])],
+    placeIds: both("placeIds"), unwrittenIds: both("unwrittenIds"),
   }
 }
 
@@ -252,6 +254,22 @@ export async function readLogGit(root, args, signal) {
     env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS, maxBuffer: LOG_CHECK_BYTES,
   }, { signal })
   return result.status === 0 ? result.stdout : null
+}
+
+/** What Git said. Throws when it gave no answer, which a check must never take for a no. */
+export function answered(value) {
+  if (value === null) throw Object.assign(new Error("Call desk_ready, then ask again: Git gave no answer"), { code: "git_gave_no_answer" })
+  return value
+}
+
+/** Whether an ignore rule covers `file`, which need not exist. Never for a file the index holds. Throws when Git could not say. */
+export async function isIgnoredPath(root, file, signal) {
+  // With these options Git names every path it is asked about, so no output means that it gave no answer.
+  const { stdout } = await gitReads.read({
+    root, args: ["--no-optional-locks", "check-ignore", "-v", "-n", "--", file],
+    env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS, maxBuffer: LOG_CHECK_BYTES,
+  }, { signal })
+  return !/^(?:::\t|[^\t]*?:\d+:!)/u.test(answered(stdout || null))
 }
 
 // `signal` is the status run that asks. Once it aborts, the read throws its reason instead of answering: a read that was killed or never started looks the same as a desk with no remote, and that must not reach a status payload.
