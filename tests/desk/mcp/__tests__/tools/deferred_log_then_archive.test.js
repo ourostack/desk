@@ -539,6 +539,7 @@ for (const [what, old, fresh] of [
   ["", "# Log\n\nseed\n", null],
   [" and both logs say the same at different times", DATED, DATED.replace("09:00", "10:00")],
   [" and both logs have an entry from the same minute", DATED, DATED.replace("Started.", "Other work.")],
+  [" and the logs share an undated line", "# Log\n\n- Started.\n- Old words.\n", "# Log\n\n- Started.\n- New words.\n"],
   [" and the logs have Windows line endings", DATED, DATED.replace("09:00", "10:00").replace("Started.", "Other work.").replaceAll("\n", "\r\n")],
 ]) test(`a new task that takes a deleted task's name can be moved before the deletion is committed${what}`, async () => {
   const { root } = await fixture()
