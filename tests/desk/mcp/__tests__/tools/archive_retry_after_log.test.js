@@ -219,3 +219,18 @@ test("#4143: in another desk, the call that saves a change names that desk",asyn
   assert.equal(step.arguments.desk,"other")
   assert.equal(waiting.route_around.steps.at(-1).arguments.desk,"other")
 })
+
+test("#4143: a retry that stops after it updates the links in a file committed since is still finished by the next one",async () => {
+  const f = await openTask(), notes = `${destination}/notes.md`
+  writeFileSync(at(f,`${source}/notes.md`),"[Peer](../peer.md)\n")
+  writeFileSync(at(f,"t/peer.md"),"peer\n")
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","notes")
+  await stopped(f,source)
+  appendFileSync(at(f,notes),"\nmore\n")
+  git(f.root,"add","--",notes)
+  git(f.root,"commit","-qm","more","--",notes)
+  await stopped(f,notes)
+  assertFinished(f,await retry(f,CANCEL))
+  assert.equal(committed(f,notes),"[Peer](../../peer.md)\n\nmore\n")
+})
