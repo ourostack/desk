@@ -94,7 +94,7 @@ test("a save that can't be published is reported with its age by task_update and
   await work(shared.root)
   await assertOverdue(shared.root, savedAt)
 
-  const reply = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", note: "Still going." }, schedulePush: () => "pending" })
+  const reply = await task_update({ deskRoot: shared.root, input: { track: "track", slug: "existing", note: "Still going." }, spawnGit: patientGit, schedulePush: () => "pending" })
   assert.equal(reply.desk_oldest_unpublished.saved_at, savedAt)
   assert.ok(reply.desk_oldest_unpublished.age_minutes >= 125)
   assert.match(reply.desk_note, /oldest save still only on this machine is 2 hours old/u)
