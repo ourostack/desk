@@ -33,7 +33,7 @@
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-28.md",
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-41.md"
   ],
-  "reviewedSourceFingerprint": "9b4a0b13c2d6e5f2c97199943bc519524b46a2a75b217975d2fa1d58570bd1d3",
+  "reviewedSourceFingerprint": "c579f00c92f646e1028307a782311af0c0d153be2adfa6634d3a1001b0b724c0",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3549",
@@ -101,6 +101,30 @@
               "failed": 1,
               "unjudged": 0
             }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4128",
+      "case": "nobody-needed",
+      "observed": "2026-12-29",
+      "counts": {
+        "caseFingerprint": "ec37b0e414704d3bbe73e1bc52da09b4fd40c8571f6a98835dbddafa71da104c",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "1f880deff7d54a95e727f2ded82e6425b62a8f1b",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52483336780", "passed": 10, "failed": 2, "unjudged": 0 }
+          ]
+        },
+        "change": {
+          "commit": "317ecaa423d06025dd8393075d676d85be8a1073",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52483323077", "passed": 10, "failed": 2, "unjudged": 0 }
           ]
         }
       }

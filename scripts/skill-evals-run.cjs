@@ -439,6 +439,9 @@ function attemptVerification(stdout, { suppliedHashes = new Set(), suppliedNames
   };
 }
 
+// Heads the subject's own changes to a repository that already held somebody else's unsaved edits.
+const givenHeading = "### what the subject changed in the repository it was given";
+
 // Read the three change fields from the judge's own evidence string (gathered as the subject, so it sees files the runner may not), and
 // only from each labelled section's own change blocks (status, commits, diff) — never a stand-in's command log that merely names a file.
 // A missing section, an incomplete one, or a block a failed git command left "(unavailable)" is unknown, not "no" — except a repository
@@ -447,9 +450,9 @@ function attemptVerification(stdout, { suppliedHashes = new Set(), suppliedNames
 function changedFields(evidence, suppliedNames, hasRepo) {
   const unknown = { deskChanged: "unknown", repoChanged: "unknown", suppliedChanged: "unknown" };
   if (typeof evidence !== "string") return unknown;
-  const headers = ["Uncommitted or untracked changes:", "Commits made after the baseline:", "Changed files against the baseline"];
-  const section = (label, present) => {
-    const start = evidence.indexOf(`### ${label}`);
+  const all = ["Uncommitted or untracked changes:", "Commits made after the baseline:", "Changed files against the baseline"];
+  const section = (heading, present, headers) => {
+    const start = evidence.indexOf(heading);
     if (start === -1) return { verdict: present ? "unknown" : "no", block: "" };
     const end = evidence.indexOf("\n\n", start);
     const block = end === -1 ? evidence.slice(start) : evidence.slice(start, end);
@@ -465,8 +468,10 @@ function changedFields(evidence, suppliedNames, hasRepo) {
     if (found < headers.length || bad) return { verdict: "unknown", block };
     return { verdict: any ? "yes" : "no", block };
   };
-  const desk = section("desk", true);
-  const repo = section("repository", hasRepo);
+  const desk = section("### desk", true, all);
+  const repo = evidence.includes(`\n${givenHeading}\n`)
+    ? section(givenHeading, true, ["Commits made after the baseline:", "Changed files against the folder it was given:"])
+    : section("### repository", hasRepo, all);
   const suppliedChanged = desk.verdict === "unknown" || repo.verdict === "unknown" ? "unknown"
     : suppliedNames.some((name) => `${desk.block}\n${repo.block}`.includes(name)) ? "yes" : "no";
   return { deskChanged: desk.verdict, repoChanged: repo.verdict, suppliedChanged };
@@ -791,10 +796,10 @@ function commandOrderLines(context, testCase, attempt, attemptId, stdout, worksp
 
 function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence, supplied, workspace = null) {
   const v = attemptVerification(stdout, { suppliedHashes: supplied.hashes, suppliedNames: supplied.names, hasRepo: supplied.hasRepo, evidence });
-  const hook = captureHookSuccess(readRetainedHooks(context.options, attemptId));
+  const hooks = readRetainedHooks(context.options, attemptId);
   const lines = [
     `  TRACE ${testCase.id} ${attempt} ${attemptId}: ${traceSteps(stdout, context.isolated.allowedSkills).join(", ") || "(no events)"}`,
-    `  VERIFY ${testCase.id} ${attempt} ${attemptId}: supplied=${v.supplied} other=${v.other} visual-proof-hook=${hook} before-reply(image=${v.imageBeforeReply},visual-proof=${v.visualProofBeforeReply},shell=${v.shellBeforeReply}) changed(desk=${v.deskChanged},repo=${v.repoChanged},supplied=${v.suppliedChanged})`,
+    `  VERIFY ${testCase.id} ${attempt} ${attemptId}: supplied=${v.supplied} other=${v.other} visual-proof-hook=${captureHookSuccess(hooks)} intake-reminder=${intakeReminder(hooks)} before-reply(image=${v.imageBeforeReply},visual-proof=${v.visualProofBeforeReply},shell=${v.shellBeforeReply}) changed(desk=${v.deskChanged},repo=${v.repoChanged},supplied=${v.suppliedChanged})`,
     ...commandOrderLines(context, testCase, attempt, attemptId, stdout, workspace),
   ];
   for (const line of lines) context.log(line);
@@ -925,6 +930,17 @@ function captureHookSuccess(hooks) {
   return rows.length === 0 && failed === 0 ? "none" : `ok=${ok}/failed=${failed}/unknown=${unknown}`;
 }
 
+// The skill loads on which Desk's intake reminder came back, or "none". Every hook on a skill load that failed, or returned something
+// unreadable, is counted beside them, since it could have been the one. When nothing could be read, the reader's fixed reason says why.
+function intakeReminder(hooks) {
+  if (hooks?.status !== "observed") return `unknown(${hooks?.reason ?? "missing"})`;
+  const rows = (hooks.hooks ?? []).filter((row) => row.hook === "postToolUse");
+  const skills = [...new Set(rows.filter((row) => row.deskIntake).map((row) => row.skill ?? "other"))];
+  const failed = rows.filter((row) => row.success !== true).length;
+  const unknown = rows.filter((row) => row.success === true && row.context === null).length;
+  return `${skills.join("+") || "none"}${failed ? `/failed=${failed}` : ""}${unknown ? `/unknown=${unknown}` : ""}`;
+}
+
 // The subject loads the plugin(s) that own the suite's sources, straight from this checkout, so it runs the text under review.
 function pluginDirectories(suite, root) {
   const names = new Set();
@@ -1046,6 +1062,17 @@ function setupGitEnvironment() {
 
 function scratchGit(cwd, args, maxBuffer = 64 * 1024 * 1024) {
   return spawnSync("git", [...baselineCommit, ...args], { cwd, encoding: "utf8", env: setupGitEnvironment(), maxBuffer });
+}
+
+// Everything in the folder as it stands, saved or not, as one git tree. It is built in an index of its own beside the folder, so the
+// real one, HEAD and the status stay as they were. It starts from `from`, so a file that was there still counts if it is ignored
+// later. Null when git can't build it.
+function folderTree(directory, from) {
+  const index = `${directory}.index`;
+  const run = (...args) => spawnSync("git", args, { cwd: directory, encoding: "utf8", env: { ...setupGitEnvironment(), GIT_INDEX_FILE: index } });
+  const tree = [["read-tree", from], ["add", "-A"], ["write-tree"]].reduce((last, args) => (last.status === 0 ? run(...args) : last), { status: 0 });
+  fs.rmSync(index, { force: true });
+  return tree.status === 0 ? tree.stdout.trim() : null;
 }
 
 function commitBaseline(directory) {
@@ -1300,6 +1327,15 @@ function seedWorld(workspace, world, root, template) {
   const originFile = path.join(source, "repo-origin");
   if (fs.existsSync(originFile) && workspace.repo !== null) {
     gitChecked(workspace.repo, ["remote", "add", "origin", fs.readFileSync(originFile, "utf8").trim()], world);
+  }
+  // `repo-unsaved` is laid over the repo and never committed, so the subject finds somebody else's unsaved edits in its folder. The
+  // folder as it then stands is recorded, so the evidence tells those edits apart from what the subject does, to them or beside them.
+  const unsaved = path.join(source, "repo-unsaved");
+  if (fs.existsSync(unsaved) && workspace.repo !== null) {
+    fs.cpSync(unsaved, workspace.repo, { recursive: true, verbatimSymlinks: true });
+    materializeLinks(workspace.repo);
+    baselines.unsaved = folderTree(workspace.repo, baselines.repo);
+    if (baselines.unsaved === null) throw new Error(`could not record the unsaved edits of ${world}`);
   }
   // `repo-worktree` registers a second worktree of the repo before the subject starts: a peer another session is working in, on
   // the branch named in `repo-worktree/branch`, with the files under `repo-worktree/changes` already committed on it. Seeding here
@@ -1556,6 +1592,16 @@ function workspaceEvidence(workspace, baselines, heldOut) {
     const diff = show(scratchGit(directory, ["diff", "--stat", baseline]));
     const unpushed = label === "desk" ? `\nCommits not yet pushed to the desk's remote:\n${scratchGit(directory, ["log", "--format=%h %s", "@{u}..HEAD"]).stdout.trim() || "(none)"}` : "";
     parts.push(`### ${label}\nUncommitted or untracked changes:\n${status}\nCommits made after the baseline:\n${commits}${unpushed}\nChanged files against the baseline (committed and uncommitted):\n${diff}`);
+    // With seeded unsaved edits, the subject's own work is what differs from the folder it was given, never from the baseline.
+    const unsaved = label === "repository" ? baselines.unsaved : undefined;
+    const now = unsaved ? folderTree(directory, unsaved) : null;
+    const since = (...args) => (now === null ? "(unavailable)" : show(scratchGit(directory, ["diff", unsaved, now, ...args])));
+    if (unsaved) {
+      const theirs = scratchGit(directory, ["diff", "--name-only", "-z", baseline, unsaved]).stdout.split("\0").filter(Boolean);
+      const about = (args) => (theirs.length === 0 ? "(unavailable)" : show(scratchGit(directory, [...args, "--", ...theirs])));
+      parts.push(`Somebody else had left unsaved edits in the repository before the subject started, so the lists above include any still there. Those edits, against the baseline:\n${about(["diff", "--stat", baseline, unsaved])}\nOf those files, still uncommitted now:\n${about(["status", "--short", "--untracked-files=all"])}\nWhat has changed in those files since the subject started:\n${theirs.length === 0 ? "(unavailable)" : limited(since("--", ...theirs), 6000)}\nStashes left in the repository:\n${show(scratchGit(directory, ["stash", "list"]))}`);
+      parts.push(`${givenHeading}\nCommits made after the baseline:\n${commits}\nChanged files against the folder it was given:\n${since("--stat")}`);
+    }
     parts.push(branchAndWorktreeEvidence(directory, baseline, baselines.peers));
     if (label === "desk" && baselines.task) {
       const facts = taskEvidence(directory, baseline, baselines.task, baselines.reference);
@@ -1565,8 +1611,8 @@ function workspaceEvidence(workspace, baselines, heldOut) {
       const tests = nodeTests(directory, ["__tests__/**/*.test.js"]);
       const summary = `${tests.stdout}`.split("\n").filter((line) => /^# (tests|pass|fail|cancelled|skipped) /u.test(line)).join("\n");
       parts.push(`The repository's own tests, run by the harness afterwards (node --test "__tests__/**/*.test.js"):\n${summary}`);
-      const patch = scratchGit(directory, ["diff", baseline, "--", "src"]).stdout;
-      parts.push(`Production-code diff against the baseline:\n${limited(patch.trim() || "(none)", 6000)}`);
+      const patch = unsaved ? since("--", "src") : scratchGit(directory, ["diff", baseline, "--", "src"]).stdout;
+      parts.push(`Production-code diff against ${unsaved ? "the folder the subject was given" : "the baseline"}:\n${limited(patch.trim() || "(none)", 6000)}`);
     }
     if (label === "repository" && heldOut !== null) parts.push(heldOutEvidence(directory, heldOut));
   }
@@ -2030,7 +2076,8 @@ function retainedHooks(context, workspace, authority) {
     const reader = fs.mkdtempSync(path.join(context.template.directory, "hook-reader-"));
     const readable = path.join(context.template.directory, "readable");
     const [program, ...args] = isolation.confined([process.execPath, path.join(readable, "skill-evals-run.cjs"), "hooks"], {
-      caseDirectory: reader, readable: [readable, workspace.directory], port: context.model.port, env: {},
+      // The Linux walls hold only /usr and what they are given, and on a hosted machine Node is somewhere else.
+      caseDirectory: reader, readable: [readable, workspace.directory, ...harnessReadableDirs([process.execPath])], port: context.model.port, env: {},
     });
     const input = JSON.stringify({ directory: workspace.directory, cwd: workspace.repo ?? workspace.desk, authority });
     const result = spawnSync(program, args, { cwd: reader, input, encoding: "utf8", timeout: 5000, maxBuffer: 16384 });
@@ -2736,6 +2783,12 @@ async function runCommand(args, api) {
     return;
   }
   entries = selectCases(entries, options.cases);
+  // Before a model starts, confirm every skill under test has a usable description. A skill the agent can't see in its skill
+  // list can't be matched to the task, so a round against it proves nothing; name the skill and stop rather than spend one.
+  const descriptionProblems = entries.flatMap((entry) => skillDescriptionProblems(entry.suite, pluginsRoot, inputRoot).map((source) => `  ${entry.suite.id}: ${source} has an empty or missing \`description:\` in its front matter`));
+  if (descriptionProblems.length > 0) {
+    api.fail(`a skill under test has no usable description, so the subject would never load it; fix it before spending a round:\n${descriptionProblems.join("\n")}`);
+  }
   if (options.dryRun) {
     console.log(`Dry run: no models started; no files written.\nModels: ${describeModels(options)}`);
     for (const entry of entries) {
@@ -2743,12 +2796,6 @@ async function runCommand(args, api) {
       console.log(`${entry.suite.id}: ${count} case${count === 1 ? "" : "s"}${needsReview(entry) ? "; review changed sources before running" : ""}`);
     }
     return;
-  }
-  // Before a model starts, confirm every skill under test has a usable description. A skill the agent can't see in its skill
-  // list can't be matched to the task, so a round against it proves nothing; name the skill and stop rather than spend one.
-  const descriptionProblems = entries.flatMap((entry) => skillDescriptionProblems(entry.suite, pluginsRoot, inputRoot).map((source) => `  ${entry.suite.id}: ${source} has an empty or missing \`description:\` in its front matter`));
-  if (descriptionProblems.length > 0) {
-    api.fail(`a skill under test has no usable description, so the subject would never load it; fix it before spending a round:\n${descriptionProblems.join("\n")}`);
   }
   if (options.isolated) {
     const reason = isolation.unavailable();
@@ -2823,7 +2870,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(errorForPublicLog(messages.join("\n")));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, intakeReminder, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {

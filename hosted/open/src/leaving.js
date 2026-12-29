@@ -1,4 +1,4 @@
-// Deletes the Ouro sign-in of someone whose desk is gone, unless they use it for something else. A Worker of its own (leaving.jsonc) with no web address, so that the one strangers reach never holds the right to delete people.
+// Deletes the Ouro sign-in of someone whose desk is gone, or who never made one, unless they use it for something else. A Worker of its own (leaving.jsonc) with no web address, so that the one strangers reach never holds the right to delete people.
 import { count, listed } from "./accounts.js";
 
 const MICROSOFT = "https://graph.microsoft.com";
@@ -49,6 +49,13 @@ async function watch(env, { all }, now) {
   await env.DB.prepare("INSERT INTO seen SELECT value ->> 0, value ->> 1 FROM json_each(?) WHERE true ON CONFLICT DO UPDATE SET elsewhere = max(elsewhere, excluded.elsewhere)").bind(JSON.stringify([...people].map(([person, elsewhere]) => [person, Number(elsewhere)]))).run();
   // An empty list may be one that has stopped working, so it doesn't count as having looked.
   if (lists.some((list) => !list.length)) return { since: now, visits: [] };
+  // Someone who signed in to Desk alone and has no desk is leaving too, whether they changed their mind or closed the page halfway.
+  const visited = new Map();
+  for (const { userId, appId, createdDateTime } of lists.flat()) if (userId && appId === env.ENTRA_CLIENT) visited.set(userId, Math.max(visited.get(userId) ?? 0, Date.parse(createdDateTime)));
+  await env.DB.prepare(`INSERT INTO leaving SELECT ?1, value ->> 0, value ->> 1 FROM json_each(?2)
+    WHERE NOT EXISTS (SELECT 1 FROM ways_in WHERE tenant = ?1 AND person = value ->> 0) AND NOT EXISTS (SELECT 1 FROM seen WHERE person = value ->> 0 AND elsewhere = 1)
+    AND value ->> 0 NOT IN (SELECT person FROM kept UNION SELECT person FROM removed)
+    ON CONFLICT DO UPDATE SET since = max(since, excluded.since)`).bind(env.ENTRA_TENANT, JSON.stringify([...visited])).run();
   // A new record starts with the oldest sign-in on both lists: nothing shows that Microsoft was keeping one before that.
   const since = last && now - last.until < LOOK_BACK - LATE ? last.since : Math.max(now - LOOK_BACK, ...lists.map((list) => times(list).reduce((a, b) => Math.min(a, b))));
   await env.DB.prepare("INSERT OR REPLACE INTO watched VALUES (?, ?, ?)").bind(env.ENTRA_TENANT, since, now).run();
@@ -60,7 +67,7 @@ const seen = (env, person) => env.DB.prepare("SELECT elsewhere FROM seen WHERE p
 
 /** Puts back whoever turned out to need the sign-in: they pressed "Make my desk" just as it went, or Microsoft's list showed another app only afterwards. */
 async function bringBack(env, { ask }, now) {
-  await env.DB.prepare("DELETE FROM removed WHERE at < ? AND failed IS NULL").bind(now - RESTORABLE).run();
+  for (const what of ["seen WHERE person IN (SELECT person FROM removed WHERE at < ? AND failed IS NULL)", "removed WHERE at < ? AND failed IS NULL"]) await env.DB.prepare(`DELETE FROM ${what}`).bind(now - RESTORABLE).run();
   const { results } = await env.DB.prepare("SELECT person, at FROM removed WHERE person IN (SELECT person FROM ways_in WHERE tenant = ? UNION SELECT person FROM seen WHERE elsewhere = 1)").bind(env.ENTRA_TENANT).all();
   for (const { person, at } of results) {
     try {
