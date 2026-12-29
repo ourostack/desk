@@ -39,7 +39,7 @@ import { importInChunks } from "./src/runtime/chunked-import.js"
 import { watchCopilotSessionRecord } from "./src/runtime/copilot-session.js"
 import { createDeskSession, LAUNCHER_READ_ONLY_CODES } from "./src/runtime/desk-session.js"
 import { startFrontDoor } from "./src/runtime/front-door.js"
-import { STARTUP_RECOVERY_AFTER_MS } from "./src/runtime/status-compact.js"
+import { replaceAfterMs } from "./src/runtime/status-compact.js"
 import { withStartupBoot } from "./src/runtime/startup-boot.js"
 import { hostedInstructions, isHosted, withHostedStartup } from "./src/runtime/hosted.js"
 import { resolveDeskStateDir, resolveReadinessStateHome } from "./src/runtime/last-start.js"
@@ -288,7 +288,7 @@ export async function main({
     stderr,
     notifyToolsChanged: () => frontDoor?.notifyToolsChanged(),
     launcher,
-    replaceStalled: stalls === null ? null : { afterMs: STARTUP_RECOVERY_AFTER_MS * 2 ** stalls, ask: () => handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "stalled" }, () => {}) },
+    replaceStalled: stalls === null ? null : { afterMs: replaceAfterMs(stalls), ask: () => handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "stalled" }, () => {}) },
     resumedBinding: launch.launchBinding ? JSON.parse(launch.launchBinding) : null,
     rememberBinding: (binding) => {
       if (binding === launch.launchBinding) return

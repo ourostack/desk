@@ -45,7 +45,10 @@ const STEP_WORDS = {
 }
 
 // A minute in one startup step warrants a recovery option, not a claim that the work failed.
-export const STARTUP_RECOVERY_AFTER_MS = 60000
+const STARTUP_RECOVERY_AFTER_MS = 60000
+
+// How long one step may take before the idle proxy replaces this server: twice as long after each replacement, so a slow machine gets to finish, and never over 8 minutes, so a session open for days still recovers.
+export const replaceAfterMs = (stalls) => STARTUP_RECOVERY_AFTER_MS * 2 ** Math.min(stalls, 3)
 
 export function startingStatus(admission) {
   const words = Object.hasOwn(STEP_WORDS, admission.phase ?? "") ? STEP_WORDS[admission.phase] : null

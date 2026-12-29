@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { mkdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
+import { compactStatus, replaceAfterMs } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { TOOL_INPUT_SCHEMAS } from "../../../../../plugins/desk/mcp/src/tool-schemas.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -361,6 +361,7 @@ test("startup recovery replaces retry advice after a minute in the same step", (
   assert.match(proxied(true).summary, /90 s so far.*Desk is restarting itself now/u)
   assert.match(proxied(true).fix, /^Send any refused call again now.*nothing for you to restart.*A refused call saved nothing/u)
   assert.match(proxied(false).fix, /retry it then/u, "a replacement waits longer before it is replaced")
+  assert.deepEqual([0, 1, 2, 3, 4, 40].map((stalls) => replaceAfterMs(stalls) / 60000), [1, 2, 4, 8, 8, 8])
   assert.match(status("loading_runtime", 3000).summary, /loading Desk, 3 s so far/u)
   assert.match(status("loading_runtime", -1000).summary, /0 s so far/u)
 })
