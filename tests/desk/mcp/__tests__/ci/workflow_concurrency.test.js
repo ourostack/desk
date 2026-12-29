@@ -1,7 +1,7 @@
 // A new push to a pull request cancels the runs still going for its older commits, and nothing that must finish is ever cancelled.
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import * as fs from "node:fs"
 import { createRequire } from "node:module"
 import * as os from "node:os"
@@ -12,7 +12,7 @@ import { removeTreeSync } from "../_remove_tree.js"
 const require = createRequire(import.meta.url)
 const { load } = require("js-yaml")
 const workflows = path.resolve(fileURLToPath(new URL("../../../../../.github/workflows", import.meta.url)))
-const { PACE_MS, TURN_JOB } = await import(pathToFileURL(path.join(workflows, "..", "scripts", "main-turn.mjs")).href)
+const { PACE_MS } = await import(pathToFileURL(path.join(workflows, "..", "scripts", "main-turn.mjs")).href)
 const read = (name) => load(fs.readFileSync(path.join(workflows, name), "utf8"))
 
 test("the runtime packs are built for every shipped target", () => {
@@ -59,12 +59,17 @@ test("every job that checks out the repository recovers from a stalled checkout 
   const isCheckout = step => step.uses?.startsWith("actions/checkout@")
   const keep = jobs["checkout-copy"].steps
   const bundle = keep.find(step => step.id === "copy-bundle")
-  const [copied, shepherdCopied] = keep.filter(isCheckout)
-  assert.deepEqual(copied.with, { path: bundle["working-directory"], "fetch-depth": 0, "persist-credentials": false }, "the copy holds every branch and tag")
+  const [copied, retry, shepherdCopied] = keep.filter(isCheckout)
+  assert.deepEqual(copied.with, { path: "checkout-copy", "fetch-depth": 0, "persist-credentials": false }, "the copy holds every branch and tag")
+  assert.deepEqual(retry.with, { ...copied.with, path: "checkout-copy-retry" }, "retry away from the stalled checkout")
+  assert.equal(retry.if, "steps.copy-checkout.outcome == 'failure'")
+  assert.equal(bundle["working-directory"], "${{ steps.copy-checkout.outcome == 'success' && 'checkout-copy' || 'checkout-copy-retry' }}")
   for (const step of keep) assert.equal(step["continue-on-error"], true, `${step.name}: a copy no job needed must not turn the run red`)
   assert.ok(keep.reduce((sum, step) => sum + step["timeout-minutes"], 0) < jobs["checkout-copy"]["timeout-minutes"], "a stalled copy ends as a failed step, not a cancelled job")
 
   const [wait, ...shared] = jobs["quick-checks"].steps.slice(1, 6)
+  // A copy whose own first checkout stalled can come after a job that waited for Quick checks has already looked (#4222).
+  const lateWait = jobs.browser.steps.find(step => step.name === "Wait for a late copy after a stalled checkout")
   const upload = keep.find(step => step.uses?.startsWith("actions/upload-artifact@"))
   assert.equal(shared[0].with.name, upload.with.name)
 
@@ -81,10 +86,10 @@ test("every job that checks out the repository recovers from a stalled checkout 
       assert.equal(step["continue-on-error"], true, `${id}: a stalled checkout must reach the recovery`)
     }
     const besideCopy = [job.needs ?? []].flat().length === 0
-    const steps = besideCopy ? [wait, ...shared] : shared
+    const steps = [besideCopy ? wait : lateWait, ...shared]
     const recovery = job.steps.slice(at + checkouts.length, at + checkouts.length + steps.length)
     assert.deepEqual(recovery, steps, `${id}: the shared recovery steps follow the checkout, before anything reads it`)
-    if (besideCopy) assert.equal(job.permissions.actions, "read", `${id}: starts beside the copy, so it has to look for it`)
+    assert.equal(job.permissions.actions, "read", `${id}: it has to look for the copy`)
     const spent = [...checkouts, ...recovery].reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
     assert.ok((job["timeout-minutes"] ?? 360) > spent, `${id}: its slowest recovery (${spent} minutes) must fit in the job`)
     if (shepherd) assert.deepEqual([shepherd.with.repository, shepherd.with.ref], [shepherdCopied.with.repository, shepherdCopied.with.ref], "the copy holds the Shepherd commit this job tests")
@@ -93,16 +98,21 @@ test("every job that checks out the repository recovers from a stalled checkout 
   const stalled = "(steps.checkout.outcome == 'failure' || steps.shepherd.outcome == 'failure')"
   assert.equal(download.if, `\${{ !cancelled() && ${stalled} }}`)
   assert.equal(wait["continue-on-error"], true, "an unread list still leaves the download to try")
+  assert.deepEqual({ ...lateWait, name: wait.name, if: wait.if, "timeout-minutes": wait["timeout-minutes"] }, wait, "both waits look for the same copy")
+  assert.equal(lateWait.if, download.if, "only a stalled checkout waits")
+  const slowestCopy = ["copy-checkout", "copy-checkout-retry", "copy-bundle", "copy-shepherd", "copy-shepherd-bundle", undefined]
+    .reduce((sum, id) => sum + keep.find(step => step.id === id)["timeout-minutes"], 0)
+  assert.ok(lateWait["timeout-minutes"] + jobs.browser.steps[0]["timeout-minutes"] >= slowestCopy, "the wait outlasts the slowest copy that started with Quick checks")
   assert.ok(wait.run.includes(`artifacts?name=${upload.with.name}"`))
   assert.equal(again["continue-on-error"], undefined)
   assert.equal(restore.if, "${{ success() && steps.checkout.outcome == 'failure' }}")
   assert.equal(restore["continue-on-error"], undefined, "a failed recovery must stop the job")
-  assert.equal(jobs["paired-shepherd"].steps[6].if, `\${{ success() && ${stalled} }}`, "restoring the repository removes Shepherd, so either stall restores it")
+  assert.equal(jobs["paired-shepherd"].steps[7].if, `\${{ success() && ${stalled} }}`, "restoring the repository removes Shepherd, so either stall restores it")
 })
 
 test("a coverage shard whose checkout stalls still leaves its watchdog time to report", () => {
   const job = read("desk-mcp-tests.yml").jobs["desk-mcp-coverage-shards"]
-  const spent = job.steps.slice(0, 5).reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
+  const spent = job.steps.slice(0, 6).reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
   assert.ok(job["timeout-minutes"] - spent >= 8, "leave seven minutes for the watchdog and one for setup and reporting")
   const runs = job.steps.filter(step => step.run?.includes("npm run test:coverage -- --shard"))
   assert.equal(runs.length, 1)
@@ -183,9 +193,85 @@ for (const [workflow, keeper, user] of [["desk-windows-suite.yml", "scope", "win
   assert.deepEqual(fs.readdirSync(path.join(shard, "paired-shepherd")).sort(), [".git", "file.txt"])
 })
 
+for (const [label, attempts, shepherd = {}] of [
+  ["first checkout works", ["success"]],
+  ["first checkout stalls and retry works", ["failure", "success"]],
+  ["both checkouts stall", ["failure", "failure"]],
+  ["Shepherd's checkout stalls", ["success"], { "copy-shepherd": "failure" }],
+  ["Shepherd's bundle stalls after a retry", ["failure", "success"], { "copy-shepherd-bundle": "failure" }],
+]) test(`checkout copy: ${label}`, (t) => {
+  const { jobs } = read("desk-mcp-tests.yml")
+  const steps = jobs["checkout-copy"].steps
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "desk-copy-retry-"))
+  t.after(() => removeTreeSync(root))
+  const source = path.join(root, "source")
+  const consumer = path.join(root, "consumer")
+  fs.mkdirSync(source)
+  fs.mkdirSync(consumer)
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+  git(source, "init", "-qb", "main")
+  fs.writeFileSync(path.join(source, "file.txt"), "tested\n")
+  git(source, "add", "file.txt")
+  git(source, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "base")
+  git(source, "checkout", "-q", "--detach")
+  git(source, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "tested merge")
+  const tested = git(source, "rev-parse", "HEAD")
+  const outcomes = {}
+  const runs = []
+  const condition = (expression) => !expression || expression.split(" || ").some(part => {
+    const match = /^steps\.([\w-]+)\.outcome == '(success|failure)'$/u.exec(part)
+    assert.ok(match, `unsupported condition: ${part}`)
+    return outcomes[match[1]] === match[2]
+  })
+  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_WORKSPACE: root }
+  for (const step of steps) {
+    if (!condition(step.if)) {
+      if (step.id) outcomes[step.id] = "skipped"
+      continue
+    }
+    runs.push(step.id ?? "upload")
+    if (step.id === "copy-checkout" || step.id === "copy-checkout-retry") {
+      const outcome = attempts[step.id === "copy-checkout" ? 0 : 1]
+      outcomes[step.id] = outcome
+      if (outcome === "success") {
+        git(root, "clone", "-q", source, step.with.path)
+        git(path.join(root, step.with.path), "fetch", "-q", "origin", tested)
+      } else {
+        fs.mkdirSync(path.join(root, step.with.path))
+        fs.writeFileSync(path.join(root, step.with.path, "partial.lock"), "")
+      }
+    } else if (step.id === "copy-shepherd" || step.id === "copy-shepherd-bundle") {
+      outcomes[step.id] = shepherd[step.id] ?? "success"
+    } else if (step.id === "copy-bundle") {
+      const directory = outcomes["copy-checkout"] === "success" ? "checkout-copy" : "checkout-copy-retry"
+      execFileSync("bash", ["-c", step.run], { cwd: path.join(root, directory), env, stdio: "pipe" })
+      outcomes[step.id] = "success"
+    } else {
+      assert.equal(step.with["if-no-files-found"], "error")
+      assert.ok(fs.existsSync(path.join(root, step.with.path, "checkout.bundle")), "upload contains the copy")
+    }
+  }
+  assert.equal(runs.includes("copy-checkout-retry"), attempts[0] === "failure")
+  const available = attempts.includes("success")
+  assert.equal(runs.includes("upload"), available)
+  assert.equal(runs.includes("copy-shepherd-bundle"), available && shepherd["copy-shepherd"] !== "failure")
+  const restore = jobs["paired-shepherd"].steps.find(step => step.name === "Check out the kept copy")
+  const result = spawnSync("bash", ["-c", restore.run], {
+    cwd: consumer,
+    env: { ...env, BUNDLE_DIR: path.join(root, "bundles"), GITHUB_SERVER_URL: "https://invalid.example", GITHUB_REPOSITORY: "o/r" },
+    encoding: "utf8",
+  })
+  if (available) {
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(git(consumer, "rev-parse", "HEAD"), tested)
+  } else {
+    assert.notEqual(result.status, 0, "a missing copy cannot recover a stalled consumer")
+  }
+})
+
 test("coverage shards need Node and a locked install, but never the Actions cache", () => {
   const { steps } = read("desk-mcp-tests.yml").jobs["desk-mcp-coverage-shards"]
-  const [setup, install, shard] = steps.slice(5) // after checkout and its recovery
+  const [setup, install, shard] = steps.slice(6) // after checkout and its recovery
   assert.equal(setup.uses, "actions/setup-node@v4", "v4 only restores a package cache when asked; check the default on upgrade")
   assert.equal(setup.with.cache, undefined, "an unavailable cache must not hold up Node setup")
   assert.ok(!steps.some(step => step.uses?.startsWith("actions/cache")))
@@ -220,22 +306,48 @@ for (const name of ["desk-mcp-tests.yml", "validate-skills.yml", "desk-windows-s
   })
 }
 
-test("main-tests.yml starts both suites on one commit, holds its turn only until they start, and gives each what it needs", () => {
+test("a replaced turn leaves no check on main: main-turn.yml queues the whole workflow, and starts the tests even when the turn script fails (#4055)", () => {
+  const { on, concurrency, jobs } = read("main-turn.yml")
+  assert.deepEqual(on.push, read("main-tests.yml").on.push, "a push that makes one run without the other is never tested, or waits for a run that doesn't exist")
+  assert.equal(concurrency["cancel-in-progress"], false)
+  assert.doesNotMatch(concurrency.group, /\$\{\{/u, "every turn shares one queue")
+  assert.equal(jobs.turn.concurrency, undefined, "a queued job that is replaced puts a red cross on its commit")
+  assert.ok(jobs.turn["timeout-minutes"] * 60_000 > PACE_MS + 10 * 60_000, "the job outlasts its wait")
+  const [checkout, turn, fallback] = jobs.turn.steps
+  assert.ok(checkout["continue-on-error"] && turn["continue-on-error"])
+  assert.equal(fallback.if, "steps.turn.outcome != 'success'")
+  // What the fallback does for each state its commit's run can be in; the runs are GitHub's successive answers.
+  let refuse = 0
+  const fall = (...answers) => {
+    const fake = `refuse=\${REFUSE:-0}; answers=(${answers.map((answer) => `"${answer}"`).join(" ")}); n=0; sleep() { n=$((n + 1)); }
+gh() { case "$*" in *POST*) [ "\${refuse:-0}" -le "$n" ] || return 1; echo "$*" ;; *) echo "\${answers[$n]:-\${answers[0]}}" ;; esac; }\n`
+    const { status, stdout } = spawnSync("bash", ["-e", "-o", "pipefail", "-c", fake + fallback.run], { encoding: "utf8", env: { ...process.env, GITHUB_REPOSITORY: "o/r", GITHUB_SHA: "s", REFUSE: String(refuse) } })
+    return [status, /runs\/(\d+)\/rerun/u.exec(stdout)?.[1]]
+  }
+  if (process.platform === "win32") return
+  assert.deepEqual(fall("5 1 skipped"), [0, "5"])
+  assert.deepEqual(fall("5 1 null", "5 1 skipped"), [0, "5"], "an unfinished first attempt has tested nothing")
+  assert.deepEqual(fall("5 2 null"), [0, undefined])
+  assert.deepEqual(fall("5 1 null"), [1, undefined])
+  assert.deepEqual(fall("null null null"), [1, undefined])
+  refuse = 2
+  assert.deepEqual(fall("5 1 skipped"), [0, "5"], "a request GitHub drops is asked again")
+})
+
+test("main-tests.yml skips its first attempt whole, then runs both suites on one commit and gives each what it needs", () => {
   const { on, concurrency, jobs } = read("main-tests.yml")
   assert.deepEqual(on.push.branches, ["main"])
   assert.equal(concurrency, undefined, "a group over the whole run would let a merge replace a run whose suites had started")
-  assert.equal(jobs.turn.name, TURN_JOB, "the turn script finds started runs by this job's name")
-  assert.equal(jobs.turn.concurrency["cancel-in-progress"], false)
-  assert.ok(jobs.turn["timeout-minutes"] * 60_000 > PACE_MS + 5 * 60_000, "the job outlasts its wait")
-  assert.ok(jobs.turn.steps.every((step) => step["continue-on-error"] === true), "a fault in the pacing neither skips the suites nor reddens a passing run")
-  const callers = Object.entries(jobs).filter(([id]) => id !== "turn").map(([, job]) => job)
+  assert.equal(jobs.base.if, "github.run_attempt > 1", "one job that runs in the first attempt would make it green, and green reads as tested")
+  assert.ok(jobs.base.steps.every((step) => step["continue-on-error"] === true), "a fault in finding the base neither skips the suites nor reddens a passing run")
+  const callers = Object.entries(jobs).filter(([id]) => id !== "base").map(([, job]) => job)
   assert.deepEqual(callers.map((job) => job.uses).sort(), ["./.github/workflows/desk-mcp-tests.yml", "./.github/workflows/desk-windows-suite.yml"])
   const groups = new Set()
   for (const caller of callers) {
-    assert.equal(caller.if, "${{ !cancelled() && needs.turn.result != 'cancelled' }}", "a replaced run ends cancelled, never green with both suites skipped")
+    assert.equal(caller.if, "${{ !cancelled() && github.run_attempt > 1 }}")
     const called = read(path.basename(caller.uses))
     assert.ok("base" in called.on.workflow_call.inputs)
-    assert.equal(caller.with.base, "${{ needs.turn.outputs.base }}", "an unknown base stays empty, so nothing reports one merge when the run covers several")
+    assert.equal(caller.with.base, "${{ needs.base.outputs.base }}", "an unknown base stays empty, so nothing reports one merge when the run covers several")
     // The called file sees the caller's github.workflow and run id, so only its own text can tell the two groups apart.
     groups.add(called.concurrency.group)
     // GitHub refuses to start a workflow whose called jobs ask for more than the caller grants.

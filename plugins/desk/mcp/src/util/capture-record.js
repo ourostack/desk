@@ -30,12 +30,12 @@ function pruneOld(dir, now) {
   }
 }
 
-/** Writes the record of a captured change and returns its id. `capture.wrote` lists the entries an archive itself changed. Throws when the state folder cannot be written. */
-export function writeCaptureRecord({ stateDir, root, paths, message, capture, deskRoot = root, now = Date.now() }) {
+/** Writes the record of a captured change and returns its id; `id` replaces the record this call already wrote. `capture.wrote` lists the entries an archive itself changed. Throws when the state folder cannot be written. */
+export function writeCaptureRecord({ stateDir, root, paths, message, capture, deskRoot = root, id = null, now = Date.now() }) {
   assertNotRealStateUnderTest(stateDir)
   mkdirSync(dirOf(stateDir), { recursive: true, mode: 0o700 })
-  pruneOld(dirOf(stateDir), now)
-  const id = randomUUID()
+  if (id === null) pruneOld(dirOf(stateDir), now)
+  id ??= randomUUID()
   const record = { schema_version: 1, id, root, desk_root: deskRoot, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, created: new Date(now).toISOString() }
   replaceRecord(stateDir, record)
   return id
@@ -67,6 +67,11 @@ export function settleCapture({ stateDir, record, now = Date.now() }) {
   replaceRecord(stateDir, { ...record, settled: new Date(now).toISOString() })
 }
 
+/** Keeps what a person has been told about this record, so it is said once. */
+export function noteTold({ stateDir, record, told }) {
+  replaceRecord(stateDir, { ...record, told })
+}
+
 const isText = (value) => typeof value === "string" && value.length > 0
 const isRecord = (record) => record !== null && typeof record === "object" && record.schema_version === 1 && ID.test(record.id ?? "") &&
   isText(record.root) && Array.isArray(record.paths) && record.paths.length > 0 && record.paths.every(isText) &&
@@ -92,17 +97,36 @@ export function readCaptureRecord({ stateDir, id }) {
   return isRecord(record) && record.id === id ? { record } : { code: "capture_record_malformed", error: "Remove the malformed record of this change, then run it again: Desk's record of this change is malformed" }
 }
 
-/** The newest record, accepted by `usable`, of what archiving `source` to `destination` in the checkout `root` wrote; else null. */
-export function archiveCaptureRecord({ stateDir, root, source, destination, usable }) {
+/** Every record of what archiving `source` to `destination` in the checkout `root` wrote, newest first. */
+export function archiveCaptureRecords({ stateDir, root, source, destination }) {
   let names
   try {
     names = readdirSync(dirOf(stateDir))
   } catch {
-    return null
+    return []
   }
   return names.filter((name) => name.endsWith(".json")).map((name) => readCaptureRecord({ stateDir, id: name.slice(0, -5) }).record)
-    .filter((record) => record?.wrote && record.root === root && record.paths[0] === source && record.paths[1] === destination && usable(record))
-    .sort((a, b) => b.created.localeCompare(a.created))[0] ?? null
+    .filter((record) => record?.wrote && record.root === root && record.paths[0] === source && record.paths[1] === destination)
+    .sort((a, b) => b.created.localeCompare(a.created))
+}
+
+/** The newest of those records that `usable` accepts; else null. */
+export function archiveCaptureRecord({ usable, ...move }) {
+  return archiveCaptureRecords(move).find(usable) ?? null
+}
+
+/** What the archives recorded in the checkout `root` wrote to `file`: `[{ was, before, sha }]`, `was` its path in the commit `before`, which differs only for a file in the folder that moved. */
+export function archiveWrites({ stateDir, root, file }) {
+  let names
+  try {
+    names = readdirSync(dirOf(stateDir))
+  } catch {
+    return []
+  }
+  return names.filter((name) => name.endsWith(".json")).map((name) => readCaptureRecord({ stateDir, id: name.slice(0, -5) }).record)
+    .filter((record) => record?.wrote && record.root === root)
+    .flatMap((record) => record.wrote.filter((line) => line.slice(line.indexOf("\t") + 1) === file)
+      .map((line) => ({ was: file.startsWith(`${record.paths[1]}/`) ? `${record.paths[0]}${file.slice(record.paths[1].length)}` : file, before: record.before, sha: line.split(/[ \t]/u)[1] })))
 }
 
 /** Removes the record for `id`, a valid id Desk issued; a missing record is already removed. */

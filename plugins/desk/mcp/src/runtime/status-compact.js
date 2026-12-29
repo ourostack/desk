@@ -9,8 +9,8 @@
 
 import { shellQuote } from "../util/shell-quote.js"
 import { healthWord, syncDegradation } from "./health.js"
-import { blockingEntriesFor, failedWhen, formatBlockingSummary } from "./admission-isolation.js"
-import { alsoHeldBackWords, oldCopyWords } from "./checkout-words.js"
+import { blockedPathsOf, failedWhen, formatBlockingSummary } from "./admission-isolation.js"
+import { alsoHeldBackWords, heldBackFiles, oldCopyWords } from "./checkout-words.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
 import { PUBLICATION_SLO_MS } from "./pr-publication.js"
 import { overdueWords } from "./overdue-words.js"
@@ -44,11 +44,34 @@ const STEP_WORDS = {
   starting_search: "starting search",
 }
 
-function startingSummary(admission) {
+// A minute in one startup step warrants a recovery option, not a claim that the work failed.
+const STARTUP_RECOVERY_AFTER_MS = 60000
+
+// How long one step may take before the idle proxy replaces this server: twice as long after each replacement, so a slow machine gets to finish, and never over 8 minutes, so a session open for days still recovers.
+export const replaceAfterMs = (stalls) => STARTUP_RECOVERY_AFTER_MS * 2 ** Math.min(stalls, 3)
+
+export function startingStatus(admission) {
   const words = Object.hasOwn(STEP_WORDS, admission.phase ?? "") ? STEP_WORDS[admission.phase] : null
   const since = Date.parse(admission.phase_since ?? "")
-  const elapsed = Number.isFinite(since) ? `, ${Math.max(0, Math.round((Date.now() - since) / 1000))} s so far` : ""
-  return `Desk is still starting${words === null ? "" : ` (${words}${elapsed})`}. Call desk_status again in about ${STARTING_WAIT}.`
+  const elapsedMs = Number.isFinite(since) ? Math.max(0, Date.now() - since) : null
+  const elapsed = elapsedMs === null ? "" : `, ${Math.round(elapsedMs / 1000)} s so far`
+  const progress = words === null ? elapsed.slice(2) : `${words}${elapsed}`
+  const summary = `Desk is still starting${progress === "" ? "" : ` (${progress})`}.`
+  const kept = "A refused call saved nothing, so sending it again cannot save it twice. Do not write the card's files by hand instead: that skips Desk's checks, and the entry can end up there twice."
+  // Under the idle proxy the session has settled whether this server is being replaced. Without it the server runs until the host ends it.
+  if (admission.restarting === true) {
+    return {
+      summary: `${summary} That is too long for one step, so Desk is restarting itself now.`,
+      fix: `Send any refused call again now: it goes to a fresh Desk server. Your host stays connected and there is nothing for you to restart. If the fresh server is slow too, carry on with your work and send the call later. ${kept}`,
+    }
+  }
+  if (admission.restarting === undefined && elapsedMs !== null && elapsedMs >= STARTUP_RECOVERY_AFTER_MS) {
+    return {
+      summary: `${summary} That is too long for one step: stop waiting and restart it, as the fix says.`,
+      fix: `Reconnect this session's Desk MCP server to start a fresh attempt, then send the refused call again. If your host cannot reconnect it, restart that session's Desk server through the host. ${kept}`,
+    }
+  }
+  return { summary: `${summary} Call desk_status again in about ${STARTING_WAIT}.`, fix: STARTING_FIX }
 }
 
 function line(value) {
@@ -76,10 +99,7 @@ function whyNotReady(payload, syncProblem, ready) {
 }
 
 function syncBlockingOf(sync) {
-  if (sync === null || typeof sync !== "object" || sync.blocked !== true) return []
-  const explicit = blockingEntriesFor(sync)
-  if (explicit.length > 0) return explicit
-  return Array.isArray(sync.paths) ? sync.paths.filter((p) => typeof p === "string" && p.trim() !== "").map((p) => ({ path: p, task: null })) : []
+  return sync?.blocked === true ? blockedPathsOf(sync) : []
 }
 
 function syncLine(sync) {
@@ -92,8 +112,10 @@ function syncLine(sync) {
     const failed = sync.failed_at ? `; the last push failed${failedWhen(sync.failed_at)}` : ""
     return `${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) not on the remote` : ""}${failed}${blockingClause}`
   }
-  if (syncDegradation(sync.last_pull) !== null) return `last pull failed${sync.last_pull.cause ? ` (${sync.last_pull.cause})` : ""}: not known to be in sync`
-  if (sync.behind > 0) return `${sync.behind} commit(s) behind origin`
+  const files = sync.checkout_warning ? "" : heldBackFiles(sync.checkout)
+  const heldBack = files && `; uncommitted changes to ${files} kept this checkout from updating`
+  if (syncDegradation(sync.last_pull) !== null) return `last pull failed${sync.last_pull.cause ? ` (${sync.last_pull.cause})` : ""}: not known to be in sync${heldBack}`
+  if (sync.behind > 0) return `${sync.behind} commit(s) behind origin${heldBack}`
   if (sync.ahead > 0) return `${sync.ahead} commit(s) ahead of origin, not pushed yet`
   return "in sync"
 }
@@ -189,6 +211,7 @@ export function compactStatus(payload) {
   const search = payload.search?.message ?? "not_checked"
   // Only the session's first admission is a start; a desk that re-admits after a change keeps its own summary and fix.
   const starting = base === "admitting" && payload.admission?.starting === true
+  const startup = starting ? startingStatus(payload.admission) : null
   // Desk is ready, but the runtime's status detail missed this call's short budget: the root, search and sync fields below are empty because they are not loaded yet, not because there is no desk.
   const detailPending = state === "ready" && payload.detail_pending === true
   // The other ways a ready desk answers without its root, each with its own cause, so the empty fields are never read as "no desk".
@@ -198,14 +221,14 @@ export function compactStatus(payload) {
   const syncSummary = index ? `${index.detail}.` : stale ? "This checkout is out of date." : "Desk works, but the last sync failed."
   const git = `git -C ${shellQuote(payload.root?.path ?? "<desk>")}`
   const slowGit = payload.sync?.checkout?.reason === "git_timed_out"
-  const syncFix = index?.fix ?? (stale && slowGit ? "Call desk_doctor, which says whether this desk's Git upkeep has stopped and how to restart it. A background worker keeps trying meanwhile." : stale ? `Review local edits with ${git} status. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`)
+  const syncFix = index?.fix ?? (stale && slowGit ? "Call desk_doctor, which says whether this desk's Git upkeep has stopped and how to restart it. A background worker keeps trying meanwhile." : stale || payload.sync?.last_pull?.cause === "local_changes" ? `Review local edits with ${git} status. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`)
   const sync = syncLine(payload.sync)
   const compact = {
     state,
-    summary: state === "ready" ? readySummary : starting ? startingSummary(payload.admission) : (base === "ready" ? syncSummary : (payload.admission?.summary ?? payload.summary ?? "Desk is not ready.")),
+    summary: state === "ready" ? readySummary : starting ? startup.summary : (base === "ready" ? syncSummary : (payload.admission?.summary ?? payload.summary ?? "Desk is not ready.")),
     degraded: state === "ready" ? [] : whyNotReady(payload, syncProblem, base === "ready"),
     ...(state === "ready" || !payload.code ? {} : { code: payload.code }),
-    ...(state === "ready" ? {} : starting ? { fix: STARTING_FIX } : base === "ready" ? { fix: syncFix } : (payload.fix ? { fix: payload.fix } : {})),
+    ...(state === "ready" ? {} : starting ? { fix: startup.fix } : base === "ready" ? { fix: syncFix } : (payload.fix ? { fix: payload.fix } : {})),
     ...(typeof payload.onboarding_skill === "string" ? { onboarding_skill: payload.onboarding_skill } : {}),
     ...(state === "ready" ? {} : Object.fromEntries(DIAGNOSTIC_KEYS.filter((key) => payload[key] !== undefined).map((key) => [key, payload[key]]))),
     ...(payload.activation?.selected_id ? { activation: { selected_id: payload.activation.selected_id, chain: payload.activation.chain ?? [] } } : {}),
@@ -225,6 +248,7 @@ export function compactStatus(payload) {
       ...(typeof payload.write_scope?.source === "string" ? { source: payload.write_scope.source } : {}),
     },
     sync: stale ? (sync === "in sync" ? stale : `${stale} ${sync}`) : sync,
+    ...(payload.desk_log_conflicts ? { desk_log_conflicts: payload.desk_log_conflicts } : {}),
     ...(syncBlockingOf(payload.sync).length > 0 ? { sync_blocking: syncBlockingOf(payload.sync) } : {}),
     ...(compactBacklog(payload.friction_backlog) === undefined ? {} : { friction_backlog: compactBacklog(payload.friction_backlog) }),
     ...(payload.active_tasks?.waiting_for_hold === undefined ? {} : { waiting_for_hold: payload.active_tasks.waiting_for_hold }),

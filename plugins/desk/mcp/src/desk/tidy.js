@@ -70,6 +70,7 @@ import {
   resolveActivationConfigPath,
   resolveDeskRootWithSource,
 } from "../util/paths.js"
+import { readOnlyEnv } from "../util/read-only-git.js"
 
 const parseFrontmatter = loadFrontmatterParser()
 
@@ -122,7 +123,7 @@ function tidied(record) {
 
 function run(spawn, command, args) {
   try {
-    return spawn(command, args, { windowsHide: true, encoding: "utf8", timeout: IDENTITY_TIMEOUT_MS })
+    return spawn(command, args, { windowsHide: true, encoding: "utf8", timeout: IDENTITY_TIMEOUT_MS, env: readOnlyEnv() })
   } catch {
     return { status: 1, stdout: "" }
   }
@@ -412,10 +413,11 @@ function relSubtreeArg(root, subtree) {
   return rel === "" ? "." : rel
 }
 
+// `--relative` names paths from `root`, which can be a subfolder of its repository, and `-z` leaves a name that starts with a space, or needs quoting, as it is.
 function stagedPaths(root, relSubtree, spawnGit) {
-  const result = run(spawnGit, "git", ["-C", root, "diff", "--cached", "--name-only", "--", relSubtree])
+  const result = run(spawnGit, "git", ["-C", root, "diff", "--cached", "--relative", "-z", "--name-only", "--", relSubtree])
   if (result.status !== 0) return []
-  return result.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "")
+  return result.stdout.split("\0").filter((line) => line !== "")
 }
 
 // `staged` (paths relative to `root`) reduced to the one top-level entry
@@ -478,21 +480,17 @@ function allTaskCards(trackDirAbs) {
   return found
 }
 
-// `git diff --cached -M --name-status` output, parsed into `{ status, from,
-// to }` records. `to` repeats `from` for a non-rename line, so a caller that
-// only wants renames can filter on `status[0] === "R"` and use both paths.
-function parseNameStatus(stdout) {
-  const records = []
-  for (const line of stdout.split("\n")) {
-    if (line.trim() === "") continue
-    const fields = line.split("\t")
-    if (fields[0].startsWith("R") || fields[0].startsWith("C")) {
-      records.push({ status: fields[0], from: fields[1], to: fields[2] })
-    } else {
-      records.push({ status: fields[0], from: fields[1], to: fields[1] })
-    }
+// The renames in `git diff --cached -M --name-status -z` output, as `{ from, to }`.
+function stagedRenames(stdout) {
+  const fields = stdout.split("\0")
+  const renames = []
+  for (let at = 0; at + 1 < fields.length;) {
+    // A rename or a copy names two paths, every other change one.
+    const paired = /^[RC]/u.test(fields[at])
+    if (fields[at].startsWith("R")) renames.push({ from: fields[at + 1], to: fields[at + 2] })
+    at += paired ? 3 : 2
   }
-  return records
+  return renames
 }
 
 // The new top-level directory of every staged rename (`-M`, so a `git mv`
@@ -508,11 +506,10 @@ function parseNameStatus(stdout) {
 // rename when both its old and new path match, and reports an unpaired side
 // as a plain add or delete instead — never a rename crossing out of scope.
 function stagedTrackRenameTargets(root, subtree, relSubtree, spawnGit) {
-  const result = run(spawnGit, "git", ["-C", root, "diff", "--cached", "-M", "--name-status", "--", relSubtree])
+  const result = run(spawnGit, "git", ["-C", root, "diff", "--cached", "--relative", "-z", "-M", "--name-status", "--", relSubtree])
   if (result.status !== 0) return []
   const targets = new Set()
-  for (const record of parseNameStatus(result.stdout)) {
-    if (!record.status.startsWith("R")) continue
+  for (const record of stagedRenames(result.stdout)) {
     const [fromTop] = path.relative(subtree, path.resolve(root, record.from)).split(path.sep)
     const [toTop] = path.relative(subtree, path.resolve(root, record.to)).split(path.sep)
     if (!fromTop || !toTop || fromTop === toTop || toTop === "_archive") continue

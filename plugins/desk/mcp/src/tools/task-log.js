@@ -14,28 +14,19 @@ import { stagePaths, commitPaths, hasUnstagedWork } from "../util/git-stage.js"
 import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { deskPushReceipt } from "../runtime/sync-worker.js"
-import { logHeader, otherTextState, recordLogEntry, rememberLogEntry } from "../runtime/log-entries.js"
+import { commitWaitingLogs } from "../runtime/append-lane.js"
+import { logHeader, otherTextState, recordLogEntry, rememberLogEntry, stagedOnlyState } from "../runtime/log-entries.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 
-const GIT_TIMEOUT_MS = 10_000
+// A call that is already deferred stays deferred, whatever `env` says.
+const inPublicationMode = (env, run) => publicationDeferred() ? run() : withPublicationMode(env, run)
 
-// Deferred publication starts no push worker, so a batched log entry would never be committed and a same-session
-// task_archive would refuse `log.md` as changed or untracked. When Desk owns the file's current bytes (it was clean or
-// absent before this entry), commit only this one log locally — never a push, never another task's waiting log. A log
-// that was already changed or untracked is left for the operator and archive still refuses it, so nothing is lost.
-export function logAlreadyDirty(root, rel, spawnGit) {
-  const status = spawnGit("git", ["-C", root, "status", "--porcelain", "--", rel], { encoding: "utf8", windowsHide: true, timeout: GIT_TIMEOUT_MS })
-  return status.status !== 0 || status.stdout.trim() !== ""
-}
-
-// Commit through stagePaths/commitPaths, not raw git, so the detached-HEAD refusal, the index-lock waits and the
-// read-back of a commit that landed despite a timeout all apply, and recordToolCommit is called for us. Under deferred
-// publication defaultBranchForPublication returns null, so commitPaths commits locally and never pushes; wrap it in
-// withPublicationMode, as task-signoff does, so a direct call whose deferral is in env still stays local.
+/**
+ * Commits the entries Desk recorded for the one log at `rel`, on this branch and without a push. Deferred publication starts no push worker,
+ * so nothing else would commit them and a `task_archive` in the same session would refuse the log. True once HEAD holds them.
+ */
 export function commitDeskLogLocally(root, rel, spawnGit, env = process.env) {
-  const scope = path.posix.dirname(rel).split("/").slice(-2).join("/")
-  const run = () => stagePaths(root, [rel], spawnGit).ok && commitPaths(root, [rel], `task_update: log ${scope}`, spawnGit).ok === true
-  return publicationDeferred() ? run() : withPublicationMode(env, run)
+  return inPublicationMode(env, () => commitWaitingLogs(root, spawnGit, { only: rel }) === "committed")
 }
 
 const LOG_FILE = "log.md"
@@ -56,8 +47,14 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
   const file = path.join(taskDir, LOG_FILE)
   if (!asDeskWroteIt(file)) return
   const rel = deskRelativePath(root, file)
-  // A log that is already staged goes out in one commit with the move that follows. One that also holds somebody's draft, or may, stays as it is, so the move refuses it.
-  if (hasUnstagedWork(root, [rel], spawnGit) && otherTextState(root, rel, spawnGit) === false) commitDeskLogLocally(root, rel, spawnGit, env)
+  // A log that is already staged goes out in one commit with the move that follows.
+  if (!hasUnstagedWork(root, [rel], spawnGit)) return
+  // Desk's entries can't go out alone from a log whose rename is staged, so when that commit is refused the whole file is tried.
+  if (publicationDeferred(env) && commitDeskLogLocally(root, rel, spawnGit, env)) return
+  // This commits the whole file, so one that also holds somebody's draft, or may, stays as it is and the move refuses it.
+  // The draft can be in the file or only in Git's index, where committing the file would replace it.
+  if (![otherTextState, stagedOnlyState].every((state) => state(root, rel, spawnGit) === false)) return
+  inPublicationMode(env, () => stagePaths(root, [rel], spawnGit).ok && commitPaths(root, [rel], `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`, spawnGit))
 }
 
 /**
@@ -80,7 +77,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   worktreePublication()?.capture(file, `${exists ? readFileSync(file, "utf8") : header}${entry}`)
   return () => {
     const onGit = !worktreePublication() && beforeWrite(file, { spawnGit })
-    const commitNow = onGit && publicationDeferred(env) && !logAlreadyDirty(deskRoot, rel, spawnGit)
+    const commitNow = onGit && publicationDeferred(env)
     const otherText = onGit && exists && otherTextState(deskRoot, rel, spawnGit) === true
     // Recorded first: the push worker commits only text it can tell is Desk's (`runtime/log-entries.js`).
     const texts = exists ? [entry] : [header, entry]
@@ -97,9 +94,8 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     // Deferred publication runs no push worker, so commit this one log now or a same-session task_archive would refuse it.
     // `commit: "committed"` keeps the committer and push markers on a combined card+log result (task.js reduces a log with
     // no `commit` to just its path), so task.js needs no change.
-    if (commitNow && commitDeskLogLocally(deskRoot, rel, spawnGit, env)) {
-      // It stays on this branch, as the card does: a later worker must not publish it.
-      recorded?.()
+    // That commit can hold an earlier waiting entry and not this one, when another writer has just put back a copy of the log without it.
+    if (commitNow && commitDeskLogLocally(deskRoot, rel, spawnGit, env) && recorded?.()) {
       return { ...base, commit: "committed", committer: "this_session", desk_push: "deferred" }
     }
     const receipt = onGit ? deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_LOG_NOTE, logs: true }) : null

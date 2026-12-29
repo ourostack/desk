@@ -7,9 +7,9 @@
 // "the push worker outliving its parent", pinned by this module's own
 // tests).
 //
-// Saves from one server share a detached worker for as long as it has not started to look at the desk: through its
-// debounce, and while it waits for the worker before it to end. So one server has one worker at work per desk. Other
-// processes remain independent: the same commits on the same base always build the same commit, branch and pull request.
+// Saves from one server share a detached worker through its debounce. Then workers take turns, whichever server started them: one pushes,
+// one waits, and any other ends (push-order.js). On Windows only one server's workers take turns, and its saves share the one that waits.
+// Two that still overlap do no harm: the same commits on the same base always build the same commit, branch and pull request.
 //
 // A worker holds about 120 MB, so while it only waits it is a small shell (`WAIT_THEN_PUSH`), which becomes the worker
 // when its turn comes. On Windows it is a Node that has loaded nothing yet (`sync-push-turn.js`). Either is
@@ -42,7 +42,7 @@
 // `node:child_process`'s `spawnSync`, for tests only; real callers never
 // pass it.
 
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { spawn, spawnSync } from "node:child_process"
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
@@ -53,6 +53,7 @@ import { lastStartRootKey, resolveDeskStateDir } from "./last-start.js"
 import { formatDeskProblem } from "./index-drift.js"
 import { clearCheckout, crewCountSource, recordedPublication, settleSaves, settlementDiagnostic } from "./unmerged-saves.js"
 import { argvSafeReason, scrubGitFailureDetail, scrubPublicGitText } from "./argv-safe-reason.js"
+import { LONGEST_WAIT_S, TURN_WAIT_S, debounceTarget, handoffTarget, pushInTurn, syncStatusPath } from "./push-order.js"
 import { processLives } from "./push-turn.js"
 import { shouldLaunchFiler } from "./filer-throttle.js"
 import { DESK_TEST_REAL_STATE, assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -71,10 +72,11 @@ import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
 import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, undeliveredCommits, upstreamOf } from "./deliver.js"
-import { blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
-import { alsoHeldBackWords, oldCopyWords, recentOldCopies } from "./checkout-words.js"
+import { blockedPathsOf, blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
+import { shellQuote } from "../util/shell-quote.js"
+import { alsoHeldBackWords, heldBackFiles, oldCopyWords, recentOldCopies } from "./checkout-words.js"
 import { commitWaitingLogs, settleLogs, waitingLogs } from "./append-lane.js"
-import { adoptOlderEntries } from "./log-entries.js"
+import { adoptOlderEntries, checkoutOf, LOG_CHECK_BYTES, logVersion } from "./log-entries.js"
 import { SLOW_COMMIT_MS, finishWaitingSaves, patientGit } from "./waiting-saves.js"
 import { findNewerReleaseScript } from "./newest-release.js"
 import { axCli } from "./ax-cli.js"
@@ -103,10 +105,7 @@ function fetchOkPath({ root, env }) {
   return path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.fetch-ok.json`)
 }
 
-/** Where this root's last sync outcome is recorded, for `desk_status` to read (never a network call — see status.js). */
-export function syncStatusPath({ root, env }) {
-  return path.join(resolveDeskStateDir({ env }), "sync", `${lastStartRootKey(root)}.status.json`)
-}
+export { syncStatusPath }
 
 // A marker that a task log entry was written and may not be committed yet. It lets a pull skip looking for waiting logs (a
 // whole-tree Git call) when nothing here wrote one; the first pull of each process still looks, for entries older Desks left.
@@ -149,6 +148,65 @@ export function clearLogsPending({ root, env }) {
   try { if (readFileSync(logsPendingPath({ root, env }), "utf8") !== "") unlinkSync(logsPendingPath({ root, env })) } catch { /* already gone */ }
 }
 
+// Completion order does not establish which worker saw the latest file. Only confirm a shared receipt if both agree.
+function combineLogHolds(current, incoming, desk) {
+  const previous = new Set(current.ids ?? [])
+  const next = new Set(incoming.ids)
+  const copies = { ...current.copies, ...incoming.copies }
+  // A delayed worker can finish last. Use the observation that matches the file still on disk.
+  const live = current.version && current.version === logVersion(path.join(desk, incoming.path)) ? current : incoming
+  for (const key of Object.keys(copies)) {
+    const id = key.split(":")[0]
+    if (previous.has(id) && next.has(id) && current.copies?.[key] !== incoming.copies?.[key]) copies[key] = null
+  }
+  return {
+    ...incoming, target: incoming.target ?? current.target, headerId: incoming.headerId ?? current.headerId,
+    version: live.version, queueVersion: live.queueVersion,
+    copies, ids: [...new Set([...previous, ...next])],
+  }
+}
+
+/** Remember only confirmed holds, never a generic failure or a log the worker sent in the same batch. */
+export function commitPendingLogs({ root, env, spawnGit, budgetMs }) {
+  const observed = readSyncStatus({ root, env })?.log_conflicts
+  const previous = Array.isArray(observed) ? observed : []
+  const report = { held: new Map() }
+  const result = commitWaitingLogs(root, spawnGit, { report, budgetMs })
+  if (!report.waiting || (!report.held.size && !previous.length)) return result
+  try {
+    const desk = realpathSync.native(root)
+    const top = checkoutOf(desk)?.top
+    if (!top) return result
+    const held = [...report.held.values()].filter(item => report.waiting.has(item.gitPath)).flatMap(item => {
+      const file = path.relative(desk, path.join(top, item.gitPath)).split(path.sep).join("/")
+      return file.startsWith("../") || path.isAbsolute(file) ? [] : [{ ...item, path: file }]
+    })
+    const replaced = previous.filter(item => item && (!report.waiting.has(item.gitPath) || report.held.has(item.gitPath)))
+    if (held.length || replaced.length) {
+      updateSyncStatus(root, env, current => {
+        const records = Array.isArray(current.log_conflicts) ? current.log_conflicts : []
+        const kept = records.filter(item => item && !replaced.some(seen => isDeepStrictEqual(item, seen)))
+        const next = new Map(kept.map(item => [item.path, item]))
+        for (const item of held) {
+          const concurrent = next.get(item.path)
+          next.set(item.path, concurrent ? combineLogHolds(concurrent, item, desk) : item)
+        }
+        return { log_conflicts: next.size ? [...next.values()] : undefined }
+      })
+    }
+  } catch {
+    const report = deskFailure({
+      code: "waiting_logs_status_failed", thing: "waiting logs",
+      probably: "Desk could not record which logs are waiting",
+      look: "check write access to the Desk state folder",
+      keepWorking: "keep the local entries and do not append them again",
+      fix: "Check the Desk state folder permissions and restart Desk to retry",
+    })
+    process.stderr.write(`${report}\n`)
+  }
+  return result
+}
+
 function readJsonIfPresent(file) {
   try {
     return JSON.parse(readFileSync(file, "utf8"))
@@ -187,6 +245,15 @@ export function reportGitReadFailure(reason) {
 
 const gitReads = createGitReader({ onError: reportGitReadFailure })
 
+/** Check a waiting log without fetching objects, locking the index or blocking the status thread. */
+export async function readLogGit(root, args, signal) {
+  const result = await gitReads.read({
+    root, args: ["--no-optional-locks", "--literal-pathspecs", ...args],
+    env: { ...gitEnv(), ...NO_NETWORK }, timeoutMs: GIT_TIMEOUT_MS, maxBuffer: LOG_CHECK_BYTES,
+  }, { signal })
+  return result.status === 0 ? result.stdout : null
+}
+
 // `signal` is the status run that asks. Once it aborts, the read throws its reason instead of answering: a read that was killed or never started looks the same as a desk with no remote, and that must not reach a status payload.
 async function runAsync(root, args, signal, extraEnv = {}) {
   signal?.throwIfAborted()
@@ -213,6 +280,15 @@ export async function hasRemoteConfiguredAsync(root, { signal } = {}) {
 export async function aheadBehindCountsAsync({ root, signal }) {
   const result = await runAsync(root, ["rev-list", "--left-right", "--count", "@{u}...HEAD"], signal)
   return result.status === 0 ? parseAheadBehind(result.stdout) : null
+}
+
+/** The recorded checkout with only the files that are still uncommitted, or `null` when none is: the record is from the last sync, and a file may have been settled since. */
+export async function stillHeldBackAsync({ root, checkout, signal }) {
+  if (!heldBackFiles(checkout)) return null
+  const result = await runAsync(root, ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", ...checkout.paths.map((file) => `:(top,literal)${file}`)], signal)
+  const changed = result.status === 0 ? result.stdout.split("\0").filter(Boolean).map((row) => row.slice(3)) : []
+  const paths = checkout.paths.filter((file) => changed.some((name) => name === file || name.startsWith(`${file}/`)))
+  return paths.length > 0 ? { ...checkout, paths } : null
 }
 
 /** True only when Git positively says this checkout has no push target (not a Git repository, no remote, or no upstream configured for its branch); a read that failed is not absence. */
@@ -843,11 +919,6 @@ function postDeliverPendingUnreadableFixAttempt(outcome) {
 
 const AGE_EVERY_MS = 60_000
 
-// The replacement must verify the same refs, not take branch names or Git arguments from its environment.
-function handoffTarget({ branch, remote, merge, tracking }) {
-  return createHash("sha256").update(JSON.stringify([branch, remote, merge, tracking])).digest("hex")
-}
-
 // Keep the refs, not their tips: new commits can arrive while a rebase temporarily detaches HEAD.
 // Neither another delivery nor a checkout update may follow a different branch.
 function workerDelivery({ root, env = process.env, spawnGit = spawnSync, fileProblem = queueDeskProblemFiling }) {
@@ -1406,7 +1477,7 @@ async function pushRound({
   const saveGit = patientGit(spawnGit)
   const finishSaves = async () => finishesSavesLater(root, spawnGit) && await finishWaitingSaves({ root, env, spawnGit: saveGit })
   unsaved.saves = await finishSaves()
-  const logs = commitWaitingLogs(root, saveGit, { budgetMs: SLOW_COMMIT_MS })
+  const logs = commitPendingLogs({ root, env, spawnGit: saveGit, budgetMs: SLOW_COMMIT_MS })
   // An entry written after a save of the same log held that save up until now.
   if (logs === "committed") unsaved.saves = await finishSaves()
   // A publication cut off here may already have opened its pull request, so only a commit on the checkout's own branch is made again.
@@ -1424,47 +1495,11 @@ async function pushRound({
 // The last worker each desk was given here.
 const workers = new Map()
 
-// Sleeps $1 seconds, then waits while process $2 lives, however slow it is: a second worker beside a slow one is what fills a small machine.
-// It waits no longer than $3 seconds for a worker that only waits for a pull request's checks (the status file $5 says so), which can take
-// hours, and never longer than $4, in case the process number was reused. Then, while Linux's memory file $6, or the memory limit
-// of the container it runs in (cgroup v2, folder $9), says that less than $7 kB can be had, it waits up to $8 seconds more; without those files it doesn't.
-// In a container $6 describes the whole host, and one too small ever to have $7 to spare is asked for a quarter of its limit instead. File cache counts as room in both, because Linux gives it up when asked. Then the shell becomes the
-// command that follows.
-const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; while [ "$2" -gt 0 ] && kill -0 "$2" 2>/dev/null && [ "$n" -lt "$4" ] && { [ "$n" -lt "$3" ] || ! grep -q "\\"pending_checks\\": *true" "$5" 2>/dev/null; }; do sleep 1 || break; n=$((n+1)); done; '
-  + 'short() { while read -r k v u; do [ "$k" != MemAvailable: ] || { [ "$v" -lt "$2" ]; return; }; done 2>/dev/null < "$1"; return 1; }; '
-  + 'full() { [ -r "$1/memory.max" ] && read -r m < "$1/memory.max" && [ "$m" != max ] && [ -r "$1/memory.current" ] && read -r c < "$1/memory.current" && [ -r "$1/memory.stat" ] || return 1; '
-  + 'while read -r k v; do case "$k" in active_file|inactive_file|slab_reclaimable) c=$((c-v));; esac; done < "$1/memory.stat"; r=$(($2*1024)); [ $((m/4)) -ge "$r" ] || r=$((m/4)); [ $((m-c)) -lt "$r" ]; }; '
-  + 'n=0; while [ "$n" -lt "$8" ] && { { [ -r "$6" ] && short "$6" "$7"; } || full "$9" "$7"; }; do sleep 1 || break; n=$((n+1)); done; shift 9; exec "$@"'
-const TURN_WAIT_S = 30
-const LONGEST_WAIT_S = 3600
-// What a worker, its Git commands and a little room need.
-const ROOM_KB = 192 * 1024
-const ROOM_WAIT_S = 120
-
 const running = (child) => child.exitCode === null && child.signalCode === null && !child.killed
 
 // Whether `before` is certain not to have ended, so the worker waiting for it hasn't started. Elsewhere an ended process stays visible
 // until this server has seen its exit. On Windows the waiting worker can see it first, for example while a save's Git command holds this server up.
 const stillWaits = (before, platform, lives) => running(before) && (platform !== "win32" || lives(before.pid))
-
-// What a waiting worker will push, or null when that is not certain. A changed or uncertain checkout needs a worker of its own, which checks before it waits.
-// Git replaces HEAD when detaching and reattaching, even to the same branch. A commit moves the branch tip instead.
-function debounceTarget(root, env) {
-  try {
-    if (env.GIT_DIR || env.GIT_WORK_TREE || env.GIT_COMMON_DIR || env.GIT_CONFIG_COUNT || env.GIT_CONFIG_PARAMETERS) return null
-    // A desk can be a folder inside its repository.
-    const dir = gitDirs(root)?.gitDir
-    if (dir === undefined || path.basename(dir) !== ".git" || !lstatSync(dir).isDirectory()) return null
-    const head = lstatSync(path.join(dir, "HEAD"), { bigint: true })
-    if (!head.isFile() || head.nlink !== 1n) return null
-    const refs = readUpstreamRefs(root, { forDelivery: true })
-    if (!refs) return null
-    const config = lstatSync(path.join(dir, "config"), { bigint: true })
-    if (!config.isFile()) return null
-    return { branch: refs.branch, key: [refs.branch, refs.remote, refs.merge, refs.tracking,
-      head.dev, head.ino, head.mtimeNs, head.ctimeNs, config.dev, config.ino, config.ctimeNs].join("\0") }
-  } catch { return null }
-}
 
 /**
  * Starts `sync-push.js` detached with ignored stdio and returns without
@@ -1473,24 +1508,23 @@ function debounceTarget(root, env) {
  * outliving its parent") — exported so that contract is asserted directly,
  * not just inferred from a slower end-to-end test. `spawnImpl` is a test seam.
  */
-export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform, meminfo = "/proc/meminfo", cgroup = "/sys/fs/cgroup", lives = processLives }) {
+export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, findNewerScript, now = () => performance.now(), platform = process.platform, meminfo, cgroup, lives = processLives }) {
   const launch = resolveWorkerLaunch({ env, findNewerScript })
-  const target = debounceMs === DEFAULT_DEBOUNCE_MS && launch.version === null ? debounceTarget(root, env) : null
+  const target = debounceTarget(root, env)
   const last = workers.get(root)
-  // Start the bound before spawn, not when spawn returns. The child cannot read logs or pending commits until its own full
-  // debounce has elapsed and, if it waits for a turn, until this process has seen the worker before it end. Never slide the
-  // bound or rely on the server surviving to launch again.
+  // Start the bound before spawn, not when spawn returns. The child cannot read logs or pending commits, or end because another worker
+  // will push them, until its own full debounce has elapsed. On Windows it doesn't look for others, so there it can also be shared until
+  // this process has seen the worker before it end. Never slide the bound or rely on the server surviving to launch again.
   const started = now()
-  if (target !== null && last?.target?.key === target.key && last.env === env && last.spawnImpl === spawnImpl && running(last.child) &&
+  if (debounceMs === DEFAULT_DEBOUNCE_MS && target !== null && last?.target?.key === target.key && last.env === env && last.spawnImpl === spawnImpl && running(last.child) &&
       started >= last.started && started - last.started < debounceMs + (last.before && stillWaits(last.before, platform, lives) ? last.turnMs : 0)) return
   const before = last && running(last.child) && last.child.pid > 0 ? last.child : null
   // With its Node gone (an upgrade under a running server), the direct start below fails at once and says so. The shell would hide it.
   const waits = target !== null && existsSync(process.execPath)
-  const push = [launch.script, "--root", root, ...(waits ? ["--branch", target.branch, "--debounce-ms", "0"] : ["--debounce-ms", String(debounceMs)])]
-  const turn = [String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env })]
-  const [command, args] = waits && platform === "win32" ? [process.execPath, [SYNC_PUSH_TURN_SCRIPT, ...turn, ...push]]
-    : waits ? ["/bin/sh", ["-c", WAIT_THEN_PUSH, "desk-push", ...turn, meminfo, String(ROOM_KB), String(ROOM_WAIT_S), cgroup, process.execPath, ...push]]
-    : [process.execPath, push]
+  const [command, args] = !waits ? [process.execPath, [launch.script, "--root", root, "--debounce-ms", String(debounceMs)]]
+    : platform === "win32" ? [process.execPath, [SYNC_PUSH_TURN_SCRIPT, String(debounceMs / 1000), String(before?.pid ?? 0), String(TURN_WAIT_S), String(LONGEST_WAIT_S), syncStatusPath({ root, env }),
+      launch.script, "--root", root, "--branch", target.branch, "--debounce-ms", "0"]]
+    : pushInTurn({ root, env: launch.env, branch: target.branch, debounceMs, before: before?.pid, script: launch.script, meminfo, cgroup })
   const child = spawnImpl(command, args, {
     detached: true,
     stdio: "ignore",
@@ -1502,7 +1536,8 @@ export function defaultSpawnWorker({ root, env, debounceMs, spawnImpl = spawn, f
   child.unref()
   // Node exposes a missing PID before it emits the error with the cause.
   if (!Number.isInteger(child.pid) || child.pid <= 0) return "blocked"
-  workers.set(root, { target, env, spawnImpl, started, child, before, turnMs: waits && before ? TURN_WAIT_S * 1000 : 0 })
+  // Only a worker that sleeps the full debounce can take a later save.
+  workers.set(root, { target: debounceMs === DEFAULT_DEBOUNCE_MS ? target : null, env, spawnImpl, started, child, before, turnMs: waits && before && platform === "win32" ? TURN_WAIT_S * 1000 : 0 })
   const clear = () => { if (workers.get(root)?.child === child) workers.delete(root) }
   child.once("exit", (code) => {
     clear()
@@ -1752,12 +1787,13 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
         const outcome = behind && !stillBehind ? { result: "ok" } : ran
         if (stillBehind) {
           const reason = outcome.reason ?? after?.checkout?.reason
+          const files = heldBackFiles(after?.checkout)
           throw new Error(deskFailure({
             code: "sync_push_checkout_behind",
             thing: outcome.published ? "sync-push.js: Crew saves published, but the checkout is still behind" : "sync-push.js: checkout is still behind",
             probably: reason === "upstream_changed" ? "the cards were published, then someone changed the same files upstream"
               : reason === "index_unverified" ? "Git may not have finished installing the checkout index"
-              : reason === "local_changes" ? "Desk left local changes in place instead of updating the checkout"
+              : reason === "local_changes" ? `Desk left ${files ? `uncommitted changes to ${files}` : "local changes"} in place instead of updating the checkout`
               : reason === "git_timed_out" ? after?.checkout?.detail ?? "a Git command did not answer in time"
               : "the checkout changed during sync",
             look: "compare the local files with the published versions using git diff HEAD '@{upstream}'",
@@ -1784,9 +1820,10 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
           }))
           const status = readSyncStatus({ root, env })
           const partial = status?.partial_delivery === true
-          const blocking = blockingEntriesFor(status)
+          const blocking = blockedPathsOf(status)
           const unpushed = outcome.unpushed ?? null
-          const detail = text(status?.error_detail) ?? stripEmbeddedRecovery(text(status?.error) ?? outcome.reason)
+          const error = text(status?.error)
+          const detail = text(status?.error_detail) ?? (error === null ? blockedWords(outcome.reason) : stripEmbeddedRecovery(error))
           const needsBlockingClause = blocking.length > 0 && !blocking.every((entry) => detail.includes(entry.path))
           const blockingClause = needsBlockingClause ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}` : ""
           const countClause = typeof unpushed === "number" ? ` (${unpushed} local commit(s) remain unpushed)` : ""
@@ -1796,12 +1833,14 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
             ? `partially delivered ${deliveredWhat}, but withheld work remains blocked${countClause}:${blockingClause} ${detail}`.trim()
             : `${detail}${countClause}${blockingClause}`.trim()
           const tasks = owningTasksOf(blocking)
-          const fixTarget = tasks.length > 0 ? `the blocking path(s) in ${tasks.join(", ")}` : "the reported cause"
+          const fixTarget = tasks.length > 0 && blocking.every((entry) => entry.task) ? `the blocking path(s) in ${tasks.join(", ")}` : blocking.length > 0 ? "the blocking path(s)" : "the reported cause"
+          const conflicts = outcome.reason === "conflict" && blocking.length > 0
           const message = redactCredentialLikeText(deskFailure({
             code: "sync_push_publication_blocked",
             thing: partial ? "sync-push.js: workspace publication partially delivered, remaining work blocked" : "sync-push.js: workspace publication blocked",
             probably,
-            look: "call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count",
+            look: conflicts ? `compare the saved version with the remote's using git diff HEAD '@{upstream}' -- ${blocking.map((entry) => shellQuote(`:(top,literal)${entry.path}`)).join(" ")}`
+              : "call desk_status for the blocked reason, blocking paths, owning tasks and unpushed count",
             keepWorking: "local commits are preserved and nothing was forced, so keep working in the workspace",
             fix: `resolve ${fixTarget}, then run ${publicationRecovery(root)}`,
           }) + (alsoHeldBack && ` ${alsoHeldBack}`) + newOldCopies(before, status))

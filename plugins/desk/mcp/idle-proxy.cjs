@@ -2,7 +2,7 @@
 //
 // A Desk server holds about 200 MB once it has loaded its runtime, its tools and its search index, and a host keeps one per hosted session for days. This proxy is the process the host talks to: it holds none of that. It starts the real server (index.js) as a child, passes the MCP stream through line by line, and when nothing has crossed it for DESK_MCP_IDLE_MS (3 minutes by default) and no call is waiting for an answer, it ends the child, which gives all of that memory back. The next message from the host starts a new child first: the proxy replays the `initialize` handshake the host already sent (the child's answer to that replay is dropped, so the host never sees a second handshake) and then delivers the message.
 //
-// Before the first server is up the proxy answers `initialize`, `ping` and `tools/list` itself (options.front), so a busy machine has only this small file to load before the host is answered: a host gives up on a server that takes longer than its limit, 60 seconds in Copilot. The first server is then started like any later one, by replaying that handshake.
+// Before the first server is up the proxy answers `initialize`, `ping`, `tools/list` and `server/discover` itself (options.front), so a busy machine has only this small file to load before the host is answered: a host gives up on a server that takes longer than its limit, 60 seconds in Copilot. The first server is then started like any later one, by replaying that handshake.
 //
 // A new child runs the newest compatible installed Desk, not the copy this proxy was installed with (bootstrap.cjs newestDesk), so an idle session follows Desk releases without a restart, and a session whose copy a host removed keeps working on the next call.
 //
@@ -72,7 +72,7 @@ function handshakeResult(message, version) {
 }
 
 // options.front: { version, tools }, what the host is told before the first server is up; without it the first server answers for itself.
-// options: { launchChild(token) -> child, makeToken() -> string, compact() (collects garbage once a server has ended), stdin, stdout, stderr, idleMs, now, setTimer, clearTimer, exit, signals, kill }
+// options: { launchChild(token, binding, stalls) -> child, makeToken() -> string, compact() (collects garbage once a server has ended), stdin, stdout, stderr, idleMs, now, setTimer, clearTimer, exit, signals, kill }
 // The child is { stdin, stdout, kill(signal), on(event, listener) } like a child_process child with piped stdin and stdout. A child that also has send() (a private IPC channel) can hand its focus over, see the focus handoff comment above.
 function createIdleProxy(options) {
   var child = null;
@@ -103,10 +103,15 @@ function createIdleProxy(options) {
   var finished = null;
   var startedAt = 0;
   var quickCrashes = 0;
+  // How many servers this proxy has replaced because they were stuck starting. Each new server is told, and waits twice as long as the last before it asks.
+  var stalls = 0;
   var signalled = false;
   var pendingInitial = [];
   var detachListeners;
   var front = options.front || null;
+  // The tool list the host was last given, and whether a server still has to confirm it.
+  var toldTools = front === null ? null : front.tools;
+  var checkingList = false;
   // Whether some server has answered the handshake and listed its tools. Until then, with a front, a server that ends failed to start.
   var everUp = false;
   var launchTimer = null;
@@ -183,6 +188,14 @@ function createIdleProxy(options) {
       armIdle(quiet < options.idleMs ? options.idleMs - quiet : options.idleMs);
       return;
     }
+    stop();
+  }
+
+  // A server stuck starting asks to be replaced. It is stopped as an idle one is, once every call it was given is answered, so no call is lost or left in doubt; what arrives meanwhile waits for the next server.
+  function replaceStalled(g) {
+    if (!g.stalled || g !== gen || stopping || resuming || live(clientCalls) || live(serverCalls)) return;
+    stalls += 1;
+    options.stderr.write("[desk-mcp] idle proxy: the server is stuck starting; replacing it\n");
     stop();
   }
 
@@ -298,7 +311,7 @@ function createIdleProxy(options) {
     finished = { code: 1 };
     clearTimer();
     detachListeners();
-    fn(arg, entries.map(function (entry) {
+    fn(arg, entries.filter(function (entry) { return !isListCheck(entry); }).map(function (entry) {
       return entry.line;
     }));
     // Lines that came in the same read go to whoever listens now.
@@ -311,7 +324,7 @@ function createIdleProxy(options) {
     var started;
     var token = options.makeToken();
     try {
-      started = options.launchChild(token, launchBinding);
+      started = options.launchChild(token, launchBinding, stalls);
     } catch (error) {
       if (options.onChildStartupFailed && options.onChildStartupFailed(String(error))) {
         return start(isInitial);
@@ -326,6 +339,7 @@ function createIdleProxy(options) {
       helloSeen: false,
       answered: false,
       sawToolCall: false,
+      stalled: false,
       carried: false,
       supportTimedOut: false,
       lateNoted: false,
@@ -406,6 +420,7 @@ function createIdleProxy(options) {
     windowTimer = null;
     hold = null;
     resuming = false;
+    oweListCheck();
     flush();
     if (clientEnded && !stopping) return stop();
     armIdle(options.idleMs);
@@ -505,6 +520,9 @@ function createIdleProxy(options) {
       }
     } else if (message.op === "binding" && typeof message.binding === "string") {
       launchBinding = message.binding;
+    } else if (message.op === "stalled") {
+      g.stalled = true;
+      replaceStalled(g);
     } else if (message.op === "snapshot-result") {
       takeSnapshot(g, message);
     } else if (message.op === "restore-result" && hold !== null && hold.phase === "restoring" && message.id === hold.restoreId) {
@@ -525,8 +543,33 @@ function createIdleProxy(options) {
     serverGens = {};
   }
 
+  function isListCheck(entry) {
+    return entry.listCheck === true;
+  }
+
+  function listCheckEntry() {
+    return { line: JSON.stringify({ jsonrpc: "2.0", id: LIST_ID, method: "tools/list" }), message: null, listCheck: true };
+  }
+
+  // A check the last server never answered goes to the next one, first.
+  function oweListCheck() {
+    if (checkingList && !queue.some(isListCheck)) queue.unshift(listCheckEntry());
+  }
+
+  // Answers the host's request for the tool list while no server is ready to: a restart on a busy machine can take longer than the 60 seconds Copilot waits, and Copilot then drops every Desk tool from the chat. The server that starts confirms the list.
+  function answerKnownList(message) {
+    if (!initAnswered || toldTools === null || message === null || message.method !== "tools/list" || !hasId(message)) return false;
+    toClient(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools: toldTools } }));
+    if (!checkingList) {
+      checkingList = true;
+      queue.push(listCheckEntry());
+    }
+    return true;
+  }
+
   function requeueToolsList() {
     var listEntries = [];
+    oweListCheck();
     Object.keys(inFlightToolsList).forEach(function (key) {
       delete clientCalls[key];
       listEntries.push(inFlightToolsList[key]);
@@ -542,7 +585,7 @@ function createIdleProxy(options) {
       toClient(JSON.stringify({
         jsonrpc: "2.0",
         id: JSON.parse(key),
-        error: { code: -32603, message: "The Desk server ended " + reason + " before it answered. It restarts on the next call: retry this call. If it keeps happening, file it with friction_add (about: \"system\") including this message." }
+        error: { code: -32603, message: "The Desk server " + reason + " before it answered. It restarts on the next call: retry this call. If it keeps happening, file it with friction_add (about: \"system\") including this message." }
       }));
     });
   }
@@ -578,7 +621,7 @@ function createIdleProxy(options) {
     }
     // A child that ended by itself or by a crash: the host keeps its tools. Calls it never answered get an error the host can retry, and the next message starts a new child, as after an idle stop.
     var reason = signal ? "ended on " + signal : "exited with code " + code;
-    var hasToolsList = Object.keys(inFlightToolsList).length > 0;
+    var hasToolsList = checkingList || Object.keys(inFlightToolsList).length > 0;
     if (!clientEnded && !signalled && (!g.answered || hasToolsList || notUpYet()) && options.onChildStartupFailed && options.onChildStartupFailed(reason)) {
       if (!initAnswered) {
         clientCalls = {};
@@ -601,7 +644,7 @@ function createIdleProxy(options) {
       requeueToolsList();
     }
     if (clientEnded || signalled || quickCrashes >= MAX_QUICK_CRASHES) {
-      if (!clientEnded && !signalled && options.onStartupFailure && (!initAnswered || notUpYet() || queue.some(function (entry) { return entry.message !== null && entry.message.method === "tools/list"; }))) {
+      if (!clientEnded && !signalled && options.onStartupFailure && (!initAnswered || notUpYet() || queue.some(function (entry) { return isListCheck(entry) || (entry.message !== null && entry.message.method === "tools/list"); }))) {
         failLostCalls(reason);
         handoffToDegraded(options.onStartupFailure, reason, queue);
         return;
@@ -643,10 +686,14 @@ function createIdleProxy(options) {
         beginHold();
         return;
       }
-      if (message.id === LIST_ID && message.method === undefined && notUpYet()) {
+      if (message.id === LIST_ID && message.method === undefined && (notUpYet() || checkingList)) {
         everUp = true;
+        checkingList = false;
         // The server can be a newer Desk than this copy, with tools the host was not told about.
-        if (initialized !== null && message.result && JSON.stringify(message.result.tools) !== JSON.stringify(front.tools)) toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }));
+        if (message.result && message.result.tools && JSON.stringify(message.result.tools) !== JSON.stringify(toldTools)) {
+          toldTools = message.result.tools;
+          if (initialized !== null) toClient(JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }));
+        }
         return;
       }
       if (message.method !== undefined) {
@@ -655,6 +702,7 @@ function createIdleProxy(options) {
       } else {
         var key = JSON.stringify(message.id);
         delete clientCalls[key];
+        if (inFlightToolsList[key] && message.result && message.result.tools) toldTools = message.result.tools;
         delete inFlightToolsList[key];
         if (!initAnswered) {
           if (initRequestId !== null && key === initRequestId) {
@@ -669,6 +717,7 @@ function createIdleProxy(options) {
       }
     }
     toClient(line);
+    replaceStalled(g);
   }
 
   // Answers the host for a first server that is not up yet. Returns whether the message is dealt with.
@@ -676,6 +725,11 @@ function createIdleProxy(options) {
     if (!notUpYet() || message === null) return false;
     function reply(result) {
       toClient(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: result }));
+      return true;
+    }
+    if (message.method === "server/discover" && hasId(message)) {
+      // Copilot opens with this and sends `initialize` once it is refused, both within its 60 seconds. The refusal is index.js's own.
+      toClient(JSON.stringify({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found: server/discover" } }));
       return true;
     }
     if (message.method === "initialize" && hasId(message) && initRequest === null && child === null) {
@@ -746,7 +800,7 @@ function createIdleProxy(options) {
       }
     }
     if (child === null || stopping || resuming) {
-      queue.push({ line: line, message: message });
+      if (!answerKnownList(message)) queue.push({ line: line, message: message });
       if (child === null) ensureChild();
       return;
     }
@@ -894,7 +948,7 @@ function runIdleProxy(o) {
       return crypto.randomBytes(16).toString("hex");
     },
     front: o.front,
-    launchChild: function (token, binding) {
+    launchChild: function (token, binding, stalls) {
       lastNewestRoot = null;
       if (node === undefined) {
         var chosen = o.chooseNode();
@@ -904,6 +958,7 @@ function runIdleProxy(o) {
       var childEnv = Object.assign({}, env);
       childEnv.DESK_FOCUS_HANDOFF_TOKEN = token;
       childEnv.DESK_MCP_LAUNCH_BINDING = binding;
+      childEnv.DESK_MCP_STALLS = String(stalls);
       // The child's parent is this proxy, not the host: the host's own pid is what "other sessions" must leave out.
       if (!childEnv.DESK_SESSION_HOST_PID) childEnv.DESK_SESSION_HOST_PID = String(process.ppid);
       // On Linux, glibc keeps a separate heap for every thread and rarely gives freed memory back, so a server that has started holds tens of MB it no longer uses. One heap that returns what is freed; other systems ignore these. The push worker inherits them.
