@@ -992,6 +992,45 @@ for (const line of ["", "Child session: child-0001\n\n"]) test(`a log this branc
   assert.match(main("track/next/log.md"), /Other work/u)
 })
 
+test("a log this branch had edited can be deleted beside one that only quotes part of its line", async () => {
+  const { mine, main } = await fixture()
+  await commitOwn(mine, LOG, (text) => text + entry(2, "Own entry"))
+  await fs.rm(path.join(mine, LOG))
+  await fs.mkdir(path.join(mine, "track/next"))
+  await fs.writeFile(path.join(mine, "track/next/log.md"), HEADER + entry(3, "Own entry was the wrong idea"))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.throws(() => main(LOG))
+  assert.match(main("track/next/log.md"), /wrong idea/u)
+})
+
+test("a log this branch had only shortened can be deleted", async () => {
+  const { mine, main } = await fixture({ log: HEADER + entry(1, "Seed entry") + entry(2, "Second entry") })
+  await commitOwn(mine, LOG, (text) => text.replace(entry(2, "Second entry"), ""))
+  await fs.rm(path.join(mine, LOG))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.throws(() => main(LOG))
+})
+
+test("a joined log is still named once when main outruns the push", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(LOG, () => HEADER + entry(1, "Their entry"))
+  await commitOwnLog(mine)
+  taskMoves(mine)
+  let raced = false
+  const spawnGit = (command, args, options) => {
+    const late = !raced && args.includes("push")
+    raced ||= late
+    return late ? { status: 1, stdout: "", stderr: "! [rejected] (fetch first)" } : spawnSync(command, args, options)
+  }
+  const answer = await saveFolder(mine, ["track"], { spawnGit })
+  assert.equal(raced, true)
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(answer.merge_note, "Read track/result/log.md again before you edit it: it now also holds the entries main had in track/outcome/log.md, and what this branch had already committed in it is published too.")
+  for (const words of [/Their entry/gu, /Own entry/gu]) assert.equal(main(OTHER).match(words).length, 1)
+})
+
 test("the note on a joined log claims nothing of this branch's for text it took in from main", async () => {
   const { mine, theirs, main } = await fixture({ log: null })
   await theirs(OTHER, () => HEADER + entry(1, "Their first entry"))
@@ -1004,16 +1043,17 @@ test("the note on a joined log claims nothing of this branch's for text it took 
   const answer = await saveFolder(mine, ["track"])
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   assert.equal(answer.merge_note, "Read track/result/log.md again before you edit it: it now also holds the entries main had in track/outcome/log.md.")
-  assert.match(main(OTHER), /Their first entry[\s\S]*Their later entry/u)
+  for (const words of [/Their first entry/gu, /Their later entry/gu]) assert.equal(main(OTHER).match(words).length, 1)
 })
 
-test("a save publishes nothing when Git can't read whether a removed log's own text is in its new place", async () => {
+for (const what of ["the old log", "the search for its lines", "the new log"]) test(`a save publishes nothing when Git can't read whether a removed log's own text is in its new place: ${what}`, async () => {
   const { mine, main } = await fixture()
   await commitOwn(mine, LOG, (text) => text + entry(2, "Own entry"))
   const own = git(mine, "rev-parse", `HEAD:${LOG}`).trim()
   git(mine, "mv", "track/outcome", "track/result")
   appendFileSync(path.join(mine, "track/result/log.md"), entry(4, manyLines))
-  const spawnGit = (command, args, options) => args.includes("cat-file") && args.includes(own) ? { status: null, error: new Error("timed out"), stdout: "", stderr: "" } : spawnSync(command, args, options)
+  const wanted = { "the old log": ["cat-file", own], "the search for its lines": ["grep"], "the new log": ["cat-file", git(mine, "hash-object", "track/result/log.md").trim()] }[what]
+  const spawnGit = (command, args, options) => wanted.every((arg) => args.includes(arg)) ? { status: null, error: new Error("timed out"), stdout: "", stderr: "" } : spawnSync(command, args, options)
   const answer = await saveFolder(mine, ["track"], { spawnGit })
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
   assert.match(answer.commit.reason, /Git could not read track\/outcome\/log\.md/u)
