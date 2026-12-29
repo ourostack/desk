@@ -1,4 +1,6 @@
+import * as path from "node:path"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
+import { isLogPlace, placeOnDisk } from "../desk/record-place.js"
 import { startupChangesNothing } from "../factory/headless-flag.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { attributeDeskPath } from "./admission-isolation.js"
@@ -6,14 +8,15 @@ import { scrubPublicGitText } from "./argv-safe-reason.js"
 import { isHosted } from "./hosted.js"
 import { compareLog, heldLogEntries, LOG_CHECK_BYTES, missingLogIds } from "./log-entries.js"
 import { commandArgument } from "./pr-publication.js"
-import { logsMayBePending, readCheckedObject, readLogGit, syncStatusPath } from "./sync-worker.js"
+import { answered, isIgnoredPath, logsMayBePending, readCheckedObject, readLogGit, syncStatusPath } from "./sync-worker.js"
 
 const receiptId = id => typeof id === "string" && /^\d+-[a-f0-9]{16}\.json$/u.test(id)
 
 function validLog(record) {
   const file = record?.path
   if (typeof file !== "string" || /[\\\0\r\n*?[\]:]/u.test(file) || typeof record.gitPath !== "string") return false
-  if (!Array.isArray(record.ids) || !record.ids.length || !record.ids.every(receiptId)) return false
+  const receipts = [record.ids, record.placeIds ?? [], record.unwrittenIds ?? []]
+  if (!receipts.every(ids => Array.isArray(ids) && ids.every(receiptId)) || !receipts.flat().length) return false
   if (record.headerId !== undefined && !receiptId(record.headerId)) return false
   if (record.target !== undefined && (typeof record.target !== "string" || !/^[\w./-]+$/u.test(record.target) || record.target.includes(".."))) return false
   const { desk, task } = attributeDeskPath(file)
@@ -63,6 +66,19 @@ async function comparison(root, stages, signal) {
   return ""
 }
 
+// The places that Git ignores, that are no longer as Desk wrote them, or that the worker could not write. The worker leaves the whole log until they can go with it, or somebody has committed them.
+async function blockedPlaces(root, { file, places, unwrittenIds = [] }, tree, signal) {
+  const blocked = []
+  for (const place of places.filter(({ made }) => isLogPlace(made.name))) {
+    const target = path.join(path.dirname(file), place.made.name)
+    const ignored = await isIgnoredPath(root, target, signal)
+    const state = placeOnDisk(file, place.made)
+    if (!ignored && state !== "changed" && !(state === "missing" && unwrittenIds.includes(place.id))) continue
+    if (!answered(await tree(target))) blocked.push({ ...place, cause: ignored ? "place_ignored" : `place_${state}` })
+  }
+  return blocked
+}
+
 const unavailable = record => ({ ...record, unavailable: true })
 
 // A log record can outlive the conflict, including when the next attempt fails for an unrelated reason.
@@ -71,10 +87,11 @@ async function current(root, record, excerpts, signal) {
   if (record.unavailable) return record
   const { path: file, target } = record
   // Workers can finish out of order. Their reason is not evidence of what blocks this path now.
-  const tree = ref => readLogGit(root, ["ls-tree", "-z", ref, "--", file], signal)
+  const tree = (ref, at = file) => readLogGit(root, ["ls-tree", "-z", ref, "--", at], signal)
+  const main = target && `refs/remotes/origin/${target}`
   const [listed, remote, local] = await Promise.all([
     readLogGit(root, ["ls-files", "-s", "-z", "--", file], signal),
-    target && tree(`refs/remotes/origin/${target}`), tree("HEAD"),
+    main && tree(main), tree("HEAD"),
   ])
   if (listed === null || local === null || remote === null) return unavailable(record)
   const stages = listed.split("\0").filter(Boolean).map(line => line.slice(0, line.indexOf("\t")).split(" "))
@@ -82,7 +99,9 @@ async function current(root, record, excerpts, signal) {
   const indexType = stages.length && !stages[0][0].startsWith("100")
   const remoteType = remote && !remote.startsWith("100")
   const headType = !target && local && !local.startsWith("100")
-  if (!headType && !unmerged && !indexType && !remoteType && (local || remote || !listed)) return null
+  const blocked = await blockedPlaces(root, record, at => tree(main || "HEAD", at), signal)
+  const waitsOnGit = headType || unmerged || indexType || remoteType || !(local || remote || !listed)
+  if (!waitsOnGit && !blocked.length) return null
 
   // A later index change cannot put a committed entry back in the queue. Other entries on the same path may still wait.
   const blobs = [local, remote].filter(entry => entry?.startsWith("100")).map(entry => entry.split(" ")[2].split("\t")[0])
@@ -91,7 +110,10 @@ async function current(root, record, excerpts, signal) {
   if (bases.some(text => Buffer.byteLength(text) * record.entries.length > LOG_CHECK_BYTES)) return { ...unavailable(record), limited: true }
   const compared = compareLog(["", ...bases.map(text => Buffer.from(text).toString("latin1"))], record.disk, record.entries.map(entry => entry.text))
   const { ids, uncertain } = missingLogIds(record, compared)
-  if (!ids.length && !uncertain.length) return null
+  const holding = new Set([...record.placeIds ?? [], ...ids, ...uncertain])
+  const place = blocked.find(({ id }) => holding.has(id))
+  const byPlace = place ? { ...record, ids, uncertain, cause: place.cause, place: place.made.name } : null
+  if (!ids.length && !uncertain.length) return byPlace && { ...byPlace, committed: true }
   record = { ...record, ids, uncertain }
   if (headType) return { ...record, cause: "head_type" }
   if (unmerged) {
@@ -100,22 +122,23 @@ async function current(root, record, excerpts, signal) {
   }
   if (indexType) return { ...record, cause: "index_type" }
   if (remoteType) return { ...record, cause: remote.startsWith("120000 ") ? "link" : "remote_type" }
+  if (!waitsOnGit) return byPlace
   // A local commit can preserve a staged addition. Only a rename has to wait for its author.
   const [staged, renamed] = await Promise.all([
     readLogGit(root, ["cat-file", "blob", stages[0][1]], signal),
     !target && readLogGit(root, ["diff-index", "--cached", "-z", "--find-renames", "--diff-filter=R", "--name-only", "HEAD"], signal),
   ])
   if (staged === null || renamed === null) return unavailable(record)
-  if (!target && !renamed.split("\0").includes(record.gitPath)) return null
+  if (!target && !renamed.split("\0").includes(record.gitPath)) return byPlace
   if (Buffer.byteLength(staged) * record.entries.length > LOG_CHECK_BYTES) return { ...unavailable(record), limited: true }
   const text = Buffer.from(staged).toString("latin1")
-  const blocked = target
+  const stagedElsewhere = target
     ? compareLog("", text, compared.missing).rest !== ""
     : text.replaceAll("\r\n", "\n") !== compared.missing.join("").replaceAll("\r\n", "\n")
-  return blocked ? { ...record, cause: "staged" } : null
+  return stagedElsewhere ? { ...record, cause: "staged" } : byPlace
 }
 
-function notice(root, { path: file, cause, target, ids, refreshFailed, comparison = "", unavailable, limited }) {
+function notice(root, { path: file, cause, place, committed, target, ids, refreshFailed, comparison = "", unavailable, limited }) {
   if (!file) return [{ status: "unknown", reason: "Desk could not read its log status because its sync status file is unreadable or holds a damaged log record. Check access to the Desk state folder and call desk_ready before repeating any write." }]
   if (limited) return [{ path: file, status: "unknown", reason: `Desk could not verify ${file} because comparing it with Git goes over the size limit for one reply. Check the log and its commit history before repeating any write.` }]
   if (unavailable) return [{ path: file, status: "unknown", reason: `Desk could not verify whether ${file} still waits because reading the log or its Git history didn't finish. Check access to the log and its Git folder, then call desk_ready before repeating any write.` }]
@@ -129,17 +152,21 @@ function notice(root, { path: file, cause, target, ids, refreshFailed, compariso
     head_type: ["the committed log is not a regular file", ["ls-tree", "HEAD"], "Keep the local entry and ask the author to commit the log as a regular file before continuing."],
     link: [`${remote} had a symbolic link at this path`, remote.startsWith("origin/") ? ["diff", "--summary", "--no-ext-diff", "--no-textconv", `refs/remotes/${remote}`] : ["status", "--short"], "Keep the local copy and check that the log is a regular file on the default branch before continuing."],
     remote_type: [`${remote} has no regular log file at this path`, ["status", "--short"], "Keep the local copy and check the file type on the default branch before continuing."],
+    place_ignored: ["Git ignores the file beside it that says which chat wrote an entry", ["check-ignore", "-v"], "Take that file off the ignore list."],
+    place_missing: ["Desk couldn't create the file beside it that says which chat wrote an entry", ["status", "--short"], "Check that Desk can write in the log's folder and that the disk isn't full."],
+    place_changed: ["somebody changed the file beside it that says which chat wrote an entry", ["status", "--short"], "Move their copy aside. Desk then writes its own again."],
   }
   const [why, args, action] = instructions[cause]
-  const check = ["git", "-C", root, ...args, "--", file]
-  const summary = `Desk left ${file} waiting because ${why}.`
-  const ownership = ids.length ? "" : " Desk cannot tell which writer owns the waiting entry."
-  const next = `${action} If you commit the entry locally, publish it with the branch and verify it on the default branch. Otherwise start Desk again to retry the waiting entry. Don't append it again.`
+  const shown = place ? path.posix.join(path.posix.dirname(file), place) : file
+  const check = ["git", "-C", root, ...args, "--", shown]
+  const summary = committed ? `The entry in ${file} is already committed, but ${shown} is not: ${why}.` : `Desk left ${file} waiting because ${why}.`
+  const ownership = ids.length || committed ? "" : " Desk cannot tell which writer owns the waiting entry."
+  const next = committed ? `${action} Then start Desk again and it commits that file. Don't save or change the log for this.` : `${action} ${place ? "Then" : "If you commit the entry locally, publish it with the branch and verify it on the default branch. Otherwise"} start Desk again to retry the waiting entry. Don't append it again.`
   return [{
-    path: file, status: "waiting", reason: `${summary}${comparison}${ownership} Check with git -C ${commandArgument(root)} ${args.join(" ")} -- ${commandArgument(file)}. ${next}`,
+    path: file, status: "waiting", reason: `${summary}${comparison}${ownership} Check with git -C ${commandArgument(root)} ${args.join(" ")} -- ${commandArgument(shown)}. ${next}`,
     route_around: {
       held: true, summary, steps: [{ step: "Inspect the log without changing it.", argv: check }, { step: next }],
-      committed_locally_when: { argv: ["git", "-C", root, "log", "-1", "-p", "--no-ext-diff", "--no-textconv", "--", file], expect: "the local commit includes the entry; verify publication separately on the default branch" },
+      committed_locally_when: { argv: ["git", "-C", root, "log", "-1", "-p", "--no-ext-diff", "--no-textconv", "--", committed ? shown : file], expect: `the local commit includes ${committed ? "that file" : "the entry"}; verify publication separately on the default branch` },
     },
   }]
 }
@@ -151,8 +178,8 @@ async function active(root, env, include, excerpts, signal) {
   if (!records?.length) return []
   const valid = records.filter(validLog)
   const unknown = valid.length === records.length ? [] : [unavailable({})]
-  const scoped = valid.filter(include).map(({ path, gitPath, ids, target, headerId, copies, version, queueVersion, refreshFailed }) =>
-    ({ path, gitPath, ids, target, headerId, copies, version, queueVersion, refreshFailed }))
+  const scoped = valid.filter(include).map(({ path, gitPath, ids, placeIds, unwrittenIds, target, headerId, copies, version, queueVersion, refreshFailed }) =>
+    ({ path, gitPath, ids, placeIds, unwrittenIds, target, headerId, copies, version, queueVersion, refreshFailed }))
   if (!scoped.length) return unknown
   try {
     const held = await heldLogEntries(root, scoped, signal)

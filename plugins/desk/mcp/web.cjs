@@ -919,7 +919,7 @@ function noteBeforeOpen(s, kind, notes, turn, told) {
   if (on.length && !untold("debugging")) on = [];
   if (!home && !on.length) return;
   var parts = [];
-  if (home) parts.push("desk-web's HOME has no keychain folder (Library/Keychains), and a Mac browser started that way can put a keychain reset dialog on the person's screen. To avoid that, restart desk-web with the Mac account's normal HOME; if a dialog does show, tell the person Desk's browser caused it.");
+  if (home) parts.push("desk-web's HOME has no keychain folder (Library/Keychains), and a Mac browser started that way can put a keychain reset dialog on the person's screen. To avoid that, restart desk-web with the Mac account's normal HOME. If you open it anyway, first tell the person, in a message before the call: a \"Keychain Not Found\" dialog from Desk's browser may open, and they should not press Return, because that resets their keychain.");
   if (on.length) parts.push(debuggingNote(on));
   throw plain("Make the same call again to open the browser anyway. " + parts.join(" "), home ? "BROWSER_HOME_UNSAFE" : "BROWSER_DEBUGGING_ON");
 }

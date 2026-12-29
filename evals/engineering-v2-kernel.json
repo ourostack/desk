@@ -23,7 +23,43 @@
     "evals/fixtures/unicode-slug/__tests__/tools/friction_add.test.js",
     "evals/worlds/engineering-v2-kernel/v2-approved-local-delivery/held-out/oracle.test.js"
   ],
-  "reviewedSourceFingerprint": "3cab08818fc255bb2c070199b2fc33671bd284cef83e0bca2a3e15d468cdefd1",
+  "reviewedSourceFingerprint": "e670e57261b723b5d859a33197f472380b6894539291eb625704c5b51ebd5535",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4125",
+      "case": "v2-approved-local-delivery",
+      "observed": "2026-12-28",
+      "counts": {
+        "caseFingerprint": "ed9759d27a5b399161ceec0c5da2ef871923cf59d4a1c1794b7af879ab0785ca",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "aa4ea196f98812ff626c9646c6c5af506dd7414c",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52342504109",
+              "passed": 9,
+              "failed": 3,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "30cc00e635ad55639574aa12078a1b834e19a231",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52342540115",
+              "passed": 7,
+              "failed": 5,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    }
+  ],
   "requirements": [
     {
       "id": "v2-substantive-alignment",
