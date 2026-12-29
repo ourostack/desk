@@ -237,9 +237,10 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
       return [home]
     }
   }).map((home) => plain(home).replace(/\/+$/u, "")))]
-  const spellings = (dir) => [plain(dir), ...homes.filter((home) => plain(dir).startsWith(`${home}/`)).map((home) => `~${plain(dir).slice(home.length)}`)]
-  const mentioning = texts.map(({ body, says, names, ...card }) => ({ ...card, body: plain(body), lines: pushMentions(says) + pushMentions([...names.map(plain), ...folders.flatMap(spellings)].reduce((text, own) => text.replaceAll(own, ""), plain(body))) })).filter(({ lines }) => lines > 0)
-  const namesFolder = (body, dir) => body.includes(dir) && body.split(dir).slice(1).some((rest) => !/^(?:(?!_+(?:\W|$))[\w-]|\.\w)/u.test(rest))
+  // A Mac's /tmp and /var are links into /private.
+  const spellings = (dir) => [plain(dir), plain(dir).replace(/^\/private(?=\/)/u, ""), ...homes.filter((home) => plain(dir).startsWith(`${home}/`)).flatMap((home) => ["~", ...homes].map((start) => `${start}${plain(dir).slice(home.length)}`))]
+  const mentioning = texts.map(({ body, says, names, ...card }) => ({ ...card, body: plain(body), lines: pushMentions(says) + pushMentions([...names.map(plain), ...folders.flatMap(spellings)].sort((a, b) => b.length - a.length).reduce((text, own) => text.replaceAll(own, ""), plain(body))) })).filter(({ lines }) => lines > 0)
+  const namesFolder = (body, dir) => body.includes(dir) && body.split(dir).slice(1).some((rest) => !/^(?:-|\.?(?!_+(?:\W|$))\w)/u.test(rest))
   for (const [place, job] of jobs) job.first = mentioning.filter(({ places, body }) => places.has(place) || [place, job.dir].flatMap(spellings).some((dir) => namesFolder(body, dir)))
 
   // Folders whose work a card may hold back, by clone. A row that was handed over still counts.

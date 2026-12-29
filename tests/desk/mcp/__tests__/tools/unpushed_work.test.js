@@ -697,18 +697,29 @@ test("a hold counts however its card writes the folder, and a folder's own name 
   const slashes = dir.replaceAll(path.sep, "/")
   for (const written of [dir, slashes, dir.toUpperCase(), "~/work tree", `~${path.sep}work tree`, `_${dir}_`, `**${slashes}**`]) {
     assert.deepEqual(await first(`Do not push ${written}.`), held, written)
-    assert.equal(await first(`Do not push ${written.replace(/[_*]+$/u, "")}_two.`), undefined, `${written}_two`)
+    assert.deepEqual(await first(`_Do not push ${written}._`), held, `_${written}._`)
+    for (const other of ["_two", ".two", "-two"]) assert.equal(await first(`_Do not push ${written.replace(/[_*]+$/u, "")}${other}._`), undefined, `${written}${other}`)
   }
   for (const HOME of [`${base}${path.sep}`, base.toUpperCase(), linked, path.join(scratch, "no such home")]) {
     assert.deepEqual(await first("Do not push ~/work tree."), held)
     const found = await first("Do not push ~/work tree.", { HOME })
     assert.deepEqual(found, HOME.endsWith("no such home") ? undefined : held, HOME)
   }
+  assert.deepEqual(await first(`Do not push ${path.join(linked, "work tree")}.`, { HOME: linked }), held)
+  assert.deepEqual(await first(`Do not push ${dir.replace(/^\/private(?=\/)/u, "")}.`), held)
   const named = path.join(base, "push-fix")
   git(dir, "worktree", "add", "-q", "-b", "named", named, "main")
   commit(named, "named")
   assert.equal(await first("Look at ~/push-fix.", { at: named }), undefined)
   assert.deepEqual(await first("Look at ~/push-fix. Do not push.", { at: named }), held)
+  const site = path.join(base, "site")
+  const sitePush = path.join(base, "site-push-fix")
+  for (const at of [site, sitePush]) {
+    git(dir, "worktree", "add", "-q", "-b", path.basename(at), at, "main")
+    commit(at, path.basename(at))
+  }
+  const both = await unpushedWork([{ name: "t/fix", slug: "fix", body: body([site, sitePush]) }, { name: "t/other", slug: "other", body: "Look at ~/site-push-fix." }], { ...BUDGET, env: { ...process.env, HOME: base } })
+  assert.deepEqual(both.map(({ worktree, read_first: read }) => [worktree, read]), [[site, undefined], [sitePush, undefined]])
 })
 
 test("a held folder that answers after the time is up changes nothing, and its card is still read first", async () => {
