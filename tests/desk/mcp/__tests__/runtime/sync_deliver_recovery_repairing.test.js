@@ -151,10 +151,11 @@ for (const first of ["repairing"]) test(`#3802: retries after a Desk died while 
 })
 
 // A repair that dies as its Git starts to move the branch. The next sync clears its lock, and only then does that Git finish.
-async function lateMove({ later } = {}) {
+async function lateMove({ later, removes = false } = {}) {
   const { desk, elsewhere } = await behindBy(async root => {
     await write(root, "z.txt", "two\n")
-    await write(root, "old.txt", "two\n")
+    if (removes) unlinkSync(path.join(root, "old.txt"))
+    else await write(root, "old.txt", "two\n")
     await write(root, "new.md", "added\n")
   })
   const head = git(desk, ["rev-parse", "HEAD"]).trim()
@@ -176,7 +177,7 @@ async function lateMove({ later } = {}) {
   assert.ok(moved)
   assert.deepEqual([first.state, first.reason], ["behind", "moved"])
   assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), target)
-  assert.equal(git(desk, ["diff", "--cached", "--name-status"]), "D\tnew.md\nM\told.txt\nM\tz.txt\n")
+  assert.equal(git(desk, ["diff", "--cached", "--name-status"]), `D\tnew.md\n${removes ? "A" : "M"}\told.txt\nM\tz.txt\n`)
   return { desk, elsewhere, marker: path.join(desk, ".git/index.desk-unfinished") }
 }
 const staged = desk => git(desk, ["diff", "--cached", "--name-only"])
@@ -282,7 +283,16 @@ test("#3731: keeps a rename and a deletion staged since such a move", async () =
   }
 })
 
-test("#3731: a checkout still follows main when the index of such a move can never be finished", async () => {
+test("#3731: finishes a deletion that such a move brought in, unless the file was put back", async () => {
+  for (const back of [false, true]) {
+    const { desk } = await lateMove({ removes: true })
+    if (back) await write(desk, "old.txt", "put back\n")
+    assert.equal(catchUpBehind({ root: desk }).state, "current")
+    assert.equal(git(desk, ["status", "--porcelain"]), back ? "AM old.txt\n" : "")
+  }
+})
+
+test("#3731: a checkout follows main while the index of such a move can't be finished, and finishes it once it can", async () => {
   const { desk, elsewhere, marker } = await lateMove()
   const spawnGit = (cmd, args, opts) => args.includes("commit-tree") ? { status: 128, stdout: "", stderr: "no identity" } : spawnSync(cmd, args, opts)
   await commit(elsewhere, "other.md", "other\n", "an unrelated file")
@@ -294,4 +304,14 @@ test("#3731: a checkout still follows main when the index of such a move can nev
   assert.equal(readFileSync(marker, "utf8").includes(git(desk, ["rev-parse", "origin/main"]).trim()), true)
   assert.equal(catchUpBehind({ root: desk, spawnGit }).state, "caught_up")
   assert.equal(readFileSync(path.join(desk, "other.md"), "utf8"), "other\n")
+
+  // A file that move didn't bring in was staged by somebody.
+  git(desk, ["rm", "-q", "--cached", "other.md"])
+  await commit(elsewhere, "z.txt", "three\n", "a newer edit")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(staged(desk), "other.md\n")
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "three\n")
+  assert.ok(!existsSync(marker))
 })

@@ -3095,6 +3095,9 @@ function forgetMove({ file, text }, restore) {
   } catch { /* Leave the evidence for the next sync. */ }
 }
 
+// What a successful move leaves on record: only an earlier repair whose index is not finished yet.
+const stillUnfinished = move => move?.from ? { text: `${move.to}\n${move.branch}\n${move.line}\n` } : null
+
 function unfinishedMove(git, index, upstream, head, fetched) {
   let move
   try { move = readMove(index) } catch { return UNVERIFIED_MOVE }
@@ -3115,14 +3118,14 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     return !read.error && !read.signal && read.status === 1
   }
   const targets = []
-  let landed = null
+  let landed = false
   let rewritten = false
   for (const target of move.targets) {
     if (pruned(target)) continue
     const local = reached(target, head)
     if (local !== 0 && local !== 1) return UNVERIFIED_MOVE
     if (local === 0) {
-      landed = target
+      landed ||= target === move.to
       continue
     }
     const remote = target === fetched ? 0 : reached(target, fetched)
@@ -3141,7 +3144,7 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     targets.push(target)
     rewritten = true
   }
-  const finished = landed && move.from ? finishLandedMove(git, index, move, landed) : "finished"
+  const finished = landed ? finishLandedMove(git, index, move) : "finished"
   if (finished === "later") return UNVERIFIED_MOVE
   if (targets.length) return { ...move, targets, rewritten }
   // Going on without it stops nothing that would have worked before, and the next sync tries again.
@@ -3153,11 +3156,12 @@ function unfinishedMove(git, index, upstream, head, fetched) {
 // The Git of a repair that died can move the branch after another session cleared the repair's lock and prepared index (#3731).
 // The files and the branch are then right and the index is not, which looks like somebody's staging and holds back every later
 // update. Stage what the repair would have: each path it brought in whose file is there, or that is staged just as it was before.
-// The repair wrote every file first, so one that is missing now was removed or renamed since, and its staging is somebody's own.
+// The repair wrote and deleted every file first, so one that is missing now was removed or renamed since, and one that is back
+// was put back. That staging is somebody's own.
 // "later" while another writer has the index or Git is too slow to answer, and "failed" when trying again soon may not help.
-function finishLandedMove(git, index, move, target) {
-  const { from, branch } = move
-  const taken = lockIndex(index, `moving this checkout to ${target}`, `Branch: ${branch}\n`)
+function finishLandedMove(git, index, move) {
+  const { from, to, branch } = move
+  const taken = lockIndex(index, `moving this checkout to ${to}`, `Branch: ${branch}\n`)
   if (taken !== "locked") return taken === "held" ? "later" : "failed"
   const failed = () => git.slow ? "later" : "failed"
   const prepared = `${index}.desk-${process.pid}`
@@ -3167,17 +3171,18 @@ function finishLandedMove(git, index, move, target) {
     const top = git(["rev-parse", "--show-toplevel"]).stdout.trimEnd()
     const head = git(["rev-parse", "HEAD"]).stdout.trim()
     const incoming = incomingEntries(git, from, head)
+    const brought = incomingEntries(git, from, to)
     const staged = revision => {
       const read = run(["diff-index", "--cached", "--name-only", "--no-relative", "--no-renames", "-z", revision, "--"])
       return read.status === 0 && !read.error && !read.signal ? read.stdout.split("\0").slice(0, -1) : null
     }
     const behind = staged(head)
     const changed = staged(from)
-    if (!incoming || !behind || !changed) return failed()
-    const files = behind.filter(file => incoming.has(file))
+    if (!incoming || !brought || !behind || !changed) return failed()
+    const files = behind.filter(file => incoming.has(file) && brought.has(file))
     const finished = finishedPaths(git, top, files, incoming)
     if (!finished) return failed()
-    const untouched = new Set(files.filter(file => !changed.includes(file) && (incoming.get(file).mode === "0" || onDisk(path.join(top, file)))))
+    const untouched = new Set(files.filter(file => !changed.includes(file) && incoming.get(file).mode !== "0" && onDisk(path.join(top, file))))
     const matches = files.filter(file => finished.has(file) || untouched.has(file)).map(file => ({ file, ...incoming.get(file) }))
     // What was staged is kept under refs/desk/abandoned-index/ first.
     if (matches.length) {
@@ -3185,8 +3190,9 @@ function finishLandedMove(git, index, move, target) {
       renameWithRetry(prepared, index)
     }
     // Once is enough: anything staged from here on is somebody's own.
-    move.text = move.text.replace(`From: ${from}\n`, "")
+    move.text = move.text.replace(`${move.line}\n`, "")
     writeMove(move.file, move.text)
+    move.from = undefined
     return "finished"
   } catch {
     return "failed"
@@ -3362,7 +3368,7 @@ function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, t
     if (base === head && unfinished.targets.length === 1 && !unfinished.rewritten) {
       const finished = catchUp({ git, index, upstream, head, target: prior })
       if (finished.state !== "caught_up") return finished
-      forgetMove(unfinished)
+      forgetMove(unfinished, stillUnfinished(unfinished))
       return catchUp({ git, index, upstream, head: prior, target })
     }
     // Never rewind a save, or mistake a file changed only by that save for
@@ -3372,7 +3378,7 @@ function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, t
     earlier.push({ target: prior, entries })
   }
   const followed = catchUp({ git, index, upstream, head, target, earlier })
-  if (unfinished && followed.state !== "behind") forgetMove(unfinished)
+  if (unfinished && followed.state !== "behind") forgetMove(unfinished, stillUnfinished(unfinished))
   return followed
 }
 
@@ -3430,7 +3436,7 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     }
     const settled = result => {
       // A refusal or successful rollback undoes only this attempt.
-      if (installing) forgetMove(installing, result.state === "caught_up" || result.state === "current" ? null : installing.previous)
+      if (installing) forgetMove(installing, result.state === "caught_up" || result.state === "current" ? stillUnfinished(installing.previous) : installing.previous)
       return result
     }
     // A repair still holds the lock naming its target. If it cannot put the

@@ -65,7 +65,7 @@ export function copyIndex(from, to, flags) {
 
 // Keep the original target and branch on the first two lines. A resumed move
 // that stops partway can leave some paths at each later target, one per line.
-// `From: <commit>` is where the branch still was when a dead repair's lock was cleared.
+// `From: <commit> <target>` is where the branch still was when a dead repair's lock was cleared, and where that repair was going.
 export const unfinishedFile = index => `${index}.desk-unfinished`
 
 export function readMove(index) {
@@ -76,8 +76,9 @@ export function readMove(index) {
     throw error
   }
   const [first, branch, ...later] = text.trim().split("\n")
-  const from = later.find(line => line.startsWith("From: "))?.slice("From: ".length)
-  return { file, text, branch, from, targets: [first, ...later].filter(id => OBJECT_ID.test(id)) }
+  const line = later.find(line => line.startsWith("From: "))
+  const [, from, to] = line?.split(" ") ?? []
+  return { file, text, branch, line, from, to, targets: [first, ...later].filter(id => OBJECT_ID.test(id)) }
 }
 
 export function writeMove(file, text) {
@@ -97,10 +98,10 @@ export function recordUnfinished(index, { target, branch, from }) {
   const previous = readMove(index)
   const same = previous && (!previous.branch || previous.branch === branch) ? previous : { targets: [] }
   const targets = new Set(same.targets)
-  const start = same.from ?? from
+  const line = from ? `From: ${same.from ?? from} ${target}` : same.line
   targets.add(target)
   const [first, ...later] = targets
-  const text = branch ? [first, branch, ...later, ...(start ? [`From: ${start}`] : []), ""].join("\n") : `${target}\n`
+  const text = branch ? [first, branch, ...later, ...(line ? [line] : []), ""].join("\n") : `${target}\n`
   writeMove(file, text)
   return { file, text, previous }
 }
