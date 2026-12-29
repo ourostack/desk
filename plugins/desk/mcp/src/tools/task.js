@@ -1768,12 +1768,13 @@ async function archivedTaskStatus(archivedFile) {
 async function refillArchivedReport({ deskRoot, person, track, slug, env, archivedFile, search, spawnGit, schedulePush }) {
   let existing, before
   try {
-    before = await fs.readFile(archivedFile, "utf8")
-    existing = parseMarkdownText(before, archivedFile)
+    before = utf8Text(await fs.readFile(archivedFile))
+    existing = parseMarkdownText(before ?? "", archivedFile)
   } catch {
     return {}
   }
   const { data } = existing
+  // Desk never writes to a card that isn't UTF-8, so there is nothing to refill there.
   if (!Object.hasOwn(data, "factory_report_unavailable")) return {}
   const report = await factoryReportFor({ deskRoot, person, track, slug, env })
   const fields = reportFields(report)
@@ -2056,19 +2057,18 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       archiveBump.record = applyMove(recordSource, { to: archiveBump.status, at: archiveBump.updated })
     }
     // Check the shared frontmatter writer's input before moving it. A plain move needs no decoding.
-    if (!relocated && (archiveBump || Object.hasOwn(sourceCard.data, "factory_report_unavailable"))) assertCardUtf8(sourceCardBytes, srcFile)
+    if (!relocated && archiveBump) assertCardUtf8(sourceCardBytes, srcFile)
   }
 
   if (sourceCardBytes !== null && !(await fs.readFile(relocated ? archivedFile : srcFile)).equals(sourceCardBytes))
     throw Object.assign(new Error("task_archive: Call task_archive again: the card changed during completion preflight; nothing was moved"), { code: "task_archive_the_card_changed_during_completion" })
   // Writing a card back as text would change every byte that isn't UTF-8.
   const cardReadable = sourceCardBytes === null || utf8Text(sourceCardBytes) !== null
+  // A card that hasn't moved was already refused above.
   if (archiveBump && !cardReadable) {
     const live = relPath(deskRoot, srcDir), archived = relPath(deskRoot, archiveDir)
     // A folder that has already moved must match its last commit, so a card saved again there would be refused.
-    if (relocated)
-      throw Object.assign(new Error(`task_archive: Move ${archived} back to ${live}, unstage both folders if Git has the move staged, save task.md there as UTF-8, then run task_archive again: the card has bytes that aren't UTF-8, so finishing it would damage them; nothing was changed`), { code: "task_archive_the_moved_card_is_not_utf_8" })
-    throw Object.assign(new Error("task_archive: Save task.md as UTF-8, then run it again: the card has bytes that aren't UTF-8, so finishing it would damage them; nothing was changed"), { code: "task_archive_the_card_is_not_utf_8" })
+    throw Object.assign(new Error(`task_archive: Move ${archived} back to ${live}, unstage both folders if Git has the move staged, save task.md there as UTF-8, then run task_archive again: the card has bytes that aren't UTF-8, so finishing it would damage them; nothing was changed`), { code: "task_archive_the_moved_card_is_not_utf_8" })
   }
   if (!relocated) await assertArchiveSourceIsRelocationSafe({ srcDir, srcFile, archiveDir })
   const trackFile = await target([track, "track.md"])
@@ -2192,12 +2192,14 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
       if (linkPlan) expected = relinkedCardText({ plan: linkPlan, text: expected, cardRel: `${track}/_archive/${slug}/${card}`, readable: cardReadable, prepared, card })
       if (expected !== raw) {
         const takeBack = await prepared.cardWriting(expected)
-        // Recording the text runs Git, which gives another writer time to save, so the card is checked again just before it is replaced.
-        if (!(await fs.readFile(filePath)).equals(sourceCardBytes)) {
+        try {
+          // Recording the text runs Git, which gives another writer time to save, so the card is checked again just before it is replaced.
+          if (!(await fs.readFile(filePath)).equals(sourceCardBytes)) throw Object.assign(new Error("task_archive: Call task_archive again: card changed after admission; outside edits were retained"), { code: "task_archive_card_changed_after_admission_outside" })
+          await writeFileAtomic(filePath, expected)
+        } catch (error) {
           takeBack?.()
-          throw Object.assign(new Error("task_archive: Call task_archive again: card changed after admission; outside edits were retained"), { code: "task_archive_card_changed_after_admission_outside" })
+          throw error
         }
-        await writeFileAtomic(filePath, expected)
         search?.noteChange(relPath(deskRoot, filePath))
       }
       await prepared.cardWritten(cardReadable ? expected : sourceCardBytes)
@@ -2227,7 +2229,8 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     }
     if (!commit) {
       if (delivered !== null) Object.assign(result, delivered)
-      Object.assign(result, reportResult(report, archiveBump?.status !== "done"))
+      // A card that couldn't take the report field isn't said to hold it.
+      if (cardReadable) Object.assign(result, reportResult(report, archiveBump?.status !== "done"))
     }
     Object.assign(result, replacedStepAnswer(replacedNextStep))
     Object.assign(result, cleanupAnswer(dueResources(cardBody, { status: finalStatus })))

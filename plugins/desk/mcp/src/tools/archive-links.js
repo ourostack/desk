@@ -425,7 +425,10 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, card, not
         noteMiss(state, { file: rel, reason: "it changed after the archive read it" })
         continue
       }
-      await fs.writeFile(file, linked.text)
+      await fs.writeFile(file, linked.text).catch((error) => {
+        takeBack?.()
+        throw error
+      })
       await prepared.cardWritten(linked.text, name)
       state.rewritten.push(rel)
       noteChange(file)
