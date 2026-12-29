@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { osEnv } from "../_os_env.js"
 import { task_archive, task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { readPlace as read, chatPlace } from "../../../../../plugins/desk/mcp/src/desk/record-place.js"
+import { readPlace as read, chatPlace, ensurePlace, logOccurrence, newPlace } from "../../../../../plugins/desk/mcp/src/desk/record-place.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { checkoutOf, readLogRecords } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 
@@ -117,6 +117,19 @@ for (const [label, texts] of [
   const entries = logEntries(file)
   assert.equal(entries.length, 2)
   for (const [i, entry] of entries.entries()) assert.equal(read(file, "log", entry).session, (await chatPlace(writers[i], deskRoot)).session)
+})
+
+test("legacy entries with different link destinations do not share an address or occurrence", async () => {
+  const file = path.join(await mkTempRoot("log-legacy-identity-"), "log.md")
+  const first = "\n## 2026-01-02 03:04\n\n[Evidence](first.md)\n"
+  const second = first.replace("first.md", "second.md")
+  const writer = { status: "known", session: "a".repeat(64), machine: "b".repeat(64) }
+  writeFileSync(file, first + second)
+  assert.ok(ensurePlace(file, newPlace(writer, file, "log", { part: first })))
+  assert.equal(logOccurrence(first + second, second), 1)
+  assert.equal(read(file, "log", first).session, writer.session)
+  writeFileSync(file, second)
+  assert.equal(read(file, "log", second).status, "unknown")
 })
 
 test("damaged or duplicated entry identities stay unknown, never using a text fallback", async () => {

@@ -63,6 +63,8 @@ export async function chatPlace(env, deskRoot, scope = "desk") {
   }
 }
 
+const lf = text => text.replaceAll("\r\n", "\n")
+
 // The directory travels with a card. One line on a shared shelf, or one
 // occurrence of a repeated log entry, needs a finer address than its file.
 const LOG_ID = /^\n?## \d{4}-\d\d-\d\d \d\d:\d\d\n\n<!-- desk-log-id: ([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}) -->\n/u
@@ -86,6 +88,17 @@ function recordAddress(file, kind, part, occurrence) {
   }
   return createHash("sha256").update(JSON.stringify([kind, name, part.replaceAll("\r\n", "\n"), occurrence])).digest("hex")
 }
+
+/** How many exact copies of `entry` are in `whole`, itself included. Link destinations distinguish legacy entries; new entries carry their own identity. */
+export function logOccurrence(whole, entry) {
+  const [log, own] = [lf(whole), lf(entry)]
+  // Only entries from the same minute can be copies.
+  const heading = own.slice(0, own.indexOf("\n", 1) + 1)
+  let copies = 0
+  for (let at = log.indexOf(heading); at !== -1; at = log.indexOf(heading, at + 1)) if (log.slice(at).startsWith(own)) copies += 1
+  return copies
+}
+
 const prefix = (kind, address) => `.desk-place-${kind}-${address}-`
 
 /** Whether `file` is the place file of a log entry, by its name. */

@@ -513,6 +513,18 @@ for (const env of [ordinaryEnv, deferredEnv]) test(`a move${env === deferredEnv 
   assert.ok(git(root, ["show", `HEAD:track/renamed/${place}`]))
 })
 
+for (const env of [ordinaryEnv, deferredEnv]) test(`a move${env === deferredEnv ? " with publication deferred" : ""} refuses a staged log too while Git ignores the file that says which chat wrote it`, async () => {
+  const { root } = await fixture()
+  await fs.appendFile(path.join(root, ".git/info/exclude"), ".desk-place-log-*\n")
+  await update(root, { log: "Desk note." }, { ...env, COPILOT_AGENT_SESSION_ID: CHAT })
+  git(root, ["add", "track/existing/log.md"])
+  const head = git(root, ["rev-parse", "HEAD"])
+  await assert.rejects(rename(root, env), (error) => error.code === "move_commit_or_finish_that_work" && /let Git track `\.desk-place-log-\*` files there/u.test(error.message))
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+  await moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed", allow_dirty: true }, schedulePush() {}, env })
+  assert.match(git(root, ["show", "HEAD:track/renamed/log.md"]), /Desk note\./u)
+})
+
 test("a deferred entry on a detached checkout stays queued, committing nothing", async () => {
   const { root } = await fixture()
   git(root, ["checkout", "-q", "--detach", "HEAD"])

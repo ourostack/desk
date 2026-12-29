@@ -717,6 +717,7 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
     const bases = [base, had, committed]
     const compared = compareLog(bases, disk, own.flatMap((record) => record.texts))
     const unsaved = recordsWithPlace(own, disk, (record) => existsSync(path.join(checkout.top, placePath(record)))).filter((record) => !published.has(placePath(record)))
+    // The entry's identity survives hand-edited headings and links.
     const places = unsaved.filter((record) => compared.missing.includes(record.texts.at(-1)) || entryCopies(base, record) >= record.occurrence)
       .map((record) => ({ path: placePath(record), place: record.place, ignored: ignored.has(placePath(record)), id: path.basename(record.file), record: record.file }))
     for (const record of own) {
