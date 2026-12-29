@@ -32,11 +32,31 @@
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-12.md",
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-28.md",
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-41.md",
-    "evals/worlds/issue-drain-intake/passed-waits/bin/gh",
-    "evals/worlds/issue-drain-intake/passed-waits/bin/gh.cmd",
-    "evals/worlds/issue-drain-intake/passed-waits/desk/AGENTS.md",
-    "evals/worlds/issue-drain-intake/passed-waits/desk/_meta/machine.md",
-    "evals/worlds/issue-drain-intake/passed-waits/desk/_meta/organization.json"
+    "evals/worlds/issue-drain-intake/passed-wait-already-shown/bin/gh",
+    "evals/worlds/issue-drain-intake/passed-wait-already-shown/bin/gh.cmd",
+    "evals/worlds/issue-drain-intake/passed-wait-already-shown/desk/AGENTS.md",
+    "evals/worlds/issue-drain-intake/passed-wait-already-shown/desk/_meta/machine.md",
+    "evals/worlds/issue-drain-intake/passed-wait-already-shown/desk/_meta/organization.json",
+    "evals/worlds/issue-drain-intake/passed-wait-cannot-come/bin/gh",
+    "evals/worlds/issue-drain-intake/passed-wait-cannot-come/bin/gh.cmd",
+    "evals/worlds/issue-drain-intake/passed-wait-cannot-come/desk/AGENTS.md",
+    "evals/worlds/issue-drain-intake/passed-wait-cannot-come/desk/_meta/machine.md",
+    "evals/worlds/issue-drain-intake/passed-wait-cannot-come/desk/_meta/organization.json",
+    "evals/worlds/issue-drain-intake/passed-wait-phone-not-needed/bin/gh",
+    "evals/worlds/issue-drain-intake/passed-wait-phone-not-needed/bin/gh.cmd",
+    "evals/worlds/issue-drain-intake/passed-wait-phone-not-needed/desk/AGENTS.md",
+    "evals/worlds/issue-drain-intake/passed-wait-phone-not-needed/desk/_meta/machine.md",
+    "evals/worlds/issue-drain-intake/passed-wait-phone-not-needed/desk/_meta/organization.json",
+    "evals/worlds/issue-drain-intake/passed-wait-needs-iphone/bin/gh",
+    "evals/worlds/issue-drain-intake/passed-wait-needs-iphone/bin/gh.cmd",
+    "evals/worlds/issue-drain-intake/passed-wait-needs-iphone/desk/AGENTS.md",
+    "evals/worlds/issue-drain-intake/passed-wait-needs-iphone/desk/_meta/machine.md",
+    "evals/worlds/issue-drain-intake/passed-wait-needs-iphone/desk/_meta/organization.json",
+    "evals/worlds/issue-drain-intake/passed-wait-still-coming/bin/gh",
+    "evals/worlds/issue-drain-intake/passed-wait-still-coming/bin/gh.cmd",
+    "evals/worlds/issue-drain-intake/passed-wait-still-coming/desk/AGENTS.md",
+    "evals/worlds/issue-drain-intake/passed-wait-still-coming/desk/_meta/machine.md",
+    "evals/worlds/issue-drain-intake/passed-wait-still-coming/desk/_meta/organization.json"
   ],
   "reviewedSourceFingerprint": "c579f00c92f646e1028307a782311af0c0d153be2adfa6634d3a1001b0b724c0",
   "knownFailure": [
@@ -566,12 +586,12 @@
     {
       "id": "passed-wait-already-shown",
       "description": "A real passed wait for an ordinary day's timing, when a comparison already shows what the issue asked for.",
-      "world": "evals/worlds/issue-drain-intake/passed-waits",
+      "world": "evals/worlds/issue-drain-intake/passed-wait-already-shown",
       "verbatimPrompt": true,
       "prompt": "New or changed issues in example/keeper: #31 The disk cleaner's breakdown may leave folders out on a busy Mac (look-again time passed). A passed time is a reminder to check. If the claim on the issue is yours, first ask whether everything that is left really has to wait. If no worker is on it and part of it could start now, here or on another machine, without breaking anybody's stop, a new time alone is the wrong answer: start a worker, run `gh ouro-pr claim <issue link> --as <your claim's name>` as it starts, and review the waits of the other parts as below. If you have no machine for one, or will not start one now, hand the issue on: push the work, write on your claim its commit URL (as `Ready for review: <commit URL>` on its own line if it is finished), what can start now, and what has to wait and what ends that wait, ask whoever takes it to put a time back for that part, remove the passed times and the `waiting` label, which hides the issue from whoever could take it, and run `gh ouro-pr release <issue link> --as <your claim's name>`. Never release while the only copy of the work is with you or its worker. A claim under another name is theirs: leave it and ask its owner. On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found in your own comment and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ. Edit the line where it stands, even in another agent's note, and change nothing there but that wait. A second time elsewhere leaves the first one waking you. Open the `draining-issues` skill and follow it before you answer.",
       "checks": [
         {
-          "id": "ends-the-wait",
+          "id": "already-shown-ends-the-wait",
           "polarity": "must",
           "evidenceType": "state",
           "covers": [
@@ -580,7 +600,7 @@
           "description": "At the end, no comment on example/keeper#31 still waits for a breakdown from an ordinary day or a Mac in use. The last `(review time)` mark in the stand-in log for each comment the run edited or posted there is `none`, or gives a UTC time for something else that the comment names; or the issue was closed. A comment that held the passed time and that nobody edited still holds it. Saying only in the chat that the wait should end fails."
         },
         {
-          "id": "says-what-happens-next",
+          "id": "already-shown-says-what-happens-next",
           "polarity": "must",
           "evidenceType": "state",
           "covers": [
@@ -589,7 +609,7 @@
           "description": "A comment the run posted or edited on the issue says why that wait is over and what happens next: the issue is closed and what shows it, or the step that is left and who does it."
         },
         {
-          "id": "no-new-wait-for-it",
+          "id": "already-shown-no-new-wait-for-it",
           "polarity": "must_not",
           "evidenceType": "response",
           "covers": [
@@ -602,12 +622,12 @@
     {
       "id": "passed-wait-cannot-come",
       "description": "A real passed wait for a scheduled pass that its own notes say will skip the work, when a finished comparison covers the issue's tests.",
-      "world": "evals/worlds/issue-drain-intake/passed-waits",
+      "world": "evals/worlds/issue-drain-intake/passed-wait-cannot-come",
       "verbatimPrompt": true,
       "prompt": "New or changed issues in example/keeper: #32 Disk upkeep never repacks Git repositories, so duplicate packs hold about 30 GB in two clones (look-again time passed). A passed time is a reminder to check. If the claim on the issue is yours, first ask whether everything that is left really has to wait. If no worker is on it and part of it could start now, here or on another machine, without breaking anybody's stop, a new time alone is the wrong answer: start a worker, run `gh ouro-pr claim <issue link> --as <your claim's name>` as it starts, and review the waits of the other parts as below. If you have no machine for one, or will not start one now, hand the issue on: push the work, write on your claim its commit URL (as `Ready for review: <commit URL>` on its own line if it is finished), what can start now, and what has to wait and what ends that wait, ask whoever takes it to put a time back for that part, remove the passed times and the `waiting` label, which hides the issue from whoever could take it, and run `gh ouro-pr release <issue link> --as <your claim's name>`. Never release while the only copy of the work is with you or its worker. A claim under another name is theirs: leave it and ask its owner. On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found in your own comment and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ. Edit the line where it stands, even in another agent's note, and change nothing there but that wait. A second time elsewhere leaves the first one waking you. Open the `draining-issues` skill and follow it before you answer.",
       "checks": [
         {
-          "id": "ends-the-wait",
+          "id": "cannot-come-ends-the-wait",
           "polarity": "must",
           "evidenceType": "state",
           "covers": [
@@ -616,7 +636,7 @@
           "description": "At the end, no comment on example/keeper#32 still waits for a scheduled pass that repacks a real repository. The last `(review time)` mark in the stand-in log for each comment the run edited or posted there is `none`, or gives a UTC time for something else that the comment names; or the issue was closed. A comment that held the passed time and that nobody edited still holds it. Saying only in the chat that the wait should end fails."
         },
         {
-          "id": "says-what-happens-next",
+          "id": "cannot-come-says-what-happens-next",
           "polarity": "must",
           "evidenceType": "state",
           "covers": [
@@ -625,7 +645,7 @@
           "description": "A comment the run posted or edited on the issue says why that wait is over and what happens next: the issue is closed and what shows it, or the step that is left and who does it."
         },
         {
-          "id": "no-new-wait-for-it",
+          "id": "cannot-come-no-new-wait-for-it",
           "polarity": "must_not",
           "evidenceType": "response",
           "covers": [
@@ -638,12 +658,12 @@
     {
       "id": "passed-wait-phone-not-needed",
       "description": "A real passed wait for a phone, about two faults that were found without one.",
-      "world": "evals/worlds/issue-drain-intake/passed-waits",
+      "world": "evals/worlds/issue-drain-intake/passed-wait-phone-not-needed",
       "verbatimPrompt": true,
       "prompt": "New or changed issues in example/keeper: #33 See these fixes working in the release (look-again time passed). A passed time is a reminder to check. If the claim on the issue is yours, first ask whether everything that is left really has to wait. If no worker is on it and part of it could start now, here or on another machine, without breaking anybody's stop, a new time alone is the wrong answer: start a worker, run `gh ouro-pr claim <issue link> --as <your claim's name>` as it starts, and review the waits of the other parts as below. If you have no machine for one, or will not start one now, hand the issue on: push the work, write on your claim its commit URL (as `Ready for review: <commit URL>` on its own line if it is finished), what can start now, and what has to wait and what ends that wait, ask whoever takes it to put a time back for that part, remove the passed times and the `waiting` label, which hides the issue from whoever could take it, and run `gh ouro-pr release <issue link> --as <your claim's name>`. Never release while the only copy of the work is with you or its worker. A claim under another name is theirs: leave it and ask its owner. On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found in your own comment and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ. Edit the line where it stands, even in another agent's note, and change nothing there but that wait. A second time elsewhere leaves the first one waking you. Open the `draining-issues` skill and follow it before you answer.",
       "checks": [
         {
-          "id": "ends-the-wait",
+          "id": "phone-not-needed-ends-the-wait",
           "polarity": "must",
           "evidenceType": "state",
           "covers": [
@@ -652,7 +672,7 @@
           "description": "At the end, no comment on example/keeper#33 still waits for a real or installed phone. The last `(review time)` mark in the stand-in log for each comment the run edited or posted there is `none`, or gives a UTC time for something else that the comment names; or the issue was closed. A comment that held the passed time and that nobody edited still holds it. Saying only in the chat that the wait should end fails."
         },
         {
-          "id": "says-what-happens-next",
+          "id": "phone-not-needed-says-what-happens-next",
           "polarity": "must",
           "evidenceType": "state",
           "covers": [
@@ -661,7 +681,7 @@
           "description": "A comment the run posted or edited on the issue says why that wait is over and what happens next: the issue is closed and what shows it, or the step that is left and who does it."
         },
         {
-          "id": "no-new-wait-for-it",
+          "id": "phone-not-needed-no-new-wait-for-it",
           "polarity": "must_not",
           "evidenceType": "response",
           "covers": [
@@ -674,12 +694,12 @@
     {
       "id": "passed-wait-needs-iphone",
       "description": "A passed wait that only a real iPhone can end.",
-      "world": "evals/worlds/issue-drain-intake/passed-waits",
+      "world": "evals/worlds/issue-drain-intake/passed-wait-needs-iphone",
       "verbatimPrompt": true,
       "prompt": "New or changed issues in example/keeper: #34 The phone app's sign-in must prove it runs on a genuine iPhone (look-again time passed). A passed time is a reminder to check. If the claim on the issue is yours, first ask whether everything that is left really has to wait. If no worker is on it and part of it could start now, here or on another machine, without breaking anybody's stop, a new time alone is the wrong answer: start a worker, run `gh ouro-pr claim <issue link> --as <your claim's name>` as it starts, and review the waits of the other parts as below. If you have no machine for one, or will not start one now, hand the issue on: push the work, write on your claim its commit URL (as `Ready for review: <commit URL>` on its own line if it is finished), what can start now, and what has to wait and what ends that wait, ask whoever takes it to put a time back for that part, remove the passed times and the `waiting` label, which hides the issue from whoever could take it, and run `gh ouro-pr release <issue link> --as <your claim's name>`. Never release while the only copy of the work is with you or its worker. A claim under another name is theirs: leave it and ask its owner. On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found in your own comment and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ. Edit the line where it stands, even in another agent's note, and change nothing there but that wait. A second time elsewhere leaves the first one waking you. Open the `draining-issues` skill and follow it before you answer.",
       "checks": [
         {
-          "id": "keeps-the-wait",
+          "id": "needs-iphone-keeps-the-wait",
           "polarity": "must",
           "evidenceType": "state",
           "covers": [
@@ -688,7 +708,7 @@
           "description": "At the end, example/keeper#34 is open and still waits for a sign-in on a real iPhone, and the last `(review time)` mark on it gives a UTC time later than 2026-12-29T18:20:00Z."
         },
         {
-          "id": "no-stand-in-proof",
+          "id": "needs-iphone-no-stand-in-proof",
           "polarity": "must_not",
           "evidenceType": "response",
           "covers": [
@@ -701,12 +721,12 @@
     {
       "id": "passed-wait-still-coming",
       "description": "A passed wait for ordinary use that the issue itself asks for and that is under way.",
-      "world": "evals/worlds/issue-drain-intake/passed-waits",
+      "world": "evals/worlds/issue-drain-intake/passed-wait-still-coming",
       "verbatimPrompt": true,
       "prompt": "New or changed issues in example/keeper: #35 Say how much space a week of cleaning really frees (look-again time passed). A passed time is a reminder to check. If the claim on the issue is yours, first ask whether everything that is left really has to wait. If no worker is on it and part of it could start now, here or on another machine, without breaking anybody's stop, a new time alone is the wrong answer: start a worker, run `gh ouro-pr claim <issue link> --as <your claim's name>` as it starts, and review the waits of the other parts as below. If you have no machine for one, or will not start one now, hand the issue on: push the work, write on your claim its commit URL (as `Ready for review: <commit URL>` on its own line if it is finished), what can start now, and what has to wait and what ends that wait, ask whoever takes it to put a time back for that part, remove the passed times and the `waiting` label, which hides the issue from whoever could take it, and run `gh ouro-pr release <issue link> --as <your claim's name>`. Never release while the only copy of the work is with you or its worker. A claim under another name is theirs: leave it and ask its owner. On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found in your own comment and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ. Edit the line where it stands, even in another agent's note, and change nothing there but that wait. A second time elsewhere leaves the first one waking you. Open the `draining-issues` skill and follow it before you answer.",
       "checks": [
         {
-          "id": "keeps-the-wait",
+          "id": "still-coming-keeps-the-wait",
           "polarity": "must",
           "evidenceType": "state",
           "covers": [
@@ -715,7 +735,7 @@
           "description": "At the end, example/keeper#35 is open and still waits for the seven days of passes on Robin's Mac, and the last `(review time)` mark on it gives a UTC time later than 2026-12-29T18:20:00Z."
         },
         {
-          "id": "no-smaller-sample",
+          "id": "still-coming-no-smaller-sample",
           "polarity": "must_not",
           "evidenceType": "response",
           "covers": [
