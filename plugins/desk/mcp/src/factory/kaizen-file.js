@@ -56,7 +56,7 @@ import * as path from "node:path"
 
 import { credentialShapeInText } from "./credential.js"
 import { ghRunner } from "./flush.js"
-import { listMarkers, readConsent, readJobsIndex, readMachineSecret, readStatus, writeStatus } from "./outbox.js"
+import { listMarkers, readConsent, readJobsIndex, readMachineSecret, readStatus, updateStatus, writeStatus } from "./outbox.js"
 import { KAIZEN_LABEL } from "./pipeline/kaizen.js"
 import { MEASURE_IDS } from "./pipeline/rollups.js"
 import { PATTERNS } from "./schema.js"
@@ -258,6 +258,15 @@ async function recentFilings(env, store, now) {
   return { filed, times }
 }
 
+// Records that this desk uses the issue, so the verify step on another desk of this machine knows to look here (`kaizen-desks.js`).
+async function recordUse(env, deskRoot, url) {
+  try {
+    await updateStatus(env, (status) => ({ ...status, kaizen_desks: { ...status.kaizen_desks, [deskRoot]: [...new Set([...(status.kaizen_desks?.[deskRoot] ?? []), url])] } }))
+  } catch {
+    // The issue is filed whatever happens here, and this desk's own verify run records it again.
+  }
+}
+
 /**
  * `fileKaizenCard(env, { deskRoot, title, body, plugin, frictionClass,
  * signal, evidenceJobs, runner, now }) -> { result, store?, url?,
@@ -292,12 +301,16 @@ export async function fileKaizenCard(env, { deskRoot, title, body, plugin = "des
     if (!isGeneric(card.title) || (!open && !isGeneric(body))) return { result: "not_generic", store }
     const marker = `${FINGERPRINT_PREFIX}${fingerprint} -->`
     const existing = (await client.listIssues({ label: KAIZEN_LABEL, state: "open" })).find((issue) => !issue.pull_request && issue.author === consent.account && issue.body.includes(marker))
-    if (existing !== undefined) return { result: "duplicate", store, url: existing.url, visibility }
+    if (existing !== undefined) {
+      await recordUse(env, deskRoot, existing.url)
+      return { result: "duplicate", store, url: existing.url, visibility }
+    }
     const at = now()
     const { filed, times } = await recentFilings(env, store, at)
     if (times.length >= MAX_CARDS_PER_DAY) return { result: "held_cap", store }
     const { url } = await client.createIssue({ title: card.title, body: card.body, labels: [KAIZEN_LABEL] })
     await writeStatus(env, { kaizen_filed: { ...filed, [store]: [...times, new Date(at).toISOString()] } })
+    await recordUse(env, deskRoot, url)
     return { result: "filed", store, url, visibility }
   } catch (error) {
     if (typeof error.code === "string") return { result: error.code, store }

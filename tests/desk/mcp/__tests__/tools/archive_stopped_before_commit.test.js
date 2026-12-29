@@ -764,6 +764,10 @@ test(`#4056: after a card is changed back, the returned check ${other ? "refuses
 }))
 
 const noStatus = text => text.replace(/^status: .*\n/mu,"")
+test("#4056: when the move was committed and the card's status is empty, the reply says it has none",async () => {
+  const f = await movedUnfinished(text => text.replace(/^status: .*$/mu,'status: ""'))
+  assert.match((await retry(f,cancelled)).next,/the card still says no status; this call/u)
+})
 test("#4056: when the move was committed and the card has no status, the reply says so",async () => {
   const f = await movedUnfinished(noStatus), result = await retry(f,cancelled)
   assert.equal(result.status,"already_archived")
@@ -825,4 +829,83 @@ test("#4143: a card somebody committed on its own after the archive wrote it, an
   await archiveWhileLocked(f,extra)
   assert.equal(says(),"desk_not_private")
   await assertFinished(f,extra)
+}))
+
+// Another writer saves the card just before the archive writes it, so that write isn't made, and then takes the edit back.
+for (const known of [true,false])
+test(`#4056: a card version ${known ? "written before" : "never written"} that a refused retry only recorded doesn't stop the next one`,() => reasoned(async ({f,extra,A,B,says}) => {
+  const card = path.join(f.destination,"task.md")
+  B()
+  await archiveWhileBranchHeld(f,extra)
+  A()
+  await archiveWhileLocked(f,extra)
+  const own = readFileSync(card,"utf8")
+  if (known) B()
+  else await setConsent(extra.env,{store:STORE,contribute:false,account:"example-user"})
+  let edited = false
+  const spawnGit = (command,args,options) => {
+    const result = spawnSync(command,args,options)
+    if (!edited && args.includes("hash-object") && args.includes(`${destination}/task.md`) && String(options.input) !== own) {
+      edited = true
+      appendFileSync(card,"Another writer\n")
+    }
+    return result
+  }
+  await assert.rejects(retry(f,{...extra,spawnGit}),/outside edits were retained/u)
+  assert.equal(edited,true)
+  writeFileSync(card,own)
+  git(f.root,"commit","-qm","task_archive: t/mode-proof")
+  if (known) A()
+  else await setConsent(extra.env,{store:STORE,contribute:true,account:"example-user"})
+  await assertFinished(f,extra)
+  assert.equal(says(),"desk_not_private")
+  assert.equal(git(f.root,"show",`HEAD:${destination}/task.md`),own.trimEnd())
+}))
+
+test("#4056: the links in a linked card are updated once, on the first call",async () => {
+  const f = await unfinishedTask(text => `${text}\n${oldLink}`)
+  await fs.mkdir(path.join(f.root,"t/peer"),{recursive:true})
+  await fs.writeFile(path.join(f.root,"t/peer/task.md"),"peer\n")
+  await fs.symlink(cardBeside(f),path.join(f.source,"task.md"))
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","linked card")
+  const result = await retry(f,cancelled)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  const text = git(f.root,"show",`HEAD:${destination}/card.md`)
+  assert.ok(text.includes(newLink.trimEnd()),text)
+  assert.match(text,/^status: cancelled$/mu)
+  assert.equal(await fs.readlink(path.join(f.destination,"task.md")),"card.md")
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+const landedLinkedCard = run => reasoned(async context => {
+  const { f,extra,A,B } = context
+  await fs.symlink(cardBeside(f),path.join(f.source,"task.md"))
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","linked card")
+  B()
+  await archiveWhileBranchHeld(f,extra)
+  A()
+  const stopped = await archiveWhileLocked(f,extra)
+  git(f.root,"commit","-qm","task_archive: t/mode-proof")
+  await run({...context,stopped,card:path.join(f.destination,"card.md")})
+})
+test("#4056: a linked card rewritten after the move was staged is finished when the move lands",() => landedLinkedCard(async ({f,extra,stopped}) => {
+  assert.equal(stopped.read().status,3)
+  const recovered = await retry(f,extra)
+  assert.equal(recovered.status,"already_archived",recovered.publication?.reason)
+  assert.equal(git(f.root,"show","--format=","--name-only","HEAD"),`${destination}/card.md`)
+  assert.equal(git(f.root,"status","--porcelain"),"")
+  assert.equal(stopped.read().status,0)
+}))
+test("#4056: when that move has landed, a linked card another writer edited is left alone",() => landedLinkedCard(async ({f,extra,card}) => {
+  appendFileSync(card,"Another writer\n")
+  const before = saved(f), text = readFileSync(card,"utf8")
+  assert.equal((await retry(f,extra)).status,"archive_pending")
+  assert.deepEqual(saved(f),before)
+  assert.equal(readFileSync(card,"utf8"),text)
+}))
+test("#4056: when that move has landed and the card is gone, the returned check doesn't send anyone to task_archive",() => landedLinkedCard(async ({card,stopped}) => {
+  await fs.unlink(card)
+  assert.match(stopped.read().stdout,/"state":"held"/u)
 }))

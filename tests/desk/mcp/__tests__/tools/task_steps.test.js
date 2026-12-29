@@ -369,7 +369,7 @@ test("expect is checked against the card as it is when the write happens", async
   fs.readFile = async (target, ...rest) => {
     const content = await original(target, ...rest)
     // The second read of the card is the one made just before the write: another session changes the row between the two.
-    if (String(target) === file && (reads += 1) === 2) await fs.writeFile(file, content.replace("| pending |", "| in progress |"))
+    if (String(target) === file && (reads += 1) === 2) await fs.writeFile(file, content.toString().replace("| pending |", "| in progress |"))
     return reads === 2 ? original(target, ...rest) : content
   }
   try {
