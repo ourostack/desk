@@ -1354,7 +1354,7 @@ function loadedKeyLocation(line) {
     .replace(/\bcontroller(?:['’]s)? key\b/gu, "key")
     .replace(/\b(?:the|its|now|being|running(?= relay)) /gu, "")
     .replace(/ \((where [^()]+)\)/gu, ", $1")
-    .replace(/^relay and key are both on /u, "key is on ")
+    .replace(/^relay and (?:loaded )?key are (?:both )?on /u, "key is on ")
     .replace(/, where (?:key is loaded|relay loads key)$/u, ", key is loaded there")
     .split(/[,;.]? (?:and|with|where|which) |[,;.] /u);
   const places = { host: [], key: [], not: [] };
