@@ -68,6 +68,8 @@ test("every job that checks out the repository recovers from a stalled checkout 
   assert.ok(keep.reduce((sum, step) => sum + step["timeout-minutes"], 0) < jobs["checkout-copy"]["timeout-minutes"], "a stalled copy ends as a failed step, not a cancelled job")
 
   const [wait, ...shared] = jobs["quick-checks"].steps.slice(1, 6)
+  // A copy whose own first checkout stalled can come after a job that waited for Quick checks has already looked (#4222).
+  const lateWait = jobs.browser.steps.find(step => step.name === "Wait for a late copy after a stalled checkout")
   const upload = keep.find(step => step.uses?.startsWith("actions/upload-artifact@"))
   assert.equal(shared[0].with.name, upload.with.name)
 
@@ -84,10 +86,10 @@ test("every job that checks out the repository recovers from a stalled checkout 
       assert.equal(step["continue-on-error"], true, `${id}: a stalled checkout must reach the recovery`)
     }
     const besideCopy = [job.needs ?? []].flat().length === 0
-    const steps = besideCopy ? [wait, ...shared] : shared
+    const steps = [besideCopy ? wait : lateWait, ...shared]
     const recovery = job.steps.slice(at + checkouts.length, at + checkouts.length + steps.length)
     assert.deepEqual(recovery, steps, `${id}: the shared recovery steps follow the checkout, before anything reads it`)
-    if (besideCopy) assert.equal(job.permissions.actions, "read", `${id}: starts beside the copy, so it has to look for it`)
+    assert.equal(job.permissions.actions, "read", `${id}: it has to look for the copy`)
     const spent = [...checkouts, ...recovery].reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
     assert.ok((job["timeout-minutes"] ?? 360) > spent, `${id}: its slowest recovery (${spent} minutes) must fit in the job`)
     if (shepherd) assert.deepEqual([shepherd.with.repository, shepherd.with.ref], [shepherdCopied.with.repository, shepherdCopied.with.ref], "the copy holds the Shepherd commit this job tests")
@@ -96,16 +98,21 @@ test("every job that checks out the repository recovers from a stalled checkout 
   const stalled = "(steps.checkout.outcome == 'failure' || steps.shepherd.outcome == 'failure')"
   assert.equal(download.if, `\${{ !cancelled() && ${stalled} }}`)
   assert.equal(wait["continue-on-error"], true, "an unread list still leaves the download to try")
+  assert.deepEqual({ ...lateWait, name: wait.name, if: wait.if, "timeout-minutes": wait["timeout-minutes"] }, wait, "both waits look for the same copy")
+  assert.equal(lateWait.if, download.if, "only a stalled checkout waits")
+  const slowestCopy = ["copy-checkout", "copy-checkout-retry", "copy-bundle", "copy-shepherd", "copy-shepherd-bundle", undefined]
+    .reduce((sum, id) => sum + keep.find(step => step.id === id)["timeout-minutes"], 0)
+  assert.ok(lateWait["timeout-minutes"] + jobs.browser.steps[0]["timeout-minutes"] >= slowestCopy, "the wait outlasts the slowest copy that started with Quick checks")
   assert.ok(wait.run.includes(`artifacts?name=${upload.with.name}"`))
   assert.equal(again["continue-on-error"], undefined)
   assert.equal(restore.if, "${{ success() && steps.checkout.outcome == 'failure' }}")
   assert.equal(restore["continue-on-error"], undefined, "a failed recovery must stop the job")
-  assert.equal(jobs["paired-shepherd"].steps[6].if, `\${{ success() && ${stalled} }}`, "restoring the repository removes Shepherd, so either stall restores it")
+  assert.equal(jobs["paired-shepherd"].steps[7].if, `\${{ success() && ${stalled} }}`, "restoring the repository removes Shepherd, so either stall restores it")
 })
 
 test("a coverage shard whose checkout stalls still leaves its watchdog time to report", () => {
   const job = read("desk-mcp-tests.yml").jobs["desk-mcp-coverage-shards"]
-  const spent = job.steps.slice(0, 5).reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
+  const spent = job.steps.slice(0, 6).reduce((sum, step) => sum + (step["timeout-minutes"] ?? 0), 0)
   assert.ok(job["timeout-minutes"] - spent >= 8, "leave seven minutes for the watchdog and one for setup and reporting")
   const runs = job.steps.filter(step => step.run?.includes("npm run test:coverage -- --shard"))
   assert.equal(runs.length, 1)
@@ -159,9 +166,7 @@ for (const [workflow, keeper, user] of [["desk-windows-suite.yml", "scope", "win
   git(copy, "fetch", "-q", "origin", tested)
 
   // Reach neither GitHub nor the source: only the bundle is available to the shard.
-  const hasShepherd = workflow === "desk-mcp-tests.yml"
-  if (hasShepherd) git(root, "clone", "-q", copy, "shepherd-copy")
-  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_SERVER_URL: "https://invalid.example", GITHUB_REPOSITORY: "o/r", GITHUB_WORKSPACE: root, BUNDLE_DIR: bundle, SHEPHERD_COPIED: hasShepherd ? "success" : "skipped" }
+  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_SERVER_URL: "https://invalid.example", GITHUB_REPOSITORY: "o/r", GITHUB_WORKSPACE: root, BUNDLE_DIR: bundle }
   const run = (cwd, script) => execFileSync("bash", ["-c", script], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })
   run(copy, script(keeper, "copy-bundle"))
   const kept = [path.join(copy, "checkout.bundle"), path.join(root, "bundles", "checkout.bundle")].find(file => fs.existsSync(file))
@@ -177,19 +182,23 @@ for (const [workflow, keeper, user] of [["desk-windows-suite.yml", "scope", "win
   assert.equal(git(shard, "rev-parse", "v1"), git(source, "rev-parse", "v1"))
   assert.equal(git(shard, "status", "--porcelain"), "")
 
-  if (!hasShepherd) return
+  const bundleShepherd = script(keeper, "copy-shepherd-bundle")
+  if (!bundleShepherd) return
+  run(copy, bundleShepherd)
   fs.renameSync(path.join(root, "bundles", "shepherd.bundle"), path.join(bundle, "shepherd.bundle"))
   fs.mkdirSync(path.join(shard, "paired-shepherd"))
   fs.writeFileSync(path.join(shard, "paired-shepherd", "left-behind.txt"), "")
   run(shard, script(user, "Check out the kept copy of Shepherd"))
-  assert.equal(git(path.join(shard, "paired-shepherd"), "rev-parse", "HEAD"), git(path.join(root, "shepherd-copy"), "rev-parse", "HEAD"))
+  assert.equal(git(path.join(shard, "paired-shepherd"), "rev-parse", "HEAD"), git(copy, "rev-parse", "HEAD"))
   assert.deepEqual(fs.readdirSync(path.join(shard, "paired-shepherd")).sort(), [".git", "file.txt"])
 })
 
-for (const [label, attempts] of [
+for (const [label, attempts, shepherd = {}] of [
   ["first checkout works", ["success"]],
   ["first checkout stalls and retry works", ["failure", "success"]],
   ["both checkouts stall", ["failure", "failure"]],
+  ["Shepherd's checkout stalls", ["success"], { "copy-shepherd": "failure" }],
+  ["Shepherd's bundle stalls after a retry", ["failure", "success"], { "copy-shepherd-bundle": "failure" }],
 ]) test(`checkout copy: ${label}`, (t) => {
   const { jobs } = read("desk-mcp-tests.yml")
   const steps = jobs["checkout-copy"].steps
@@ -214,7 +223,7 @@ for (const [label, attempts] of [
     assert.ok(match, `unsupported condition: ${part}`)
     return outcomes[match[1]] === match[2]
   })
-  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_WORKSPACE: root, SHEPHERD_COPIED: "skipped" }
+  const env = { ...process.env, GITHUB_SHA: tested, GITHUB_WORKSPACE: root }
   for (const step of steps) {
     if (!condition(step.if)) {
       if (step.id) outcomes[step.id] = "skipped"
@@ -231,8 +240,8 @@ for (const [label, attempts] of [
         fs.mkdirSync(path.join(root, step.with.path))
         fs.writeFileSync(path.join(root, step.with.path, "partial.lock"), "")
       }
-    } else if (step.id === "copy-shepherd") {
-      outcomes[step.id] = "failure"
+    } else if (step.id === "copy-shepherd" || step.id === "copy-shepherd-bundle") {
+      outcomes[step.id] = shepherd[step.id] ?? "success"
     } else if (step.id === "copy-bundle") {
       const directory = outcomes["copy-checkout"] === "success" ? "checkout-copy" : "checkout-copy-retry"
       execFileSync("bash", ["-c", step.run], { cwd: path.join(root, directory), env, stdio: "pipe" })
@@ -245,6 +254,7 @@ for (const [label, attempts] of [
   assert.equal(runs.includes("copy-checkout-retry"), attempts[0] === "failure")
   const available = attempts.includes("success")
   assert.equal(runs.includes("upload"), available)
+  assert.equal(runs.includes("copy-shepherd-bundle"), available && shepherd["copy-shepherd"] !== "failure")
   const restore = jobs["paired-shepherd"].steps.find(step => step.name === "Check out the kept copy")
   const result = spawnSync("bash", ["-c", restore.run], {
     cwd: consumer,
@@ -261,7 +271,7 @@ for (const [label, attempts] of [
 
 test("coverage shards need Node and a locked install, but never the Actions cache", () => {
   const { steps } = read("desk-mcp-tests.yml").jobs["desk-mcp-coverage-shards"]
-  const [setup, install, shard] = steps.slice(5) // after checkout and its recovery
+  const [setup, install, shard] = steps.slice(6) // after checkout and its recovery
   assert.equal(setup.uses, "actions/setup-node@v4", "v4 only restores a package cache when asked; check the default on upgrade")
   assert.equal(setup.with.cache, undefined, "an unavailable cache must not hold up Node setup")
   assert.ok(!steps.some(step => step.uses?.startsWith("actions/cache")))
