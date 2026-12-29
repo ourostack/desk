@@ -772,7 +772,8 @@ for (const [what, steps, says] of [
 for (const [what, steps] of [
   ["a status the branch changed and changed back, both published", [[status("processing", "blocked"), "both"], [status("blocked", "processing"), "both"], [status("processing", "done"), "theirs"]]],
   ["a line the branch took out and put back, both published", [[NO_NOTE, "both"], [PUT_BACK, "both"], [(text) => text.replace("First note.", "First note, theirs."), "theirs"]]],
-  ["a status the branch changed and published, back to what it was", [[status("processing", "blocked"), "both"], [status("blocked", "processing"), "theirs"]]],
+  ["a line the branch took out and published, by putting it back", [[NO_NOTE, "both"], [PUT_BACK, "theirs"]]],
+  ["a line the branch took out too, by taking it out first", [[NO_NOTE, "theirs"], [NO_NOTE, "mine"], [status("processing", "done"), "theirs"]]],
 ]) test(`a branch can save after main changes ${what}`, async () => {
   const checkouts = await fixture()
   const { mine, main } = checkouts
