@@ -47,7 +47,7 @@ import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNot
 import { commitOwnLog } from "./task-log.js"
 import { otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
 import { objectInput } from "../util/object-input.js"
-import { resumeStatus } from "./task.js"
+import { linkKeepsReferent, prospectiveArchiveDir, resumeStatus } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
 import { resolveTaskHandle, resolveTrackHandle } from "../desk/handles.js"
 import {
@@ -297,6 +297,14 @@ function gitStepFailed(step, what, stderr) {
     keepWorking: "the move did not complete, so keep working and retry after the desk's git state is clean",
     fix: "resolve the git error shown, then call the move tool again",
   })))
+}
+
+// Whether moving `folder` to `destination` would leave the link `card`, a task.md in it, leading somewhere else: the card is written
+// after the move, so that is found first. A folder that is itself a link moves as the link, and what is in it stays where it is.
+async function cardLinkWouldChange(folder, card, destination) {
+  if (!(await fs.lstat(card)).isSymbolicLink() || (await fs.lstat(folder)).isSymbolicLink()) return false
+  return !(await linkKeepsReferent({ file: card, card: path.relative(folder, card),
+    realSrcDir: await fs.realpath(folder), realArchiveDir: await prospectiveArchiveDir(destination) }))
 }
 
 // ── Git plumbing ─────────────────────────────────────────────────────────
@@ -900,6 +908,14 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     throw Object.assign(new Error(`task_update: Choose another name: target already exists at ${shownRelPath(deskRoot, destDir)}`), { code: "task_update_move_target_already_exists_at" })
   }
 
+  if (await cardLinkWouldChange(srcDir, srcFile, destDir)) {
+    throw Object.assign(new Error(`task_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, srcFile)}, then move again: that link would no longer lead to the same card from ${shownRelPath(deskRoot, destDir)}. Nothing was moved`), { code: "task_update_move_task_md_link_would_change" })
+  }
+  // A merge on a Git desk renames the card's own file in Git's index, which holds only the link.
+  if (intoTask !== undefined && isGitRepository(effectiveRoot, spawnGit) && lstatSync(srcFile).isSymbolicLink()) {
+    throw Object.assign(new Error(`task_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, srcFile)}, then merge again: a linked card can't be merged on a Git desk. Nothing was moved`), { code: "task_update_move_linked_card_cannot_be_merged" })
+  }
+
   const srcTrackMd = await target([track, "track.md"])
   destTrackMd ??= await target([toTrack, "track.md"])
   commitOwnLog(deskRoot, srcDir, spawnGit, env)
@@ -1119,6 +1135,9 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     } catch (error) {
       const card = error.code === "fm_invalid_utf8" ? shownRelPath(deskRoot, file) : "a task card"
       throw Object.assign(new Error(`track_update: Fix the card, then try again: nothing was renamed, because ${card} cannot be updated: ${error.message}`, { cause: error }), { code: "track_update_rename_nothing_was_renamed_because_a" })
+    }
+    if (await cardLinkWouldChange(srcDir, file, destDir)) {
+      throw Object.assign(new Error(`track_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, file)}, then rename again: that link would no longer lead to the same card under the new name. Nothing was renamed`), { code: "track_update_rename_task_md_link_would_change" })
     }
   }
 
