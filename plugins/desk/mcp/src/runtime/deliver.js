@@ -2161,7 +2161,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
   if (upstream === null || (acceptsUpstream && !acceptsUpstream(upstream))) return { state: "failed", reason: "no_upstream", error: "", delivered: [], skipped: [] }
   removeEndedWorktrees({ root, env })
   const paths = deliveryPaths({ root, env })
-  const prefix = git(["rev-parse", "--show-prefix"]).stdout.trim()
+  const prefix = git(["rev-parse", "--show-prefix"]).stdout.replace(/\r?\n$/u, "")
   const top = git(["rev-parse", "--show-toplevel"]).stdout.trim()
   const topGit = top === root ? git : runner(spawnGit, top)
   const gitDir = git(["rev-parse", "--absolute-git-dir"]).stdout.trim()
