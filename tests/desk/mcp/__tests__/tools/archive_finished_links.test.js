@@ -7,6 +7,7 @@ import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
 import { removeTree } from "../_remove_tree.js"
+import { recordCapture } from "../../../../../plugins/desk/mcp/src/util/route-around.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", card = `${destination}/task.md`
@@ -738,8 +739,67 @@ test("#4091: a file that repeats a link thousands of times is checked in seconds
   for (const file of files) writeFileSync(path.join(f.root,file),right(file).replace("t/_archive/mode-proof/","t/mode-proof/"))
   await check(true)
   // Many repeats that were edited since: their surroundings are narrowed until they're alike.
-  for (const file of files) writeFileSync(path.join(f.root,file),repeated[file](count).split("\n").map((line,n) => n % 2 ? `${line} ` : line).join("\n"))
+  for (const file of files) writeFileSync(path.join(f.root,file),repeated[file](count).split("\n").map(line => `${line} `).join("\n"))
   await check(true)
   for (const file of files) writeFileSync(path.join(f.root,file),right(file))
   await check(false)
+})
+
+test("#4091: without Git, an archive that finishes is the last word, whatever earlier attempts left",unreadable,async () => {
+  for (const earlier of ["moved back","killed before the move"]) {
+    const f = await linkedTask("done")
+    await removeTree(path.join(f.root,".git"))
+    await fs.chmod(path.join(f.root,"plan.md"),0o444)
+    if (earlier === "moved back") {
+      await stops["stopped after the move"](f)
+      await fs.rename(f.destination,f.source)
+    } else recordCapture({root:await fs.realpath(f.root),paths:[source,destination],message:"task_archive: mode-proof",capture:{before:"",branch:"none",expected:[],wrote:[]}})
+    assert.deepEqual(named(await retry(f)),["plan.md"],earlier)
+    await quiet(f)
+    await fs.writeFile(path.join(f.root,"later.md"),"[Proof](t/mode-proof/task.md)\n")
+    await quiet(f)
+  }
+})
+
+test("#4091: without Git, a stopped archive names what Desk can't read or rewrite before it counts as finished",unreadable,async () => {
+  const start = async files => {
+    const f = await withFiles(files)
+    await removeTree(path.join(f.root,".git"))
+    await stops["stopped after the move"](f)
+    for (const [file,text] of Object.entries({...LINKS,"t/track.md":trackText("_archive/mode-proof"),"_shared/record.json":`${JSON.stringify({source:card})}\n`,[card]:read(f,card).replace("](../../plan.md)","](../../../plan.md)")})) writeFileSync(path.join(f.root,file),text)
+    return f
+  }
+  const f = await start({"my_file.md":"x\n","escaped.md":"[E](t/mode-proof/my\\_x.md)\n",[`${source}/my_x.md`]:"x\n",[`${source}/more.md`]:"[E](../../my\\_file.md) and [here](more.md)\n",[`${source}/bytes.md`]:"x\n"})
+  writeFileSync(path.join(f.root,"latin.md"),latin("[Proof](t/mode-proof/task.md) caf\u00e9\n"))
+  writeFileSync(path.join(f.root,destination,"bytes.md"),latin("[Plan](../../plan.md) caf\u00e9\n"))
+  const result = await retry(f)
+  assert.deepEqual(named(result),["escaped.md","latin.md",`${destination}/bytes.md`,`${destination}/more.md`].sort())
+  assert.match(result.next,/only this once/u)
+  await quiet(f)
+  // One that can't be read for now is named as that once, and as old once it can be read.
+  for (const file of ["plan.md",inside]) {
+    const g = await start({"extra.md":"x\n"}), right = read(g,file)
+    writeFileSync(path.join(g.root,file),right.replace(file === inside ? "../../../plan.md" : "t/_archive/",file === inside ? "../../plan.md" : "t/"))
+    await fs.chmod(path.join(g.root,file),0o000)
+    assert.deepEqual(named(await retry(g)),[file])
+    await quiet(g)
+    await fs.chmod(path.join(g.root,file),0o644)
+    for (let run = 0; run < 2; run++) assert.match(reasons(await retry(g))[file] ?? "",/old folder/u)
+    writeFileSync(path.join(g.root,file),right)
+    await quiet(g)
+  }
+})
+
+test("#4091: a long log whose links are all right isn't called old for a later note about the old folder",async () => {
+  const line = n => `- ${["Ada","Bo","Cy"][n % 3]} read \`t/mode-proof/notes.md\` for the plan\n`, count = 101
+  const f = await withFiles({"list.md":Array.from({length:count},(_,n) => line(n)).join("")})
+  await stopAt(f)
+  commitMove(f)
+  for (const file of ["plan.md","other.md","_shared/record.json","t/track.md"]) await fs.unlink(path.join(f.root,file))
+  const right = n => line(n).replace("t/mode-proof/","t/_archive/mode-proof/"), edited = n => n % 2 ? right(n).replace("` for","`, for") : right(n)
+  const save = old => { writeFileSync(path.join(f.root,"list.md"),`${Array.from({length:count},(_,n) => n === old ? line(n) : edited(n)).join("")}- The card was at \`t/mode-proof/notes.md\` again\n`); commitAll(f) }
+  save(50)
+  for (let run = 0; run < 2; run++) assert.ok(named(await retry(f)).includes("list.md"))
+  save(-1)
+  for (let run = 0; run < 2; run++) assert.ok(!named(await retry(f)).includes("list.md"))
 })

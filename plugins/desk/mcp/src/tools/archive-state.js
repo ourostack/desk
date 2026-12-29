@@ -380,13 +380,15 @@ function changeRecord(change) {
 async function plainMove(effectiveRoot, srcDir, archiveDir) {
   return { root: await fs.realpath(effectiveRoot), paths: [srcDir, archiveDir].map(dir => relative(effectiveRoot, dir)) }
 }
+// What a retry has already said about a stopped archive, and how to add to it.
+const keptAnswers = record => ({ told: record?.told ?? [], tell: told => changeRecord(stateDir => noteTold({ stateDir, record, told })) })
 // Nothing is left for these records to finish. They stay readable, because an agent may still be following a check that names one.
 function settleStopped(git, source, destination) {
   for (const record of stoppedRecords(git, source, destination)) changeRecord(stateDir => settleCapture({ stateDir, record }))
 }
 /**
  * What is known of an archive that stopped after moving a folder which HEAD now holds: `git` is false for a desk without Git, where `open` says whether
- * Desk has a record of an archive that never finished, and `settle()` marks that finished. With Git, `stopped` says
+ * Desk has a record of an archive that never finished, and only `told`, `tell` and `settle` come with it. With Git, `stopped` says
  * whether Desk has a record of such an archive that nothing has finished since. When it has, `waiting` lists the files that hold exactly what the
  * archive wrote and that nobody has committed, `before(file)` is a file's text when the archive started (null when Git has none), `ignored(file)`
  * whether Git ignores it, `versions(file)` the texts committed there since, `committed(file)` the last of them or the one from before, `drafts()` the
@@ -398,7 +400,7 @@ export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnG
   const git = await gitContext(effectiveRoot, spawnGit)
   if (!git) {
     const move = await plainMove(effectiveRoot, srcDir, archiveDir), records = stoppedRecords({ root: move.root }, ...move.paths)
-    return { git: false, stopped: false, open: records.length > 0, settle: () => settleStopped({ root: move.root }, ...move.paths) }
+    return { git: false, stopped: false, open: records.length > 0, ...keptAnswers(records[0]), settle: () => settleStopped({ root: move.root }, ...move.paths) }
   }
   const source = gitPath(git, srcDir), destination = gitPath(git, archiveDir)
   const records = stoppedRecords(git, source, destination)
@@ -434,8 +436,7 @@ export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnG
       if (lines.length === 0) return null
       return texts.find(text => lines.some(line => line.includes(` ${cleanHash(git, file, Buffer.from(text), false)}\t`)))
     },
-    told: records[0].told ?? [],
-    tell: told => changeRecord(stateDir => noteTold({ stateDir, record: records[0], told })),
+    ...keptAnswers(records[0]),
     settle: () => settleStopped(git, source, destination),
   }
 }
@@ -874,7 +875,10 @@ export async function prepareArchiveState({ effectiveRoot, deskRoot = effectiveR
           !(await fs.readFile(track.file)).equals(Buffer.from(track.after))))
         throw Object.assign(new Error("task_archive: Run it again: track changed before publication"), { code: "task_archive_track_changed_before_publication" })
       if (!git) {
-        if (recordId !== null) changeRecord(stateDir => removeCaptureRecord({ stateDir, id: recordId }))
+        const move = await plainMove(effectiveRoot, srcDir, archiveDir)
+        changeRecord(stateDir => removeCaptureRecord({ stateDir, id: recordId }))
+        // An earlier attempt can have left a record too, if the folder was moved back after it or it never got to move it.
+        settleStopped({ root: move.root }, ...move.paths)
         return undefined
       }
       const expected = new Map()

@@ -273,10 +273,10 @@ const around = (text, { target, start, end }, radius) =>
 /**
  * The targets the archive would have moved in `before` that `now` still has where they were. One link's new text can be another's old one, and a later
  * note can name the old folder, so each link is found again by the text around it: as it was, or as `after` has it. The best fit is taken first, and
- * a link in `now` stands for one link of `before`. Links whose surroundings are all the same are paired first: nothing fits those better. Comparing every
- * link left with every other would take minutes in a file that repeats one thousands of times, so there the surroundings are narrowed step by step.
+ * a link in `now` stands for one link of `before`. Links whose surroundings are all the same are paired first: nothing fits those better. The rest are
+ * compared with each other, which stays quick up to `COMPARED` pairs. In a file with more, the surroundings are narrowed step by step first.
  */
-const COMPARED = 10_000
+const COMPARED = 4_000_000
 function leftOver({ before, after, now, rel }) {
   const texts = [before, after, now].map((text) => text.replaceAll("\r\n", "\n")), [was, wanted, is] = texts.map((text) => spotsOf(text, rel))
   const places = was.map((place, index) => ({ place, moved: wanted[index] })).filter(({ place, moved }) => moved.target !== place.target)
@@ -305,11 +305,16 @@ function leftOver({ before, after, now, rel }) {
   }
   const [open, spots] = free()
   const fit = (spot, text, place) => shared(texts[2], spot.start - 1, text, place.start - 1, -1) + shared(texts[2], spot.end, text, place.end, 1)
-  const pairs = open.flatMap(({ place, moved }) => spots.flatMap((spot) => [
-    ...(spot.target === place.target ? [{ place, spot, old: true, score: fit(spot, texts[0], place) }] : []),
-    ...(spot.target === moved.target ? [{ place, spot, old: false, score: fit(spot, texts[1], moved) }] : []),
-  ])).sort((one, other) => other.score - one.score)
-  for (const { place, spot, old } of pairs) if (!taken.has(place) && !taken.has(spot)) pair(place, spot, old)
+  // Kept by how well they fit, as numbers: an object for each pair would take far longer than comparing them.
+  const pairs = Array.from({ length: 2 * NEARBY + 3 }, () => [])
+  open.forEach(({ place, moved }, p) => spots.forEach((spot, s) => {
+    if (spot.target === place.target) pairs[fit(spot, texts[0], place)].push(2 * (p * spots.length + s) + 1)
+    if (spot.target === moved.target) pairs[fit(spot, texts[1], moved)].push(2 * (p * spots.length + s))
+  }))
+  for (const same of pairs.toReversed()) for (const pick of same) {
+    const at = pick >> 1, { place } = open[Math.floor(at / spots.length)], spot = spots[at % spots.length]
+    if (!taken.has(place) && !taken.has(spot)) pair(place, spot, pick % 2 === 1)
+  }
   return kept
 }
 
@@ -357,6 +362,7 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
     if (!archive.stopped) {
       // Nothing shows whether text in backticks was there before the archive, so a finished one leaves that alone.
       if (rewritten > 0 && (links || !finished)) old.set(rel, STILL_OLD)
+      for (const miss of unresolved) once.push({ file: rel, ...miss })
       continue
     }
     const before = rewritten > 0 ? beforeOf(rel) : null
@@ -367,14 +373,18 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
   for (const name of plan.outbound) {
     const rel = `${destinationPrefix}/${name}`, file = path.join(archiveDir, name)
     const bytes = await fs.readFile(file).catch(() => null), text = bytes && utf8Text(bytes)
+    const unread = { file: rel, reason: bytes === null ? UNREADABLE : NOT_UTF8 }
     if (!archive.stopped) {
-      if (text !== null && led(text, rel).old) old.set(rel, INNER_OLD)
+      if (text === null) once.push(unread)
+      else if (led(text, rel).old) old.set(rel, INNER_OLD)
+      // A link that leads somewhere from the new folder has been put right.
+      else for (const miss of rewrite(text, rel).unresolved) if (miss.destination === null || !existsSync(path.resolve(path.dirname(file), miss.destination))) once.push({ file: rel, ...miss })
       continue
     }
     const before = beforeOf(rel)
     // Git had no such file when the archive started. If Git ignores it, it may have moved with the folder; otherwise somebody has written it since.
     if (before === null && !archive.ignored(file)) continue
-    if (text === null) once.push({ file: rel, reason: bytes === null ? UNREADABLE : NOT_UTF8 })
+    if (text === null) once.push(unread)
     else if (before !== null) {
       if (keepsOld(rel, before, text)) old.set(rel, INNER_OLD)
       const held = new Set(linkSpots(text).map((spot) => spot.target))
@@ -390,21 +400,20 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
   }
   // The track card comes last, because putting it right is how a desk without Git tells that an earlier Desk's archive finished.
   for (const [file, reason] of [...old].sort(([one], [other]) => (one === trackRel) - (other === trackRel))) noteMiss(state, { file, reason })
-  if (!archive.stopped) {
-    if (archive.open && old.size === 0) archive.settle()
-    return state
-  }
+  if (!archive.stopped && !archive.open) return state
   const keyOf = ({ file, destination }) => destination ? `${file}\n${destination}` : file
   const untold = once.filter((miss) => !archive.told.includes(keyOf(miss)))
   for (const miss of untold) noteMiss(state, miss)
   const saying = untold.slice(0, Math.max(0, MAX_EXAMPLES - old.size))
   state.once = saying.length > 0
   // An unsaved draft can hide links that are still old in the last commit. Nobody is asked to commit it, but the archive isn't finished either.
-  const hidden = () => archive.drafts().map((file) => deskPath(effectiveRoot, file)).some((rel) => {
+  const hidden = () => archive.stopped && archive.drafts().map((file) => deskPath(effectiveRoot, file)).some((rel) => {
     const before = beforeOf(rel), committed = archive.committed(fileOf(rel))
     return before !== null && committed !== null && keepsOld(rel, before, committed)
   })
-  if (old.size === 0 && saying.length === untold.length && !hidden()) archive.settle()
+  // Without Git, nor is it while a file can't be read: its links may still be old.
+  const unread = async () => archive.open && (await Promise.all(once.map(({ file }) => fs.readFile(fileOf(file)).then(() => false, () => true)))).includes(true)
+  if (old.size === 0 && saying.length === untold.length && !hidden() && !await unread()) archive.settle()
   else if (saying.length > 0) archive.tell([...archive.told, ...saying.map(keyOf)])
   return state
 }
