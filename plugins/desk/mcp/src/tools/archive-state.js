@@ -914,9 +914,11 @@ export async function askAboutLog({ effectiveRoot, deskRoot, srcDir, archiveDir,
   if (lacks.length === 0) return
   const source = gitPath(git, srcDir), about = readGit(git.root, ["hash-object", "-w", "--stdin"], spawnGit, JSON.stringify([...new Set(lacks.flatMap(({ lines }) => lines))])).trim()
   if (commitAt(git, tookRef(source, "log")) === about) return
+  const [{ name, made, lines }] = lacks, published = `${made}:${name}`
+  // Named by what it holds, so that another task's question can't replace it. The question counts as asked only once its file is there.
+  const copy = path.join(checkoutOf(git.root).dir, `desk-published-log-${readGit(git.root, ["rev-parse", published], spawnGit).trim()}.md`)
+  await fs.writeFile(copy, blobBytes(git, published))
   keepRef(git, source, "log", about)
-  const [{ name, made, lines }] = lacks, copy = path.join(checkoutOf(git.root).dir, "desk-published-log.md")
-  await fs.writeFile(copy, blobBytes(git, `${made}:${name}`))
   throw Object.assign(new Error(`task_archive: Check ${JSON.stringify(relative(deskRoot, log))}: ${target} has lines that this copy no longer has, such as ${lines.slice(0, 4).map(line => JSON.stringify(line)).join(", ")}. If somebody corrected them or took them out on purpose, run it again, and they stay out. If not, this is an older copy: don't run it again yet, copy the lines back from ${JSON.stringify(copy)}, which has the published log, then run it again; nothing was moved`), { code: "task_archive_log_lacks_published_lines" })
 }
 async function ancestry(boundary, destination) {

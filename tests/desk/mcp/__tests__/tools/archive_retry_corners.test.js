@@ -415,6 +415,8 @@ async function publishedLog() {
   return {f,here,elsewhere,publish}
 }
 const LACKS = {code:"task_archive_log_lacks_published_lines"}
+// The file the question names, which has the published log.
+const stepIn = error => JSON.parse(/copy the lines back from ("[^ ]+"),/u.exec(error.message)[1])
 const entriesIn = f => onMain(f,log).stdout.match(/^(?:old entry|other \d|sinc.|newest|right entry)$/gmu).sort()
 for (const [what,change,once] of [
   ["corrected",text => text.replace("since","sincE"),["old entry","other 1","sincE"]],
@@ -436,7 +438,7 @@ test(`#4143: a log put back to ${older ? "a copy that has only some of the publi
   writeFileSync(at(f,here),copy)
   if (older) git(f.root,"commit","-qam","by hand")
   let step
-  await assert.rejects(retry(f,CANCEL),error => { step = JSON.parse(/copy the lines back from ("[^ ]+"),/u.exec(error.message)[1]); return error.code === LACKS.code })
+  await assert.rejects(retry(f,CANCEL),error => { step = stepIn(error); return error.code === LACKS.code })
   writeFileSync(at(f,here),readFileSync(step))
   assert.equal((await follow(f)).status,"archived")
   assert.deepEqual(entriesIn(f),older ? ["newest","old entry","other 1","other 2","since"] : ["old entry","other 1","since"])
@@ -452,10 +454,42 @@ test("#4143: a published log that is gone from this copy altogether is asked abo
   assert.equal(commitWaitingLogs(f.root),"committed")
   unlinkSync(at(f,`${source}/log.md`))
   let step
-  await assert.rejects(retry(f,CANCEL),error => { step = JSON.parse(/copy the lines back from ("[^ ]+"),/u.exec(error.message)[1]); return error.code === LACKS.code })
+  await assert.rejects(retry(f,CANCEL),error => { step = stepIn(error); return error.code === LACKS.code })
   writeFileSync(at(f,`${source}/log.md`),readFileSync(step))
   assert.equal((await follow(f)).status,"archived")
   assert.deepEqual(entriesIn(f),["newest","other 1","since"])
+})
+
+test("#4143: each of two tasks is given its own published log, also when both are asked about before either is put right",async () => {
+  const f = await openTask({log:true}), second = "t/second-task", other = {...CANCEL.input,slug:"second-task"}
+  mkdirSync(at(f,second))
+  writeFileSync(at(f,`${second}/task.md`),read(f,`${source}/task.md`))
+  writeFileSync(at(f,`${second}/log.md`),"# Log: t/second-task\n\n## 2026-01-05 00:00\n\nsecond old\n")
+  git(f.root,"add","-A"); git(f.root,"commit","-qm","a second task")
+  await onBranch(f,{own:true,stop:async () => {}})
+  const tasks = [[CANCEL.input,source,"first entry"],[other,second,"second entry"]].map(([input,folder,text]) => ({input,folder,text,older:read(f,`${folder}/log.md`)}))
+  for (const {input,text} of tasks) await update(f,{slug:input.slug,log:text})
+  assert.equal(commitWaitingLogs(f.root),"committed")
+  for (const {folder,older} of tasks) writeFileSync(at(f,`${folder}/log.md`),older)
+  git(f.root,"commit","-qam","older copies")
+  for (const task of tasks) await assert.rejects(retry(f,{input:task.input}),error => { task.step = stepIn(error); return error.code === LACKS.code })
+  for (const {folder,step,text} of tasks) {
+    writeFileSync(at(f,`${folder}/log.md`),readFileSync(step))
+    assert.deepEqual(read(f,`${folder}/log.md`).match(/^(?:first|second) entry$/gmu),[text])
+  }
+})
+
+test("#4143: a question about a published log that never reached anybody is asked again",async () => {
+  const {f,here} = await publishedLog()
+  writeFileSync(at(f,here),committed(f,here).replace(/\n## [^\n]*\n\nsince\n/u,""))
+  let step
+  await assert.rejects(retry(f,CANCEL),error => { step = stepIn(error); return error.code === LACKS.code })
+  // The same question, on a checkout where its file can't be written.
+  git(f.root,"update-ref","-d",git(f.root,"for-each-ref","--format=%(refname)").split("\n").find(name => name.endsWith("/log")))
+  unlinkSync(step); mkdirSync(step)
+  await assert.rejects(retry(f,CANCEL),error => error.code !== LACKS.code)
+  rmdirSync(step)
+  await assert.rejects(retry(f,CANCEL),LACKS)
 })
 
 test("#4143: a published entry corrected in the archived folder is asked about once, and the archive finishes with it",async () => {
