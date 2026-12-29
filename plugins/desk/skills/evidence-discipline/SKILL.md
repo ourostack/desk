@@ -41,9 +41,13 @@ Secondary sources may locate primary evidence, frame questions or reveal competi
 
 **For a feature idea, first answer with today's product.** Trace what each person does and sees. If they ask how to tell whether something happened, show where to look, what triggers that record and what it proves. The question alone doesn't show that the record is wrong.
 
-**Before recommending a confirmation, compare the two questions.** What did the person ask to know? What would the new record actually establish? Could it say yes when the event never happened? Could it say no when it did? Someone can click "I read it" without reading a document, or read it and forget to click.
+**Before recommending a confirmation, compare the evidence.** What did the person ask to know? What would the new record actually establish? Could it say yes when the event never happened? Could it say no when it did?
 
-If it only records someone's claim, recommend it only when that claim is what the person needs. "Did they acknowledge the document?" calls for a record of the click. "Did they read it?" does not. In that case, leave out the confirmation and any status based on it. Explain what remains unknown and check whether people can find the existing answer. If the job really is missing, fit it into the step people already take.
+If the product already has better evidence for that question, point to it and explain its limits. Skip the extra confirmation and any status based on it. Check whether people can find the existing answer.
+
+If the person's own word is the best record available, or the acknowledgment itself is needed, recommend recording it where it matters. For example, before granting access, show the instructions and ask the person to confirm "I've read these instructions." Save who acknowledged which version and when. Call it an acknowledgment. It doesn't prove they read the instructions.
+
+If the job really is missing, fit it into the step people already take.
 
 ## Evidence precedence
 

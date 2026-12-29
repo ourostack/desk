@@ -404,12 +404,13 @@ function main() {
     /return only for blockers, voice \(sent as them\), their decisions, money, user-only credentials, irreversible acts or unclear authority/u,
     /Grants lift only named gates/u,
   ]);
-  // #3376: agents noticed both errors but still substituted a person's claim for the event.
+  // #3376: a second signal can be redundant, but rejecting every acknowledgment can leave no record at all.
   const recommendations = section(owned("evidence-discipline"), "Primary sources before recommendations");
   assert.match(recommendations, /For a feature idea, first answer with today's product\./u);
   assert.match(recommendations, /What did the person ask to know\? What would the new record actually establish\?/u);
   assert.match(recommendations, /Could it say yes when the event never happened\? Could it say no when it did\?/u);
-  assert.match(recommendations, /If it only records someone's claim, recommend it only when that claim is what the person needs\./u);
+  assert.match(recommendations, /If the product already has better evidence for that question, point to it.*Skip the extra confirmation and any status based on it\./u);
+  assert.match(recommendations, /If the person's own word is the best record available, or the acknowledgment itself is needed, recommend recording it.*Call it an acknowledgment\. It doesn't prove they read the instructions\./u);
   assert.match(recommendations, /If the job really is missing, fit it into the step people already take\./u);
   for (const phrase of [
     "the last message's first sentence is \"I need nothing from you for this.\" or the list of everything you need",
