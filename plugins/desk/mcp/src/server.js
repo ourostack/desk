@@ -67,7 +67,7 @@ import { withCardElsewhere } from "./tools/card-elsewhere.js"
 import { SIBLING_DESK_TOOLS, isBoundDesk, resolveSiblingDesk } from "./tools/sibling-desk.js"
 import { inspectWriteBranch, runGit, writeBranchProblem } from "./runtime/state-branch.js"
 import { withWorktreePublication } from "./runtime/worktree-publication.js"
-import { publicationDeferred, withPublicationMode } from "./runtime/publication-mode.js"
+import { liftHoldHint, publicationDeferred, withPublicationMode } from "./runtime/publication-mode.js"
 import { markOwnCopy } from "./runtime/old-runtimes.js"
 export { createSearchEngine } from "./search/engine.js"
 
@@ -354,7 +354,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
         target.input = rest
       } else target = { deskRoot: sibling.deskRoot, person: sibling.person, input: rest, statusContext: { desk }, search: null }
       if (target.deskRoot !== deskRoot && publicationDeferred(env)) {
-        throw Object.assign(new Error(`${name}: Omit \`desk\` to write in the isolated checkout selected at launch. Another desk may sync automatically. Nothing was written.`), { code: "deferred_desk_override" })
+        throw Object.assign(new Error(`${name}: Omit \`desk\` to write in this session's own desk. Another desk may sync automatically. Nothing was written.${liftHoldHint(env)}`), { code: "deferred_desk_override" })
       }
       // Session admission checked the bound checkout. Its state branch does not apply to a sibling.
       if (name === "desk_save" && target.deskRoot !== deskRoot) {

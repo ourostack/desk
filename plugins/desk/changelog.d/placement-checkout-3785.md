@@ -1,1 +1,0 @@
-[Work orchestration](skills/work-orchestration/SKILL.md) now tells agents to run `shepherd place` from the lane's checkout or the folder where its worktree will go. Running it from another disk can make a full disk look like it has room.

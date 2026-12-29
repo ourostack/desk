@@ -1,0 +1,1 @@
+Archiving a task and updating its log's links, or changing the log's heading, no longer separates a log entry from the chat that wrote it, except in a few rare cases. Renaming a task no longer leaves that information behind when Git ignores the file that holds it. (#4261, #4262, #4211)

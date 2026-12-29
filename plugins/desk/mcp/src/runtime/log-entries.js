@@ -716,7 +716,8 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
     const bases = [base, had, committed]
     const compared = compareLog(bases, disk, own.flatMap((record) => record.texts))
     const unsaved = recordsWithPlace(own, disk, (record) => existsSync(path.join(checkout.top, placePath(record)))).filter((record) => !published.has(placePath(record)))
-    const places = unsaved.filter((record) => record.texts.every((text) => compared.missing.includes(text) || lf(base).includes(lf(text))))
+    // The entry alone decides whether its place goes out: the heading Desk wrote with a log's first entry can be changed by then.
+    const places = unsaved.filter(({ texts }) => compared.missing.includes(texts.at(-1)) || lf(base).includes(lf(texts.at(-1))))
       .map((record) => ({ path: placePath(record), place: record.place, ignored: ignored.has(placePath(record)), id: path.basename(record.file) }))
     for (const record of own) {
       const age = Date.now() - record.at

@@ -203,22 +203,32 @@ export function mergeLinkStates(recovered, planned) {
   }
 }
 
+/** Where the card's file is, from the desk root, when `task.md` in `folder` is a link to a file outside it; that file does not move. Null otherwise. */
+async function cardKeptElsewhere(effectiveRoot, folder) {
+  const file = await fs.realpath(path.join(folder, "task.md")).catch(() => null)
+  if (file === null) return null
+  const rel = deskPath(await fs.realpath(effectiveRoot), file)
+  return under(rel, deskPath(await fs.realpath(effectiveRoot), await fs.realpath(folder))) ? null : rel
+}
+
 /**
  * Lists what moving `srcDir` to `archiveDir` affects, before anything moves: the task's own Markdown files (outbound) and every other
  * Markdown file in the desk that links into the task (inbound). `track.md` is folded into the track update the archive already makes,
  * so the returned `trackPlan` carries its rewritten links into the same commit. When the desk cannot be listed, `plan` is null and the
  * reason is in `state`. Returns `{ plan, state, trackPlan }`. With `relocated` the folder has already moved, by an archive that stopped
- * before it wrote these links, and the track update is left to `planRetryTrackLinks`.
+ * before it wrote these links, and the track update is left to `planRetryTrackLinks`. A card kept elsewhere is left to `relinkedCardText`, except with
+ * `reportOnly`, when nobody rewrites it.
  */
-export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit, relocated }) {
+export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan, spawnGit, relocated, reportOnly }) {
   const state = { rewritten: [], not_rewritten: [] }
   const missed = (rel, reason) => { if (!state.not_rewritten.some((miss) => miss.file === rel)) noteMiss(state, { file: rel, reason }) }
   const unlisted = (dir, error) => missed(deskPath(effectiveRoot, dir), `this folder couldn't be listed (${error.code}), so the links in it were not checked`)
   try {
     const sourcePrefix = deskPath(effectiveRoot, srcDir)
     const destinationPrefix = deskPath(effectiveRoot, archiveDir)
+    const linkedCard = await cardKeptElsewhere(effectiveRoot, relocated ? archiveDir : srcDir)
     const plan = {
-      sourcePrefix, destinationPrefix, state,
+      sourcePrefix, destinationPrefix, linkedCard, state,
       outbound: (await markdownFiles(relocated ? archiveDir : srcDir, unlisted)).map((file) => posixPath(path.relative(relocated ? archiveDir : srcDir, file))),
       inbound: [],
     }
@@ -226,7 +236,7 @@ export async function planArchiveLinks({ effectiveRoot, srcDir, archiveDir, trac
     let trackText = null
     for (const file of await markdownFiles(effectiveRoot, unlisted)) {
       const rel = deskPath(effectiveRoot, file)
-      if (under(rel, relocated ? destinationPrefix : sourcePrefix) || (relocated && rel === trackRel)) continue
+      if (under(rel, relocated ? destinationPrefix : sourcePrefix) || (relocated && rel === trackRel) || (rel === linkedCard && !reportOnly)) continue
       try {
         const buffer = await fs.readFile(file)
         if (!buffer.toString("utf8").includes(slug)) continue
@@ -373,7 +383,7 @@ function leftOver({ before, after, now, rel }) {
 export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, spawnGit, archive, finished }) {
   const state = { rewritten: [], not_rewritten: [] }
   if (finished && archive.git && !archive.stopped) return state
-  const { plan, state: planned } = await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan: null, spawnGit, relocated: true })
+  const { plan, state: planned } = await planArchiveLinks({ effectiveRoot, srcDir, archiveDir, track, slug, trackFile, trackPlan: null, spawnGit, relocated: true, reportOnly: true })
   // The desk couldn't be listed, so nothing was checked. An ordinary archive has said so itself.
   if (plan === null) return archive.stopped || archive.open ? planned : state
   const { sourcePrefix, destinationPrefix } = plan
@@ -432,12 +442,14 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
     if (!archive.stopped) {
       if (text === null) once.push(unread)
       else if (led(text, rel).old) old.set(rel, INNER_OLD)
-      // A link that leads somewhere from the new folder, and nowhere else in the desk from the old one, has been put right.
+      // A link that leads somewhere from the new folder, and nowhere else from the old one, has been put right. From the old folder a right link can lead to a
+      // folder the desk is in, which is always there and so shows nothing.
       else {
         const here = linkTargets(text, rel), there = linkTargets(text, `${sourcePrefix}/${name}`)
         for (const miss of rewrite(text, rel).unresolved) {
           const [now, then] = [here, there].map((targets) => targets.get(miss.destination))
-          if (miss.destination === null || !exists(now) || (now !== then && !under(then, "..") && exists(then))) once.push({ file: rel, ...miss })
+          if (miss.destination === null || !exists(now)) once.push({ file: rel, ...miss })
+          else if (now !== then && !/^(?:\.\.\/)*\.\.$/u.test(then) && exists(then)) once.push({ file: rel, destination: miss.destination, reason: EITHER })
         }
         for (const destination of new Set(led(text, rel).either)) once.push({ file: rel, destination, reason: EITHER })
       }
@@ -556,24 +568,28 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, card, not
   }
 }
 
-/** The task card's text, `text`, which the file `card` holds, with its own links rewritten for the move. A card that isn't UTF-8 (`readable` false) stays as it is. */
+/**
+ * The task card's text, `text`, which the file `card` holds, with its own links rewritten for the move; `cardRel` is where the folder puts it. A card that
+ * isn't UTF-8 (`readable` false) stays as it is.
+ */
 export function relinkedCardText({ plan, text, cardRel, readable, prepared, card }) {
+  const file = plan.linkedCard ?? cardRel
   if (prepared.rewrote(card)) {
-    noteStillUnresolved({ plan, prepared, name: card, rel: cardRel })
+    noteStillUnresolved({ plan, prepared, name: card, rel: file })
     return text
   }
   if (!readable) {
-    noteMiss(plan.state, { file: cardRel, reason: NOT_UTF8 })
+    noteMiss(plan.state, { file, reason: NOT_UTF8 })
     return text
   }
-  const linked = rewriteForMove({ text, filePath: cardRel, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix })
+  const linked = rewriteForMove({ text, filePath: file, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix })
   const unsure = prepared.unsure(card)
   if (linked.rewritten > 0 && unsure !== null) {
-    noteMiss(plan.state, { file: cardRel, reason: unsureNote(unsure) })
+    noteMiss(plan.state, { file, reason: unsureNote(unsure) })
     return text
   }
-  noteUnresolved(plan.state, cardRel, linked.unresolved)
+  noteUnresolved(plan.state, file, linked.unresolved)
   if (linked.rewritten === 0) return text
-  plan.state.rewritten.push(cardRel)
+  plan.state.rewritten.push(file)
   return linked.text
 }

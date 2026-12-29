@@ -12,6 +12,7 @@ import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, 
 import { replayDiagnostic, scrubPublicGitText } from "../runtime/argv-safe-reason.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
 import { alsoHeldBackWords, recentOldCopies } from "../runtime/checkout-words.js"
+import { hookRefusedFix } from "../runtime/pr-publication.js"
 import { rootStatus } from "../runtime/status-root.js"
 import { savesStillWaiting } from "../runtime/waiting-saves.js"
 
@@ -51,7 +52,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
   const stale = checkoutWarning ? { checkout: recorded.checkout, checkout_warning: checkoutWarning } : {}
   const oldCopies = recentOldCopies(recorded?.old_copies)
   const settled = oldCopies.length ? { old_copies: oldCopies } : {}
-  const overdue = await overdueSaveAsync({ root: deskRoot, env, signal })
+  const overdue = await overdueSaveAsync({ root: deskRoot, env, signal, blocked: recorded?.blocked ? recorded.reason : null })
   const oldest = overdue ? { oldest_unpublished: overdue } : {}
   const delivery = recorded?.crew_delivery
   const countMatches = source => {
@@ -81,6 +82,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
         ? { error: recorded.error ?? null, ...(recorded.reason === "publication_blocked" ? { publication: recorded.publication ?? null } : {}) }
         : ["pending_unreadable", "publication_unverified"].includes(recorded.reason) && typeof recorded.error === "string" && recorded.error.trim() !== ""
           ? { error: recorded.error }
+          : recorded.reason === "hook_refused" ? { fix: hookRefusedFix(deskRoot) }
           : {}),
       ...sloBreaches,
       ...settled,

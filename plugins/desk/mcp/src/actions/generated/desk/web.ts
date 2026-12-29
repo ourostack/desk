@@ -55,7 +55,7 @@ export const cliInput: Readonly<Record<string, Readonly<Record<string, string>>>
   "desk-ready": { "include-paused": "includePaused" },
   "desk-context": { "token-budget": "tokenBudget" },
   "desk-status": { "has-instructions": "hasInstructions" },
-  "desk-doctor": { "factory-consent": "factoryConsent" },
+  "desk-doctor": { "factory-consent": "factoryConsent", "hold-pushes": "holdPushes" },
   "improvement-next": { "cluster-id": "clusterId" },
   "friction-rollup": { "archive-cluster": "archiveCluster", "min-cluster-size": "minClusterSize", "max-open-items": "maxOpenItems", "max-age-hours": "maxAgeHours" },
   "task-focus": { "display-label": "displayLabel", "turn-end": "turnEnd" },

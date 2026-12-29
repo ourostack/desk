@@ -871,6 +871,49 @@ test("#4143: a card somebody committed on its own after the archive wrote it, an
   await assertFinished(f,extra)
 }))
 
+// The card is `t/shared.md`, beside the task's folder, with one link into the task and one that has nothing to do with it.
+async function cardOutsideItsFolder(change = text => text, file = f => path.join(f.root,"t/shared.md")) {
+  const f = await unfinishedTask(text => change(`${text}\n[Log](mode-proof/log.md)\n[Plan](../plan.md)\n`)), shared = file(f)
+  await fs.rename(path.join(f.source,"task.md"),shared)
+  await fs.symlink(shared,path.join(f.source,"task.md"))
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","linked card")
+  return {f,shared}
+}
+const linksOf = file => readFileSync(file,"utf8").match(/^\[(?:Log|Plan)\].*$/gmu)
+const fromItsPlace = ["[Log](_archive/mode-proof/log.md)","[Plan](../plan.md)"]
+
+for (const status of ["processing","done"])
+test(`#4193: the first call archives a ${status} task whose card links to a file outside its folder, and works that file's links out from where it is`,async () => {
+  const {f,shared} = await cardOutsideItsFolder(text => text.replace(/^status: processing$/mu,`status: ${status}`))
+  const result = await retry(f,status === "done" ? {input:{track:"t",slug:"mode-proof"}} : cancelled)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.deepEqual(linksOf(shared),fromItsPlace)
+  assert.deepEqual(result.links.rewritten.filter(file => file === "t/shared.md"),["t/shared.md"])
+  assert.equal(result.links.not_rewritten_count,0)
+  assert.equal(await fs.readlink(path.join(f.destination,"task.md")),shared)
+  assert.equal(git(f.root,"show","--format=","--name-only","HEAD","--","t/shared.md"),"")
+})
+
+test("#4193: a retry of an archive that stopped after it wrote that file leaves its links as they are",async () => {
+  const {f,shared} = await cardOutsideItsFolder()
+  const track = path.join(f.root,trackCard)
+  let edited = false
+  const search = {noteChange(file) {
+    if (edited || file !== `${destination}/task.md`) return
+    edited = true
+    writeFileSync(track,rows("processing","validating"))
+  }}
+  await assert.rejects(retry(f,{...cancelled,search}),{code:"task_archive_the_track_changed_after_preflight"})
+  const text = readFileSync(shared,"utf8")
+  assert.deepEqual(linksOf(shared),fromItsPlace)
+  git(f.root,"commit","-qm","peer row","--",trackCard)
+  const result = await retry(f)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.equal(readFileSync(shared,"utf8"),text)
+  assert.equal(git(f.root,"show","--format=","--name-only","HEAD","--","t/shared.md"),"")
+})
+
 // Another writer saves the card just before the archive writes it, so that write isn't made, and then takes the edit back.
 for (const known of [true,false])
 test(`#4056: a card version ${known ? "written before" : "never written"} that a refused retry only recorded doesn't stop the next one`,() => reasoned(async ({f,extra,A,B,says}) => {

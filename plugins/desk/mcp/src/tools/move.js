@@ -46,7 +46,7 @@ import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
 import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNotArchived } from "./task-card-file.js"
 import { commitOwnLog } from "./task-log.js"
-import { otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
+import { logPlaces, otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
 import { objectInput } from "../util/object-input.js"
 import { resumeStatus } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
@@ -347,7 +347,9 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }
   }
   const log = otherStagedLog(root, paths, spawnGit)
   if (log === null) return
-  const why = log.other
+  const why = log.place
+    ? [`the file beside ${shown(log.rel)} that says which chat wrote it can't be committed with it, because Git ignores it, or may, or because it changed`, "let Git track `.desk-place-log-*` files there, or pass allow_dirty: true to move the log without it"]
+    : log.other
     ? [`${shown(log.rel)} has staged text that Desk did not write`, "save it with desk_save `paths` if it is yours, or pass allow_dirty: true to commit it with the move"]
     : [`a check failed or was cut off, so Desk can't tell whose text is staged in ${log.rel === null ? "the logs there" : shown(log.rel)}`, "run the move again, or pass allow_dirty: true to commit what is staged there with the move"]
   throw Object.assign(new Error(`${tool}: Commit or finish that work first, or pass allow_dirty: true: ${why.join("; ")}`), { code: "move_commit_or_finish_that_work" })
@@ -360,7 +362,7 @@ function unstagedLogs(root, paths, spawnGit) {
   return listed.status === 0 ? [...new Set(listed.stdout.split("\0"))].filter((rel) => path.posix.basename(rel) === "log.md") : null
 }
 
-// The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell. Null when there is none. A log whose removal is staged,
+// The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell, or whose place file can't be committed with it (`place`). Null when there is none. A log whose removal is staged,
 // as an earlier move leaves at its old place, holds no text to commit.
 function otherStagedLog(root, paths, spawnGit) {
   const staged = spawnGit("git", ["-C", root, "--literal-pathspecs", "diff", "--cached", "--no-renames", "--diff-filter=d", "--name-only", "--relative", "-z", "--", ...paths.map((p) => relPath(root, p))],
@@ -371,6 +373,7 @@ function otherStagedLog(root, paths, spawnGit) {
     // What would be committed is what is staged, and Git can be told to ignore the file.
     const other = otherTextState(root, rel, spawnGit, { staged: true })
     if (other !== false) return { rel, other }
+    if (logPlaces(root, rel, spawnGit) === null) return { rel, place: true }
   }
   return null
 }
@@ -697,17 +700,35 @@ async function findTaskCards(dir) {
 
 // ── Mentions report ─────────────────────────────────────────────────────────
 
+async function readOrNote(root, target, unread, read) {
+  try {
+    return await read()
+  } catch (error) {
+    // Gone since it was listed: there is nothing in it left to check.
+    if (error.code !== "ENOENT") unread.add(relPath(root, target))
+    return undefined
+  }
+}
+
+/** Names on `result` what couldn't be read after the move or rename (`done`), so nobody takes it for checked. */
+function noteUnread(result, unread, done, checkedFor) {
+  if (unread.size === 0) return
+  result.not_checked = [...unread].sort().map(shownPath)
+  result.not_checked_note = `The ${done} is done; don't run it again. The system refused Desk's read of each path in \`not_checked\`, so it wasn't checked for ${checkedFor}. Make those paths readable, then search them for the old path.`
+}
+
 /**
  * Other `.md` files under `root` whose text still contains `oldRelPath`
  * (the moved item's pre-move path, relative to `root`, POSIX-separated).
  * Never rewritten — only reported. `exclude` skips the files this move
- * already touched, so a rewritten frontmatter field can't self-report.
+ * already touched, so a rewritten frontmatter field can't self-report. The move has happened by now, so a file or folder that
+ * can't be read is added to `unread` instead of stopping the reply.
  */
-async function findMentions({ root, oldRelPath, exclude }) {
+async function findMentions({ root, oldRelPath, exclude, unread }) {
   const mentions = []
   async function walk(current) {
-    const entries = await fs.readdir(current, { withFileTypes: true })
-    for (const entry of entries) {
+    const entries = await readOrNote(root, current, unread, () => fs.readdir(current, { withFileTypes: true }))
+    for (const entry of entries ?? []) {
       const abs = path.join(current, entry.name)
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name)) continue
@@ -716,8 +737,8 @@ async function findMentions({ root, oldRelPath, exclude }) {
       }
       if (!entry.isFile() || !entry.name.endsWith(".md")) continue
       if (exclude.has(abs)) continue
-      const text = await fs.readFile(abs, "utf8")
-      if (text.includes(oldRelPath)) mentions.push(abs)
+      const text = await readOrNote(root, abs, unread, () => fs.readFile(abs, "utf8"))
+      if (text?.includes(oldRelPath)) mentions.push(abs)
     }
   }
   await walk(root)
@@ -729,19 +750,28 @@ async function findMentions({ root, oldRelPath, exclude }) {
 
 /**
  * Repoints citations of a moved folder (and, for a merge, its renamed card) in the JSON records under `_shared/` and `pages/`, so the
- * workspace's own record checks keep passing. A record with unstaged work on a Git desk, or one that can't be read, is left alone and named. Returns
+ * workspace's own record checks keep passing. A record with unstaged work on a Git desk, or one that isn't UTF-8, is left alone and named, and one that can't be read is added to `unread`. Returns
  * `{ files, left }`: absolute paths written, and `[{ file, reason }]`.
  */
-async function repointCitations({ root, pairs, spawnGit }) {
+async function repointCitations({ root, pairs, spawnGit, unread }) {
   const files = [], left = []
   const git = isGitRepository(root, spawnGit)
-  const unread = (file, reason) => left.push({ file, reason })
-  for (const cited of await planCitationRewrites({ root, pairs, unread })) {
+  const missed = (file, reason, error) => {
+    if (!error) left.push({ file, reason })
+    // Gone since it was listed: there is no record left to update.
+    else if (error.code !== "ENOENT") unread.add(file)
+  }
+  for (const cited of await planCitationRewrites({ root, pairs, unread: missed })) {
     if (git && hasUnstagedWork(root, [cited.rel], spawnGit)) {
       left.push({ file: cited.rel, reason: "it has unstaged or untracked changes, so another session may be editing it" })
       continue
     }
-    await fs.writeFile(cited.file, cited.after)
+    try {
+      await fs.writeFile(cited.file, cited.after)
+    } catch (error) {
+      left.push({ file: cited.rel, reason: `the system refused the write (${error.code}), so it still cites the old path; make it writable, then change that path to the new one` })
+      continue
+    }
     files.push(cited.file)
   }
   return { files, left }
@@ -814,7 +844,7 @@ function trueOrAbsent(tool, field, value) {
  * `commit: { status: "failed", reason }` on the result, omitted entirely on
  * a normal, silent success or on a non-Git desk.
  *
- * Returns: { status, from, to, updated_files, mentions, name_note?, merge_note?, commit?, desk_push? }
+ * Returns: { status, from, to, updated_files, mentions, not_checked?, not_checked_note?, name_note?, merge_note?, commit?, desk_push? }
  */
 export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
@@ -1014,7 +1044,8 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
 
   const pairs = intoTask === undefined ? [] : [[`${relPath(effectiveRoot, srcDir)}/task.md`, relPath(effectiveRoot, destFile)]]
   pairs.push([relPath(effectiveRoot, srcDir), relPath(effectiveRoot, destDir)])
-  const cited = await repointCitations({ root: effectiveRoot, pairs, spawnGit })
+  const unread = new Set()
+  const cited = await repointCitations({ root: effectiveRoot, pairs, spawnGit, unread })
   for (const file of cited.files) updatedFiles.push(relPath(deskRoot, file))
 
   const writtenFiles = updatedFiles.map((p) => path.join(deskRoot, p))
@@ -1041,6 +1072,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     root: effectiveRoot,
     oldRelPath: relPath(effectiveRoot, srcDir),
     exclude: touched,
+    unread,
   })
 
   search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
@@ -1055,6 +1087,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     updated_files: updatedFiles.map(shownPath),
     mentions: mentions.map(shownPath),
   }
+  noteUnread(result, unread, "move", "mentions of the old path or for records to update")
   if (cited.left.length > 0) result.citations_not_repointed = cited.left.map((entry) => ({ ...entry, file: shownPath(entry.file) }))
   if (nameNote !== undefined) result.name_note = nameNote
   if (mergeNote !== undefined) result.merge_note = mergeNote
@@ -1092,7 +1125,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
  * on the result, omitted entirely on a normal, silent success or on a
  * non-Git desk.
  *
- * Returns: { from, to, updated_files, mentions, name_note?, commit? }
+ * Returns: { from, to, updated_files, mentions, not_checked?, not_checked_note?, name_note?, commit? }
  */
 export async function renameTrack({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, updateCard = false }) {
   const values = input ?? {}
@@ -1154,10 +1187,12 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   })
   if (commit === undefined && isGitRepository(effectiveRoot, spawnGit)) schedulePush({ root: deskRoot })
 
+  const unread = new Set()
   const mentions = await findMentions({
     root: effectiveRoot,
     oldRelPath: relPath(effectiveRoot, srcDir),
     exclude: new Set([path.join(destDir, "track.md"), ...taskFiles]),
+    unread,
   })
 
   search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
@@ -1170,6 +1205,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     updated_files: updatedFiles.map(shownPath),
     mentions: mentions.map(shownPath),
   }
+  noteUnread(result, unread, "rename", "mentions of the old path")
   if (nameNote !== undefined) result.name_note = nameNote
   if (commit) result.commit = hideNames([track])(commit)
   const current = statusContext.focus?.get() ?? null
