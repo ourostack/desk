@@ -48,7 +48,7 @@ import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNot
 import { commitOwnLog } from "./task-log.js"
 import { logPlaces, otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
 import { objectInput } from "../util/object-input.js"
-import { resumeStatus } from "./task.js"
+import { linkKeepsReferent, prospectiveArchiveDir, resumeStatus } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
 import { resolveTaskHandle, resolveTrackHandle } from "../desk/handles.js"
 import {
@@ -303,6 +303,20 @@ function gitStepFailed(step, what, stderr) {
     keepWorking: "the move did not complete, so keep working and retry after the desk's git state is clean",
     fix: "resolve the git error shown, then call the move tool again",
   })))
+}
+
+// Whether moving `folder` to `destination` would leave the link `card`, a task.md in it, leading somewhere else: the card is written
+// after the move, so that is found first. A folder that is itself a link moves as the link, and what is in it stays where it is.
+async function cardLinkWouldChange(folder, card, destination) {
+  if (!(await fs.lstat(card)).isSymbolicLink() || (await fs.lstat(folder)).isSymbolicLink()) return false
+  return !(await linkKeepsReferent({ file: card, card: path.relative(folder, card),
+    realSrcDir: await fs.realpath(folder), realArchiveDir: await prospectiveArchiveDir(destination) }))
+}
+
+// The same question for `link`, a task folder that is itself a link, when `moved` (that link, or the track it is in) goes to `destination`.
+async function folderLinkWouldChange(moved, link, destination) {
+  return !(await linkKeepsReferent({ file: link, card: path.relative(moved, link),
+    realSrcDir: path.join(await fs.realpath(path.dirname(moved)), path.basename(moved)), realArchiveDir: await prospectiveArchiveDir(destination) }))
 }
 
 // ── Git plumbing ─────────────────────────────────────────────────────────
@@ -698,6 +712,19 @@ async function findTaskCards(dir) {
   return found
 }
 
+/** The task folders of the track at `dir`, live and archived, that are links; `findTaskCards` doesn't look behind those. */
+async function findLinkedTaskFolders(dir) {
+  const found = []
+  for (const parent of [dir, path.join(dir, "_archive")]) {
+    if (!(await pathExists(parent))) continue
+    for (const entry of await fs.readdir(parent, { withFileTypes: true })) {
+      const folder = path.join(parent, entry.name)
+      if (entry.isSymbolicLink() && await pathExists(path.join(folder, "task.md"))) found.push(folder)
+    }
+  }
+  return found
+}
+
 // ── Mentions report ─────────────────────────────────────────────────────────
 
 async function readOrNote(root, target, unread, read) {
@@ -916,6 +943,10 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
       throw Object.assign(new Error(
         `task_update: Check the track and slug, then try again: the task to merge into doesn't exist at ${shownRelPath(deskRoot, await target([toTrack, intoTask]))}`), { code: "task_update_move_the_task_to_merge_into" })
     }
+    // Through a link, the merge would rename the kept task's own card and leave no task.
+    if (await fs.realpath(srcFile) === await fs.realpath(await target([toTrack, intoTask, "task.md"]))) {
+      throw Object.assign(new Error(`task_update: Name a different task in \`into_task\`: ${shownRelPath(deskRoot, srcDir)} links to that task's own card, so it would be merged into itself. Nothing was moved`), { code: "task_update_move_a_task_cannot_be_merged" })
+    }
     const keeper = await readMarkdown(await target([toTrack, intoTask, "task.md"]))
     if (!TERMINAL_STATUSES.has(srcCard.data.status) && TERMINAL_STATUSES.has(keeper.data.status)) {
       mergeNote = `Use task_update to reopen the task you merged into if work is left. It is ${keeper.data.status} and the task merged into it was still live, so nothing on the active list carries that work now.`
@@ -934,6 +965,30 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     ? planUnarchive({ root: effectiveRoot, deskRoot, from: srcDir, to: destDir, exists, spawnGit }) : null
   if (exists && !restore) {
     throw Object.assign(new Error(`task_update: Choose another name: target already exists at ${shownRelPath(deskRoot, destDir)}`), { code: "task_update_move_target_already_exists_at" })
+  }
+
+  if (lstatSync(srcDir).isSymbolicLink()) {
+    // Git stages nothing behind a link, so the card's new fields could never be committed with the move.
+    const reason = isGitRepository(effectiveRoot, spawnGit) ? "A linked task folder can't be moved on a Git desk"
+      : await folderLinkWouldChange(srcDir, srcDir, destDir) ? `The link would no longer lead to the same folder from ${shownRelPath(deskRoot, destDir)}` : null
+    if (reason !== null) {
+      throw Object.assign(new Error(`task_update: Use a real folder instead of the symlink at ${shownRelPath(deskRoot, srcDir)}: replace the link with the folder it leads to, then move again. ${reason}. Nothing was moved`), { code: "task_update_move_linked_task_folder" })
+    }
+  }
+  if (isGitRepository(effectiveRoot, spawnGit)) {
+    // Git can't hold files behind a link either: it would drop the link from its index to add them.
+    for (let depth = 1; depth < destSegments.length; depth += 1) {
+      const parent = await target(destSegments.slice(0, depth))
+      if (!lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) continue
+      throw Object.assign(new Error(`task_update: Use a real folder instead of the symlink at ${shownRelPath(deskRoot, parent)}: replace the link with the folder it leads to, then move again. Nothing can be moved into a linked folder on a Git desk. Nothing was moved`), { code: "task_update_move_into_linked_folder" })
+    }
+  }
+  if (await cardLinkWouldChange(srcDir, srcFile, destDir)) {
+    throw Object.assign(new Error(`task_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, srcFile)}: replace the link with a copy of the file it leads to, then move again. The link would no longer lead to the same card from ${shownRelPath(deskRoot, destDir)}. Nothing was moved`), { code: "task_update_move_task_md_link_would_change" })
+  }
+  // A merge on a Git desk renames the card's own file in Git's index, which holds only the link.
+  if (intoTask !== undefined && isGitRepository(effectiveRoot, spawnGit) && lstatSync(srcFile).isSymbolicLink()) {
+    throw Object.assign(new Error(`task_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, srcFile)}: replace the link with a copy of the file it leads to, then merge again. A linked card can't be merged on a Git desk. Nothing was moved`), { code: "task_update_move_linked_card_cannot_be_merged" })
   }
 
   const srcTrackMd = await target([track, "track.md"])
@@ -1160,6 +1215,14 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     } catch (error) {
       const card = error.code === "fm_invalid_utf8" ? shownRelPath(deskRoot, file) : "a task card"
       throw Object.assign(new Error(`track_update: Fix the card, then try again: nothing was renamed, because ${card} cannot be updated: ${error.message}`, { cause: error }), { code: "track_update_rename_nothing_was_renamed_because_a" })
+    }
+    if (await cardLinkWouldChange(srcDir, file, destDir)) {
+      throw Object.assign(new Error(`track_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, file)}: replace the link with a copy of the file it leads to, then rename again. The link would no longer lead to the same card under the new name. Nothing was renamed`), { code: "track_update_rename_task_md_link_would_change" })
+    }
+  }
+  for (const folder of await findLinkedTaskFolders(srcDir)) {
+    if (await folderLinkWouldChange(srcDir, folder, destDir)) {
+      throw Object.assign(new Error(`track_update: Use a real folder instead of the symlink at ${shownRelPath(deskRoot, folder)}: replace the link with the folder it leads to, then rename again. The link would no longer lead to the same folder under the new name. Nothing was renamed`), { code: "track_update_rename_linked_task_folder" })
     }
   }
 
