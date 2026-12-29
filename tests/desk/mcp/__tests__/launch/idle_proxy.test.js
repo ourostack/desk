@@ -38,12 +38,13 @@ function harness({ idleMs: idle = IDLE, failSpawnAt = [], watchesParent = true, 
   let spawns = 0
 
   const launchTokens = []
-  function launchChild(token, binding) {
+  function launchChild(token, binding, stalls) {
     launchTokens.push(token)
     spawns += 1
     if (failSpawnAt.includes(spawns)) throw new Error(`spawn ${spawns} failed`)
     const child = new EventEmitter()
     child.binding = binding
+    child.stalls = stalls
     child.written = []
     child.ended = false
     child.killed = []
@@ -796,6 +797,38 @@ test("the next child gets only the authenticated desk binding, even with no decl
   const next = await resumedAfter(h, first)
   assert.equal(next.binding, "original")
   assert.ok(h.sent.every(line => !line.includes("original")))
+})
+
+test("a server stuck starting is replaced once its calls are answered, and a call sent meanwhile goes only to the next one (#4199)", async () => {
+  const h = harness({ ipc: true })
+  await handshaken(h)
+  const first = h.last()
+  first.hello()
+  await h.host(CALL(2))
+  await h.host(CALL(3))
+  first.ipc("stalled", {}, "wrong-token")
+  first.ipc("stalled")
+  answer(first, 2)
+  await h.flush()
+  assert.equal(ipcOps(first, "snapshot").length, 0, "a call is still waiting for its answer")
+  answer(first, 3)
+  await h.flush()
+  const [asked] = ipcOps(first, "snapshot")
+  first.ipc("snapshot-result", { id: asked.id, snapshot: SNAPSHOT })
+  first.ipc("stalled")
+  assert.equal(first.ended, true)
+  await h.host(CALL(4))
+  assert.equal(delivered(first, CALL(4)), 0)
+  first.leave(0)
+  await h.flush()
+  const next = h.last()
+  next.say({ jsonrpc: "2.0", id: RESUME, result: {} })
+  next.hello()
+  next.ipc("restore-result", { id: ipcOps(next, "restore")[0].id, outcome: "restored" })
+  await h.flush()
+  assert.equal(delivered(next, CALL(4)), 1)
+  assert.deepEqual(h.children.map((child) => child.stalls), [0, 1])
+  assert.equal(h.sees().filter((message) => message.error).length, 0)
 })
 
 test("each server gets its own private token, and nothing of the handoff reaches the host's stream", async () => {

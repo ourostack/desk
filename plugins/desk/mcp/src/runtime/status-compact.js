@@ -47,6 +47,9 @@ const STEP_WORDS = {
 // A minute in one startup step warrants a recovery option, not a claim that the work failed.
 const STARTUP_RECOVERY_AFTER_MS = 60000
 
+// How long one step may take before the idle proxy replaces this server: twice as long after each replacement, so a slow machine gets to finish, and never over 8 minutes, so a session open for days still recovers.
+export const replaceAfterMs = (stalls) => STARTUP_RECOVERY_AFTER_MS * 2 ** Math.min(stalls, 3)
+
 export function startingStatus(admission) {
   const words = Object.hasOwn(STEP_WORDS, admission.phase ?? "") ? STEP_WORDS[admission.phase] : null
   const since = Date.parse(admission.phase_since ?? "")
@@ -54,10 +57,18 @@ export function startingStatus(admission) {
   const elapsed = elapsedMs === null ? "" : `, ${Math.round(elapsedMs / 1000)} s so far`
   const progress = words === null ? elapsed.slice(2) : `${words}${elapsed}`
   const summary = `Desk is still starting${progress === "" ? "" : ` (${progress})`}.`
-  if (elapsedMs !== null && elapsedMs >= STARTUP_RECOVERY_AFTER_MS) {
+  const kept = "A refused call saved nothing, so sending it again cannot save it twice. Do not write the card's files by hand instead: that skips Desk's checks, and the entry can end up there twice."
+  // Under the idle proxy the session has settled whether this server is being replaced. Without it the server runs until the host ends it.
+  if (admission.restarting === true) {
     return {
-      summary: `${summary} This startup step has not finished; the cause is not yet known.`,
-      fix: "desk_status reports the running attempt but cannot restart it. Reconnect this session's Desk MCP server to start a fresh attempt, then resend the same refused call. If your host cannot reconnect it, restart that session's Desk server through the host. No refused operation was dispatched or saved; do not wait for it to appear on the card.",
+      summary: `${summary} That is too long for one step, so Desk is restarting itself now.`,
+      fix: `Send any refused call again now: it goes to a fresh Desk server. Your host stays connected and there is nothing for you to restart. If the fresh server is slow too, carry on with your work and send the call later. ${kept}`,
+    }
+  }
+  if (admission.restarting === undefined && elapsedMs !== null && elapsedMs >= STARTUP_RECOVERY_AFTER_MS) {
+    return {
+      summary: `${summary} That is too long for one step: stop waiting and restart it, as the fix says.`,
+      fix: `Reconnect this session's Desk MCP server to start a fresh attempt, then send the refused call again. If your host cannot reconnect it, restart that session's Desk server through the host. ${kept}`,
     }
   }
   return { summary: `${summary} Call desk_status again in about ${STARTING_WAIT}.`, fix: STARTING_FIX }

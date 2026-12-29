@@ -72,7 +72,7 @@ function handshakeResult(message, version) {
 }
 
 // options.front: { version, tools }, what the host is told before the first server is up; without it the first server answers for itself.
-// options: { launchChild(token) -> child, makeToken() -> string, compact() (collects garbage once a server has ended), stdin, stdout, stderr, idleMs, now, setTimer, clearTimer, exit, signals, kill }
+// options: { launchChild(token, binding, stalls) -> child, makeToken() -> string, compact() (collects garbage once a server has ended), stdin, stdout, stderr, idleMs, now, setTimer, clearTimer, exit, signals, kill }
 // The child is { stdin, stdout, kill(signal), on(event, listener) } like a child_process child with piped stdin and stdout. A child that also has send() (a private IPC channel) can hand its focus over, see the focus handoff comment above.
 function createIdleProxy(options) {
   var child = null;
@@ -103,6 +103,8 @@ function createIdleProxy(options) {
   var finished = null;
   var startedAt = 0;
   var quickCrashes = 0;
+  // How many servers this proxy has replaced because they were stuck starting. Each new server is told, and waits twice as long as the last before it asks.
+  var stalls = 0;
   var signalled = false;
   var pendingInitial = [];
   var detachListeners;
@@ -183,6 +185,14 @@ function createIdleProxy(options) {
       armIdle(quiet < options.idleMs ? options.idleMs - quiet : options.idleMs);
       return;
     }
+    stop();
+  }
+
+  // A server stuck starting asks to be replaced. It is stopped as an idle one is, once every call it was given is answered, so no call is lost or left in doubt; what arrives meanwhile waits for the next server.
+  function replaceStalled(g) {
+    if (!g.stalled || g !== gen || stopping || resuming || live(clientCalls) || live(serverCalls)) return;
+    stalls += 1;
+    options.stderr.write("[desk-mcp] idle proxy: the server is stuck starting; replacing it\n");
     stop();
   }
 
@@ -311,7 +321,7 @@ function createIdleProxy(options) {
     var started;
     var token = options.makeToken();
     try {
-      started = options.launchChild(token, launchBinding);
+      started = options.launchChild(token, launchBinding, stalls);
     } catch (error) {
       if (options.onChildStartupFailed && options.onChildStartupFailed(String(error))) {
         return start(isInitial);
@@ -326,6 +336,7 @@ function createIdleProxy(options) {
       helloSeen: false,
       answered: false,
       sawToolCall: false,
+      stalled: false,
       carried: false,
       supportTimedOut: false,
       lateNoted: false,
@@ -505,6 +516,9 @@ function createIdleProxy(options) {
       }
     } else if (message.op === "binding" && typeof message.binding === "string") {
       launchBinding = message.binding;
+    } else if (message.op === "stalled") {
+      g.stalled = true;
+      replaceStalled(g);
     } else if (message.op === "snapshot-result") {
       takeSnapshot(g, message);
     } else if (message.op === "restore-result" && hold !== null && hold.phase === "restoring" && message.id === hold.restoreId) {
@@ -542,7 +556,7 @@ function createIdleProxy(options) {
       toClient(JSON.stringify({
         jsonrpc: "2.0",
         id: JSON.parse(key),
-        error: { code: -32603, message: "The Desk server ended " + reason + " before it answered. It restarts on the next call: retry this call. If it keeps happening, file it with friction_add (about: \"system\") including this message." }
+        error: { code: -32603, message: "The Desk server " + reason + " before it answered. It restarts on the next call: retry this call. If it keeps happening, file it with friction_add (about: \"system\") including this message." }
       }));
     });
   }
@@ -669,6 +683,7 @@ function createIdleProxy(options) {
       }
     }
     toClient(line);
+    replaceStalled(g);
   }
 
   // Answers the host for a first server that is not up yet. Returns whether the message is dealt with.
@@ -899,7 +914,7 @@ function runIdleProxy(o) {
       return crypto.randomBytes(16).toString("hex");
     },
     front: o.front,
-    launchChild: function (token, binding) {
+    launchChild: function (token, binding, stalls) {
       lastNewestRoot = null;
       if (node === undefined) {
         var chosen = o.chooseNode();
@@ -909,6 +924,7 @@ function runIdleProxy(o) {
       var childEnv = Object.assign({}, env);
       childEnv.DESK_FOCUS_HANDOFF_TOKEN = token;
       childEnv.DESK_MCP_LAUNCH_BINDING = binding;
+      childEnv.DESK_MCP_STALLS = String(stalls);
       // The child's parent is this proxy, not the host: the host's own pid is what "other sessions" must leave out.
       if (!childEnv.DESK_SESSION_HOST_PID) childEnv.DESK_SESSION_HOST_PID = String(process.ppid);
       // On Linux, glibc keeps a separate heap for every thread and rarely gives freed memory back, so a server that has started holds tens of MB it no longer uses. One heap that returns what is freed; other systems ignore these. The push worker inherits them.
