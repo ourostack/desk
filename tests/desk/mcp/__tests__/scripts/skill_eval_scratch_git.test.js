@@ -11,7 +11,7 @@ import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 
 const require = createRequire(import.meta.url)
-const { cloneTemplate, commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, readRetainedHooks, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
+const { cloneTemplate, commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, intakeReminder, readRetainedHooks, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
 const isolation = require("../../../../../scripts/skill-evals-isolation.cjs")
 
 const slash = (file) => file.split(path.sep).join("/")
@@ -569,6 +569,20 @@ test("captureHookSuccess counts every visual-proof hook outcome so neither a goo
   assert.equal(captureHookSuccess({ status: "observed", hooks: [{ hook: "postToolUse", skill: "visual-proof", success: null }] }), "ok=0/failed=0/unknown=1")
 })
 
+test("intakeReminder names the skill loads that brought the reminder, and never reads a failed or unreadable hook as plain none", () => {
+  const row = (skill, more) => ({ hook: "postToolUse", skill, success: true, context: false, ...more })
+  const reminded = { context: true, deskIntake: true }
+  const read = (...hooks) => intakeReminder({ status: "observed", hooks: [{ hook: "sessionStart", success: false }, ...hooks] })
+  assert.equal(read(row("brainstorming", reminded), row("brainstorming"), row("start-task", reminded)), "brainstorming+start-task")
+  assert.equal(read(row("start-task", { context: true, deskIntake: false })), "none")
+  assert.equal(read(row(null, reminded)), "other")
+  assert.equal(read(row("brainstorming", { success: false, context: null })), "none/failed=1")
+  assert.equal(read(row("brainstorming", { context: null })), "none/unknown=1")
+  assert.equal(intakeReminder({ status: "observed", failedSkills: [] }), "none")
+  assert.equal(intakeReminder({ status: "unknown", reason: "incomplete" }), "unknown(incomplete)")
+  assert.equal(intakeReminder(null), "unknown(missing)")
+})
+
 test("readRetainedHooks returns null without a keep dir, without an attempt id, or when the file is absent", async () => {
   const root = await mkTempRoot("retained-hooks-")
   assert.equal(readRetainedHooks({ keep: null }, "present"), null)
@@ -631,7 +645,7 @@ test("an isolated attempt is traced and verified, tagged with its attempt id, be
   await assert.rejects(runCaseIn({ id: "traced", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /produced no final response/u)
   assert.equal(lines.length, 2)
   assert.match(lines[0], /^ {2}TRACE traced 1 traced-\d+-[0-9a-f]{8}: \(no events\)$/u)
-  assert.match(lines[1], /^ {2}VERIFY traced 1 traced-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=no,repo=no,supplied=no\)$/u)
+  assert.match(lines[1], /^ {2}VERIFY traced 1 traced-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=no,repo=no,supplied=no\)$/u)
 })
 
 test("a crashed isolated attempt and one whose evidence gathering throws are both still traced and verified", { skip: process.platform === "win32" }, async t => {
@@ -657,7 +671,7 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
     }
     assert.equal(lines.length, 2)
     assert.match(lines[0], /^ {2}TRACE crashed 1 crashed-\d+-[0-9a-f]{8}: \(no events\)$/u)
-    assert.match(lines[1], /^ {2}VERIFY crashed 1 crashed-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
+    assert.match(lines[1], /^ {2}VERIFY crashed 1 crashed-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
   }
 
   // A subject that exits 0 but whose evidence gathering throws still emits both lines (change fields unknown) and then re-raises that same
@@ -674,7 +688,7 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
     context.log = (line) => lines.push(line)
     await assert.rejects(runCaseIn({ id: "nogit", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /could not gather the workspace evidence: private detail/u)
     assert.equal(lines.length, 2)
-    assert.match(lines[1], /^ {2}VERIFY nogit 1 nogit-\d+-[0-9a-f]{8}: supplied=0\/0 other=0 visual-proof-hook=unknown before-reply\(image=unknown,visual-proof=none,shell=no\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
+    assert.match(lines[1], /^ {2}VERIFY nogit 1 nogit-\d+-[0-9a-f]{8}: supplied=0\/0 other=0 visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=none,shell=no\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
     assert.ok(!lines.some((line) => line.includes("private detail")))
   }
 })
