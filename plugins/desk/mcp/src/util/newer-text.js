@@ -285,6 +285,8 @@ function undoneChange({ git, gitDir, file, onto, fork }, texts) {
   const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
   try {
     const held = lastPublished({ git, file, onto, fork, scratch }, before, main)
+    const versions = [before, ...versionsOf(git, file, ["--ancestry-path", `${fork}..HEAD`]).map(({ text }) => text)].filter((version) => !sameText(version, head))
+    if (versions.length === 0) return NOTHING_UNDONE
     // The order of a log's entries says nothing.
     const said = (text) => (path.posix.basename(file) === "log.md" ? entriesOf(text).map(bare).sort().join("\n") : text)
     const save = (base) => joinEdits({ base, main, mine, git, scratch }).text
@@ -296,8 +298,15 @@ function undoneChange({ git, gitDir, file, onto, fork }, texts) {
     }
     if (!sameText(held, head) && !keeps(held)) return { ...changeIn({ git, scratch }, held, head), over: null }
     if (sameText(main, head)) return NOTHING_UNDONE
-    const versions = [before, ...versionsOf(git, file, ["--ancestry-path", `${fork}..HEAD`]).map(({ text }) => text)]
-    const changed = versions.findLast((version) => !sameText(version, head) && !keeps(version))
+    const now = lineCounts(head)
+    // Whether the branch only added to `version`, and `main` has all of that in its place. After a line was taken out, one of `main`'s own
+    // there may be a new wording of it.
+    const has = (version) => {
+      if ([...lineCounts(version)].some(([line, times]) => times > (now.get(line) ?? 0))) return false
+      const { text } = joinEdits({ base: version, main, mine: head, git, scratch, join: heldPlace })
+      return text !== undefined && sameText(text, main)
+    }
+    const changed = versions.findLast((version) => !keeps(version) && !has(version))
     return changed === undefined ? NOTHING_UNDONE : { ...NOTHING_UNDONE, over: changeIn({ git, scratch }, changed, head) }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
