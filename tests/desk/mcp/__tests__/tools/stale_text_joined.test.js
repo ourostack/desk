@@ -73,6 +73,86 @@ test("a log only main has isn't put in an unrelated new task", async () => {
   assert.match(main(LOG), /Their entry/u)
 })
 
+test("a task moved by hand and saved by its folders takes along a log only main has", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(LOG, () => HEADER + entry(1, "Their entry"))
+  git(mine, "mv", "track/outcome", "track/result")
+  const answer = await desk_save({ deskRoot: mine, input: { paths: ["track/outcome", "track/result"], message: "Move" }, schedulePush: push })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(main("track/result/log.md"), /Their entry/u)
+  assert.throws(() => main(LOG))
+})
+
+for (const moves of [false, true]) test(`a log Desk published from here before a reset ${moves ? "goes along when its task is moved" : "stays on main when its folder is saved"}`, async () => {
+  const { mine, main } = await fixture({ log: null })
+  const before = git(mine, "rev-parse", "HEAD").trim()
+  assert.equal((await saveFile(mine, { [LOG]: HEADER + entry(1, "Kept entry") })).status, "committed")
+  git(mine, "reset", "-q", "--hard", before)
+  await fs.rm(path.join(mine, LOG), { force: true })
+  if (moves) git(mine, "mv", "track/outcome", "track/result")
+  else await fs.writeFile(path.join(mine, "track/outcome/plan.md"), "Plan\n")
+  const paths = moves ? ["track/outcome", "track/result"] : ["track/outcome"]
+  const answer = await desk_save({ deskRoot: mine, input: { paths, message: "Save" }, schedulePush: push })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(main(moves ? "track/result/log.md" : LOG), /Kept entry/u)
+  if (moves) assert.throws(() => main(LOG))
+})
+
+test("a task moved with a new log of its own keeps both sessions' entries", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  await theirs(LOG, () => HEADER + entry(1, "Their entry"))
+  git(mine, "mv", "track/outcome", "track/result")
+  await fs.writeFile(path.join(mine, "track/result/log.md"), HEADER + entry(2, "My entry"))
+  const answer = await desk_save({ deskRoot: mine, input: { paths: ["track/outcome", "track/result"], message: "Move" }, schedulePush: push })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  for (const text of ["Their entry", "My entry"]) {
+    assert.equal(count(main("track/result/log.md"), `\n${text}\n`), 1, text)
+    assert.equal(count(await fs.readFile(path.join(mine, "track/result/log.md"), "utf8"), `\n${text}\n`), 1, text)
+  }
+})
+
+test("a log another process unstages while Desk fetches stays on main", async () => {
+  const { mine, main } = await fixture()
+  await fs.writeFile(path.join(mine, "track/outcome/plan.md"), "Plan\n")
+  let done = false
+  const spawnGit = (command, args, options) => {
+    if (!done && args.includes("fetch")) {
+      done = true
+      git(mine, "rm", "-q", "--cached", LOG)
+    }
+    return spawnSync(command, args, options)
+  }
+  const answer = await desk_save({ deskRoot: mine, input: { paths: ["track/outcome"], message: "Save" }, schedulePush: push, spawnGit })
+  assert.equal(done, true)
+  assert.match(answer.commit.reason, /log\.md changed while Desk was saving it/u)
+  assert.match(main(LOG), /Seed entry/u)
+})
+
+test("a file deleted from a task's folder is saved when only main has the task's log", async () => {
+  const { mine, theirs, main } = await fixture({ log: null })
+  const plan = "track/outcome/plan.md"
+  assert.equal((await saveFile(mine, { [plan]: "Plan\n" })).status, "committed")
+  git(mine, "fetch", "-q")
+  git(mine, "reset", "-q", "--hard", "origin/main")
+  await theirs(LOG, () => HEADER + entry(1, "Their entry"))
+  await fs.rm(path.join(mine, plan))
+  const answer = await desk_save({ deskRoot: mine, input: { paths: ["track/outcome"], message: "Save" }, schedulePush: push })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.throws(() => main(plan))
+  assert.match(main(LOG), /Their entry/u)
+})
+
+test("a track saved by its folder leaves a task only main has", async () => {
+  const { mine, theirs, other, main } = await fixture()
+  await fs.mkdir(path.join(other, "track/added"))
+  await theirs("track/added/log.md", () => "# Log: track/added\n" + entry(3, "Added's entry"))
+  await fs.writeFile(path.join(mine, "track/outcome/task.md"), `${CARD}\nMine\n`)
+  const answer = await desk_save({ deskRoot: mine, input: { paths: ["track"], message: "Save" }, schedulePush: push })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(main("track/outcome/task.md"), /Mine/u)
+  assert.match(main("track/added/log.md"), /Added's entry/u)
+})
+
 test("a move saved with only the new card named says what main has, each time", async () => {
   const { mine, theirs, main } = await fixture({ log: null })
   await theirs(LOG, () => HEADER + entry(1, "Their entry"))

@@ -26,8 +26,8 @@ test("each host registers exactly one session-end command, and it is session-end
     { hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/session-end.cjs" claude', timeout: 5 }] },
   ])
   // The only per-turn entry is the gate-only turn-end hook; the factory runs nothing after a turn.
-  assert.deepEqual(claude.Stop.flatMap(e => e.hooks.map(h => h.command)), ['node "${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.cjs" claude'])
-  assert.deepEqual(copilot.agentStop.map(e => e.bash), ['node "${PLUGIN_ROOT}/hooks/turn-end.cjs" copilot'])
+  assert.deepEqual(claude.Stop.flatMap(e => e.hooks.map(h => h.command)), ['desk_host=claude; desk_root="${CLAUDE_PLUGIN_ROOT}"; if [ -r "${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.sh" ]; then . "${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.sh"; fi'])
+  assert.deepEqual(copilot.agentStop.map(e => e.bash), ['desk_host=copilot; desk_root="${PLUGIN_ROOT}"; if [ -r "${PLUGIN_ROOT}/hooks/turn-end.sh" ]; then . "${PLUGIN_ROOT}/hooks/turn-end.sh"; fi'])
 })
 
 function git(root, args) {

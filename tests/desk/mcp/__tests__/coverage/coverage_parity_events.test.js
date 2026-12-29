@@ -56,6 +56,9 @@ test("a pull request with no path filter satisfies the pull-request requirement,
   writeFileSync(workflowPath, workflow(["  pull_request:"]))
   assert.deepEqual(assertCoverageCommandParity({ packageJsonPath, workflowPath }), { ok: true, issues: [] })
 
+  writeFileSync(workflowPath, workflow(["  pull_request:", "    types: [opened, 'synchronize', reopened, ready_for_review]"]))
+  assert.deepEqual(assertCoverageCommandParity({ packageJsonPath, workflowPath }), { ok: true, issues: [] })
+
   writeFileSync(workflowPath, workflow(["  pull_request:", "    paths:", "      - plugins/**"]))
   assert.deepEqual(assertCoverageCommandParity({ packageJsonPath, workflowPath }).issues, [
     "desk MCP CI pull_request.paths must include scripts/*.cjs",
@@ -70,7 +73,7 @@ test("a pull request trigger that can skip a pull request is refused whatever li
   writeFileSync(packageJsonPath, JSON.stringify({
     scripts: { "test:coverage": "node ../../../tools/desk-build/scripts/run-coverage.js" },
   }))
-  for (const limit of [["    branches:", "      - main"], ["    branches-ignore:", "      - x"], ["    types: [opened]"], ["    paths-ignore:", "      - docs/**"]]) {
+  for (const limit of [["    branches:", "      - main"], ["    branches-ignore:", "      - x"], ["    types: [opened]"], ["    types: [opened, reopened, ready_for_review]"], ["    paths-ignore:", "      - docs/**"]]) {
     writeFileSync(workflowPath, [
       "on:", "  pull_request:", ...limit,
       "  push:", "    paths:", "      - scripts/*.cjs",

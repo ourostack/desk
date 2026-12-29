@@ -1,6 +1,6 @@
 // The worktrees and branches a task's agents create, recorded as rows of the card's `## Resources` table, and the
-// reminder that a row is due for cleanup. Desk only records and reminds: it never removes, deletes or checks the
-// state of anything on the agent's behalf, and it makes no network call.
+// reminder that a row is due for cleanup (`unpushed-work.js` reads the same rows for commits no remote has). Desk only records and reminds: it never removes, deletes or checks the
+// state of anything on the agent's behalf, and this module makes no network call.
 //
 // The table is the six-column contract in the task-lifecycle skill (ms-desk's recovery guard parses its columns, so
 // their names and order are never changed here). This slice writes it on task.md; an iteration's doing.md is not written.

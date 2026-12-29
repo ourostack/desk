@@ -10,6 +10,7 @@
 import { shellQuote } from "../util/shell-quote.js"
 import { healthWord, syncDegradation } from "./health.js"
 import { blockingEntriesFor, failedWhen, formatBlockingSummary } from "./admission-isolation.js"
+import { alsoHeldBackWords, oldCopyWords } from "./checkout-words.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
 import { PUBLICATION_SLO_MS } from "./pr-publication.js"
 import { overdueWords } from "./overdue-words.js"
@@ -115,7 +116,12 @@ function notesFor(payload) {
     const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
     const failed = sync.failed_at ? ` The last push failed${failedWhen(sync.failed_at)}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${failed}${blockingClause}`)
+    const alsoHeldBack = alsoHeldBackWords(sync.checkout)
+    if (alsoHeldBack && !sync.checkout_warning) notes.push(alsoHeldBack)
   }
+  if (sync?.old_copies) notes.push(oldCopyWords(sync.old_copies))
+  // An answer that isn't computed by this call: without this, a card just changed still reads the old way and nothing near the list says why.
+  if (typeof payload.status_detail_from === "string") notes.push(`The cards waiting for a hold were read at ${payload.status_detail_from}, so a change made since then, your own task_update included, may not show here. Call desk_status again shortly.`)
   if (Array.isArray(payload.waiting_saves)) notes.push(waitingSavesNote(payload.waiting_saves))
   if (sync?.oldest_unpublished) notes.push(overdueWords(sync.oldest_unpublished))
   if (sync?.publication?.slo_exceeded === true && typeof sync.publication.duration_ms === "number") {
@@ -138,9 +144,9 @@ function notesFor(payload) {
 // paths tried); those payloads are small, so the keys are passed through whole.
 const DIAGNOSTIC_KEYS = ["mode", "reason", "reason_detail", "binding_path", "paths_tried", "remediation"]
 
-const DETAIL_PENDING_SUMMARY = "Desk is ready, but its details (root, search, sync) are still loading, so the empty fields below are not a missing desk. Do not wait on it: task_focus the task you are on, or task_create one with focus: true (desk:start-task), so your work has a desk folder. Call desk_status again shortly."
+const DETAIL_PENDING_SUMMARY = "Desk is ready, but its details (root, search, sync, cards waiting for a hold) are still loading, so the empty fields below are not a missing desk. Do not wait on it: task_focus the task you are on, or task_create one with focus: true (desk:start-task), so your work has a desk folder. Call desk_status again shortly."
 // The usual first answer of a session: the desk the session admitted is already named, and only the runtime's own detail is still to come.
-const DETAIL_PENDING_ROOTED_SUMMARY = "Desk is ready, but its details (search, sync) are still loading, so the empty fields below are not a fault. Do not wait on it: task_focus the task you are on, or task_create one with focus: true (desk:start-task), so your work has a desk folder. Call desk_status again shortly."
+const DETAIL_PENDING_ROOTED_SUMMARY = "Desk is ready, but its details (search, sync, cards waiting for a hold) are still loading, so what is empty or missing below is not a fault. Do not wait on it: task_focus the task you are on, or task_create one with focus: true (desk:start-task), so your work has a desk folder. Call desk_status again shortly."
 
 // The first line of a runtime status error, at most 200 characters, so a stack or a long message never fills the answer.
 function errorLine(error) {
@@ -149,15 +155,15 @@ function errorLine(error) {
   return first.length > 200 ? `${first.slice(0, 199)}…` : first
 }
 
-const statusErrorSummary = (error) => `Desk is ready, but its runtime status failed (${error}), so the empty fields below (root, search, sync) are not a missing desk. Call desk_status again; if it fails the same way, call desk_doctor.`
-const NO_DETAIL_SUMMARY = "Desk is ready, but this answer carries no runtime detail (the runtime is not loaded, or Desk is in refuse mode), so the empty root, search and sync fields below are not a missing desk. Call desk_doctor to see why."
+const statusErrorSummary = (error) => `Desk is ready, but its runtime status failed (${error}), so the empty fields below (root, search, sync) are not a missing desk, and the cards waiting for a hold are not listed. Call desk_status again; if it fails the same way, call desk_doctor.`
+const NO_DETAIL_SUMMARY = "Desk is ready, but this answer carries no runtime detail (the runtime is not loaded, or Desk is in refuse mode), so the empty root, search and sync fields below are not a missing desk, and the cards waiting for a hold are not listed. Call desk_doctor to see why."
 
 // What the compact answer shows of the full answer's `runtime`: who is serving, not the runtime's own diagnostics.
 const identityOf = ({ plugin, plugin_root, plugin_manifest, source_mirror_path, source_mirror_hash, loaded, newest_release, refresh, swapped_at, from }) => (
   { plugin, plugin_root, ...(plugin_manifest === undefined ? {} : { plugin_manifest }), source_mirror_path, source_mirror_hash, loaded, ...(newest_release === undefined ? {} : { newest_release }),
     ...(refresh === undefined ? {} : { refresh }), ...(swapped_at === undefined ? {} : { swapped_at, from }) })
-// The fields of the compact answer that stay empty while the runtime's status is pending.
-const COMPACT_PENDING = ["activation", "write_scope", "sync"]
+// The fields of the compact answer that stay empty while the runtime's status is pending, by the full answer's names for them.
+const COMPACT_PENDING = { activation: "activation", write_scope: "write_scope", sync: "sync", active_tasks: "waiting_for_hold" }
 
 function compactBacklog(backlog) {
   if (backlog === null || typeof backlog !== "object") return undefined
@@ -191,7 +197,8 @@ export function compactStatus(payload) {
   const readySummary = detailPending ? (payload.root?.path ? DETAIL_PENDING_ROOTED_SUMMARY : DETAIL_PENDING_SUMMARY) : statusError !== null ? statusErrorSummary(statusError) : noDetail ? NO_DETAIL_SUMMARY : "Desk is ready."
   const syncSummary = index ? `${index.detail}.` : stale ? "This checkout is out of date." : "Desk works, but the last sync failed."
   const git = `git -C ${shellQuote(payload.root?.path ?? "<desk>")}`
-  const syncFix = index?.fix ?? (stale ? `Review local edits with ${git} status. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`)
+  const slowGit = payload.sync?.checkout?.reason === "git_timed_out"
+  const syncFix = index?.fix ?? (stale && slowGit ? "Call desk_doctor, which says whether this desk's Git upkeep has stopped and how to restart it. A background worker keeps trying meanwhile." : stale ? `Review local edits with ${git} status. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`)
   const sync = syncLine(payload.sync)
   const compact = {
     state,
@@ -218,13 +225,14 @@ export function compactStatus(payload) {
       ...(typeof payload.write_scope?.source === "string" ? { source: payload.write_scope.source } : {}),
     },
     sync: stale ? (sync === "in sync" ? stale : `${stale} ${sync}`) : sync,
+    ...(payload.desk_log_conflicts ? { desk_log_conflicts: payload.desk_log_conflicts } : {}),
     ...(syncBlockingOf(payload.sync).length > 0 ? { sync_blocking: syncBlockingOf(payload.sync) } : {}),
     ...(compactBacklog(payload.friction_backlog) === undefined ? {} : { friction_backlog: compactBacklog(payload.friction_backlog) }),
     ...(payload.active_tasks?.waiting_for_hold === undefined ? {} : { waiting_for_hold: payload.active_tasks.waiting_for_hold }),
     plugin_version: payload.runtime?.plugin?.version ?? null,
     ...(typeof payload.plugin_update?.line === "string" ? { plugin_update: { line: payload.plugin_update.line, relay: payload.plugin_update.relay } } : {}),
     ...(payload.runtime?.plugin_root === undefined ? {} : { runtime: identityOf(payload.runtime) }),
-    ...(detailPending && Array.isArray(payload.pending) ? { pending: payload.pending.filter((field) => COMPACT_PENDING.includes(field)) } : {}),
+    ...(detailPending && Array.isArray(payload.pending) ? { pending: payload.pending.flatMap((field) => COMPACT_PENDING[field] ?? []) } : {}),
     ...(payload.status_detail === undefined ? {} : { status_detail: payload.status_detail }),
     detail: DETAIL_POINTER,
   }

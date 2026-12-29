@@ -33,7 +33,8 @@ async function call(token, method, path, body, tries = 1) {
 }
 
 const az = execFileSync("az", ["account", "get-access-token", "--tenant", TENANT, "--resource-type", "ms-graph", "--query", "accessToken", "-o", "tsv"], { encoding: "utf8" }).trim();
-const named = async (kind, name) => (await call(az, "GET", `v1.0/${kind}?$filter=${encodeURIComponent(`displayName eq '${name}'`)}`)).value[0];
+const all = async (kind, name) => (await call(az, "GET", `v1.0/${kind}?$filter=${encodeURIComponent(`displayName eq '${name}'`)}`)).value;
+const named = async (kind, name) => (await all(kind, name))[0];
 const [graph] = (await call(az, "GET", `v1.0/servicePrincipals?$filter=${encodeURIComponent(`appId eq '${GRAPH_APP}'`)}`)).value;
 const right = (name) => graph.appRoles.find(({ value }) => value === name).id;
 
@@ -56,10 +57,15 @@ async function asAdmin(work) {
   const remove = async () => {
     const app = made ?? (await named("applications", HELPER));
     if (!app) throw new Error("It wasn't found, but Microsoft can take a while to list a new app.");
+    const own = await named("servicePrincipals", HELPER);
     await call(az, "DELETE", `v1.0/applications/${app.id}`, undefined, 5);
-    await call(az, "DELETE", `v1.0/directory/deletedItems/${app.id}`, undefined, 10);
+    // Both only move to the deleted items, rights and all, so they go from there too, with any an earlier run left.
+    const gone = new Set([app, own].filter(Boolean).map(({ id }) => id));
+    for (const kind of ["application", "servicePrincipal"]) for (const { id } of await all(`directory/deletedItems/microsoft.graph.${kind}`, HELPER)) gone.add(id);
+    for (const id of gone) await call(az, "DELETE", `v1.0/directory/deletedItems/${id}`, undefined, 10);
   };
-  const tidy = () => remove().catch((error) => { console.error(failure("setup-app-left", `The app "${HELPER}" may still be there, and it can change sign-in events. Run this again, or delete it.\n${error.message}`).message); process.exitCode = 1; });
+  let tidying;
+  const tidy = () => (tidying ??= remove().catch((error) => { console.error(failure("setup-app-left", `The app "${HELPER}" may still be there, and it can change sign-in events. Run this again, or delete it.\n${error.message}`).message); process.exitCode = 1; }));
   process.once("SIGINT", () => tidy().finally(() => process.exit(130)));
   console.error("Setting up. This can take a few minutes.");
   try {

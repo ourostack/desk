@@ -69,13 +69,15 @@ for (const progress of ["before any write", "after one file", "after both files"
     await write(root, "z.txt", "two\n")
   })
   dieAt(desk, ["read-tree"], "after")
+  // Windows can reuse the exited child's PID during the next push. Make its lock predate this boot.
+  await fs.utimes(path.join(desk, ".git/index.lock"), 1, 1)
   await write(elsewhere, "old.txt", "three\n")
   await write(elsewhere, "z.txt", "three\n")
   git(elsewhere, ["commit", "-qam", "newer incoming files"])
   git(elsewhere, ["push", "-q"])
   git(desk, ["fetch", "-q"])
   await write(desk, "z.txt", "a draft\n")
-  assert.deepEqual(catchUpBehind({ root: desk }).paths, ["z.txt"])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["z.txt"] })
   await commit(desk, "saved.md", "saved\n", "an intervening save")
   await write(desk, "z.txt", "two\n")
   if (progress === "before any write") {
