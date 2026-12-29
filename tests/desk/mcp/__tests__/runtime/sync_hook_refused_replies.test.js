@@ -276,7 +276,7 @@ test("words like a hook's from the remote don't make a Crew save the hook's refu
   const before = remote("rev-parse", "main")
   local(other, "Waiting")
   const result = await publish((cmd, args, opts) => args.includes("push") ? { status: 1, stdout: "", stderr: "refused by hook\n" } : spawnSync(cmd, args, opts))
-  assert.equal(result.unpushed, 1)
+  assert.equal(result.result, "blocked", JSON.stringify(result))
   assert.notEqual(result.reason, "hook_refused")
   assert.equal(readSyncStatus({ root, env }).hook_refusal, undefined)
   assert.equal(remote("rev-parse", "main"), before)
