@@ -290,6 +290,7 @@ test("`files` saved with an `expected_hash` is told the hash to pass next time",
 
 for (const [name, input] of [["an edit", { paths: ["notes/a.md"] }], ["`files`", { files: FULL["`files`"].files }]]) {
   test(`${name} beaten by an ordinary commit in the same checkout is told that its own text is gone from disk`, async () => {
+    let told = false
     for (let nth = 1; nth < 60; nth += STRIDE) {
       const root = await deskHolding({ "notes/a.md": "base\n" })
       await FULL["an edit"].change(root)
@@ -301,8 +302,12 @@ for (const [name, input] of [["an edit", { paths: ["notes/a.md"] }], ["`files`",
       }, () => save(root, input))
       if (!raced || !landed) break
       const said = `after Git call ${nth}: ${JSON.stringify(answer)}`
-      // Written before Desk reads or writes the file, their text is all an edit finds, and `files` writes over it knowingly.
-      if (answer.status === "nothing_to_commit") continue
+      // Written before Desk reads the file, their text is all it finds. Before it has read HEAD, it can't know that another commit put it there.
+      if (answer.status === "nothing_to_commit") {
+        if (told || nth > 8) assert.match(answer.desk_note ?? "", /Another commit changed notes\/a\.md after this save began.*write it again and save/u, said)
+        told ||= answer.desk_note !== undefined
+        continue
+      }
       assert.equal(git(root, ["show", "HEAD:notes/a.md"]), THEIRS.trim(), said)
       assert.equal(answer.status, "commit_failed", said)
       if ((await fs.readFile(path.join(root, "notes/a.md"), "utf8")) === THEIRS) {

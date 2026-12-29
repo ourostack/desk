@@ -538,10 +538,16 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const unknown = unclassified(deskRoot, paths, message, unsaved)
   if (unknown !== null) return unknown
   // Nothing to commit at any of these paths: most often a path that was never actually written.
+  // Another session's commit in this same checkout can also have replaced the caller's text on disk, which would otherwise read as already saved.
+  const settled = (read.against === undefined ? [] : stagedEntries(deskRoot, listing, spawnGit, read.against) ?? []).map((change) => change.path)
+    .filter((file) => !saved.has(file) && !supplied.has(fromDesk(file)) && (changed.length === 0 || ours.has(file))).map(fromDesk)
+  const replaced = settled.length === 0 ? [] : [`Another commit changed ${settled.slice(0, 5).join(", ")}${settled.length > 5 ? ` and ${settled.length - 5} more` : ""} after this save began, and the desk now holds that version. If your text isn't in it, write it again and save.`]
   if (changed.length === 0) {
-    if (unsaved.length === 0) return { status: "nothing_to_commit" }
-    const answer = { status: "nothing_to_commit", unsaved_paths: unsaved, desk_note: UNSAVED_NOTE }
-    if (unchanged.length > 0) answer.unchanged_paths = unchanged
+    const answer = { status: "nothing_to_commit" }
+    if (unsaved.length > 0) answer.unsaved_paths = unsaved
+    const notes = [...replaced, ...(unsaved.length > 0 ? [UNSAVED_NOTE] : [])]
+    if (notes.length > 0) answer.desk_note = notes.join(" ")
+    if (unsaved.length > 0 && unchanged.length > 0) answer.unchanged_paths = unchanged
     return answer
   }
   const changes = everything.filter((change) => change.paths.some((p) => saved.has(p))).map((change) => ({ ...change, paths: change.paths.map(fromDesk) }))
@@ -567,6 +573,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     answer.unsaved_paths = unsaved
     answer.desk_note = `${answer.desk_note} ${UNSAVED_NOTE}`
   }
+  if (replaced.length > 0) answer.desk_note = `${answer.desk_note} ${replaced[0]}`
   if (committed.checkout !== undefined) {
     answer.checkout = committed.checkout
     answer.checkout_note = committed.checkout_note
@@ -728,7 +735,7 @@ function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
     throw Object.assign(new Error("desk_save: Unstage and restore the card, then pass only the moved cards: a task card in `paths` is not a regular file (a link, for example); unstage and restore it, then pass only the moved cards"), { code: "desk_save_a_task_card_in_paths" })
   }
   const cards = savedCards(deskRoot, changes, spawnGit)
-  const committed = commitIndexPaths(deskRoot, own, entries, tidyTrailer(message), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: base })
+  const committed = commitIndexPaths(deskRoot, own, entries, tidyTrailer(message), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: base, acceptSame: true })
   if (!committed.ok && committed.overtaken && !committed.landed) return commitNotMade(overtaken({ root: deskRoot, theirs: committed.theirs, base, now: committed.now, moves: everything, staged: new Map(staged.map((change) => [change.path, change.entry])), spawnGit }))
   if (!committed.ok) return commitNotMade(commitFailure({ root: deskRoot, paths: rels, message: tidyTrailer(message), committed }))
   return { status: "committed", ...cards }
