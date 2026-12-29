@@ -9,7 +9,7 @@ description: Use for any new or resumed engineering work, before invoking brains
 
 Desk owns work identity, authority, durable state and the agreed delivery endpoint. Superpowers owns engineering discovery, planning, implementation and verification. This adapter is the only seam between them: it reads what Desk already recorded, selects one provider entry, and hands over explicit existing paths. It is not a second lifecycle, contract, store or scheduler.
 
-At `start`, resolve the canonical task through `desk:start-task` before selecting a provider. Search live and archived work for the same outcome first; create a new task only when none matches. For an unapproved new outcome, record the actual four-part `intake_proposal` and present all returned `alignment_packet` contents together before asking for agreement. Existing go remains valid. If a raw provider was already loaded, apply this intake and handoff before its next reply without invoking that same skill again.
+At `start`, resolve the canonical task through `desk:start-task` before selecting a provider. Search live and archived work for the same outcome first; create a new task only when none matches. For an unapproved new outcome, record the actual four-part `intake_proposal` and present all returned `alignment_packet` contents together, ending with `Say go and I'll start on <outcome>.` Existing go remains valid. If a raw provider was already loaded, apply this intake and handoff before its next reply without invoking that same skill again.
 
 ## Native intake context
 
