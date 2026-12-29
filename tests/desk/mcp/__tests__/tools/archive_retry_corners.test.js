@@ -442,6 +442,22 @@ test(`#4143: a log put back to ${older ? "a copy that has only some of the publi
   assert.deepEqual(entriesIn(f),older ? ["newest","old entry","other 1","other 2","since"] : ["old entry","other 1","since"])
 })
 
+test("#4143: a published log that is gone from this copy altogether is asked about, and the step puts it back",async () => {
+  // No commit here ever had the log, so Git doesn't miss it.
+  const f = await openTask(), elsewhere = await onBranch(f,{own:true,stop:async () => {}})
+  await update(f,{log:"since"})
+  assert.equal(commitWaitingLogs(f.root),"committed")
+  elsewhere(logs(1))
+  await update(f,{log:"newest"})
+  assert.equal(commitWaitingLogs(f.root),"committed")
+  unlinkSync(at(f,`${source}/log.md`))
+  let step
+  await assert.rejects(retry(f,CANCEL),error => { step = /`git show (\S+)`/u.exec(error.message)[1]; return error.code === LACKS.code })
+  writeFileSync(at(f,`${source}/log.md`),spawnSync("git",["-C",f.root,"show",step],{encoding:"utf8"}).stdout)
+  assert.equal((await follow(f)).status,"archived")
+  assert.deepEqual(entriesIn(f),["newest","other 1","since"])
+})
+
 test("#4143: a published entry corrected in the archived folder is asked about once, and the archive finishes with it",async () => {
   const f = await openTask({log:true})
   await onBranch(f,{own:true})

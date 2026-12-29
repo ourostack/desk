@@ -898,19 +898,20 @@ export async function clearReturnedFolder({ effectiveRoot, deskRoot, srcDir, arc
 export async function askAboutLog({ effectiveRoot, deskRoot, srcDir, archiveDir, folder, spawnGit }) {
   const git = await gitContext(effectiveRoot, spawnGit), log = path.join(folder, "log.md")
   const target = git?.head ? defaultBranchForPublication(git.root, spawnGit) : null
-  if (target === null || !(await present(log))?.isFile()) return
+  if (target === null) return
   const places = [srcDir, archiveDir].map(dir => gitPath(git, path.join(dir, "log.md"))), onto = `refs/remotes/origin/${target}`
   const show = (at, name) => `${runGit(git.root, ["show", `${at}:${name}`], spawnGit).stdout}`
   // A line as it is, and with its links as the archive writes them.
   const moved = text => archivedText({ text, rel: relative(effectiveRoot, path.join(archiveDir, "log.md")), effectiveRoot, srcDir, archiveDir })
   const count = text => text.split(/\r?\n/u).filter(Boolean).reduce((lines, line) => lines.set(line, (lines.get(line) ?? 0) + 1), new Map())
   const shared = places.map(name => show(lastShared(git, onto), name))
-  const known = [await fs.readFile(log, "utf8"), ...shared, ...shared.map(moved)].map(count)
+  // A log that is gone altogether lacks every line.
+  const known = [(await present(log))?.isFile() ? await fs.readFile(log, "utf8") : "", ...shared, ...shared.map(moved)].map(count)
   const lacks = places.map(name => ({ name, made: textMadeFrom({ top: git.root, file: name, onto, spawnGit }) })).map(({ name, made }) => ({ name, made,
     lines: [...count(show(made, name))].filter(([line, times]) => !known.some(lines => [line, moved(line)].some(form => lines.get(form) >= times))).map(([line]) => line) }))
     .filter(({ lines }) => lines.length > 0)
   if (lacks.length === 0) return
-  const source = gitPath(git, srcDir), about = readGit(git.root, ["hash-object", "-w", "--stdin"], spawnGit, JSON.stringify(lacks)).trim()
+  const source = gitPath(git, srcDir), about = readGit(git.root, ["hash-object", "-w", "--stdin"], spawnGit, JSON.stringify([...new Set(lacks.flatMap(({ lines }) => lines))])).trim()
   if (commitAt(git, tookRef(source, "log")) === about) return
   keepRef(git, source, "log", about)
   const [{ name, made, lines }] = lacks
