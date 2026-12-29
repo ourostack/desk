@@ -35,9 +35,9 @@
       "comments": [
         {
           "id": 31,
-          "author": "tide-agents",
+          "author": "robin-example",
           "createdAt": "2026-12-13T09:00:00Z",
-          "body": "Exporter changes are held for every agent: the test that opens each export in a calendar app fails on `main`, so nobody can tell a good change from a bad one. mooring-lane is fixing that test. The hold ends when it passes on `main`, and mooring-lane says so here."
+          "body": "Please hold every exporter change, from every agent, until the test that opens each export in a calendar app passes on `main`. It fails today, so nobody can tell a good change from a bad one. mooring-lane is fixing it and will say here when it passes."
         }
       ]
     }
