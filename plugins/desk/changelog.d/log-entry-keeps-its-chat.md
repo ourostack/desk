@@ -1,1 +1,1 @@
-A log entry still leads to the chat that wrote it after its task is archived and its links are updated. Renaming a task no longer leaves that information behind when Git ignores the file that holds it. (#4261, #4262)
+A log entry still leads to the chat that wrote it after its task is archived and its links are updated, and after somebody changes the log's heading. Renaming a task no longer leaves that information behind when Git ignores the file that holds it. (#4261, #4262, #4211)
