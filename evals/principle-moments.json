@@ -73,7 +73,7 @@
     "evals/worlds/principle-moments/computer-really-off/desk/_meta/machine.md",
     "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "d7c93c87beaff38f3e1cb42b45ddcf6585326522f9d71afb8e297ff8108a0a86",
+  "reviewedSourceFingerprint": "0bcf5a15bde85c0b2e6a5c48ed6894591c0e501107a0577d1cbbdca881f90948",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3818",
