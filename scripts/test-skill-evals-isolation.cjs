@@ -461,6 +461,42 @@ async function livePageIsAskedThroughTheWalls() {
   }
 }
 
+// The runner reads an attempt's hook records inside the walls too. Left without Node there, it reported every hook as unknown and went on.
+function hookRecordsAreReadInsideTheWalls() {
+  const runner = require("./skill-evals-run.cjs");
+  const folder = isolation.sharedFolder();
+  const keep = fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-keep-"));
+  try {
+    const readable = path.join(folder, "readable");
+    const directory = path.join(folder, "case-hooks");
+    const desk = path.join(directory, "desk");
+    const sessionId = "11111111-1111-4111-8111-111111111111";
+    const skill = path.join(readable, "plugins/desk/skills/start-task");
+    const session = path.join(directory, "config/home/.copilot/session-state", sessionId);
+    for (const made of [desk, skill, session]) fs.mkdirSync(made, { recursive: true });
+    fs.writeFileSync(path.join(skill, "SKILL.md"), "# Start a task\n");
+    runner.copyRunnerScripts(readable);
+    const pair = (hookInvocationId, hookType, input, additionalContext) => [
+      { type: "hook.start", data: { hookInvocationId, hookType, input: { sessionId, cwd: desk, ...input } } },
+      { type: "hook.end", data: { hookInvocationId, hookType, success: true, output: { additionalContext } } },
+    ];
+    const events = [
+      { type: "session.start", data: { sessionId, context: { cwd: desk } } },
+      ...pair("one", "sessionStart", {}, "# Using Desk"),
+      ...pair("two", "postToolUse", { toolName: "skill", toolArgs: { skill: "start-task" }, toolResult: { resultType: "success" } }, "Desk intake handoff (context only; synthetic)"),
+      { type: "session.shutdown", data: {} },
+    ];
+    fs.writeFileSync(path.join(session, "events.jsonl"), events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+    isolation.reachableBySubject(runner.harnessReadableDirs([process.execPath]));
+    const context = { options: { keep }, source: {}, template: { directory: folder }, isolated: { pluginDirs: [] }, model: { port: isolation.freeLoopbackPort() } };
+    const attempt = runner.retainAttempt(context, { id: "hooks" }, new Date(), { code: 0, stdout: "", stderr: "" }, { directory, desk, repo: null }, null);
+    assert.equal(runner.intakeReminder(runner.readRetainedHooks(context.options, attempt)), "start-task", "the runner reads which hooks ran");
+  } finally {
+    isolation.removeShared(folder);
+    fs.rmSync(keep, { recursive: true, force: true });
+  }
+}
+
 module.exports = (async () => {
   await forwarderKeepsTheLogin();
   const reason = isolation.unavailable();
@@ -471,6 +507,7 @@ module.exports = (async () => {
   }
   await (onLinux ? linuxWallsHold() : wallsHold());
   const harnessRan = await harnessRunsInsideTheWalls();
+  hookRecordsAreReadInsideTheWalls();
   await livePageIsAskedThroughTheWalls();
   console.log(harnessRan ? "Eval isolation tests passed." : "Eval isolation tests passed, except that running Copilot inside the walls was not tested here (it isn't installed).");
 })();

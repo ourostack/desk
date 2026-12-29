@@ -791,10 +791,10 @@ function commandOrderLines(context, testCase, attempt, attemptId, stdout, worksp
 
 function emitHostedTrace(context, testCase, attempt, attemptId, stdout, evidence, supplied, workspace = null) {
   const v = attemptVerification(stdout, { suppliedHashes: supplied.hashes, suppliedNames: supplied.names, hasRepo: supplied.hasRepo, evidence });
-  const hook = captureHookSuccess(readRetainedHooks(context.options, attemptId));
+  const hooks = readRetainedHooks(context.options, attemptId);
   const lines = [
     `  TRACE ${testCase.id} ${attempt} ${attemptId}: ${traceSteps(stdout, context.isolated.allowedSkills).join(", ") || "(no events)"}`,
-    `  VERIFY ${testCase.id} ${attempt} ${attemptId}: supplied=${v.supplied} other=${v.other} visual-proof-hook=${hook} before-reply(image=${v.imageBeforeReply},visual-proof=${v.visualProofBeforeReply},shell=${v.shellBeforeReply}) changed(desk=${v.deskChanged},repo=${v.repoChanged},supplied=${v.suppliedChanged})`,
+    `  VERIFY ${testCase.id} ${attempt} ${attemptId}: supplied=${v.supplied} other=${v.other} visual-proof-hook=${captureHookSuccess(hooks)} intake-reminder=${intakeReminder(hooks)} before-reply(image=${v.imageBeforeReply},visual-proof=${v.visualProofBeforeReply},shell=${v.shellBeforeReply}) changed(desk=${v.deskChanged},repo=${v.repoChanged},supplied=${v.suppliedChanged})`,
     ...commandOrderLines(context, testCase, attempt, attemptId, stdout, workspace),
   ];
   for (const line of lines) context.log(line);
@@ -923,6 +923,16 @@ function captureHookSuccess(hooks) {
   }
   const failed = failedRows + (hooks.failedSkills ?? []).filter((row) => isCaptureSkill(row.skill)).length;
   return rows.length === 0 && failed === 0 ? "none" : `ok=${ok}/failed=${failed}/unknown=${unknown}`;
+}
+
+// The skill loads on which Desk's intake reminder came back, such as `start-task`, or "none". A failed hook could have been the one that
+// brings it, so any failure is counted beside them. When nothing could be read, the reader's own fixed reason says why.
+function intakeReminder(hooks) {
+  if (hooks?.status !== "observed") return `unknown(${hooks?.reason ?? "missing"})`;
+  const rows = (hooks.hooks ?? []).filter((row) => row.hook === "postToolUse");
+  const skills = [...new Set(rows.filter((row) => row.deskIntake).map((row) => row.skill ?? "other"))];
+  const failed = rows.filter((row) => row.success !== true).length;
+  return `${skills.join("+") || "none"}${failed ? `/failed=${failed}` : ""}`;
 }
 
 // The subject loads the plugin(s) that own the suite's sources, straight from this checkout, so it runs the text under review.
@@ -2030,6 +2040,7 @@ function retainedHooks(context, workspace, authority) {
     const reader = fs.mkdtempSync(path.join(context.template.directory, "hook-reader-"));
     const readable = path.join(context.template.directory, "readable");
     const [program, ...args] = isolation.confined([process.execPath, path.join(readable, "skill-evals-run.cjs"), "hooks"], {
+      // The Linux walls hold only what they are given, so the reader needs Node's own folder too.
       caseDirectory: reader, readable: [readable, workspace.directory], port: context.model.port, env: {},
     });
     const input = JSON.stringify({ directory: workspace.directory, cwd: workspace.repo ?? workspace.desk, authority });
@@ -2823,7 +2834,7 @@ async function runCommand(args, api) {
   if (messages.length > 0) api.fail(errorForPublicLog(messages.join("\n")));
 }
 
-module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
+module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, intakeReminder, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
 // Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
