@@ -453,12 +453,12 @@ async function movedFrom(git, { source, effectiveRoot, srcDir, archiveDir }) {
 /**
  * Whether the archived folder is the task that the last commit still has at its old place: `task` is "same", "different" or "unknown" when nothing
  * tells. `asked` is what `keepRef` keeps once somebody was asked about them.
- * Beside Desk's trace of an archive that never finished it is the same task when the card at the old place is still the one that archive began with, by
- * its exact date, or without one by its words with its title or its log, unless the old folder has been gone from Git in between: then
- * somebody finished that archive by hand, and can have used the name again. Any other card there can be a corrected one or another task's, so somebody
- * is asked.
- * It is also the same when the old folder is gone from the disk and the archived one has every file of it exactly as
- * committed, for nothing can be lost then, or when the archived card was saved out of that folder.
+ * Beside Desk's trace of an archive that never finished it is the same task when the card at the old place is still the one that archive began with: the
+ * same but for a corrected date, or with the same exact date, or without one with the same words and its title or its log. That trace doesn't count once
+ * the old folder has been gone from Git: then somebody finished that archive by hand, and can have used the name again. Any other card there can be
+ * another task's, so somebody is asked.
+ * It is also the same when the old folder is gone from the disk and the archived one has every file of it exactly as committed, for nothing can be lost
+ * then, or when the archived card was saved out of that folder.
  * Otherwise the date tells. Desk stamps a card's `created` to the second, and an archive never changes it. An older card can have only the day, which two
  * tasks can share, as they can share every word.
  */
@@ -495,7 +495,9 @@ async function archivedTask(git, srcDir, archiveDir) {
   const itsCard = commit => {
     const text = textAt(commit, "task.md")
     if (text === undefined || texts[0] === undefined) return false
-    if (text === texts[0]) return true
+    // Nothing but the date differs on a card somebody corrected. A second task's card has its own time of the last update too.
+    const [then, here] = [text, texts[0]].map(card => card.replace(/^created:.*$/mu, ""))
+    if (then === here) return true
     if (created(text) !== was || exact(was)) return created(text) === was
     return body(text) === body(texts[0]) && (body(text) !== "" || title(text) === title(texts[0]) || keptLog(commit))
   }
