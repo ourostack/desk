@@ -834,6 +834,9 @@ const commitOwnLog = async (root) => {
   git(root, "commit", "-qm", "Own log")
 }
 const taskMoves = (root) => git(root, "mv", "track/outcome/task.md", "track/result/task.md")
+const kept = (main, mine, place, entries) => {
+  for (const words of entries) for (const text of [main(place), readFileSync(path.join(mine, place), "utf8")]) assert.equal(count(text, words), 1, `${words}:\n${text}`)
+}
 for (const [what, also] of [["the task's log on main", ""], ["the task's log on main, which it already holds", entry(1, "Their entry")]]) test(`a log this branch committed where a task moves is joined with ${what}`, async () => {
   const { mine, theirs, main } = await fixture({ log: null })
   await theirs(LOG, () => HEADER + entry(1, "Their entry"))
@@ -1297,6 +1300,44 @@ test("a joined log is still named once when main outruns the push", async () => 
   for (const words of [/Their entry/gu, /Own entry/gu]) assert.equal(main(OTHER).match(words).length, 1)
 })
 
+// The old log grows on main while the save is being pushed, once Desk has joined it with the one at the new place.
+for (const [what, setUp, move, words] of [
+  ["committed here", async ({ mine, theirs }) => {
+    await theirs(LOG, () => HEADER + entry(1, "Their entry"))
+    await commitOwnLog(mine)
+  }, taskMoves, ["Their entry", "Own entry"]],
+  ["new on main", async ({ theirs }) => {
+    await theirs(LOG, () => HEADER + entry(1, "Seed entry") + entry(2, "Their entry"))
+    await theirs(OTHER, () => HEADER.replace("outcome", "result") + entry(2, "Their result entry"))
+  }, (mine) => git(mine, "mv", "track/outcome", "track/result"), ["Seed entry", "Their entry", "Their result entry"]],
+]) for (const lands of [true, false]) test(`every entry is kept once when the old log grows on main during ${lands ? "the push" : "a refused push"} and the log at the new place is ${what}`, async () => {
+  const desk = await fixture(what === "new on main" ? {} : { log: null })
+  const { mine, other, main } = desk
+  await setUp(desk)
+  move(mine)
+  let raced = false
+  const spawnGit = (command, args, options) => {
+    if (!args.includes("push")) return spawnSync(command, args, options)
+    if (!raced) {
+      raced = true
+      appendFileSync(path.join(other, LOG), entry(3, "Their later entry"))
+      git(other, "commit", "-qam", "Another session")
+      git(other, "push", "-q", "origin", "main")
+    }
+    return lands ? spawnSync(command, args, options) : { status: 1, stdout: "", stderr: "no" }
+  }
+  let answer = await saveFolder(mine, ["track"], { spawnGit })
+  assert.equal(raced, true)
+  if (lands) assert.equal(answer.merge_note.split("track/outcome/log.md").length, 2, answer.merge_note)
+  else {
+    assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+    answer = await saveFolder(mine, ["track"])
+  }
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  kept(main, mine, OTHER, [...words, "Their later entry"])
+  assert.throws(() => main(LOG))
+})
+
 test("the note on a joined log claims nothing of this branch's for text it took in from main", async () => {
   const { mine, theirs, main } = await fixture({ log: null })
   await theirs(OTHER, () => HEADER + entry(1, "Their first entry"))
@@ -1374,9 +1415,22 @@ for (const [what, there, edits] of [["", "result"], [" and this session added to
   assert.throws(() => main(LOG))
 })
 
-const kept = (main, mine, place, entries) => {
-  for (const words of entries) for (const text of [main(place), readFileSync(path.join(mine, place), "utf8")]) assert.equal(count(text, words), 1, `${words}:\n${text}`)
-}
+const QUOTED = `${FENCE}\n# Log: track/other\n\nAppend-only.\n${FENCE}`
+for (const [what, their, own, at = 3] of [
+  ["both sessions quote", `They saw:\n\n${QUOTED}`, `I saw this title:\n\n${QUOTED}`],
+  ["only this session quotes", "Their entry", `I saw this title:\n\n${QUOTED}`],
+  ["both sessions start an entry at the same minute with", "# Log: track/other\n\nTheirs", "# Log: track/other\n\nMine", 2],
+  ["this session quotes twice", "Their entry", `I saw this title:\n\n${QUOTED}\n\nAnd again:\n\n${QUOTED}`],
+]) for (const log of [undefined, null]) test(`log entries stay exactly as written when ${what} another log's title${log === null ? " and each starts the log" : ""}`, async () => {
+  const { mine, theirs, main } = await fixture({ log })
+  await theirs(LOG, (text) => (text || HEADER) + entry(2, their))
+  const before = log === null ? HEADER : await fs.readFile(path.join(mine, LOG), "utf8")
+  await fs.writeFile(path.join(mine, LOG), before + entry(at, own))
+  const answer = await saveFolder(mine, ["track"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  for (const words of [entry(2, their), entry(at, own)]) assert.equal(count(main(LOG), words), 1, main(LOG))
+  assert.equal(await fs.readFile(path.join(mine, LOG), "utf8"), main(LOG))
+})
 
 // Git lists files in the order of their text, so each case runs with several texts.
 for (const slug of ["result", "early"]) for (const at of [1, 2, 3, 4]) test(`two logs that are both new on main are both kept when a task moves by hand to ${slug} (${at})`, async () => {

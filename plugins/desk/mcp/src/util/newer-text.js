@@ -454,8 +454,8 @@ function joinEdits({ base, main, mine, git, scratch, join = joinPlace }) {
   return repeatsField(text) && !repeatsField(mine) ? { clash: { main, mine } } : { text }
 }
 
-// Desk dates every entry, so a `## ` line quoted inside one doesn't start another. Two logs joined in one file each have their title.
-const entriesOf = (text) => text.split(/^(?=## \d{4}-\d\d-\d\d|# Log: )/mu).filter((part) => part.trim() !== "")
+// Desk dates every entry, so a `## ` line quoted inside one doesn't start another.
+const entriesOf = (text) => text.split(/^(?=## \d{4}-\d\d-\d\d)/mu).filter((part) => part.trim() !== "")
 // Only these: in latin1, `trim` would also take the last byte of a letter such as "à".
 const bare = (text) => text.replace(/^[\r\n]+|[\r\n]+$/gu, "")
 
@@ -463,7 +463,7 @@ const bare = (text) => text.replace(/^[\r\n]+|[\r\n]+$/gu, "")
 function withShared(base, main, mine) {
   const times = (text, part) => `\n${text}`.replaceAll("\n", "\n\n").split(part.replaceAll("\n", "\n\n")).length - 1
   const met = new Map()
-  const shared = entriesOf(main).map((part) => `\n${bare(part)}\n`).filter((part) => {
+  const shared = entriesOf(main).flatMap((part) => part.split(/^(?=# Log: )/mu)).map((part) => `\n${bare(part)}\n`).filter((part) => {
     met.set(part, (met.get(part) ?? 0) + 1)
     return met.get(part) > times(base, part) && met.get(part) <= times(mine, part)
   })
@@ -485,9 +485,23 @@ function joinLog(sides) {
   }
   // What main has gained from here already, as often as it has it, isn't added again.
   const gained = entriesOf(main).map(bare)
-  const take = (part) => gained.includes(bare(part)) && gained.splice(gained.indexOf(bare(part)), 1)
-  entriesOf(base).forEach(take)
-  return { text: added.filter((part) => !take(part)).reduce((all, part) => `${bare(all)}\n\n${withNewline(part.replace(/^[\r\n]+/u, ""))}`, text) }
+  // Gives what is left of `part` to add. Two logs joined before have the second one's title under the first one's last entry: that entry
+  // counts as met without the title, and the title stays. An entry can also quote such a line, so only words
+  // main has are ever left out, and never a heading alone.
+  const left = (part) => {
+    const text = bare(part)
+    const titles = base === "" ? [...text.matchAll(/\n\n(?=# Log: )/gu)].map(({ index }) => index).filter((end) => text.slice(0, end).includes("\n")) : []
+    for (const end of [text.length, ...titles.reverse()]) {
+      const said = text.slice(0, end)
+      const at = gained.findIndex((entry) => entry === said || (base === "" && entry.startsWith(`${said}\n\n# Log: `)))
+      if (at === -1) continue
+      gained[at] = gained[at].slice(said.length + 2)
+      return text.slice(end + 2)
+    }
+    return part
+  }
+  entriesOf(base).forEach(left)
+  return { text: added.map(left).filter((part) => part !== "").reduce((all, part) => `${bare(all)}\n\n${withNewline(part.replace(/^[\r\n]+/u, ""))}`, text) }
 }
 
 /** Where the staged change moves files, as Git pairs them by their text: a map of old path to new path. */
@@ -603,14 +617,15 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
       const base = found.includes(file) ? null : (from === "" ? head : filesAt(spawnGit, top, from, [file])?.get(file)) ?? null
       const lost = from !== "" && mine && !rewritten.has(keyOf(top, file)) && wasPutBack({ git, head, made: base, mine: here.get(target) })
       if (main.sha === base?.sha && !lost && !holdsOwnText(git, file)) continue
-      if (!mine && !base) {
-        // New on main, and never here to remove: it stays with its folder, or goes where its task's card goes.
+      if (!mine && (!base || from !== "")) {
+        // New on main, and never here to remove: it stays with its folder, or goes where its task's card goes. With a `base`, Desk took it in
+        // from here before: where the log at the new place then got its entries, only what main has added since is joined there.
         const folder = `${path.posix.dirname(file)}/`
         const cardLeft = full.includes(`${folder}task.md`) && !entries.has(`${folder}task.md`)
         const stays = [...entries.keys()].some((name) => name.startsWith(folder)) || (found.includes(file) && !cardLeft)
         const card = moved.get(`${folder}task.md`)
         const home = stays ? file : card && path.posix.join(path.posix.dirname(card), path.posix.basename(file))
-        if (home && asked(home)) {
+        if (home && asked(home) && !(base && home === file)) {
           const had = filesAt(spawnGit, top, "HEAD", [home])?.get(home)
           if (home !== file && !waiting.has(file)) {
             waiting.add(file)
@@ -628,13 +643,13 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
             continue
           }
           mine = next.get(home) ?? here.get(home)
-          if (!mine) {
+          if (!mine && !base) {
             next.set(home, main)
             continue
           }
           // There is a log at the new place too, so the two are joined.
-          target = home
-          bring = { home, file, had }
+          target = mine && home
+          bring = mine && { home, file, had }
         }
       }
       const clash = { file, target: target ?? file, known: Boolean(head), main: "", mine: "" }
