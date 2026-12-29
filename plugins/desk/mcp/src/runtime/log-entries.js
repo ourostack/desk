@@ -12,6 +12,7 @@ import * as path from "node:path"
 import { detailsAndPath } from "../util/cas-commit.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { textMadeFrom } from "../util/newer-text.js"
+import { rewriteForMove } from "../util/archive-links.js"
 import { archiveWrites } from "../util/capture-record.js"
 import { resolveDeskStateDir } from "./last-start.js"
 
@@ -584,7 +585,7 @@ function otherTextIn(checkout, place, spawnGit, staged) {
   if (versions[0] === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
   // Until a stopped archive is finished, an entry from before the move is still recorded where the log was.
   if (!addsOtherText(versions, text, own(file, archivedFrom(checkout.top, file)))) return false
-  if (archivedLogs(checkout.top, file, versions[0] !== null, spawnGit).some(({ was, wrote }) => !addsOtherText([wrote], text, own(file, was)))) return false
+  if (archivedLogs(checkout.top, file, textIn(checkout.top, "HEAD", file, spawnGit, { sure: true }) !== null, spawnGit).some(({ was, wrote }) => !addsOtherText([wrote], text, own(file, was)))) return false
   // A log an earlier step moved without committing is compared with the one it was.
   const from = versions[0] === null ? movedFrom(checkout.top, file, records.map((record) => spell(record.path)), spawnGit) : []
   return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit, { sure: true }), text, own(file, was)))
@@ -680,6 +681,18 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
 /** The text of `entry` (`{ mode, sha }`, or null for no log) as a checkout would write it at `file`, or null when Git could not read it. */
 export function logText(git, file, entry) {
   return entry === null ? "" : git(["cat-file", "--filters", `--path=${file}`, entry.sha])
+}
+
+/**
+ * The version `from` of an archived log at its old place, whose text is `base`, with its links as the archive updated them, as `{ from, base }`. The same
+ * version when the file here doesn't have them so. With the old links the log would come back from the default branch with its text in it twice (#4143).
+ */
+export function relinkedLog(git, { path: file, before, disk }, from, base) {
+  const text = rewriteForMove({ text: Buffer.from(base, "latin1").toString("utf8"), filePath: file, sourcePrefix: path.posix.dirname(before), destinationPrefix: path.posix.dirname(file) }).text
+  const moved = Buffer.from(text, "utf8").toString("latin1"), here = new Set(lf(disk).split("\n"))
+  if (moved === base || lf(moved).split("\n").some((line) => !here.has(line))) return { from, base }
+  const sha = git(["hash-object", "-w", "--stdin", "--path", file], moved)?.trim()
+  return { from: { ...from, sha }, base: sha ? moved : null }
 }
 
 /** The logs at `paths` in the commit `head` (`""` for an unborn branch), as a map of path to `{ mode, sha }`. Null when Git could not say. */

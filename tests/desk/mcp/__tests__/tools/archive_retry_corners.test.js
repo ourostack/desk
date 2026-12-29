@@ -96,7 +96,9 @@ test("#4143: an archive finished elsewhere and changed there again comes in whol
 
 test("#4143: a list of finished files keeps its place when a joined file is met again",async () => {
   const f = await withFiles({"a.md":"one\n","b.md":"one\n"}), elsewhere = await onBranch(f)
-  for (const name of ["a.md","b.md"]) { put(f,name,text => `mine\n${text}`); await saveHere(f,name) }
+  for (const name of ["a.md","b.md"]) { put(f,name,text => `mine\n${text}`); git(f.root,"add","--",`${destination}/${name}`) }
+  // Committed here only, so the default branch doesn't have it.
+  git(f.root,"commit","-qm","mine","--",`${destination}/a.md`,`${destination}/b.md`)
   elsewhere(other => { movesIt(other); for (const name of ["a.md","b.md"]) appendFileSync(path.join(other,destination,name),"theirs\n") })
   await cut(f,cutOff(updates("/main-done")))
   assertFinished(f,await follow(f))
@@ -304,6 +306,39 @@ test("#4143: nothing is published when Git can't read what the default branch ha
   assert.equal(onMain(f,companion).status,128)
   assertFinished(f,await follow(f))
   assert.equal(onMain(f,companion).stdout,"companion\ntheirs\n")
+})
+
+const linked = "\n[Peer](../peer.md)\n", relinked = "\n[Peer](../../peer.md)\n"
+async function linkedLog(mode) {
+  const f = await openTask({log:true})
+  appendFileSync(at(f,`${source}/log.md`),linked)
+  git(f.root,"commit","-qam","a link in the log")
+  return {f,elsewhere:await elsewhereOn(f,mode)}
+}
+const hasOnce = (f,text,...once) => {
+  assert.ok(text.includes(relinked) && !text.includes(linked),text)
+  for (const part of ["old entry",...once]) assert.equal(text.split(part).length,2,text)
+}
+for (const mode of ["main","feature","own"]) for (const cleaned of [false,true])
+test(`#4143: a log with a link, written to after the archive stopped, is archived with everything in it once on ${mode}${cleaned ? ", also after Git cleaned up" : ""}`,async () => {
+  const {f} = await linkedLog(mode)
+  await update(f,{log:"since"})
+  // What only Desk's record names is nothing Git keeps.
+  if (cleaned) git(f.root,"gc","-q","--prune=now")
+  assert.equal((await follow(f)).status,"archived")
+  hasOnce(f,onMain(f,log).stdout,"since")
+  assert.equal(git(f.root,"status","--porcelain"),"")
+})
+
+test("#4143: Desk's entry waits when Git can't store the log with its new links",async () => {
+  const {f} = await linkedLog("feature")
+  await update(f,{log:"since"})
+  let stopped = 0
+  const result = await retry(f,{...CANCEL,spawnGit:failing(args => args.includes("hash-object") && args.at(-2) === "--path" && args.at(-3) === "--stdin" && (stopped += 1))})
+  assert.ok(stopped > 0)
+  assert.equal(result.status,"archive_pending")
+  assert.equal((await follow(f)).status,"archived")
+  hasOnce(f,onMain(f,log).stdout,"since")
 })
 
 test("#4143: a log with an entry only it has is saved first, also when Desk's own entries are in it",async () => {

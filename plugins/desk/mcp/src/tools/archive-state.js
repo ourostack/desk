@@ -450,10 +450,12 @@ async function movedFrom(git, { source, effectiveRoot, srcDir, archiveDir }) {
   return nearest
 }
 /**
- * Whether the archived folder is the task that the last commit still has at its old place: `task` is "same", "different", "unknown" when nothing
- * tells, or "undated" when nothing does because a card is gone or can't be read. `asked` is what `keepRef` keeps once somebody was asked about them.
- * Beside Desk's trace of an archive that never finished it is the same task, whatever somebody has written on its card since, unless the old folder has
- * been gone from Git in between: then somebody finished that archive by hand, and can have used the name again.
+ * Whether the archived folder is the task that the last commit still has at its old place: `task` is "same", "different" or "unknown" when nothing
+ * tells. `asked` is what `keepRef` keeps once somebody was asked about them.
+ * Beside Desk's trace of an archive that never finished it is the same task when the card at the old place is still the one that archive began with, by
+ * its date or by its words, unless the old folder has been gone from Git in between: then somebody finished that archive by hand, and can have used the
+ * name again. Any other card there can be a corrected one or another task's, so somebody is asked.
+ * It is also the same when the old folder is gone from the disk and the archived one has every file of it exactly as committed: nothing can be lost then.
  * Otherwise the date tells. Desk stamps a card's `created` to the second, and an archive never changes it. An older card can have only the day, which two
  * tasks can share, as they can share every word.
  */
@@ -474,9 +476,25 @@ async function archivedTask(git, srcDir, archiveDir) {
   const goneAt = commit => headEntries({ ...git, head: commit }, srcDir).length === 0
   const stood = commit => commit !== "" && isAncestor(git, commit, git.head) && !goneAt(commit) &&
     !new Set(readGit(git.root, ["log", "--format=%H", "--full-history", "--diff-filter=D", `${commit}..${git.head}`, "--", source], git.spawnGit).split("\n").filter(Boolean)).values().some(goneAt)
+  const field = (text, name) => new RegExp(`^${name}:.*$`, "mu").exec(text)?.[0], bare = text => text.replace(/^(?:created|updated):.*\r?\n/gmu, "")
+  const itsCard = commit => {
+    const [first] = headEntries({ ...git, head: commit }, path.join(srcDir, "task.md")), text = first && `${blobBytes(git, first.sha)}`
+    if (text === texts[0]) return true
+    if (text === undefined || texts[0] === undefined) return false
+    return bare(text) === bare(texts[0]) || (created(text) === was && (exact(was) || field(text, "title") === field(texts[0], "title")))
+  }
   const exact = value => /T\d\d:\d\d:\d\d/u.test(value) && !/T00:00:00(?:\.0+)?Z?$/u.test(value)
-  const task = began.some(stood) ? "same" : known && old !== archived ? "different" : was === null || now === null ? "undated" : known && exact(was) && exact(now) ? "same" : "unknown"
-  return { task, asked: async () => {
+  const traces = began.filter(stood)
+  const wholeHere = async () => {
+    if (await present(srcDir)) return false
+    for (const entry of headEntries(git, srcDir)) {
+      const file = path.join(archiveDir, entry.path.slice(source.length + 1)), stat = await present(file), kind = stat?.isSymbolicLink() ? "link" : "file"
+      if (!stat || (kind === "file" && !stat.isFile()) || blobHash(git, path.join(srcDir, path.relative(archiveDir, file)), await readPayload(file, kind), entry.mode) !== entry.sha) return false
+    }
+    return true
+  }
+  const task = traces.some(itsCard) ? "same" : traces.length ? "unknown" : known && old !== archived ? "different" : known && exact(was) && exact(now) ? "same" : "unknown"
+  return { task: task === "unknown" && await wholeHere() ? "same" : task, asked: async () => {
     const live = path.join(srcDir, "task.md"), here = (await present(live))?.isFile() ? await fs.readFile(live, "utf8") : texts[0]
     return readGit(git.root, ["hash-object", "-w", "--stdin"], git.spawnGit, [here, texts[1]].join("\0").replaceAll("\r\n", "\n")).trim()
   } }
@@ -529,7 +547,7 @@ export async function takeInOldFolder({ effectiveRoot, deskRoot, srcDir, archive
   const { task, asked } = await archivedTask(git, srcDir, archiveDir), [here, there] = [srcDir, archiveDir].map(folder => JSON.stringify(relative(deskRoot, folder)))
   if (task === "different")
     throw Object.assign(new Error(`task_archive: Copy ${here} back from the last commit under another name, save both paths with desk_save, then archive it under that name: its folder is gone from the disk, and ${there} holds a different task; nothing was changed`), { code: "task_archive_archive_holds_a_different_task" })
-  if (task === "unknown" && commitAt(git, tookRef(source, "asked")) !== await asked()) {
+  if (task !== "same" && commitAt(git, tookRef(source, "asked")) !== await asked()) {
     keepRef(git, source, "asked", await asked())
     throw Object.assign(new Error(`task_archive: Check whether ${here} in the last commit and ${there} hold the same task: their cards can't show it, and ${here} is gone from the disk. If they do, an earlier archive stopped halfway: run it again, and it is finished. If they don't, copy ${here} back from the last commit under another name, save both paths with desk_save, then archive it under that name; nothing was changed`), { code: "task_archive_archive_may_hold_a_different_task" })
   }
@@ -545,7 +563,7 @@ export async function takeInOldFolder({ effectiveRoot, deskRoot, srcDir, archive
     if (first.size === 0) continue
     // What an earlier retry had begun to take in comes first: half of it may be here.
     // A save made since can have brought either side up to it.
-    const begun = begunCommits(git, source).filter(({ commit }) => isAncestor(git, commit, tip)).sort((a, b) => isAncestor(git, a.commit, b.commit) ? -1 : 1)
+    const begun = begunCommits(git, source).filter(({ commit }) => isAncestor(git, commit, tip)).sort((a, b) => isAncestor(git, b.commit, a.commit) - isAncestor(git, a.commit, b.commit))
     const [nextRef, doneRef] = ["next", "done"].map(part => tookRef(source, `${side}-${part}`))
     for (const to of new Set([...begun.map(({ commit }) => commit), tip])) {
       const last = tookCommits(git, source).filter(commit => isAncestor(git, commit, to) && isAncestor(git, from, commit))
@@ -610,7 +628,10 @@ async function knowLog(git, { record, took, onto, archiveDir }) {
   const sha = cleanHash(git, file, await fs.readFile(file)), there = [git.head, onto].filter(Boolean).flatMap(head => headEntries({ ...git, head }, file))
   if (wrote.includes(sha)) return
   const entries = blob => `${blobBytes(git, blob)}`.split(/^(?=## \d{4}-\d\d-\d\d)/mu).map(entry => entry.trim())
-  const here = entries(sha), known = new Set([...wrote, ...there.map(entry => entry.sha)].flatMap(entries))
+  // Nothing in Git refers to what only the record names, so Git may have cleaned it up.
+  const kept = wrote.filter(blob => runGit(git.root, ["cat-file", "-e", blob], git.spawnGit).status === 0)
+  if (kept.at(-1) !== wrote.at(-1)) return
+  const here = entries(sha), known = new Set([...kept, ...there.map(entry => entry.sha)].flatMap(entries))
   if (here.every(entry => known.has(entry)) && entries(wrote.at(-1)).every(entry => here.includes(entry)))
     keepLines(git, record, took, key, [`${gitMode({ kind: "file", mode: Number(stat.mode & 0o777n) }, there[0], git)} ${sha}\t${key}`])
 }

@@ -19,7 +19,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEn
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { takeInLog } from "../util/newer-text.js"
 import { recordToolCommit } from "../util/tool-commits.js"
-import { archivedFrom, checkoutOf, compareLog, entriesAt, logGit, logHoldReceipts, logText, readLogRecords, readWaitingLogs, recordsOf, writeLogBlob } from "./log-entries.js"
+import { archivedFrom, checkoutOf, compareLog, entriesAt, logGit, logHoldReceipts, logText, readLogRecords, readWaitingLogs, recordsOf, relinkedLog, writeLogBlob } from "./log-entries.js"
 
 const APPEND_QUIET_MS = 5000
 const APPEND_MAX_WAIT_MS = 30_000
@@ -108,8 +108,9 @@ function planLog(git, log, indexed, hold) {
 // doesn't have goes out whole, as this branch has committed it.
 function publishedLog(git, log, commit) {
   const there = entriesAt(git, commit, [log.path, ...(log.before === null ? [] : [log.before])])
-  const from = there?.get(log.path) ?? there?.get(log.before) ?? log.inHead
-  const base = there === null || (from !== null && !plainFile(from.mode)) ? null : logText(git, log.path, from)
+  let from = there?.get(log.path) ?? there?.get(log.before) ?? log.inHead
+  let base = there === null || (from !== null && !plainFile(from.mode)) ? null : logText(git, log.path, from)
+  if (base !== null && log.before !== null && !there.has(log.path)) ({ from, base } = relinkedLog(git, log, from, base))
   if (base === null) return undefined
   // Another worker may have published some of them since they were listed.
   const { missing } = compareLog(base, log.disk, log.missing)

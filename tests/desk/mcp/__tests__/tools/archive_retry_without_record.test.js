@@ -184,6 +184,34 @@ test(`#4239: a date somebody corrects on the card, here or there, doesn't make i
   }
 })
 
+for (const finished of [true,false])
+test(`#4239: a second task of the name is asked about when ${finished ? "one commit also finished the first one's archive" : "only that one was saved"}`,async () => {
+  for (const mode of ["main","feature"]) {
+    const f = await openTask({log:true})
+    await elsewhereOn(f,mode)
+    mkdirSync(f.source)
+    writeFileSync(at(f,`${source}/task.md`),"---\nschema_version: 1\ntitle: A second one\nstatus: done\ncreated: '2026-01-05T09:00:00Z'\nupdated: '2026-01-05T09:00:00Z'\n---\n")
+    writeFileSync(at(f,`${source}/companion.txt`),"the second one's\n")
+    git(f.root,"add","-A",...(finished ? [] : ["--",source]))
+    git(f.root,"commit","-qm","second task",...(finished ? [] : ["--",source]))
+    const first = read(f,companion)
+    await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
+    assert.equal(read(f,companion),first)
+    assert.equal(read(f,`${source}/companion.txt`),"the second one's\n")
+  }
+})
+
+test("#4239: an archived folder without a card is asked about before anything is written there",async () => {
+  const f = await openTask({log:true})
+  mkdirSync(f.destination,{recursive:true})
+  writeFileSync(at(f,companion),"somebody's\n")
+  git(f.root,"add","-A"); git(f.root,"commit","-qm","a folder without a card")
+  await removeTree(f.source)
+  await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
+  assert.equal(read(f,companion),"somebody's\n")
+  assert.equal(existsSync(at(f,card)),false)
+})
+
 for (const gone of [false,true])
 test(`#4239: an old record doesn't let a new task of the name into the archive somebody finished by hand${gone ? ", with its folder gone" : ""}`,async () => {
   const f = await openTask({log:true})

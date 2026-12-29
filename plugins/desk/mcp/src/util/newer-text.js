@@ -477,8 +477,9 @@ function joinLog(sides) {
   if (!mine.startsWith(base)) return joinEdits({ ...sides, base: withShared(base, main, mine) })
   const added = entriesOf(mine.slice(base.length))
   let text = main
-  const isEntry = (part) => part.startsWith("## ")
-  if (base === "" && added.length > 0 && !isEntry(added[0])) {
+  const isEntry = (part) => part.startsWith("## "), titles = [mine, main].map((side) => /^# Log: .*/u.exec(side)?.[0])
+  // Logs of two tasks, such as a renamed one's and another at its new place, each keep their heading.
+  if (base === "" && added.length > 0 && !isEntry(added[0]) && (titles.includes(undefined) || titles[0] === titles[1])) {
     // Both sides began the log, so it gets one heading: main's, with the lines only this one has.
     const theirs = entriesOf(main), here = added.shift(), heading = theirs.length > 0 && !isEntry(theirs[0]) ? theirs.shift() : ""
     const held = linesIn(heading), whole = holdsAll(here, heading) ? here : `${bare(heading)}\n${linesOf(here).filter((line) => !held.has(line)).join("\n")}`
