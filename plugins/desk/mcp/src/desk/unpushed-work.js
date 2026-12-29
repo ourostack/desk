@@ -277,6 +277,23 @@ export async function unpushedWork(cards, { env = process.env, budgetMs = BUDGET
 
 const count = (commits) => `${commits} commit${commits === 1 ? "" : "s"}`
 
+/** `task_update`'s part of the answer: nothing when every commit is on a remote. */
+export function unpushedAnswer(found) {
+  if (found.length === 0) return {}
+  const free = found.some((entry) => entry.push_command !== undefined)
+  const held = found.some((entry) => entry.held !== undefined)
+  const open = found.some((entry) => entry.held === undefined && entry.push_command === undefined)
+  return {
+    unpushed_commits: found.map(({ card, ...entry }) => entry),
+    unpushed_note: [
+      "These commits are on this machine only.",
+      ...(free ? ["Run each `push_command` now. A pull request that has to wait doesn't hold up the push."] : []),
+      ...(held ? ["Where `held` quotes the card, leave those here if that line says not to push."] : []),
+      ...(open ? ["Where there is no command, Desk can't tell which repository takes the branch: push to the one its pull request will come from."] : []),
+    ].join(" "),
+  }
+}
+
 function nextFor({ held, push_command: command }) {
   if (held !== undefined) return `Leave it here if this line of the card says not to push: "${held}"`
   return command === undefined ? "Desk can't tell which repository takes it: push to the one its pull request will come from." : `Push: \`${command}\``

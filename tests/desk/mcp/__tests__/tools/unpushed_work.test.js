@@ -6,8 +6,8 @@ import { execFileSync } from "node:child_process"
 import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
-import { task_create } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { pushHold, unpushedLines, unpushedWork } from "../../../../../plugins/desk/mcp/src/desk/unpushed-work.js"
+import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { pushHold, unpushedAnswer, unpushedLines, unpushedWork } from "../../../../../plugins/desk/mcp/src/desk/unpushed-work.js"
 import { shellQuote } from "../../../../../plugins/desk/mcp/src/desk/resources.js"
 import { bootOnce, unpushedLastWait } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
@@ -393,4 +393,27 @@ test("a remote reached over SSH is read with the ssh the repository or the envir
   assert.equal(await run({ GIT_SSH_COMMAND: `${shellQuote(script)} -F env` }), 1)
   const calls = readFileSync(log, "utf8")
   for (const part of ["-o BatchMode=yes", "-F own -o BatchMode=yes", "-F env -o BatchMode=yes"]) assert.ok(calls.includes(part), `${part} in ${calls}`)
+})
+
+test("task_update says it for an open card on every call, until the commits are on a remote", async () => {
+  const { dir } = clone()
+  const root = await mkTempDeskRoot()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "fix", title: "Fix it", body: body([dir]), repos: [] } })
+  const update = (input = {}) => task_update({ deskRoot: root, input: { track: "t", slug: "fix", note: "waiting for a read", ...input } })
+  for (let call = 0; call < 2; call += 1) {
+    const answer = await update()
+    assert.deepEqual(answer.unpushed_commits.map(({ worktree, commits }) => [worktree, commits]), [[dir, 1]])
+    assert.match(answer.unpushed_note, /on this machine only\. Run each `push_command` now/u)
+  }
+  git(dir, "push", "-q", "origin", "HEAD")
+  assert.equal((await update()).unpushed_commits, undefined)
+})
+
+test("task_update's note fits what it found", () => {
+  const entry = { card: "t/fix", worktree: "/w", branch: "b", commits: 1 }
+  assert.deepEqual(unpushedAnswer([]), {})
+  const held = unpushedAnswer([{ ...entry, held: "Do not push." }])
+  assert.deepEqual(held.unpushed_commits, [{ worktree: "/w", branch: "b", commits: 1, held: "Do not push." }])
+  assert.match(held.unpushed_note, /leave those here if that line says not to push\.$/u)
+  assert.match(unpushedAnswer([entry]).unpushed_note, /only\. Where there is no command/u)
 })
