@@ -66,7 +66,10 @@ async function desk() {
 }
 
 const work = (root, extra = {}) => runPushWorker({ root, debounceMs: 0, quietMs: 0, maxWaitMs: 0, retryDelaysMs: [], clock: { sleep: async () => {} }, fileProblem() {}, stderr: { write() {} }, ...extra })
-const receipt = (root) => deskPushReceipt({ root, schedulePush: () => "pending", note: "Pushing." })
+// The reply gives Git 1.5 seconds and then says "unknown", which a busy Windows machine can need for one read. That limit has its own
+// test below. The others are about what Git answers, so they wait for it.
+const patientGit = (cmd, args, options) => spawnSync(cmd, args, { ...options, timeout: 120_000 })
+const receipt = (root) => deskPushReceipt({ root, spawnGit: patientGit, schedulePush: () => "pending", note: "Pushing." })
 const sync = async (root) => (await desk_status({ deskRoot: root })).sync
 
 async function assertOverdue(root, savedAt) {
