@@ -1543,7 +1543,8 @@ function taskFactLines(text) {
 }
 
 function taskFacts(lines, quotes) {
-  const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\([^()]*\))*\)/gu;
+  // A check may hold a bracketed remark that itself holds a Markdown link.
+  const stamp = / \(checked \d{4}-\d\d-\d\d: (?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/gu;
   // The source a correct card may cite, spelled out exactly: anything looser would drop a hedge or an old value unread.
   const link = String.raw`\]\((?:\.\./)*_meta/machine\.md\)`;
   const command = "`relay status`";
