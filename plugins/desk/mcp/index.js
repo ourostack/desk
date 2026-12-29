@@ -28,6 +28,7 @@ import {
   resolveStartupStateBranch,
 } from "./src/runtime/startup-resolve.js"
 import {
+  findWrongCacheFile,
   importRuntimeServer,
   inspectRuntimeDependencyPack,
 } from "./src/runtime/bootstrap.js"
@@ -391,6 +392,8 @@ export async function main({
   // The host's input failing ends the session the same way its ending does: nothing can arrive on it again.
   const closed = frontDoor.closed.catch((error) => stderr.write(`[desk-mcp] the host's input failed (${describeError(error)}); closing the session\n`)).then(async () => {
     clearTimeout(kickoff)
+    // A busy server can wake to find its input closed and the proxy's question for its focus both waiting: answer before the listener goes (#4115).
+    await new Promise((resolve) => setImmediate(resolve))
     stopHandoff()
     stopRecordWatch()
     let deadline
@@ -503,7 +506,8 @@ async function loadRuntime({ activation, env, mcpRoot, offload, preflight, runti
       ? await runtimeImporter({ env, mcpRoot, runtimeCacheDir, sourceIdentity })
       : await importPreparedRuntime({ mcpRoot, prepared })
   } catch (error) {
-    return restoreFailedOutcome({ inspection, job: { restoreError: error }, mcpRoot, runtimeCacheDir, env })
+    const wrongCacheFile = prepared === null ? null : findWrongCacheFile(prepared)
+    return restoreFailedOutcome({ inspection, job: { restoreError: error }, mcpRoot, runtimeCacheDir, env, wrongCacheFile })
   }
   const importedRuntime = runtimeServer._deskRuntime ?? {
     runtime_cache_dir: runtimeCacheDir,
@@ -565,13 +569,14 @@ function inspectionFailedOutcome({ mcpRoot, runtimeCacheDir, env }) {
   }))
 }
 
-function restoreFailedOutcome({ inspection, job, mcpRoot, runtimeCacheDir, env }) {
+function restoreFailedOutcome({ inspection, job, mcpRoot, runtimeCacheDir, env, wrongCacheFile = job.restoreError?.wrong_cache_file }) {
   const error = job.restoreError
   return runtimeOutcome(runtimeDiagnostic({
     inspection: inspection ?? startupFailureInspection({ mcpRoot, reason: "runtime_restore_failed" }),
     reason: "runtime_restore_failed",
     runtimeCacheDir,
     env,
+    wrongCacheFile,
   }), error)
 }
 
@@ -773,6 +778,7 @@ function runtimeDiagnostic({
   pathsChecked = [],
   runtimeCacheDir,
   env,
+  wrongCacheFile,
 }) {
   const runtime = inspection.runtime ?? inspection
   return createRuntimeDiagnostic({
@@ -783,6 +789,7 @@ function runtimeDiagnostic({
     pathsChecked: [...(runtime.paths_checked ?? []), ...pathsChecked],
     runtimeCachePath: runtimeCacheDir ?? env.DESK_RUNTIME_CACHE_DIR ?? null,
     supportMatrixPath: runtime.support_matrix_path ?? null,
+    wrongCacheFile,
   })
 }
 

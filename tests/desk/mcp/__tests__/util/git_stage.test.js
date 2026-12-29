@@ -228,7 +228,7 @@ function etimedoutResult() {
   }
 }
 
-test("every git call is bounded by a ~10s timeout so a hung hook or lock can never block indefinitely", async () => {
+test("staging is bounded, with a minute for a busy machine, so a hung filter or lock can never block indefinitely", async () => {
   const root = await mkTempRepo()
   let capturedOptions
   const spy = (cmd, args, opts) => {
@@ -236,7 +236,7 @@ test("every git call is bounded by a ~10s timeout so a hung hook or lock can nev
     return spawnSync(cmd, args, opts)
   }
   stagePaths(root, ["does-not-exist.txt"], spy)
-  assert.equal(capturedOptions.timeout, 10_000)
+  assert.equal(capturedOptions.timeout, 60_000)
 })
 
 test("stagePaths reports { ok: false, stderr: \"timeout\" } when the git call times out, without throwing", async () => {
@@ -767,7 +767,7 @@ test("readBackCommit: merges that alone added and then removed these paths, amon
   unrelated(root, 1)
   evilMerge(root, "side2", () => git(root, ["rm", "-q", "--", "mine.txt"]))
   assert.equal(git(root, ["ls-tree", "HEAD", "--", "mine.txt"]).trim(), "", "the paths are back to what they were before")
-  assert.deepEqual(readBackCommit(root, ["mine.txt"], "save", before, expected, spawnSync), { readback: "unknown" })
+  assert.deepEqual(readBackCommit(root, ["mine.txt"], "save", before, expected, spawnSync), { readback: "unknown", others: true })
 })
 
 test("readBackCommit: a path with glob characters is read literally, so commits to files it would match are not counted", async () => {

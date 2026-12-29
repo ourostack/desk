@@ -16,7 +16,7 @@
 import { lstatSync, readFileSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
-import { TERMINAL_STATES } from "../desk/lifecycle.js"
+import { LIFECYCLE_STATES, TERMINAL_STATES } from "../desk/lifecycle.js"
 import {
   nowIso,
   parseMarkdownText,
@@ -42,6 +42,10 @@ import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
 import { redactCredentialLikeText, redactName } from "../util/redact.js"
 import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
+import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNotArchived } from "./task-card-file.js"
+import { commitOwnLog } from "./task-log.js"
+import { otherTextState } from "../runtime/log-entries.js"
+import { objectInput } from "../util/object-input.js"
 import { resumeStatus } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
 import { resolveTaskHandle, resolveTrackHandle } from "../desk/handles.js"
@@ -124,8 +128,13 @@ export async function moveTaskWith(update, args) {
     })
   }
   if (Object.keys(rest).length === 0) return moveTask(move)
+  const frontmatter = objectInput(rest.frontmatter, { tool: "task_update", field: "frontmatter" })
+  const status = rest.status ?? frontmatter?.status
   // A merge leaves the card in the keeper's history, where nothing updates it, so its update comes first.
   if (intoTask !== undefined) {
+    if (planned.staysArchived && status !== undefined && LIFECYCLE_STATES.includes(status) && !TERMINAL_STATES.includes(status)) {
+      throw Object.assign(new Error(`task_update: Leave out the status, or pass a finished one: the merge puts this archived card in ${intoTask}'s history, where no work carries on, so it can't be ${status}. Nothing was changed. If work is left, set the status of ${intoTask}.`), { code: "task_update_merge_archived_with_live_status" })
+    }
     const spawnGit = args.spawnGit ?? spawnSync
     const root = personPrefix(deskRoot, person)
     const edit = { ...args, input: { ...rest, track, slug } }
@@ -136,7 +145,8 @@ export async function moveTaskWith(update, args) {
       if (!head.ok || !head.stdout.trim()) throw gitStepFailed("rev-parse", "reading HEAD before the merge", head.stderr || "HEAD has no commit")
       move.cardBase = head.stdout.trim()
     }
-    const updated = hide(await (base === null ? update(edit) : prepareMoveEdit({ head: move.cardBase, base },
+    // The card leaves the archive with the merge, so the note that it stays there would be wrong by the time it is read.
+    const { archived_note: _stays, ...updated } = hide(await (base === null ? update(edit) : prepareMoveEdit({ head: move.cardBase, base },
       () => update({ ...edit, schedulePush: () => "deferred" }))))
     if (updated.commit?.status) return { ...updated, next: `${updated.next} The merge has not run.` }
     try {
@@ -148,8 +158,17 @@ export async function moveTaskWith(update, args) {
       throw error
     }
   }
-  if (planned.staysArchived && Object.keys(rest).some((key) => key !== "resource" && key !== "resources")) {
-    throw Object.assign(new Error("task_update: Make the same call with `unarchive: true` to bring the task back and change it, or send only the move to rename it in the archive: an archived card takes nothing but the `disposition` of a resource it lists. Nothing was changed."), { code: "task_update_move_archived_with_update" })
+  // Each would stop the update once the move is saved, so they are said first.
+  assertOneStatus(rest.status, frontmatter)
+  if (status !== undefined) assertKnownStatus(status)
+  if (planned.staysArchived) {
+    const { data } = await readMarkdown(planned.file)
+    assertStaysFinished({ deskRoot, found: { file: planned.file, archived: true }, track, slug, status, current: data.status, code: "task_update_move_archived_with_update" })
+    // A live task comes first wherever a task is looked up by name, so the update would land on it.
+    const live = await resolveWriteTarget({ deskRoot, person, segments: [toTrack, toSlug, "task.md"] })
+    if (await pathExists(live)) {
+      throw Object.assign(new Error(`task_update: Choose another name: a live task is already at ${shownRelPath(deskRoot, path.dirname(live))}, and the update would change it instead of the archived one. Nothing was changed.`), { code: "task_update_move_live_task_has_that_name" })
+    }
   }
   const moved = await moveTask(move)
   if (moved.commit) return { ...moved, next: `${moved.next} The accompanying update has not run.` }
@@ -292,16 +311,46 @@ function gitStepFailed(step, what, stderr) {
  * non-ignored files is left alone unless the caller passes
  * `allow_dirty: true`. Staged changes don't count: the move tools and the
  * track tools stage everything they write, so a staged change is the
- * current tidy's own work in progress (fix round 4). The message never
- * quotes the path's names.
+ * current tidy's own work in progress (fix round 4), except in a `log.md`,
+ * where Desk can tell its own entries from somebody's draft (#4039). The
+ * message names only logs, from the desk's root and without a secret's value.
  */
-function assertClean({ tool, root, paths, what, allowDirty, spawnGit }) {
+function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }) {
+  const shown = (rel) => shownRelPath(deskRoot, path.join(root, rel))
   if (allowDirty || !isGitRepository(root, spawnGit)) return
   if (hasUnstagedWork(root, paths.map((p) => relPath(root, p)), spawnGit)) {
+    const logs = unstagedLogs(root, paths, spawnGit).map((rel) => `, in ${shown(rel)}`).join("")
     throw Object.assign(new Error(
-      `${tool}: Commit or finish that work first, or pass allow_dirty: true: ${what} has unstaged changes or untracked files, so another session may be working there; ` +
+      `${tool}: Commit or finish that work first, or pass allow_dirty: true: ${what} has unstaged changes or untracked files${logs}, so another session may be working there; ` +
         "commit or finish that work first, or pass allow_dirty: true to move it anyway"), { code: "move_commit_or_finish_that_work" })
   }
+  const log = otherStagedLog(root, paths, spawnGit)
+  if (log === null) return
+  const why = log.other
+    ? [`${shown(log.rel)} has staged text that Desk did not write`, "save it with desk_save `paths` if it is yours, or pass allow_dirty: true to commit it with the move"]
+    : [`a check failed or was cut off, so Desk can't tell whose text is staged in ${log.rel === null ? "the logs there" : shown(log.rel)}`, "run the move again, or pass allow_dirty: true to commit what is staged there with the move"]
+  throw Object.assign(new Error(`${tool}: Commit or finish that work first, or pass allow_dirty: true: ${why.join("; ")}`), { code: "move_commit_or_finish_that_work" })
+}
+
+// The logs under `paths` that hold unstaged or untracked text, relative to `root`. None when Git can't say.
+function unstagedLogs(root, paths, spawnGit) {
+  const listed = spawnGit("git", ["-C", root, "--literal-pathspecs", "ls-files", "--modified", "--others", "--exclude-standard", "-z", "--", ...paths.map((p) => relPath(root, p))],
+    { encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 1 << 28 })
+  return listed.status === 0 ? listed.stdout.split("\0").filter((rel) => path.posix.basename(rel) === "log.md") : []
+}
+
+// The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell. Null when there is none. A log whose removal is staged,
+// as an earlier move leaves at its old place, holds no text to commit.
+function otherStagedLog(root, paths, spawnGit) {
+  const staged = spawnGit("git", ["-C", root, "--literal-pathspecs", "diff", "--cached", "--no-renames", "--diff-filter=d", "--name-only", "--relative", "-z", "--", ...paths.map((p) => relPath(root, p))],
+    { encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 1 << 28 })
+  if (staged.status !== 0) return { rel: null, other: false }
+  for (const rel of staged.stdout.split("\0")) {
+    if (path.posix.basename(rel) !== "log.md") continue
+    const other = otherTextState(root, rel, spawnGit)
+    if (other !== false) return { rel, other }
+  }
+  return null
 }
 
 /**
@@ -787,6 +836,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   let archived
   if (unarchive) {
     if (!(await pathExists(archivedSrcFile))) {
+      await assertTrackNotArchived({ deskRoot, person, track, slug })
       throw Object.assign(new Error(
         `task_update: Check the track and slug, then try again: no archived task to unarchive at ${shownRelPath(deskRoot, path.dirname(archivedSrcFile))}`), { code: "task_update_move_no_archived_task_to_unarchive" })
     }
@@ -796,6 +846,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   } else if (await pathExists(archivedSrcFile)) {
     archived = true
   } else {
+    await assertTrackNotArchived({ deskRoot, person, track, slug })
     throw Object.assign(new Error(
       `task_update: Check the track and slug, then try again: task does not exist at ${shownRelPath(deskRoot, path.dirname(liveSrcFile))}`), { code: "task_update_move_task_does_not_exist_at" })
   }
@@ -834,9 +885,11 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
 
   const srcTrackMd = await target([track, "track.md"])
   destTrackMd ??= await target([toTrack, "track.md"])
-  assertClean({ tool: "task_update", root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
+  commitOwnLog(deskRoot, srcDir, spawnGit, env)
+  assertClean({ tool: "task_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
   assertClean({
     tool: "task_update",
+    deskRoot,
     root: effectiveRoot,
     paths: [srcTrackMd, destTrackMd],
     what: "a track.md this move would edit",
@@ -1050,7 +1103,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   }
 
   const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
-  assertClean({ tool: "track_update", root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
+  assertClean({ tool: "track_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
   await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
 
   const taskFiles = await findTaskCards(destDir)

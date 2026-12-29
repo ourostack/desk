@@ -5,12 +5,19 @@
 // While the judged commit's own CI is still running, an open "main is red" issue whose failures the commit carries does not fail the run: it exits 0 and releases nothing, and the release after CI decides.
 // A "main is red" issue (report-main-health.sh) holds every release, unless the commit being judged carries every failure the issue records and
 // main's own CI passed on it: the issue is then only waiting for the run that closes it, and the code is what the gate judges.
-// Usage: node release-gate.mjs --repo <owner/name> --head <sha> --event <push|workflow_run|workflow_dispatch|schedule> [--tip <sha>] [--current <sha>] [--trigger-conclusion <conclusion>]
+// Usage: node release-gate.mjs --repo <owner/name> --head <sha> --event <push|workflow_dispatch|schedule> [--tip <sha>] [--current <sha>]
+// `--tip` is main's newest commit when release commits sit on top of `--head`: the newest of them with a finished run of its own is judged instead.
+// Only `push` accepts the pull request's own checks as proof; desk-release.yml passes it for every automatic run.
 // Prints the decision and selected commit for Actions, and a reason on stderr.
 import { execFileSync, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 
+// A pull request runs both suites in one run of this workflow, with the Windows verdict in a job of this name.
+const PR_WORKFLOW = "desk-mcp-tests.yml"
+const WINDOWS_CHECK = "Windows suite"
 export const CI_WORKFLOWS = ["desk-mcp-tests.yml", "desk-windows-suite.yml"]
+// Runs both suites for a push to main, in one run on one commit. The suites' own files have only pull request and dispatched runs.
+export const MAIN_WORKFLOW = "main-tests.yml"
 
 function newest(runs) {
   if (runs.some((run) => !Number.isFinite(Date.parse(run.created_at)))) throw new Error("Cannot order runs without creation times")
@@ -48,26 +55,45 @@ function testedMerge(repo, head, api) {
   const commit = api(`repos/${repo}/commits/${head}`)
   const parent = commit.parents?.[0]?.sha
   if (commit.sha !== head || !/^[a-f0-9]{40}$/u.test(parent)) return false
-  return CI_WORKFLOWS.every((workflow) => {
-    const run = newest(api(`repos/${repo}/actions/workflows/${workflow}/runs?event=pull_request&head_sha=${pr.head.sha}&per_page=30`).workflow_runs)
-    return run?.event === "pull_request" && run.head_sha === pr.head.sha && run.status === "completed" && run.conclusion === "success" &&
-      run.pull_requests?.some((item) => item.number === pr.number && item.head?.sha === pr.head.sha && item.base?.ref === "main" && item.base.sha === parent)
-  })
+  const run = newest(api(`repos/${repo}/actions/workflows/${PR_WORKFLOW}/runs?event=pull_request&head_sha=${pr.head.sha}&per_page=30`).workflow_runs)
+  return run?.event === "pull_request" && run.head_sha === pr.head.sha && run.status === "completed" && run.conclusion === "success" &&
+    run.pull_requests?.some((item) => item.number === pr.number && item.head?.sha === pr.head.sha && item.base?.ref === "main" && item.base.sha === parent) &&
+    ranWindows(repo, run.id, api)
 }
 
-// Only the latest full run of each workflow on this exact main commit counts.
+// A draft's run passes without the Windows suite, and so did every run before the suite joined this workflow (#4067).
+function ranWindows(repo, id, api) {
+  for (let page = 1; page <= 5; page += 1) {
+    const { jobs } = api(`repos/${repo}/actions/runs/${id}/jobs?per_page=100&page=${page}`)
+    const verdict = jobs.find((job) => job.name === WINDOWS_CHECK)
+    if (verdict) return verdict.conclusion === "success"
+    if (jobs.length < 100) return false
+  }
+  return false
+}
+
+// For each suite, only the latest full run on this exact main commit counts: main's shared run or one dispatched by hand.
 export function mainVerified(sha, runsFor) {
-  const missing = []
+  const missing = new Set()
   let pending = 0
   let failed = 0
-  for (const workflow of CI_WORKFLOWS) {
-    const run = newest(runsFor(workflow, sha).filter((candidate) => fullRun(candidate, sha)))
-    if (!run) { pending += 1; missing.push(`${workflow} has no run on this commit`) }
-    else if (run.status !== "completed") { pending += 1; missing.push(`${workflow} is still running`) }
-    else if (["cancelled", "skipped"].includes(run.conclusion)) { pending += 1; missing.push(`${workflow} finished ${run.conclusion}`) }
-    else if (run.conclusion !== "success") { failed += 1; missing.push(`${workflow} finished ${run.conclusion}`) }
+  const shared = runsFor(MAIN_WORKFLOW, sha).filter((candidate) => fullRun(candidate, sha))
+  for (const suite of CI_WORKFLOWS) {
+    const run = newest([...shared, ...runsFor(suite, sha).filter((candidate) => fullRun(candidate, sha))])
+    const workflow = shared.includes(run) ? MAIN_WORKFLOW : suite
+    if (!run) { pending += 1; missing.add(`${workflow} has no run on this commit`) }
+    else if (run.status !== "completed") { pending += 1; missing.add(`${workflow} is still running`) }
+    else if (["cancelled", "skipped"].includes(run.conclusion)) { pending += 1; missing.add(`${workflow} finished ${run.conclusion}`) }
+    else if (run.conclusion !== "success") { failed += 1; missing.add(`${workflow} finished ${run.conclusion}`) }
   }
-  return { ok: missing.length === 0, waiting: pending > 0 && failed === 0, reason: missing.join("; ") }
+  return { ok: missing.size === 0, waiting: pending > 0 && failed === 0, reason: [...missing].join("; ") }
+}
+
+// desk-release.yml names a run for the rc or stable release someone asked for. Past its push job, such a run only marks and reports.
+export function requestedRelease(repo, api) {
+  return api(`repos/${repo}/actions/workflows/desk-release.yml/runs?event=workflow_dispatch&per_page=30`).workflow_runs.some((run) =>
+    run.status !== "completed" && /^Desk release, (rc|stable) requested$/u.test(run.display_title) &&
+    !api(`repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`).jobs.some((job) => job.name === "Push the Desk release to main" && job.status === "completed"))
 }
 
 function firstParentRange(head, current) {
@@ -79,7 +105,8 @@ function firstParentRange(head, current) {
 }
 
 // `api(path)` returns the parsed JSON of a GitHub API read; `redMain()` lists the open "main is red" issues as `{ label, shas }`, the commits whose failure each records.
-export function gate({ repo, head, event, trigger = {}, api, redMain, candidates = () => [], hasFragments = () => true, current, sinceProof = firstParentRange }) {
+// `releases` are the release commits on top of `head`, newest first.
+export function gate({ repo, head, releases = [], event, api, redMain, candidates = () => [], hasFragments = () => true, requested = () => false, current, sinceProof = firstParentRange }) {
   const runs = (workflow, query) => {
     const result = api(`repos/${repo}/actions/workflows/${workflow}/runs?branch=main&per_page=100${query}`)
     if (!Array.isArray(result.workflow_runs)) throw new Error(`Missing workflow_runs for ${workflow}`)
@@ -93,7 +120,16 @@ export function gate({ repo, head, event, trigger = {}, api, redMain, candidates
     }
     throw new Error(`Cannot find the latest full ${workflow} run on ${sha} within the API limit`)
   }
-  const verified = mainVerified(head, runsFor)
+  // A release commit's push starts its own run, which can replace the waiting run of the merge under it. A finished one answers for both; until then the merge under it may already have proof.
+  let verified = null
+  for (const sha of releases) {
+    const status = mainVerified(sha, runsFor)
+    if (status.waiting) continue
+    head = sha
+    verified = status
+    break
+  }
+  verified ??= mainVerified(head, runsFor)
   if (current && current !== head) {
     // A pending tip does not clear a failure underneath it. A newer full pass does, without replacing the built input.
     for (const sha of sinceProof(head, current)) {
@@ -114,22 +150,24 @@ export function gate({ repo, head, event, trigger = {}, api, redMain, candidates
   }
   if (red.length > 0) return { red, stale, release: false, reason: `main is red: ${red.join(", ")}` }
 
-  if (event === "workflow_run" && trigger.conclusion !== "success") return { red, stale, release: false, reason: `the run that finished is ${trigger.conclusion}` }
+  if (requested()) return { red, stale, release: false, reason: "a requested rc or stable release is still publishing, and this run would take its changes; that release's run starts a new one" }
   if (verified.ok) return { red, stale, release: true, sha: head, reason: "main's own runs passed on this commit" }
   if (!verified.waiting) return { red, stale, release: false, reason: verified.reason }
 
   if (event === "push" && testedMerge(repo, head, api)) {
-    return { red, stale, release: true, sha: head, pr: true, reason: "Both pull request runs passed against the parent of this merge" }
+    return { red, stale, release: true, sha: head, pr: true, reason: "the pull request's run passed both suites against the parent of this merge" }
   }
 
   // Batch a burst of merges into one page per workflow. A full page can hide older runs.
   const history = candidates()
   if (history.length) {
-    const recent = new Map(CI_WORKFLOWS.map((workflow) => [workflow, runs(workflow, "")]))
+    const recent = new Map([MAIN_WORKFLOW, ...CI_WORKFLOWS].map((workflow) => [workflow, runs(workflow, "")]))
+    const lists = (workflow, sha) => recent.get(workflow).some((run) => fullRun(run, sha))
     for (const sha of history) {
       const candidate = mainVerified(sha, (workflow) => {
         const page = recent.get(workflow)
-        return page.length === 100 && !page.some((run) => fullRun(run, sha)) ? runsFor(workflow, sha) : page
+        // Pushes left the suites' own lists, so those stay full of old runs: look up one commit there only when the shared run is missing too. The exact check below reads all three.
+        return page.length === 100 && !lists(workflow, sha) && !lists(MAIN_WORKFLOW, sha) ? runsFor(workflow, sha) : page
       })
       if (candidate.waiting) continue
       if (!candidate.ok) return { red, stale, release: false, reason: `${sha}: ${candidate.reason}` }
@@ -141,6 +179,9 @@ export function gate({ repo, head, event, trigger = {}, api, redMain, candidates
   }
   return { red, stale, release: false, reason: `${verified.reason}; main's run starts the release when it passes` }
 }
+
+// Only release commits sit between `head` and `tip`, and they add no code to test: proof on any of them, or on `head`, builds from the tip.
+export const buildFrom = (proof, { head, releases, tip }) => ([head, ...releases].includes(proof) ? tip : proof)
 
 // GitHub's API answers 502 to 504 now and then; a release gate that fails on one reports a red main that is not there.
 export function gh(args, run = (a) => spawnSync("gh", a, { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 }), wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)) {
@@ -160,26 +201,30 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const repo = option("--repo")
   const head = option("--head")
   const event = option("--event")
+  const tip = option("--tip") ?? head
   if (!repo || !head || !event) {
-    console.error("usage: release-gate.mjs --repo <owner/name> --head <sha> --event <event> [--tip <sha>] [--current <sha>] [--trigger-conclusion <conclusion>]")
+    console.error("usage: release-gate.mjs --repo <owner/name> --head <sha> --event <event> [--tip <sha>] [--current <sha>]")
     process.exit(2)
   }
+  const api = (path) => JSON.parse(gh(["api", path]))
+  const releases = tip === head ? [] : execFileSync("git", ["rev-list", "--first-parent", `${head}..${tip}`], { encoding: "utf8" }).trim().split("\n")
   const decision = gate({
     repo,
     head,
+    releases,
     event,
     current: option("--current"),
-    trigger: { conclusion: option("--trigger-conclusion") },
     candidates: () => process.env.RELEASE_STAGE === "auto" ? releaseCandidates(head) : [],
     hasFragments: (sha) => execFileSync("git", ["ls-tree", "--name-only", `${sha}:plugins/desk/changelog.d`], { encoding: "utf8" })
       .split("\n").some((file) => file.endsWith(".md") && file !== "README.md"),
-    api: (path) => JSON.parse(gh(["api", path])),
+    requested: () => process.env.RELEASE_STAGE === "auto" && requestedRelease(repo, api),
+    api,
     redMain: () => JSON.parse(gh(["issue", "list", "--repo", repo, "--state", "open", "--label", "red-main", "--json", "number,title,body,comments"])).map((issue) => ({
       label: `#${issue.number} ${issue.title}`,
       shas: [...new Set([issue.body, ...issue.comments.map((comment) => comment.body)].flatMap((text) => [...String(text).matchAll(/red-main-sha: ([0-9a-f]{40})/gu)].map((found) => found[1])))],
     })),
   })
-  for (const label of decision.stale) console.error(`Not holding for ${label}: main's own CI passed on ${head.slice(0, 12)}, which carries every failure it records; the run that turned green closes it.`)
+  for (const label of decision.stale) console.error(`Not holding for ${label}: main's own CI passed on a commit that carries every failure it records; the run that turned green closes it.`)
   console.error(decision.reason)
   if (decision.red.length > 0) {
     console.error("::error::main is red, so nothing is released until these issues close:")
@@ -188,7 +233,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
   console.log(`release=${decision.release}`)
   if (decision.release) {
-    console.log(`head=${decision.sha === head ? option("--tip") ?? head : decision.sha}`)
+    console.log(`head=${buildFrom(decision.sha, { head, releases, tip })}`)
     console.log(`proof=${decision.sha}`)
     console.log(`full=${!decision.pr}`)
   }

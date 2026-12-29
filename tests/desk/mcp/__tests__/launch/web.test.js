@@ -2545,6 +2545,32 @@ test("the MCP server answers the handshake, lists the tools and runs calls", asy
   assert.equal(fs.existsSync(path.join(tmp, `desk-browser-${contextId}`)), false, "ending the server closes its browsers")
 })
 
+test("the server answers the handshake and lists its tools before it reads the temporary folder, and looks for left-open browsers before the first call can open one", async (t) => {
+  const { options, tmp } = await setup()
+  fs.mkdirSync(path.join(tmp, "someone-else"))
+  const reads = []
+  const { readdirSync, readFileSync } = fs
+  t.mock.method(fs, "readdirSync", (dir, ...rest) => { if (dir === tmp) reads.push("folder"); return readdirSync(dir, ...rest) })
+  t.mock.method(fs, "readFileSync", (file, ...rest) => { if (String(file).startsWith(path.join(tmp, "someone-else"))) reads.push("other"); return readFileSync(file, ...rest) })
+  const s = server(options)
+  await s.request("initialize")
+  assert.deepEqual(reads, [], "nothing was read before the handshake")
+  await s.request("tools/list")
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(reads, ["folder"], "read once the host has its tools, and only Desk's own folders in it")
+  s.stdin.end()
+  await s.done
+
+  reads.length = 0
+  const early = server(options)
+  const opened = await early.request("tools/call", { name: "browser_context", arguments: { action: "open" } })
+  assert.equal(opened.result.isError, false)
+  await early.request("tools/list")
+  early.stdin.end()
+  await early.done
+  assert.deepEqual(reads, ["folder"], "a call that comes first starts the one sweep")
+})
+
 test("a stop signal closes the server's browsers and exits", async () => {
   const { options, tmp } = await setup()
   const s = server(options)
@@ -2796,6 +2822,14 @@ test("real: Linux can click Join from browser once after an app link and on the 
         for (let tries = 0; !joined.length && tries < 50; tries++) await new Promise((resolve) => setTimeout(resolve, 50))
         assert.deepEqual(joined, ["/joined" + route], `${browser} ${route}: the new tab reached the server once`)
         joined.length = 0
+        // The server can be asked for the page before the browser lists its tab.
+        const listed = /- 1: |"index":1\b/u
+        let tabs = await run("tab-list")
+        for (let tries = 0; !listed.test(tabs) && tries < 50; tries++) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          tabs = await run("tab-list")
+        }
+        assert.match(tabs, listed, `${browser} ${route}: the new tab is listed`)
         await run("tab-close", "1")
       }
       json(await controller.call("browser_context", { action: "close", contextId }))

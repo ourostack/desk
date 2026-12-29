@@ -25,6 +25,7 @@ const DEFAULT_SETTLE_SECONDS = 60
 const MAX_SETTLE_SECONDS = 3600
 const HISTORY = 50
 const MERGED_KEPT = 20
+const FIRST_LOOK = "its first look"
 /** A refused merge is tried again after this long, or at once when the head changes. */
 const REFUSED_MS = 5 * 60_000
 /**
@@ -875,12 +876,15 @@ async function mergeQueue(relay, state, ctx) {
   }
 }
 
-async function currentPull(relay, state, ctx, number, pr, progress = false) {
+const waitingOnLatest = (relay, ctx, latest) => waitingOnPull(latest, Boolean(relay.strict || relay.updateBehind), Boolean(ctx.queue))
+
+/** The pull request read again: `latest`, and whether it is still the one that was judged and can still merge. */
+async function rereadPull(relay, state, ctx, number, pr, progress = false) {
   const latest = await cached(ctx, state, `/repos/${relay.repo}/pulls/${number}`, pullSummary)
-  if (latest.state !== "open" || latest.headSha !== pr.headSha || latest.headRef !== pr.headRef || latest.headRepo !== pr.headRepo ||
+  const same = !(latest.state !== "open" || latest.headSha !== pr.headSha || latest.headRef !== pr.headRef || latest.headRepo !== pr.headRepo ||
       latest.baseRef !== pr.baseRef || latest.baseSha !== pr.baseSha || latest.baseRepo !== pr.baseRepo || !latest.labels.includes(relay.label) ||
-      (!progress && (latest.comments !== pr.comments || latest.commits !== pr.commits || waitingOnPull(latest, Boolean(relay.strict || relay.updateBehind), Boolean(ctx.queue)).length))) return null
-  return latest
+      (!progress && (latest.comments !== pr.comments || latest.commits !== pr.commits || waitingOnLatest(relay, ctx, latest).length)))
+  return { latest, same }
 }
 
 // Bind the deferred edit to the verified merge without storing the comment body, branch or commit IDs.
@@ -941,7 +945,7 @@ async function observePull(relay, state, ctx, number, pr, finalSha) {
     await admit(updating && relay.strict?.serial !== false)
     const progress = !finalSha && state.prs[number].status === "waiting" && (method === "PATCH" || route.endsWith("/comments"))
     const repair = updating || route.endsWith("/dispatches")
-    if ((repair || progress) && !await currentPull(relay, state, ctx, number, pr, progress)) throw lostAdmission
+    if ((repair || progress) && !(await rereadPull(relay, state, ctx, number, pr, progress)).same) throw lostAdmission
     if (repair && await ouroPrHold(ctx, state, relay, number, pr)) throw lostAdmission
     const deadline = await ctx.queue.verify(number, ticket)
     if (deadline > ctx.now) {
@@ -1078,8 +1082,18 @@ async function processPull(relay, state, ctx, number, pr) {
       ;({ waiting, judged, warnings, cloud } = await qualifyPull(relay, state, { ...ctx, rechecking: true }, number, pr, record))
     }
     // Read the pull last. Only the SHA binds the PUT.
-    pr = await currentPull(relay, state, ctx, number, pr)
-    if (!pr) return delete prs[number]
+    const { latest, same } = await rereadPull(relay, state, ctx, number, pr)
+    if (latest.state !== "open" || !latest.labels.includes(relay.label)) return delete prs[number]
+    if (!same) {
+      // A merge moves the base, so GitHub can call the next pull request "unknown" on the first read and "blocked" on this one. Keep it in the status, and read it again next poll.
+      const reasons = waitingOnLatest(relay, ctx, latest)
+      const on = reasons.length > 0 ? reasons : ["another look on the next poll, because it changed during this one"]
+      if (JSON.stringify(record.waitingOn) !== JSON.stringify(on)) note(state, ctx.now, { event: "waiting", number, on })
+      Object.assign(record, { status: "waiting", waitingOn: on, at: new Date(ctx.now).toISOString() })
+      delete record.readAt
+      return
+    }
+    pr = latest
   }
   if (waiting.length > 0) {
     if (JSON.stringify(record.waitingOn) !== JSON.stringify(waiting)) note(state, ctx.now, { event: "waiting", number, on: waiting })
@@ -1172,12 +1186,19 @@ async function runMerge(relay, state, ctx) {
   } }
   await ctx.queue?.resumeSerial()
   const labelled = await labelledPulls(relay, state, ctx)
+  // Named before any is read, so the status still lists the ones a poll that stops early never reaches.
+  for (const number of labelled) {
+    const entry = ctx.queue?.pulls[number]
+    if (!entry?.merged) state.prs[number] ??= { waitingOn: [entry?.pending ? "confirmation of an earlier attempt" : FIRST_LOOK] }
+  }
   for (const number of new Set([...deferred, ...labelled])) {
     if (ctx.queue?.retryAt > ctx.now) {
       state.hold = `GitHub throttled writes until ${new Date(ctx.queue.retryAt).toISOString()}`
       break
     }
     const entry = ctx.queue?.pulls[number]
+    // Another observer merged it after this poll listed it.
+    if (entry?.merged && !state.prs[number]?.status) delete state.prs[number]
     if (entry?.pending) continue
     try {
       if (entry?.finalPending) {
@@ -1185,7 +1206,7 @@ async function runMerge(relay, state, ctx) {
       } else await handlePull(relay, state, ctx, number)
     } catch (error) {
       if (error === lostAdmission) continue
-      if (state.mergeRetryAt || ["relays_merge_throttled", "relays_journal_missing", "relays_journal_invalid", "work_journal_history_mismatch"].includes(error.code)) throw error
+      if (state.mergeRetryAt || ["relays_merge_throttled", "relays_journal_missing", "relays_journal_invalid", "work_journal_history_mismatch", "work_journal_sign_in"].includes(error.code)) throw error
       if (ctx.mergeJournalOf) errorCode ??= error.code
       errors.push(["relays_merge_unconfirmed", "relays_final_pending"].includes(error.code) ? error.message : `#${number}: ${error.message}`)
     }
@@ -1510,7 +1531,9 @@ export function relayStatusLines(relays, states, now) {
     const open = Object.entries(state.prs).filter(([, record]) => record.status !== "merged")
     const last = state.lastMerge ? `last merged #${state.lastMerge.number} ${ago(state.lastMerge.at, now)}` : "never merged"
     const idle = state.lastErrorCode === "relays_merge_unconfirmed" ? "waiting for confirmation" : "no labelled pull request"
-    const waiting = open.length === 0 ? idle : open.map(([number, record]) => `#${number} waiting on ${(record.waitingOn ?? ["its first look"]).join("; ")}`).join(" | ")
+    // The last poll didn't look at this one again, so say how old its answer is.
+    const asOf = (record) => (record.at && Date.parse(record.at) < Date.parse(state.lastPollAt) ? ` (as of ${ago(record.at, now)})` : "")
+    const waiting = open.length === 0 ? idle : open.map(([number, record]) => `#${number} waiting on ${(record.waitingOn ?? [FIRST_LOOK]).join("; ")}${asOf(record)}`).join(" | ")
     return `${head} ${relay.repo}: ${polled}, ${last}, ${waiting}${tail}`
   })
 }

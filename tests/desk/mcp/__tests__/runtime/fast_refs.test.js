@@ -10,7 +10,6 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { deflateSync } from "node:zlib"
 import { CHAINED_NAME, TOOL_COMMIT_ENV, hookScript, installCardGuard } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
-import { waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { remoteIdentityEnv } from "../../../../../plugins/desk/mcp/src/runtime/remote-identity.js"
 import { fetchAhead, startBackgroundFetch, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { fastGitAnswer, hasGitDir, readUpstreamRefs, stripspace } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
@@ -110,6 +109,11 @@ test("fastGitAnswer answers branch, commit and path questions from files", async
     assert.equal(out(["rev-parse", "--git-path", "hooks/pre-commit"]), `${path.join(git, "hooks/pre-commit")}\n`)
     assert.equal(out(["rev-parse", "--path-format=absolute", "--git-path", "HEAD", "--git-path", "config"]), `${path.join(git, "HEAD")}\n${path.join(git, "config")}\n`)
     assert.equal(fastGitAnswer(root, ["rev-parse", "--path-format=absolute", "--git-path", "HEAD", "--oops"]), null)
+    const indexPath = ["rev-parse", "--path-format=absolute", "--git-path", "index"]
+    assert.equal(out(indexPath), `${path.join(git, "index")}\n`)
+    const elsewhere = { ...process.env, GIT_INDEX_FILE: path.join(root, "other-index") }
+    assert.equal(fastGitAnswer(root, indexPath, undefined, elsewhere), null)
+    assert.equal(fastGitAnswer(root, ["rev-parse", "--git-path", "index.lock"], undefined, elsewhere).stdout, `${path.join(git, "index.lock")}\n`)
     assert.equal(out(["stripspace"], "a  \n\n\n\nb\n\n"), "a\n\nb\n")
     assert.equal(fastGitAnswer(root, ["stripspace"]), null)
     assert.equal(out(["config", "--get", "remote.origin.url"]), "https://example.com/x.git\n")
@@ -225,13 +229,6 @@ test("a missing hook and an unset gpgSign are answered from files, any mention a
 test("stripspace trims, collapses and ends with one newline", () => {
   assert.equal(stripspace("\n\n  a \t\n\n\n b\n\n\n"), "  a\n\n b\n")
   assert.equal(stripspace("\n \n"), "")
-})
-
-test("waitingLogs outside a repository folder reads Git's diff and untracked lists", () => {
-  const root = mkTempRoot("fast-refs-logs-")
-  put(path.join(root, "a/log.md"), "x\n")
-  put(path.join(root, "a/task.md"), "y\n")
-  assert.deepEqual(waitingLogs(root, (_git, args) => ({ status: 0, stdout: args.includes("diff") ? "a/log.md\0" : "" })), ["a/log.md"])
 })
 
 test("a remote lookup the files cannot answer still goes to Git", () => {

@@ -49,7 +49,7 @@ const OTHER_URL = {
 }
 
 /**
- * The card's recorded repos as `{ name, localPath, mode }`, or `[]` when it names none (not a list, or no usable entry).
+ * The card's recorded repos as `{ name, localPath, mode, url }` (`url` is false when none is recorded), or `[]` when it names none (not a list, or no usable entry).
  * A bare string entry (`repos: [widgets]`) names a repo with no recorded clone, so it counts as a repo.
  */
 export function recordedRepos(value) {
@@ -57,7 +57,7 @@ export function recordedRepos(value) {
   return value.flatMap((entry) => {
     if (typeof entry === "string") return entry.trim() === "" ? [] : [{ name: entry.trim(), localPath: "", mode: undefined, url: false }]
     if (entry === null || typeof entry !== "object" || typeof entry.name !== "string" || entry.name.trim() === "") return []
-    return [{ name: entry.name.trim(), localPath: typeof entry.local_path === "string" ? entry.local_path.trim() : "", mode: entry.mode, url: typeof entry.url === "string" && entry.url.trim() !== "" }]
+    return [{ name: entry.name.trim(), localPath: typeof entry.local_path === "string" ? entry.local_path.trim() : "", mode: entry.mode, url: typeof entry.url === "string" && entry.url.trim() !== "" ? entry.url.trim() : false }]
   })
 }
 
@@ -129,11 +129,19 @@ function matchesRepos(target, identities) {
   return false
 }
 
-/** Is a GitHub PR's `owner/name` in this one recorded repo? "match"; "mismatch"; or "unknown" when the repo has no GitHub identity Desk can match (a plain name that only labels it, no GitHub remote on its clone). */
+/**
+ * Is a GitHub PR's `owner/name` in this one recorded repo, by its recorded name and URL and its clone's remotes? "match"; "mismatch"; "other_owner" when only the plain name fits and Desk knows the repo under another owner, such as a fork;
+ * or "unknown" when the card has no such repo (`repo` is undefined), or it has no GitHub identity Desk can match (a plain name that only labels it, no GitHub URL, no GitHub remote on its clone).
+ */
 export function prRepoVerdict(repo, prRepo, { spawnGit, homeDir, deskRoot }) {
-  const identities = repoIdentities([repo], { spawnGit, homeDir, deskRoot })
-  if (matchesRepos({ type: "github", id: prRepo.toLowerCase() }, identities)) return "match"
-  return identities.github.size === 0 ? "unknown" : "mismatch"
+  if (repo === undefined) return "unknown"
+  const { github, plainNames } = repoIdentities([repo], { spawnGit, homeDir, deskRoot })
+  const recorded = repo.url ? /^[a-z][a-z0-9+.-]*:\/\/([^/]+)(\/.*)$/u.exec(normalizeRemote(repo.url)) : null
+  if (recorded !== null && isGithub(bareHost(recorded[1]))) github.add(lastSegments(recorded[2], 2))
+  const wanted = prRepo.toLowerCase()
+  if (github.has(wanted)) return "match"
+  if (plainNames.has(wanted.split("/").at(-1))) return github.size === 0 ? "match" : "other_owner"
+  return github.size === 0 ? "unknown" : "mismatch"
 }
 
 const otherRepoGap = (kind, repos) => ({

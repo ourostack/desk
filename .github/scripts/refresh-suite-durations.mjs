@@ -7,17 +7,19 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { refreshTable } from "./suite-durations.mjs"
-import { defaultTablePath } from "./suite-shards.mjs"
+import { defaultTablePath, SHARD_TARGET_SECONDS } from "./suite-shards.mjs"
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
 // `root` is the folder a table's file names are relative to.
 export const TABLES = [
-  { workflow: "desk-windows-suite.yml", artifacts: "windows-standard-shard-*", table: defaultTablePath, root: path.join(repoRoot, "tests/desk/mcp/__tests__") },
-  { workflow: "desk-mcp-tests.yml", artifacts: "desk-coverage-shard-*", table: path.join(repoRoot, "tools/desk-build/config/coverage-shards.json"), root: repoRoot },
+  { workflow: "main-tests.yml", artifacts: "windows-standard-shard-*", table: defaultTablePath, root: path.join(repoRoot, "tests/desk/mcp/__tests__") },
+  { workflow: "main-tests.yml", artifacts: "desk-coverage-shard-*", table: path.join(repoRoot, "tools/desk-build/config/coverage-shards.json"), root: repoRoot },
 ]
 // A file counts as moved when its weight changed by at least this many seconds and this fraction: measurement noise of a second or two is not worth a pull request and a full CI run.
 export const MIN_SECONDS = 2
 export const MIN_FRACTION = 0.25
+// A file that no longer fits in one shard always counts, however little it moved: the shard test asks for it to be split.
+const outgrewShard = (before, after) => before <= SHARD_TARGET_SECONDS && after > SHARD_TARGET_SECONDS
 
 /** The newest `count` runs worth measuring: successful, from main, full (a dispatch titled "Partial: ..." ran only some files), as { databaseId, displayTitle, headBranch, conclusion } rows newest first. */
 export function pickRuns(runs, count) {
@@ -34,7 +36,7 @@ export function movedFiles(previous, next) {
   const moved = []
   for (const file of new Set([...Object.keys(before), ...Object.keys(after)])) {
     if (!(file in before) || !(file in after)) moved.push(file)
-    else if (Math.abs(after[file] - before[file]) >= Math.max(MIN_SECONDS, before[file] * MIN_FRACTION)) moved.push(file)
+    else if (Math.abs(after[file] - before[file]) >= Math.max(MIN_SECONDS, before[file] * MIN_FRACTION) || outgrewShard(before[file], after[file])) moved.push(file)
   }
   return moved.sort()
 }

@@ -78,6 +78,7 @@ export function resolveStartupRoot(options) {
   } catch (error) {
     if (error.code === DESK_ROOT_NOT_FOUND) return { root: null }
     if (error.code === DESK_ROOT_UNAVAILABLE) return { root: null, unavailable: { path: error.path, source: error.source, message: error.message } }
+    if (error.code === "project_unopenable") return { root: null, unopenable: error.message }
     return { root: null, error: error.message }
   }
 }
@@ -101,6 +102,7 @@ function composeStartupDirection(bound) {
       : "restore the desk there, or rebind with desk:first-run-bootstrap"
     return `Desk startup: Desk cannot use the desk it is bound to (${bound.unavailable.message}) desk_status reports root_unavailable with the fix (${remedy}), and Desk recovers in place once the folder exists. ${START}`
   }
+  if (bound?.unopenable) return `Desk startup: no desk is bound. ${bound.unopenable} ${START}`
   if (!root) return DESK_SETUP_DIRECTION
   return `Desk startup: $DESK is ${root} (${sourceLabel(bound.source)}). ${START} An overlay that launches Desk with its own root binds that root instead; desk_status reports the root Desk actually bound; use it if they differ.`
 }
@@ -180,7 +182,7 @@ function formatDeskList(desks, homeDir) {
 
 function homeRepoDirection(bound, sessionFolder, env, homeDir) {
   if (typeof sessionFolder !== "string" || sessionFolder.trim() === "") return null
-  if (bound.error || bound.unavailable || bound.source === "host-project") return null
+  if (bound.error || bound.unavailable || bound.unopenable || bound.source === "host-project") return null
   const gitRoot = gitTopLevel(sessionFolder)
   if (gitRoot === null) return null
   if (isInsideDesk(sessionFolder)) return null

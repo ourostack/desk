@@ -15,8 +15,9 @@ import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
-import { fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
-import { GIT_MAX_OUTPUT, budgeted, commitCaptured, operationAnswer, treeLines } from "./cas-commit.js"
+import { branchLock, fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
+import { GIT_MAX_OUTPUT, budgeted, commitCaptured, detailsAndPath, operationAnswer, treeLines } from "./cas-commit.js"
+import { clearDeadLock, deadLockClearsAt } from "./index-lock.js"
 import { defaultBranchForPublication, publishCardCommit } from "./main-publish.js"
 import { recordToolCommit } from "./tool-commits.js"
 
@@ -51,8 +52,8 @@ export function commitBranchRefusal(root, spawnGit, stateBranch) {
 // Another Git process (often Desk's own background loop committing an improvement card) can hold the desk's index or a ref lock
 // for a moment. Staging waits for an observed index lock before dispatch; a failed mutation is never redispatched,
 // because its hooks or filters may already have taken effect, unless Git refused it for the index lock, which it takes before them. Desk's background writers run with DESK_GIT_YIELD=1 and never wait.
-const LOCK_WAIT_MS = 3000
-const LOCK_RETRY_MS = 50
+export const LOCK_WAIT_MS = 3000
+export const LOCK_RETRY_MS = 50
 const LOCK_HELD = /Unable to create '[^']*\.lock'|\.lock': File exists|cannot lock ref/u
 const INDEX_LOCK_HELD = /Unable to create '[^']*index\.lock'/u
 export const YIELD_ENV = "DESK_GIT_YIELD"
@@ -91,10 +92,36 @@ function run(spawnGit, root, args, extra = {}) {
   return result
 }
 
-/** True when another Git process holds `root`'s index lock right now. False when Git cannot say. */
-export function indexLockHeld(root, spawnGit) {
+function indexLockPath(root, spawnGit) {
   const result = (isRealGit(spawnGit) ? fastGitAnswer(root, ["rev-parse", "--git-path", "index.lock"]) : null) ?? spawnGit("git", ["-C", root, "rev-parse", "--git-path", "index.lock"], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS })
-  return result.status === 0 && existsSync(path.resolve(root, String(result.stdout).trim()))
+  return result.status === 0 ? path.resolve(root, String(result.stdout).trim()) : null
+}
+
+const indexOf = (lock) => lock.slice(0, -".lock".length)
+
+/**
+ * True when another process holds `root`'s index lock right now. False when Git cannot say.
+ * A lock left by a Desk that died during a sync is cleared first, the way the next sync would. Any other lock is left alone.
+ */
+export function indexLockHeld(root, spawnGit) {
+  const lock = indexLockPath(root, spawnGit)
+  if (lock === null || !existsSync(lock)) return false
+  clearDeadLock((args, _timeout, env) => spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env: { ...process.env, ...env } }), indexOf(lock))
+  return existsSync(lock)
+}
+
+/**
+ * `stderr` from a save a lock refused, with the branch's own lock named when it is there too. A busy `index.lock` goes by itself; a branch lock
+ * that Desk can't trace to a dead Desk may stay until a person moves it, and nothing is committed until then (#4088).
+ */
+function withBranchLockNamed(root, stderr) {
+  if (!LOCK_HELD.test(String(stderr))) return stderr
+  const found = branchLock(root)
+  if (found === null) return stderr
+  const next = found.holder === null
+    ? "Desk can't tell that whoever made it has finished, so it left it alone. If no Git or Desk is using this checkout, move that file out of the .git folder and save again."
+    : `Desk process ${found.holder} took it, and a process with that number is still running, so wait a few seconds and save again. If the lock stays, look up the command process ${found.holder} was started with: if it is Desk's, leave the file there, and if it is anything else, that number was reused, so move the file out of the .git folder.`
+  return `${String(stderr).trim()}\nThe branch is locked by '${found.lock}', last changed at ${found.at.toISOString()}, so nothing can be committed until it goes. ${next}`
 }
 
 /** True when `result` (a `spawnSync`-shaped return value) is `spawnGit` reporting its own timeout kill. */
@@ -207,7 +234,7 @@ export function hasUnmergedPath(root, relPaths, spawnGit) {
  * and `paths` is the old and new path of a rename or the one path otherwise. Returns `null` when Git fails, so a caller refusing on it fails safe.
  */
 export function stagedChanges(root, relPaths, spawnGit) {
-  const result = run(spawnGit, root, ["diff", "--cached", "-M", "--name-status", "-z", "--", ...relPaths])
+  const result = run(spawnGit, root, ["diff", "--cached", "--no-relative", "-M", "--name-status", "-z", "--", ...relPaths])
   if (result.status !== 0) return null
   const fields = result.stdout.split("\0")
   const changes = []
@@ -220,15 +247,60 @@ export function stagedChanges(root, relPaths, spawnGit) {
   return changes
 }
 
+/**
+ * What is staged at `relPaths`, all read together so an exclusion applies to every one of them: `[{ path, entry }]`, with `path` from the repository's
+ * top and `entry` as `mode sha`, or `""` for a deletion. A rename is its deletion and its addition. Null when Git fails.
+ */
+export function stagedEntries(root, relPaths, spawnGit) {
+  const result = run(spawnGit, root, ["diff", "--cached", "--no-relative", "--raw", "--no-abbrev", "--no-renames", "-z", "--", ...relPaths])
+  if (result.error || result.status !== 0) return null
+  const fields = result.stdout.split("\0")
+  const entries = []
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [, mode, , sha, status] = fields[i].split(" ")
+    entries.push({ path: fields[i + 1], entry: status === "D" ? "" : `${mode} ${sha}` })
+  }
+  return entries
+}
+
+/** The files at `relPaths` that `git add` would stage, from the repository's top (`prefix` is `root` there), or null when Git fails. A submodule's own dirty files are left out: this repository can't stage them. `submodules: false` leaves submodules out altogether. */
+export function unstagedFiles(root, prefix, relPaths, spawnGit, { submodules = true } = {}) {
+  const tracked = run(spawnGit, root, ["diff", "--no-relative", "--name-only", "-z", `--ignore-submodules=${submodules ? "dirty" : "all"}`, "--", ...relPaths])
+  const untracked = run(spawnGit, root, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...relPaths])
+  if ([tracked, untracked].some((result) => result.error || result.status !== 0)) return null
+  return [...nulList(tracked), ...nulList(untracked).map((file) => prefix + file)]
+}
+
+/** Where `root` is in its repository: `""` at the top, else its folder with a trailing `/`. Null when Git cannot say. */
+export function repositoryPrefix(root, spawnGit) {
+  const result = run(spawnGit, root, ["rev-parse", "--show-prefix"])
+  return result.error || result.status !== 0 ? null : result.stdout.replace(/\r?\n$/u, "")
+}
+
 /** The index entries at exactly `relPaths`: `[{ mode, sha, stage, path }]`, or `null` when Git fails. A path the index does not hold has no entry. */
 export function indexEntries(root, relPaths, spawnGit) {
   const result = run(spawnGit, root, ["ls-files", "-s", "-z", "--", ...relPaths])
-  if (result.status !== 0) return null
+  if (result.error || result.status !== 0) return null
   return result.stdout.split("\0").filter(Boolean).map((record) => {
-    const [meta, entryPath] = record.split("\t")
+    const [meta, entryPath] = detailsAndPath(record)
     const [mode, sha, stage] = meta.split(" ")
     return { mode, sha, stage, path: entryPath }
   })
+}
+
+/**
+ * Sets the index to exactly `entries` (`[{ mode, sha, path }]`, paths from the checkout's top, which `root` must be) at their paths, never reading the files there.
+ * A refusal for the index lock changed nothing, so it is tried again within the usual wait. True when Git took them.
+ */
+export function setIndexEntries(root, entries, spawnGit) {
+  const input = entries.map(({ mode, sha, path: file }) => `${mode} ${sha}\t${file}\0`).join("")
+  const deadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)
+  for (;;) {
+    const result = run(spawnGit, root, ["update-index", "-z", "--index-info"], { input })
+    if (!result.error && result.status === 0) return true
+    if (!INDEX_LOCK_HELD.test(String(result.stderr)) || Date.now() >= deadline) return false
+    sleepSync(LOCK_RETRY_MS)
+  }
 }
 
 // #561: a commit Git was killed for (a post-commit hook such as Git LFS's outlasting GIT_TIMEOUT_MS) or reported as failed can
@@ -256,7 +328,7 @@ function treeEntries(root, commit, relPaths, spawnGit) {
   const tree = run(spawnGit, root, ["ls-tree", "-r", "-z", commit, "--", ...relPaths])
   if (tree?.status !== 0) return null
   return nulList(tree).map((record) => {
-    const [meta, entryPath] = record.split("\t")
+    const [meta, entryPath] = detailsAndPath(record)
     const [mode, , sha] = meta.split(" ")
     return `${mode} ${sha}\t${entryPath}`
   }).sort()
@@ -272,7 +344,8 @@ const sameEntries = (a, b) => JSON.stringify(a) === JSON.stringify(b)
  * - `committed`: a new commit on HEAD has that message, changes only those paths and holds `expected` there, and HEAD holds `expected` there now;
  * - `absent`: HEAD has not moved, or no new commit touches those paths;
  * - `unknown` otherwise (including more than 50 new commits touching those paths, or a merge that itself changed them), and whenever Git cannot answer. When our commit landed but HEAD no longer holds it, `landed` names both
- *   (`{ commit, head }`): it happened, but it is not in effect, so nothing claims completion and nothing replays it. Reads only.
+ *   (`{ commit, head }`): it happened, but it is not in effect, so nothing claims completion and nothing replays it. `others` is there when every
+ *   new commit that touches these paths was read and none can be this call's: each has another message, or changes other files too. Reads only.
  */
 function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
   const unknown = { readback: "unknown" }
@@ -286,6 +359,7 @@ function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
   if (listed?.status !== 0) return unknown
   const commits = String(listed.stdout).split("\n").map((line) => line.trim()).filter(Boolean)
   if (commits.length > READBACK_LIMIT) return unknown
+  let others = true
   for (const commit of commits) {
     // `-m` diffs a merge against each parent, so a merge that itself changed these paths counts as touching them; it is then never ours (the whole-commit diff below is empty), and the answer stays unknown.
     const ours = run(spawnGit, root, ["diff-tree", "--root", "-m", "--no-commit-id", "-r", "--name-only", "-z", commit, "--", ...relPaths])
@@ -299,17 +373,21 @@ function findLandedCommit(root, relPaths, message, before, expected, spawnGit) {
     if (nulList(all).length !== inside || cleanMessage(body.stdout) !== cleanMessage(message)) continue
     const held = treeEntries(root, commit, relPaths, spawnGit)
     if (held === null) return unknown
-    if (!sameEntries(held, expected)) continue
+    if (!sameEntries(held, expected)) {
+      others = false
+      continue
+    }
     const now = commit === after ? held : treeEntries(root, after, relPaths, spawnGit)
     if (now === null) return unknown
     return sameEntries(now, expected) ? { readback: "committed", commit } : { readback: "unknown", landed: { commit, head: after } }
   }
-  return commits.length === 0 ? { readback: "absent" } : unknown
+  if (commits.length === 0) return { readback: "absent" }
+  return others ? { ...unknown, others } : unknown
 }
 
 export function readBackCommit(root, relPaths, message, before, expected, spawnGit) {
-  const { readback, landed } = findLandedCommit(root, relPaths, message, before, expected, spawnGit)
-  return landed ? { readback, landed } : { readback }
+  const { readback, landed, others } = findLandedCommit(root, relPaths, message, before, expected, spawnGit)
+  return { readback, ...(landed ? { landed } : {}), ...(others ? { others } : {}) }
 }
 
 // A failed commit call's answer: `ok` when the read-back finds it landed and in effect (`readback: "committed"`), so every caller schedules its push; otherwise the failure with its read-back.
@@ -320,7 +398,8 @@ export function readBackCommit(root, relPaths, message, before, expected, spawnG
 // A read-back that could not answer is asked once more with three times the room each read had: on a slow machine the commit often did land, and "unknown" is only for a Git that still cannot say.
 const patiently = (spawnGit) => (command, args, options) => spawnGit(command, args, { windowsHide: true, ...options, timeout: options.timeout * 3 })
 
-function afterFailedCommit(stderr, root, relPaths, message, before, expected, spawnGit, branch, made = false) {
+function afterFailedCommit(why, root, relPaths, message, before, expected, spawnGit, branch, made = false) {
+  const stderr = withBranchLockNamed(root, why)
   let answer = findLandedCommit(root, relPaths, message, before, expected, spawnGit)
   if (answer.readback === "unknown" && answer.landed === undefined) answer = findLandedCommit(root, relPaths, message, before, expected, patiently(spawnGit))
   const { readback, landed, commit } = answer
@@ -377,7 +456,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   const operation = operationAnswer(step, root)
   if (operation) return failed(operation.reason, false)
   if (sameEntries(before === "" ? [] : treeEntries(root, before, relPaths, step), expected)) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead: true }
-  let answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: spawnGit === spawnSync })
+  let answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
   // Another writer moved the branch while this commit was being qualified. Nothing was changed, so it is qualified again on the branch as it now is, here, within the same budget, rather than handed back.
   for (let again = 0; answer.state === "held" && answer.moved === true && again < QUALIFY_AGAIN; again += 1) {
     const now = headOf(root, step)
@@ -389,7 +468,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     if (overtaken && !inHead) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken }
     before = now
     if (inHead) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead }
-    answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: spawnGit === spawnSync })
+    answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: { ...process.env, [TOOL_COMMIT_ENV]: "1" }, toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })
   }
   if (answer.state === "finished") {
     recordToolCommit(root, process.env, answer.commit)
@@ -400,8 +479,8 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
 
 /**
  * `git add` exactly `relPaths` (relative to `root`); `all: true` adds `-A`, so a deletion in the working tree is staged too,
- * still only at those paths. Returns `{ ok, stderr }`; never throws on a Git failure. A call that runs past `GIT_TIMEOUT_MS` is
- * killed and reported as `{ ok: false, stderr: "timeout" }`.
+ * still only at those paths. Returns `{ ok, stderr }`; never throws on a Git failure. A call that runs past `COMMIT_RETRY_TIMEOUT_MS` is
+ * killed and reported as `{ ok: false, stderr: "timeout" }`. `clearsAt` (ms) is there when a dead Desk's lock refused it and its Git may still be writing.
  */
 export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false } = {}) {
   const refusal = commitBranchRefusal(root, spawnGit, stateBranch)
@@ -412,7 +491,7 @@ export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false 
   }
   // `--sparse` stages a path a sparse checkout leaves out, such as a screenshot added in a hosted desk that excludes media; on a full checkout it
   // changes nothing, and with `-A` it never stages a left-out file as deleted.
-  const add = () => run(spawnGit, root, ["add", "--sparse", ...(all ? ["-A"] : []), "--", ...relPaths])
+  const add = () => run(spawnGit, root, ["add", "--sparse", ...(all ? ["-A"] : []), "--", ...relPaths], { timeout: COMMIT_RETRY_TIMEOUT_MS })
   let result = add()
   // A writer can take the lock between the check above and the add. `git add` takes the index lock before it reads or filters anything, so an
   // add refused for the lock did nothing: when nothing is staged at these paths it is run again, within the same wait. A refusal that may have
@@ -422,7 +501,9 @@ export function stagePaths(root, relPaths, spawnGit, stateBranch, { all = false 
     result = add()
   }
   if (timedOut(result)) return { ok: false, stderr: "timeout" }
-  return { ok: result.status === 0, stderr: result.stderr }
+  const lock = lockHeld(result) ? indexLockPath(root, spawnGit) : null
+  const clearsAt = lock === null ? null : deadLockClearsAt(indexOf(lock))
+  return { ok: result.status === 0, stderr: result.status === 0 ? result.stderr : withBranchLockNamed(root, result.stderr), ...(clearsAt === null ? {} : { clearsAt }) }
 }
 
 // A sparse-checkout pattern that matches every file under one folder, with Git's pattern characters escaped. `/dir/` alone would not: an exclusion
@@ -490,6 +571,12 @@ function capturedPaths(root, relPaths, spawnGit, entries) {
   return differs?.status === 0 ? entryLines(entries) : null
 }
 
+/** `rel` as a pathspec for that one file or folder. Git reads some names as patterns, so `[ab].md` would also take in `a.md`. */
+export const literalPath = (rel) => (/[*?[\]\\]|^:/u.test(rel) ? `:(literal)${rel}` : rel)
+
+/** Whether `files` fit on one Git command line beside its options: Windows takes 32,767 characters in all, macOS about a million with the environment. */
+export const fitsCommandLine = (files, platform = process.platform) => files.reduce((sum, file) => sum + file.length + 12, 0) < (platform === "win32" ? 24_000 : 400_000)
+
 // A path written the way the index spells it (no `./`, no `..`, not absolute): the private-index commit matches paths by that spelling.
 const plainRelative = (p) => !path.isAbsolute(p) && path.posix.normalize(p) === p && !p.startsWith("../") && p !== "." && !p.includes("\\")
 
@@ -501,43 +588,59 @@ const plainRelative = (p) => !path.isAbsolute(p) && path.posix.normalize(p) === 
  * commit. Returns `{ ok, stderr }`; never throws on a Git failure. A call
  * that runs past `GIT_TIMEOUT_MS` (a hung commit hook, most often) is killed
  * and reported as `{ ok: false, stderr: "timeout" }`. `keepNewer` names the cards whose newer published version is kept (`publishCardCommit`).
+ * `saves`, from a caller whose `relPaths` can hold folders and patterns, is the files it found staged there: `{ files, staged, listing, folders }`, with `files` relative to `root` and `listing` every path the caller gave,
+ * in the order of `staged` (`stagedEntries`). Exactly those are committed, and nothing is when the index no longer holds one of them as read. `folders` is
+ * where a publication may put a log that only the default branch has.
  */
-export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { keepLocal = false, keepNewer = [], again = 0 } = {}) {
+export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { keepLocal = false, keepNewer = [], again = 0, saves = null } = {}) {
   // Index counts cannot distinguish deliberate deletions from damage. Publication builds from the target tree and
   // checks every change against relPaths; local commits also start from HEAD, not from unrelated index entries.
   // A checkout on another branch (a worktree) publishes the commit to the remote's default branch instead of committing on its own branch.
   if (typeof stateBranch !== "string") {
     const target = defaultBranchForPublication(root, spawnGit)
-    if (target !== null) return publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit, keepLocal, keepNewer })
+    if (target !== null) {
+      // A folder can't stand in for its files here: publishing it would undo what others published in it since this checkout last took them in.
+      if (saves !== null && !fitsCommandLine(saves.files)) return { ok: false, stderr: `these ${saves.files.length} files are too many for one save from a worktree, so nothing was published; save one part of them at a time`, readback: "absent" }
+      return publishCardCommit({ root, relPaths: saves?.files ?? relPaths, staged: saves?.staged, asked: saves && { specs: relPaths, listing: saves.listing, folders: saves.folders }, message, defaultBranch: target, spawnGit, keepLocal, keepNewer })
+    }
   }
   const refusal = commitBranchRefusal(root, spawnGit, stateBranch)
   if (refusal !== null) return { ok: false, stderr: refusal, readback: "absent" }
   const before = headOf(root, spawnGit)
   const branch = branchOf(root, spawnGit)
-  const entries = indexEntries(root, relPaths, spawnGit)
-  const expected = capturedPaths(root, relPaths, spawnGit, entries)
+  if (saves !== null && fitsCommandLine(saves.files)) relPaths = saves.files
+  const specs = relPaths === saves?.files ? relPaths.map(literalPath) : relPaths
+  const entries = indexEntries(root, specs, spawnGit)
+  if (saves !== null && entries !== null) {
+    const now = new Map(entries.map((entry) => [entry.path, `${entry.mode} ${entry.sha}`]))
+    const moved = saves.files.filter((file, i) => (now.get(file) ?? "") !== saves.staged[i].entry)
+    if (moved.length > 0) return { ok: false, stderr: `another Git process changed what is staged for ${moved.join(", ")} while Desk was saving; save again`, readback: "absent" }
+  }
+  const expected = capturedPaths(root, specs, spawnGit, entries)
   // A real run whose paths are staged and clean commits on a private index with the post-commit hook (Git LFS's whole-tree walk) detached, so a save on a big repository returns at once.
   if (spawnGit === spawnSync && expected !== null && relPaths.every(plainRelative)) {
     // Only when every path is one file the index holds: a folder or a deletion keeps the commit it always had.
     if (entries !== null && relPaths.every((p) => entries.some((entry) => entry.path === p))) {
       const answer = commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: before })
-      return answer.overtaken && again < QUALIFY_AGAIN ? commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1 }) : answer
+      return answer.overtaken && again < QUALIFY_AGAIN ? commitPaths(root, relPaths, message, spawnGit, stateBranch, { again: again + 1, saves }) : answer
     }
   }
   // The desk's own pre-commit hook (`desk/card-commit-guard.js`) prints a note on a commit that changes a task card unless Desk is the one committing:
   // this is Desk's commit path, so it says so for the git call (and only for that call).
   const env = { ...process.env, [TOOL_COMMIT_ENV]: "1" }
-  let result = run(spawnGit, root, ["commit", "-m", message, "--", ...relPaths], { env })
+  branchLock(root) // Asked for what it clears: the lock of a Desk that died.
+  let result = run(spawnGit, root, ["commit", "-m", message, "--", ...specs], { env })
   // Git takes the index lock before any hook runs, so a commit refused for it did nothing and is made again.
   const lockDeadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)
   while (!result.error && result.status !== 0 && INDEX_LOCK_HELD.test(String(result.stderr)) && Date.now() < lockDeadline) {
+    indexLockHeld(root, spawnGit) // Asked for what it clears: the lock of a Desk that died.
     sleepSync(LOCK_RETRY_MS)
-    result = run(spawnGit, root, ["commit", "-m", message, "--", ...relPaths], { env })
+    result = run(spawnGit, root, ["commit", "-m", message, "--", ...specs], { env })
   }
   let retried = false
   // A commit cut off by the clock on a slow machine is read back, and when it did not land it is run once more with room to finish, rather than handed back as a failure.
   if (timedOut(result) && readBackCommit(root, relPaths, message, before, expected, spawnGit).readback === "absent" && !indexLockHeld(root, spawnGit)) {
-    result = run(spawnGit, root, ["commit", "-m", message, "--", ...relPaths], { env, timeout: COMMIT_RETRY_TIMEOUT_MS })
+    result = run(spawnGit, root, ["commit", "-m", message, "--", ...specs], { env, timeout: COMMIT_RETRY_TIMEOUT_MS })
     retried = true
   }
   if (!timedOut(result) && result.status === 0) {

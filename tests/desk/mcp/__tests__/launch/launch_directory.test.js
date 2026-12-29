@@ -1,13 +1,15 @@
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
+import childProcess, { spawnSync } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { join, relative } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { awaitBoot, bootKey, bootPaths, defaultTaskBoot, withStartupBoot } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
 import { bootOnce, resolveBootRoot, runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
+import { deskStartupDirection, resolveStartupRoot } from "../../../../../plugins/desk/mcp/src/util/startup-direction.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { git, makeGitDesk, settled, writeActivation } from "../runtime/_admission_fixtures.js"
 import { waitForProcessesGone } from "../runtime/_controller_exit.js"
@@ -124,6 +126,16 @@ function removeProject(fixture, project) {
   rmdirSync(project)
 }
 
+test("a session bound by repository owner reports a malformed saved binding that appears before boot", async () => {
+  const { fixture, project, work } = await ownerDesk()
+  const env = isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: project, CLAUDE_PLUGIN_DATA: fixture.root })
+  const { root, launchBinding } = resolveAdmissionInputs({ args: {}, cwd: fixture.home, homeDir: fixture.home, env })
+  assert.equal(root.root, work)
+  writeFileSync(join(fixture.root, "desk.activation.json"), "{")
+  const boot = resolveBootRoot({ env, launch: { cwd: fixture.home, launchBinding } })
+  assert.deepEqual([boot.status, boot.reason], ["degraded", "ACTIVATION_CONFIG_INVALID"])
+})
+
 test("the same session keeps the repository owner's desk across repeated rechecks until it is unavailable", async () => {
   const { fixture, work, project } = await ownerDesk()
   const input = { args: {}, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: project }) }
@@ -138,6 +150,227 @@ test("the same session keeps the repository owner's desk across repeated recheck
   const refused = resolveBootRoot({ ...input, launch: { cwd: project, launchBinding } })
   assert.equal(refused.status, "degraded")
   assert.equal(refused.path, work)
+})
+
+// Permission bits don't stop root, and Windows ignores them.
+const canLock = process.platform !== "win32" && process.getuid() !== 0
+
+test("a session keeps the repository owner's desk while its project folder can't be opened", { skip: !canLock }, async (t) => {
+  const { fixture, work, project } = await ownerDesk()
+  const inner = join(project, "src")
+  mkdirSync(inner)
+  t.after(() => chmodSync(project, 0o700))
+  for (const opened of [project, inner]) {
+    const input = { args: {}, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: opened }) }
+    const { launchBinding } = resolveAdmissionInputs(input)
+    chmodSync(project, 0)
+    const resumed = resolveAdmissionInputs({ ...input, launchBinding })
+    assert.equal(resumed.rootError, undefined)
+    assert.equal(resumed.root.root, work)
+    assert.equal(resumed.root.source, "repo_owner_desk")
+    assert.equal(resumed.root.cwd_mismatch, undefined)
+    const boot = resolveBootRoot({ ...input, launch: { cwd: opened, launchBinding } })
+    assert.deepEqual([boot.status, boot.path], ["ready", work])
+    chmodSync(project, 0o700)
+    assert.equal(resolveAdmissionInputs({ ...input, launchBinding }).root.root, work)
+  }
+})
+
+test("a session that starts in a folder it can't open says which desk it uses unchecked, and never takes an outer repository's desk", { skip: !canLock }, async (t) => {
+  const { fixture, work, personal, project } = await ownerDesk()
+  const inner = join(project, "vendor")
+  mkdirSync(inner)
+  chmodSync(inner, 0)
+  t.after(() => chmodSync(inner, 0o700))
+  const input = (env) => ({ args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: inner, ...env }) })
+  const start = (env, args = {}) => resolveAdmissionInputs({ ...input(env), args })
+  const { root } = start()
+  assert.equal(root.root, personal)
+  assert.equal(root.cwd_mismatch.kind, "project_unopenable")
+  assert.ok(root.cwd_mismatch.warning.includes(`cannot be opened (${inner})`))
+  const named = start({ DESK: work }).root
+  assert.equal(named.root, work)
+  assert.equal(named.cwd_mismatch.bound_source, "env:DESK")
+  assert.equal(start({}, { root: work }).root.cwd_mismatch, undefined)
+  chmodSync(inner, 0o100)
+  assert.equal(start().root.root, work, "a folder that can be entered but not listed still shows its owner")
+
+  // With no desk to fall back on this is not a first run: another desk may exist, and only the project could have named it.
+  chmodSync(inner, 0)
+  renameSync(personal, join(fixture.root, "old-desk"))
+  const { rootError } = start()
+  assert.equal(rootError.code, "project_unopenable")
+  assert.ok(rootError.message.includes(inner))
+  const boot = resolveBootRoot(input())
+  assert.deepEqual([boot.status, boot.reason, boot.path], ["degraded", "project_unopenable", null])
+  const { instructions } = await bootOnce({ env: input().env, cwd: fixture.home, homeDir: fixture.home })
+  assert.ok(instructions[0].includes(rootError.message))
+  assert.doesNotMatch(instructions[0], /Never use a different desk/u, "naming a desk is the way on here")
+  const line = deskStartupDirection(resolveStartupRoot({ env: input().env, homeDir: fixture.home, hostProjectRoot: inner }))
+  assert.ok(line.startsWith(`Desk startup: no desk is bound. ${rootError.message}`))
+  const session = await startInProcess({ argv: [], cwd: fixture.home, homeDir: fixture.home, env: { ...input().env, DESK_NEWEST_RELEASE: "0" } })
+  t.after(() => session.close())
+  const status = await session.statusUntil(settled)
+  assert.equal(status.state, "degraded:root_unavailable")
+  assert.ok(JSON.stringify(status).includes("Allow access to the project folder"))
+})
+
+// Deny rules work on Windows too, where permission bits don't.
+const everyone = "*S-1-1-0"
+function lock(t, target, { file = false } = {}) {
+  const windows = process.platform === "win32"
+  const icacls = (...args) => {
+    const run = spawnSync("icacls", [target, ...args], { encoding: "utf8", windowsHide: true })
+    assert.equal(run.status, 0, run.stdout + run.stderr)
+  }
+  let locked = true
+  const unlock = () => {
+    if (!locked) return
+    locked = false
+    if (windows) icacls("/remove:d", everyone)
+    else chmodSync(target, file ? 0o600 : 0o700)
+  }
+  if (windows) icacls("/deny", `${everyone}:${file ? "" : "(OI)(CI)"}(RX)`)
+  else chmodSync(target, 0)
+  t.after(unlock)
+  return unlock
+}
+const canLockGit = process.platform === "win32" || process.getuid() !== 0
+
+function linkedWorktree(fixture, project) {
+  git(project, "-c", "user.name=Desk Test", "-c", "user.email=desk-test@example.invalid", "commit", "--allow-empty", "-m", "Start")
+  const linked = join(fixture.root, "linked")
+  git(project, "worktree", "add", linked)
+  return linked
+}
+
+test("a session keeps its desk while only the project's .git can't be opened", { skip: !canLockGit }, async (t) => {
+  const { fixture, work, project } = await ownerDesk()
+  const inner = join(project, "src")
+  mkdirSync(inner)
+  const linked = linkedWorktree(fixture, project)
+  for (const [opened, desk, source, locked] of [
+    [project, work, "repo_owner_desk", project],
+    [inner, work, "repo_owner_desk", project],
+    [linked, work, "repo_owner_desk", project],
+    [work, work, "host-project", work],
+  ]) {
+    const input = { args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: opened }) }
+    const { launchBinding } = resolveAdmissionInputs(input)
+    const unlock = lock(t, join(locked, ".git"))
+    const resumed = resolveAdmissionInputs({ ...input, launchBinding })
+    assert.equal(resumed.rootError, undefined)
+    assert.deepEqual([resumed.root.root, resumed.root.source, resumed.root.cwd_mismatch], [desk, source, undefined])
+    const boot = resolveBootRoot({ ...input, launch: { cwd: fixture.home, launchBinding } })
+    assert.deepEqual([boot.status, boot.path], ["ready", desk])
+    unlock()
+    assert.equal(resolveAdmissionInputs({ ...input, launchBinding }).root.root, desk)
+  }
+})
+
+for (const name of ["config", "HEAD"]) {
+  test(`an unreadable .git/${name} warns a new session or stops it, and keeps a running session on its desk`, { skip: !canLockGit }, async (t) => {
+    const { fixture, work, personal, project } = await ownerDesk()
+    const input = { args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: project }) }
+    const running = resolveAdmissionInputs(input)
+    const target = join(project, ".git", name)
+    const unlock = lock(t, target, { file: true })
+    const { root, launchBinding } = resolveAdmissionInputs(input)
+    assert.equal(root.root, personal)
+    assert.equal(root.cwd_mismatch?.kind, "project_unopenable")
+    assert.ok(root.cwd_mismatch.warning.includes(target))
+    assert.ok(root.cwd_mismatch.warning.includes(`reads and writes target ${personal}`))
+    const resumed = resolveAdmissionInputs({ ...input, launchBinding: running.launchBinding }).root
+    assert.deepEqual([resumed.root, resumed.cwd_mismatch], [work, undefined])
+    renameSync(personal, join(fixture.root, "old-desk"))
+    const { rootError } = resolveAdmissionInputs(input)
+    assert.equal(rootError.code, "project_unopenable")
+    assert.ok(rootError.message.includes(target))
+    unlock()
+    assert.equal(resolveAdmissionInputs({ ...input, launchBinding }).root.root, work)
+  })
+}
+
+test("a running session keeps its desk if access changes during Git's owner lookup", { skip: !canLockGit }, async (t) => {
+  const { fixture, work, personal, project } = await ownerDesk()
+  const input = { args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: project }) }
+  const { launchBinding } = resolveAdmissionInputs(input)
+  const spawn = childProcess.spawnSync
+  const deny = () => lock(t, join(project, ".git", "config"), { file: true })
+  for (const fallback of [true, false]) {
+    if (!fallback) renameSync(personal, join(fixture.root, "old-desk"))
+    for (const when of ["before", "during", "after"]) {
+      let unlock
+      const lookup = t.mock.method(childProcess, "spawnSync", (command, args, options) => {
+        if (command !== "git" || !args.includes(project) || unlock) return spawn(command, args, options)
+        if (when !== "after") unlock = deny()
+        const result = spawn(command, args, options)
+        if (when === "after") unlock = deny()
+        if (when === "during") unlock()
+        return result
+      })
+      syncBuiltinESMExports()
+      try {
+        const resumed = resolveAdmissionInputs({ ...input, launchBinding })
+        assert.ok(unlock)
+        assert.equal(resumed.root?.root, work, when)
+        assert.equal(resolveAdmissionInputs({ ...input, launchBinding: resumed.launchBinding }).root.root, work, when)
+        unlock()
+        unlock = undefined
+        const boot = resolveBootRoot({ ...input, launch: { cwd: input.cwd, launchBinding } })
+        assert.deepEqual([boot.status, boot.path], ["ready", work], when)
+      } finally {
+        lookup.mock.restore()
+        syncBuiltinESMExports()
+        unlock?.()
+      }
+    }
+  }
+})
+
+test("a session that starts where only the .git can't be opened says which desk it uses unchecked, or stops without one", { skip: !canLockGit }, async (t) => {
+  const { fixture, work, personal, project } = await ownerDesk()
+  // Git walks past a .git it can't open, so the repository around this one would answer for it.
+  const nested = join(project, "vendor")
+  mkdirSync(nested)
+  git(nested, "init")
+  const linked = linkedWorktree(fixture, project)
+  const input = (opened) => ({ args: {}, cwd: fixture.home, homeDir: fixture.home, env: isolatedEnv(fixture, { DESK: undefined, CLAUDE_PROJECT_DIR: opened }) })
+  for (const [opened, target, file] of [
+    [project, join(project, ".git")],
+    [nested, join(nested, ".git")],
+    [nested, join(nested, ".git", "HEAD"), true],
+    [linked, join(linked, ".git"), true],
+    [linked, join(project, ".git", "config"), true],
+    [linked, join(git(linked, "rev-parse", "--absolute-git-dir"), "HEAD"), true],
+  ]) {
+    const unlock = lock(t, target, { file })
+    const { root, launchBinding } = resolveAdmissionInputs(input(opened))
+    assert.equal(root.root, personal)
+    assert.equal(root.cwd_mismatch.kind, "project_unopenable")
+    assert.ok(root.cwd_mismatch.warning.includes(`The project's .git cannot be opened (${target})`), root.cwd_mismatch.warning)
+    assert.equal(resolveAdmissionInputs({ ...input(opened), launchBinding }).root.cwd_mismatch.kind, "project_unopenable", "the warning stays while the .git is locked")
+    unlock()
+    if (opened !== nested) assert.equal(resolveAdmissionInputs({ ...input(opened), launchBinding }).root.root, work, "access restored, the project's own desk is found")
+  }
+
+  const plain = join(fixture.root, "plain")
+  mkdirSync(plain)
+  const withoutGit = resolveAdmissionInputs(input(plain)).root
+  assert.deepEqual([withoutGit.root, withoutGit.cwd_mismatch], [personal, undefined])
+  // The last one is a submodule copied into a linked worktree, whose own .git is a file. Nothing there is locked.
+  for (const text of ["not a pointer", "gitdir: ../gone", `gitdir: ${join(linked, ".git", "modules", "sub")}`]) {
+    writeFileSync(join(plain, ".git"), text)
+    assert.equal(resolveAdmissionInputs(input(plain)).root.cwd_mismatch, undefined, text)
+  }
+
+  lock(t, join(project, ".git"))
+  renameSync(personal, join(fixture.root, "old-desk"))
+  const session = await startInProcess({ argv: [], cwd: fixture.home, homeDir: fixture.home, env: { ...input(project).env, DESK_NEWEST_RELEASE: "0" } })
+  t.after(() => session.close())
+  const status = await session.statusUntil(settled)
+  assert.equal(status.state, "degraded:root_unavailable")
+  assert.ok(JSON.stringify(status).includes("Allow access to the project's .git"))
 })
 
 // "running" alone can't tell a boot that hung from one that never got a process, so a timeout shows both files and processes.
@@ -269,6 +502,8 @@ test("a Node selected from a relative PATH runs after the proxy releases its lau
   writeFileSync(executable, `#!/bin/sh\nif [ "$1" = "-e" ]; then echo "v99.0.0 999"; exit 0; fi\necho launched > ${JSON.stringify(marker)}\nexec ${JSON.stringify(process.execPath)} "$@"\n`)
   chmodSync(executable, 0o755)
   const { session } = await openDesk(t, fixture, fixture.root, { env: { PATH: "tools/bin:/usr/bin:/bin", DESK: fixture.desk } })
+  // The proxy answers the handshake before it starts a server, so a call is what shows the server ran.
+  await session.call("desk_status")
   assert.equal(existsSync(marker), true, session.stderr())
 })
 
@@ -313,6 +548,23 @@ test("a proxy child keeps the saved binding ahead of the launch folder and respe
   assert.equal(result.isError, true)
   assert.equal(result.payload.code, "identity_unavailable")
   assert.match(readFileSync(join(fixture.desk, "ops", "harbor-lights", "task.md"), "utf8"), /^status: active$/mu)
+})
+
+test("a server whose input has just closed still answers the idle proxy's question for its focus (#4115)", async () => {
+  const fixture = await makeGitDesk("desk-late-question-")
+  const sent = []
+  const channel = Object.assign(new EventEmitter(), { send(message, done) { sent.push(message); done?.() } })
+  const session = await startInProcess({
+    argv: [], cwd: fixture.desk,
+    env: isolatedEnv(fixture, { DESK: fixture.desk, DESK_NEWEST_RELEASE: "0", DESK_FOCUS_HANDOFF_TOKEN: "test" }),
+    handoffChannel: channel,
+  })
+  const closing = session.close()
+  // Ticks run before the event loop turns: the server sees its input end, and the question already waiting comes next.
+  for (let tick = 0; tick < 100; tick += 1) await new Promise((resolve) => process.nextTick(resolve))
+  channel.emit("message", { desk: "focus-handoff", v: 1, token: "test", op: "snapshot", id: 7 })
+  await closing
+  assert.equal(sent.find((message) => message.op === "snapshot-result")?.id, 7)
 })
 
 for (const entry of [indexPath, bootstrapPath]) {

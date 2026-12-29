@@ -74,6 +74,18 @@ test("sync-push asks Git, not a sibling's stale record, before it says the check
   assert.match(said, /checkout is still behind: the checkout changed during sync/u)
   assert.equal(await cli({ result: "behind", reason: "index_unverified" }), 1)
   assert.match(said, /may not have finished installing the checkout index[\s\S]*Preserve the index, index\.lock/u)
+
+  // #4057: a slow Git is named, whether or not a sibling has since replaced the record that holds the command.
+  said = ""
+  assert.equal(await cli({ result: "behind", reason: "git_timed_out" }), 1)
+  assert.match(said, /a Git command did not answer in time[\s\S]*desk_doctor/u)
+  const checkout = { state: "behind", reason: "git_timed_out", detail: "`git merge-base` did not answer within 600 seconds" }
+  updateSyncStatus(desk, process.env, { checkout })
+  assert.equal(await cli({ result: "behind", reason: "git_timed_out" }), 1)
+  assert.match(said, /`git merge-base` did not answer within 600 seconds/u)
+  assert.match(staleCheckoutWarning({ root: desk, env: process.env }), /out of date/u)
+  git(desk, ["merge", "-q", "--ff-only", "origin/main"])
+  assert.equal(staleCheckoutWarning({ root: desk, env: process.env }), null)
 })
 
 test("#3731: the stale checkout warning ends once Git shows the checkout is current, and says so when Git named no file", async () => {
@@ -115,6 +127,27 @@ test("the worker reports an unreadable pending list as unknown, never as nothing
   const fadingRead = intercept((args) => args.includes("--cherry-pick"), () => (reads++ < 1 ? { status: 0, stdout: `${sha}\n`, stderr: "" } : { status: 1, stdout: "", stderr: "" }))
   const offline = (cmd, args, opts) => (args.includes("fetch") ? { status: 128, stdout: "", stderr: "fatal: Could not read from remote repository.\n" } : fadingRead(cmd, args, opts))
   assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, retryDelaysMs: [], spawnGit: offline, fileProblem: () => assert.fail("not filed") }), { result: "blocked", reason: "unreachable", unpushed: null })
+})
+
+test("a sync whose last round pushes everything succeeds (#4026)", async () => {
+  const { origin, desk } = await mkShared()
+  await commit(desk, "tasks/a.md", "a\n", "save 0")
+  let pushes = 0
+  const busy = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (args.includes("push") && ++pushes < 10) {
+      const name = `tasks/late-${pushes}.md`
+      writeFileSync(path.join(desk, name), "late\n")
+      git(desk, ["add", "--", name])
+      git(desk, ["commit", "-q", "-m", `save ${pushes}`, "--", name])
+    }
+    return result
+  }
+  const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit: busy, fileProblem: () => assert.fail("not filed") })
+  assert.deepEqual(result, { result: "ok" })
+  assert.equal(pushes, 10)
+  assert.equal(readSyncStatus({ root: desk }).blocked, false)
+  assert.equal(subjectsOnOrigin(origin)[0], "save 9")
 })
 
 test("push workers that run at once deliver each commit once, and every one of them ends well", async () => {

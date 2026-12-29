@@ -619,8 +619,11 @@ test("a runner that throws leaves its attempt counted and the job free, so the n
   assert.equal((await evaluatorOf(env)).headless.jobs, 2)
 }))
 
+// Above every process number Linux and macOS give out, and not one Windows does (multiples of 4), so it is never this test's own.
+const NO_PROCESS = 2 ** 22 + 1
+
 // A job another process's step claimed and never finished, as a killed worker leaves it.
-async function claimedElsewhere(env, job, { host = os.hostname(), pid = 4242, start = "then", at = Date.now(), attempts = 1, step = "other-step" } = {}) {
+async function claimedElsewhere(env, job, { host = os.hostname(), pid = NO_PROCESS, start = "then", at = Date.now(), attempts = 1, step = "other-step" } = {}) {
   await updateStatus(env, (current) => ({ ...current, loop: { evaluate: { attempts: { [job]: { attempts, run: { step, host, pid, start, at } } } } } }))
 }
 

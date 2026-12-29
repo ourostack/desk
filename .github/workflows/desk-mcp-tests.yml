@@ -5,57 +5,181 @@ name: desk MCP tests
 # Skill-manifest validation lives in validate-skills.yml and does NOT exercise
 # the MCP code, so without this job desk-core changes can merge untested.
 # Every pull request runs it, with no path filter: main requires the "CI gate" job below, and a required check from a
-# workflow that a path filter skipped would never report and would block the pull request forever. Pushes to main skip only
-# the docs no test reads.
+# workflow that a path filter skipped would never report and would block the pull request forever. On main, main-tests.yml calls
+# it, at most once every 30 minutes, for the newest merge.
 #
 # One tier (AGENTS.md, "CI tiers"). A pull request runs everything main runs: Quick checks first (every changed file parses and the
 # changed tests pass), then the coverage shards, the offline eval tests when the change touches them, unused code, the Linux, macOS and
 # Windows legs of the browser, Crew member-binding and black-box checks, the runtime packs, native Windows and the auto, rc and stable
-# release dry runs. The Windows suite runs beside it in desk-windows-suite.yml. A pull request that changes only the docs no test reads
+# release dry runs. The Windows suite (desk-windows-suite.yml, one machine for each shard) starts last, once the checks that run only on Ubuntu passed and the pull request is not a
+# draft, so a commit that cannot merge yet never starts it (#4067). A pull request that changes only the docs no test reads
 # (the --outside list in Quick checks) skips all of that and still gets a green CI gate. The Desk release trusts these required
 # checks when the pull request was tested against the main it landed on; otherwise main's own run starts the release when it passes (release-gate.mjs).
 # A red run on main opens a "main is red" issue that holds every release.
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
-    # The same docs Quick checks lets a pull request skip (windows_suite_shards.test.js keeps the lists equal), so every commit that
-    # can change a test result gets the full run on main.
-    paths-ignore:
-      - "docs/**"
-      - "SETUP.md"
-      - "LICENSE"
+    # `ready_for_review` starts the Windows suite a draft went without. The other three are the default.
+    types: [opened, synchronize, reopened, ready_for_review]
+  # main-tests.yml calls this for a push to main, with `base` the last commit it tested before this one, or empty when it could not tell.
+  workflow_call:
+    inputs:
+      base:
+        type: string
+        required: false
+        default: ""
   # The scheduled Superpowers refresh dispatches this workflow on its branch, because pull request events raised by
   # the workflow token start no runs. A dispatched run has no base, so the coverage gate falls back to origin/main.
   workflow_dispatch:
 
 # A new push to a pull request supersedes the runs still going for its older commits, so they stop instead of
-# queueing behind the new run. Pushes to main and manual dispatches each get their own group and always finish.
+# queueing behind the new run. Runs on main and manual dispatches each get their own group and always finish.
+# `github.workflow` and `github.run_id` are the caller's when main-tests.yml calls this, so the suite's own word keeps the two suites of one run apart.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-linux-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A copy of the full checkout for any job whose own checkout stalls (#4077). It runs beside Quick checks, so a run waits no longer for it.
+  # Each step has a limit and may fail, because a copy no job needed must not turn the run red.
+  checkout-copy:
+    name: Keep a copy of the code
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    steps:
+      - name: Check out every branch and tag for the copy
+        id: copy-checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          path: checkout-copy
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bundle the copy
+        id: copy-bundle
+        if: steps.copy-checkout.outcome == 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        working-directory: checkout-copy
+        run: |
+          set -euo pipefail
+          mkdir "$GITHUB_WORKSPACE/bundles"
+          git update-ref refs/remotes/tested/commit "$GITHUB_SHA"
+          git bundle create --quiet "$GITHUB_WORKSPACE/bundles/checkout.bundle" --remotes --tags
+      # The paired tests check out this commit too, so the copy holds it.
+      - name: Check out Shepherd for the copy
+        id: copy-shepherd
+        if: steps.copy-bundle.outcome == 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: ourostack/shepherd
+          ref: &shepherd-commit 6b2629215f6403f743f4a05e69282c30b621f332
+          path: shepherd-copy
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bundle Shepherd
+        id: copy-shepherd-bundle
+        if: steps.copy-shepherd.outcome == 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        working-directory: shepherd-copy
+        run: git bundle create --quiet "$GITHUB_WORKSPACE/bundles/shepherd.bundle" HEAD
+      - name: Keep the copy
+        if: steps.copy-bundle.outcome == 'success'
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: desk-mcp-tests-checkout-copy
+          path: bundles
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          # A rerun of every job replaces the copy its first attempt kept.
+          overwrite: true
+
   # The fail-fast pass the rest of this workflow waits for, and the one place that decides what a pull request can affect. `code` is false
   # only when every changed file is a doc no test reads; `evals` is true when the change touches what the offline eval tests read. A push
   # to main or a dispatch has no base here, so both are true and everything runs.
   quick-checks:
     name: Quick checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 50
     permissions:
+      actions: read
       contents: read
     outputs:
       code: ${{ steps.scope.outputs.code }}
       evals: ${{ steps.scope.outputs.evals }}
     steps:
+      # One fetch from the Git server took all 10 of this job's minutes, and turned main red (#4077). Stop a stalled checkout, then restore the
+      # copy the checkout-copy job keeps: asking the server again from the same machine can stall too (#3966). Every job here recovers with the
+      # steps below. A job that starts beside the copy job first waits for the copy, which may still be queued: a macOS machine once came 19
+      # minutes before a Linux one. Only a stalled checkout ever waits.
       - name: Check out repository
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
+      - &await-copy
+        name: Wait for the kept copy after a stalled checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        continue-on-error: true
+        timeout-minutes: 30
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          until [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=desk-mcp-tests-checkout-copy" --jq .total_count)" -gt 0 ] 2> /dev/null; do
+            echo "The copy isn't there yet."
+            sleep 15
+          done
+      - &download-copy
+        name: Download the kept copy after a stalled checkout
+        id: download-copy
+        if: ${{ !cancelled() && (steps.checkout.outcome == 'failure' || steps.shepherd.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/download-artifact@v4
+        with:
+          name: desk-mcp-tests-checkout-copy
+          path: ${{ runner.temp }}/checkout-copy
+      - &clean-partial-copy
+        name: Clean a partial copy before retry
+        if: ${{ !cancelled() && (steps.checkout.outcome == 'failure' || steps.shepherd.outcome == 'failure') && steps.download-copy.outcome == 'failure' }}
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/checkout-copy"
+      - &download-copy-again
+        name: Download the kept copy after a stalled checkout (retry)
+        if: ${{ !cancelled() && (steps.checkout.outcome == 'failure' || steps.shepherd.outcome == 'failure') && steps.download-copy.outcome == 'failure' }}
+        timeout-minutes: 3
+        uses: actions/download-artifact@v4
+        with:
+          name: desk-mcp-tests-checkout-copy
+          path: ${{ runner.temp }}/checkout-copy
+      - &check-out-copy
+        name: Check out the kept copy
+        if: ${{ success() && steps.checkout.outcome == 'failure' }}
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BUNDLE_DIR: ${{ runner.temp }}/checkout-copy
+        run: |
+          set -euo pipefail
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          git init --quiet .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch --quiet --no-tags "$BUNDLE_DIR/checkout.bundle" '+refs/remotes/*:refs/remotes/*' '+refs/tags/*:refs/tags/*'
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log -1 --format='Checked out %H from the kept copy'
 
       # A pull request is compared with its base (the merge commit's first parent).
       - name: Decide what this change can affect
@@ -65,7 +189,7 @@ jobs:
         run: |
           set -euo pipefail
           code="$(node .github/scripts/changed-scope.mjs --outside "$BASE" docs/ SETUP.md LICENSE)"
-          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-isolation.cjs scripts/skill-evals-live-page.cjs scripts/skill-evals-scratch.cjs scripts/skill-evals-worktree.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-isolation.cjs scripts/test-skill-evals-3376.cjs scripts/test-skill-evals-3334.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs)"
+          evals="$(node .github/scripts/changed-scope.mjs "$BASE" evals/ scripts/skill-evals.cjs scripts/skill-evals-run.cjs scripts/skill-evals-isolation.cjs scripts/skill-evals-walls-linux.cjs scripts/skill-evals-live-page.cjs scripts/skill-evals-busy.cjs scripts/skill-evals-scratch.cjs scripts/skill-evals-worktree.cjs scripts/test-skill-evals.cjs scripts/test-skill-evals-isolation.cjs scripts/test-skill-evals-3376.cjs scripts/test-skill-evals-3334.cjs scripts/copilot-account.cjs scripts/test-copilot-account.cjs plugins/desk/mcp/package.json plugins/desk/mcp/package-lock.json .github/workflows/desk-mcp-tests.yml .github/scripts/changed-scope.mjs .github/scripts/prepare-eval-walls.sh)"
           echo "code=${code#run=}" >> "$GITHUB_OUTPUT"
           echo "evals=${evals#run=}" >> "$GITHUB_OUTPUT"
           echo "Can affect the code: ${code#run=}; can affect the offline eval tests: ${evals#run=}" >> "$GITHUB_STEP_SUMMARY"
@@ -85,6 +209,8 @@ jobs:
 
       - name: Parse every changed file and run the changed tests
         if: steps.scope.outputs.code == 'true'
+        # A hung test still fails fast: the job's own limit leaves room for the wait above.
+        timeout-minutes: 10
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
           DESK_STATUS_DIAGNOSTICS: "1"
@@ -127,7 +253,14 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - name: Check out repository
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@v4
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -164,9 +297,16 @@ jobs:
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf true
       - name: Check out repository
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -191,6 +331,80 @@ jobs:
           ../../../tests/desk/mcp/__tests__/crew/workspace_session.test.js
           ../../../tests/desk/mcp/__tests__/ci/windows_hide.test.js
 
+  # The two tests that need a real Shepherd beside Desk. Everywhere else they skip, so this job fails unless both ran.
+  # The pin is a released Shepherd; move it when a paired test needs something newer.
+  paired-shepherd:
+    name: Paired Shepherd tests
+    needs: quick-checks
+    if: needs.quick-checks.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out Shepherd v0.22.100
+        id: shepherd
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: ourostack/shepherd
+          ref: *shepherd-commit
+          path: paired-shepherd
+          persist-credentials: false
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
+      # Restoring the repository empties the folder, so Shepherd is restored after it whichever checkout stalled.
+      - name: Check out the kept copy of Shepherd
+        if: ${{ success() && (steps.checkout.outcome == 'failure' || steps.shepherd.outcome == 'failure') }}
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BUNDLE_DIR: ${{ runner.temp }}/checkout-copy
+        run: |
+          set -euo pipefail
+          rm -rf paired-shepherd
+          git init --quiet paired-shepherd
+          git -C paired-shepherd fetch --quiet "$BUNDLE_DIR/shepherd.bundle" HEAD
+          git -C paired-shepherd checkout --quiet --detach FETCH_HEAD
+          git -C paired-shepherd log -1 --format='Checked out Shepherd %H from the kept copy'
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: plugins/desk/mcp/package-lock.json
+      - name: Install test dependencies
+        working-directory: plugins/desk/mcp
+        run: npm ci
+      - name: Run both paired tests
+        shell: bash
+        # Desk is pointed at the command Shepherd's own installer writes, so a change to that script fails here first.
+        env:
+          DESK_TEST_SHEPHERD: ${{ github.workspace }}/paired-bin/shepherd
+        run: |
+          node paired-shepherd/bin/shepherd.mjs install --cli --bin-dir "$GITHUB_WORKSPACE/paired-bin"
+          node --import ./tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-reporter=tap \
+            --test-name-pattern "^the paired CLI retires one legacy landing" \
+            --test-name-pattern "^paired Shepherd confirms four retired findings" \
+            tests/desk/mcp/__tests__/runtime/drains_launcher.test.js \
+            tests/desk/mcp/__tests__/runtime/schedules.test.js | tee "$RUNNER_TEMP/paired.tap"
+          # Node counts a file whose tests all miss the name patterns as one pass, so look for each test's own result.
+          for name in \
+            "the paired CLI retires one legacy landing and the next gate produces a fresh offer" \
+            "paired Shepherd confirms four retired findings without replay, even with a newer offer"; do
+            grep -Eq "^ok [0-9]+ - $name\$" "$RUNNER_TEMP/paired.tap" || { echo "::error::Must run and pass, and was skipped, renamed or removed: $name"; exit 1; }
+          done
+
   # Desk's black-box tester (tests/blackbox): installs the shipped plugins the way Copilot and Claude Code do, drives every user-facing
   # behavior through each host's own MCP config and hook manifest against a throwaway desk, compares the two hosts and measures them.
   blackbox:
@@ -210,9 +424,16 @@ jobs:
           - { os: windows-latest, node: "24" }
     steps:
       - name: Check out repository
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -273,20 +494,20 @@ jobs:
     needs: quick-checks
     if: needs.quick-checks.outputs.code == 'true'
     runs-on: ubuntu-latest
-    # A shard job takes 3 to 4 minutes. Its stuck-shard watchdog fires at 7, so 10 only bounds a job whose watchdog could not (#932 ran the full 30 with no log).
-    timeout-minutes: 10
+    # A shard job takes 3 to 4 minutes. Its stuck-shard watchdog fires at 7, so 15 only bounds a job whose watchdog could not (#932 ran the full 30 with no log). The slowest recovery from a stalled checkout takes 7 of them.
+    timeout-minutes: 15
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        # The split size is strategy.job-total, so adding or removing a shard here is the only change needed. Eighteen shards (a step takes
+        # The split size is strategy.job-total, so adding or removing a shard here is the only change needed. Twenty-two shards (a step takes
         # its weights' sum, about 3.5 minutes at most, balanced by tools/desk-build/config/coverage-shards.json; coverage_shards.test.js holds the
         # slowest under 4 minutes, so the 7-minute watchdog has real headroom): a pull request waits for the slowest shard, and its whole run, release included, has to
-        # fit in 10 minutes. Twelve shards ran 4 to 6 minutes (run 44651529125, 2026-11-20), and one hit the watchdog; sixteen reached the 4-minute limit once the skill eval tests were weighed at their measured time (2026-12-22).
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+        # fit in 10 minutes. Twelve shards ran 4 to 6 minutes (run 44651529125, 2026-11-20), and one hit the watchdog; sixteen reached the 4-minute limit once the skill eval tests were weighed at their measured time (2026-12-22), eighteen once the Crew tests were (2026-12-27), and twenty once the times were measured again (2026-12-28).
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
     steps:
-      # Checkout once took 567 seconds of the job's 600. Leave room for the watchdog even if checkout stalls.
+      # Checkout once took 567 seconds of this job's time, so a stalled one stops after a minute.
       - name: Check out repository
         id: checkout
         timeout-minutes: 1
@@ -295,14 +516,10 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:limit=2m
-      # Retry with a smaller pack that still includes the 39,613-byte reader in context_queue.test.js (#3647, #3743).
-      - name: Check out repository (retry)
-        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
-        timeout-minutes: 1
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          filter: blob:limit=64k
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
 
       # Skip the remote npm cache: setup timed out after a stalled lookup (#3682).
       - name: Set up Node
@@ -318,7 +535,8 @@ jobs:
       - name: Run desk MCP coverage shard
         working-directory: plugins/desk/mcp
         env:
-          DESK_COVERAGE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+          # When main-tests.yml does not know its base, compare with 30 merges back, far more than one run covers. Left empty, it would fall back to origin/main, which is this commit, and check nothing.
+          DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base || github.event_name == 'push' && 'HEAD~30' || '' }}
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           DESK_STATUS_DIAGNOSTICS: "1"
           DESK_STATUS_DIAGNOSTICS_OUTPUT: ${{ github.workspace }}/status-request-diagnostics.jsonl
@@ -328,6 +546,10 @@ jobs:
         # what is still running (the deepest node process names the test file that is not finishing), then signals
         # that group and no other process. A stopped shard exits non-zero, so the run fails there with output.
         run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && ! git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            echo "::error::Coverage needs the pull request merge checkout with both parents."
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/desk-coverage-shard"
           setsid npm run test:coverage -- --shard "$SHARD" --output "$RUNNER_TEMP/desk-coverage-shard" &
           shard=$!
@@ -417,9 +639,16 @@ jobs:
         shard: [1, 2, 3, 4]
     steps:
       - name: Check out repository
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -440,6 +669,44 @@ jobs:
           home="$(mktemp -d "$RUNNER_TEMP/offline-eval-home.XXXXXX")"
           HOME="$home" node --test --test-shard="$SHARD/4" evals/offline/__tests__/*.test.mjs
 
+  # An eval subject's Linux walls, tried for real: each known way to a login, to another case or onto the network, with a control that
+  # works without the walls. The Mac walls get the same in macOS checks. No login: the harness only gets as far as `copilot --version`.
+  eval-walls:
+    name: Eval walls (Linux)
+    needs: quick-checks
+    if: needs.quick-checks.outputs.evals == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.23.2"
+
+      # As isolated-skill-evals.yml installs them.
+      - name: Install the Copilot CLI and the walls' tool
+        run: |
+          npm install -g @github/copilot@1.0.130-9
+          copilot --version
+          bash .github/scripts/prepare-eval-walls.sh
+
+      - name: Try to get a planted login out of an isolated eval subject
+        run: node scripts/test-skill-evals-isolation.cjs --require-walls
+
   # The release's own build and checks, as a dry run on this pull request merged into main: it folds the pending changelog
   # fragments, commits the result to a throwaway HEAD and runs every check the release workflow runs on that commit
   # (scripts/build-and-check-release.sh, shared with desk-release.yml), then discards it. A pull request the release would
@@ -459,10 +726,17 @@ jobs:
         stage: [auto, rc, stable]
     steps:
       - name: Check out repository
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -493,9 +767,16 @@ jobs:
       contents: read
     steps:
       - name: Check out repository
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -522,15 +803,24 @@ jobs:
     # Not on a pull request: macOS runners are scarce, so a PR never waits for one. It runs on main after the merge, and a red run opens a "main is red" issue.
     if: github.event_name != 'pull_request'
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 50
     permissions:
+      actions: read
       contents: read
     steps:
       - name: Check out repository
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           fetch-depth: 2
           persist-credentials: false
+      - *await-copy
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
 
       - name: Decide what this change can affect
         id: scope
@@ -565,7 +855,7 @@ jobs:
           npm install -g @github/copilot@1.0.130-9
           copilot --version
 
-      # The only place CI can run an eval subject's real walls: they need macOS and passwordless sudo, and a skip fails the step.
+      # The only place CI can run an eval subject's Mac walls: they need macOS and passwordless sudo, and a skip fails the step.
       - name: Try to get a planted login out of an isolated eval subject
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
         run: node scripts/test-skill-evals-isolation.cjs --require-walls
@@ -598,7 +888,7 @@ jobs:
   desk-mcp-tests:
     name: desk MCP test suite
     needs: [quick-checks, desk-mcp-coverage-shards]
-    # Runs even when a shard failed, so this check fails with the merge's refusal naming the shard. Without it the
+    # Runs even when a shard failed, so this check reports coverage and fails naming the shard. Without it the
     # job would be skipped, and the CI gate would have to tell that skip from a docs-only one.
     if: ${{ !cancelled() && needs.quick-checks.outputs.code == 'true' }}
     runs-on: ubuntu-latest
@@ -608,9 +898,16 @@ jobs:
       contents: read
     steps:
       - name: Check out repository
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -647,13 +944,19 @@ jobs:
           pattern: desk-coverage-shard-*
           path: ${{ runner.temp }}/desk-coverage-shards
 
-      # Admits the combined shards: all of one split, each passed, the same changed files, and together exactly the
-      # test files of one whole-suite run. Then the 100% line, branch, function and statement gate runs once.
+      # Reports the combined shards, then admits only a complete, passing split with the same changed files and
+      # exactly the test files of one whole-suite run, subject to the 100% coverage gate.
       - name: Run desk MCP coverage gate
         working-directory: plugins/desk/mcp
         env:
-          DESK_COVERAGE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: npm run test:coverage -- --merge "$RUNNER_TEMP/desk-coverage-shards"
+          # When main-tests.yml does not know its base, compare with 30 merges back, far more than one run covers. Left empty, it would fall back to origin/main, which is this commit, and check nothing.
+          DESK_COVERAGE_BASE_REF: ${{ github.event_name == 'pull_request' && 'HEAD^1' || inputs.base || github.event_name == 'push' && 'HEAD~30' || '' }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && ! git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            echo "::error::Coverage needs the pull request merge checkout with both parents."
+            exit 1
+          fi
+          npm run test:coverage -- --merge "$RUNNER_TEMP/desk-coverage-shards"
 
       # The boot acceptance harness's own unit tests (pure Node, no agent runs, about 10 seconds). They read task cards through
       # gray-matter, which the install step above provides. A throwaway HOME keeps them off the runner's real one.
@@ -700,7 +1003,7 @@ jobs:
           REVISION_REPOSITORY: ${{ github.repository }}
           REVISION_REF: ${{ github.ref }}
           REVISION_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          REVISION_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          REVISION_BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
           REVISION_EVENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
@@ -772,12 +1075,13 @@ jobs:
     name: desk runtime pack (${{ matrix.target }})
     # It waits for no job, not even Quick checks (see below).
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 50
     # Desk's production runtime dependencies are pure JavaScript (SQLite uses Node's built-in `node:sqlite`), so one
     # universal pack serves every OS, CPU architecture and Node version >= 22.18.0. This lane stays independent: it
     # declares no `needs`, so a failing coverage gate never stops artifact production. Public, read-only and
     # credential-free; it uploads what it verified and never writes the repository.
     permissions:
+      actions: read
       contents: read
     strategy:
       fail-fast: false
@@ -791,7 +1095,15 @@ jobs:
             node_abi: "any"
     steps:
       - name: Check out repository
+        id: checkout
+        timeout-minutes: 2
+        continue-on-error: true
         uses: actions/checkout@v4
+      - *await-copy
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
 
       - name: Set up the exact pack Node runtime
         uses: actions/setup-node@v4
@@ -819,9 +1131,16 @@ jobs:
       contents: read
     steps:
       - name: Check out repository
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
 
       - name: Set up the shipped Windows Node ABI
         id: node
@@ -876,16 +1195,20 @@ jobs:
   # here, so a new job that is not listed fails the guard test instead of slipping past the gate, and it runs even
   # when a job failed or was skipped. A skipped job counts as passing for a required check, so this one decides from
   # Quick checks' scope and the event which jobs had to run: each of those must have succeeded, and any other job must
-  # have succeeded or been skipped. Quick checks itself must always succeed. It starts no checkout and holds no token.
+  # have succeeded or been skipped. Quick checks itself must always succeed. A lost copy of the code is no
+  # failure: a job that needed it fails by itself. The gate starts no checkout and holds no token.
   ci-gate:
     name: CI gate
     needs:
+      - checkout-copy
       - quick-checks
       - blackbox
       - browser
       - crew-member-binding
+      - paired-shepherd
       - desk-mcp-coverage-shards
       - offline-eval-tests
+      - eval-walls
       - release-dry-run
       - desk-mcp-tests
       - desk-runtime-packs
@@ -909,11 +1232,12 @@ jobs:
             | {
                 "quick-checks": true,
                 "offline-eval-tests": $evals,
+                "eval-walls": $evals,
                 "desk-runtime-packs": true,
                 "macos-checks": ($event != "pull_request")
               } as $special
             | .["quick-checks"].result == "success"
-              and all(to_entries[]; .key as $job
+              and all(to_entries[] | select(.key != "checkout-copy"); .key as $job
                 | (if ($special | has($job)) then $special[$job] else $code end) as $must
                 | .value.result == "success" or (.value.result == "skipped" and ($must | not)))
           ' > /dev/null; then
@@ -923,26 +1247,85 @@ jobs:
             exit 1
           fi
 
+  # The whole Windows suite, for a pull request that can merge. It waits for the checks that run only on Ubuntu: they fail most often and finish in about 6 minutes.
+  # The jobs with a Windows leg would add a wait for Windows machines. main-tests.yml calls the suite itself, so a push skips this.
+  windows:
+    name: Windows
+    needs: [quick-checks, paired-shepherd, desk-mcp-tests, desk-runtime-packs, offline-eval-tests, eval-walls, release-dry-run, unused-code]
+    # The two eval jobs skip when the change can't affect them, so a skip is allowed and a failure or a cancelled job is not.
+    if: >-
+      ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      needs.quick-checks.outputs.code == 'true' && needs.desk-mcp-tests.result == 'success' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    # What the called file's jobs ask for: GitHub refuses to start a workflow that grants less. Only its report on main uses `issues`.
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/desk-windows-suite.yml
+
+  # The required check. GitHub counts a skipped required check as passed, so this job never skips. Where the suite isn't due it reports under
+  # another name: on a draft "Windows suite" is then missing, which blocks the merge until the run that starts when the draft is marked ready.
+  windows-suite-result:
+    name: ${{ github.event_name != 'pull_request' && 'Windows suite runs separately' || github.event.pull_request.draft && 'Windows suite starts when this is ready' || 'Windows suite' }}
+    needs: [quick-checks, windows]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require the Windows suite to have passed
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          QUICK: ${{ needs.quick-checks.result }}
+          CODE: ${{ needs.quick-checks.outputs.code }}
+          WINDOWS: ${{ needs.windows.result }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "Only a pull request runs the Windows tests from here. On main they run beside this, and by hand from desk-windows-suite.yml."
+          elif [ "$DRAFT" = true ]; then
+            echo "This is a draft, so its Windows tests start when it is marked ready."
+          elif [ "$QUICK" = success ] && [ "$CODE" = false ]; then
+            echo "Only docs that no test reads changed, so there is nothing to run on Windows."
+          elif [ "$WINDOWS" = success ]; then
+            echo "Every Windows test passed."
+          elif [ "$WINDOWS" = skipped ]; then
+            echo "::error::The Windows tests did not start, because a job they wait for failed or was cancelled. Fix or re-run that job; they start by themselves once it passes."
+            exit 1
+          else
+            echo "::error::The Windows tests did not pass ($WINDOWS). Open the failed \"Windows / ...\" job to see why."
+            exit 1
+          fi
+
   # A red CI gate on main opens a "main is red: CI gate" issue for its owner (AGENTS.md, "Red main"), and a green one closes it.
   report-main-health:
     name: Report main health
     needs: ci-gate
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: read
       issues: write
     steps:
       - name: Check out the report script
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/checkout@v4
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
+      - *download-copy
+      - *clean-partial-copy
+      - *download-copy-again
+      - *check-out-copy
       - name: Open, update or close the red-main issue
         env:
           GH_TOKEN: ${{ github.token }}
           RESULT: ${{ needs.ci-gate.result }}
+          BASE: ${{ inputs.base }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bash .github/scripts/report-main-health.sh "CI gate" "$RESULT" "$RUN_URL" "$GITHUB_SHA" "desk-mcp-tests.yml"
+        run: bash .github/scripts/report-main-health.sh "CI gate" "$RESULT" "$RUN_URL" "$GITHUB_SHA" "main-tests.yml" "$BASE"

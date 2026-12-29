@@ -238,7 +238,7 @@ test("the public workflow reports relevant-revision status without carrying any 
   assert.doesNotMatch(workflow, /\/Users\/|\.local\/state|private-reports/);
   // Every pull request runs the workflow so main's required "CI gate" check always reports, and a push to main skips only the docs
   // no test reads (paths-ignore); none of the evaluation sources is on that list.
-  const [ignored] = workflowPathFilters(workflow, "paths-ignore");
+  const [ignored] = workflowPathFilters(fs.readFileSync(path.join(repository, ".github/workflows/main-tests.yml"), "utf8"), "paths-ignore");
   for (const trigger of ["evals/offline/cases/v2-alpha-v1/dataset.json", "evals/engineering-v2-kernel.json", "AGENTIC-ENGINEERING-V2.md"]) {
     assert.ok(!ignored.some(pattern => triggerMatches(pattern, trigger)), trigger);
   }
@@ -345,9 +345,13 @@ test("every path the status routing calls relevant also starts the public workfl
   const workflow = fs.readFileSync(path.join(repository, ".github/workflows/desk-mcp-tests.yml"), "utf8");
   // A push to main runs on every path but the docs no test reads (paths-ignore), so a relevant path must match no ignore entry.
   assert.equal(workflowPathFilters(workflow).length, 0, "no event narrows the workflow to a list of paths");
-  const blocks = workflowPathFilters(workflow, "paths-ignore");
-  assert.match(workflow, /^on:\n  pull_request:\n  push:\n/mu, "every pull request starts the workflow, so no path can miss it");
-  assert.equal(blocks.length, 1, "only push declares path filters");
+  const main = fs.readFileSync(path.join(repository, ".github/workflows/main-tests.yml"), "utf8");
+  assert.match(main, /^ {4}uses: \.\/\.github\/workflows\/desk-mcp-tests\.yml$/mu, "a push to main starts it through main-tests.yml");
+  assert.equal(workflowPathFilters(main).length, 0);
+  const blocks = workflowPathFilters(main, "paths-ignore");
+  const uncommented = workflow.replace(/^ *#.*\n/gmu, "");
+  assert.match(uncommented, /^on:\n  pull_request:\n    types: \[opened, synchronize, reopened, ready_for_review\]\n  workflow_call:\n/mu, "every pull request starts the workflow, so no path can miss it");
+  assert.equal(blocks.length, 1, "only the push to main declares path filters");
   const probes = [
     "AGENTIC-ENGINEERING-V2.md", "evals/offline/cases/v2-alpha-v1/dataset.json", "evals/engineering-v2-kernel.json",
     "evals/offline/checks.mjs", "evals/offline/fixed-controller.mjs", "evals/investigation-boundaries.json",

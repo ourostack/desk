@@ -8,7 +8,7 @@ import { spawn } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { constants, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import * as path from "node:path"
-import { legacyCallback, reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
+import { callbackCopy, legacyCallback, reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { shellQuote } from "../util/shell-quote.js"
 import { deskFailure } from "./desk-failure.js"
 import { drainsHome } from "./drains.js"
@@ -21,7 +21,13 @@ const GATE_OUTPUT_CAP = 2048
 const GATE_STDERR_CAP = 200
 const GATE_DEFAULT_TIMEOUT_S = 30
 const GATE_SKIPPED = "skipped (when: nothing to do)"
+// 75 is sysexits' EX_TEMPFAIL. A gate that couldn't read what it checks used to have to say "nothing to do" to stay quiet.
+const GATE_CANT_LOOK = 75
+const GATE_BLIND = "couldn't look, so nothing was sent"
+const LOOK_AGAIN_MS = 5 * MINUTE_MS
+const gateQuiet = gate => gate?.result === GATE_SKIPPED || gate?.result === GATE_BLIND
 const checkInterval = schedule => (schedule.whenEveryMinutes ?? schedule.everyMinutes) * MINUTE_MS
+const lookAgain = schedule => Math.min(checkInterval(schedule), LOOK_AGAIN_MS)
 const DEFAULT_SOURCE = "schedules.json"
 const OWNER_DIR = "schedules.d"
 const isOwnerFile = file => samePath(path.basename(path.dirname(file)), OWNER_DIR)
@@ -217,6 +223,7 @@ function judgeGate(run, now) {
   }
   const stderr = run.stderr.trim()
   if (run.exit === 1 && !stderr) return { send: false, record: { at, result: GATE_SKIPPED } }
+  if (run.exit === GATE_CANT_LOOK && stderr) return { send: false, record: { at, result: GATE_BLIND, why: clip(stderr.split("\n")[0], GATE_STDERR_CAP) } }
   const how = run.timedOut ? `timed out after ${run.timedOut}s` : run.startError ? `could not start (${run.startError})` : run.signal ? `ended by signal ${run.signal}` : `exited ${run.exit}`
   const detail = clip(stderr.split("\n")[0], GATE_STDERR_CAP)
   const reason = `${how}${detail ? `: ${detail}` : ""}`
@@ -445,27 +452,27 @@ function clearOffer(state) {
 const legacyFields = new Set(["everyMinutes", "whenEveryMinutes", "nextAt", "owedAt", "owedKey", "offered", "offeredSession",
   "offeredMessage", "receipt", "lastSentAt", "lastGate", "notBefore"])
 const exactTime = value => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
+const fullIds = (occurrence, offer) => /^[0-9a-f]{16}$/u.test(occurrence) && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(offer)
 
 // The legacy key covers these four values only. The snapshot protects this operation across retries; it says
 // nothing about earlier edits to the gate or the schedule.
-function legacyDebt(schedule, states, manifest, now) {
+function legacyDebt(schedule, states, now, omittedReceipt) {
   const { name, session, prompt, everyMinutes, whenEveryMinutes, alertOnly } = schedule
   const state = states[name]
-  const { id, message, nextAt, seenAt, replaces } = manifest
+  if (!state || !Object.keys(state).every(field => legacyFields.has(field))) return false
+  const { offeredMessage: message, nextAt, owedAt: seenAt } = state
   const key = createHash("sha1").update(JSON.stringify([name, session, prompt, nextAt])).digest("hex").slice(0, 16)
-  if (!state || !Object.keys(state).every(field => legacyFields.has(field)) ||
-      !schedule.when || state.everyMinutes !== everyMinutes || state.whenEveryMinutes !== whenEveryMinutes ||
-      state.receipt !== "missing" || state.owedKey !== key || state.offered !== key || key !== id ||
-      state.offeredSession !== session || session !== manifest.session || state.offeredMessage !== message ||
-      state.nextAt !== nextAt || state.owedAt !== seenAt || Date.parse(seenAt) > now || alertOnly !== manifest.alertOnly ||
+  if (!schedule.when || state.everyMinutes !== everyMinutes || state.whenEveryMinutes !== whenEveryMinutes ||
+      (omittedReceipt ? Object.hasOwn(state, "receipt") : state.receipt !== "missing") ||
+      state.owedKey !== key || state.offered !== key || state.offeredSession !== session || !isText(message) ||
+      !exactTime(nextAt) || !exactTime(seenAt) || nextAt > seenAt || Date.parse(seenAt) > now ||
       (state.lastSentAt !== undefined && (!exactTime(state.lastSentAt) || state.lastSentAt >= nextAt)) ||
       (state.notBefore !== undefined && (!exactTime(state.notBefore) || state.notBefore > seenAt || !state.lastSentAt)) ||
       (state.lastGate !== undefined && (!/^(?:gate passed|delivered \(when: exit 0\)|gate failed \(.+\)(?:, prompt delivered anyway)?)$/u.test(state.lastGate?.result) ||
         (state.lastGate.at !== null && (!exactTime(state.lastGate.at) || Date.parse(state.lastGate.at) > now)))) ||
       Object.entries(states).some(([other, row]) => other !== name && (row?.owedKey === key || row?.offered === key))) return false
-  if (alertOnly) return replaces === alertOnlyStem(name) && message.startsWith(alertOnlyHead(schedule, nextAt)) &&
-    message.endsWith(ALERT_TAIL)
-  return replaces === prompt && (message === prompt || message.startsWith(`${prompt}\n\nWhy now: `) || message.startsWith(`${prompt}\n\nNote: this schedule's \`when\` gate failed (`))
+  if (alertOnly) return message.startsWith(alertOnlyHead(schedule, nextAt)) && message.endsWith(ALERT_TAIL)
+  return message === prompt || message.startsWith(`${prompt}\n\nWhy now: `) || message.startsWith(`${prompt}\n\nNote: this schedule's \`when\` gate failed (`)
 }
 
 // legacyCallback already checked the exact release path. A partial release or a broken link still counts as present.
@@ -484,16 +491,16 @@ function missingRelease(script) {
 }
 
 /** Fence this landing in Shepherd, then advance exactly the debt we inspected. Neither side runs a wake or reports delivery. */
-export function retireSchedule({ paths, dir, occurrence, offer, now, retire }) {
+export function retireSchedule({ paths, dir, occurrence, offer, now, retire, omittedReceipt }) {
   const mismatch = "the due slot, offer or schedule evidence does not match"
-  const omitted = "the legacy record omits receipt; only an explicit missing receipt can be retired"
+  const omitted = "the legacy record omits receipt; giving it up requires --omitted-receipt"
   const available = "the original Desk release is present or its absence cannot be verified"
   const held = (detail = mismatch) => { throw new Error(detail) }
   const command = `node ${shellQuote(path.join(dir, "run.mjs"))} schedule`
   const scopeFlags = (paths.config === path.join(dir, DEFAULT_SOURCE) ? "" : ` --config ${shellQuote(paths.config)}`) +
     (paths.state === path.join(dir, "schedules-state.json") ? "" : ` --state ${shellQuote(paths.state)}`)
   const look = `run ${command} status${scopeFlags} and shepherd wakes status --json`
-  if (!/^[0-9a-f]{16}$/u.test(occurrence) || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(offer)) {
+  if (!fullIds(occurrence, offer)) {
     throw problem("desk_schedule_retire_ids", "schedule retire", "both full IDs are required", look, "use the occurrence and original landed offerId")
   }
   let advanced = false
@@ -515,17 +522,21 @@ export function retireSchedule({ paths, dir, occurrence, offer, now, retire }) {
         return { result: { changed: false, at: previous.at, nextAt: previous.nextAt } }
       }
       if (finished) held()
-      if (state?.owedKey === manifest.id && !Object.hasOwn(state, "receipt")) held(omitted)
+      const follow = readHold(states, name)
+      if (!follow && Object.hasOwn(states, holdKey(name))) held(HOLD_DAMAGED)
+      if (!omittedReceipt && state?.owedKey === manifest.id && !Object.hasOwn(state, "receipt")) held(omitted)
       const schedule = readScheduleConfig(paths.config, { forPoll: true }).find(item => item.name === name)
       const time = now()
-      if (!schedule || !legacyDebt(schedule, states, manifest, time)) held()
+      if (!schedule || !legacyDebt(schedule, states, time, omittedReceipt) ||
+          manifest.id !== state.owedKey || manifest.session !== state.offeredSession || manifest.message !== state.offeredMessage ||
+          manifest.nextAt !== state.nextAt || manifest.seenAt !== state.owedAt || manifest.alertOnly !== schedule.alertOnly ||
+          manifest.replaces !== (schedule.alertOnly ? alertOnlyStem(name) : schedule.prompt)) held()
       const snapshot = digest([source, schedule, state])
       const nextAt = new Date(time + checkInterval(schedule)).toISOString()
       if (!missingRelease(pin.done[1])) held(available)
       if (proof === undefined) return { result: snapshot }
       if (proof !== snapshot) held()
       const at = new Date(time).toISOString()
-      const follow = readHold(states, name)
       clearOffer(state)
       delete state.lastGate
       state.nextAt = nextAt
@@ -551,12 +562,12 @@ export function retireSchedule({ paths, dir, occurrence, offer, now, retire }) {
     const status = result.changed ? `Retired without delivery credit. Next check set for ${result.nextAt}.` : "Already retired without delivery credit. The next check did not move."
     return { ok: true, ...result, occurrence, offerId: offer, reason, status: `${status} Shepherd recorded a landing but the legacy offer has no verified receipt.` }
   } catch (error) {
-    const detail = [mismatch, omitted, available].includes(error.message) ? error.message : error.code ?? "Desk and Shepherd did not confirm retirement of the same legacy offer"
+    const detail = [mismatch, omitted, available, HOLD_DAMAGED].includes(error.message) ? error.message : error.code ?? "Desk and Shepherd did not confirm retirement of the same legacy offer"
     throw new Error(deskFailure({
       code: "desk_schedule_retire_held", thing: "schedule retire",
       probably: `could not finish retirement (${detail})`, look,
       keepWorking: advanced ? "Desk recorded the retirement; Shepherd may still need to finish" : "retirement is unconfirmed; no delivery credit was requested",
-      fix: [omitted, available, mismatch].includes(detail) ? "leave this run held; do not resend or acknowledge it" : `retry ${command} retire --occurrence ${occurrence} --offer ${offer}${scopeFlags}`,
+      fix: [available, mismatch, HOLD_DAMAGED].includes(detail) ? "leave this run held; do not resend or acknowledge it" : `retry ${command} retire${omittedReceipt || detail === omitted ? " --omitted-receipt" : ""} --occurrence ${occurrence} --offer ${offer}${scopeFlags}`,
     }))
   }
 }
@@ -640,7 +651,7 @@ function alertDeliveryUnknown(error) {
 
 function gateStatus(schedule, state, now) {
   const gate = state.lastGate
-  const pending = schedule.alertOnly && state.owedKey && (schedule.when || gate) && gate?.result !== GATE_SKIPPED
+  const pending = schedule.alertOnly && state.owedKey && (schedule.when || gate) && !gateQuiet(gate)
   if (state.targetGone && !pending) return ""
   const label = state.targetGone ? "Pending alert" : "pending alert"
   if (!gate) return pending ? `${label}: check time unknown` : ""
@@ -658,10 +669,9 @@ function gateStatus(schedule, state, now) {
 const lastSend = hold => `Last confirmed send: ${hold.lastSentAt ?? "none recorded"}.`
 const HOLD_DAMAGED = "Desk cannot verify the follow-up record. Check the delivery history and restore the schedule state."
 
-function holdStatus(schedule, states) {
-  const hold = readHold(states, schedule.name)
-  if (!hold) return hold === null ? ` ${HOLD_DAMAGED}` : ""
-  const check = hold.checkedAt ? ` Last check: ${hold.checkedAt}.` : ""
+function holdStatus(schedule, hold) {
+  if (!hold) return ""
+  const check = `${hold.checkedAt ? ` Last check: ${hold.checkedAt}.` : ""}${hold.blind ? ` At ${hold.blind.at} it ${GATE_BLIND} (${hold.blind.why}).` : ""}`
   const count = Object.keys(hold.pending).length
   const pending = count ? ` Follow-up deliveries unconfirmed: ${count}.` : ""
   const owner = hold.notice.unverified ? "Check the earlier owner alert before retrying." : alertStatus(hold.notice, hold.notice.offered, schedule.source)
@@ -672,12 +682,18 @@ function holdStatus(schedule, states) {
 export function scheduleStatusLines(schedules, states, now) {
   return schedules.map((schedule) => {
     const state = currentState(schedule, states)
+    const recovery = findingStatus(schedule, states)
     if (state.lastError === HELD) {
       const omitted = /^[0-9a-f]{16}$/u.test(state.owedKey) && !Object.hasOwn(state, "receipt")
-      return `schedule ${schedule.name}: ${HELD}${omitted ? " The legacy record omits receipt and cannot be retired." : ""}${holdStatus(schedule, states)}`
+      const legacy = omitted ? " The legacy record omits receipt." : ""
+      const hold = readHold(states, schedule.name)
+      if (!hold && Object.hasOwn(states, holdKey(schedule.name))) return `schedule ${schedule.name}: ${HELD}${legacy} ${HOLD_DAMAGED}${recovery}`
+      const retire = legacyDebt(schedule, states, now, omitted)
+        ? ` If shepherd wakes status --json shows the original landing and its release is gone, use schedule retire${omitted ? " --omitted-receipt" : ""} --occurrence ${scheduleOccurrence(schedule, state.nextAt)} --offer <original-offerId> to give it up without delivery credit.` : ""
+      return `schedule ${schedule.name}: ${HELD}${legacy}${retire}${holdStatus(schedule, hold)}${recovery}`
     }
     const gate = gateStatus(schedule, state, now)
-    if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state.targetGone, state.offered, schedule.source)}${gate ? ` ${gate}.` : ""}`
+    if (state.targetGone) return `${alertMessage(schedule.name, state, now)} ${alertStatus(state.targetGone, state.offered, schedule.source)}${gate ? ` ${gate}.` : ""}${recovery}`
     const gated = schedule.when ? `, gated by when${schedule.whenEveryMinutes ? ` (checked every ${schedule.whenEveryMinutes}m)` : ""}` : ""
     const head = `schedule ${schedule.name}${schedule.source ? ` in ${schedule.source}` : ""} -> ${schedule.session.slice(0, 8)}: every ${schedule.everyMinutes}m${schedule.alertOnly ? ", alert only" : ""}${gated}`
     if (!state.nextAt) return `${head}, not polled yet`
@@ -686,7 +702,7 @@ export function scheduleStatusLines(schedules, states, now) {
     const due = Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0)
     const wait = due - now
     const next = wait <= 0 ? "due now" : `next run in ${span(wait)} (${new Date(due).toISOString()})`
-    return `${head}, ${sent}, ${next}${retired}${gate ? `, ${gate}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}`
+    return `${head}, ${sent}, ${next}${retired}${gate ? `, ${gate}` : ""}${state.lastError ? `, last error: ${state.lastError}` : ""}${recovery}`
   })
 }
 
@@ -745,11 +761,18 @@ async function pollHeld({ schedule, stored, paths, now, nowIso, gate, observatio
   }
   hold.authority = authority(schedule)
   if (!schedule.when) return { hold }
-  const due = Date.parse(hold.checkedAt ?? firstCheckFrom(schedule, old, hold.since)) + checkInterval(schedule)
+  const due = hold.blind ? Date.parse(hold.blind.at) + lookAgain(schedule)
+    : Date.parse(hold.checkedAt ?? firstCheckFrom(schedule, old, hold.since)) + checkInterval(schedule)
   const cooldown = syncCooldown(schedule, hold, readHold(stored, name, true))
   if (now < Math.max(due, cooldown) || nowIso === old.nextAt) return { hold }
   const run = await gate(schedule.when, schedule.whenTimeoutSeconds ?? GATE_DEFAULT_TIMEOUT_S)
   const judged = judgeGate(run, observationTime())
+  // A check that couldn't look saw nothing, so the first one that can is still the baseline.
+  if (judged.record.result === GATE_BLIND) {
+    hold.blind = { at: nowIso, why: judged.record.why }
+    return { hold }
+  }
+  delete hold.blind
   hold.checkedAt = nowIso
   return { hold, run, judged, original: old.offeredMessage, baseline: !isText(old.offeredMessage) && !saved?.checkedAt }
 }
@@ -793,6 +816,101 @@ function mergeOwnerReceipt(hold, stored, states, name) {
   hold.notice = current.notice
   delete hold.outbox?.[ownerId]
   return true
+}
+
+function findings(schedule, states) {
+  return companions(states, schedule.name).flatMap(hold => Object.keys(hold.pending)
+    .filter(id => hold.outbox?.[id])
+    .map(id => ({ id, hold, entry: hold.outbox[id] })))
+}
+
+function findingStatus(schedule, states) {
+  const pending = findings(schedule, states)
+  if (!pending.length) return ""
+  const commands = pending.map(({ entry }) => `schedule confirm --occurrence ${entry.manifest.occurrence} --offer <original-offerId>`)
+  return ` For findings marked landed in shepherd wakes status --json only: ${commands.join("; ")}.`
+}
+
+const callbackFor = ({ ackCommand, passConfig, paths, ackFlags }, name, id) =>
+  [...ackCommand, "schedule", "ack", ...(passConfig ? ["--config", paths.config] : []), "--name", name, "--wake", id, ...ackFlags]
+const UNVERIFIED_FINDING = "Desk cannot match one outstanding finding to the original landing"
+function outstandingFinding({ paths, dir, occurrence }) {
+  if (!lstatSync(paths.state).isFile()) throw new Error(UNVERIFIED_FINDING)
+  const states = readScheduleStates(paths.state)
+  const matches = readScheduleConfig(paths.config, { forPoll: true }).flatMap(schedule =>
+    findings(schedule, states).filter(({ entry }) => entry.manifest.occurrence === occurrence).map(item => ({ schedule, ...item })))
+  if (matches.length !== 1) throw new Error(UNVERIFIED_FINDING)
+  const { schedule, hold, id, entry } = matches[0]
+  const { manifest } = entry
+  const { nextAt } = manifest
+  const claimed = Object.values(states).some(row => row?.owedKey === id || row?.offered === id ||
+    (row?.hold?.id !== hold.id && row?.hold?.pending?.[id]))
+  if (claimed || hold.notice.offered === id ||
+      (!hold.retired && !unverifiable(schedule.name, states)) || hold.scope !== scope(paths) || hold.authority !== authority(schedule) ||
+      !fullIds(occurrence, id) || manifest.receipt !== RECEIPT || manifest.id !== id ||
+      manifest.session !== schedule.session || manifest.name !== schedule.name || !exactTime(nextAt) ||
+      manifest.seenAt !== nextAt || occurrence !== scheduleOccurrence(schedule, nextAt) || withheldPoll(dir, entry.runner)) {
+    throw new Error(UNVERIFIED_FINDING)
+  }
+  return { manifest, holdId: hold.id }
+}
+
+// A settled finding leaves `pending`, so the hold remembers which offer settled it for a caller that lost the first reply.
+function confirmedBefore({ paths, occurrence, offer }) {
+  if (!lstatSync(paths.state).isFile()) return false
+  const states = readScheduleStates(paths.state)
+  return readScheduleConfig(paths.config, { forPoll: true }).some(({ name }) => companions(states, name).some((hold) => {
+    const past = hold.confirmed?.[occurrence]
+    return past?.offer === offer && hold.scope === scope(paths) && !Object.hasOwn(hold.pending, past.id)
+  }))
+}
+
+function rememberConfirmed({ paths, occurrence, offer }, name, holdId, id) {
+  try {
+    updateStates(paths.state, (states) => {
+      const hold = companions(states, name).find(item => item.id === holdId)
+      hold.confirmed = { ...hold.confirmed, [occurrence]: { offer, id } }
+      saveHold(states, name, hold)
+      return { write: true, result: true }
+    })
+  } catch { /* The receipt already stands; without the note, such as when the hold is gone, a repeat only gets the older refusal. */ }
+}
+
+// This is a read-only authorization, never a poll offer. Only Shepherd can fence a landing
+// at consumption, check the original destination without dispatch and run the pinned callback.
+export async function confirmSchedule(options) {
+  const { dir, occurrence, offer, confirm } = options
+  try {
+    if (!fullIds(occurrence, offer)) throw new Error(UNVERIFIED_FINDING)
+    if (confirmedBefore(options)) return { ok: true, changed: false, occurrence, offerId: offer, status: "This finding was already confirmed. No message was sent." }
+    const { manifest, holdId } = outstandingFinding(options)
+    const { id, name, session } = manifest
+    const done = callbackFor(options, name, id)
+    let authorized = false
+    const authorize = pin => {
+      const current = outstandingFinding(options)
+      const script = pin.done[1]
+      authorized = current.holdId === holdId && JSON.stringify(current.manifest) === JSON.stringify(manifest) &&
+        pin.occurrence === occurrence && pin.offerId === offer && pin.phase === "landed" &&
+        pin.name === name && pin.session === session && pin.message === manifest.message &&
+        JSON.stringify(pin.manifest) === JSON.stringify(manifest) && Boolean(callbackCopy(dir, script)) &&
+        JSON.stringify(done.with(1, script)) === JSON.stringify(pin.done) && lstatSync(script).isFile()
+      return authorized
+    }
+    const result = await confirm({ occurrence, offerId: offer, authorize })
+    const settled = companions(readScheduleStates(options.paths.state), name).find(hold => hold.id === holdId)
+    if (!authorized || result.ok !== true || result.changed !== true || result.id !== id ||
+        result.occurrence !== occurrence || result.offerId !== offer || !settled || Object.hasOwn(settled.pending, id) ||
+        !exactTime(settled.lastSentAt) || settled.lastSentAt < manifest.seenAt) throw new Error(UNVERIFIED_FINDING)
+    rememberConfirmed(options, name, holdId, id)
+    return { ok: true, changed: true, occurrence, offerId: offer, status: "Confirmed this finding only. No message was sent." }
+  } catch {
+    throw new Error(deskFailure({
+      code: "desk_schedule_confirm_held", thing: "schedule confirm", probably: UNVERIFIED_FINDING,
+      look: "check schedule status and shepherd wakes status --json",
+      keepWorking: "the receipt is unconfirmed", fix: "leave it held; do not resend it or run its callback",
+    }))
+  }
 }
 
 function publishFollowUps({ hold, wakes, done, recovered, paths, schedule, original }) {
@@ -852,7 +970,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
   const polled = Object.create(null)
   const holds = new Map()
   const wakes = new Map()
-  const callback = (name, id) => [...ackCommand, "schedule", "ack", ...(passConfig ? ["--config", paths.config] : []), "--name", name, "--wake", id, ...ackFlags]
+  const callback = callbackFor.bind(null, { ackCommand, passConfig, paths, ackFlags })
   for (const schedule of schedules) {
     const done = id => callback(schedule.name, id)
     const previous = currentState(schedule, stored)
@@ -908,7 +1026,7 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
         judged.addition = fresh.addition
       }
       if (!judged.send) {
-        const recheck = new Date(now + checkInterval(schedule)).toISOString()
+        const recheck = new Date(now + (judged.record.result === GATE_BLIND ? lookAgain(schedule) : checkInterval(schedule))).toISOString()
         if (unanswered) {
           // The gate didn't settle the withdrawn offer. Keep its due slot and uncertainty.
           state.lastError ??= MISSING_RECEIPT

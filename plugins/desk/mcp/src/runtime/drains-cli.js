@@ -2,7 +2,7 @@
 // parses the arguments, writes the help and prints a usage error as one line on stderr with its fix (exit 2). Output is one JSON value
 // on stdout; a failure is the Desk failure line its code built on stderr (exit 1).
 import { spawnSync } from "node:child_process"
-import { realpathSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -16,12 +16,12 @@ import { findPluginlessRuntimes, listProcesses as psList, pluginlessRuntimeLines
 import { hostLanes, planLanes } from "./lanes.js"
 import { ensureIdentity, loadIdentity } from "./keeper-identity.js"
 import { readKeeperInputs } from "./keeper-inputs.js"
-import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig } from "./keepers.js"
+import { ackKeepers, keeperPaths, keepersCheck, pollKeepers, readKeeperConfig, readKeeperDefaults } from "./keepers.js"
 import { endingsDir, progressOf, readEndings } from "./outcomes.js"
 import { runLaunch } from "./launch.js"
 import { ackStalled, pollStalled, stalledPaths, stalledStatus } from "./stalled.js"
 import { ackHooks, createHook, deleteHook, ghToken, hookPaths, hookStatus, listHooks, pollHooks } from "./hooks.js"
-import { ackSchedule, pollSchedules, readScheduleConfig, readScheduleStates, retireSchedule, scheduleStatusLines, schedulePaths } from "./schedules.js"
+import { ackSchedule, confirmSchedule, pollSchedules, readScheduleConfig, readScheduleStates, retireSchedule, scheduleStatusLines, schedulePaths } from "./schedules.js"
 import { signedInAccounts } from "../factory/flush.js"
 import { validHoldName, waitsForHold } from "./issue-waits.js"
 import { ackWake, connectGithub, ghCliEnv, recoverDrainTarget, drainPaths, drainsHome, deskInUse, drainReport, installLauncher, pollDrains, readDrainConfig, readDrainStates, shepherdCommand, whyOf } from "./drains.js"
@@ -51,6 +51,11 @@ function refreshLauncher(env) {
 
 const CONFIG = { type: "string", description: "The config file to read instead of the default." }
 const STATE = { type: "string", description: "The state file to keep instead of the default." }
+const LANDING = {
+  occurrence: { type: "string", required: true, description: "The full 16-character occurrence for this due slot." },
+  offer: { type: "string", required: true, description: "The original landed offerId (full UUID), never a blocked copy or wake id." },
+  config: CONFIG, state: STATE,
+}
 const KEEPER_STATE = { type: "string", description: "The state file for single-session wakes only. Shared delivery uses delivery.queue." }
 const WAKE = { type: "string", required: true, description: "The id of the wake that was delivered, as poll printed it." }
 const ERROR = { type: "string", description: "Why delivery failed; leave it out when the wake was delivered." }
@@ -78,20 +83,79 @@ const pathsOf = (defaults, flags) => ({
   ...(flags.state ? { state: path.resolve(flags.state) } : {}),
 })
 
-// Use the installed Shepherd library in this process. Never load code from the offer or run its old callback.
-async function retirementPartner(env) {
-  const homeDir = os.homedir()
-  const script = shepherdCommand({ env, homeDir }).at(-1)
+// `shepherd install --cli` writes this script. Read where it leads; never run it.
+const SHEPHERD_SHIM = /^#!\/bin\/sh\n# shepherd-cli-shim\nexec '(?:[^']|'\\'')*' '((?:[^']|'\\'')+)' "\$@"\n?$/u
+
+/** The real `bin/shepherd.mjs` behind a file that is one, links to one or is the installed command; undefined for anything else. */
+function shepherdBin(file) {
+  const isBin = (target) => path.basename(target) === "shepherd.mjs" && path.basename(path.dirname(target)) === "bin"
   try {
-    if (path.isAbsolute(script) && (!env.SHEPHERD_HOME || env.SHEPHERD_HOME === homeDir)) {
-      const bin = realpathSync(script)
-      if (path.basename(bin) === "shepherd.mjs" && path.basename(path.dirname(bin)) === "bin") {
-        const partner = await import(pathToFileURL(path.resolve(path.dirname(bin), "../src/schedule-retirement.mjs")))
-        if (typeof partner.retireLegacySchedule === "function") return partner.retireLegacySchedule
-      }
+    const target = realpathSync(file)
+    if (isBin(target)) return target
+    const { size } = statSync(target)
+    const shim = size < 16_384 ? SHEPHERD_SHIM.exec(readFileSync(target, "utf8")) : null
+    const bin = shim && realpathSync(shim[1].replaceAll("'\\''", "'"))
+    return bin && isBin(bin) ? bin : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function findShepherd(env, homeDir) {
+  const script = shepherdCommand({ env, homeDir }).at(-1)
+  if (path.basename(script) !== script) return path.isAbsolute(script) ? shepherdBin(script) : undefined
+  const folders = [...(env.PATH ?? env.Path ?? "").split(path.delimiter).filter(path.isAbsolute), path.join(homeDir, ".local", "bin")]
+  for (const folder of folders) {
+    const bin = shepherdBin(path.join(folder, script))
+    if (bin) return bin
+  }
+  return undefined
+}
+
+function shepherdVersion(bin) {
+  try {
+    const { version } = JSON.parse(readFileSync(path.resolve(path.dirname(bin), "../package.json"), "utf8"))
+    return typeof version === "string" ? version : "(version unknown)"
+  } catch {
+    return "(version unknown)"
+  }
+}
+
+// Use the installed Shepherd library in this process. Never load code from the offer or run its old callback.
+async function localShepherd(env, action) {
+  const retiring = action === "retire"
+  const code = retiring ? "schedule-retire-unavailable" : "schedule-confirm-unavailable"
+  const thing = `schedule ${action}`
+  const hold = `Leave the ${retiring ? "run" : "finding"} held.`
+  const homeDir = os.homedir()
+  if (env.SHEPHERD_HOME && env.SHEPHERD_HOME !== homeDir) {
+    throw new AxError({ code, exit: 1, thing, problem: `SHEPHERD_HOME is ${env.SHEPHERD_HOME}, so Shepherd's records there are not this home's`,
+      fix: `${hold} Unset SHEPHERD_HOME, or sign in as the user whose home it is, then retry the same command.` })
+  }
+  const bin = findShepherd(env, homeDir)
+  if (!bin && env.DESK_DRAINS_SHEPHERD) {
+    throw new AxError({ code, exit: 1, thing, problem: `DESK_DRAINS_SHEPHERD is ${env.DESK_DRAINS_SHEPHERD}, which does not lead to a Shepherd`,
+      fix: `${hold} Set it to the full path of Shepherd's bin/shepherd.mjs or of the command that shepherd install --cli made, or unset it, then retry the same command.` })
+  }
+  if (!bin) {
+    throw new AxError({ code, exit: 1, thing, problem: "Desk found no Shepherd it recognizes on PATH or in ~/.local/bin",
+      fix: `${hold} Install Shepherd's command on this home with shepherd install --cli, or set DESK_DRAINS_SHEPHERD to the full path of its bin/shepherd.mjs, then retry the same command.` })
+  }
+  const found = `Shepherd ${shepherdVersion(bin)} at ${bin}`
+  const module = path.resolve(path.dirname(bin), "../src", retiring ? "schedule-retirement.mjs" : "index.mjs")
+  let check
+  if (existsSync(module)) {
+    try {
+      const partner = await import(pathToFileURL(module))
+      check = retiring ? partner.retireLegacySchedule : partner.confirmScheduleReceipt
+    } catch (error) {
+      throw new AxError({ code, exit: 1, thing, problem: `Desk found ${found}, but its ${path.basename(module)} fails to load with ${error.code ?? error.name}`,
+        fix: `${hold} Reinstall that Shepherd, or set DESK_DRAINS_SHEPHERD to one that works, then retry the same command.` })
     }
-  } catch { /* A missing or incompatible local library cannot fence this landing. */ }
-  throw new AxError({ code: "schedule-retire-unavailable", exit: 1, thing: "schedule retire", problem: "the local Shepherd cannot check this occurrence", fix: "Use the updated Shepherd on this home and retry the same command." })
+  }
+  if (typeof check === "function") return check
+  throw new AxError({ code, exit: 1, thing, problem: `Desk found ${found}, which is too old: it has no ${retiring ? "way to retire a legacy run" : "check-only schedule receipts"}`,
+    fix: `${hold} Update that Shepherd, or set DESK_DRAINS_SHEPHERD to a newer one, then retry the same command.` })
 }
 
 /** A poll or status result with the Desk it ran from, its status line first and the refreshed launcher. */
@@ -113,6 +177,10 @@ const SERVER = { type: "string", placeholder: "<https origin>", description: "Th
 function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, fetchHooks, hookToken, lanes }) {
   const ackFlags = (flags, paths) => (flags.state ? ["--state", paths.state] : [])
   const ackCommand = [process.execPath, path.resolve(script)]
+  const scheduleArgs = input => {
+    const paths = pathsOf(schedulePaths({ env }), input)
+    return { paths, ackCommand, passConfig: Boolean(input.config), ackFlags: ackFlags(input, paths), dir: drainsHome({ env }) }
+  }
   const command = (name, def, run) => defineCommand({ name, output: "one JSON value", text, ...def,
     run: (...args) => withCallbackReceipt([...ackCommand, ...argv], () => run(...args)) })
   const runKeeper = async (input, run) => {
@@ -120,12 +188,12 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
     const paths = pathsOf(keeperPaths({ env }), input)
     let config
     try { config = readKeeperConfig(paths.config) } catch (error) {
-      throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${paths.config} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: "Repair keepers.json at the named setting, keep each host and key unique, then run drains keepers check again." })
+      throw new AxError({ code: "keepers-config-invalid", exit: 1, thing: "keepers", problem: `${paths.config} cannot be used (${error.keepersConfigInvalid}), so no peer was checked`, fix: error.keepersConfigFix ?? "Repair keepers.json at the named setting, keep each host and key unique, then run drains keepers check again." })
     }
     const t = now()
     let identity
     try { identity = loadIdentity(identityDir(home)) } catch (error) { throw identityError(error) }
-    const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), inputs: readKeeperInputs({ desks: config.desks ?? [], deskIds: config.delivery?.deskIds, now: t, includeReconcile: config.reconcile?.mode !== undefined && config.reconcile.mode !== "off" }), now: t, clock: now, identity }
+    const args = { paths, config, heartbeatDir: path.join(endingsDir(env), "..", "heartbeats"), endings: readEndings(endingsDir(env)), inputs: readKeeperInputs({ desks: config.desks ?? [], deskIds: config.delivery?.deskIds, now: t }), now: t, clock: now, identity }
     try { return await run(args) } catch (error) {
       /* istanbul ignore next -- defensive: keepersCheck throws only its own ambiguity refusal, and anything else is passed on unchanged. */
       if (typeof error?.keepersConfigInvalid !== "string") throw error
@@ -204,23 +272,24 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
         return { ...whyOf(readDrainStates(paths.state), target[1], Number(target[2])), relays: relaysOfPull(relays, relayStates, target[1], Number(target[2])) }
       }),
       command("schedule poll", { effect: "private", summary: "Check all schedule files and print at most one due prompt per schedule. Selecting a schedules.d file runs only that owner.", flags: { config: CONFIG, state: STATE } }, async (input) => {
-        const paths = pathsOf(schedulePaths({ env }), input)
-        return withDesk(await pollSchedules({ paths, now: now(), ackCommand, passConfig: Boolean(input.config), ackFlags: ackFlags(input, paths) }), { script, env })
+        return withDesk(await pollSchedules({ ...scheduleArgs(input), now: now() }), { script, env })
       }),
       command("schedule ack", ACK("schedule", { name: { type: "string", required: true, placeholder: "<schedule>", description: "The schedule the wake was for." }, config: CONFIG }), (input) => {
         const paths = pathsOf(schedulePaths({ env }), input)
         return ackSchedule({ paths, name: input.name, wake: input.wake, error: input.error, now: now() })
       }),
+      command("schedule confirm", {
+        effect: "private", summary: "Ask Shepherd to check one landed follow-up and confirm its receipt without resending. Use the original IDs from shepherd wakes status --json.",
+        flags: LANDING,
+      }, async (input) => confirmSchedule({
+        ...scheduleArgs(input), occurrence: input.occurrence, offer: input.offer, confirm: await localShepherd(env, "confirm"),
+      })),
       command("schedule retire", {
         effect: "private", summary: "Give up one landed legacy run without a receipt or delivery credit. Use the original IDs from shepherd wakes status --json.",
-        flags: {
-          occurrence: { type: "string", required: true, description: "The full 16-character occurrence for this due slot." },
-          offer: { type: "string", required: true, description: "The original landed offerId (full UUID), never a blocked copy or wake id." },
-          config: CONFIG, state: STATE,
-        },
+        flags: { ...LANDING, "omitted-receipt": { type: "boolean", description: "Retire only a legacy record that omits the receipt field, not one marked missing." } },
       }, async (input) => retireSchedule({
         occurrence: input.occurrence, offer: input.offer, paths: pathsOf(schedulePaths({ env }), input),
-        dir: drainsHome({ env }), now, retire: await retirementPartner(env),
+        omittedReceipt: input["omitted-receipt"], dir: drainsHome({ env }), now, retire: await localShepherd(env, "retire"),
       })),
       command("schedule status", { effect: "private", summary: "List the schedules and refresh the local launcher without updating schedule state.", flags: { config: CONFIG, state: STATE } }, (input) => {
         const paths = pathsOf(schedulePaths({ env }), input)
@@ -259,10 +328,10 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
       }, async (input) => {
         return runLaunch({ missionPath: input.mission, workspace: input.workspace, desk: input.desk, repo: input.repo, host: input.host, timeoutMs: input["timeout-ms"], now: now(), env })
       }),
-      command("keepers check", { effect: "private", summary: "Show heartbeat, unfinished work and peer findings; preview configured card reconciliation without dispatching it.", flags: { config: CONFIG } }, async (input) => {
+      command("keepers check", { effect: "private", summary: "Show the heartbeat, unfinished work and peer findings.", flags: { config: CONFIG } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => keepersCheck(args)), { script, env })
       }),
-      command("keepers poll", { effect: "private", summary: "Publish the heartbeat and report findings. With delivery configured, retry queued findings until receivers confirm handling them. With session, print one wake for the runner. Card reconciliation and launches default to off.", flags: { config: CONFIG, state: KEEPER_STATE } }, async (input) => {
+      command("keepers poll", { effect: "private", summary: "Publish the heartbeat and report findings. With delivery configured, retry queued findings until receivers confirm handling them. With session, print one wake for the runner.", flags: { config: CONFIG, state: KEEPER_STATE } }, async (input) => {
         return withDesk(await runKeeper(input, (args) => pollKeepers({ ...args, ackCommand, ackFlags: ackFlags(input, args.paths) })), { script, env })
       }),
       command("keepers ack", ACK("keeper", {}, KEEPER_STATE), (input) => {
@@ -320,7 +389,7 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
       command("lanes plan", { ...READ, summary: "List each lane on this host that would end because a pushed done card says its work is finished and nothing in it is unsaved, and each held lane with why and what to do; it only fetches, and ends or removes nothing.", flags: { desk: { type: "string", repeat: true, placeholder: "<desk path>", description: "A desk whose cards may prove a lane done; defaults to the desks keepers.json names." } }, examples: ["lanes plan", "lanes plan --desk ~/desk"] }, async (input) => {
         let desks = input.desk
         // An unreadable keepers.json leaves only pull requests as proof, which the status line below says.
-        if (!desks) try { desks = readKeeperConfig(keeperPaths({ env }).config).desks ?? [] } catch { desks = [] }
+        if (!desks) try { desks = readKeeperDefaults(keeperPaths({ env }).config).desks ?? [] } catch { desks = [] }
         const found = await lanes.listProcesses()
         const { cards, problems } = await lanes.readCards(desks)
         const plan = await planLanes({ ...found, git: lanes.git, gh: lanes.gh, cards, cardProblems: problems, readText: lanes.readText })

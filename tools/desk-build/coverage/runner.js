@@ -65,6 +65,7 @@ export function runCoverageCommand(options = {}) {
   const tmp = fsOps.makeTempDir()
 
   try {
+    let shardIssues = []
     if (request.mode === "shard") {
       return runCoverageShard({
         repoRoot,
@@ -94,11 +95,13 @@ export function runCoverageCommand(options = {}) {
       })
       io.stdout.write(merged.stdout ?? "")
       io.stderr.write(merged.stderr ?? "")
-      if (merged.issues.length) {
+      if (!merged.reportProduced) {
         io.stderr.write("[coverage-gate] failed\n")
         for (const issue of merged.issues) io.stderr.write(`- ${issue}\n`)
         return 1
       }
+      shardIssues = merged.issues
+      if (shardIssues.length) io.stderr.write("[coverage-gate] coverage numbers may be incomplete because a shard failed: a line only its failed tests reach shows as uncovered too. Fix what failed in the shards named below.\n")
     } else {
       const testResult = runInstrumentedTests({
         repoRoot,
@@ -121,6 +124,7 @@ export function runCoverageCommand(options = {}) {
     const coverage = evaluateCoverageReport({
       repoRoot,
       reportPath,
+      detailPath: path.join(tmp, "coverage-final.json"),
       requiredFiles,
       exclusions: config.exclusions,
       thresholds: config.thresholds,
@@ -128,8 +132,9 @@ export function runCoverageCommand(options = {}) {
     const parity = assertCoverageCommandParity({
       packageJsonPath: paths.packageJsonPath,
       workflowPath: paths.workflowPath,
+      pushWorkflowPath: paths.pushWorkflowPath,
     })
-    const issues = [...coverage.issues, ...parity.issues]
+    const issues = [...shardIssues, ...coverage.issues, ...parity.issues]
     if (issues.length) {
       io.stderr.write("[coverage-gate] failed\n")
       for (const issue of issues) io.stderr.write(`- ${issue}\n`)
@@ -372,7 +377,7 @@ function selectNewestShardAttempts(input) {
 }
 
 /**
- * Admit the combined shards: every shard of one split is present once and passed, measured the same changed files, and together they ran exactly the test files one whole-suite run would. Their raw coverage is then reported as one run.
+ * Report a complete split's raw coverage even when a shard failed; only a fully passing split can pass the gate.
  */
 function mergeCoverageShards({ repoRoot, request, requiredFiles, coverageIncludeFiles, offline, reportDirectory, fsOps, spawn, env }) {
   const input = path.resolve(request.input)
@@ -387,9 +392,10 @@ function mergeCoverageShards({ repoRoot, request, requiredFiles, coverageInclude
     return { issues: [`coverage shards must be exactly 1..${total} of one split; found ${manifests.map((manifest) => `${manifest.index}/${manifest.total}`).join(", ")}`] }
   }
   const issues = []
+  const shardIssues = []
   for (const manifest of manifests) {
     if (!Array.isArray(manifest.test_files)) issues.push(`coverage shard ${manifest.index}/${manifest.total} does not list its test files`)
-    if (manifest.status !== 0) issues.push(`coverage shard ${manifest.index}/${manifest.total} finished with status ${manifest.status}`)
+    if (manifest.status !== 0) shardIssues.push(`coverage shard ${manifest.index}/${manifest.total} finished with status ${manifest.status}`)
     if (JSON.stringify(manifest.required_files) !== JSON.stringify(requiredFiles)) {
       issues.push(`coverage shard ${manifest.index}/${manifest.total} measured a different changed-file set than this merge`)
     }
@@ -404,7 +410,7 @@ function mergeCoverageShards({ repoRoot, request, requiredFiles, coverageInclude
   if (duplicated.length) issues.push(`test files ran in more than one shard: ${duplicated.join(", ")}`)
   if (missing.length) issues.push(`test files no shard ran: ${missing.join(", ")}`)
   if (unexpected.length) issues.push(`shards ran test files this checkout does not have: ${unexpected.join(", ")}`)
-  if (issues.length) return { issues }
+  if (issues.length) return { issues: [...shardIssues, ...issues] }
 
   const rawDirectory = path.join(reportDirectory, "raw")
   mkdirSync(rawDirectory, { recursive: true })
@@ -424,9 +430,9 @@ function mergeCoverageShards({ repoRoot, request, requiredFiles, coverageInclude
   })
   const shardLines = manifests.map((manifest) => `[coverage-gate] shard ${manifest.index}/${manifest.total}: ${manifest.test_files.length} test file(s) in ${manifest.seconds} s\n`).join("")
   if (report.status !== 0) {
-    issues.push(`the combined coverage report could not be produced (${report.error?.code ?? report.error?.message ?? `status ${report.status}`})`)
+    shardIssues.push(`the combined coverage report could not be produced (${report.error?.code ?? report.error?.message ?? `status ${report.status}`})`)
   }
-  return { issues, stdout: `${shardLines}${report.stdout ?? ""}`, stderr: report.stderr ?? "" }
+  return { issues: shardIssues, reportProduced: report.status === 0, stdout: `${shardLines}${report.stdout ?? ""}`, stderr: report.stderr ?? "" }
 }
 
 function writeProducerConfig({ repoRoot, requiredFiles, offline, reportDirectory, rawDirectory, silent = false, fsOps }) {
@@ -549,6 +555,7 @@ function defaultPaths() {
     shardWeightsPath: path.join(toolRoot, "config", "coverage-shards.json"),
     packageJsonPath: path.join(defaultMcpRoot, "package.json"),
     workflowPath: path.join(defaultRepoRoot, ".github", "workflows", "desk-mcp-tests.yml"),
+    pushWorkflowPath: path.join(defaultRepoRoot, ".github", "workflows", "main-tests.yml"),
   }
 }
 

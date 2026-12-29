@@ -6,6 +6,8 @@ const REQUIRED_WORKFLOW_PATH_FILTER = "scripts/*.cjs"
 const REQUIRED_WORKFLOW_EVENTS = ["pull_request", "push"]
 // A pull_request trigger with any of these can skip a pull request, so a required check from it could stop reporting.
 const EVENT_LIMITS = new Set(["paths", "paths-ignore", "branches", "branches-ignore", "types"])
+// The events GitHub uses when `types` is left out. A `types` list on one line that keeps all three still runs on every commit of a pull request.
+const DEFAULT_PULL_REQUEST_TYPES = ["opened", "synchronize", "reopened"]
 const REQUIRED_ROOT_VALIDATION_SCRIPTS = new Set([
   "scripts/test-desk-docs.cjs",
   "scripts/test-desk-generated-artifacts.cjs",
@@ -14,7 +16,7 @@ const REQUIRED_ROOT_VALIDATION_SCRIPTS = new Set([
 // The maintained offline evaluation implementation the root gate must exercise: its top-level ESM leaves, the source-pinned vendor TypeScript beneath them, and the root CommonJS scripts that scripts/test-skill-evals.cjs covers. A script missing here is measured without its test when it changes alone.
 const OFFLINE_EVALUATION_ROOT = "evals/offline"
 const OFFLINE_PINNED_VENDOR_ROOT = "evals/offline/vendor/gauntlet"
-const OFFLINE_EVALUATION_BRIDGES = new Set(["scripts/skill-evals.cjs", "scripts/skill-evals-run.cjs", "scripts/skill-evals-isolation.cjs", "scripts/skill-evals-live-page.cjs", "scripts/skill-evals-scratch.cjs", "scripts/skill-evals-worktree.cjs"])
+const OFFLINE_EVALUATION_BRIDGES = new Set(["scripts/skill-evals.cjs", "scripts/skill-evals-busy.cjs", "scripts/skill-evals-run.cjs", "scripts/skill-evals-isolation.cjs", "scripts/skill-evals-live-page.cjs", "scripts/skill-evals-scratch.cjs", "scripts/skill-evals-walls-linux.cjs", "scripts/skill-evals-worktree.cjs"])
 const DEFAULT_THRESHOLDS = {
   lines: 100,
   branches: 100,
@@ -25,6 +27,7 @@ const DEFAULT_THRESHOLDS = {
 export function evaluateCoverageReport({
   repoRoot,
   reportPath,
+  detailPath,
   requiredFiles,
   exclusions = [],
   thresholds = DEFAULT_THRESHOLDS,
@@ -46,6 +49,9 @@ export function evaluateCoverageReport({
   const report = JSON.parse(readFileSync(reportPath, "utf8"))
   const reportEntries = normalizeReportEntries(repoRoot, report)
   const exclusionMap = normalizeExclusions(exclusions)
+  const detailEntries = detailPath && existsSync(detailPath)
+    ? normalizeReportEntries(repoRoot, JSON.parse(readFileSync(detailPath, "utf8")))
+    : new Map()
 
   for (const file of normalizedRequired) {
     const exclusion = exclusionMap.get(file)
@@ -65,6 +71,7 @@ export function evaluateCoverageReport({
       continue
     }
 
+    const before = issues.length
     for (const metric of Object.keys(thresholds)) {
       const pct = entry?.[metric]?.pct
       if (typeof pct !== "number" || pct < thresholds[metric]) {
@@ -73,6 +80,8 @@ export function evaluateCoverageReport({
         )
       }
     }
+    const detail = detailEntries.get(file)
+    if (issues.length > before && detail) issues.push(...describeUncovered(file, detail))
   }
 
   return {
@@ -83,7 +92,37 @@ export function evaluateCoverageReport({
   }
 }
 
-export function assertCoverageCommandParity({ packageJsonPath, workflowPath }) {
+// nyc's table shortens a long list of uncovered lines to "...", which can hide the very line a change left untested.
+function describeUncovered(file, { statementMap, s, branchMap, b, fnMap, f }) {
+  const hits = new Map()
+  for (const [id, { start }] of Object.entries(statementMap)) hits.set(start.line, Math.max(hits.get(start.line) ?? 0, s[id]))
+  const lines = [...hits.keys()].filter((line) => hits.get(line) === 0)
+  const unreached = [
+    ...Object.entries(statementMap).filter(([id]) => s[id] === 0).map(([, { start }]) => start.line),
+    ...Object.entries(branchMap).flatMap(([id, { loc, locations }]) => locations
+      // An `if` without an `else` has no place of its own for the missing arm.
+      .map((location) => location.start?.line ?? loc.start.line)
+      .filter((_, arm) => b[id][arm] === 0)),
+    ...Object.entries(fnMap).filter(([id]) => f[id] === 0).map(([, { decl }]) => decl.start.line),
+  ].filter((line) => hits.get(line) !== 0)
+  return [
+    ...(lines.length ? [`${file} uncovered lines: ${lineRanges(lines)}`] : []),
+    ...(unreached.length ? [`${file} statements, branches or functions never reached, on lines that partly ran: ${lineRanges(unreached)}`] : []),
+  ]
+}
+
+function lineRanges(lines) {
+  const ranges = []
+  for (const line of [...new Set(lines)].sort((left, right) => left - right)) {
+    const last = ranges.at(-1)
+    if (last?.[1] === line - 1) last[1] = line
+    else ranges.push([line, line])
+  }
+  return ranges.map(([first, last]) => first === last ? `${first}` : `${first}-${last}`).join(", ")
+}
+
+// `pushWorkflowPath` names the workflow a push to main starts when it is a separate one that calls `workflowPath`; its push filter then decides.
+export function assertCoverageCommandParity({ packageJsonPath, workflowPath, pushWorkflowPath }) {
   const issues = []
   const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf8"))
   const script = packageJson.scripts?.["test:coverage"]
@@ -98,8 +137,18 @@ export function assertCoverageCommandParity({ packageJsonPath, workflowPath }) {
   if (/run:\s*npm test\b/.test(workflow)) {
     issues.push("desk MCP CI still runs npm test instead of npm run test:coverage")
   }
-  const { filters: pathFilters, ignores, declared, limited } = extractWorkflowPathFilters(workflow)
+  const own = extractWorkflowPathFilters(workflow)
+  let push = own
+  if (pushWorkflowPath) {
+    const caller = readFileSync(pushWorkflowPath, "utf8")
+    push = extractWorkflowPathFilters(caller)
+    const call = `uses: ./.github/workflows/${path.basename(workflowPath)}`
+    if (!caller.split("\n").some((line) => stripYamlComment(line).trim() === call)) {
+      issues.push(`${path.basename(pushWorkflowPath)} must call ${path.basename(workflowPath)}`)
+    }
+  }
   for (const eventName of REQUIRED_WORKFLOW_EVENTS) {
+    const { filters: pathFilters, ignores, declared, limited } = eventName === "push" ? push : own
     const eventPaths = pathFilters.get(eventName) ?? []
     // A pull request with no path filter runs on every change, which covers the root scripts. Main requires the workflow's
     // "CI gate" job, and a filter that skipped the workflow would leave that required check missing.
@@ -215,9 +264,14 @@ function extractWorkflowPathFilters(workflow) {
     while (stack.length && stack.at(-1).indent >= indent) stack.pop()
     stack.push({ indent, key: keyMatch[2] })
     if (stack.length === 2 && stack[0].key === "on") declared.add(keyMatch[2])
-    if (stack.length === 3 && stack[0].key === "on" && EVENT_LIMITS.has(keyMatch[2])) limited.add(stack[1].key)
+    if (stack.length === 3 && stack[0].key === "on" && EVENT_LIMITS.has(keyMatch[2]) && !keepsDefaultTypes(trimmed)) limited.add(stack[1].key)
   }
   return { filters, ignores, declared, limited }
+}
+
+function keepsDefaultTypes(line) {
+  const types = line.match(/^types:\s*\[(.*)\]$/u)?.[1].split(",").map((type) => unquoteYamlScalar(type.trim()))
+  return types !== undefined && DEFAULT_PULL_REQUEST_TYPES.every((type) => types.includes(type))
 }
 
 function collectFiles(dir, extension) {
