@@ -44,6 +44,7 @@ import { planCitationRewrites } from "../util/citations.js"
 import { focusNote } from "./task-focus.js"
 import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNotArchived } from "./task-card-file.js"
 import { commitOwnLog } from "./task-log.js"
+import { otherTextState } from "../runtime/log-entries.js"
 import { objectInput } from "../util/object-input.js"
 import { resumeStatus } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
@@ -310,16 +311,46 @@ function gitStepFailed(step, what, stderr) {
  * non-ignored files is left alone unless the caller passes
  * `allow_dirty: true`. Staged changes don't count: the move tools and the
  * track tools stage everything they write, so a staged change is the
- * current tidy's own work in progress (fix round 4). The message never
- * quotes the path's names.
+ * current tidy's own work in progress (fix round 4), except in a `log.md`,
+ * where Desk can tell its own entries from somebody's draft (#4039). The
+ * message names only logs, from the desk's root and without a secret's value.
  */
-function assertClean({ tool, root, paths, what, allowDirty, spawnGit }) {
+function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }) {
+  const shown = (rel) => shownRelPath(deskRoot, path.join(root, rel))
   if (allowDirty || !isGitRepository(root, spawnGit)) return
   if (hasUnstagedWork(root, paths.map((p) => relPath(root, p)), spawnGit)) {
+    const logs = unstagedLogs(root, paths, spawnGit).map((rel) => `, in ${shown(rel)}`).join("")
     throw Object.assign(new Error(
-      `${tool}: Commit or finish that work first, or pass allow_dirty: true: ${what} has unstaged changes or untracked files, so another session may be working there; ` +
+      `${tool}: Commit or finish that work first, or pass allow_dirty: true: ${what} has unstaged changes or untracked files${logs}, so another session may be working there; ` +
         "commit or finish that work first, or pass allow_dirty: true to move it anyway"), { code: "move_commit_or_finish_that_work" })
   }
+  const log = otherStagedLog(root, paths, spawnGit)
+  if (log === null) return
+  const why = log.other
+    ? [`${shown(log.rel)} has staged text that Desk did not write`, "save it with desk_save `paths` if it is yours, or pass allow_dirty: true to commit it with the move"]
+    : [`a check failed or was cut off, so Desk can't tell whose text is staged in ${log.rel === null ? "the logs there" : shown(log.rel)}`, "run the move again, or pass allow_dirty: true to commit what is staged there with the move"]
+  throw Object.assign(new Error(`${tool}: Commit or finish that work first, or pass allow_dirty: true: ${why.join("; ")}`), { code: "move_commit_or_finish_that_work" })
+}
+
+// The logs under `paths` that hold unstaged or untracked text, relative to `root`. None when Git can't say.
+function unstagedLogs(root, paths, spawnGit) {
+  const listed = spawnGit("git", ["-C", root, "--literal-pathspecs", "ls-files", "--modified", "--others", "--exclude-standard", "-z", "--", ...paths.map((p) => relPath(root, p))],
+    { encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 1 << 28 })
+  return listed.status === 0 ? listed.stdout.split("\0").filter((rel) => path.posix.basename(rel) === "log.md") : []
+}
+
+// The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell. Null when there is none. A log whose removal is staged,
+// as an earlier move leaves at its old place, holds no text to commit.
+function otherStagedLog(root, paths, spawnGit) {
+  const staged = spawnGit("git", ["-C", root, "--literal-pathspecs", "diff", "--cached", "--no-renames", "--diff-filter=d", "--name-only", "--relative", "-z", "--", ...paths.map((p) => relPath(root, p))],
+    { encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 1 << 28 })
+  if (staged.status !== 0) return { rel: null, other: false }
+  for (const rel of staged.stdout.split("\0")) {
+    if (path.posix.basename(rel) !== "log.md") continue
+    const other = otherTextState(root, rel, spawnGit)
+    if (other !== false) return { rel, other }
+  }
+  return null
 }
 
 /**
@@ -855,9 +886,10 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   const srcTrackMd = await target([track, "track.md"])
   destTrackMd ??= await target([toTrack, "track.md"])
   commitOwnLog(deskRoot, srcDir, spawnGit, env)
-  assertClean({ tool: "task_update", root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
+  assertClean({ tool: "task_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
   assertClean({
     tool: "task_update",
+    deskRoot,
     root: effectiveRoot,
     paths: [srcTrackMd, destTrackMd],
     what: "a track.md this move would edit",
@@ -1071,7 +1103,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   }
 
   const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
-  assertClean({ tool: "track_update", root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
+  assertClean({ tool: "track_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
   await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
 
   const taskFiles = await findTaskCards(destDir)
