@@ -19,3 +19,5 @@ jobs:
           node-version: 24
       - run: cd plugins/desk/mcp && npm ci --ignore-scripts --no-audit --no-fund
       - run: node scratch-signal-hang.mjs
+        env:
+          NODE_V8_COVERAGE: ${{ runner.temp }}/cov
