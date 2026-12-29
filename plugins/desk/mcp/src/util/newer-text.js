@@ -591,7 +591,7 @@ function stagedText({ git, live, file, sha }) {
  * Puts what `onto` has and this checkout doesn't into the `track.md` and `log.md` files about to be published.
  *
  * `entries` is the staged capture (path to `{ mode, sha }`) and `full` the paths asked for, both from the repository's top
- * folder. Returns `{ entries, joined, over }`, with `joined` naming the files that now hold both sessions' text, and `over` the changes this
+ * folder. Returns `{ entries, joined, brought, over }`, with `joined` naming the files that now hold both sessions' text, and `over` the changes this
  * branch committed that the default branch's text replaced in them, each `{ file, commit, lines, removed }`; or
  * `{ clash: { file, target, known, lost, own, main, mine } }` when both changed the same lines (with no texts when they can't be
  * joined for another reason, `lost` when the file here may have been put back to HEAD's version, and `own` when `mine` is text

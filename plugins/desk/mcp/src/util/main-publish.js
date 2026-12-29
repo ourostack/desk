@@ -226,21 +226,17 @@ function fail(relPaths, what, cause, look, keep, readback = "absent") {
 }
 
 // Said by a tool whose save took in another session's text, because the file now holds more than the caller wrote.
-<<<<<<< HEAD
-function joinedAnswer(joined, defaultBranch, over) {
-  if (joined.size === 0) return {}
-  const quoted = (lines) => JSON.stringify(shown(lines.join("\n")))
-  const replaced = [...over.values()].map(({ file, commit, lines, removed }) => {
-    const change = [lines.length > 0 && `added ${quoted(lines)}`, removed.length > 0 && `took out ${quoted(removed)}`].filter(Boolean).join(" and ")
-    return ` In ${file}, this branch had ${change}, and ${defaultBranch} reads differently there, so ${defaultBranch}'s text was kept. If the branch's text should stand, put it back and save again: \`git show ${commit.slice(0, 12)}:${file}\` has it.`
-  })
-  return { merge_note: `Read ${[...joined].join(", ")} again before you edit it: another session had changed it on ${defaultBranch}, so Desk ${over.size === 0 ? "kept both changes and saved them together" : "saved this together with that text"}.${replaced.join("")}` }
-=======
-function joinedAnswer(joined, brought, defaultBranch) {
+function joinedAnswer({ joined, brought, over }, defaultBranch) {
   const notes = [...brought.values()].map(({ home, file, committed }) => `Read ${home} again before you edit it: it now also holds the entries ${defaultBranch} had in ${file}${committed ? ", and what this branch had already committed in it is published too" : ""}.`)
-  if (joined.size > 0) notes.unshift(`Read ${[...joined].join(", ")} again before you edit it: another session had changed it on ${defaultBranch}, so Desk kept both changes and saved them together.`)
+  if (joined.size > 0) {
+    const quoted = (lines) => JSON.stringify(shown(lines.join("\n")))
+    const replaced = [...over.values()].map(({ file, commit, lines, removed }) => {
+      const change = [lines.length > 0 && `added ${quoted(lines)}`, removed.length > 0 && `took out ${quoted(removed)}`].filter(Boolean).join(" and ")
+      return `In ${file}, this branch had ${change}, and ${defaultBranch} reads differently there, so ${defaultBranch}'s text was kept. If the branch's text should stand, put it back and save again: \`git show ${commit.slice(0, 12)}:${file}\` has it.`
+    })
+    notes.unshift(`Read ${[...joined].join(", ")} again before you edit it: another session had changed it on ${defaultBranch}, so Desk ${over.size === 0 ? "kept both changes and saved them together" : "saved this together with that text"}.`, ...replaced)
+  }
   return notes.length === 0 ? {} : { merge_note: notes.join(" ") }
->>>>>>> origin/main
 }
 
 const rawChanges = (text) => [...text.matchAll(/:\d+ \d+ \S+ (\S+) [A-Z]\0([^\0]+)/gu)].map(([, sha, file]) => ({ file, change: `${sha} ${file}` }))
@@ -349,11 +345,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
   const baseline = requireUnchanged ? treeLines(spawnGit, top, cardBase, full) : null
   const joined = new Set()
-<<<<<<< HEAD
   const over = new Map()
-=======
   const brought = new Map()
->>>>>>> origin/main
   const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal })
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
   const lineOf = (lines, file) => [lines].flat().find((line) => String(line).endsWith(`\t${file}`))
@@ -438,11 +431,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         }
         wanted = linesOf(entries)
         for (const file of taken.joined) joined.add(file)
-<<<<<<< HEAD
         for (const change of taken.over) over.set(change.file, change)
-=======
         for (const log of taken.brought) if (!brought.has(log.file)) brought.set(log.file, log)
->>>>>>> origin/main
       }
       // One index update for every path, so a big folder costs one Git call, not one per file.
       const input = [...new Set([...full, ...previous.map((line) => detailsAndPath(line)[1]), ...entries.keys()])].map((file) =>
@@ -463,11 +453,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         for (const url of abandoned) closeSaved({ spawnGit, root, env, url, comment: abandonedComment({ target: onto, branch: defaultBranch }) })
         if (logs) logs.takeIn(onto)
         else rememberVersion({ top, files: [...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file)), commit: onto, spawnGit })
-<<<<<<< HEAD
-        return { ...publishedAnswer(git, onto, localCapture()), ...readers, ...joinedAnswer(joined, defaultBranch, over), ...branchOnly }
-=======
-        return { ...publishedAnswer(git, onto, localCapture()), ...readers, ...joinedAnswer(joined, brought, defaultBranch), ...branchOnly }
->>>>>>> origin/main
+        return { ...publishedAnswer(git, onto, localCapture()), ...readers, ...joinedAnswer({ joined, brought, over }, defaultBranch), ...branchOnly }
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
       if (commit === "") return fail(relPaths, "Desk could not create the commit", "git commit-tree failed (check user.name and user.email)", `git -C ${root} config user.email`, "nothing was published; retry the write")
@@ -529,11 +515,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         if (NEWER_TEXT_FILE.test(file)) rememberVersion({ top, files: [file], commit: target, spawnGit })
         else recordToolCommit(top, process.env, lastChange(target, file))
       }
-<<<<<<< HEAD
-      return { ...answer, ...readers, ...joinedAnswer(joined, defaultBranch, over), ...branchOnly }
-=======
-      return { ...answer, ...readers, ...joinedAnswer(joined, brought, defaultBranch), ...branchOnly }
->>>>>>> origin/main
+      return { ...answer, ...readers, ...joinedAnswer({ joined, brought, over }, defaultBranch), ...branchOnly }
     }
     return fail(relPaths, `the remote kept rejecting the push to ${defaultBranch} after ${PUSH_ATTEMPTS} tries`, "other writers pushed to the default branch at the same time, or a hook declined the commit", `git -C ${root} fetch ${REMOTE} ${defaultBranch}`, "the card is still staged; retry the write")
   } finally {
