@@ -231,10 +231,11 @@ test("a replaced turn leaves no check on main: main-turn.yml queues the whole wo
   assert.ok(checkout["continue-on-error"] && turn["continue-on-error"])
   assert.equal(fallback.if, "steps.turn.outcome != 'success'")
   // What the fallback does for each state its commit's run can be in; the runs are GitHub's successive answers.
+  let refuse = 0
   const fall = (...answers) => {
-    const fake = `answers=(${answers.map((answer) => `"${answer}"`).join(" ")}); n=0; sleep() { n=$((n + 1)); }
-gh() { case "$*" in *POST*) echo "$*" ;; *) echo "\${answers[$n]:-\${answers[0]}}" ;; esac; }\n`
-    const { status, stdout } = spawnSync("bash", ["-e", "-o", "pipefail", "-c", fake + fallback.run], { encoding: "utf8", env: { ...process.env, GITHUB_REPOSITORY: "o/r", GITHUB_SHA: "s" } })
+    const fake = `refuse=\${REFUSE:-0}; answers=(${answers.map((answer) => `"${answer}"`).join(" ")}); n=0; sleep() { n=$((n + 1)); }
+gh() { case "$*" in *POST*) [ "\${refuse:-0}" -le "$n" ] || return 1; echo "$*" ;; *) echo "\${answers[$n]:-\${answers[0]}}" ;; esac; }\n`
+    const { status, stdout } = spawnSync("bash", ["-e", "-o", "pipefail", "-c", fake + fallback.run], { encoding: "utf8", env: { ...process.env, GITHUB_REPOSITORY: "o/r", GITHUB_SHA: "s", REFUSE: String(refuse) } })
     return [status, /runs\/(\d+)\/rerun/u.exec(stdout)?.[1]]
   }
   if (process.platform === "win32") return
@@ -243,6 +244,8 @@ gh() { case "$*" in *POST*) echo "$*" ;; *) echo "\${answers[$n]:-\${answers[0]}
   assert.deepEqual(fall("5 2 null"), [0, undefined])
   assert.deepEqual(fall("5 1 null"), [1, undefined])
   assert.deepEqual(fall("null null null"), [1, undefined])
+  refuse = 2
+  assert.deepEqual(fall("5 1 skipped"), [0, "5"], "a request GitHub drops is asked again")
 })
 
 test("main-tests.yml skips its first attempt whole, then runs both suites on one commit and gives each what it needs", () => {

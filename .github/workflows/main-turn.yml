@@ -56,8 +56,8 @@ jobs:
           for try in 1 2 3 4 5 6 7 8 9 10; do
             read -r id attempt conclusion < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/main-tests.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA" --jq '.workflow_runs[0] | "\(.id) \(.run_attempt) \(.conclusion)"') || true
             if [ "${attempt:-null}" != null ] && [ "$attempt" -gt 1 ]; then echo "This commit's tests have already started."; exit 0; fi
-            if [ "${conclusion:-null}" != null ]; then gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/rerun"; exit; fi
+            if [ "${conclusion:-null}" != null ] && gh api --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/rerun"; then exit 0; fi
             sleep 30
           done
-          echo "::error::This commit has no finished Main tests run to start, so its tests did not start. The next merge covers it, or re-run its Main tests run."
+          echo "::error::This commit's tests did not start. The next merge covers it, or re-run its Main tests run."
           exit 1
