@@ -7,7 +7,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { suiteFiles } from "./suite-files.mjs"
-import { assignShards, defaultTablePath, shardsNeeded } from "./suite-shards.mjs"
+import { assignShards, defaultTablePath, shardOutputs, shardsNeeded } from "./suite-shards.mjs"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const defaultTests = path.resolve(here, "..", "..", "tests", "desk", "mcp", "__tests__")
@@ -98,8 +98,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     for (const f of unlisted) console.log(`::${args.includes("--strict") ? "error" : "warning"}::${f}: not in the duration table, so it gets the default weight`)
     process.exit(invalid.length + (args.includes("--strict") ? unlisted.length : 0) > 0 ? 1 : 0)
   } else if (command === "shards") {
-    const total = shardsNeeded(suiteFiles(testsRoot), previous)
-    console.log(`shards=${total}\nshard-list=${JSON.stringify(Array.from({ length: total }, (_, i) => i + 1))}`)
+    console.log(shardOutputs(suiteFiles(testsRoot), previous))
   } else {
     console.log("usage: suite-durations.mjs refresh <folder>... | check [--strict] | shards")
     process.exit(2)
