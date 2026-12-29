@@ -471,7 +471,7 @@ test("a move never commits a staged draft in a log Git is told to skip on disk",
   assert.equal(git(root, ["rev-parse", "HEAD"]), head)
 })
 
-for (const [what, call] of [["whose text is staged", "--find-object"], ["which logs changed", "--modified"]]) for (const allowed of what.startsWith("whose") ? [{}, { allow_dirty: true }] : [{ allow_dirty: true }]) test(`a move${allowed.allow_dirty ? " with allow_dirty" : ""} waits when Git can't say ${what}`, async () => {
+for (const [what, call] of [["whose text is staged", "--find-object"], ["what the staged log says", ":track/existing/log.md"], ["which logs changed", "--modified"]]) for (const allowed of !what.startsWith("which") ? [{}, { allow_dirty: true }] : [{ allow_dirty: true }]) test(`a move${allowed.allow_dirty ? " with allow_dirty" : ""} waits when Git can't say ${what}`, async () => {
   const { root } = await fixture()
   const { log, draft } = await draftLog(root)
   draft()
@@ -506,6 +506,19 @@ for (const [what, staged] of [["text that Desk's entry repeats", "# Log\n\nseed\
     assert.match(readFileSync(log, "utf8"), /seed\n\nsecond[\s\S]*Desk entry/u)
   })
 }
+
+test("a move keeps a draft staged in a log nobody has committed", async () => {
+  const { root } = await fixture()
+  const log = path.join(root, "track/existing/log.md")
+  await fs.writeFile(log, "# Log\n\nA person's draft.\n")
+  git(root, ["add", "."])
+  await fs.writeFile(log, "# Log\n")
+  await update(root, { log: "Desk entry." }, ordinaryEnv)
+  for (const allowed of [{}, { allow_dirty: true }]) {
+    await assert.rejects(moveTask({ deskRoot: root, input: { track: "track", slug: "existing", to_slug: "renamed", ...allowed }, schedulePush() {}, env: ordinaryEnv }), /Add the staged change in track\/existing\/log\.md to the file, or unstage it/u)
+  }
+  assert.match(git(root, ["show", ":track/existing/log.md"]), /person's draft/u)
+})
 
 test("a move keeps a staged removal after an earlier step staged the folder's move", async () => {
   const { root } = await fixture()
