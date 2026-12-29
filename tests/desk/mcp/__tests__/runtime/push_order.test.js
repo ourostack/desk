@@ -179,7 +179,9 @@ test("sync-push.js leaves its push to a turn only when it was started in the bac
   assert.equal(started[2][2].env.DESK_SYNC_HANDOFF_TARGET, undefined, "it was checked before the wait")
   assert.equal(leave(["--root", desk, "--debounce-ms", "0"], { spawnImpl: () => { throw new Error("EAGAIN") } }), false, "it pushes itself when no shell starts")
   assert.equal(inBackground({ devNull: path.join(desk, "missing") }), false, "without a null device to compare with, somebody may be reading")
-  assert.equal(leave(["--root", desk, "--debounce-ms", "0"], { spawnImpl: () => Object.assign(new EventEmitter(), { unref() {} }) }), false)
+  const failed = Object.assign(new EventEmitter(), { unref() {} })
+  assert.equal(leave(["--root", desk, "--debounce-ms", "0"], { spawnImpl: () => failed }), false)
+  assert.doesNotThrow(() => failed.emit("error", new Error("EAGAIN")), "the reason comes later, and must not end the push it now makes itself")
 })
 
 test("a sync-push.js that leads its own group with nobody reading it is in the background, and one an agent waits for isn't", posix, async () => {
