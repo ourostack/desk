@@ -387,13 +387,13 @@ test("task_update ignores ignored files, and moves a dirty task when allow_dirty
   )
 })
 
-test("task_update treats a failing git diff or git ls-files as unstaged work", async () => {
+test("task_update treats a failing git status or git ls-files as unstaged work", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
   await mkTrack(root, "main-track", { rows: [] })
   await task_create({ deskRoot: root, input: { track: "main-track", slug: "clean-task", title: "T" } })
   commitAll(root)
-  for (const failing of ["diff", "ls-files"]) {
+  for (const failing of ["status", "ls-files"]) {
     const spawnGit = (cmd, args, opts) => (args.includes(failing) ? { status: 128, stdout: "", stderr: "boom" } : spawnSync(cmd, args, opts))
     await assert.rejects(moveTask({ deskRoot: root, input: { track: "main-track", slug: "clean-task", to_slug: "moved-task" }, spawnGit }), DIRTY)
   }

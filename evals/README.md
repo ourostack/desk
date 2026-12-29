@@ -227,6 +227,43 @@ Use the model your issue is about, and the settings behind any counts you'll com
 
 `ref` takes a full or short commit SHA, or a branch or tag name. `suites` is space-separated files or ids. The other inputs match the runner's flags: `plugins_from` / `suites_from` (`candidate`, the ref, or `main`), `allow_stale_sources` for a cross-version comparison, `subject_model` / `judge_model` / `reasoning_effort`, `concurrency`, `rounds`, the two timeouts, and `verify_receipts` to check a same-commit receipt before the runner is gone. `cases` runs only the case ids you list (comma-separated, as `--case` takes), so a single case runs hosted without hand-cutting a suite file; like any partial run it writes no receipt. The workflow runs only from `main` (any other dispatch ref is skipped and can't reach the model login), and the public log prints every failed check, so a red reads from the log alone.
 
+### Keeping a hosted run's transcripts private
+
+The log and the artifacts of a run are public. To keep what `--keep` saves, make a key pair on your own machine and give the run its public half:
+
+```
+node scripts/eval-transcripts.cjs key <new private key file>
+gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
+  -f ref=<commit> -f suites="evals/<suite>.json" -f transcripts_key=<the line it printed>
+```
+
+The private key stays with you: without it nobody can open the transcripts, you included. Each round's folder is uploaded as one encrypted file, kept for 30 days, even when the round failed or was cut off. The log names the file beside each round. To open them:
+
+```
+gh run download <run id> -R ourostack/desk -D <folder>
+node scripts/eval-transcripts.cjs open <private key file> <another folder> <folder>/*/*.sealed
+```
+
+A case that reaches `case_timeout_seconds` keeps what it had written. If the run is cancelled, or stopped at 345 minutes to leave time for the upload, a case whose agent is still working leaves no output, only the `one-attempt.started` mark when `one_attempt` is set.
+
+The key changes nothing about what the log prints. A failed check still prints the judge's reason, which can quote the reply, and `print_replies` prints the whole reply, so leave that off for a private run. Open only files from a run you started: anyone can encrypt to a public key.
+
+### Running two versions in turns
+
+Add `second_ref` to run two commits in one job: `ref` is version A and goes first in odd rounds, `second_ref` is version B and goes first in even ones. Use an even number of rounds, so each goes first equally often.
+
+```
+gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
+  -f ref=<commit A> -f second_ref=<commit B> -f suites="evals/<suite>.json" -f rounds=8 \
+  -f allow_stale_sources=true -f transcripts_key=<public key>
+```
+
+Without `allow_stale_sources`, a version whose sources changed since the suite was last reviewed stops the run before any case starts, and `suites_from=main` is refused, because it compares every suite's sources and not only the ones you name.
+
+Each case gets one try, as with the runner's `--one-attempt`. When a case gets no verdict, the other cases in that suite run still finish, then the job ends red and no later suite run starts, for either version. To stop after every single case, use a suite with one case. A judged miss is a result, so it stops nothing. GitHub's re-run button won't repeat such a run; start a new one if the old one shouldn't count. For the same rule on one commit, set `one_attempt`. All its suites need one machine, and two versions never write a receipt.
+
+A job lasts six hours at most, so split a long series into several dispatches with an even number of rounds each. A new dispatch doesn't know that an earlier one stopped, so check that one before you start it.
+
 ### Making a trial branch on GitHub without a local checkout
 
 A comparison or a trial usually needs a branch that doesn't exist yet — `main` with a candidate commit merged in, or a one-file change — and you can build it through the GitHub API without cloning or checking anything out. The dispatch then names that branch as `ref`.

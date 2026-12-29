@@ -39,6 +39,7 @@ import { importInChunks } from "./src/runtime/chunked-import.js"
 import { watchCopilotSessionRecord } from "./src/runtime/copilot-session.js"
 import { createDeskSession, LAUNCHER_READ_ONLY_CODES } from "./src/runtime/desk-session.js"
 import { startFrontDoor } from "./src/runtime/front-door.js"
+import { replaceAfterMs } from "./src/runtime/status-compact.js"
 import { withStartupBoot } from "./src/runtime/startup-boot.js"
 import { hostedInstructions, isHosted, withHostedStartup } from "./src/runtime/hosted.js"
 import { resolveDeskStateDir, resolveReadinessStateHome } from "./src/runtime/last-start.js"
@@ -180,9 +181,12 @@ export async function main({
   const handoffToken = env.DESK_FOCUS_HANDOFF_TOKEN
   const proxied = handoffChannel && handoffToken && env.DESK_MCP_LAUNCH_CWD
   if (proxied) cwd = env.DESK_MCP_LAUNCH_CWD
+  // The proxy says how many stuck servers it has replaced; an older one that cannot replace any says nothing.
+  const stalls = proxied && hasText(env.DESK_MCP_STALLS) ? Number(env.DESK_MCP_STALLS) : null
   const launch = { cwd, launchBinding: proxied ? env.DESK_MCP_LAUNCH_BINDING : undefined }
   delete env.DESK_MCP_LAUNCH_BINDING
   delete env.DESK_MCP_LAUNCH_CWD
+  delete env.DESK_MCP_STALLS
   delete env.DESK_FOCUS_HANDOFF_TOKEN
   // The tools find the installed plugin (its hooks and the plugins beside it) through DESK_PLUGIN_ROOT. Claude's launcher sets it; Copilot's config passes no environment, and the server's code runs from a source mirror with no `hooks/` beside it, so every host gets this entrypoint's own plugin folder here.
   if (!hasText(env.DESK_PLUGIN_ROOT)) env.DESK_PLUGIN_ROOT = path.resolve(mcpRoot, "..")
@@ -284,6 +288,7 @@ export async function main({
     stderr,
     notifyToolsChanged: () => frontDoor?.notifyToolsChanged(),
     launcher,
+    replaceStalled: stalls === null ? null : { afterMs: replaceAfterMs(stalls), ask: () => handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "stalled" }, () => {}) },
     resumedBinding: launch.launchBinding ? JSON.parse(launch.launchBinding) : null,
     rememberBinding: (binding) => {
       if (binding === launch.launchBinding) return
