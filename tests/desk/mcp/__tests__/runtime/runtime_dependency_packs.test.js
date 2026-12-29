@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { createHash } from "node:crypto"
+import { createRequire } from "node:module"
 import { spawnSync } from "node:child_process"
 import {
   existsSync,
@@ -18,6 +19,8 @@ import { gunzipSync, gzipSync } from "node:zlib"
 import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
+
+const { load } = createRequire(import.meta.url)("js-yaml")
 
 const repoRoot = path.resolve(
   fileURLToPath(new URL("../../../../..", import.meta.url)),
@@ -2618,7 +2621,7 @@ test("CI workflow verifies runtime dependency packs for release-maintained artif
   // Every pull request runs this workflow with no path filter (main requires its "CI gate" job); a push to main
   // starts it through main-tests.yml, which skips only the docs no test reads (paths-ignore), so that must never ignore a runtime pack input.
   const mainWorkflow = readFileSync(path.join(repoRoot, ".github", "workflows", "main-tests.yml"), "utf8")
-  assert.match(workflow, /^on:\n  pull_request:\n  #/mu, "desk MCP CI runs on every pull request")
+  assert.deepEqual(load(workflow).on.pull_request, { types: ["opened", "synchronize", "reopened", "ready_for_review"] }, "desk MCP CI runs on every pull request")
   assert.throws(() => workflowPathFilters(mainWorkflow, "push"), /push must define paths/u, "a push to main is not narrowed to a list of paths")
   const pushIgnored = workflowPathFilters(mainWorkflow, "push", "paths-ignore")
   const deskMcpJob = workflowJob(workflow, "desk-mcp-tests")

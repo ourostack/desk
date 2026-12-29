@@ -62,7 +62,8 @@ for (const host of ["copilot", "claude"]) {
     await until(() => existsSync(ledger), "the ending reached the ledger")
     const [entry] = readFileSync(ledger, "utf8").trim().split("\n").map((line) => JSON.parse(line))
     assert.match(JSON.stringify(entry), /foreign_session/u)
-    assert.ok(Date.parse(entry.at) < ended, "recorded as of the turn's end, not of the check")
+    // The hook rounds its time up to a whole millisecond, so it can equal `ended` or pass it by one. The check comes five seconds later.
+    assert.ok(Date.parse(entry.at) < ended + 1000, "recorded as of the turn's end, not of the check")
     assert.deepEqual(readdirSync(runs), [])
   })
 
