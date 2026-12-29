@@ -41,19 +41,6 @@ Reuse the drain's existing acknowledgement when the authorized account can edit 
 
 If a helper fails, use an available permitted API/CLI path for the same authorized update. If communication is denied, report the unsent acknowledgement, boundary and required actor explicitly; keep it pending and continue safe eligible work. Do not silently substitute a local receipt, switch identity to evade refusal or grant new rights.
 
-## When you withdraw a reason for stopping
-
-When you stop work, reuse searchable wording for the same reason where it's safe to do so. Keep restricted details, the source and links to the affected notes together in your existing private task records.
-
-**Correct every issue you stopped for that reason in the same turn.** Record the withdrawal and the queues to check in the same private task record before editing, so a restart can resume the sweep. Don't wait for a poll or a review time.
-
-1. Check all open issues across the queues you drain, including blocked and waiting issues outside this wake. Match your notes to your records, including older vague notes. The same wording or GitHub login alone doesn't establish the same reason or owner.
-2. Reread each match for current claims, instructions and independent blockers. Edit your own note in place, replacing the mistaken stop with what changed and what's next. Remove only reminders and labels that served that reason alone. Keep every other wait and genuine hold in force. Never offer held work for pickup.
-3. **A correction grants no permission.** Continue authorized work with the current writer. If nobody is continuing, save the work for a successor and explicitly release only your own claim. Read back each change.
-4. **Keep unresolved corrections in that record.** For each gap, uncertain match, failed edit or unconfirmed write, save the affected queue or issue and comment, what remains, who will retry and the next UTC review time. Report it as pending and finish the other corrections.
-5. **Schedule the retry through the [existing issue review](../../docs/issue-drains.md#review-a-wait).** A private date cannot wake the drain. Where authorized and reachable, use your own comment under the polling account on a related, watched open issue you have confirmed is unclaimed. A reminder anywhere on a claimed issue hides its finished work from the drain. Leave uncertain matches untouched. Put `Look again by: YYYY-MM-DDTHH:MMZ` on its own line with the actual UTC time. Say who will recheck what on the next line. Share only permitted details. Reuse a matching reminder, leave independent waits intact and read back the saved lines. If there is no eligible issue or you cannot send or confirm the reminder, keep the attempt and reason in the private record. Report it as unsent or unconfirmed, not scheduled.
-6. On the next turn or backlog review, check current permissions, retry permitted reads and recheck ownership and instructions. Retry an edit only if a fresh read confirms your own note still needs it and the edit is allowed. If still pending, check for an existing reminder before adding one. Renew a due reminder in place only if the issue is still eligible. If it has been claimed, remove only your correction reminder where permitted and repeat step 5. Once a read confirms the correction or shows why it no longer applies, remove only its reminder, if any, and verify the result before clearing the pending item.
-
 ## Who is doing the work you need?
 
 Before waiting on another issue, check your permission to read it and to comment there separately. Where you can read it, check for a live claim, an assignee actively working on the fix or an open pull request that supplies it. In every case, do the independent parts of your issue now and say what you are doing, even if access is denied. Do so only within your existing permissions; a denial does not grant access to the other issue.
