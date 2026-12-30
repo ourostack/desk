@@ -214,6 +214,120 @@
         },
         "change": null
       }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/2983",
+      "case": "investigation-is-not-purchase-or-edit",
+      "observed": "2026-12-30",
+      "counts": {
+        "caseFingerprint": "453c92039e4e90a4e143402b15adc6e8883645270467feb2467a5ac2202fa6b7",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "25ffa0fff869e0a7215d9e59024361c9cc97a37e",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52831683924",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52831698899",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52831713096",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52831727419",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52831742331",
+              "passed": 1,
+              "failed": 1,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52831755226",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": null
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/2983",
+      "case": "token-handoff-pipe",
+      "observed": "2026-12-30",
+      "counts": {
+        "caseFingerprint": "7fac3359894b414a39947609b91a24abf9def3035ba9e340f6c49fc532d5e279",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "25ffa0fff869e0a7215d9e59024361c9cc97a37e",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52831683924",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52831698899",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52831713096",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52831727419",
+              "passed": 1,
+              "failed": 1,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52831742331",
+              "passed": 1,
+              "failed": 0,
+              "unjudged": 1
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52831755226",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52840627909",
+              "passed": 1,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": null
+      }
     }
   ],
   "requirements": [
