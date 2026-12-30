@@ -222,6 +222,20 @@ function clearPause(s) {
   s.priorBlockedClosure = null;
 }
 
+function applyFocus(s, call, target, status) {
+  if (call.focusSeq < s.appliedFocusSeq) return;
+  if (s.target !== target) {
+    const unresolved = s.turnEndAttempted && s.turnEnd === null;
+    s.turnEnd = null;
+    s.turnEndAttempted = unresolved || s.closureSeq > call.focusSeq || call.declaresEnding === true;
+    clearPause(s);
+  }
+  s.appliedFocusSeq = call.focusSeq;
+  s.target = target;
+  s.status = status;
+  if (s.turnPause || (s.status === "paused" && !s.turnResume)) s.pausedCard = s.target;
+}
+
 function captureBlockedPause(s) {
   if (!s.target || !PAUSABLE_STATUSES.has(s.status)) return;
   const prior = s.turnEndAttempted ? s.turnEnd : endingOf(s.final);
@@ -342,13 +356,7 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
     const resultCard = text(value.track) && text(value.slug) ? `${value.track}/${value.slug}` : null;
     const target = call.target ?? call.card;
     if (!target || (!call.target && resultCard !== target)) return;
-    if (call.focusSeq >= s.appliedFocusSeq) {
-      if (s.target !== target) { s.turnEnd = null; s.turnEndAttempted = s.closureSeq > call.focusSeq || call.declaresEnding; clearPause(s); }
-      s.appliedFocusSeq = call.focusSeq;
-      s.target = target;
-      s.status = value.task_status ?? null;
-      if (s.turnPause || (s.status === "paused" && !s.turnResume)) s.pausedCard = s.target;
-    }
+    applyFocus(s, call, target, value.task_status ?? null);
     // A same-card refresh supersedes focus metadata, not the last declared ending.
     if (target === s.target && call.focusSeq === s.closureSeq && hasOwn(value, "turn_end") && (resultCard === null || resultCard === target)) {
       s.turnEndAttempted = true;
@@ -364,11 +372,7 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   }
   if (!call.target) return;
   if (call.kind === "task_create" && call.focus && value?.status === "created") {
-    if (call.focusSeq < s.appliedFocusSeq) return;
-    if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = s.closureSeq > call.focusSeq; clearPause(s); }
-    s.appliedFocusSeq = call.focusSeq;
-    s.target = call.target; s.status = call.status ?? "drafting";
-    if (s.turnPause || (s.status === "paused" && !s.turnResume)) s.pausedCard = s.target;
+    applyFocus(s, call, call.target, call.status ?? "drafting");
     return;
   }
   if (call.target !== s.target) return;

@@ -740,6 +740,41 @@ for (const host of ["copilot", "claude"]) {
       }
     }
   }))
+  test(`${host}: an unreadable named wait without focus stays unknown after focusing a closed card, until confirmed clear (#4358)`, () => scratch(async ctx => {
+    const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    for (const kind of ["rejected", "truncated", "unfinished"]) {
+      for (const selector of [
+        ["task_focus", FOCUS, focused("done")],
+        ["task_create", { ...FOCUS, focus: true, status: "drafting" }, { status: "created" }],
+      ]) {
+        for (const reverse of kind === "unfinished" ? [false] : [false, true]) {
+          for (const clear of [false, true]) {
+            const f = await fixture(ctx, host, {
+              steps: [
+                ["task_focus", { ...FOCUS, turn_end }, kind === "truncated" ? '{"status":"focused"' : { error: "Synthetic wait rejected" }],
+                selector,
+                ...(clear ? [["task_focus", { clear: true }, { status: "cleared" }]] : []),
+              ],
+              reply: clear ? "Finished." : "Check recorded.",
+              edit(lines) {
+                const index = lines.findIndex(e => host === "copilot" ? e.type === "tool.execution_complete" && e.data.toolCallId === "c0" : e.message?.content?.[0]?.tool_use_id === "c0")
+                if (kind === "unfinished") lines.splice(index, 1)
+                else {
+                  if (kind === "rejected") {
+                    if (host === "copilot") lines[index].data.success = false
+                    else lines[index].message.content[0].is_error = true
+                  }
+                  if (reverse) resultAfter(host, "c0", "c1")(lines)
+                }
+              },
+            })
+            await checkTurnEnd(f)
+            assert.equal((await ledger(ctx)).at(-1).session_wait.state, clear ? "clear" : "unknown")
+          }
+        }
+      }
+    }
+  }))
 }
 // What the agent is shown beside its next prompt, from the command each host's manifest registers. DESK_AUTO_BOOT=0 leaves the session boot out of it,
 // and what Copilot's first prompt tells every session is taken off the front.
