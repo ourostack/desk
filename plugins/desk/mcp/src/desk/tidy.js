@@ -88,7 +88,9 @@ const IN_PROGRESS_MARKERS = [
   ["REVERT_HEAD", "a revert"],
 ]
 
-const IDENTITY_TIMEOUT_MS = 10_000
+const COMMAND_TIMEOUT_MS = 10_000
+// Nobody waits for the background identity lookup, so its limit only has to end one that hangs: a busy computer may need far longer than 10 s.
+const BACKGROUND_IDENTITY_TIMEOUT_MS = 5 * 60_000
 
 // The `gh` identity lookup is cached in Desk's state folder, keyed by the
 // desk root, so Detect makes no network call at most session starts (fix
@@ -121,9 +123,9 @@ function tidied(record) {
   return typeof record?.tidy_version === "number" && record.tidy_version >= TIDY_VERSION
 }
 
-function run(spawn, command, args) {
+function run(spawn, command, args, timeout = COMMAND_TIMEOUT_MS) {
   try {
-    return spawn(command, args, { windowsHide: true, encoding: "utf8", timeout: IDENTITY_TIMEOUT_MS, env: readOnlyEnv() })
+    return spawn(command, args, { windowsHide: true, encoding: "utf8", timeout, env: readOnlyEnv() })
   } catch {
     return { status: 1, stdout: "" }
   }
@@ -196,7 +198,7 @@ function freshEntry(entry, now) {
 // With `spawnBackground`, a cold cache starts `tidy-status.js
 // --refresh-identity` in its own process group and returns undefined: the
 // lookup finishes and writes the cache even when the caller is stopped.
-function ghIdentity(root, { env, spawnGh, homeDir, now, spawnBackground }) {
+function ghIdentity(root, { env, spawnGh, homeDir, now, spawnBackground, timeout }) {
   const file = identityCachePath({ env, homeDir })
   const key = real(root)
   const cache = readIdentityCache(file)
@@ -209,12 +211,15 @@ function ghIdentity(root, { env, spawnGh, homeDir, now, spawnBackground }) {
     }
     return undefined
   }
-  const result = run(spawnGh, "gh", ["api", "user", "--jq", ".login"])
+  const result = run(spawnGh, "gh", ["api", "user", "--jq", ".login"], timeout)
   const identity = result.status === 0 && hasText(result.stdout) ? result.stdout.trim() : null
+  // Another lookup may have ended meanwhile: keep what it wrote, and never replace its answer with this one's failure.
+  const latest = readIdentityCache(file)
+  if (identity === null && freshEntry(latest[key], now)) return latest[key].identity
   try {
     assertNotRealStateUnderTest(path.dirname(file), { env })
     mkdirSync(path.dirname(file), { recursive: true })
-    writeFileSync(file, `${JSON.stringify({ ...cache, [key]: { identity, checked_at: now } }, null, 2)}\n`)
+    writeFileSync(file, `${JSON.stringify({ ...latest, [key]: { identity, checked_at: now } }, null, 2)}\n`)
   } catch {
     // Unwritable state folder: the next Detect looks the identity up again.
   }
@@ -728,7 +733,7 @@ function runTidy({
   const clock = now ?? Date.now()
 
   if (args.mode === "refresh-identity") {
-    ghIdentity(path.resolve(args.root), { env, spawnGh, homeDir, now: clock })
+    ghIdentity(path.resolve(args.root), { env, spawnGh, homeDir, now: clock, timeout: BACKGROUND_IDENTITY_TIMEOUT_MS })
     return 0
   }
 

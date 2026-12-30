@@ -584,6 +584,44 @@ test("a deadline spent entirely by a successful account selection is caught by f
   assert.match(result.body, /desk-problem-fingerprint/u)
 }))
 
+// GitHub as a busy computer reaches it: each call moves the clock on by `seconds`, or by its own limit when that ends it first.
+function slowGitHub(gh, seconds) {
+  let time = Date.parse("2026-12-01T00:00:00Z")
+  const start = time
+  return {
+    now: () => time,
+    elapsed: () => time - start,
+    runner: async (args, options = {}) => {
+      const limit = options.timeoutMs ?? Infinity
+      time += Math.min(limit, seconds * 1000)
+      return limit < seconds * 1000 ? { code: null, stdout: "", stderr: "", timedOut: true } : gh.runner(args, options)
+    },
+  }
+}
+
+test("a report whose GitHub calls take over 60 seconds in all is filed once", () => scratch(async ({ env }) => {
+  const gh = fakeGh(ONE_ACCOUNT)
+  const slow = slowGitHub(gh, 10)
+  const result = await fileDeskProblem(env, { mechanism: "desk-sync", rawText: "push rejected", runner: slow.runner, now: slow.now })
+  assert.equal(result.result, "filed", JSON.stringify(result))
+  assert.ok(slow.elapsed() >= 60_000, String(slow.elapsed()))
+  assert.equal(gh.calls.filter(({ args }) => args[2] === "POST" && args[7] === `repos/${STORE}/issues`).length, 1)
+}))
+
+test("a report that hangs after its account is chosen is stopped at five minutes and counted as lost once", () => scratch(async ({ env }) => {
+  const gh = fakeGh(ONE_ACCOUNT)
+  const start = Date.parse("2026-12-01T00:00:00Z")
+  let time = start
+  const runner = async (args, options = {}) => {
+    if (!String(args[7]).startsWith(`repos/${STORE}/issues?`)) return gh.runner(args, options)
+    time += options.timeoutMs
+    return { code: null, stdout: "", stderr: "", timedOut: true }
+  }
+  const result = await fileDeskProblem(env, { mechanism: "desk-sync", rawText: "push rejected", runner, now: () => time })
+  assert.deepEqual([result.result, result.reason, time - start], ["not_filed", "timeout", 5 * 60_000])
+  assert.equal((await readStatus(env))[DROPPED_KEY].count, 1)
+}))
+
 // ── two sessions that meet the same new problem at once ─────────────────────────────────────────────
 
 test("an issue that is filed but cannot be counted toward the day is still reported as filed", () => scratch(async ({ env }) => {

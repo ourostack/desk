@@ -63,7 +63,8 @@ const DAY_MS = 24 * 60 * 60 * 1000
 // `deadlineMs`. It bounds `chooseAccount` and every `gh` call this function itself makes afterward
 // (`auth token`, the dedup listing, the create), never just the account lookup, so a hanging runner
 // never leaves this function running past it -- see `desk_problem_file.test.js`'s deadline test.
-const DEFAULT_DEADLINE_MS = 30000
+// The default is the detached filer's: nobody waits for it, so its limit only has to end an attempt that hangs.
+const DEFAULT_DEADLINE_MS = 5 * 60_000
 const RECURRENCE_MARKER = "<!-- desk-problem-recurrence -->"
 const RECURRENCE_LINES = {
   count: /^- Hits recorded from this account: (\d+)$/u,
@@ -182,7 +183,7 @@ async function selectAccount(env, { runner, now, deadlineMs }) {
  * of time, `"no_suitable_account"`, or a `gh`/HTTP error code) and a paste-ready `body` (title and body
  * joined) come with `"not_filed"`. Never throws.
  *
- * `deadlineMs` (default 30 s, ruling 3) bounds the whole attempt -- account selection and every `gh`
+ * `deadlineMs` (default five minutes, ruling 3) bounds the whole attempt -- account selection and every `gh`
  * call this function makes afterward -- so a hanging runner or a slow network never keeps this running
  * past its bound; the caller most exposed to that is the detached filer
  * (`mcp/scripts/file-desk-problem.js`, `runFileDeskProblemCli` below), started off a boot check's own
