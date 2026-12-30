@@ -353,14 +353,26 @@ else {
   const stopped = path.join(inputRoot, "stopped"), garbled = path.join(inputRoot, "garbled");
   const rawOf = (folder) => fs.readdirSync(folder).filter((name) => name.endsWith(".raw")).map((name) => path.join(folder, name));
   fs.writeFileSync(file, JSON.stringify(withEarlier(["stop here", "second wake"])));
-  assert.notEqual(run("evals/private-trial.json", "--keep", stopped).status, 0);
+  const stoppedRun = run("evals/private-trial.json", "--keep", stopped);
+  assert.notEqual(stoppedRun.status, 0);
+  assert.match(stoppedRun.stdout, /SUBJECT TURN TIME private-trial\/beside-project attempt 1 turn 1 of 3 preparation: \d+ ms; outcome=exit-3/u);
+  assert.doesNotMatch(stoppedRun.stdout, /SUBJECT TIME /u, "an unstarted measured turn must not inherit its failed preparation's timing");
   assert.ok(rawOf(stopped).length > 0);
   for (const attempt of rawOf(stopped)) {
     assert.match(fs.readFileSync(path.join(attempt, "evidence.txt"), "utf8"), /argv as JSON\):\n- gh \["for","stop here"\]/u);
     assert.equal(fs.existsSync(path.join(attempt, "turn-1.stdout.jsonl")), false, "the turn that stopped is stdout.jsonl, and only finished ones are numbered");
     const metadata = JSON.parse(fs.readFileSync(path.join(attempt, "run.json"), "utf8"));
-    assert.ok(Number.isInteger(metadata.subjectDurationMs) && metadata.subjectDurationMs >= 0, "retained stopped attempts keep raw subject milliseconds too");
+    assert.equal(metadata.subjectDurationMs, null, "the measured turn never started");
+    assert.equal(metadata.subjectTurnTimings.length, 1);
+    const [timing] = metadata.subjectTurnTimings;
+    assert.deepEqual({ ...timing, durationMs: 0 }, { turn: 1, phase: "preparation", durationMs: 0, outcome: "exit-3" });
+    assert.ok(Number.isInteger(timing.durationMs) && timing.durationMs >= 0, "retain the process that actually ran");
   }
+  fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake"], { prompt: "stop here" })));
+  const failedMeasured = run("evals/private-trial.json", "--keep", path.join(inputRoot, "failed-measured"));
+  assert.notEqual(failedMeasured.status, 0);
+  assert.match(failedMeasured.stdout, /SUBJECT TURN TIME private-trial\/beside-project attempt 1 turn 2 of 2 measured: \d+ ms; outcome=exit-3/u);
+  assert.match(failedMeasured.stdout, /SUBJECT TIME private-trial\/beside-project attempt 1: \d+\.\ds \(\d+ ms;/u, "a started measured process keeps its actual timing even when it fails");
   fs.writeFileSync(file, JSON.stringify(withEarlier(["garble the log", "second wake"])));
   const unread = run("evals/private-trial.json", "--keep", garbled);
   assert.notEqual(unread.status, 0);

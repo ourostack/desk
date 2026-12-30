@@ -2108,7 +2108,7 @@ function retainAttempt(context, testCase, startedAt, subjectRun, workspace, auth
   const directory = path.join(options.keep, `${attemptId}.raw`);
   try {
     fs.mkdirSync(directory, { mode: 0o700 });
-    writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun);
+    writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun, earlierRuns);
     for (const [index, run] of earlierRuns.entries()) {
       fs.writeFileSync(path.join(directory, `turn-${index + 1}.stdout.jsonl`), run.stdout, { mode: 0o600 });
       fs.writeFileSync(path.join(directory, `turn-${index + 1}.stderr.txt`), run.stderr, { mode: 0o600 });
@@ -2120,9 +2120,11 @@ function retainAttempt(context, testCase, startedAt, subjectRun, workspace, auth
   return attemptId;
 }
 
-function writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun) {
+function writeRetained(directory, attemptId, context, testCase, startedAt, subjectRun, earlierRuns) {
   const { options } = context;
   const write = (name, content) => fs.writeFileSync(path.join(directory, name), content, { mode: 0o600 });
+  const measuredTurn = (testCase.earlierPrompts?.length ?? 0) + 1;
+  const runs = [...earlierRuns, subjectRun];
   write("stdout.jsonl", subjectRun.stdout);
   write("stderr.txt", subjectRun.stderr);
   write("run.json", `${JSON.stringify({
@@ -2141,7 +2143,13 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
     completedAt: new Date().toISOString(),
     subjectExitCode: subjectRun.code,
     subjectTimedOut: subjectRun.timedOut,
-    subjectDurationMs: subjectRun.durationMs,
+    subjectDurationMs: runs.length === measuredTurn ? subjectRun.durationMs : null,
+    subjectTurnTimings: runs.map((run, index) => ({
+      turn: index + 1,
+      phase: index + 1 === measuredTurn ? "measured" : "preparation",
+      durationMs: run.durationMs,
+      outcome: turnEnd(run, finalReply(run, testCase) ?? ""),
+    })),
     stdoutSha256: sha256(subjectRun.stdout),
     stderrSha256: sha256(subjectRun.stderr),
   }, null, 2)}\n`);
@@ -2387,13 +2395,16 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
       if (index === turns.length - 1 && workspace.standIns) workspace.standIns.judgedFrom = fs.statSync(workspace.standIns.log, { throwIfNoEntry: false })?.size ?? 0;
     }
     subjectRun = await prepared.run(left);
+    const reply = finalReply(subjectRun, testCase);
+    const phase = index === turns.length - 1 ? "measured" : "preparation";
+    context.log(`  SUBJECT TURN TIME ${context.suiteId}/${testCase.id} attempt ${attempt} turn ${index + 1} of ${turns.length} ${phase}: ${subjectRun.durationMs} ms; outcome=${turnEnd(subjectRun, reply ?? "")}`);
+    // A preparation failure must never supply a duration for an unstarted measured turn.
+    if (phase === "measured") context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
     if (turns.length > 1) context.log(`  ${context.suiteId}/${testCase.id}: turn ${index + 1} of ${turns.length} took ${(subjectRun.durationMs / 1000).toFixed(1)}s`);
-    if (finalReply(subjectRun, testCase) === null) break;
+    if (reply === null) break;
     // The turns share the case's one limit.
     left = Math.max(1, left - subjectRun.durationMs / 1000);
   }
-  // Keep the measured subject time even when evidence collection or judging fails.
-  context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
   const livePageRecord = livePage === null ? null : await livePage.finish(finalReply(subjectRun, testCase));
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority, earlierRuns);
   if (livePageRecord !== null) {
