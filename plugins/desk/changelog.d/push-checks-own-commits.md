@@ -1,1 +1,0 @@
-**Pushing a branch after merging `main` into it no longer checks `main`'s task cards again.** Desk's pre-push hook now leaves out every commit the remote already has on any branch, as it did for a new branch. It still names a card that one of the branch's own commits, or the merge itself, moves to `done` without evidence ([#4342](https://github.com/ourostack/desk/issues/4342)).
