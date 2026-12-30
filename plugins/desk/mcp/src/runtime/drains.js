@@ -318,10 +318,10 @@ export function wakeMessage(repo, events, claimAs) {
   }
   const shown = ordinary.slice(0, MAX_TITLES).map(event => describe(event, ` ${oneLine(event.title)}`))
   const overflow = ordinary.slice(MAX_TITLES)
-  const reviews = overflow.filter(event => event.lookAgain && !event.endedHolds).map(event => `#${event.number}`)
+  const reviews = overflow.filter(event => event.lookAgain && !event.endedHolds && !event.released).map(event => `#${event.number}`)
   if (reviews.length) shown.push(`${reviews.join(", ")} (${REVIEW})`)
-  for (const event of overflow) if (event.endedHolds) shown.push(describe(event, ""))
-  const extra = overflow.filter(event => !hasReview(event)).length
+  for (const event of overflow) if (event.endedHolds || event.released) shown.push(describe(event, ""))
+  const extra = overflow.filter(event => !hasReview(event) && !event.released).length
   const more = extra ? `, and ${extra} more` : ""
   const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. ${CARRY_ACTION}` : ""
   const work = ordinary.some(event => !reviewReason(event.why))
@@ -332,7 +332,10 @@ export function wakeMessage(repo, events, claimAs) {
     ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>". If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as ${claimAs}, unless it is really blocked or waiting.`
     : ""
   const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. Workers answer in separate comments without your named marker.` : ""
-  return [wakePrefix(repo), first, news, handoff, status].filter(Boolean).join(" ")
+  const release = ordinary.some(event => event.released)
+    ? "Released issues are offers, not assignments. Check current claims, waits and stops before starting a worker; leave another worker's issue to them."
+    : ""
+  return [wakePrefix(repo), first, news, release, handoff, status].filter(Boolean).join(" ")
 }
 
 /** Identifies one batch of waiting events, so an `ack` for an older batch never clears a newer one. */
@@ -858,7 +861,7 @@ async function listIssues(api, drain, state, now, saveSeed, progress, canRead) {
     return { full: true, issues: second.issues }
   }
   // Older records have no wait inventory. One full listing also finds waits older than the delta cursor.
-  const backfill = Object.values(state.seen).some(needsWaitInventory)
+  const backfill = (!drain.pickupJournal && !state.releaseInventory) || Object.values(state.seen).some(needsWaitInventory)
   const delta = api.changedIssues && state.seeded && state.cursor && state.syncedAt && now - Date.parse(state.syncedAt) < FULL_SYNC_MS && !backfill && !state.refresh
   if (!delta && state.seeded && !drain.pickupJournal && (drain.claimAs || !state.claimOwner)) {
     return listInventory(api, drain, state, now, progress, canRead)
@@ -998,14 +1001,14 @@ async function refreshReviews(api, drain, state, listed, progress, recorded, def
 
 // Deadlines and claim retries can fall outside the delta. Re-read those issues without moving
 // the repository cursor; a failure holds only that issue.
-async function includeWakeIssues(api, drain, state, listed, now, { extra, pickups }) {
+async function includeWakeIssues(api, drain, state, listed, now, { extra, pickups, onlyExtra = false }) {
   const present = new Set(listed.issues.map(issue => issue.number))
   // The claim supplement must not undo the review batch limit.
   if (extra) for (const number of state.reviewChecks ?? []) present.add(number)
   const deferred = []
   for (const [key, marker] of Object.entries(state.seen)) {
     const number = Number(key)
-    if (present.has(number) || (!extra?.has(number) && !dueReviews(drain, state, key, now, pickups).length)) continue
+    if (present.has(number) || (!extra?.has(number) && (onlyExtra || !dueReviews(drain, state, key, now, pickups).length))) continue
     listed.untouched = false
     try {
       const hold = quotaHold(api.quota?.(), null, now)
@@ -1013,7 +1016,7 @@ async function includeWakeIssues(api, drain, state, listed, now, { extra, pickup
       const { body } = await api.get(`/repos/${drain.repo}/issues/${key}`, { observe: true })
       if (body?.number !== number || body.pull_request || beforeTime(body.updated_at, marker.updatedAt) ||
           (extra && (!validTime(body.updated_at) || !["open", "closed"].includes(body.state) || !completeClaimIssue(body))) ||
-          (marker.released && !Array.isArray(body.assignees))) {
+          (marker.released && (!Array.isArray(body.assignees) || !completeClaimIssue(body)))) {
         throw Object.assign(new Error(`Check #${key} on the next poll before offering its review.`), { code: "drains_pickup_stale" })
       }
       listed.issues.push(body)
@@ -1026,10 +1029,10 @@ async function includeWakeIssues(api, drain, state, listed, now, { extra, pickup
 
 // A 304 is a statement about the listing, not the contents of a claim. A same-second edit can
 // replace the handoff or add a hold without changing the listing's timestamp or comment count.
-async function refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead) {
+async function refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead, released = false) {
   const extra = new Set(state.pending.map(event => event.number))
   const entries = Object.entries(state.seen)
-  if (extra.size || recorded.length || entries.some(([key, marker]) => marker.goneAt === undefined &&
+  if (released || extra.size || recorded.length || entries.some(([key, marker]) => marker.goneAt === undefined &&
       ((claimDue(marker) && !claimAtRest(marker, now)) || dueReviews(drain, state, key, now).length))) {
     for (const [key, marker] of entries) if (carriable(marker) && marker.goneAt === undefined && !claimAtRest(marker, now)) extra.add(Number(key))
   }
@@ -1046,7 +1049,7 @@ async function refreshReleasedInputs(api, drain, state, listed, recorded, deferr
   const extra = new Set(state.pending.filter(event => event.released).map(event => event.number))
   for (const [key, marker] of Object.entries(state.seen)) if (releasedWork(marker)) extra.add(Number(key))
   const offset = listed.issues.length
-  deferred.push(...await includeWakeIssues(api, drain, state, listed, now, { extra }))
+  deferred.push(...await includeWakeIssues(api, drain, state, listed, now, { extra, onlyExtra: true }))
   if (listed.issues.length > offset) {
     const result = await recordChanges(api, drain, state, { issues: listed.issues.slice(offset), deferred }, { now, supplement: true, canRead })
     recorded.push(...result.recorded)
@@ -1116,6 +1119,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     }
     if (!pickups && (state.waitLogin !== api.login || state.claimOwner !== claimOwner(drain))) delete state.syncedAt
     const previous = new Map(state.pending.filter(event => event.carryOn).map(event => [event.number, event]))
+    const upgrade = state.seeded && !state.releaseInventory
     const releases = new Map(Object.entries(state.seen).filter(([, marker]) => marker.released).map(([key, marker]) => [Number(key), marker.released]))
     const canRead = readBudget(remaining)
     const listed = await listIssues(api, drain, state, now, saveSeed, progress, canRead)
@@ -1127,8 +1131,11 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       await refreshReviews(api, drain, state, listed, progress, recorded, deferred, now, canRead)
     } else delete state.reviewChecks
     if (!deferred.length) delete state.refresh
-    if (drain.claimAs && !listed.full) await refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead)
     if (!pickups && !listed.full) await refreshReleasedInputs(api, drain, state, listed, recorded, deferred, now, canRead)
+    if (drain.claimAs && !listed.full) await refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead,
+      [...releases.keys()].some(number => releasedWork(state.seen[number]) && !deferred.some(item => item.number === number)))
+    if (!pickups && listed.full && !deferred.length) state.releaseInventory = true
+    if (upgrade) for (const [key, marker] of Object.entries(state.seen)) if (marker.released) releases.set(Number(key), marker.released)
     if (!pickups && (!deferred.length || state.waitLogin === undefined)) state.waitLogin = api.login
     recoverReviewOffers(state, pickups, now)
     if (!pickups || (state.seeded && !listed.untouched)) recordEvents(state, recorded, deferred, now, desk, pickups, drain, releases)
@@ -1563,6 +1570,17 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         seen[key].lookAgain = issueWaits(issue, replies, api.login, before?.lookAgain)
         if (issue.comments > 0) seen[key].lookAgain.count = issue.comments
         if (claims) Object.assign(seen[key], readClaim({ ...drain, account: api.login }, issue, replies, seen[key].lookAgain))
+        if (seen[key].released) {
+          const release = seen[key].released
+          const same = before?.released?.id === release.id
+          const assigned = same && before.releaseAssigned || issue.assignees?.length > 0 ||
+            (await view.issueEvents(drain.repo, issue.number, ALL_COMMENTS_SINCE)).some(event =>
+              event.event === "assigned" && !beforeTime(event.created_at, release.createdAt))
+          if (assigned) {
+            seen[key].releaseAssigned = true
+            seen[key].releaseHeld = true
+          }
+        }
         if (!item.baseline) why = await changedByOthers(view, drain.repo, issue, before, rules, item.edited, replies)
         if (why === "new issue" && seen[key].claimed) why = offersNow(seen[key]) ? CARRY : null
       }
@@ -1595,6 +1613,8 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
 }
 
 function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {}, releases = new Map()) {
+  const order = new Map(state.pending.map((event, index) => [event.number, index]))
+  const retryingRelease = state.pending.some(event => event.released)
   const left = new Set([...deferred.map(item => item.number), ...(state.reviewChecks ?? [])])
   const pending = new Map()
   for (let event of state.pending) {
@@ -1686,6 +1706,7 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
     news.set(number, event)
   }
   state.pending = [...pending.values(), ...news.values()]
+  if (retryingRelease) state.pending.sort((a, b) => (order.get(a.number) ?? Infinity) - (order.get(b.number) ?? Infinity))
   state.history = [...(state.history ?? []), ...[...news.values()].map(event => desk ? { ...event, desk } : event)].slice(-HISTORY)
 }
 
@@ -2047,7 +2068,8 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
       const current = configured().find(entry => entry.repo === drain.repo)
       if (!current?.useGhToken || current.account !== drain.account || current.session !== drain.session) return
     }
-    const events = deliverable(state)
+    const events = deliverable(state).filter(event => !event.released ||
+      (!state.hold && !skipped.has(drain.repo) && !moved))
     if (!events.length) return
     if ((drain.claimAs || state.claimOwner) && (state.hold || skipped.has(drain.repo) || moved ||
         state.claimOwner !== claimOwner(drain) || claimOwner(readDrainConfig(paths.config).find(item => item.repo === drain.repo)) !== state.claimOwner)) return

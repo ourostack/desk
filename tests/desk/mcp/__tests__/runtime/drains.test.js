@@ -2478,9 +2478,11 @@ for (const claimAs of [undefined, owner.claimAs]) {
       w.api.get = async () => ({ body: released })
       w.api.claimChecks = async () => new Map()
       assert.deepEqual((await w.poll()).wakes, [], "seed the release without treating its own comment as news")
+      assert.equal(w.state().seen[7].releaseHeld, undefined)
       const news = { ...issue(8, T(3)), state: "open", labels: [], assignees: [], comments: 0 }
       w.api.changedIssues = async () => batched ? { issues: [news] } : { notModified: true }
       const out = await w.poll(NOW + 60_000)
+      assert.deepEqual(out.errors, [])
       assert.equal(out.wakes.length, 1, "an unchanged release is work without a new GitHub revision")
       assert.deepEqual(out.wakes[0].events.map(event => [event.number, event.why]), batched ? [[8, "new issue"], [7, "released"]] : [[7, "released"]])
       assert.match(out.wakes[0].message, /#7 Issue 7 \(released\)/u)
@@ -2518,7 +2520,7 @@ for (const claimAs of [undefined, owner.claimAs]) {
       w.api.claimChecks = async () => new Map()
       await w.poll()
       w.api.changedIssues = async () => ({ notModified: true })
-      const queued = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + 60_000 })
+      const queued = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + 60_000, ackCommand: ["node", "drains.js"] })
       assert.deepEqual(queued.wakes[0]?.events.map(event => [event.number, event.why]), [[7, "released"]])
       ackWake({ paths: w.paths, repo: DRAIN.repo, wake: queued.wakes[0].id, error: "synthetic delivery refused", now: NOW + 60_000 })
       if (ending === "claim") comments.push(by("MEMBER", claimPost(73, "next-worker", T(3))))
@@ -2527,12 +2529,15 @@ for (const claimAs of [undefined, owner.claimAs]) {
       if (ending === "person's stop") released.body = "Stop: Casey asked that no work continue until they lift this stop."
       if (ending === "assigned") released.assignees = [{ login: "next-worker" }]
       released.comments = comments.length
+      if (ending === "claim") released.updated_at = T(3)
       if (ending === "unread") w.api.get = async () => { throw new Error("synthetic read refused") }
       if (ending === "incomplete comments") w.comments = async () => comments.slice(0, 1)
       const news = { ...issue(8, T(3)), state: "open", labels: [], assignees: [], comments: 0 }
       w.api.changedIssues = async () => ({ issues: [news] })
       const checked = await w.poll(NOW + 120_000)
-      assert.deepEqual(checked.wakes.flatMap(wake => wake.events.map(event => event.number)), [8], "only unrelated news is deliverable")
+      assert.deepEqual(checked.wakes.flatMap(wake => wake.events.map(event => event.number)), ending === "claim" ? [7, 8] : [8],
+        "the release ends, but a peer's claim comment and unrelated news remain news")
+      assert.ok(checked.wakes.every(wake => wake.events.every(event => !event.released)))
       assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: queued.wakes[0].id, now: NOW + 180_000 }).changed, false, "an old receipt cannot clear the new state")
       if (ending === "unread" || ending === "incomplete comments") {
         assert.ok(checked.errors.length, "an unverifiable release is reported, not silently lost")
@@ -2585,6 +2590,221 @@ test("a named drain observes its own release quietly, then offers the work on th
   w.api.changedIssues = async () => ({ notModified: true })
   assert.deepEqual((await w.poll(NOW + 180_000)).wakes[0].events.map(event => [event.number, event.why]), [[7, "released"]])
 })
+
+async function releasedWorld(claimAs, numbers = [7], options = {}) {
+  const rows = numbers.map(number => ({ ...issue(number, T(2)), state: "open", labels: [], assignees: [], comments: 2 }))
+  const notes = Object.fromEntries(numbers.map(number =>
+    [number, [claimPost(number * 10, "previous-worker", T(0)), releasePost(number * 10 + 1, "previous-worker", T(2))]]))
+  const w = await world(rows, { drain: { ...DRAIN, claimAs, ...options } })
+  w.notes = notes
+  w.comments = async (_, number) => notes[number] ?? []
+  w.api.get = async endpoint => ({ body: w.issues.find(row => row.number === Number(endpoint.split("/").at(-1))) })
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  w.run = at => pollDrains({ paths: w.paths, connect: w.connect, now: NOW + at * 1000, ackCommand: ["node", "drains.js"] })
+  assert.deepEqual((await w.run(0)).errors, [])
+  w.api.changedIssues = async () => ({ notModified: true })
+  return w
+}
+
+for (const claimAs of [undefined, owner.claimAs]) {
+  for (const releasedFirst of [false, true]) test(`a refused release and unrelated news keep their receipt (${claimAs ?? "unnamed"}, ${releasedFirst})`, async () => {
+    const w = await releasedWorld(claimAs)
+    const news = { ...issue(8, T(3)), state: "open", labels: [], assignees: [], comments: 0 }
+    if (releasedFirst) Object.assign(w.issues[0], { title: "Work left", updated_at: T(3) })
+    w.api.changedIssues = async () => ({ issues: releasedFirst ? [w.issues[0], news] : [news] })
+    const [first] = (await w.run(60)).wakes
+    assert.deepEqual(first.events.map(event => event.number), releasedFirst ? [7, 8] : [8, 7])
+    ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.id, error: "synthetic refusal", now: NOW + 60_000 })
+    w.issues.push(news)
+    w.api.changedIssues = async () => ({ notModified: true })
+    const retry = await w.run(120)
+    assert.deepEqual(retry.errors, [])
+    assert.equal(retry.wakes[0].id, first.id)
+    assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.id, now: NOW + 120_000 }).changed, true)
+  })
+
+  test(`released siblings preserve reminder and hold-ending reads (${claimAs ?? "unnamed"})`, async () => {
+    for (const sibling of [false, true]) {
+      const release = { ...issue(7, T(2)), state: "open", labels: [], assignees: [], comments: 2 }
+      const reminder = { ...issue(8, T(2), "Wait", "Look again by: 2026-11-13T06:02Z\nHold: h7:build"), state: "open", labels: [], assignees: [], comments: 0 }
+      const w = await world(sibling ? [release, reminder] : [reminder], { drain: { ...DRAIN, claimAs } })
+      writeFileSync(w.paths.config, JSON.stringify({ drains: [{ ...DRAIN, claimAs }], endedHolds: ["h7:build"] }))
+      w.comments = async (_, number) => number === 7 ? [claimPost(70, "previous-worker", T(0)), releasePost(71, "previous-worker", T(2))] : []
+      w.api.claimChecks = async () => new Map()
+      const reads = []
+      w.api.get = async endpoint => {
+        const number = Number(endpoint.split("/").at(-1))
+        reads.push(number)
+        return { body: number === 7 ? release : reminder }
+      }
+      const seed = await w.poll()
+      assert.equal(seed.wakes[0].events[0].endedHolds[0], "h7:build")
+      w.api.changedIssues = async () => ({ notModified: true })
+      const due = await w.poll(NOW + 120_000)
+      assert.deepEqual(due.errors, [])
+      assert.deepEqual(reads, [...(sibling ? [7] : []), ...(claimAs ? [8] : [])])
+      assert.deepEqual(due.wakes[0].events.find(event => event.number === 8).lookAgain, ["2026-11-13T06:02Z"])
+      assert.equal(due.wakes[0].events.filter(event => event.number === 7).length, sibling ? 1 : 0)
+    }
+  })
+
+  for (const reversed of [false, true]) test(`released batch receipts survive ordering and restart (${claimAs ?? "unnamed"}, ${reversed})`, async () => {
+    const w = await releasedWorld(claimAs, [7, 8])
+    const rows = reversed ? [w.issues[1], w.issues[0]] : w.issues
+    // Both releases also have ordinary news, in either listing order.
+    for (const row of rows) { row.title += " changed"; row.updated_at = T(3) }
+    w.api.changedIssues = async () => ({ issues: rows })
+    const [first] = (await w.run(60)).wakes
+    assert.deepEqual(first.events.map(event => event.number), reversed ? [8, 7] : [7, 8])
+    assert.ok(first.events.every(event => event.released && event.why === "title or body edited"))
+    ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.id, error: "synthetic refusal", now: NOW + 60_000 })
+    w.api.changedIssues = async () => ({ notModified: true })
+    for (const at of [120, 180]) {
+      const restarted = await w.run(at)
+      assert.deepEqual(restarted.errors, [])
+      assert.equal(restarted.wakes[0].id, first.id)
+      assert.deepEqual(restarted.wakes[0].events, first.events)
+    }
+    assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.id, now: NOW + 180_000 }).changed, true)
+    const [offeredAgain] = (await w.run(240)).wakes
+    assert.notEqual(offeredAgain.id, first.id, "a delivered offer can be offered again, not assigned")
+    assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.id, now: NOW + 240_000 }).changed, false)
+  })
+
+  for (const news of [false, true]) test(`the first upgraded poll discovers an already-seen release (${claimAs ?? "unnamed"}, ${news})`, async () => {
+    const w = await releasedWorld(claimAs)
+    const state = w.state()
+    delete state.releaseInventory
+    delete state.seen[7].released
+    writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: state }))
+    if (news) w.issues.push({ ...issue(8, T(3)), state: "open", labels: [], assignees: [], comments: 0 })
+    const result = await w.run(60)
+    assert.deepEqual(result.errors, [])
+    assert.deepEqual(result.wakes[0].events.map(event => event.number).sort(), news ? [7, 8] : [7])
+    assert.ok(result.wakes[0].events.find(event => event.number === 7).released)
+    assert.equal(w.state().releaseInventory, true)
+  })
+
+  test(`assignment and ordinary unassignment cannot revive an old release (${claimAs ?? "unnamed"})`, async () => {
+    const w = await releasedWorld(claimAs)
+    const [offer] = (await w.run(60)).wakes
+    const row = w.issues[0]
+    row.assignees = [{ login: "next-worker" }]
+    assert.deepEqual((await w.run(120)).wakes, [])
+    assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: offer.id, now: NOW + 120_000 }).changed, false)
+    row.assignees = []
+    row.updated_at = T(4)
+    w.events = async () => [lifecycle("unassigned", T(4), "reader", { assignee: { login: "next-worker" } })]
+    w.api.changedIssues = async () => ({ issues: [row] })
+    const [unassigned] = (await w.run(180)).wakes
+    assert.equal(unassigned.events[0].why, "unassigned next-worker")
+    assert.equal(unassigned.events[0].released, undefined)
+    ackWake({ paths: w.paths, repo: DRAIN.repo, wake: unassigned.id, now: NOW + 180_000 })
+    w.api.changedIssues = async () => ({ notModified: true })
+    assert.deepEqual((await w.run(240)).wakes, [])
+    w.notes[7].push(claimPost(73, "next-worker", T(5)), releasePost(74, "next-worker", T(6)))
+    row.updated_at = T(6)
+    row.comments = 4
+    w.api.changedIssues = async () => ({ issues: [row] })
+    await w.poll(NOW + 300_000)
+    w.api.changedIssues = async () => ({ notModified: true })
+    assert.equal((await w.run(360)).wakes[0].events[0].released.id, 74)
+  })
+
+  test(`an assignment round trip between reads ends the release (${claimAs ?? "unnamed"})`, async () => {
+    const w = await releasedWorld(claimAs)
+    const [first] = (await w.run(60)).wakes
+    w.events = async () => [
+      lifecycle("assigned", T(3), "reader", { assignee: { login: "next-worker" } }),
+      lifecycle("unassigned", T(4), "reader", { assignee: { login: "next-worker" } }),
+    ]
+    assert.deepEqual((await w.run(120)).wakes, [])
+    assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.id, now: NOW + 120_000 }).changed, false)
+  })
+
+  test(`every release beyond the title cap stays identifiable (${claimAs ?? "unnamed"})`, async () => {
+    const numbers = Array.from({ length: 21 }, (_, index) => index + 1)
+    const w = await releasedWorld(claimAs, numbers)
+    w.api.changedIssues = async () => ({ issues: [{ ...issue(99, T(3)), state: "open", labels: [], assignees: [], comments: 0 }] })
+    const [wake] = (await w.run(60)).wakes
+    assert.equal(wake.events.length, 22)
+    for (const number of numbers) assert.match(wake.message, new RegExp(`#${number}(?: Issue ${number})? \\(released\\)`, "u"))
+    assert.match(wake.message, /#99 Issue 99 \(new issue\)/u)
+    assert.match(wake.message, /offers, not assignments.*Check current claims, waits and stops/u)
+  })
+}
+
+for (const reason of ["interval", "quota", "competing save", "recovery"]) test(`an unnamed queued release requires a current check after ${reason}`, async () => {
+  const w = await releasedWorld(undefined, [7], reason === "interval" ? { everySeconds: 120 } : {})
+  const [first] = (await w.run(120)).wakes
+  w.notes[7].push(claimPost(73, "next-worker", T(3)))
+  Object.assign(w.issues[0], { comments: 3, updated_at: T(3) })
+  if (reason === "quota") {
+    const state = w.state()
+    state.quota = { remaining: 0, limit: 5000, reset: (NOW + HOUR) / 1000, at: new Date(NOW).toISOString() }
+    writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: state }))
+  }
+  if (reason === "competing save") w.api.changedIssues = async () => {
+    const states = readDrainStates(w.paths.state)
+    states[DRAIN.repo].otherWriter = true
+    writeFileSync(w.paths.state, JSON.stringify(states))
+    return { notModified: true }
+  }
+  if (reason === "recovery") {
+    ackWake({ paths: w.paths, repo: DRAIN.repo, session: DRAIN.session, wake: first.id, error: "session archived", now: NOW + 120_000 })
+    w.api.get = async () => { throw new Error("synthetic read refused after recovery") }
+  }
+  const result = reason === "recovery"
+    ? await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + 180_000, ackCommand: ["node", "drains.js"],
+      recover: () => { const states = readDrainStates(w.paths.state); delete states[DRAIN.repo].targetGone; writeFileSync(w.paths.state, JSON.stringify(states)) } })
+    : await w.run(180)
+  assert.deepEqual(result.wakes, [])
+  if (reason === "interval" || reason === "quota") assert.equal(w.state().pending[0].released.id, 71, "held offers stay saved but cannot be sent")
+})
+
+for (const ending of ["blocked", "unread"]) test(`a release-only wake rechecks its accompanying named claim: ${ending}`, async () => {
+  const w = await releasedWorld(owner.claimAs)
+  const row = { ...issue(8, T(2)), state: "open", labels: [], comments: 1 }
+  w.issues.push(row)
+  w.notes[8] = [claim(81, "Working.", T(2))]
+  w.api.changedIssues = async () => ({ issues: [row] })
+  await w.poll(NOW + 60_000)
+  w.api.changedIssues = async () => ({ notModified: true })
+  w.notes[8] = [claim(81, "Blocked: Casey must answer.", T(2))]
+  const get = w.api.get
+  if (ending === "unread") w.api.get = async endpoint => {
+    if (endpoint.endsWith("/8")) throw new Error("synthetic claim read refused")
+    return get(endpoint)
+  }
+  const result = await w.run(120)
+  assert.deepEqual(result.wakes[0].events.map(event => event.number), [7])
+  assert.equal(result.errors.length, ending === "unread" ? 1 : 0)
+})
+
+for (const claimAs of [undefined, owner.claimAs]) {
+  for (const queued of [false, true]) {
+    for (const [name, bodies, held] of [
+      ["actual stop", [["casey", "Do not work on this issue until I lift the hold."]], true],
+      ["lifted stop", [["casey", "Do not work on this issue until I lift the hold."], ["casey", "I lift my hold."]], false],
+      ["independent stop", [["casey", "Do not work on this issue."], ["robin", "Stop: leave this work alone."], ["casey", "My hold is lifted."]], true],
+      ["incidental instruction", [["casey", "Stop the spinner when loading finishes."]], false],
+      ["Markdown quote", [["casey", "> Do not work on this issue."]], false],
+      ["HTML quote", [["casey", "<blockquote>\nDo not work on this issue.\n</blockquote>"]], false],
+      ["code example", [["casey", "```\nStop: example only.\n```"]], false],
+    ]) test(`${name} ${queued ? "after queuing" : "before offering"} released work (${claimAs ?? "unnamed"})`, async () => {
+      const w = await releasedWorld(claimAs)
+      const first = queued ? (await w.run(60)).wakes[0] : undefined
+      w.notes[7].push(...bodies.map(([login, body], index) => ({
+        id: 80 + index, body, user: { login }, author_association: "NONE", created_at: T(3 + index), updated_at: T(3 + index),
+      })))
+      Object.assign(w.issues[0], { comments: w.notes[7].length, updated_at: T(6) })
+      const result = await w.run(120)
+      assert.deepEqual(result.errors, [])
+      assert.equal(result.wakes.flatMap(wake => wake.events).some(event => event.released), !held)
+      if (held && first) assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: first.id, now: NOW + 120_000 }).changed, false)
+    })
+  }
+}
 
 for (const [name, comments, id] of [
   ["its renewed claim keeps the record of its finished work", [savedClaim(1, hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(3))], 1],

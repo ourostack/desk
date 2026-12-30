@@ -44,6 +44,33 @@ const release = /^\s*<!-- ouro-claim-release: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 const takenFrom = /^Taken over by \S+ from ([a-zA-Z0-9_.-]+): /u
 const LAPSE_MS = 2 * 3_600_000
 
+function releasePaused(issue, comments) {
+  const stops = new Map()
+  const sources = [{ body: issue.body, user: issue.user, id: "body" }, ...comments.toSorted((a, b) =>
+    Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id)]
+  for (const source of sources) {
+    const author = source.user?.login?.toLowerCase() ?? "body"
+    const hidden = []
+    const lines = withoutFences(source.body ?? "").replace(/<!--[\s\S]*?(?:-->|$)/gu, "").split("\n")
+    for (const [index, line] of lines.entries()) {
+      for (const tag of line.matchAll(/<(\/?)(pre|code|blockquote)\b[^>]*>/giu)) {
+        const name = tag[2].toLowerCase()
+        if (!tag[1]) hidden.push(name)
+        else if (hidden.at(-1) === name) hidden.pop()
+      }
+      if (hidden.length || /^\s*>/u.test(line)) continue
+      if (/^(?:(?:the|my|this) (?:hold|stop) (?:is |has been )?(?:lifted|ended|removed)|I (?:lift|end|remove) (?:my|the|this) (?:hold|stop))\b/iu.test(line.trim())) {
+        const own = [...stops].filter(([key, login]) => !key.startsWith("body:") && login === author)
+        if (own.length === 1) stops.delete(own[0][0])
+      } else if (paused.test(line) ||
+          /^(?:Stop:|(?:Please )?stop (?:all work|work(?:ing)?(?: on this issue)?|this work)\b|Do not (?:work|start|continue|resume)\b)/iu.test(line.trim())) {
+        stops.set(`${source.id}:${index}`, author)
+      }
+    }
+  }
+  return stops.size > 0
+}
+
 // `gh ouro-pr` adds a comment for every claim, renewal, takeover and release, so an issue can hold several claims.
 // Whose stands follows its rules (tools/ouro-pr/ouro-pr.sh in ourostack/.github, claim_status): the first claim, until
 // its owner releases it, a takeover names it, or another comes over two hours after it. Returns the claims its owner
@@ -97,14 +124,9 @@ export function readClaim(drain, issue, everyComment, waits) {
     if (!Number.isSafeInteger(comment.id) || comment.id <= 0 ||
         !(Date.parse(comment.created_at) <= Date.parse(comment.updated_at)) ||
         !(Date.parse(comment.updated_at) <= Date.parse(issue.updated_at))) return { claimed: true }
-    const stopped = /^(?:stop(?:[:. ]|$)|please stop\b|do not (?:start|continue|resume)\b)/imu
-    const heldText = [issue.body, ...comments.map(reply => reply.body)].some(body => {
-      const text = withoutFences(body ?? "")
-      return paused.test(text) || stopped.test(text)
-    })
     const releaseHeld = issue.state !== "open" || !Array.isArray(issue.assignees) || issue.assignees.length > 0 ||
-      waits.times || waits.problem || heldText || issue.labels?.some(label => held.test(label.name ?? label))
-    return { claimed: true, released: { id: comment.id, at: comment.updated_at }, ...(releaseHeld ? { releaseHeld: true } : {}) }
+      waits.times || waits.problem || releasePaused(issue, everyComment) || issue.labels?.some(label => held.test(label.name ?? label))
+    return { claimed: true, released: { id: comment.id, at: comment.updated_at, createdAt: comment.created_at }, ...(releaseHeld ? { releaseHeld: true } : {}) }
   }
   if (!claims.some(item => owned(item.comment))) return {}
   // A held or competing claim isn't ours to advance, but isn't a new assignment either.
