@@ -27,7 +27,8 @@ const subjects = Array.from({ length: SAVES }, (_, i) => `save ${String(i + 1).p
 // A crew desk replays all its saves at once and follows what was published. After a squash merge, Git also lists the merged saves as unpublished for good.
 const KINDS = [["a desk", {}], ["a crew desk", { crew: true }], ["a crew desk with squash-merged saves", { crew: true, squashed: true }]]
 
-const both = (top, bottom) => `${top}\n${"\nunchanged\n".repeat(5)}\n${bottom}\n`
+// The two edits are close enough to be in each other's patch context, and far enough apart to merge.
+const both = (top, bottom) => `${top}\nunchanged\nunchanged\n${bottom}\n`
 
 // With `merged`, one more waiting save edits a file the remote has also changed, so what is published has a different patch.
 // The first worker is held inside its third replay step, or with `heldAt: "fetch"` in the fetch that opens its delivery.
@@ -130,10 +131,11 @@ exec '${real}' "$@"
   // The waiting saves are copied there now, because the desk's branch moves on once they are published.
   const pending = git(desk, ["rev-parse", "HEAD"]).trim()
   git(elsewhere, ["fetch", "-q", desk, "main"])
-  const unpublished = () => {
+  const listed = () => {
     git(elsewhere, ["fetch", "-q", "origin"])
-    return git(elsewhere, ["log", "--right-only", "--cherry-pick", "--no-merges", "--format=%s", `origin/main...${pending}`]).split("\n").filter((subject) => subject.startsWith("save ")).sort()
+    return git(elsewhere, ["log", "--right-only", "--cherry-pick", "--no-merges", "--format=%s", `origin/main...${pending}`]).split("\n")
   }
+  const unpublished = () => listed().filter((subject) => subject.startsWith("save ")).sort()
   // Another clone publishes the first `count` saves, and the desk fetches them. Its own committer keeps its copies from being the very
   // commits the first worker builds, which happens when both are made in the same second.
   const publishSome = (count) => {
@@ -161,7 +163,7 @@ echo . >> '${dir}/peer-received'
 [ "$(wc -l < '${dir}/peer-received')" -le ${accepted} ]
 `, { mode: 0o755 })
   }
-  return { ...shared, pending, run, runRefusedPeer, startFirst, counts, mark, unpublished, exactlyOnce, nextRunIsQuiet, refusePeerAfter, publishSome }
+  return { ...shared, pending, run, runRefusedPeer, startFirst, counts, mark, listed, unpublished, exactlyOnce, nextRunIsQuiet, refusePeerAfter, publishSome }
 }
 
 const report = (t, w) => {
@@ -278,6 +280,7 @@ for (const [name, kind, { dirty = false, later = false } = {}] of [
       if (later) once("later save")
       if (kind.merged) {
         once("our edit")
+        assert.ok(w.listed().includes("our edit"), "the published copy has a different patch, so Git still lists the save")
         assert.equal(bare(w.origin, ["show", "main:tasks/both.md"]), both("top from elsewhere", "bottom from the desk"))
       }
     }
