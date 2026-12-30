@@ -147,9 +147,7 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
     for (const mine of made) {
       if (mine.version === took.version) break
       const arrival = there.find((each) => each.version === mine.version)
-      // A file this branch both added and removed can be gone because somebody removed what it added.
-      const unclear = mine.version === undefined && version === undefined && lineOf(start, file) === undefined
-      if (arrival === undefined || unclear || !current(mine)) continue
+      if (arrival === undefined || !current(mine)) continue
       took = arrival
       break
     }

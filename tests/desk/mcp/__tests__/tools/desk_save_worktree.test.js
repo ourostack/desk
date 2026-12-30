@@ -1222,20 +1222,6 @@ for (const undone of [false, true]) test(`a deletion of this branch that landed 
   assert.equal(show("a.md"), undone ? "a" : "new")
 })
 
-test("a file this branch added, removed and added again stays removed when somebody removed what had landed of it", async () => {
-  const { root, worktree, write, published, save } = await diverged({ "a.md": "a\n" })
-  await write("n.md", "one\n")
-  git(worktree, ["add", "n.md"])
-  git(worktree, ["commit", "-qm", "Add"])
-  await push(root, (theirs) => theirs("n.md", "one\n"))
-  git(worktree, ["rm", "-q", "n.md"])
-  git(worktree, ["commit", "-qm", "Remove"])
-  await push(root, () => fs.rm(path.join(root, "n.md")))
-  await write("n.md", "again\n")
-  refused(await save(["n.md"]), "n.md")
-  assert.ok(!published().includes("n.md"))
-})
-
 for (const then of ["", "somebody changes it", "somebody undoes it"]) test(`an earlier commit's pull request that lands after this branch merged main${then === "" ? " doesn't stop a save" : ` doesn't hide that ${then}`}`, async () => {
   const { root, worktree, write, show, save } = await diverged({ "a.md": "a\n", "b.md": "b\n" })
   for (const text of ["one\n", "two\n"]) {
