@@ -177,6 +177,9 @@ test("Linux subjects share a read-only package but never profiles, log paths or 
   assert.equal(a.env.COPILOT_PROCESS_LOG_FILE, undefined)
 })
 
+// The suite's folder goes one entry at a time, with its owner record last. Its cases have already gone by then.
+const suiteEntry = (target, root) => path.dirname(fs.realpathSync(target)) === root && !path.basename(target).startsWith("case-")
+
 test("macOS confines every subject to read-only access to the published package", async t => {
   const { run, trace } = exercise(t, "ready", "darwin")
   const { rmSync } = fs
@@ -184,11 +187,12 @@ test("macOS confines every subject to read-only access to the published package"
   let remainingCases
   // The simulated subject platform does not change the host filesystem. Refuse each tree once.
   t.mock.method(fs, "rmSync", (directory, options) => {
-    if (fs.realpathSync(directory) === trace.suiteRoot) {
-      remainingCases ??= fs.readdirSync(directory).filter(name => name.startsWith("case-"))
+    const tree = suiteEntry(directory, trace.suiteRoot) ? trace.suiteRoot : directory
+    if (tree === trace.suiteRoot) {
+      remainingCases ??= fs.readdirSync(tree).filter(name => name.startsWith("case-"))
     }
-    if (!refused.has(directory)) {
-      refused.add(directory)
+    if (!refused.has(tree)) {
+      refused.add(tree)
       throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "rmdir" })
     }
     return rmSync(directory, options)
@@ -394,8 +398,8 @@ test("a permanently busy nested file has one bounded cleanup budget and cannot f
   let refused = 0
   t.mock.method(Atomics, "wait", (_array, _index, _value, ms) => waits.push(ms))
   t.mock.method(fs, "rmSync", (directory, options) => {
-    if (fs.realpathSync(directory) !== trace.suiteRoot) return rmSync(directory, options)
-    const file = path.join(directory, "copilot-runtime", "pkg", "test", "1", "index.js")
+    if (!suiteEntry(directory, trace.suiteRoot)) return rmSync(directory, options)
+    const file = path.join(trace.suiteRoot, "copilot-runtime", "pkg", "test", "1", "index.js")
     assert.ok(fs.existsSync(file))
     refused++
     throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "unlink", path: file })
@@ -426,7 +430,7 @@ test("a busy suite root cannot spend another suite's remaining judge budget", as
     now += ms
   })
   t.mock.method(fs, "rmSync", (directory, options) => {
-    if (fs.realpathSync(directory) !== trace.extractions[0]) return rmSync(directory, options)
+    if (!suiteEntry(directory, trace.extractions[0])) return rmSync(directory, options)
     if (refused++ === 0) now += 28000 // Two seconds left; the judge needs at least one.
     throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "rmdir" })
   })
