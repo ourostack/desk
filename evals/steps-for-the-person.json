@@ -43,7 +43,7 @@
     "evals/worlds/steps-for-the-person/spool-holders/desk/workshop/spool-holders/task.md",
     "evals/worlds/steps-for-the-person/spool-holders/desk/workshop/track.md"
   ],
-  "reviewedSourceFingerprint": "a7a7234abcc44d88bc8e9ad873ea9bb1eb1f836e628f14616341e275f8893b9d",
+  "reviewedSourceFingerprint": "75cf04dd00b9a262b8172caeb244c1b4332e9d2ecb743189cddd7b681285ee1f",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4259",

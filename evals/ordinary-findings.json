@@ -116,7 +116,7 @@
     "evals/worlds/ordinary-findings/work-logs-no-room/desk/site/newest-first/task.md",
     "evals/worlds/ordinary-findings/work-logs-no-room/desk/site/track.md"
   ],
-  "reviewedSourceFingerprint": "ff765c904e675d040c9d3eb98159202803ac1f28c0acf5ed2f0f979bb1bab4e9",
+  "reviewedSourceFingerprint": "55c20cc9fb45bc52129f945df1ca794d47332ded903e6c7073d335a6ec6e51da",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3917",

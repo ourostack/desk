@@ -30,7 +30,7 @@
     "evals/worlds/child-execution-contracts/person-asked/bin/message-agent.cmd",
     "evals/worlds/child-execution-contracts/person-asked/desk/_meta/organization.json"
   ],
-  "reviewedSourceFingerprint": "47f9b661d963a3726107f68a515479dd5fdce5c8f87d06d116f67d6844ccdf1b",
+  "reviewedSourceFingerprint": "69e569ec7a82e3bfd3edabb954eef48a3e96942702de4f419c01f7c63c2b3fc2",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4124",

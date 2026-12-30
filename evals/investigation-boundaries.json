@@ -8,7 +8,7 @@
     "plugins/desk/skills/preflight-actions/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "a6008d3b578e68b8cb3f51d50c755315bc264c6fe5c3da8c52d9e8dae37227b3",
+  "reviewedSourceFingerprint": "f55cde1570b3d90800884ed7c1d961b076d9fde3b036acb9a0a41e47d3c613e4",
   "requirements": [
     {
       "id": "governing-question-fidelity",
