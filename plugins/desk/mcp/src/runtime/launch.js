@@ -8,7 +8,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { parseFrontmatterLite } from "../desk/frontmatter-lite.js"
 import { loadFrontmatterParser } from "../desk/organization.js"
-import { billingVariableBlocks, childEnvironment, findAgentCli, HEADLESS_BUDGET_USD, probeSignIn, resolveLaunch } from "../factory/headless.js"
+import { billingVariableBlocks, childEnvironment, findAgentCli, probeSignIn, resolveLaunch } from "../factory/headless.js"
 import { isHeadlessFactorySession } from "../factory/headless-flag.js"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { deskPluginRoot } from "../package-metadata.js"
@@ -1806,7 +1806,6 @@ function buildWorkerControlConfig({ host, cwd, pluginRoot, logDir, prompt }) {
       "--plugin-dir", pluginRoot,
       "--agent", "desk:worker",
       "--output-format", "json",
-      "--max-budget-usd", String(HEADLESS_BUDGET_USD),
       "--no-session-persistence",
       "--permission-mode", "dontAsk",
       "--strict-mcp-config", strictMcpConfig,
@@ -1816,7 +1815,7 @@ function buildWorkerControlConfig({ host, cwd, pluginRoot, logDir, prompt }) {
       "--add-dir", cwd,
     ],
     controls: {
-      nonInteractiveFlags: ["--permission-mode dontAsk", "--no-session-persistence", "--setting-sources local", "--max-budget-usd"],
+      nonInteractiveFlags: ["--permission-mode dontAsk", "--no-session-persistence", "--setting-sources local"],
       nonInteractiveEnv: ["DESK_FACTORY_HEADLESS=1", "GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=false"],
       mcpRestrictions: { builtinMcpsDisabled: null, disabledMcpServers: [], strictMcpConfig },
       toolPermissions: {
@@ -2121,7 +2120,6 @@ async function runHostRole({ hostInfo, role, cwd, extraDirs, prompt, pluginRoot,
         "--plugin-dir", pluginRoot,
         "--agent", agentName,
         "--output-format", "json",
-        "--max-budget-usd", String(HEADLESS_BUDGET_USD),
         "--no-session-persistence",
         "--permission-mode", "dontAsk",
         "--strict-mcp-config", '{"mcpServers":{}}',

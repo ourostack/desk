@@ -23,7 +23,6 @@ node evals/boot-acceptance/summarize.mjs --out-dir <dir>
 - `--runs <n>` (default `2`)
 - `--host claude|copilot` (default `claude`): which agent CLI runs the scenarios. See "Copilot host" below.
 - `--model <name>` (default `haiku` on `claude`, `claude-haiku-4.5` on `copilot`)
-- `--budget <usd>` (default `1`, passed as `--max-budget-usd` per run; Claude only)
 - `--timeout-min <n>` (default `15`): kills one `claude` call, and its whole process group, that runs longer.
 - `--dry-run`: print the plan and the child environment's variable names, run nothing. `--help` prints usage.
 - `--worktree <repo checkout>`: load `desk`, `superpowers` and `plain-language` from that checkout's `plugins/` folder instead of this one. This is how you test a Desk branch with this harness: run the harness from any checkout and point `--worktree` at the branch under test.
@@ -62,7 +61,7 @@ Never commit `--out-dir`'s contents: transcripts are real (if synthetic-content)
    left it out, so a "resume" run reported the task blocked on a missing
    clone, which was a fixture bug and not a boot finding).
 4. Runs turn 1, `claude -p <scenario prompt> --model haiku --output-format
-   stream-json --verbose --max-budget-usd <budget> --permission-mode
+   stream-json --verbose --permission-mode
    bypassPermissions --plugin-dir <scratch plugin dir>`, with `cwd` set to
    the fixture desk root, then turn 2, the critique, as `claude -p
    <critique prompt> --resume <session id>` with the same flags, `cwd` and

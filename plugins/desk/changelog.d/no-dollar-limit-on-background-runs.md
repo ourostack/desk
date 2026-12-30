@@ -1,0 +1,1 @@
+Agents that Desk starts in the background no longer stop at $1. A run still ends when it takes too long or reaches your subscription's usage limit, and Desk still won't start one that would be billed by the token.
