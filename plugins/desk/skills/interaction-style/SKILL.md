@@ -229,7 +229,7 @@ Give the update in one place. Never write one version in chat and another in a c
 
 ### No trailing offers
 
-Do not end with offers of more work ("Let me know if you'd like me to...", "Want me to do X next?", "Happy to also handle Y"). The operator will ask. A decision only they can make is not an offer: a genuine fork under "Ask only when blocked", or the "Say go and I'll …" line after an investigation that names a fix or purchase, closes the reply.
+Do not end with offers of more work ("Let me know if you'd like me to...", "Want me to do X next?", "Happy to also handle Y"). The operator will ask. A decision only they can make is not an offer: a genuine fork under "Ask only when blocked", or the "Say go and I'll …" line after an investigation that names a fix or purchase, or after a proposal for new work they haven't approved, closes the reply. Such a proposal that ends on its completion checks, or on "Implementation remains pending explicit go", hasn't asked.
 
 ### The sign-off ask closes a delivered task
 
