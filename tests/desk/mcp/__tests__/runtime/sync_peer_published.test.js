@@ -22,6 +22,7 @@ const SAVES = 20
 // The first worker is held inside this step, so it has two finished ones behind it.
 const HELD_STEP = 3
 const skip = process.platform === "win32" && "the recording `git` is a shell script"
+const WITHHELD = "tasks/page.html"
 const subjects = Array.from({ length: SAVES }, (_, i) => `save ${String(i + 1).padStart(2, "0")}`)
 
 // A crew desk replays all its saves at once and follows what was published. After a squash merge, Git also lists the merged saves as unpublished for good.
@@ -31,8 +32,9 @@ const KINDS = [["a desk", {}], ["a crew desk", { crew: true }], ["a crew desk wi
 const both = (top, bottom) => `${top}\nunchanged\nunchanged\n${bottom}\n`
 
 // With `merged`, one more waiting save edits a file the remote has also changed, so what is published has a different patch.
+// With `withheld`, the desk also holds a file its own guard refuses to publish: "new", or "earlier" when a delivery has already worked around it.
 // The first worker is held inside its third replay step, or with `heldAt: "fetch"` in the fetch that opens its delivery.
-async function world({ crew = false, squashed = false, merged = false, linear = false, heldAt = "cherry-pick" } = {}) {
+async function world({ crew = false, squashed = false, merged = false, linear = false, withheld = null, heldAt = "cherry-pick" } = {}) {
   const shared = await mkShared()
   const { origin, desk, elsewhere } = shared
   const dir = await mkTempRoot("desk-peer-published-")
@@ -57,6 +59,23 @@ async function world({ crew = false, squashed = false, merged = false, linear = 
     git(elsewhere, ["commit", "-q", "-m", "earlier saves (#1)"])
     const merge = git(elsewhere, ["rev-parse", "HEAD"]).trim()
     updateSyncStatus(desk, process.env, { publication: { head, source_head: head, base: "main", merge } })
+  }
+  if (withheld) {
+    writeFileSync(path.join(desk, ".git", "hooks", "pre-push"), `#!/bin/sh
+while read -r _ sha _ _; do
+  git ls-tree -r --name-only "$sha" | grep -qx '${WITHHELD}' || continue
+  printf '%s\\n' cit.context-guard.tree/1 'publication-guard: admission: refs/heads/main: context admission refused' '::error::${WITHHELD}: not allowed here' >&2
+  exit 1
+done
+`, { mode: 0o755 })
+    await commit(desk, WITHHELD, "<p>private</p>\n", "a file the guard refuses")
+    recordToolCommit(desk, process.env, git(desk, ["rev-parse", "HEAD"]).trim())
+    if (withheld === "earlier") {
+      await commit(desk, "tasks/beside.md", "beside\n", "beside it")
+      spawnSync(process.execPath, [SYNC_PUSH_SCRIPT, "--root", desk, "--debounce-ms", "0"], { env: process.env, encoding: "utf8", timeout: 120_000 })
+      assert.deepEqual(readSyncStatus({ root: desk, env: process.env }).quarantine?.paths.map((entry) => entry.path), [WITHHELD])
+      git(elsewhere, ["pull", "-q", "--ff-only"])
+    }
   }
   await commit(elsewhere, "notes/remote.md", "elsewhere\n", "elsewhere")
   if (merged) await commit(elsewhere, "tasks/both.md", both("top from elsewhere", "bottom"), "their edit")
@@ -318,5 +337,44 @@ for (const [how, leave] of [
     git(w.desk, ["switch", "-q", "main"])
     const { blocked, reason } = readSyncStatus({ root: w.desk, env: process.env })
     assert.deepEqual({ blocked, reason }, { blocked: true, reason: "publication_unverified" }, first.said())
+  })
+}
+
+// A delivery around a withheld file publishes the other saves as one commit, and Git goes on listing them all (#4479).
+for (const [name, kind] of [
+  ["a desk that has withheld a file before", { withheld: "earlier" }],
+  ["a crew desk that has withheld a file before", { withheld: "earlier", crew: true }],
+  ["a desk that withholds a file for the first time", { withheld: "new" }],
+  ["a crew desk that withholds a file for the first time", { withheld: "new", crew: true }],
+]) {
+  test(`after another worker publishes all it can on ${name}, the first one replays and pushes nothing more`, { skip }, async (t) => {
+    const w = await world(kind)
+    const landedOnce = () => {
+      for (const [i, subject] of subjects.entries()) {
+        assert.equal(bare(w.origin, ["show", `main:tasks/m${i}.md`]), `${subject}\n`)
+        assert.equal(bare(w.origin, ["log", "--format=%h", "main", "--", `tasks/m${i}.md`]).trim().split("\n").length, 1, subject)
+      }
+    }
+    const stillWithheld = () => {
+      assert.equal(bare(w.origin, ["log", "--format=%h", "main", "--", WITHHELD]), "")
+      assert.equal(readFileSync(path.join(w.desk, WITHHELD), "utf8"), "<p>private</p>\n")
+      const { blocked, reason, paths, partial_delivery, quarantine } = readSyncStatus({ root: w.desk, env: process.env })
+      assert.deepEqual({ blocked, reason, paths, partial_delivery, held: quarantine?.paths.map((entry) => entry.path) },
+        { blocked: true, reason: "admission_blocked", paths: [WITHHELD], partial_delivery: true, held: [WITHHELD] })
+    }
+    const first = await w.startFirst(t)
+    const peer = w.run("peer")
+    landedOnce()
+    stillWithheld()
+    const tip = bare(w.origin, ["rev-parse", "main"])
+    w.mark()
+    const status = await first.release()
+    w.run("next")
+    report(t, w)
+    landedOnce()
+    stillWithheld()
+    assert.equal(bare(w.origin, ["rev-parse", "main"]), tip)
+    assert.equal(status, peer.status, first.said())
+    assert.deepEqual(w.counts("first"), { before: { steps: HELD_STEP, pushes: 0 }, after: { steps: 0, pushes: 0 } }, first.said())
   })
 }
