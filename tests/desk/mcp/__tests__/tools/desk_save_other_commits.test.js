@@ -880,11 +880,38 @@ for (const [name, { paths, tidy, edits, change }] of Object.entries(GONE)) {
   })
 }
 
-for (const [flag, clear] of [["--assume-unchanged", "--no-assume-unchanged"], ["--skip-worktree", "--no-skip-worktree"]]) {
-  test(`the steps keep an edit Git was told not to look at with ${flag}`, () => sweep({
+for (const [name, tidy] of [["a save", false], ["a tidy", true]]) for (const text of ["base\n", "base\nonly here\n"]) {
+  test(`${name} that takes ${text === "base\n" ? "a file" : "an edited file"} out of Git is never told the desk holds it once another session here commits that`, () => {
+    let early = true
+    return sweep({
+      prepare: async () => {
+        const root = await deskHolding({ "notes/a.md": "base\n", "notes/k.txt": "base\n" })
+        write(root, { ".gitignore": "notes/k.txt\n", "notes/k.txt": text })
+        git(root, ["add", ".gitignore"])
+        git(root, ["commit", "-q", "-m", "ignore it"])
+        git(root, ["rm", "-q", "--cached", "notes/k.txt"])
+        return root
+      },
+      act: (root) => commitHere(root),
+      input: { paths: ["notes/k.txt"], tidy },
+      check: async (root, answer, said) => {
+        assert.doesNotMatch(JSON.stringify(answer), /now holds|make it again|isn't there|once more/u, said)
+        // Until Desk has read what was changed here, it can't tell whose removal this is.
+        const neutral = /If you wanted that, nothing is left to do/u.test(JSON.stringify(answer))
+        if (!neutral) early = false
+        assert.ok(early || !neutral, said)
+        assert.equal(await onDisk(root, "notes/k.txt"), text, said)
+        assert.equal(git(root, ["ls-tree", "--name-only", "HEAD", "notes/k.txt"]), "", said)
+      },
+    })
+  })
+}
+
+for (const flags of [["--assume-unchanged"], ["--skip-worktree"], ["--assume-unchanged", "--skip-worktree"]]) {
+  test(`the steps keep an edit Git was told not to look at with ${flags.join(" and ")}`, () => sweep({
     prepare: async () => {
       const root = await deskHolding({ "notes/b.md": "base\n", "notes/c.md": "base\n", "notes/d.md": "base\n" })
-      git(root, ["update-index", flag, "notes/c.md", "notes/d.md"])
+      for (const flag of flags) git(root, ["update-index", flag, "notes/c.md", "notes/d.md"])
       write(root, { "notes/b.md": "base\nour b\n", "notes/c.md": "base\nonly here\n" })
       return root
     },
@@ -895,9 +922,9 @@ for (const [flag, clear] of [["--assume-unchanged", "--no-assume-unchanged"], ["
       runStep(root, stepSaying(steps, /run this first/u))
       assert.equal(await onDisk(root, "notes/c.md"), "base\nonly here\n", said)
       assert.equal(await onDisk(root, "notes/d.md"), THEIRS, said)
-      const told = stepSaying(steps, /told not to look for changes in notes\/c\.md/u)
-      assert.ok(told?.argv.includes(clear), said)
-      runStep(root, told)
+      const told = steps.filter(({ argv }) => argv?.includes("update-index"))
+      assert.deepEqual(told.map(({ argv }) => argv[4]).sort(), flags.map((flag) => flag.replace("--", "--no-")), said)
+      for (const step of told) runStep(root, step)
       write(root, { "notes/b.md": `${THEIRS}our b\n`, "notes/c.md": `${THEIRS}only here\n` })
       const again = await save(root, { paths: ["notes"] })
       assert.equal(again.status, "committed", `${said}\nthen ${JSON.stringify(again)}`)

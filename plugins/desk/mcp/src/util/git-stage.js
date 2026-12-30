@@ -450,7 +450,7 @@ function rawChanges(stdout) {
 
 /**
  * Where each file at `listing` that a commit between `base` and `now` changed stands: `{ base, head, index, disk }`, each `mode sha`, `""` for no file, or null for something no commit holds, and `versions`, every version those commits left.
- * `flag` is there for a file changed here that Git was told not to look at: the option of `git update-index` that ends it.
+ * `flags` is there for a file changed here that Git was told not to look at: the options of `git update-index` that end it, each needing its own call.
  * `keptOut` is there for a file of this checkout that an ignore rule keeps from Git, and names what is in the way of theirs: the file itself, or a file or folder at that place. Null when Git cannot say.
  */
 export function standingSince(root, listing, base, now, spawnGit) {
@@ -481,7 +481,7 @@ export function standingSince(root, listing, base, now, spawnGit) {
     if (mode(file) === "") disk = ""
     else if (mode(file) !== undefined) disk = sha === undefined ? null : index.has(file) ? `${mode(file)} ${sha}` : [...left, was.get(file) ?? ""].find((version) => version.endsWith(` ${sha}`)) ?? null
     const standing = { base: was.get(file) ?? "", head: is.get(file) ?? "", index: index.has(file) ? index.get(file) : "", disk, versions: left }
-    if (flags.has(file) && disk !== standing.index) standing.flag = flags.get(file)
+    if (flags.has(file) && disk !== standing.index) standing.flags = flags.get(file)
     if (standing.base === "" && standing.head !== "" && !index.has(file)) {
       const inTheWay = kept.includes(file) && disk === null || [...loose].some((other) => other.startsWith(`${file}/`)) ? file : fileAbove(root, file, spawnGit)
       if (inTheWay !== null) standing.keptOut = inTheWay
@@ -500,14 +500,14 @@ export function entryOnDisk(absolute) {
   }
 }
 
-/** The files of `files` on disk that Git was told not to look at, so it lists no change to them, each with the option of `git update-index` that ends it. Null when Git fails. */
+/** The files of `files` on disk that Git was told not to look at, so it lists no change to them, each with the options of `git update-index` that end it. Null when Git fails. */
 function unwatched(root, files, specs, spawnGit) {
   const listed = run(spawnGit, root, ["ls-files", "-v", "-z", "--", ...specs])
   if (listed.error || listed.status !== 0) return null
   const wanted = new Set(files)
   return new Map(nulList(listed).map((line) => [line.slice(2), line[0]])
     .filter(([file, tag]) => wanted.has(file) && /[a-zS]/u.test(tag) && entryOnDisk(path.join(root, file)) !== undefined)
-    .map(([file, tag]) => [file, tag === "S" ? "--no-skip-worktree" : "--no-assume-unchanged"]))
+    .map(([file, tag]) => [file, [...(tag === "S" || tag === "s" ? ["--no-skip-worktree"] : []), ...(tag === "S" ? [] : ["--no-assume-unchanged"])]]))
 }
 
 /** The Git blob each of `files` would be stored as, read from disk. A file Git can't read has none. Null when Git can't place `root`. */
