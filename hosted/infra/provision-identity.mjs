@@ -58,7 +58,7 @@ import { fingerprint } from "../src/auth/seal.js";
 import { defaultRunner, trimOneNewline } from "./runner.mjs";
 import { issueInvite, seed } from "../src/accounts/invites.js";
 import { buildAppYaml, checkWritten, isKeyVaultFillFailure, keyVaultFillFailure, writeAppYaml } from "./app-yaml.mjs";
-import { ADMIN_APP_NAME, ADMIN_ROLES, adminKeychainService, createAdminGraph, readAdminSecret, refused, storeAdminSecret } from "./admin-graph.mjs";
+import { ADMIN_APP_NAME, ADMIN_ROLES, adminKeychainService, createAdminGraph, mayHaveWorked, readAdminSecret, storeAdminSecret } from "./admin-graph.mjs";
 import {
   APPS_RESOURCE_GROUP,
   ARI,
@@ -411,11 +411,22 @@ export async function readState(ctx) {
     return flows[0] ?? null;
   };
   const flow = await untilVisible(ctx, readFlow, ctx.created.flow, `User flow ${flowName}`);
+  // The flow's linked ids at `path`. A list that misses a link this run made is behind, so it is read again.
+  const linked = (path, key, made, what) =>
+    untilVisible(
+      ctx,
+      async () => {
+        const ids = ((await appGet(ctx, `identity/authenticationEventsFlows/${flow.id}/${path}`))?.value ?? []).map((item) => item[key]);
+        return [...made].every((id) => ids.includes(id)) ? ids : null;
+      },
+      made.size > 0,
+      `User flow ${flowName}'s link to ${what}`,
+    );
   state.userFlow = flow
     ? {
         id: flow.id,
-        apps: ((await appGet(ctx, `identity/authenticationEventsFlows/${flow.id}/conditions/applications/includeApplications`))?.value ?? []).map(({ appId }) => appId),
-        idps: ((await appGet(ctx, `identity/authenticationEventsFlows/${flow.id}/${FLOW_IDPS}`))?.value ?? []).map(({ id }) => id),
+        apps: await linked("conditions/applications/includeApplications", "appId", ctx.created.flowApps, "the gateway app"),
+        idps: await linked(FLOW_IDPS, "id", ctx.created.flowIdps, "Apple"),
       }
     : null;
   return state;
@@ -632,7 +643,7 @@ export function plan({ env, state, record = {}, now = Date.now() }) {
         steps.push({
           name: "user flow",
           reread: true,
-          creates: { flow: true },
+          creates: { flow: true, flowIdp: appleId },
           calls: [
             appCall("post", "identity/authenticationEventsFlows", {
               "@odata.type": "#microsoft.graph.externalUsersSelfServiceSignUpEventsFlow",
@@ -646,11 +657,11 @@ export function plan({ env, state, record = {}, now = Date.now() }) {
       }
       const flowId = flow?.id ?? placeholder("user flow id");
       if (flow && !flow.idps.includes(appleId)) {
-        steps.push({ name: "user flow: Apple", calls: [appCall("post", `identity/authenticationEventsFlows/${flowId}/${FLOW_IDPS}/$ref`, { "@odata.id": `${GRAPH}identityProviders/${appleId}` })] });
+        steps.push({ name: "user flow: Apple", creates: { flowIdp: appleId }, calls: [appCall("post", `identity/authenticationEventsFlows/${flowId}/${FLOW_IDPS}/$ref`, { "@odata.id": `${GRAPH}identityProviders/${appleId}` })] });
       }
       if (!flow?.apps?.includes(gateway?.appId)) {
         // A service principal made moments ago is refused for about 30 seconds (spike Step 3), so this retries.
-        steps.push({ name: "user flow: gateway app", retry: { pattern: SP_LAG, tries: SP_LAG_TRIES, ms: SP_LAG_MS, what: "The user flow refuses the gateway app's new service principal" }, calls: [appCall("post", `identity/authenticationEventsFlows/${flowId}/conditions/applications/includeApplications`, { "@odata.type": "#microsoft.graph.authenticationConditionApplication", appId: gatewayAppId })] });
+        steps.push({ name: "user flow: gateway app", creates: { flowApp: gatewayAppId }, retry: { pattern: SP_LAG, tries: SP_LAG_TRIES, ms: SP_LAG_MS, what: "The user flow refuses the gateway app's new service principal" }, calls: [appCall("post", `identity/authenticationEventsFlows/${flowId}/conditions/applications/includeApplications`, { "@odata.type": "#microsoft.graph.authenticationConditionApplication", appId: gatewayAppId })] });
       }
     }
 
@@ -709,8 +720,7 @@ async function withRetry(ctx, retry, action) {
     try {
       return await action();
     } catch (error) {
-      // A redirect or a failure on Graph's side may have worked, so its call isn't sent again.
-      if (error?.status && !refused(error)) throw error;
+      if (mayHaveWorked(error)) throw error;
       if (!retry || !retry.pattern.test(`${error?.message ?? ""} ${error?.stderr ?? ""}`) || attempt >= retry.tries) throw error;
       if (attempt === 0) ctx.log(`    ${retry.what}; retrying for up to ${Math.round((retry.tries * retry.ms) / 60_000)} minutes.`);
       await ctx.sleep(retry.ms);
@@ -808,6 +818,8 @@ async function execStep(ctx, step) {
   if (step.creates?.app) ctx.created.apps[step.creates.app] = JSON.parse(last || "{}");
   if (step.creates?.servicePrincipal) ctx.created.servicePrincipals.add(step.creates.servicePrincipal);
   if (step.creates?.flow) ctx.created.flow = true;
+  if (step.creates?.flowApp) ctx.created.flowApps.add(step.creates.flowApp);
+  if (step.creates?.flowIdp) ctx.created.flowIdps.add(step.creates.flowIdp);
 }
 
 // The key slot to send: a, unless it is tagged revoked.
@@ -1364,7 +1376,7 @@ export async function run({
   fetch = globalThis.fetch,
 }) {
   const settings = environment(env);
-  const ctx = { env, settings, record: loadRecord(env, recordDir), created: { apps: {}, servicePrincipals: new Set(), flow: false, adminSecret: false, adminRoles: false }, runner, fetch, log, home, now, recordDir, openStore, sleep, probeCommand, openerCommand, dryRun: Boolean(flags.dryRun), browserContext: flags.browserContext };
+  const ctx = { env, settings, record: loadRecord(env, recordDir), created: { apps: {}, servicePrincipals: new Set(), flow: false, flowApps: new Set(), flowIdps: new Set(), adminSecret: false, adminRoles: false }, runner, fetch, log, home, now, recordDir, openStore, sleep, probeCommand, openerCommand, dryRun: Boolean(flags.dryRun), browserContext: flags.browserContext };
   if (ctx.dryRun) log(`Dry run for ${env}: reads only; every write is printed instead, secret input as ***.`);
   if (flags.appleKeyFile) return importAppleKey(ctx, { file: flags.appleKeyFile, slot: flags.appleKeySlot, keepFile: flags.keepFile, keyId: flags.appleKeyId });
   if (flags.inviteAri) return inviteAri(ctx);

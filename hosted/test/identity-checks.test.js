@@ -898,6 +898,44 @@ test("with --admin-app, a connection that was never made is tried again after a 
   assert.deepEqual(pauses, [5_000, 5_000]);
 });
 
+for (const [what, tries, code, fail] of [
+  ["never connected", 6, "unreached", () => {
+    throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect timeout"), { code: "UND_ERR_CONNECT_TIMEOUT" }) });
+  }],
+  ["lost its answer", 1, "unclear", () => {
+    throw new TypeError("fetch failed", { cause: Object.assign(new Error("socket reset"), { code: "ECONNRESET" }) });
+  }],
+  ["failed on Graph's side", 1, "unclear", () => new Response(JSON.stringify({ error: { code: "ServiceError", message: "keyId" } }), { status: 503 })],
+]) {
+  test(`with --admin-app, a renewal that ${what} names the host and doesn't say Graph refused it`, async (t) => {
+    const { go, cloud, fake, logs } = setup(t, { cloud: localCloud() });
+    let patches = 0;
+    const fetch = async (url, options) => {
+      if (options.method !== "PATCH") return fake.fetch(url, options);
+      patches += 1;
+      return fail();
+    };
+    const run = await go({ renewApple: true, adminApp: true, fetch, sleep: async () => {} });
+    const renewal = run.results.find(({ check }) => check === "apple-renewal");
+    assert.equal(renewal.code, code);
+    assert.equal(patches, tries);
+    assert.deepEqual(cloud.sets, []);
+    const shown = [...logs, phraseOf(renewal)].join("\n");
+    assert.match(shown, /graph\.microsoft\.com/);
+    assert.doesNotMatch(shown, /refused|did not accept/);
+  });
+}
+
+test("a renewal through az that gets no clear answer isn't called a refusal", async (t) => {
+  for (const failure of ["ERROR: Service Unavailable({})", "ERROR: HTTPSConnectionPool(host='graph.microsoft.com', port=443): Read timed out."]) {
+    const { go, cloud, logs } = setup(t);
+    cloud.patchFailure = failure;
+    const run = await go({ renewApple: true });
+    assert.equal(run.results.find(({ check }) => check === "apple-renewal").code, "unclear");
+    assert.doesNotMatch(logs.join("\n"), /did not accept/);
+  }
+});
+
 test("spike 3: --admin-app refuses a token for another tenant, and a missing keychain secret, before any other check", async (t) => {
   const wrong = setup(t, { cloud: localCloud() });
   wrong.cloud.adminTokenTenant = OTHER_TENANT;

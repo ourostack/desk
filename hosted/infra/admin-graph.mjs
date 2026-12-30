@@ -84,7 +84,25 @@ function unconnected(error) {
 }
 
 // Microsoft turned the request down, so it did nothing. After a redirect or a failure on Microsoft's side, it may have worked.
-export const refused = ({ status }) => status >= 400 && status < 500;
+const refused = ({ status }) => status >= 400 && status < 500;
+const LOST = "connection-lost";
+// How `az rest` reports a failure on Graph's side, and a connection that failed at a point it doesn't show.
+const AZ_UNSURE = /ERROR: (Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\(|ConnectionPool\(|Connection aborted|Connection reset|timed out/i;
+
+// Whether a call may have worked although it failed, so it can't be sent again. `error` is a GraphError or az's failure;
+// anything else shows nothing about what Graph did.
+export function mayHaveWorked(error) {
+  if (error?.status) return !refused(error);
+  if (error instanceof GraphError) return error.code === LOST;
+  return error?.stderr === undefined || AZ_UNSURE.test(String(error.stderr));
+}
+
+// Without the failure's own text, which other checks could take for Graph's answer.
+function lost(url, method) {
+  const { host } = new URL(url);
+  const change = method !== "GET" && !url.startsWith(LOGIN);
+  return new GraphError(change ? `The connection to ${host} failed partway through a ${method}, so the change may or may not have been made. Check before running this again.` : `The connection to ${host} failed before it answered. Run this again.`, { code: LOST });
+}
 
 export function createAdminGraph({ tenantId, appId, secret, fetch: request, sleep, fresh = () => false, freshSecret = fresh, freshRoles = fresh, tries = 20, waitMs = 15_000, now = Date.now }) {
   const freshAny = () => freshSecret() || freshRoles();
@@ -98,7 +116,7 @@ export function createAdminGraph({ tenantId, appId, secret, fetch: request, slee
       try {
         return await request(url, options.method === "POST" ? { ...options, redirect: "manual" } : options);
       } catch (error) {
-        if (!unconnected(error?.cause)) throw error;
+        if (!unconnected(error?.cause)) throw lost(url, options.method);
         // Without the code: the other scripts would take ENOTFOUND for something Graph doesn't have.
         if (attempt >= CONNECT_TRIES) throw new GraphError(`${new URL(url).host} couldn't be reached. Check this machine's connection, then run this again.`, { code: "no-connection" });
         await sleep(CONNECT_WAIT_MS);
@@ -155,7 +173,9 @@ export function createAdminGraph({ tenantId, appId, secret, fetch: request, slee
     let refreshed401 = false;
     for (let attempt = 0, refresh = false; ; attempt += 1) {
       const response = await fetch(url, { method: method.toUpperCase(), headers: { Authorization: `Bearer ${await token({ refresh })}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body }) });
-      const text = await response.text();
+      const text = await response.text().catch(() => {
+        throw lost(url, method.toUpperCase());
+      });
       if (response.ok) return text.trim() ? JSON.parse(text) : null;
       // An expired or revoked token: fetch a new one and try once more.
       if (response.status === 401 && !refreshed401) {

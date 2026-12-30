@@ -1421,6 +1421,50 @@ test("a user flow link that Graph answers with a failure of its own may have wor
   assert.equal(links, 1);
 });
 
+for (const [what, fail] of [
+  ["whose answer breaks off", () => new Response(new ReadableStream({ start: (stream) => stream.error(new Error("The application id app is invalid")) }), { status: 201 })],
+  ["whose connection fails partway", () => {
+    throw new TypeError("The application id app is invalid", { cause: Object.assign(new Error("socket reset"), { code: "ECONNRESET" }) });
+  }],
+]) {
+  test(`a user flow link ${what} isn't sent again, even when the failure reads like a refusal`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    let links = 0;
+    const fetch = async (url, options) => {
+      const answer = await context.fake.fetch(url, options);
+      if (options.method !== "POST" || !url.endsWith("includeApplications")) return answer;
+      links += 1;
+      return fail();
+    };
+    await assert.rejects(context.go({}, { fetch }), /graph\.microsoft\.com.*may or may not have been made/);
+    assert.equal(links, 1);
+  });
+}
+
+for (const [what, list] of [["the gateway app", "includeApplications"], ["Apple", "identityProviders"]]) {
+  test(`a user flow list that is behind doesn't make the run link ${what} again`, async (t) => {
+    const cloud = withAppleKeyInVault(emptyCloud());
+    const context = setup(t, { cloud });
+    let stale = 0;
+    let made = false;
+    const linkPosts = [];
+    const fetch = async (url, options) => {
+      const inFlow = url.includes("/authenticationEventsFlows/");
+      if (options.method === "POST" && inFlow) linkPosts.push(url);
+      if (options.method === "POST" && (list === "includeApplications" ? url.endsWith(list) : url.endsWith("/authenticationEventsFlows"))) {
+        made = true;
+        stale = 2;
+      }
+      if (options.method === "GET" && made && inFlow && url.endsWith(list) && stale-- > 0) return new Response(JSON.stringify({ value: [] }));
+      return context.fake.fetch(url, options);
+    };
+    await context.go({}, { fetch });
+    assert.equal(linkPosts.length, 1);
+    assert.equal(cloud.graph.flows[0].apps.length, 1);
+    assert.equal(cloud.graph.flows[0].idps.length, 2);
+  });
+}
+
 // --- Spike fix round 2 (the scoped re-review) ------------------------------------------------------------------------
 
 const adminApp = (cloud) => cloud.graph.apps.find(({ displayName }) => displayName === "ouro-identity-admin");

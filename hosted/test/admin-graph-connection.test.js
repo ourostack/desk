@@ -69,6 +69,17 @@ test("a POST that may have arrived is never repeated", async () => {
   }
 });
 
+test("an answer that breaks off says the change may have been made, without the failure's own words", async () => {
+  let attempts = 0;
+  const graph = graphClient(async (url) => {
+    if (url.includes("/token")) return token();
+    attempts += 1;
+    return new Response(new ReadableStream({ start: (stream) => stream.error(new Error("The application id app is invalid")) }), { status: 201 });
+  });
+  await assert.rejects(graph.call("POST", graphUrl, "{}"), (error) => /graph\.microsoft\.com.*may or may not/.test(error.message) && !/application id/.test(error.message));
+  assert.equal(attempts, 1);
+});
+
 test("a POST turned down while a new role takes effect is still tried again", async () => {
   let attempts = 0;
   const graph = createAdminGraph({ tenantId, appId: "app", secret: "s", fresh: () => true, tries: 2, waitMs: 1, sleep: async () => {}, fetch: async (url) => {
