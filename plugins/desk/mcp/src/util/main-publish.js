@@ -365,6 +365,22 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const moveHead = folders && git(["rev-parse", "--verify", `${cardBase}^{commit}`])
   const tracked = folders && git(["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`])
   let priorRemote = tracked?.status === 0 ? tracked.stdout.trim() : ""
+  const reflog = priorRemote && git(["reflog", "show", "--format=%H", "-2", remoteRef])
+  let earlierRemote = reflog?.status === 0 ? reflog.stdout.trim().split("\n")[1] : ""
+  const movedHeadFailure = () => {
+    if (!folders) return null
+    const head = git(["rev-parse", "--verify", "HEAD^{commit}"])
+    if (moveHead.status === 0 && head.status === 0 && head.stdout.trim() === moveHead.stdout.trim()) return null
+    const changed = moveHead.status === 0 && head.status === 0
+      ? git(["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", moveHead.stdout.trim(), head.stdout.trim(), "--", ...folders])
+      : null
+    const file = changed?.status === 0 ? changed.stdout.split("\0").find(Boolean) : undefined
+    const again = "Keep the staged move. Reconcile it on a checkout of the latest default branch, then finish the move there"
+    return {
+      ...fail(relPaths, `the checkout changed after the move began${file ? `: ${file}` : ""}`, "HEAD changed while the move was being prepared", `git -C ${top} status`, `nothing was published. ${again}`),
+      newer: { top, files: folders, remoteRef, again, staged: true },
+    }
+  }
   // The fetch lands in a ref only this call knows: fetching straight into the shared tracking ref fails when another publisher moves
   // that ref between the fetch's read of it and its update ("is at X but expected Y").
   const fetchedRef = `refs/desk/publish-fetch/${path.basename(indexFile)}`
@@ -391,18 +407,22 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (changedThere !== undefined || (requireUnchanged && baseline === null && !same(previous, wanted)))
         return { ...fail(relPaths, "the changes remain staged", `the remote files differ from the original checkout${changedThere === undefined ? " or Git returned no readable base tree" : `: ${changedThere}`}`, `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying"), changedThere, onto }
       if (folders) {
+        const headFailure = movedHeadFailure()
+        if (headFailure) return headFailure
         const changed = previous.find(line => /\/(?:merged-)?task\.md$/u.test(line) && !knownCards.has(line))
         if (changed) return movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries })
         // History, rather than matching blobs, also catches a push that restored an older version.
         const history = moveHead.status === 0 && git(["--literal-pathspecs", "log", "--first-parent", "--diff-merges=first-parent", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--format=", "-z", `${moveHead.stdout.trim()}..${onto}`, "--", ...folders])
-        const ancestry = priorRemote ? git(["merge-base", "--is-ancestor", priorRemote, onto]) : { status: 0 }
-        const rewind = ancestry.status === 1 && git(["--literal-pathspecs", "diff", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "-z", priorRemote, onto, "--", ...folders])
+        const sideHistory = moveHead.status === 0 && git(["--literal-pathspecs", "log", "--full-history", "--sparse", "--no-merges", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--format=", "-z", `${moveHead.stdout.trim()}..${onto}`, "--", ...folders])
+        const ancestors = [...new Set([priorRemote, earlierRemote].filter(Boolean))].map((tip) => ({ tip, ...git(["merge-base", "--is-ancestor", tip, onto]) }))
+        const rewinds = ancestors.filter(({ status }) => status === 1).map(({ tip }) => git(["--literal-pathspecs", "diff", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "-z", tip, onto, "--", ...folders]))
         priorRemote = onto
-        const changes = `${history?.stdout ?? ""}\0${rewind?.stdout ?? ""}`
+        earlierRemote = ""
+        const changes = [history?.stdout ?? "", sideHistory?.stdout ?? "", ...rewinds.map(({ stdout }) => stdout)].join("\0")
         const files = [...changes.matchAll(/:\d+ \d+ \S+ \S+ [A-Z]\0([^\0]+)/gu)].map((match) => match[1])
         // The existing text reconciliation carries newer track notes and logs to their new place; a deletion cannot be joined.
         const file = files.find((name) => !NEWER_TEXT_FILE.test(name) || !lineOf(previous, name))
-        if (!history || history.status !== 0 || (ancestry.status !== 0 && ancestry.status !== 1) || (ancestry.status === 1 && (!rewind || rewind.status !== 0)) || file !== undefined) {
+        if (!history || history.status !== 0 || !sideHistory || sideHistory.status !== 0 || ancestors.some(({ status }) => status !== 0 && status !== 1) || rewinds.some(({ status }) => status !== 0) || file !== undefined) {
           const again = "Keep the staged move. Reconcile both versions on a checkout of the latest default branch, then finish the move there"
           const target = file?.startsWith(`${folders[0]}/`) ? folders[1] + file.slice(folders[0].length) : file
           return {
@@ -460,6 +480,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         for (const change of taken.over) over.set(change.file, change)
         for (const log of taken.brought) if (!brought.has(log.file)) brought.set(log.file, log)
       }
+      const headFailure = movedHeadFailure()
+      if (headFailure) return headFailure
       // One index update for every path, so a big folder costs one Git call, not one per file.
       const input = [...new Set([...full, ...previous.map((line) => detailsAndPath(line)[1]), ...entries.keys()])].map((file) =>
         entries.has(file) ? `${entries.get(file).mode} ${entries.get(file).sha}\t${file}\0` : `0 ${"0".repeat(onto.length)}\t${file}\0`).join("")
