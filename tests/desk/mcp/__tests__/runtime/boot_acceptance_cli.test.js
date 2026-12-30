@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import * as path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
-import { runBinary } from "../../../../../evals/boot-acceptance/run.mjs"
+import { killTree, runBinary } from "../../../../../evals/boot-acceptance/run.mjs"
 import { mkTempRoot } from "../_temp_roots.js"
 
 const root = fileURLToPath(new URL("../../../../../", import.meta.url))
@@ -65,14 +65,29 @@ test("boot acceptance CLI reaches say-hi with an offline agent, and cleans up wi
   }
 })
 
-test("a boot acceptance agent that hangs ends at its time limit, with what it started", async () => {
-  const child = "setInterval(() => {}, 1000)"
-  const agent = `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: "inherit" }); console.log(c.pid); setInterval(() => {}, 1000)`
-  const result = await runBinary({ binary: process.execPath, args: ["-e", agent], cwd: root, env: process.env, timeoutMs: 5000 })
-  assert.equal(result.timedOut, true)
-  const pid = Number(result.stdout.trim())
-  assert.ok(pid > 0, `${result.stdout}\n${result.stderr}`)
-  const alive = () => { try { process.kill(pid, 0); return true } catch { return false } }
-  for (let i = 0; i < 100 && alive(); i += 1) await new Promise((resolve) => setTimeout(resolve, 50))
-  assert.equal(alive(), false)
+test("a boot acceptance call ends at its time limit, with the agent it is still running", async () => {
+  const idle = JSON.stringify("setInterval(() => {}, 1000)")
+  const agent = (then) => `const c = require("node:child_process").spawn(process.execPath, ["-e", ${idle}], { stdio: "inherit" }); console.log(c.pid); ${then}`
+  const call = (then) => runBinary({ binary: process.execPath, args: ["-e", agent(then)], cwd: root, env: process.env, timeoutMs: 15000 })
+  const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
+  const [hung, gone] = await Promise.all([call("setInterval(() => {}, 1000)"), call("c.unref()")])
+  const [hungChild, goneChild] = [hung, gone].map((result) => {
+    assert.equal(result.timedOut, true)
+    const pid = Number(result.stdout.trim())
+    assert.ok(pid > 0, `no process number: ${result.stdout}\n${result.stderr}`)
+    return pid
+  })
+  // Windows can't trace a process whose parent has exited, so the test ends that one itself.
+  if (windows) process.kill(goneChild)
+  for (let i = 0; i < 100 && (alive(hungChild) || alive(goneChild)); i += 1) await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.deepEqual([alive(hungChild), alive(goneChild)], [false, false])
+})
+
+test("on Windows an agent that has exited is never named to taskkill", () => {
+  const killed = []
+  const run = (_command, args) => { killed.push(args[1]); return { status: 0 } }
+  const stream = { destroy() {} }
+  killTree({ pid: 11, exitCode: 0, signalCode: null, stdout: stream, stderr: stream }, { platform: "win32", run })
+  killTree({ pid: 12, exitCode: null, signalCode: null, stdout: stream, stderr: stream }, { platform: "win32", run })
+  assert.deepEqual(killed, ["12"])
 })

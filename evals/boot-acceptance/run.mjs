@@ -264,14 +264,15 @@ function runHost(binary) {
   return (call) => runBinary({ binary, ...call })
 }
 
-/** Ends `child` and what it started. Windows has no process groups, so `taskkill` follows the tree there, and closing the pipes keeps a process that left the tree from holding the call open. */
-function killTree(child) {
-  if (process.platform !== "win32") {
+/** Ends `child` and what it started. Windows has no process groups, so `taskkill` follows the tree there, and closing the pipes keeps a process that left the tree from holding the call open. An agent that has exited is never named to `taskkill`: Windows may have given its number to another program. */
+export function killTree(child, { platform = process.platform, run = spawnSync } = {}) {
+  if (platform !== "win32") {
     try { process.kill(-child.pid, "SIGKILL") } catch { /* already gone */ }
     return
   }
   const taskkill = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe")
-  if (spawnSync(taskkill, ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }).status !== 0) child.kill()
+  const running = child.exitCode === null && child.signalCode === null
+  if (running && run(taskkill, ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }).status !== 0) child.kill()
   child.stdout.destroy()
   child.stderr.destroy()
 }
