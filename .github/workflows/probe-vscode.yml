@@ -1,0 +1,35 @@
+name: probe VS Code with my.ouro.bot
+# Temporary, for ourostack/desk#4451. Deleted with its branch.
+on:
+  push:
+    branches: ["probe/vscode-copilot-4451"]
+permissions:
+  contents: read
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: probe }
+      - name: Install VS Code, Ollama and Playwright
+        run: |
+          curl -fsSL -o /tmp/code.deb "https://update.code.visualstudio.com/latest/linux-deb-x64/stable"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq /tmp/code.deb xvfb openbox xdg-utils >/dev/null
+          code --version
+          curl -fsSL https://ollama.com/install.sh | sh >/dev/null 2>&1
+          sudo systemctl stop ollama || true
+          cd probe && npm init -y >/dev/null && npm i --silent playwright && npx playwright install --with-deps chromium >/dev/null
+      - name: Start the model
+        run: |
+          export OLLAMA_CONTEXT_LENGTH=40960 OLLAMA_KEEP_ALIVE=2h OLLAMA_FLASH_ATTENTION=1
+          nohup ollama serve > /tmp/ollama.log 2>&1 &
+          sleep 4
+          ollama pull -q "$(cat probe/model)" 2>&1 | tail -1
+          ollama list
+      - name: Try it
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" bash -c 'openbox & exec node probe/try.mjs'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: seen, path: probe/seen, retention-days: 14 }
