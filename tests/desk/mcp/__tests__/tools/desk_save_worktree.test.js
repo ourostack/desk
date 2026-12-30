@@ -1819,7 +1819,8 @@ for (const reset of [true, false]) test(`a new branch ${reset ? "reset to before
     return published(fixture, "a\nsaved, amended\nb\n")
   }
   git(worktree, ["reset", "-q", "--hard", "HEAD~1"])
-  await byHand(fixture, "a\nb\n")
+  await fixture.write("a.md", "a\nb\n")
+  git(worktree, ["commit", "-qam", "By hand", "--date", "2020-01-01T00:00:00Z"])
   await stands(fixture, "a\nb\nc\n", "a\nsaved")
 })
 
@@ -1935,6 +1936,87 @@ for (const how of ["a rebase from another branch", "an expired reflog"]) for (co
   }
   if (undone) await pushLatest((theirs) => theirs("a.md", "a\n"))
   await (undone ? stands(fixture, "1\namended\n2\n", "a") : published(fixture, "1\namended\n2\n"))
+})
+
+test("a push that puts back text this branch only committed by hand stands after an amend of the save on top", async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  await byHand(fixture, "1\n")
+  await published(fixture, "1\nbad\n")
+  await fixture.pushLatest((theirs) => theirs("a.md", "1\n"))
+  await amend(fixture, "1\nbad, amended\n")
+  await stands(fixture, "1\nbad, amended\nmore\n", "1")
+})
+
+test("work committed on top of an amended save goes on after it landed as a pull request", async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  await published(fixture, "1\n")
+  await amend(fixture, "1 amended\n")
+  await byHand(fixture, "2\n")
+  await fixture.pushLatest((theirs) => theirs("a.md", "2\n"))
+  await published(fixture, "2\n3\n")
+})
+
+test("a save whose commit on its branch failed stands against another branch that never had it", posix, async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { root, worktree, write, save } = fixture
+  const hook = await refusingHook(root)
+  await write("a.md", "a\nsaved\n")
+  assert.match(JSON.stringify(await save(["a.md"])), /local_commit/u)
+  await fs.rm(hook)
+  git(worktree, ["reset", "-q", "--hard"])
+  git(worktree, ["switch", "-qc", "next"])
+  await byHand(fixture, "a\nb\n")
+  await stands(fixture, "a\nb\nc\n", "a\nsaved")
+})
+
+for (const how of ["on a new branch", "with a note from an earlier Desk"]) test(`the steps of a refused save finish it ${how}`, posix, async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { worktree, write, save, pushLatest } = fixture
+  await pushLatest((theirs) => theirs("a.md", "theirs\n"))
+  await write("a.md", "mine\n")
+  follow(refused(await save(["a.md"]), "a.md"))
+  if (how === "on a new branch") git(worktree, ["switch", "-qc", "next"])
+  else {
+    const folder = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), "desk-published")
+    for (const name of await fs.readdir(folder)) {
+      const record = JSON.parse(await fs.readFile(path.join(folder, name), "utf8"))
+      delete record.offered.had
+      await fs.writeFile(path.join(folder, name), JSON.stringify(record))
+    }
+  }
+  await published(fixture, "theirs\nmine\n")
+})
+
+for (const deleted of ["then", "first"]) test(`${deleted === "then" ? "a deletion after" : "a new file after a deletion was saved and"} \`git reset\` undid it is refused with steps that finish it`, posix, async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { at, worktree, write, save, published: names } = fixture
+  if (deleted === "then") await published(fixture, "1\n")
+  else {
+    await fs.rm(at("a.md"))
+    assert.equal((await save(["a.md"])).status, "committed")
+  }
+  git(worktree, ["reset", "-q", "HEAD~1"])
+  const change = () => deleted === "then" ? fs.rm(at("a.md"), { force: true }) : write("a.md", "new\n")
+  await change()
+  follow(refused(await save(["a.md"]), "a.md"))
+  await change()
+  const answer = await save(["a.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(names().includes("a.md"), deleted === "first")
+})
+
+test("a save that Git can't answer about publishes nothing, and one whose note can't be written still counts", async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { write, save, show } = fixture
+  const failing = (arg) => (command, args, options) => args.includes(arg) ? { status: null, stdout: null, stderr: null } : spawnSync(command, args, options)
+  await write("a.md", "1\n")
+  assert.equal((await save(["a.md"], { spawnGit: failing("--format=%H%n%at %ae") })).status, "committed")
+  await write("a.md", "2\n")
+  const answer = await save(["a.md"], { spawnGit: failing("--ignore-missing") })
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /Git gave no history of these files/u)
+  assert.equal(show("a.md"), "1")
+  await published(fixture, "2\n")
 })
 
 test("a save asks Git no more often after many rebases, amends and resets than after one", async () => {
