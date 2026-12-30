@@ -22,7 +22,7 @@ import { alertDestination, refusedBeforeDelivery, sameSession } from "./keepers.
 import { drainsHome, readStates, savePolled, updateStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { activeLogin, ledgeredFetch, SpendHeld } from "./spend-ledger.js"
-import { hasNotice, leaveNotice, owesCheckpoint, savedCheckpoint, stillWorking, wasTold, withdrawNotice } from "./replaced-drain.cjs"
+import { checkpointFile, hasNotice, leaveNotice, owesCheckpoint, savedCheckpoint, stillWorking, wasTold, withdrawNotice } from "./replaced-drain.cjs"
 import { firstReplyProblem, sessionSetup } from "./successor-setup.cjs"
 
 /** A drain's own status comment carries this marker, so its creation and edits do not wake the drain again. */
@@ -85,6 +85,8 @@ const OVER_CAP = /\bover the [\d.]+ ?[KMG]B resume cap\b/iu
 // How long a start is repeated under one key. Shepherd never repeats a request the app may have received, so one the app lost, or refused, needs a new key.
 // A loaded Mac has taken 12 minutes to open a session (ourostack/shepherd#1184), and a new key before that would leave a spare one.
 const CREATE_KEY_MS = 30 * 60_000
+/** How long waiting issues are held for a replaced session's checkpoint before the alert session is told. */
+const OWED_ALERT_MS = 30 * 60_000
 const SHEPHERD_MS = 90_000
 /** `gh auth token` reads the keyring, which can be slow or busy under load: three tries, each given this long, with a pause between. */
 const TOKEN_TRIES = 3
@@ -98,8 +100,11 @@ const blank = () => ({ seeded: false, seen: {}, pending: [] })
 
 /** The session a drain's wakes go to: the successor started for it when its configured session was archived or gone, else the configured one. A new configured session retires the successor. */
 const sessionOf = (drain, state) => (state?.successor && state.successor.from === drain.session ? state.successor.to : drain.session)
-/** The session the current one replaced, also once the config names the successor itself. */
-const predecessorOf = (drain, state) => (state?.successor && [state.successor.from, state.successor.to].includes(drain.session) ? state.successor.predecessor : undefined)
+/**
+ * The sessions the current one takes over from, also once the config names it: its predecessor, then any earlier one whose handover that
+ * predecessor never finished. `checkpointAt` is the checkpoint the current one was given.
+ */
+const handoversOf = (drain, state) => (state?.successor && [state.successor.from, state.successor.to].includes(drain.session) ? state.successor.handovers ?? [] : [])
 
 export { drainsHome }
 
@@ -1782,8 +1787,8 @@ export function quotaLines(drains, states, now, observations) {
 function overlapWarning(drain, state, now, env) {
   // A shared pickup names no session, so it has no successor either.
   if (!drain.session) return null
-  const predecessor = predecessorOf(drain, state) ?? state?.handoff?.session
-  return predecessor ? stillWorking(drainsHome({ env }), predecessor, drain.repo, now, env) : null
+  const sessions = [...(state?.handoff ? [state.handoff.session] : []), ...handoversOf(drain, state).map(({ session }) => session)]
+  return sessions.map(session => stillWorking(drainsHome({ env }), session, drain.repo, now, env)).find(Boolean) ?? null
 }
 
 /** One line per drain: its last successful poll and how far behind that is, the last attempt, open issues, events waiting and for how long, last wake and last error. Quota lines come first. */
@@ -2023,35 +2028,60 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
   const releases = await releasePickups(shared, budget.run)
   const done = (repo, id, session) => [...ackCommand, "ack", "--repo", repo, "--wake", id, `--session=${session}`, "--config", path.resolve(paths.config), "--state", path.resolve(paths.state)]
   const named = drains.filter(drain => !drain.pickupJournal && !unvisited.has(drain.repo))
-  /** A checkpoint the successor hasn't been given: saved, or changed, after it started. */
-  const lateCheckpoint = (drain, state) => {
-    const predecessor = predecessorOf(drain, state)
-    const saved = predecessor && savedCheckpoint(drainsHome({ env }), predecessor, drain.repo)
-    return saved && saved.at !== state.successor.checkpointAt
-      ? { at: saved.at, text: `Session ${predecessor}, the drain before you, saved its checkpoint after you started: ${saved.file}. Read it before you hand out work.` } : null
+  const home = drainsHome({ env })
+  const alertWake = (drain, session, key, replaces, seenAt, text) => {
+    const id = `alert-${createHash("sha1").update(JSON.stringify([drain.repo, session, ...key])).digest("hex").slice(0, 16)}`
+    return { id, occurrence: id, repo: drain.repo, session, fallback: { session }, replaces, seenAt, message: `${replaces} ${text}`, done: done(drain.repo, id, session) }
   }
-  // It has a wake of its own, because no issue may change for hours and its delivery is not an issue wake's.
-  const checkpointWake = (drain, state) => {
-    const late = !state.targetGone && lateCheckpoint(drain, state)
-    if (!late || now - Date.parse(state.successor.checkpointWake?.failedAt) < TURN_MS) return null
-    const session = sessionOf(drain, state)
-    const id = `alert-${createHash("sha1").update(JSON.stringify([drain.repo, session, late.at])).digest("hex").slice(0, 16)}`
-    state.successor.checkpointWake = { id, at: late.at }
-    const replaces = `Drain checkpoint for ${drain.repo}:`
-    return { id, occurrence: id, repo: drain.repo, session, fallback: { session }, replaces, seenAt: late.at, message: `${replaces} ${late.text}`, done: done(drain.repo, id, session) }
+  /** The working session this drain's wakes wait for: nothing may set its successor going until that session has handed over. */
+  const waitsFor = (drain, state) => {
+    if (state?.handoff?.session === sessionOf(drain, state)) return state.handoff.session
+    return state?.successor?.unmet && handoversOf(drain, state).find(({ session }) => owesCheckpoint(home, session, drain.repo, now, env))?.session
+  }
+  /** What the successor hasn't been told about a checkpoint: that it exists, or, before its first wake, that work was handed out after it was saved. */
+  const checkpointNews = (drain, state, handover) => {
+    const saved = savedCheckpoint(home, handover.session, drain.repo)
+    if (!saved) return null
+    const late = saved.at !== handover.checkpointAt
+    if (!late && !(saved.after && state.successor.unmet)) return null
+    return { late, at: saved.at, text: `Session ${handover.session}, a drain before you, saved a checkpoint of its open work: ${saved.file}. Read it before you hand out work.` +
+      (saved.after ? ` Work was handed out from there at ${saved.after}, after it was saved, so check the latest claims and sessions too.` : "") }
+  }
+  // A late checkpoint has a wake of its own, because no issue may change for hours and its delivery is not an issue wake's.
+  const checkpointWakes = (drain, state) => state.targetGone || waitsFor(drain, state) ? [] : handoversOf(drain, state).flatMap(handover => {
+    const news = checkpointNews(drain, state, handover)
+    if (!news?.late || now - Date.parse(handover.wake?.failedAt) < TURN_MS) return []
+    const wake = alertWake(drain, sessionOf(drain, state), [handover.session, news.at], `Drain checkpoint for ${drain.repo} from ${handover.session}:`, news.at, news.text)
+    handover.wake = { id: wake.id, at: news.at }
+    return [wake]
+  })
+  // Nobody may be reading `poll` or `status`, so a long wait is told once to the session that gets this drain's alerts.
+  const waitAlert = (drain, state) => {
+    const session = state.pending.length && waitsFor(drain, state)
+    if (!session) {
+      delete state.owed
+      return null
+    }
+    if (state.owed?.session !== session) state.owed = { session, since: new Date(now).toISOString() }
+    const { since, alert } = state.owed
+    if (now - Date.parse(since) < OWED_ALERT_MS || alert?.deliveredAt || now - Date.parse(alert?.failedAt) < TURN_MS) return null
+    const recipient = alertDestination(path.dirname(paths.config), drain.alertSession)
+    if (!recipient || [session, sessionOf(drain, state), drain.session].some(other => sameSession(recipient, other))) return null
+    const wake = alertWake(drain, recipient, [session, since], `Drain handover for ${drain.repo}:`, since,
+      `${state.pending.length} issue${state.pending.length === 1 ? " has" : "s have"} waited since ${since}, because the replaced drain ${session} is still working and hasn't saved a current checkpoint. ` +
+      `Ask it to write its open work in ${checkpointFile(home, session, drain.repo)} or to stop. Its successor gets the issues then.`)
+    state.owed.alert = { id: wake.id }
+    return wake
   }
   const predecessorNews = (drain, state) => {
-    const late = lateCheckpoint(drain, state)
-    if (late) return ` ${late.text}`
+    const news = handoversOf(drain, state).map(handover => checkpointNews(drain, state, handover)).filter(Boolean)
+    if (news.length) return news.map(({ text }) => ` ${text}`).join("")
     const working = overlapWarning(drain, state, now, env)
     return working ? ` Before you hand out work, check each issue's latest claim: ${working}.` : ""
   }
   const namedWake = (drain, state, moved) => {
     if (!state?.pending.length || state.targetGone?.candidate) return
-    // A session told to stop gets no more work. Its successor gets these events.
-    if (state.handoff?.session === sessionOf(drain, state)) return
-    // Until the successor has its first wake, a predecessor that started working again hands over first.
-    if (state.successor?.unmet && predecessorOf(drain, state) && owesCheckpoint(drainsHome({ env }), predecessorOf(drain, state), drain.repo, now, env)) return
+    if (waitsFor(drain, state)) return
     // A queued wake can outlive its credential. A partial listing can still deliver its verified siblings.
     if (drain.useGhToken) {
       const read = observations.get(drain.repo)
@@ -2079,8 +2109,9 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
   const recovered = new Set()
   for (const drain of named) {
     const state = polled[drain.repo]
-    const checkpoint = checkpointWake(drain, state)
-    if (checkpoint) checkpoints.push(checkpoint)
+    checkpoints.push(...checkpointWakes(drain, state))
+    const waiting = waitAlert(drain, state)
+    if (waiting) notices.push(waiting)
     const wake = namedWake(drain, state, false)
     prepared.set(drain.repo, wake)
     const notice = watchWake({ paths, drains, drain, state, wake, now, done, env, recovered })
@@ -2170,14 +2201,15 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
   if (state?.pickupPin) return { ok: true, changed: false, reason: "Shared pickup checks the issue itself. Run drains poll after posting the claim or answer." }
   if (error !== undefined && !isText(error)) throw problem("desk_drains_ack_error", "drains ack", "--error has no delivery result", "check the runner's delivery report", "retry the callback with --error and the reason, or omit --error only for confirmed delivery")
   if (wake.startsWith("alert-")) {
-    const given = state?.successor
-    if (given?.checkpointWake?.id === wake) {
-      if (error) given.checkpointWake.failedAt = new Date(now).toISOString()
-      else {
-        given.checkpointAt = given.checkpointWake.at
-        delete given.checkpointWake
+    const handover = state?.successor?.handovers?.find(entry => entry.wake?.id === wake)
+    const told = handover?.wake ?? (state?.owed?.alert?.id === wake ? state.owed.alert : undefined)
+    if (told) {
+      told[error ? "failedAt" : "deliveredAt"] = new Date(now).toISOString()
+      if (handover && !error) {
+        handover.checkpointAt = told.at
+        delete handover.wake
       }
-      return { ok: true, changed: true, reason: error ? "the checkpoint wasn't delivered; a later poll offers it again" : "recorded that the new drain has the checkpoint" }
+      return { ok: true, changed: true, reason: error ? "not delivered; a later poll offers it again" : "recorded the delivery" }
     }
     const notice = state?.wakeAlerts?.find(alert => alert.id === wake && alert.recipient === expected)
     if (!notice || notice.deliveredAt || notice.refused) return { ok: true, changed: false, reason: "no matching owner alert is waiting" }
@@ -2209,6 +2241,8 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
       throw problem("desk_drains_ack_target", "drains ack", why, "check the poll's config and session", "restore the poll's --config file and retry this command, or repeat the original poll for the new session")
     }
   }
+  // A delivery sets the successor going, also when its events have changed since.
+  if (state?.successor && !error && expected === state.successor.to) delete state.successor.unmet
   if (state && refused) {
     const gone = terminal ? error.slice(0, 200) : unresumableStreak(state, session, error, now)
     // A successor being started or checked keeps its record; a later failed wake must not replace it and start a second one.
@@ -2386,6 +2420,8 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor, t
     state.targetGone ??= { session: predecessor }
   }
   if (started.ok) {
+    // Its setup may have become readable only for the start itself.
+    leaveNotice(home, predecessor, repo, now)
     const problem = firstReplyProblem(started.session, started.expected)
     if (problem) {
       delete state.recoverAt
@@ -2395,7 +2431,10 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor, t
     }
     // Wakes the app lost may still have reached the predecessor (or, after a second handoff, the session before it), so the successor's first wake says so.
     const unconfirmed = state.targetGone.unconfirmed ?? (state.successor?.to === predecessor ? state.successor.unconfirmed : undefined)
-    state.successor = { from: drain.session, to: started.session, predecessor, at: new Date(now).toISOString(), ...(unconfirmed ? { unconfirmed } : {}), unmet: true, ...(state.recoverCheckpoint ? { checkpointAt: state.recoverCheckpoint.at } : {}) }
+    // A predecessor replaced before it took over passes on what it was still owed.
+    const unfinished = state.successor?.to === predecessor ? (state.successor.handovers ?? []).filter(({ session, checkpointAt }) => state.successor.unmet || (savedCheckpoint(home, session, repo)?.at ?? checkpointAt) !== checkpointAt) : []
+    const handovers = [{ session: predecessor, ...(state.recoverCheckpoint ? { checkpointAt: state.recoverCheckpoint.at } : {}) }, ...unfinished.map(({ session }) => ({ session }))]
+    state.successor = { from: drain.session, to: started.session, predecessor, at: new Date(now).toISOString(), ...(unconfirmed ? { unconfirmed } : {}), unmet: true, handovers }
     delete state.recoverCheckpoint
     delete state.handoff
     delete state.unresumable

@@ -14,9 +14,13 @@ const HANDOFF_MS = 10 * 60_000;
 const QUIET_MS = 15 * 60_000;
 
 const SAFE_ID = /^[\w-]+$/u;
-const HANDS_OUT = /(?:^|[^a-z_])(?:create_session|open_issue_session|open_pr_session|send_session_message|task|write_agent)$/iu;
+const STARTS = /(?:^|[^a-z_])(?:create_session|open_issue_session|open_pr_session|task)$/iu;
+const MESSAGES = /(?:^|[^a-z_])(?:send_session_message|write_agent)$/iu;
 const SHELL = /(?:^|[^a-z_])(?:bash|powershell)$/iu;
-const SHELL_HANDS_OUT = /\bshepherd(?:\.mjs)?["']?(?:\s+--?[\w-]+(?:[= ][^\s-]\S*)?)*\s+(?:create|send)\b|\bouro-pr["']?\s+claim\b(?!s)(?![^;&|\n]*\s--renew\b)/iu;
+const SHEPHERD = String.raw`\bshepherd(?:\.mjs)?["']?(?:\s+--?[\w-]+(?:[= ][^\s-]\S*)?)*\s+`;
+const SHELL_MESSAGES = new RegExp(`${SHEPHERD}send\\b`, "iu");
+const SHELL_STARTS = new RegExp(String.raw`${SHEPHERD}create\b|\bouro-pr["']?\s+claim\b(?!s)(?![^;&|\n]*\s--renew\b)`, "iu");
+const ISSUE = /#\d|\/(?:issues|pull)\/\d/u;
 
 const folder = (home, session) => (SAFE_ID.test(session) ? path.join(home, "replaced", session) : null);
 const base = (home, session, repo) => {
@@ -50,18 +54,23 @@ const hasNotice = (home, session, repo) => Boolean(folder(home, session)) && fs.
 function withdrawNotice(home, session, repo, current) {
   if (!hasNotice(home, session, repo) || !current()) return;
   const file = base(home, session, repo);
-  for (const end of [".json", ".told", ".handed", ".md"]) fs.rmSync(`${file}${end}`, { force: true });
+  for (const end of [".json", ".told", ".handed", ".helped", ".md"]) fs.rmSync(`${file}${end}`, { force: true });
 }
 
 const modified = (file) => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
 
-/** The session's checkpoint and when it was saved, or null. `current` is false once the session handed out work after saving it. */
+/**
+ * The session's checkpoint and when it was saved, or null. `current` is false once the session handed out work after saving it. `after` is
+ * when it or a helper last did, if that was later: a helper it left running can't update the checkpoint, so it only gets mentioned.
+ */
 function savedCheckpoint(home, session, repo) {
   const file = folder(home, session) && checkpointFile(home, session, repo);
   try {
     if (!file || !fs.readFileSync(file, "utf8").trim()) return null;
     const at = modified(file);
-    return { file, at: new Date(at).toISOString(), current: at >= (modified(`${base(home, session, repo)}.handed`) ?? 0) };
+    const handed = modified(`${base(home, session, repo)}.handed`) ?? 0;
+    const last = Math.max(handed, modified(`${base(home, session, repo)}.helped`) ?? 0);
+    return { file, at: new Date(at).toISOString(), current: at >= handed, ...(last > at ? { after: new Date(last).toISOString() } : {}) };
   } catch {
     return null;
   }
@@ -126,7 +135,16 @@ function mark(file) {
   }
 }
 
-const handsOut = (tool, args) => HANDS_OUT.test(tool) || (SHELL.test(tool) && SHELL_HANDS_OUT.test(String(args?.command)));
+/** Whether a call hands out work in `repo`. A message counts when it names an issue or pull request, and a call that names only other repositories doesn't. */
+function handsOut(tool, args, repo) {
+  const text = JSON.stringify(args ?? null);
+  const command = SHELL.test(tool) ? String(args?.command) : "";
+  if (!STARTS.test(tool) && !SHELL_STARTS.test(command) && !((MESSAGES.test(tool) || SHELL_MESSAGES.test(command)) && ISSUE.test(text))) return false;
+  const owner = repo.split("/")[0].replaceAll(".", "\\.");
+  const named = [...text.matchAll(new RegExp(String.raw`github\.com/([\w-]+/[\w.-]*\w)|--project[= ]["'\\]*([\w-]+/[\w.-]*\w)|([\w-]+/[\w.-]*\w)#\d|(?<![\w/.-])(${owner}/[\w.-]*\w)`, "giu"))]
+    .map((match) => match.slice(1).find(Boolean).toLowerCase());
+  return !named.length || named.includes(repo.toLowerCase());
+}
 
 /** Marks the session told: "first" also when it was told a while ago and still owes its checkpoint. */
 function tell(home, session, repo, now) {
@@ -152,23 +170,22 @@ function replacedNote(payload, { home, now = Date.now() }) {
     const tool = payload.tool_name ?? payload.toolName;
     let args = payload.tool_input ?? payload.toolArgs;
     if (typeof args === "string") args = JSON.parse(args);
-    const handing = handsOut(tool, args);
-    const handed = () => {
-      for (const notice of notices) fs.writeFileSync(`${base(home, session, notice.repo)}.handed`, "", { mode: 0o600 });
+    const handing = notices.filter((notice) => handsOut(tool, args, notice.repo));
+    const record = (end) => {
+      for (const notice of handing) fs.writeFileSync(`${base(home, session, notice.repo)}${end}`, "", { mode: 0o600 });
     };
-    // A helper keeps working, and only the drain itself is told. What it hands out still counts.
+    // A helper keeps working, and only the drain itself is told.
     if (payload.agent_id || payload.agentId) {
-      if (handing) handed();
+      record(".helped");
       return null;
     }
     const told = notices.map((notice) => tell(home, session, notice.repo, now));
-    let shown = notices.filter((_, index) => told[index] !== "seen");
+    const shown = notices.filter((notice, index) => told[index] !== "seen" || handing.includes(notice));
     let hold = told.includes("first");
-    if (handing) {
+    if (handing.length) {
       const call = mark(path.join(dir, `${createHash("sha256").update(JSON.stringify([tool, args])).digest("hex")}.held`));
-      shown = notices;
       hold ||= call === "first";
-      if (!hold) handed();
+      if (!hold) record(".handed");
     }
     if (!shown.length) return null;
     return { note: shown.map((notice) => noticeText(home, session, notice)).join("\n\n"), hold };
@@ -179,4 +196,4 @@ function replacedNote(payload, { home, now = Date.now() }) {
 
 const HELD = "This call did not run. If you still need it, for example to push finished work, send it again and it runs.";
 
-module.exports = { HELD, hasNotice, leaveNotice, withdrawNotice, savedCheckpoint, owesCheckpoint, wasTold, stillWorking, replacedNote };
+module.exports = { HELD, checkpointFile, hasNotice, leaveNotice, withdrawNotice, savedCheckpoint, owesCheckpoint, wasTold, stillWorking, replacedNote };
