@@ -1,0 +1,40 @@
+name: probe 4435
+on:
+  push:
+    branches: [probe/4435-crew-ignored]
+permissions:
+  contents: read
+jobs:
+  t:
+    name: ${{ matrix.side }} ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: fix/4435-crew-ignored-paths
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.18.0"
+      - if: matrix.side == 'before'
+        run: git checkout -q 67b3dc73d -- plugins/desk/mcp/src/crew/workspace.js
+      - run: npm ci --prefix plugins/desk/mcp
+      - run: |
+          set -o pipefail
+          files=$(ls tests/desk/mcp/__tests__/crew/*.test.js tests/desk/mcp/__tests__/runtime/ax_surfaces.test.js)
+          node --test --test-reporter=tap $files > out.txt 2>&1; code=$?
+          grep -E '^ *not ok|^# (tests|pass|fail)' out.txt; exit $code
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.side }}-${{ matrix.os }}
+          path: out.txt
