@@ -1,0 +1,1 @@
+A bug hunt, review or drain a person asks for now starts straight away. Agents had been waiting for a second go, because the line about new work came before the one that exempted these requests. Other new work still waits for a go.
