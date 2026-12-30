@@ -11,6 +11,7 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTreeSync } from "../_remove_tree.js"
+import { REVIEW_ACTION } from "../../../../../plugins/desk/mcp/src/runtime/issue-waits.js"
 import {
   ackWake, connectGithub, ghCliEnv, DRAIN_STATUS_MARKER, drainPaths, drainsHome, drainReport, deskInUse, drainStatusLines, installLauncher, parseDrainConfig, pollDrain, pollDrains, quotaHold, quotaLines, recoverDrainTarget, startSuccessor as launchSuccessor, successorKickoff,
   readDrainConfig, readDrainStates, wakeId, wakeMessage, whyOf,
@@ -2591,6 +2592,18 @@ test("finished work shows once its wait is out of the claim, and not while a rea
   w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
   const carried = (await w.poll()).wakes.flatMap(wake => wake.events).filter(event => event.carryOn?.handoff)
   assert.deepEqual(carried.map(event => [event.number, event.carryOn.commit, event.carryOn.waiting]), [[7, revision, undefined]])
+})
+
+test("the drain skill and the guide let a drain take out every line of an ended wait that the wake names", () => {
+  const read = file => readFileSync(new URL(`../../../../../plugins/desk/${file}`, import.meta.url), "utf8")
+  const reason = "its `Blocked:` or `Waiting for` line, unless that line also covers something that still waits"
+  const exception = read("skills/draining-issues/SKILL.md").match(/do not edit another owner's comment, except for a wait you have \[reviewed\][^\n]*?still waits\./u)?.[0]
+  assert.ok(exception, "the skill allows the edit in another owner's comment")
+  const guide = read("docs/issue-drains.md").match(/\*\*The time is a reminder, not an answer\.\*\*[^\n]*/u)[0]
+  for (const text of [exception, guide, REVIEW_ACTION]) {
+    assert.ok(text.includes(reason), text)
+    assert.match(text, /`Hold:` line/u)
+  }
 })
 
 test("a carried-on claim says who opens the pull request and that a role is nobody; a wake with only new issues does not", async () => {
