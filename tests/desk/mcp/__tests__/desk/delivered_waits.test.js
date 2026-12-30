@@ -6,7 +6,7 @@ import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { osEnv } from "../_os_env.js"
 import { DELIVERED_FIX, deliveredLines, deliveredWaits, landedIssues, waitedLinks } from "../../../../../plugins/desk/mcp/src/desk/delivered-waits.js"
-import { bootOnce } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
+import { bootOnce, landedLastWait } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { formatBootText } from "../../../../../plugins/desk/mcp/src/runtime/boot-text.js"
 
 const REPOS = [{ name: "acme/widgets", mode: "remote" }]
@@ -40,18 +40,25 @@ test("what a card says it is for names its issues, wherever it says so, and its 
     "[Seal #12](https://github.com/acme/widgets/issues/12).\n\n**Next step:** Run it when it's cleared.\n\n## Notes\n\nSee #40.",
     "# Fit the seal\n\nFor #12.",
     "## Outcome\n\nDeliver #12: a seal.\n\n## Resources\n\nSee #40.",
+    "Seal it.\n\n## Intake proposal\n\n### Outcome\n\nDeliver #12.",
+    "Seal it.\n\n## Summary\n\nDeliver #12.",
+    "**Next step:** Run the check\nat 3 bar.\n**Issue:** #12",
+    "For #12. Unlike #13, it needs no valve.\n\n## Scope\n\nOut of scope: #40.",
   ]) assert.deepEqual(waited(body), ["acme/widgets#12"], body)
   assert.deepEqual(waited("Tests acme/widgets#51, the fix for acme/widgets#12."), ["acme/widgets#51", "acme/widgets#12"])
   assert.deepEqual(waited("Tidy the seal.\n\n**Next step:** Read #20.\n\n## Notes\n\nSee #40."), [])
+  assert.deepEqual(waited("## Notes\n\nSee #40."), [])
+  assert.deepEqual(waited("For #12.", { repos: [{ url: "git@github.com:acme/widgets.git" }] }), ["acme/widgets#12"])
 })
 
 test("the next step's waits, the blocker, the pause reason and a blocked step's reason name what a card waits on", () => {
   for (const next of ["After [#12](https://github.com/acme/widgets/issues/12), [#15](https://github.com/acme/widgets/issues/15) land, ship.", "Read #20. Waiting for the seal check, tracked in #12 and #15.", "After lunch, once #12 and #15 land, ship."]) assert.deepEqual(waited(`**Next step:** ${next}`), ["acme/widgets#12", "acme/widgets#15"], next)
-  assert.deepEqual(waited("**Next step:** Ship; no longer waiting on #12."), [])
+  for (const [next, links] of [["Ship; no longer waiting on #12.", []], ["Don't wait for #12.", []], ["Not blocked on #12, but waiting for #15.", ["acme/widgets#15"]], ["Wait for these:\n- #12\n- #15, the valve\n\n## Notes\n\n#20", ["acme/widgets#12", "acme/widgets#15"]], ["Wait for these:", []]]) assert.deepEqual(waited(`**Next step:** ${next}`), links, next)
   assert.deepEqual(waited("**Blocker:** The valve in #18.\n\n**Next step:** Test it."), ["acme/widgets#18"])
   assert.deepEqual(waited("Seal it.", { pause: "Needs acme/pumps#17." }), ["acme/pumps#17"])
   assert.deepEqual(waited("## Outcome\n\nA seal.\n\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| fit-it | — | acme/widgets | blocked | needs acme/pumps#19 |\n"), ["acme/pumps#19"])
   assert.deepEqual(waited("**Next step:** After #12 lands, ship.\n\n## Notes\n\nhttps://github.com/acme/pumps/issues/12"), ["acme/pumps#12"], "a number the card links in full elsewhere is that link")
+  assert.deepEqual(waited("For #12.\n\n## Notes\n\nhttps://github.com/acme/widgets/issues/12, unlike acme/pumps#12."), ["acme/widgets#12"], "unless its own repository's is linked too")
 })
 
 test("one worker's delivery shows on the card of another who waits, and the controls stay off the list", async () => {
@@ -78,7 +85,7 @@ test("one worker's delivery shows on the card of another who waits, and the cont
   })
   assert.deepEqual(deliveredLines(waits).slice(2), [
     "- tools/by-pull: acme/widgets#13 closed 2026-11-03T10:15Z by acme/widgets#60",
-    "- tools/by-hand: acme/widgets#12 closed 2026-11-03T10:15Z by hand. Merged pull requests that mention it: acme/widgets#52, acme/widgets#51",
+    "- tools/by-hand: acme/widgets#12 closed 2026-11-03T10:15Z. Merged pull requests that mention it: acme/widgets#52, acme/widgets#51",
   ])
   assert.equal(deliveredLines(waits, "tools/by-hand").length, 3, "a named task shows only its own")
   assert.deepEqual(deliveredLines(waits, "tools/open"), [])
@@ -96,19 +103,25 @@ test("what closed the issue this time is named, not what closed it before it was
   assert.ok(await onlyIssue("For #12.", closed({ mentions: [pull(51, "2026-11-03T10:16:00Z")] })), "an issue closed just before the merge")
 })
 
-test("a card leaves the list once it has been updated since and names one of the changes in its repository", async () => {
+test("a card leaves the list once it has been updated since and names each change shown", async () => {
   const issue = closed({ closer: pull(51) }), since = { updated: day("2026-11-04") }
   for (const words of ["Read #51.", "Read acme/widgets#51.", "Read https://github.com/acme/widgets/pull/51."]) {
     assert.equal(await onlyIssue(`For #12. ${words}`, issue, since), undefined, words)
     assert.ok(await onlyIssue(`For #12. ${words}`, issue), `${words} before it closed: it can be what the card waits for`)
   }
-  for (const words of ["", "Uses acme/pumps#51.", "Read #512."]) assert.ok(await onlyIssue(`For #12. ${words}`, issue, since), words)
+  for (const words of ["", "Uses acme/pumps#51.", "Read #512.", "\n\n**Next step:** Wait for #51 to merge, then run the seal check."]) assert.ok(await onlyIssue(`For #12. ${words}`, issue, since), words)
+  const two = closed({ mentions: [pull(49, "2026-10-01T09:00:00Z"), pull(51)] })
+  assert.ok(await onlyIssue("For #12. #49 added the valve.", two, since))
+  assert.equal(await onlyIssue("For #12. #49 added the valve, and #51 fits the seal.", two, since), undefined)
+  const elsewhere = closed({ closer: pull(51, undefined, "acme/pumps") })
+  assert.ok(await onlyIssue("For #12. Read #51.", elsewhere, since), "a bare number is in the issue's own repository")
+  assert.equal(await onlyIssue("For #12. Read acme/pumps#51.", elsewhere, since), undefined)
 })
 
 test("a long list is cut to ten issues and three changes each, and counts cards once", () => {
   const landed = new Map([12, 13].map((number) => [`acme/widgets#${number}`, { closed: CLOSED_AT, closed_by: [5, 4, 3, 2, 1].map((n) => `acme/widgets#7${n}`) }]))
   const lines = deliveredLines(deliveredWaits(Array.from({ length: 6 }, (_, index) => card("For #12 and #13.", { card: `tools/t${index}` })), landed))
-  assert.match(lines[1], /^Cards with an issue that has closed since \(6\): /u)
+  assert.match(lines[1], /^Cards whose issue closed after they were written \(6\): /u)
   assert.equal(lines[2], "- tools/t0: acme/widgets#12 closed 2026-11-03T10:15Z by acme/widgets#75, acme/widgets#74, acme/widgets#73 and 2 older")
   assert.equal(lines.length, 13)
   assert.equal(lines.at(-1), "- and 2 more, listed as these are dealt with")
@@ -161,18 +174,30 @@ test("a synthetic handoff: the first worker's session start says what the second
   assert.deepEqual(calls, [], "no card names an issue, so GitHub isn't asked")
 
   write("no-delivery", `For #14.\n\n${wait}`)
-  const first = await boot({ syncFn: async () => { write("fit-seal", `For #12.\n\n${wait}`); return { state: "synced" } } })
-  assert.deepEqual(first.delivered_waits.issues, [{ card: "tools/fit-seal", issue: "acme/widgets#12", closed: "2026-11-03T10:15Z", named_by: ["acme/widgets#51"] }], "a card the sync brings in is asked about too")
-  assert.match(formatBootText(first), /closed since \(1\): [^\n]+\n- tools\/fit-seal: acme\/widgets#12 closed/u)
-  assert.doesNotMatch(formatBootText(await boot({ taskQuery: "no-delivery" })), /closed since/u)
+  write("fit-seal", `For #12.\n\n${wait}`)
+  const first = await boot()
+  assert.deepEqual(first.delivered_waits.issues, [{ card: "tools/fit-seal", issue: "acme/widgets#12", closed: "2026-11-03T10:15Z", named_by: ["acme/widgets#51"] }])
+  assert.match(formatBootText(first), /were written \(1\): [^\n]+\n- tools\/fit-seal: acme\/widgets#12 closed/u)
+  assert.doesNotMatch(formatBootText(await boot({ taskQuery: "no-delivery" })), /were written/u)
   assert.match(formatBootText(await boot({ taskQuery: "fit-seal" })), /- tools\/fit-seal: acme\/widgets#12 closed/u)
 
-  write("fit-seal", "For #12. The seal check ran in #51.\n\n**Next step:** Get Marlow's reading for the label.", "2026-11-04")
-  assert.equal((await boot()).delivered_waits, null)
+  const read = async () => { write("fit-seal", "For #12. The seal check ran in #51.\n\n**Next step:** Get Marlow's reading for the label.", "2026-11-04"); return { state: "synced" } }
+  assert.equal((await boot({ syncFn: read })).delivered_waits, null, "the card as it is after the sync is what counts")
 
-  write("fit-seal", "Fit it.", "2026-11-02", "pause_reason: After #12.\n", "desks/sam/tools")
-  const late = await boot({ landedFn: async ({ links }) => ({ landed: new Map(), pending: [`late: ${links.length}`] }) })
-  assert.ok(late.pending.some((line) => line.startsWith("late: ")))
+  let asked = []
+  const landedFn = async ({ links }) => { asked = links.map(({ number }) => number); return { landed: new Map(), pending: ["late"] } }
+  write("paused-by-url", "Fit it.", "2026-11-02", "pause_reason:\n  blocker:\n    url: https://github.com/acme/widgets/issues/21\n")
+  write("paused-by-id", "Fit it.", "2026-11-02", "pause_reason:\n  blocker:\n    id: acme/widgets#22\n", "desks/sam/tools")
+  assert.ok((await boot({ landedFn })).pending.includes("late"))
+  assert.deepEqual(asked.sort(), [12, 14, 21, 22, 51])
   const broken = await boot({ landedFn: async () => { throw new Error("gh gone") } })
   assert.ok(broken.degraded.includes("delivered_waits: gh gone"))
+  const hung = await boot({ now: (() => { let at = 0; return () => (at += 10_000) })(), landedFn: () => new Promise(() => {}) })
+  assert.ok(hung.pending.some((line) => line.includes("GitHub was slow to answer")))
+})
+
+test("a slow GitHub adds only a short wait to session start", () => {
+  assert.equal(landedLastWait(1000), 5500)
+  assert.equal(landedLastWait(6900), 0)
+  assert.equal(landedLastWait(7000), 4000)
 })

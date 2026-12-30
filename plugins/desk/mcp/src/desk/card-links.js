@@ -4,7 +4,7 @@ import { nextStepText, withoutFences } from "./card-text.js"
 
 // A URL, `owner/repo#12`, or a bare `#12` (two digits or more, so "#1 priority" is not one), read as a full link with that number on the same card, else as the card's only repository's.
 const LINK = /(?:https:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/(?:pull|issues)\/|(?<![\w./-])([\w-]+)\/([\w.-]+)#)(\d+)|(?<![\w./#&-])#(\d{2,})\b/giu
-const REPO = /^(?:https:\/\/(?:www\.)?github\.com\/)?([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/iu
+const REPO = /^(?:https:\/\/(?:www\.)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:\/])?([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/iu
 // A dated entry says what was true that day, so what happened since does not make it wrong.
 const DATED = /^\s*[-*]\s+\**\d{4}-\d\d-\d\d\b/u
 
@@ -23,7 +23,7 @@ function currentText(content) {
 
 const cardRepos = (repos) => new Map((Array.isArray(repos) ? repos : []).map((repo) => REPO.exec(repo?.url ?? repo?.name ?? "")).filter(Boolean).map(([, owner, name]) => [`${owner}/${name}`.toLowerCase(), { owner, name }]))
 
-/** Every distinct pull request and issue the card's current words name, in order, as `{ links: [{ owner, name, number }], unnamed: ["#12"] }`; `unnamed` are bare numbers on a card without exactly one GitHub repository. For a part of a card, `whole` is all of it. */
+/** Every distinct pull request and issue the card's current words name, in order, as `{ links: [{ owner, name, number }], unnamed: ["#12"] }`; `unnamed` are bare numbers on a card without exactly one GitHub repository. For a part of a card, `whole` is all of it, so a number it links in full elsewhere is known; the card's own repository comes first. */
 export function linksIn(content, repos, whole = content) {
   const known = cardRepos(repos)
   const links = new Map()
@@ -37,10 +37,14 @@ export function linksIn(content, repos, whole = content) {
     else bares.add(Number(bare))
   }
   // A number the card also links in full is that link, not one in the card's own repository.
-  const linked = new Map([...currentText(whole).matchAll(LINK)].filter(([, , , , , , bare]) => bare === undefined).map(([, urlOwner, urlName, owner = urlOwner, name = urlName, number]) => [Number(number), { owner, name }]))
+  const linked = new Map()
+  for (const [, urlOwner, urlName, owner = urlOwner, name = urlName, number, bare] of currentText(whole).matchAll(LINK)) {
+    if (bare === undefined) linked.set(Number(number), [...(linked.get(Number(number)) ?? []), { owner, name }])
+  }
   const unnamed = []
   for (const number of bares) {
-    if (linked.has(number)) add(linked.get(number).owner, linked.get(number).name, number)
+    const own = linked.get(number)?.find(({ owner, name }) => known.has(`${owner}/${name}`.toLowerCase())) ?? linked.get(number)?.[0]
+    if (own !== undefined) add(own.owner, own.name, number)
     else if (known.size === 1) for (const { owner, name } of known.values()) add(owner, name, number)
     else unnamed.push(`#${number}`)
   }

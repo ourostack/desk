@@ -3,7 +3,8 @@
 //
 // Only facts are listed: when the issue closed, and by what or after which merged pull requests. Whether that meets the card's conditions is for
 // the worker to read, so nothing here changes a card. An issue closed with no merged change behind it isn't listed: that shows no delivery.
-// Left to the reply that opens the card (../tools/settled-links.js): a bare number on a card with several repositories, and a wait on a pull request alone.
+// Out of reach here: a wait on a pull request alone and a bare number on a card without exactly one GitHub repository (the reply that opens the
+// card, ../tools/settled-links.js, covers both), a merge over an hour after a close by hand, and mentions before the newest 50.
 
 import { blockerOf, stepsOf } from "./active-tasks.js"
 import { linksIn } from "./card-links.js"
@@ -12,30 +13,40 @@ import { nextStepText } from "./card-text.js"
 const SHOWN = 10
 const CHANGES_SHOWN = 3
 const ISSUES_AT_ONCE = 100
-// On a busy machine `gh` alone takes seconds to start, and that is where several workers share a desk.
-const BUDGET_MS = 15_000
+// On a busy machine `gh` alone takes seconds to start, and that is where several workers share a desk. Boot itself waits no longer than it says there.
+const BUDGET_MS = 30_000
 // Somebody closing an issue by hand can be a little ahead of the merge.
 const CLOSED_EARLY_MS = 60 * 60_000
 
-export const DELIVERED_FIX = "These issues closed after the cards were written, so what a card waits for may be done. After what the operator asked for, take each card that is yours: read the changes below and the issue's last comments against the card's own conditions. A pull request that only mentions the issue may have delivered nothing. Then use task_update: end only the wait that was met, keep every condition that wasn't, and say in `next_step` or a `note` what you read, with the pull request's number, which takes the card off this list. Finish the card only when all its conditions are met. A closed issue doesn't show that a checkout or other copy the card names is safe to remove. If another open session has the card, message it instead."
+export const DELIVERED_FIX = "What these cards wait for may be done. After what the operator asked for, take each card you or an earlier session of yours worked on, and any that no open session has: read the changes below and the issue's last comments against the card's own conditions. A pull request that only mentions the issue may have delivered nothing. Then use task_update: end only the wait that was met, keep every condition that wasn't, and name each change listed for the card in a `note`, with what it did for the task. That takes the card off this list. Finish the card only when all its conditions are met. A closed issue doesn't show that a checkout or other copy the card names is safe to remove. If another open session has the card, message it instead."
 
 const keyOf = ({ owner, name, number }) => `${owner}/${name}#${number}`.toLowerCase()
 
-// What stands above the card's first section, and a section that says what the task is, name the issues the task is for.
-const PURPOSE = /^##\s+(?:outcome|goal|task|issue|request|scope)\b/iu
+// What stands above the card's first section, and a section that says what the task is, name the issues the task is for. A sentence that sets
+// another issue apart doesn't.
+const PURPOSE = /^#{1,6}\s+(?:outcome|goal|summary|task|issue|request|scope)\b/iu
+const ASIDE = /\b(?:unlike|out of scope|see also|similar to|compared? (?:to|with)|not part of)\b/iu
+const NEXT_STEP = /^\*\*Next step:\*\*.*(?:\n(?![ \t]*(?:\n|#|[-*+]\s|\*\*[^*\n]+:\*\*)).+)*/mu
+const sentences = (text) => text.split(/(?<=[.;!?])\s+|\n/u)
 function purpose(body) {
-  const [first, ...sections] = body.replace(/^\*\*Next step:\*\*(?:.+\n?)*/mu, "").split(/^(?=##\s)/mu)
-  return [first, ...sections.filter((section) => PURPOSE.test(section))].join("\n")
+  const sections = body.replace(NEXT_STEP, "").trim().split(/^(?=#{1,6}\s)/mu)
+  return sections.filter((section, index) => PURPOSE.test(section) || (index === 0 && !/^##/u.test(section))).flatMap(sentences).filter((sentence) => !ASIDE.test(sentence))
 }
 
+// "Not blocked on #12, but waiting for #15" waits on #15 only.
 const WAITING = /\b(?:after|once|until|when|waits?|waiting|awaiting|blocked|pending|depends on)\b/iu
-const NOT_WAITING = /\b(?:no longer|not|stopped) (?:waiting|blocked|pending)\b/iu
-const waitingSentences = (text) => text.split(/(?<=[.;!?])\s+/u).filter((sentence) => WAITING.test(sentence) && !NOT_WAITING.test(sentence))
+const NOT_WAITING = /\b(?:no longer|not|never|stopped|don['’]t|needn['’]t)\s+(?:need to\s+)?(?:wait|waiting|blocked|pending)\b[^,;]*/giu
+// The next step's waiting sentences, and the list under one that ends in a colon.
+function waitingSentences(body) {
+  const step = nextStepText(body) ?? ""
+  const list = step.endsWith(":") ? /^(?:[ \t]*\n)?((?:[ \t]*(?:[-*+]|\d+[.)])\s.*\n?)+)/u.exec(body.slice(body.search(NEXT_STEP)).replace(NEXT_STEP, "").replace(/^\n/u, ""))?.[1] ?? "" : ""
+  return sentences(`${step} ${list.replace(/\s*\n\s*/gu, " ")}`).map((sentence) => sentence.replace(NOT_WAITING, "")).filter((sentence) => WAITING.test(sentence))
+}
 
 /** The issues or pull requests an open card is for or waits on, as links: those that say what the task is, then those in its blocker, its pause reason, its blocked steps and its next step's waits. */
 export function waitedLinks({ body, repos, pause = "" }) {
   const reasons = (stepsOf(body).steps?.blocked ?? []).map(({ reason }) => reason)
-  const waits = [purpose(body), blockerOf(body) ?? "", pause, ...reasons, ...waitingSentences(nextStepText(body) ?? "")]
+  const waits = [...purpose(body), blockerOf(body) ?? "", pause, ...reasons, ...waitingSentences(body)]
   return [...new Map(waits.flatMap((text) => linksIn(text, repos, body).links).map((link) => [keyOf(link), link])).values()]
 }
 
@@ -43,7 +54,7 @@ export function waitedLinks({ body, repos, pause = "" }) {
 async function ask(links, fields, runner, timeoutMs) {
   const query = links.map(({ owner, name, number }, index) => `l${index}: repository(owner: "${owner}", name: "${name}") { issueOrPullRequest(number: ${number}) { ...F } }`)
   try {
-    const { data, errors = [] } = JSON.parse((await runner(["api", "graphql", "--hostname", "github.com", "-f", `query=query { ${query.join(" ")} } ${fields}`], { timeoutMs })).stdout)
+    const { data, errors = [] } = JSON.parse((await runner(["api", "graphql", "--hostname", "github.com", "-f", `query=query { ${query.join(" ")} } ${fields}`], { timeoutMs, background: true })).stdout)
     return { answers: links.map((link, index) => ({ link, issue: data[`l${index}`]?.issueOrPullRequest ?? {} })), missed: errors.some(({ type }) => type !== "NOT_FOUND") }
   } catch {
     return { answers: [], missed: true }
@@ -94,26 +105,29 @@ export async function landedIssues({ links, runner, budgetMs = BUDGET_MS, now = 
   }
 }
 
-// Whether the card names the change, by link, `owner/repo#12`, commit or bare number.
-function names(body, change) {
+// Whether the card's text names the change, by link, `owner/repo#12` or commit, or by bare number when it is in the issue's own repository.
+function names(text, change, issueRepo) {
   const [repo, number] = change.split("#")
-  if (number === undefined) return body.includes(change.split("@")[1])
-  return new RegExp(`(?:(?<![\\w./-])|(?<![\\w./-])${repo.replaceAll(".", "\\.")})#${number}\\b|github\\.com/${repo.replaceAll(".", "\\.")}/pull/${number}\\b`, "iu").test(body)
+  if (number === undefined) return text.includes(change.split("@")[1])
+  const name = repo.replaceAll(".", "\\.")
+  const forms = [String.raw`(?<![\w./-])${name}#${number}\b`, String.raw`github\.com/${name}/pull/${number}\b`, ...(repo.toLowerCase() === issueRepo.toLowerCase() ? [String.raw`(?<![\w./-])#${number}\b`] : [])]
+  return new RegExp(forms.join("|"), "iu").test(text)
 }
 
 /**
  * `{ count, issues: [{ card, issue, closed, closed_by | named_by }], fix }` for the open cards (`[{ card, created, updated, body, repos, pause }]`) with
  * an issue that closed after they were written, those untouched longest first, or null. A card is done with an issue once it has been updated since and
- * names one of the changes. Naming alone isn't enough, because a card can name the pull request it waits for.
+ * names every change shown for it, outside the words that say it waits: a card can name the pull request it waits for.
  */
 export function deliveredWaits(cards, landed) {
   const issues = []
   for (const entry of [...cards].sort((a, b) => a.updated - b.updated)) {
+    const read = waitingSentences(entry.body).reduce((text, sentence) => text.replace(sentence, ""), entry.body.replace(/\s+/gu, " "))
     for (const link of waitedLinks(entry)) {
       const { closed, ...by } = landed.get(keyOf(link)) ?? {}
       const changes = Object.values(by).flat()
       const at = Date.parse(closed)
-      if (changes.length === 0 || at < entry.created || (entry.updated >= at && changes.some((change) => names(entry.body, change)))) continue
+      if (changes.length === 0 || at < entry.created || (entry.updated >= at && changes.slice(0, CHANGES_SHOWN).every((change) => names(read, change, `${link.owner}/${link.name}`)))) continue
       issues.push({ card: entry.card, issue: `${link.owner}/${link.name}#${link.number}`, closed: `${closed.slice(0, 16)}Z`, ...by })
     }
   }
@@ -125,6 +139,6 @@ export function deliveredLines(waits, only = null) {
   const issues = (waits?.issues ?? []).filter(({ card }) => only === null || card === only)
   if (issues.length === 0) return []
   const listed = (changes) => `${changes.slice(0, CHANGES_SHOWN).join(", ")}${changes.length > CHANGES_SHOWN ? ` and ${changes.length - CHANGES_SHOWN} older` : ""}`
-  const line = ({ card, issue, closed, closed_by: closers, named_by: namers }) => `- ${card}: ${issue} closed ${closed}${closers ? ` by ${listed(closers)}` : ` by hand. Merged pull requests that mention it: ${listed(namers)}`}`
-  return ["", `Cards with an issue that has closed since (${only === null ? waits.count : 1}): ${waits.fix}`, ...issues.slice(0, SHOWN).map(line), ...(issues.length > SHOWN ? [`- and ${issues.length - SHOWN} more, listed as these are dealt with`] : [])]
+  const line = ({ card, issue, closed, closed_by: closers, named_by: namers }) => `- ${card}: ${issue} closed ${closed}${closers ? ` by ${listed(closers)}` : `. Merged pull requests that mention it: ${listed(namers)}`}`
+  return ["", `Cards whose issue closed after they were written (${only === null ? waits.count : 1}): ${waits.fix}`, ...issues.slice(0, SHOWN).map(line), ...(issues.length > SHOWN ? [`- and ${issues.length - SHOWN} more, listed as these are dealt with`] : [])]
 }
