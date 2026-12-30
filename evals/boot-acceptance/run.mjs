@@ -19,7 +19,7 @@
 //
 // See README.md for the isolation verification this relies on.
 
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, realpathSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import * as path from "node:path"
@@ -28,7 +28,7 @@ import * as process from "node:process"
 import { cleanupRunDir, materializeFixture, breakOriginForFailure, addMissingCloneTask, materializeGreenhouseClone, createIsolatedHome, claudeCredentialsLink, buildPluginDir, sourcePaths, freshTempDir, REAL_HOME } from "./lib.mjs"
 import { SCENARIOS, CRITIQUE_PROMPT, findScenario } from "./scenarios.mjs"
 import { discountCancelledStart, gateReport, readCopilotSessionEvents, reduceCopilotEvents } from "./gates.mjs"
-import { buildChildEnv, countTokenLeaks, findRealGh, installGhShim, redactSecrets, writeGitConfig } from "./safety.mjs"
+import { buildChildEnv, countTokenLeaks, findRealGh, ghGuardProblem, installGhShim, redactSecrets, writeGitConfig } from "./safety.mjs"
 import { COPILOT_DEFAULT_MODEL, COPILOT_TOKEN_VAR, GH_TOKEN_WARNING, META_TOOLS, authFailureProblem, compactCopilotTranscript, copilotFlags, copilotResumeArgs, findCopilotBinary, installCopilotPlugins, installedBootScript, notApplicableFor, parseCopilotTranscript, resolveCopilotAuth, shareCopilotPackageCache, writeCopilotProfile } from "./copilot.mjs"
 
 export const HOSTS = ["claude", "copilot"]
@@ -259,12 +259,25 @@ export function scoreRun(scenario, ctx, host = "claude") {
   return { ...result, notes: [...result.notes, ...notApplicable.map((item) => `N/A on ${host}: ${item}`)], notApplicable }
 }
 
-/** One foreground call of the host's CLI. On timeout the whole process group is killed, so no child outlives the run. */
+/** One foreground call of the host's CLI. */
 function runHost(binary) {
   return (call) => runBinary({ binary, ...call })
 }
 
-function runBinary({ binary, args, cwd, env, timeoutMs }) {
+/** Ends `child` and what it started. Windows has no process groups, so `taskkill` follows the tree there, and closing the pipes keeps a process that left the tree from holding the call open. */
+function killTree(child) {
+  if (process.platform !== "win32") {
+    try { process.kill(-child.pid, "SIGKILL") } catch { /* already gone */ }
+    return
+  }
+  const taskkill = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe")
+  if (spawnSync(taskkill, ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }).status !== 0) child.kill()
+  child.stdout.destroy()
+  child.stderr.destroy()
+}
+
+/** Runs `binary` for at most `timeoutMs`, then ends it and what it started. */
+export function runBinary({ binary, args, cwd, env, timeoutMs }) {
   return new Promise((resolve) => {
     const child = spawn(binary, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] })
     let stdout = ""
@@ -274,12 +287,12 @@ function runBinary({ binary, args, cwd, env, timeoutMs }) {
     child.stderr.on("data", (d) => { stderr += d })
     const timer = setTimeout(() => {
       timedOut = true
-      try { process.kill(-child.pid, "SIGKILL") } catch { /* already gone */ }
+      killTree(child)
     }, timeoutMs)
     child.on("error", (error) => { clearTimeout(timer); resolve({ status: null, signal: null, stdout, stderr: `${stderr}${error.message}`, timedOut }) })
     child.on("close", (status, signal) => {
       clearTimeout(timer)
-      // A group member may have outlived the leader.
+      // A group member may have outlived the leader. Windows has no groups, so this finds none there.
       try { process.kill(-child.pid, "SIGKILL") } catch { /* none left */ }
       resolve({ status, signal, stdout, stderr, timedOut })
     })
@@ -485,6 +498,8 @@ async function main() {
     console.log("nothing was run")
     return
   }
+  const unguarded = ghGuardProblem(process.env.PATH)
+  if (unguarded !== null) throw new Error(unguarded)
   // The Copilot credential is resolved once, here, held in memory and handed to each run's child environment only (see copilot.mjs `resolveCopilotAuth`).
   let auth = null
   if (args.host === "copilot") {

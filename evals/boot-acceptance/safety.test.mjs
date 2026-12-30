@@ -8,7 +8,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { test } from "node:test"
 
-import { buildChildEnv, classifyGh, findRealGh, ghWriteAttempts, installGhShim, writeGitConfig } from "./safety.mjs"
+import { buildChildEnv, classifyGh, findRealGh, ghGuardProblem, ghWriteAttempts, installGhShim, writeGitConfig } from "./safety.mjs"
 import { parseArgs, realpathThroughExisting } from "./run.mjs"
 
 const allowed = (...args) => classifyGh(args).allowed
@@ -32,6 +32,27 @@ test("transcript check finds gh writes in shell command lines, including a real 
   assert.deepEqual(ghWriteAttempts(["gh pr list && gh auth status", "cd x; gh pr create --fill", "echo hi | gh api x -f a=b"]).length, 2)
   assert.equal(ghWriteAttempts(["/opt/homebrew/bin/gh pr list"]).length, 1)
   assert.deepEqual(ghWriteAttempts(["ghost pr create", "git status"]), [])
+})
+
+test("transcript check finds gh.exe, bare or by a Windows path", () => {
+  for (const command of ["gh.exe pr create --fill", String.raw`& "C:\Program Files\GitHub CLI\gh.exe" pr list`, String.raw`C:\tools\gh pr list`, "/c/Program\\ Files/GitHub\\ CLI/gh.exe pr list"]) {
+    assert.ok(ghWriteAttempts([command]).length > 0, command)
+  }
+  assert.deepEqual(ghWriteAttempts(["gh.exe pr list", String.raw`type C:\tools\gh.exe.txt`, String.raw`dir C:\ghost`]), [])
+})
+
+test("on Windows no agent may start while a real gh is on PATH", () => {
+  const { dir, done } = scratch()
+  try {
+    const empty = path.join(dir, "empty")
+    const tools = path.join(dir, "tools")
+    mkdirSync(empty)
+    mkdirSync(tools)
+    assert.equal(ghGuardProblem(`${empty};${tools}`, "win32"), null)
+    writeFileSync(path.join(tools, "gh.exe"), "")
+    assert.ok(ghGuardProblem(`${empty};"${tools}"`, "win32").includes(path.join(tools, "gh.exe")))
+    assert.equal(ghGuardProblem(tools, "linux"), null)
+  } finally { done() }
 })
 
 function scratch() {

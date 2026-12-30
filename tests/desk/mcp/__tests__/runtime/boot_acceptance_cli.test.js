@@ -1,14 +1,19 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
+import { runBinary } from "../../../../../evals/boot-acceptance/run.mjs"
 import { mkTempRoot } from "../_temp_roots.js"
 
 const root = fileURLToPath(new URL("../../../../../", import.meta.url))
 const cli = path.join(root, "evals", "boot-acceptance", "run.mjs")
 const guard = path.join(root, "tests", "desk", "mcp", "__tests__", "_offline_agent_preload.cjs")
+
+const windows = process.platform === "win32"
+// The CLI refuses to start an agent on Windows while a real gh is on PATH, and GitHub's machines have one.
+const PATH = windows ? process.env.PATH.split(";").filter((dir) => !existsSync(path.join(dir.replaceAll('"', ""), "gh.exe"))).join(";") : process.env.PATH
 
 test("boot acceptance CLI reaches say-hi with an offline agent, and cleans up without touching the shared cache", async () => {
   const temp = await mkTempRoot("boot acceptance ")
@@ -18,7 +23,7 @@ test("boot acceptance CLI reaches say-hi with an offline agent, and cleans up wi
   mkdirSync(home)
   writeFileSync(config, "")
   const env = {
-    PATH: process.env.PATH,
+    PATH,
     HOME: home,
     USERPROFILE: home,
     SystemRoot: process.env.SystemRoot,
@@ -46,4 +51,28 @@ test("boot acceptance CLI reaches say-hi with an offline agent, and cleans up wi
   assert.equal(summary.total_cost_usd, 0)
   assert.equal(readFileSync(path.join(out, ".shared-runtime-cache", "offline-agent.log"), "utf8"), "You have watering-schedule-api in progress.\nOffline critique.\n")
   assert.deepEqual(readdirSync(temp).filter((name) => name.startsWith("boot-acceptance-")), [], result.stderr)
+
+  if (windows) {
+    const tools = path.join(temp, "tools")
+    mkdirSync(tools)
+    writeFileSync(path.join(tools, "gh.exe"), "")
+    const refused = spawnSync(process.execPath, ["--require", guard, cli, "--out-dir", "refused", "--scenario", "say-hi", "--runs", "1"], {
+      cwd: temp, env: { ...env, PATH: `${PATH};${tools}` }, encoding: "utf8", timeout: 120000,
+    })
+    assert.equal(refused.status, 1, `${refused.stdout}\n${refused.stderr}`)
+    assert.ok(refused.stderr.includes(path.join(tools, "gh.exe")), refused.stderr)
+    assert.deepEqual(readdirSync(path.join(temp, "refused")), [])
+  }
+})
+
+test("a boot acceptance agent that hangs ends at its time limit, with what it started", async () => {
+  const child = "setInterval(() => {}, 1000)"
+  const agent = `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: "inherit" }); console.log(c.pid); setInterval(() => {}, 1000)`
+  const result = await runBinary({ binary: process.execPath, args: ["-e", agent], cwd: root, env: process.env, timeoutMs: 5000 })
+  assert.equal(result.timedOut, true)
+  const pid = Number(result.stdout.trim())
+  assert.ok(pid > 0, `${result.stdout}\n${result.stderr}`)
+  const alive = () => { try { process.kill(pid, 0); return true } catch { return false } }
+  for (let i = 0; i < 100 && alive(); i += 1) await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(alive(), false)
 })
