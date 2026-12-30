@@ -2468,6 +2468,27 @@ const by = (author_association, post) => ({ ...post, author_association, user: {
 const savedClaim = (id, when) => ({ ...claim(id, `Ready for review: ${work}`, when), created_at: when })
 const hoursOn = hours => new Date(Date.parse(T(0)) + hours * HOUR).toISOString().replace(".000Z", "Z")
 
+for (const claimAs of [undefined, owner.claimAs]) {
+  for (const batched of [false, true]) {
+    test(`unchanged released work returns on an ordinary poll (${claimAs ?? "unnamed"}, ${batched ? "with news" : "alone"})`, async () => {
+      const released = { ...issue(7, T(2)), state: "open", labels: [], assignees: [], comments: 2 }
+      const comments = [claimPost(71, owner.claimAs, T(0)), releasePost(72, owner.claimAs, T(2))]
+      const w = await world([released], { drain: { ...DRAIN, claimAs } })
+      w.comments = async (_repo, number) => number === 7 ? comments : []
+      w.api.get = async () => ({ body: released })
+      w.api.claimChecks = async () => new Map()
+      assert.deepEqual((await w.poll()).wakes, [], "seed the release without treating its own comment as news")
+      const news = { ...issue(8, T(3)), state: "open", labels: [], assignees: [], comments: 0 }
+      w.api.changedIssues = async () => batched ? { issues: [news] } : { notModified: true }
+      const out = await w.poll(NOW + 60_000)
+      assert.equal(out.wakes.length, 1, "an unchanged release is work without a new GitHub revision")
+      assert.deepEqual(out.wakes[0].events.map(event => [event.number, event.why]), batched ? [[8, "new issue"], [7, "released"]] : [[7, "released"]])
+      assert.match(out.wakes[0].message, /#7 Issue 7 \(released\)/u)
+      assert.equal(out.wakes[0].events.filter(event => event.number === 7).length, 1)
+    })
+  }
+}
+
 for (const [name, comments, id] of [
   ["its renewed claim keeps the record of its finished work", [savedClaim(1, hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(3))], 1],
   ["a claim made after a peer let go is its own", [claimPost(1, "peer", hoursOn(0)), releasePost(2, "peer", hoursOn(0.1)), claimPost(3, owner.claimAs, hoursOn(0.2))], 3],
