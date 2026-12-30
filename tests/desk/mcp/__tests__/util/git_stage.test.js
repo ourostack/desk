@@ -1029,8 +1029,9 @@ test("a commit is refused, blaming nobody, when Git can't say what an older or a
     const root = await stagedChange()
     const head = headOf632(root)
     const entries = indexEntries(root, ["a.txt"], spawnSync)
-    git(root, ["commit", "-q", "--allow-empty", "-m", "elsewhere"])
-    const now = headOf632(root)
+    // An empty commit, made without the staged change.
+    const now = git(root, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "elsewhere"]).trim()
+    git(root, ["update-ref", "HEAD", now])
     // The older commit is read first to see what there is to commit, so only its read after the newer one's fails.
     let compared = false
     const spawn = (command, args, options) => {
