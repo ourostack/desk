@@ -278,10 +278,12 @@ A hosted run uses `main`'s runner. To repeat a comparison under the runner it wa
 ```
 gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
   -f ref=<commit A> -f second_ref=<commit B> -f suites="evals/<suite>.json" -f rounds=8 \
-  -f runner_commit=<commit on main> -f case_timeout_seconds=runner -f suite_timeout_seconds=1800
+  -f runner_commit=<commit on main> -f suites_from=candidate \
+  -f case_timeout_seconds=runner -f suite_timeout_seconds=1800
 ```
 
 - `runner_commit` takes a full or short SHA of a commit already on `main`, because the runner is started beside the model login. Any other commit stops the run before a model starts. So does a runner older than `--one-attempt` (`7a83665b4`).
+- Take the suites from the versions you compare (`suites_from=candidate`). With `main`'s suites, an older runner checks every suite in today's `evals/`, and refuses to start when one uses something added since.
 - Only the runner changes. `main` still means today's `main` in `plugins_from` and `suites_from`, and the Copilot CLI, the isolation setup and the transcript encryption are today's.
 - `case_timeout_seconds=runner` gives the agent and the judge the runner's own separate limits, with or without `runner_commit`. The log prints them.
 - An earlier runner can stop where today's goes on. Before #4367, a judge's reply that can't be read ended a two-version series.
