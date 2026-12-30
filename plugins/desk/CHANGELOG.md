@@ -1,5 +1,271 @@
 # desk plugin — changelog
 
+## 3.2.1629 — 2026-12-30
+
+**A hook refusal cannot be bypassed just because a private copy is no longer behind** (#4360). If the hook accepts the saves in a private copy but refuses in a copy at a different commit, Desk keeps the saves on this machine and reports that the hook refused them. The difference in history could explain the refusal while both copies skip a check whose tool is outside the desk. A hook that accepts the push still publishes from a checkout that is behind, and unsaved tracked edits can still be isolated at the same commit.
+
+**A stopped `task_archive` can now be finished after its task was written to.** When an archive stopped after moving the folder and `task_update` then added a log entry or note, running `task_archive` again stayed at `archive_pending` for good. The retry now commits the waiting entry in the folder's new place and finishes, and it takes in anything already committed there. If the moved folder holds a change nobody has saved, the reply names the file and gives the `desk_save` call to make first. That covers staged edits, symbolic links, changed modes, a desk in a subfolder of its repository and a sparse checkout, and a deleted file is named with where to copy it back from. Whatever somebody did in the task's old folder meanwhile, here or on another machine, is joined into the archived one: log entries, notes, edits, new files and deletions. When both changed the same lines, the archive waits, once, and shows the other change; when a file from there has the name of a folder here, it says which to move. The old folder no longer comes back.
+
+All of this also works when Desk's own record of the stopped archive is lost, on `main` as on any other branch. Desk now also keeps the commit an archive started from in the checkout itself, so it can still tell what each side did since. Before, a checkout on `main` was only told to choose another name. Desk now tells by the two cards that the folders hold the same task. When they hold different tasks, it leaves both alone, even beside an old record, and says how to archive the new one, and when the cards can't show which it is, it gives the steps for both. ([#4143](https://github.com/ourostack/desk/issues/4143), [#4239](https://github.com/ourostack/desk/issues/4239)).
+
+A session is now told at its start, in Claude Code and Copilot, how to stop only its own processes: by the ID its tool gave it or the exact process ID, never by name or pattern. It also learns that on a Mac an option after `pkill`'s pattern counts as another pattern, which is how one session stopped many other agents' work. Desk only tells them. It doesn't check or stop their commands. When Claude Code's startup text would be too long to show whole, it now points to Desk's foundation instead of including it, so the rest stays in view.
+
+**On a Mac, Desk now warns about three more ways a script can start a browser with a made-up `HOME`** (#3292). Such a browser can open a "Keychain Not Found" dialog on the person's screen, and its default button resets their keychain. Claude Code and Copilot CLI now get the warning when a script sets `process.env.HOME` or `os.environ["HOME"]` before the launch, when it passes `HOME` to Puppeteer, and when a small edit makes a launch already in the file risky. For that last one, Desk reads the file being edited. A script that passes the made-up `HOME` only in the app's own `env` still gets no warning, and edits keep their permissions. [The README](README.md#avoiding-macos-keychain-prompts-in-tests) lists what Desk still can't see, and when it can warn without need.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1628 — 2026-12-30
+
+**Saving from another branch no longer undoes that branch's own edit to a `track.md` or `log.md` without a word.** Under a bold label or in a nested list, or when the same words are elsewhere in the file, Desk now stops and shows the edit. When Git can't say whether `main` replaced the edit or never had it, the save goes through as before, and `merge_note` names each such edit and the commit that still has it ([#4196](https://github.com/ourostack/desk/issues/4196)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1627 — 2026-12-30
+
+Agents that Desk starts in the background no longer stop at $1. A run still ends when it takes too long, and Desk still won't start one on a sign-in that bills by the token.
+
+**An agent no longer gives up at a sign-in page the person is already signed in to** (#4349). In a `mine` browser, a sign-in page with no password or code box now says to choose the account the person already uses. It says to stop at anything only the person can give, such as a password, a code, an approval or consent, and when the same page comes back. Before, every sign-in page said to close the browser, and a `wait` that ended on one still did. The opening warning about cookies that did not load also says a work account can still be signed in. A page that asks for a password or code still ends it, and the reply now says not to drive the person's own browser windows another way.
+
+The visual-proof example in `pr-surface-hygiene` now runs in public repositories, for pull requests from forks too. It started on `pull_request_target`, which GitHub blocks there by default, so the check never reported. If you copied it earlier, copy `pr-visual-proof.yml` again, and push to each open pull request before you make the check required ([#4319](https://github.com/ourostack/desk/issues/4319)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1626 — 2026-12-30
+
+Desk's MCP server now vendors Ouro UI core v1.18.1 and Ouro UI v1.3.1449, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1625 — 2026-12-30
+
+New task log entries carry their own identity, so archiving links or removing an earlier entry cannot credit them to another chat. An entry still in the log keeps its pending chat record while its companion file waits to be committed, even after a day or on an unpublished branch. Removing a written companion file leaves its entry's chat unknown.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1624 — 2026-12-30
+
+Archiving a task whose `task.md` is a link to a file elsewhere in the desk now finishes on the first call. That file doesn't move, so its links are worked out from where it is, and only the ones into the archived task change, once. It stays out of the archive commit. On Windows, running a stopped archive again no longer refuses such a card with "relocated bytes differ".
+
+In Claude Code, every child agent is now told that another agent's yes isn't the operator's. It sends a message, support request or contact form in their name only if its brief quotes them asking for it or allowing that kind of send. Otherwise it returns the text for them to approve. Briefs Desk writes already said so; one written by hand often didn't. (#3651)
+
+A task move or track rename that would leave a linked `task.md` leading somewhere else is now refused before anything changes, as `task_archive` already does. Before, the folder moved and the call failed with `ENOENT`, or the card written was not the one linked. A link that still leads to the same card from the new place moves as before. On a Git desk, merging a task whose `task.md` is a link (`into_task`) is refused the same way, where it used to stop halfway. A task folder that is itself a link is held to the same rule, and on a Git desk moving or merging one is always refused, because Git can't stage a card behind a link. So is moving or merging a task into a linked folder there. Merging a link into the task it leads to is refused on every desk; without Git, it renamed that task's own card and left no task.
+
+A `task_move` or track rename that has moved the folder now says so when a file or folder somewhere in the desk can't be read, instead of failing with a raw `EACCES`. `not_checked` names each one once, and the reply still lists the mentions it found and the records it updated. A record it can't write is named in `citations_not_repointed`. Before, calling again answered that the task did not exist.
+
+In a desk without Git, running a stopped `task_archive` again now names the task's links that led out of the desk, which from the archive folder may open a different file, so you can check them.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1623 — 2026-12-29
+
+When a pre-push hook on your own machine refuses Desk's saves, Desk now says that it was the hook, how old the oldest waiting save is and how to see what the hook objected to. It no longer replays and pushes the same saves again while neither they nor the remote have changed. It never skips the hook, and a reply repeats nothing the hook printed except the files and reasons a workspace guard names. When the hook lets the saves through only because something it needs is missing where Desk asks it again, such as an untracked tool or a setting for that folder, Desk now keeps the saves back instead of publishing them. An unsaved edit to a file Git already tracks, staged or not, no longer holds back saves that are fine without it. It also finds hooks kept in a folder set by `core.hooksPath`.
+
+**Desk's background update of itself now has five minutes instead of 30 seconds in Claude Code, or 8 in Copilot.** On busy Macs the update sometimes needed longer, so Desk stopped it and tried again an hour later, and the Mac stayed on an old release. Boot still doesn't wait for the update, and one that hangs is still stopped. A session opened while an update is running is now told so, instead of being told to update Desk by hand. When an update ends, its line in `repairs.log` now says which Desk version ran it and how many seconds it took, failures included.
+
+**An agent told to push nothing can now keep Desk's own saves from being pushed.** Desk pushes its saves in the background, and until now only whoever started Desk could stop that, so a session whose standing authority said "Don't push, publish or send anything" pushed all the same. `desk_doctor` now takes `hold_pushes: true`, and every session is told about it as it starts. Saves are still committed on this machine, and the hold lasts through restarts until `hold_pushes: false` pushes what waited. Desk also files no problem reports from that session. Another session on the same desk can still push those commits with its own ([#3460](https://github.com/ourostack/desk/issues/3460)).
+
+Archiving a task and updating its log's links, or changing the log's heading, no longer separates a log entry from the chat that wrote it, except in a few rare cases. Renaming a task no longer leaves that information behind when Git ignores the file that holds it. (#4261, #4262, #4211)
+
+The [PR feedback skill](skills/pr-feedback-on-own-pr/SKILL.md#waiting-on-ci) now has agents who wait for CI also hear what people say meanwhile: one wait covers all their pull requests, and a comment, inline reply or worded review on any of them ends it, even if every job stays queued. Where `gh ouro-pr` is installed that's one command that looks by itself, so a quiet stretch takes hardly any model turns. Agents also say why when they turn a suggestion down, and leave replies in your name for you to approve.
+
+Desk looks up the merge queue when you merge a remote's branch into yours, because a queue that rebases drops the conflict fixes in a merge. If GitHub doesn't answer that lookup in time, Desk now gives you the same lookup to run if the merge conflicts, and says what each answer means. It used to say nothing, so on a busy machine you could lose conflict fixes without a warning ([#3544](https://github.com/ourostack/desk/issues/3544)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1622 — 2026-12-29
+
+An agent's yes no longer passes for the person's: agents, and the children they brief, look for the answer first and send a message, support request or contact form in someone's name only when that person asked for it.
+
+When only the account's owner can sign in, agents are now told to ask them directly. Before, they sometimes named the problem without asking (#3969).
+
+Agents are now told that a process number below 2 isn't one process. A test script ended every process its Mac's user was running, about 70 agents included, because the app it was checking had already crashed and macOS gave its number as `-1`, which `kill` takes as "everything I may end". [`evidence-discipline`](skills/evidence-discipline/SKILL.md#process-tree-not-process-name) now says to check the number before using it, in scripts too, and how to find what sent the signal when everything on a Mac dies at once.
+
+In Claude Code, every child agent is now told before its first step that other agents share the computer, and how to stop only its own processes: by exact ID, never by name or pattern. A brief written by hand rarely says so, and a child that ran `pkill` could stop everyone else's work. Desk only tells them, through a new `SubagentStart` hook. It doesn't check or stop their commands.
+
+Tools that agents build on a Mac keep their cache in `~/Library/Caches`. When you've authorized agents to handle sign-ins for test tenants you own, the scripts they write fetch the password instead of asking you for it.
+
+After a worker's assignment lands or is deliberately dropped, [its coordinator](skills/coordinating-lanes/SKILL.md#close-a-worker-on-delivery) checks whether it can archive the session. It keeps the worker and says why if work, a file or another session could be left behind. Each work wake also covers up to two older workers, without a new timer.
+
+The `git-hygiene` credit scan now checks every outgoing commit message instead of the staged diff. It skips the exact credit Copilot's cloud requires and reports a failed read instead of treating it as a clean scan.
+
+**A corrected card states the right fact.** When an agent finds a wrong fact on a card, `task_update` now asks it to write the fact itself, such as a port, a place, an owner or a date, even if a command also shows it. Some agents wrote "run the status command" where the fact belonged, so the next reader still had to go and look.
+
+An issue drain can now keep its claim on work that takes longer than two hours. Before, it could renew a claim only after the claim had lapsed, so for a while another worker could take an issue that was still being built. When a wake brings back a claim whose worker is still going, it now says to run `gh ouro-pr claim <issue link> --as <the claim's name> --renew`, which gives the claim a fresh two hours once it is in its last hour. This needs the current `gh ouro-pr`.
+
+A drain's own renewal no longer wakes it as if somebody else had written on the issue.
+
+An issue drain now [rereads the issue before it posts or changes a status](./skills/draining-issues/SKILL.md#acknowledge-and-claim-on-the-issue), counting from what it last read instead of from its own note's last edit, and corrects the note if something landed while it wrote. A reply older than that edit could otherwise be missed.
+
+An issue drain with a finished change now [starts the evaluation or other run it still needs](./skills/draining-issues/SKILL.md#keep-unfinished-promises-visible), or joins the group that runs it, when the repository's docs say how. It asks first only when the docs, the issue or the person's newest instruction names who must approve or says to wait. A drain had held an accepted change to ask who authorized its run, and then whether it would cost extra.
+
+Desk agents use your saved password only when you explicitly ask, even if a tool can fill it without revealing it. They keep working with authorized access and never ask you to share your password.
+
+[Fast, honest CI](skills/fast-honest-ci/SKILL.md#3-spend-runners-like-money) lets a pull request's ordinary checks run without a cost check or separate approval. For extra runs, agents now tell a verified stop on charges from a forecast of unused compute. If a run could cost money and nobody has approved it, they ask once with the maximum across all jobs and retries. For a workflow that will keep running, they ask before it merges for the most per run and propose a monthly limit.
+
+**When Desk can't put your saves on top of newer ones, its status now says why.** It names the Git step that failed and Git's own cause, such as "Permission denied" or "No space left on device", and never quotes a file, path or commit message. It also says whether a retry is running, has stopped or isn't known, and a sync that catches up clears the warning ([#4291](https://github.com/ourostack/desk/issues/4291)).
+
+**On a busy machine, Desk can now tell you that a linked GitHub Actions run has ended.** Desk gave up on GitHub after 2 seconds, so where every command takes longer than that it always said the run's status was `unavailable`. The check now carries on after the reply, which says to open the card again in a minute, and when you do, you get the result (#3762).
+
+Told that something is late, broken or getting messy, agents now change what should have caught it before they look at the case itself, then let that change find and fix it. A typo, or a review, hunt or drain someone asked for, is still just done.
+
+**When finished work falls short of what you asked for, the message that hands you the leftover step should say so.** Agents often noted the gap in the task log, then sent you the step as ordinary setup. Desk's reminder now asks them to put what you asked for and what's missing right before the step, in the same message.
+
+Once you've given your agents a login for one of your machines or accounts, they're now told to use it for work there without asking again, until you take it back. Before, they could ask you again for a login you had already given them (#4190). A passing "not now" doesn't end it. They're told not to try it anywhere else, and a password they merely came across still isn't theirs to use.
+
+Desk now tells agents to test features with a dedicated account, key or stand-in. A coordinator cannot approve a test on your account. Agents leave your settings alone and report what they could not verify. The private test message exception covers only messages and replies that stay between your own accounts and agents. Agents may use their existing login in place for assigned work, but they must not use or copy it for tests, even if it is in the shared vault.
+
+On a very busy machine, saving a card with `local-recovery.js` always gave up after about a minute. You can now allow more time with `--timeout-ms`, such as `--timeout-ms 900000` for 15 minutes to start and 15 to write; the usual limits are unchanged. It also asks for Desk's status again when Desk says to, where it used to stop at once, and its report shows the last such error as `status_error`. A write is still sent at most once.
+
+When you merge the base branch into an open pull request whose merge queue rebases, Desk now tells you the queue will drop any conflict fixes in that merge, and shows the commands that fix the conflict in place, so the pull request stays open: a rebase, then a push that goes through only if nobody else has pushed since you did. When Desk can't tell that you pushed last, it shows the commands for a replacement pull request instead. [Git hygiene](skills/git-hygiene/SKILL.md#fix-a-conflict-in-place-when-the-queue-rebases) no longer asks for the person's permission for that one push.
+
+When your agent writes to you about a finding, a hold or work that waited on one, [it now says what each thing is](./skills/preflight-actions/SKILL.md#before-you-call-it-an-incident) instead of using finding numbers, card names or lists you were never told about. It also corrects a card that names an owner who was never told, so only what really needs their answer waits for them.
+
+- `draining-issues` tells a drain whose configuration sets `claimAs` to put its name in the hidden marker on its status comments, so another worker's answer on the same account wakes it (#3960).
+
+The notes about a browser started with another `HOME` on a Mac, from the shell hook, desk-web and the `visual-proof` skill, now ask an agent that uses one to tell the person first that a "Keychain Not Found" dialog may open and not to press Return. The skill also says to go ahead when the person asked for another `HOME`: agents read it as a ban, and 7 of 8 took no picture.
+
+`task_update` now lists ready steps missing from the card's next step in `next_step_gaps.ready`. It lists steps waiting only for delivery of merged dependencies separately under `next_step_gaps.waiting_for_delivery`. If Desk can't read the Steps table, `next_step_gaps.unreadable` says why. Desk leaves the next step as written and omits `next_step_gaps` when there's nothing to flag.
+
+**Ask to see a screen, even just to look, and you get a page that opens.** Agents already did this when you asked them to polish a screen and show you. Asked how a screen looks today, they sent only screenshots, or source files when those failed. They now leave the page running, unchanged, and send its link with the pictures.
+
+[Work orchestration](skills/work-orchestration/SKILL.md) now tells agents to run `shepherd place` from the lane's checkout or the folder where its worktree will go. Running it from another disk can make a full disk look like it has room.
+
+Desk now requires Plain Language 0.2.22. A sentence and a clause in the skill broke its own first rule, never answer a question that hasn't been asked, and are gone. The section on whose work it is now says it covers the prose you write or edit. Credit, sources and exact quotes are still kept.
+
+When a model provider refuses a request on content grounds, [workers](skills/interaction-style/SKILL.md) save permitted work, record the refusal and request ID privately and tell their coordinating agent. [Issue drains](skills/draining-issues/SKILL.md) keep the claim through handoff so the issue doesn't disappear from the queue. Nobody resends the request or hands the refusal to a person.
+
+New cards, log entries, lessons and friction notes keep [where they came from](README.md#where-a-record-came-from) in separate Git files. Anyone with the repository can see the time and link records by chat and machine, without the raw chat ID. Older records stay unknown. This does not change what Desk shows, searches or allows. If Git ignores one of those files, somebody changed it or Desk couldn't create it, `desk_status` names that file and what to do.
+
+You can [finish verified work](skills/task-lifecycle/SKILL.md#close-out-at-every-ownership-boundary) when cleanup must wait. Desk keeps a retained worktree or branch on the reminder list after the card closes or moves to the archive. Set `review_on` or `trigger_step` in `task_update` to bring it back for review. If a checkout disappears, Desk asks for an owning-host check and reports whether it can still find the recorded evidence file.
+
+If a new task uses the same name as an archived one, each keeps its own reminder. Copy `archived_track` and `archived_task` from the reminder into `task_update` to settle the right one.
+
+Agents store a person's own password in the shared vault without asking, like any other secret they hold. `using-desk` also said to use the person's secrets only when asked, and agents read that as covering storing them. It now says storing one isn't using it. If the owner limited who may read a secret and others can read the vault collection, agents leave it sealed and say why.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1621 — 2026-12-29
+
+Desk saves now run commit hooks configured in Git, including hooks set for the user, instead of skipping them when no hook file exists. A pre-commit check can therefore refuse a save before the branch changes, just as it can refuse a Git commit.
+
+**Every Desk tool now says whether it reaches outside your desk.** `friction_add`, `lesson_add`, `note`, `improvement_open` and `improvement_update` say it does, because what you give them can end up in a GitHub issue or pull request. Every other tool keeps what you write in the desks registered on your machine and says it doesn't reach outside, so an app that holds back tools reaching outside can still offer the everyday task and track tools in a chat ([#4205](https://github.com/ourostack/desk/issues/4205)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1620 — 2026-12-29
+
+After a force-push, a sync no longer undoes text you put back yourself. When an update is stopped partway and its commit is then force-pushed away, Desk undoes the files that update wrote. It knew them only by their contents, so it could also undo a file you had since changed back to the same text, or delete one you had added again. Desk now records when the update stopped writing files, and leaves alone any file changed after that. Files nobody touched are still undone.
+
+**A save stopped by a leftover `index.lock` now says what to do about it.** A Git killed at the wrong moment leaves a lock that names nobody, and every save fails until somebody moves it. The reply now gives that file's full path, its size, how long ago it last changed, the command that shows whether a Git is still working in the checkout, and when it's safe to move it. It then gives the steps that commit what's already on disk, so nobody has to make the call again. Desk leaves the lock itself alone, because it can't tell a leftover from one another computer or container holds. Desk's own `git status` and `git diff` reads no longer take that lock, so stopping one of them can't leave it behind ([#4101](https://github.com/ourostack/desk/issues/4101)).
+
+**A chat keeps its Desk tools when Copilot asks for them while Desk's server is restarting.** Desk's server gives its memory back after 3 quiet minutes and starts again on the next message. If that message was Copilot asking for the tool list, the answer waited for the new server, and on a very busy Mac that took more than the 60 seconds Copilot allows, so the chat lost every Desk tool. Desk now answers at once with the list it last gave, checks it with the new server, and tells Copilot only if it changed.
+
+Desk's MCP server now vendors Ouro UI core v1.17.25, moved by Ouro Current.
+
+**A Desk server that is stuck starting restarts itself** ([#4199](https://github.com/ourostack/desk/issues/4199)). After a minute in one startup step, a refused call or `desk_status` says Desk is restarting, and Desk then replaces that session's server. The host stays connected, and sending the refused call again reaches the new server. Before, the advice was to reconnect Desk through the host, which can need a person. Each replacement waits twice as long as the last, up to 8 minutes. With the idle proxy turned off (`DESK_MCP_IDLE_MS=0`), the advice is still to reconnect.
+
+**Old Desk releases no longer pile up in the drains folder after their issue wakes were delivered.** A wake that several releases printed before it got through kept every earlier release for good. One confirmed delivery now settles that same wake in all of them, so they can go a day later. A late report about events that have since changed settles its own callback. A release with an open or unmatched callback is still kept ([#4279](https://github.com/ourostack/desk/issues/4279)).
+
+`task_update` now tells an agent when a worktree on its card has commits that no remote has, for as long as that is true and not only at clean-up. A check that runs out of time isn't repeated for ten minutes. It names the worktree, the number of commits and what to do next: the push command, or, when an open card mentions pushing, to read that first.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1619 — 2026-12-29
+
+When an uncommitted file stops Desk from updating your checkout, `desk_status` now names that file in a new session too, and tells the agent to review it. It used to say only that the last pull failed and to retry, which couldn't work while the file was in the way. In a Crew workspace it gives the same advice, but may not know which file it was.
+
+When a look-again time passes, the wake now also asks whether any of the work left could start today. If it could and nobody is on it, the drain starts a worker or releases its claim with what is left. Before, it could only end the wait or set a new time, so a drain with no machine free kept work that another machine could have done.
+
+**A slow machine no longer stops Desk from sending your saves when Git is late making the merge commit.** Desk gave `git commit-tree` ten seconds and then dropped the whole replay, even when Git had just finished. It now asks once more and allows two minutes. If that is late too, Desk pushes nothing from that sync, keeps every save waiting for the next one, and says it tried again ([#4181](https://github.com/ourostack/desk/issues/4181), [#4195](https://github.com/ourostack/desk/issues/4195)).
+
+Desk's MCP server now vendors Ouro UI core v1.17.24 and Ouro UI v1.3.1439, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1618 — 2026-12-29
+
+When `task_archive` stops just after moving the folder of a task that was already done or cancelled, running it again now also updates the links to and from that task, each only once. A file someone else is editing is left alone and named in `links.not_rewritten`. If someone has committed the moved folder by then, `task_archive` changes nothing and names the files whose links are still old, or are updated but not committed, until they are put right. A file it can't check or update itself is named once. In a desk without Git, it names the files that still link to the old folder, and those in the archived folder whose links the move broke. `next` says what to do about them. Before, the retry answered `archived`, left those links pointing at the old folder and didn't say so.
+
+Saving from a worktree now handles three things its branch had already committed about a `log.md` or `track.md`. A folder save no longer brings back a log the branch removed and `main` still has; `branch_note` names it. A task can move to a place where the branch had committed a log: the two logs are joined and `merge_note` says so, where Desk used to answer that the file had changed during the save. A log the branch had edited can be deleted when nobody else has changed it, where Desk used to say `main` had a newer one; if another file in the same save repeats a line from that log, Desk first shows what the branch had changed in it. When a move puts two logs in one place, the entries of both are kept once; the save could drop one log's entries and still say it worked ([#4039](https://github.com/ourostack/desk/issues/4039)).
+
+Desk's MCP server now vendors Ouro UI v1.3.1435, moved by Ouro Current.
+
+**Saves reach GitHub sooner when many agents share one Mac, and the Mac has less to do.** Each Desk server ran its own background push, and so did each session that started with saves waiting. After an update, some servers still on the older version started one for every save. On one busy Mac that made 57 at once for the same desk, each redoing the others' work. Now one pushes while one waits, whichever servers the saves came from, and the others end because the waiting one will push their saves too. On a desk that publishes through pull requests, a second can push while the first waits for checks. Workers find each other in the list of running processes, so one that dies holds nobody up. A server still on an older version joins in when it can find the newer one; otherwise it keeps one push of its own until it restarts, and the new ones wait for that. On Windows, pushes still take turns only within one server ([#4186](https://github.com/ourostack/desk/issues/4186)).
+
+**A track can be renamed after an archive in it stopped before its commit.** When that archive had updated a link in a `log.md`, the task's own or another task's, the rename was refused because the log "has staged text that Desk did not write", though Desk wrote it. Desk now checks its own record of the archive. A log that also holds somebody's own text is still refused ([#4178](https://github.com/ourostack/desk/issues/4178)).
+
+A desk checkout no longer gets stuck behind `main` over files nobody staged. If Desk was stopped while it was repairing a checkout, Git could still finish moving the branch after the next Desk had cleared up. The files were then right, but Git showed older versions of them as staged, Desk answered that the checkout was current, and the next change to one of those files on `main` stopped every update. The next sync now finishes that repair. It leaves other staged files and your edits alone, and first keeps a copy of everything that was staged under `refs/desk/abandoned-index/`.
+
+Session start's "Commits on this machine only" list no longer suggests a push your card may forbid, one to a branch that looks like somebody else's, or one Desk hasn't checked. If any card that names the worktree mentions pushing, publishing or keeping the work local, Desk names the commits and asks the agent to read those lines first, instead of giving a command. A command only ever goes to a branch of the same name or a new one. It's also quiet when a remote may already hold the commits in something this clone hasn't fetched.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1617 — 2026-12-29
+
+With `--publication deferred`, `task_update` commits only the log entries Desk wrote. It used to commit the whole `log.md`, so a line someone else added in the same moment went out in Desk's commit. An entry added to a log that already holds someone's draft is now committed too, where it used to stay `queued`; the draft stays in the file, and `task_archive` still refuses the log until it is dealt with ([#3460](https://github.com/ourostack/desk/issues/3460)).
+
+**A stopped sync names the files that stopped it** ([#3908](https://github.com/ourostack/desk/issues/3908)). When a push stops on a conflict, the sync command now names the conflicting file, says why in plain words and gives the command that compares the two versions, also when the file belongs to no task. When uncommitted changes keep the checkout from updating on a desk that isn't in a Crew workspace, the sync command and `desk_status` name those files from the first sync instead of after an hour.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1616 — 2026-12-29
+
+When session startup takes more than a minute in one step, Desk now names that step and its elapsed time in status and refused tool replies, and explains how to reconnect the session's Desk server and resend the refused call. Refused entries are explicitly not saved or dispatched, so agents do not wait indefinitely for a log entry that will never appear. Short startup waits and write-authority checks are unchanged.
+
+Running `task_archive` again now finishes an archive that stopped after it moved the folder and wrote the card, for example because someone else changed `track.md` at that moment. It also finishes one whose retry rewrote the card and then met another Git index lock, even when an earlier run had already staged the move. If the archive stopped before it wrote the card's status, call it again with the same `evidence` or `outcome`. Before, every retry answered `archive_pending` and someone had to finish the move by hand. Desk now checks each file again right before it writes it, so an edit someone saves while it works is kept, and a retry never commits another person's edits. If they are in the archived card, or in `track.md` beside the archive's own update, the archive still waits for them. If someone commits the moved folder before the card is finished, `task_archive` now says the card is unfinished, gives the `task_update` call that finishes it and names the files that still link to the old folder. If you pass back an example's blank, such as `<kind>`, Desk now says to fill it in instead of marking the task done with it. On another branch, it first says to merge that branch when the default branch doesn't have the archived folder yet. A retry that finishes a card leaves the links in a Markdown file Git ignores as they are unless its own record shows it updated them, and names the file so you can check it. A card that isn't UTF-8 text is never rewritten: the reply says how to save it so the archive can finish.
+
+**Moving a task no longer drops a change to its log that is only staged.** If Git's index held a change to a task's `log.md` that the file didn't show, Desk committed its own waiting entry from the file before the move, and `allow_dirty: true` staged the file as it was. Both replaced the staged change without a word. The move, merge or track rename is now refused, with that change, Desk's entry and the task all left where they are, and the refusal names the log. An index that only holds an older committed version of the log doesn't count as a change. A staged draft is also no longer committed with a move when Git is told to skip that file on disk ([#4039](https://github.com/ourostack/desk/issues/4039)).
+
+Changing a task's status now keeps the text and line endings outside its State cell in `track.md`. If the track isn't valid UTF-8, Desk saves the task, leaves the track alone and tells you which row to update. A direct edit to a task or track card with invalid bytes leaves it unchanged. Open the card in its original encoding and save it as UTF-8 before retrying the edit.
+
+**Copilot gets Desk's first answer at once on a busy machine, now for its main server too.** Desk answers Copilot's `initialize` before it starts its slow work, but newer Copilots send `server/discover` first. Desk's main server held that message, and everything after it, until the whole server was up, so on a very busy Mac the 60 seconds still ran out and the chat opened without Desk's tools. Now it refuses `server/discover` straight away, as its browser server already did, and Copilot goes on to `initialize`.
+
+A Claude Code session resumed after a Desk update can now read the changed tool descriptions Desk points it to. The list is outside the session's own folders, so opening it used to need a yes, and an unattended session was refused. Desk now lets Claude's `Read` tool open the lists Desk wrote without asking, and gives the lines to read for each tool. Your own ask and deny rules still apply. In a session already open when Desk updates, run `/reload-plugins`, or close and resume it, to get this. Under Agency, it starts once the session's own copy of Desk has this change.
+
+**`desk_status` names a waiting save in its first answer** ([#3731](https://github.com/ourostack/desk/issues/3731)). When a busy machine cuts off a save, Desk keeps the files and tries the commit again. A `desk_status` asked right after that could answer from details read before the save, and say the desk was ready without naming the files. An answer that uses earlier details now checks for waiting saves itself, and leaves out the ones that have landed.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1615 — 2026-12-29
+
+**A drain now says when it couldn't reach its pickup journal.** When GitHub's Git was down or didn't answer in time, the poll reported `drains_pickup_journal_invalid`, which sent you looking for damage in a journal that was fine. It now reports `work_journal_unreachable` and says the next poll will try again. Relays that keep a journal do the same. A journal that is really damaged keeps its message ([#4147](https://github.com/ourostack/desk/issues/4147)).
+
+When a look-again time passes, the wake now says to edit that line where it stands, even in another agent's note. Drains were adding a second time in their own comment and asking the first note's author to take the old one out, so the old time kept waking them.
+
+Desk's MCP server now vendors Ouro UI core v1.17.21, moved by Ouro Current.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1614 — 2026-12-29
+
+**"If CI fails, pause it" no longer pauses the task straight away.** The same goes for the build, the tests, the checks and the deploy, and for "Put it on hold if CI fails". "I don't think we should hold off on this" and "Translate this: hold off" aren't pauses either. "Approved, but don't proceed until Monday" now pauses the task, and a paused card stays paused; before, it counted as a go-ahead. "Sam is out — hold off on this", "Don't start yet as Sam is out" and "Not now, let's come back to this in the spring" are now seen as pauses ([#3923](https://github.com/ourostack/desk/issues/3923)).
+
+**Desk tells you when a log entry is still waiting** ([#3780](https://github.com/ourostack/desk/issues/3780)). If Git marks a log as unmerged, a new log is only staged, or the default branch has a link instead of a log, the next Desk reply and session start explain how to continue without appending the entry twice.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1613 — 2026-12-29
+
+Desk's MCP server now vendors Ouro UI core v1.17.20, moved by Ouro Current.
+
+Saving a `track.md` or `log.md` with `desk_save` from another branch no longer drops a line the branch put back after the default branch had put it back and taken it out again. Desk publishes nothing and shows the line. A save also goes through when the default branch put back a line the branch had taken out and published.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1612 — 2026-12-29
+
+**A track whose name starts with a space is committed like any other.** Desk dropped that space when it asked Git where the folder is, so nothing in the track was ever committed. Deferred log entries on a desk that is a subfolder of its repository are also confirmed again: the entry was committed, but `local-recovery` looked for it at the repository's top and reported it as unknown. The weekly tidy's own check now sees unsaved work in both kinds of desk too, and a handoff's GitHub link is right when the desk's folder starts with a space ([#4039](https://github.com/ourostack/desk/issues/4039)).
+
+At session start, Desk now tells an agent when worktrees on its open cards have commits that no remote has. It names up to five, with how many commits each has and the command that pushes them, and counts the rest. If a card says not to push, Desk quotes that line and gives no command. It gives none either when the branch could go to several places. It says nothing when it can see every commit on a remote, the remote can't be read in time or the worktree isn't on this machine. Desk pushes nothing itself.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1611 — 2026-12-29
+
+**`task_archive` no longer blames someone else's edit when `track.md` has a byte that isn't UTF-8.** It used to stop every time with `the track changed after preflight`, though nobody had changed the file. When it has to update such a card, it now stops before it changes anything and names the file and the line. Save the file as UTF-8, commit it and run `task_archive` again. An archive that stopped halfway says the same and then finishes ([#4153](https://github.com/ourostack/desk/issues/4153)).
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1610 — 2026-12-29
 
 **On Windows, `task_archive` can finish when PowerShell confirms the move on time but takes a little longer to exit.** Desk still checks that the helper closed its handles and exited normally, then checks the archived files before publishing the move ([#4169](https://github.com/ourostack/desk/issues/4169)).
