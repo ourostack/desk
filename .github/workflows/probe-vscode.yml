@@ -26,10 +26,11 @@ jobs:
           export OLLAMA_CONTEXT_LENGTH=40960 OLLAMA_KEEP_ALIVE=2h OLLAMA_FLASH_ATTENTION=1
           nohup ollama serve > /tmp/ollama.log 2>&1 &
           sleep 4
-          ollama pull -q "$(cat probe/model)" 2>&1 | tail -1
-          ollama list
+          ollama pull "$(cat probe/model)" >/tmp/pull.log 2>&1 || { tail -c 300 /tmp/pull.log; exit 1; }
+          ollama list; nproc; free -g | head -2
+          ollama run --verbose "$(cat probe/model)" "Say hello in three words." 2>&1 | tail -9
       - name: Try it
-        run: xvfb-run -a -s "-screen 0 1440x1000x24" bash -c 'openbox & exec node probe/try.mjs'
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" bash -c 'openbox & exec timeout -k 10 100m node probe/try.mjs'
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: seen, path: probe/seen, retention-days: 14 }
