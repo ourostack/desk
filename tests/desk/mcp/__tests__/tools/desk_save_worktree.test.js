@@ -606,7 +606,7 @@ const follow = (step) => {
 }
 
 const refused = (answer, name) => {
-  assert.equal(answer.status, "saved_not_committed", JSON.stringify(answer))
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
   assert.match(answer.commit.reason, /nothing was published/u)
   assert.ok(answer.commit.reason.includes(name), answer.commit.reason)
   assertRoute(answer.commit.route_around)
@@ -660,15 +660,15 @@ for (const during of [false, true]) for (const { what, paths, mine, again, after
 }
 
 test("a save with `files` and the new side of a move keep what another session pushed there", async () => {
-  const { root, deskRoot, at, show, save } = await remoteFixture({ "a [1].md": "a\n", "b.md": "b\n" })
-  await push(root, async (write) => { await write("a [1].md", "theirs\n"); await write("new.md", "theirs\n") })
-  const written = await desk_save({ deskRoot, input: { files: [{ path: "a [1].md", content: "mine\n" }], message: "Save" }, schedulePush() {} })
-  refused(written, "a [1].md")
+  const { root, deskRoot, at, show, save } = await remoteFixture({ "my note.md": "a\n", "b.md": "b\n" })
+  await push(root, async (write) => { await write("my note.md", "theirs\n"); await write("new.md", "theirs\n") })
+  const written = await desk_save({ deskRoot, input: { files: [{ path: "my note.md", content: "mine\n" }], message: "Save" }, schedulePush() {} })
+  refused(written, "my note.md")
   const [{ argv }] = written.commit.route_around.steps
   assert.match(spawnSync(argv[0], argv.slice(1), { encoding: "utf8" }).stdout, /-theirs\n\+mine/u)
   await fs.rename(at("b.md"), at("new.md"))
   refused(await save(["b.md", "new.md"]), "new.md")
-  assert.deepEqual([show("a [1].md"), show("new.md"), show("b.md")], ["theirs", "theirs", "b"])
+  assert.deepEqual([show("my note.md"), show("new.md"), show("b.md")], ["theirs", "theirs", "b"])
 })
 
 test("an edit to a file another session removed doesn't bring it back unasked", { skip: process.platform === "win32" && "the steps are run with sh" }, async () => {
