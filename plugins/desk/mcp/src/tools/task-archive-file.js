@@ -130,7 +130,7 @@ export async function archiveTaskFile({
       ...note(),
     })
   }
-  const committed = commitPaths(deskRoot, commitRelPaths, message, spawnGit, stateBranch)
+  const committed = commitPaths(deskRoot, commitRelPaths, message, spawnGit, stateBranch, { keepNewer: commitRelPaths })
   if (!committed.ok) {
     return withNext({
       status: "archived",

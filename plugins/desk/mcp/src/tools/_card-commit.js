@@ -13,6 +13,7 @@ import { changedNames, readsWorktreeNames } from "../util/read-only-git.js"
 import { commitFailure, commitRoute } from "../util/route-around.js"
 import { chatPlace, savePlace } from "../desk/record-place.js"
 import { pendingImprovementPlace, queuePlace } from "../runtime/improvement-places.js"
+import { NEWER_TEXT_FILE } from "../util/newer-text.js"
 
 const GIT_TIMEOUT_MS = 10_000
 const CARD_FOLDER = "improvement"
@@ -42,7 +43,7 @@ export function stageAndCommitFile(filePath, message, spawnGit, deskRoot, compan
 /** `stageAndCommitFile` for several files in one folder (`names` relative to `dir`), in one commit. A change another call's commit took along is committed too. `deskRoot` is the root a success schedules its push for; a route publishes exactly it. */
 export function stageAndCommitFiles(dir, names, message, spawnGit, deskRoot = dir) {
   const staged = stagePaths(dir, names, spawnGit)
-  const committed = staged.ok ? commitPaths(dir, names, message, spawnGit) : staged
+  const committed = staged.ok ? commitPaths(dir, names, message, spawnGit, undefined, { keepNewer: names.filter((name) => !NEWER_TEXT_FILE.test(name)) }) : staged
   if (committed.ok || committed.inHead || ((staged.ok || !hasUnstagedWork(dir, names, spawnGit)) && headHoldsStaged(dir, names, spawnGit))) return undefined
   if (staged.ok) return commitFailure({ root: dir, paths: names, message, committed, deskRoot })
   return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: names, message, readback: "absent", deskRoot, reason: staged.stderr }) }
@@ -153,7 +154,7 @@ export async function writeCardCommitted({ deskRoot, personPrefix = "", write, m
   const route = (readback) => commitRoute({ root: deskRoot, paths: stage, message: text, readback })
   if (yieldsGitLock() && indexLockHeld(deskRoot, spawnGit)) return { result, commit: "deferred", left_alone: leftAlone, route_around: route("absent") }
   if (!stagePaths(deskRoot, stage, spawnGit).ok) return { result, commit: "stage_failed", left_alone: leftAlone, route_around: route("absent") }
-  const committed = commitPaths(deskRoot, stage, text, spawnGit)
+  const committed = commitPaths(deskRoot, stage, text, spawnGit, undefined, { keepNewer: stage })
   if (!committed.ok) {
     const code = committed.readback === "absent" ? "commit_failed" : "commit_unknown"
     return { result, commit: code, left_alone: leftAlone, route_around: commitFailure({ root: deskRoot, paths: stage, message: text, committed }).route_around }

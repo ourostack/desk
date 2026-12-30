@@ -39,6 +39,7 @@ import { addTeamLesson } from "./lesson-team.js"
 import { lead, oneLine, topicOf } from "./lesson-lines.js"
 import { fastForwardStateBranch } from "../runtime/desk-health.js"
 import { SHELF_FILE, SHELF_GUIDE, shelve } from "../runtime/lessons-shelf.js"
+import { beforeWrite } from "../util/newer-text.js"
 
 // Every field lesson_add reads off `input`, kept next to the handler so a
 // field added to its reads is a field added here in the same diff.
@@ -135,6 +136,7 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
     // The same lesson again (same words, same day) changes nothing: it is as committed as the files already are.
     const message = `lesson_add: personal ${slugify(topic)}`
     if (changes.length === 0) return { ...outcome, git, committed: git && !hasUnstagedWork(path.dirname(file), [path.basename(file), SHELF_FILE], spawnGit), commit: undefined, held: [where, shelfWhere], heldNames: [path.basename(file), SHELF_FILE], line, message }
+    beforeWrite(shelfFile, { spawnGit, rewrite: true })
     for (const [changed, part] of changes) {
       // Made again from the file as it is now, so a lesson another session records at the same time stays.
       updateFileSync(changed, (text) => shelve({ agents: current, shelf: currentShelf, line, topic, [part]: text ?? "" })[part], { mode: 0o666 })

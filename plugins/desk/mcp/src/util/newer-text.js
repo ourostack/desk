@@ -17,8 +17,9 @@ import * as path from "node:path"
 import { gitEnv } from "../runtime/deliver.js"
 import { detailsAndPath, treeLines } from "./cas-commit.js"
 import { renameWithRetry } from "./rename-retry.js"
+import { lessonEntries, withLesson, withoutLesson } from "../runtime/lesson-section.js"
 
-export const NEWER_TEXT_FILE = /(?:^|\/)(?:track|log)\.md$/u
+export const NEWER_TEXT_FILE = /(?:^|\/)(?:(?:track|log)\.md|LESSONS\.md)$/u
 const REGULAR = /^100(?:644|755)$/u
 const TIMEOUT_MS = 10_000
 
@@ -583,13 +584,45 @@ function joinLog(sides) {
   return { text: added.filter(isNew).reduce((all, piece) => `${bare(all)}\n\n${piece}\n`, text) }
 }
 
+function joinLessons(sides) {
+  const parts = [sides.base, sides.main, sides.mine].map((text) => {
+    const entries = lessonEntries(text ?? "")
+    return {
+      entries: new Map(entries.map(({ topic, line }) => [topic, line])),
+      layout: entries.reduce((rest, { line }) => withoutLesson(rest, line), text ?? ""),
+      unique: new Set(entries.map(({ topic }) => topic)).size === entries.length,
+    }
+  })
+  const [base, main, mine] = parts
+  const topics = new Set(parts.flatMap(({ entries }) => [...entries.keys()]))
+  const clash = { clash: { main: sides.main, mine: sides.mine } }
+  if (parts.some(({ unique }) => !unique)) return clash
+  for (const topic of topics) {
+    const [old, theirs, ours] = parts.map(({ entries }) => entries.get(topic))
+    if (theirs !== old && ours !== old && theirs !== ours) return clash
+  }
+  // Two first lessons share the shelf's boilerplate, but have no common blob yet.
+  const layout = sides.base === null
+    ? main.layout === mine.layout ? { text: main.layout } : clash
+    : joinEdits({ ...sides, base: base.layout, main: main.layout, mine: mine.layout })
+  if (layout.clash) return layout
+  let text = layout.text
+  for (const topic of topics) {
+    const line = mine.entries.get(topic) !== base.entries.get(topic) ? mine.entries.get(topic) : main.entries.get(topic)
+    if (line !== undefined) text = withLesson(text, line, topic).text
+  }
+  return { text }
+}
+
+const joinFile = (name, sides) => name === "log.md" ? joinLog(sides) : name === "LESSONS.md" ? joinLessons(sides) : joinEdits(sides)
+
 /** Joins two edits of the file `name`, as UTF-8: `{ text }`, or `{ clash }` when both changed the same lines. A null `base` is two new files. */
 export function joinTexts({ name, base, main, mine, top, gitDir, spawnGit }) {
   const [inside, outside] = [["utf8", "latin1"], ["latin1", "utf8"]].map(([from, to]) => (text) => text === null ? null : Buffer.from(text, from).toString(to))
   const scratch = mkdtempSync(path.join(gitDir, "desk-newer-text-"))
   try {
     const sides = { base: inside(base), main: inside(main), mine: inside(mine), git: gitIn(spawnGit, top), scratch }
-    const { text, clash } = name === "log.md" ? joinLog(sides) : joinEdits(sides)
+    const { text, clash } = joinFile(name, sides)
     return clash ? { clash } : { text: outside(text) }
   } finally {
     rmSync(scratch, { recursive: true, force: true })
@@ -763,7 +796,7 @@ export function takeNewerText({ top, gitDir, entries, full, folders = [], found,
         replaced = named
       }
       const sides = { base: texts[0].out, main: texts[1].out, mine: texts[2].out, git, scratch }
-      const answer = path.posix.basename(file) === "log.md" ? joinLog(sides) : joinEdits(sides)
+      const answer = joinFile(path.posix.basename(file), sides)
       if (answer.clash) return { clash: { ...clash, ...answer.clash } }
       const stored = git(["hash-object", "-w", "--stdin"], Buffer.from(answer.text, "latin1"))
       const sha = stored.out.trim()
