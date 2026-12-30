@@ -66,17 +66,20 @@ test("boot acceptance CLI reaches say-hi with an offline agent, and cleans up wi
 })
 
 test("a boot acceptance call ends at its time limit, with the agent it is still running", async () => {
-  const idle = JSON.stringify("setInterval(() => {}, 1000)")
-  const agent = (then) => `const c = require("node:child_process").spawn(process.execPath, ["-e", ${idle}], { stdio: "inherit" }); console.log(c.pid); ${then}`
-  const call = (then) => runBinary({ binary: process.execPath, args: ["-e", agent(then)], cwd: root, env: process.env, timeoutMs: 15000 })
+  // It ends by itself, so a failing test leaves nothing running.
+  const idle = JSON.stringify("setTimeout(() => {}, 60000)")
+  const agent = (then, detached) => `const c = require("node:child_process").spawn(process.execPath, ["-e", ${idle}], { detached: ${detached}, windowsHide: true, stdio: "inherit" }); console.log(c.pid); ${then}`
+  const call = (then, detached = false) => runBinary({ binary: process.execPath, args: ["-e", agent(then, detached)], cwd: root, env: process.env, timeoutMs: 15000 })
   const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
-  const [hung, gone] = await Promise.all([call("setInterval(() => {}, 1000)"), call("c.unref()")])
+  // On Windows, Node ends an ordinary child when it exits; only a detached one outlives its agent.
+  const [hung, gone] = await Promise.all([call("setInterval(() => {}, 1000)"), call("c.unref()", windows)])
   const [hungChild, goneChild] = [hung, gone].map((result) => {
     assert.equal(result.timedOut, true)
     const pid = Number(result.stdout.trim())
     assert.ok(pid > 0, `no process number: ${result.stdout}\n${result.stderr}`)
     return pid
   })
+  assert.equal(gone.status, 0, "this agent exits before the limit; only what it started is left")
   // Windows can't trace a process whose parent has exited, so the test ends that one itself.
   if (windows) process.kill(goneChild)
   for (let i = 0; i < 100 && (alive(hungChild) || alive(goneChild)); i += 1) await new Promise((resolve) => setTimeout(resolve, 50))
