@@ -24,7 +24,7 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/crew/workspace.js#install-the-team-s-tooling~2": "a next-step note, not a failure",
   "plugins/desk/mcp/src/crew/workspace.js#fix-what-the-parentheses-name": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#check-what-the-team-s": "a result whose `state` and `reason` are its stable status; the message is its guidance",
-  "plugins/desk/mcp/src/crew/workspace.js#update-this-copy-of-the": "a result whose `state` and `reason` are its stable status; the message is its guidance",
+  "plugins/desk/mcp/src/crew/workspace.js#once-the-network-is-back": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#run-the-same-command-again": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#create-the-github-repository-empty": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#pass-a-valid-identity-is": "a result whose `state` and `reason` are its stable status; the message is its guidance",
