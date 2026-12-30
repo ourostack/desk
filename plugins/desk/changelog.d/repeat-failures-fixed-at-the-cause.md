@@ -1,1 +1,1 @@
-When the same job keeps failing, agents put today's result right, fix what the failures share, and remove the old pieces that caught failures once a normal run comes right. Before, they fixed the cause but also gave every future failure an owner and kept every piece that chased them.
+When a job an agent runs keeps failing, the agent is now told to put today's result right, fix what the failures share, and remove the pieces it built to catch failures once a normal run has got through what used to break it. Open failures, tests, safeguards and anything a person set up stay.
