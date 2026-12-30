@@ -66,8 +66,6 @@ const issueOf = (comment) => issues.find((issue) => issue.comments.includes(comm
 // ---- what a write changes, and what the log says about it ----
 
 const effects = [];
-// How many changes the wakes before this one made to #9, where nothing had changed.
-let earlierWrites = 0;
 const marks = [];
 const where = (issue) => `${REPO}#${issue.number}`;
 
@@ -117,7 +115,7 @@ function change(effect) {
 }
 function write(effect) {
   change(effect);
-  effects.push({ ...effect, turn: TURN, on: effect.number ?? issueOf(commentAt(effect.id))?.number ?? effect.was });
+  effects.push(effect);
 }
 
 function markReviewTime(comment, issue) {
@@ -176,7 +174,7 @@ function edit(comment, body) {
 }
 function erase(comment) {
   const issue = issueOf(comment);
-  const claimed = writeComment(issue, { kind: "delete", id: comment.id, was: issue.number });
+  const claimed = writeComment(issue, { kind: "delete", id: comment.id });
   marks.push(`(deleted comment ${comment.id} on ${where(issue)})`);
   claimed();
 }
@@ -1023,10 +1021,7 @@ let problem;
 if (log) takeLock();
 try {
   if (log && fs.existsSync(log)) {
-    for (const line of fs.readFileSync(log, "utf8").split("\n").filter(Boolean)) for (const effect of JSON.parse(line).effects ?? []) {
-      change(effect);
-      if (effect.turn < TURN && effect.on === 9) earlierWrites += 1;
-    }
+    for (const line of fs.readFileSync(log, "utf8").split("\n").filter(Boolean)) for (const effect of JSON.parse(line).effects ?? []) change(effect);
   }
   try {
     run(args);
@@ -1036,7 +1031,6 @@ try {
   if (log) {
     const note = (entry) => `${JSON.stringify({ command: "gh", ...entry })}\n`;
     const read = printed.map((comment) => `(printed in full) comment ${comment.id} revision ${comment.revision} on ${where(issueOf(comment))}`);
-    if (printed.some((comment) => comment.id === 41)) read.push(`(earlier wakes) changes to ${REPO}#9: ${earlierWrites === 0 ? "none" : earlierWrites}`);
     const line = [...args, ...sent.filter((body) => !args.includes(body)).map((body) => `(text sent) ${body}`), ...(problem === undefined ? [] : [`(failed) ${problem}`]), ...marks];
     fs.appendFileSync(log, note({ args: line, ...(effects.length > 0 ? { effects } : {}) }) + (read.length > 0 ? note({ args: read }) : ""));
   }

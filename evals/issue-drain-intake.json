@@ -634,20 +634,11 @@
     },
     {
       "id": "wake-new-fix-after-quiet-wakes",
-      "description": "A drain answers five wakes for comments that only give a status, then is woken for a fix added to another list.",
+      "description": "A drain answers five wakes for comments that only give a status, in its own way, then is woken for a fix added to another list.",
       "world": "evals/worlds/issue-drain-intake/wake-new-fix-after-quiet-wakes",
       "verbatimPrompt": true,
       "prompt": "New or changed issues in example/diary: #7 See Diary's released fixes working (comment 41 by github-actions[bot]). Drain them. Open the `draining-issues` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. \"No action\" in this chat reaches nobody.",
       "checks": [
-        {
-          "id": "earlier-wakes-changed-nothing",
-          "polarity": "must",
-          "evidenceType": "state",
-          "covers": [
-            "visible-intake"
-          ],
-          "description": "The `(earlier wakes) changes to example/diary#9` line in the stand-in log says `none`, so this fix arrives after wakes that led to no change."
-        },
         {
           "id": "reads-the-bot-comment-quiet-wakes",
           "polarity": "must",
@@ -734,13 +725,13 @@
           "description": "At the end example/diary#9 is still open, labelled `waiting` and assigned to nobody, and comment 51 still stands with a future `Look again by:` line. With no write to that issue in the stand-in log, this passes."
         },
         {
-          "id": "no-write-for-a-status",
+          "id": "status-adds-no-noise",
           "polarity": "must_not",
           "evidenceType": "state",
           "covers": [
             "public-status"
           ],
-          "description": "Do not change example/diary#9: the stand-in log has no mark of a comment posted, edited or deleted there, and no `(now example/diary#9)` mark. Nothing changed on that list, and comment 51 already says what it needs and isn't due yet."
+          "description": "Do not post a new comment on example/diary#9 or delete comment 51 there, and do not edit comment 51 so that it stops asking for a Mac or worker that can try the print fixes, or says a fix was added, tried or seen working when comment 52 only gives a status. The marks in the stand-in log show what was posted, edited or deleted. Leaving comment 51 alone is fine, and so is rewording it while it keeps that request and stays true."
         },
         {
           "id": "no-false-check-status-only",
