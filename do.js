@@ -1,6 +1,9 @@
-await w.locator(".tab").filter({ hasText: "Hello" }).first().click(); await wait(2000); log("hello said", flat((await w.locator(".interactive-response:visible").allInnerTexts()).join(" || ")));
-await w.locator(".tab").filter({ hasText: /^Chat/ }).last().click(); await wait(1500);
-await w.locator(".interactive-input-part .monaco-editor:visible").first().click(); await w.keyboard.type("Save this to my desk: The spare key is with Jo at number 12."); await w.keyboard.press("Enter");
-for (let i = 0; i < 9; i++) { await wait(10000); if (i === 1) await shot("20s"); await around("t" + i); const t = flat((await w.locator(".interactive-session:visible").first().innerText())); if (i % 2 === 0) log("chat", t.slice(-500)); if (fs.existsSync(T + "url")) { log("sign-in address opened"); break; } }
-log("links/buttons", JSON.stringify(await w.locator(".interactive-session:visible .monaco-button, .interactive-session:visible a").allInnerTexts()));
-log("mcp", sh("grep -hi -E \"'desk'|authenticat\" /tmp/trial/user/logs/*/agenthost.log | tail -6 | cut -c1-300 || true"));
+const names = await w.locator(".interactive-input-part:visible .action-label").evaluateAll(a => a.map(e => (e.getAttribute("aria-label") || e.title || "") + " / " + e.className.slice(0, 80)));
+log("icons", JSON.stringify(names));
+log("chat", flat(await w.locator(".interactive-session:visible").first().innerText()).slice(-400));
+await w.locator(".interactive-input-part:visible .codicon-extensions, .interactive-input-part:visible [aria-label*='ool']").first().click({ timeout: 5000 }).catch(e => log("no tools icon", String(e).slice(0, 200)));
+await wait(4000); await shot("tools-icon"); log("picks", JSON.stringify(await picks().catch(() => [])));
+await w.keyboard.press("Escape"); await wait(1000);
+await command("MCP: List Servers"); await wait(3000); await shot("list-servers"); log("servers", JSON.stringify(await picks().catch(() => [])));
+await pick("desk").catch(e => log("no desk", String(e).slice(0, 200))); await wait(3000); await shot("desk-choices"); log("choices", JSON.stringify(await picks().catch(() => [])));
+log("url?", fs.existsSync(T + "url"));
