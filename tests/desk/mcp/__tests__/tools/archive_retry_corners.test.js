@@ -445,6 +445,14 @@ test(`#4143: a log put back to ${older ? "a copy that has only some of the publi
   assert.deepEqual(entriesIn(f),older ? ["newest","old entry","other 1","other 2","since"] : ["old entry","other 1","since"])
 })
 
+test("#4143: a published entry put back without the line that says which chat wrote it is asked about again",async () => {
+  const {f,here} = await publishedLog(), whole = read(f,here), [,identity] = /\n(<!-- desk-log-id:[^\n]*)\n\nsince\n/u.exec(whole)
+  writeFileSync(at(f,here),whole.replace(SINCE,""))
+  await assert.rejects(retry(f,CANCEL),error => error.code === LACKS.code && error.message.includes(identity))
+  writeFileSync(at(f,here),whole.replace(`${identity}\n\n`,""))
+  await assert.rejects(retry(f,CANCEL),error => error.code === LACKS.code && error.message.includes(identity))
+})
+
 test("#4143: a published log that is gone from this copy altogether is asked about, and the step puts it back",async () => {
   // No commit here ever had the log, so Git doesn't miss it.
   const f = await openTask(), elsewhere = await onBranch(f,{own:true,stop:async () => {}})
@@ -472,7 +480,7 @@ test("#4143: each of two tasks is given its own published log, also when both ar
   for (const {input,text} of tasks) await update(f,{slug:input.slug,log:text})
   assert.equal(commitWaitingLogs(f.root),"committed")
   for (const {folder,older} of tasks) writeFileSync(at(f,`${folder}/log.md`),older)
-  for (const task of tasks) await assert.rejects(retry(f,{input:task.input}),error => { task.step = stepIn(error); assert.doesNotMatch(error.message,/desk-log-id/u); return error.code === LACKS.code })
+  for (const task of tasks) await assert.rejects(retry(f,{input:task.input}),error => { task.step = stepIn(error); return error.code === LACKS.code })
   for (const {folder,step,text} of tasks) {
     writeFileSync(at(f,`${folder}/log.md`),readFileSync(step))
     assert.deepEqual(read(f,`${folder}/log.md`).match(/^(?:first|second) entry$/gmu),[text])
