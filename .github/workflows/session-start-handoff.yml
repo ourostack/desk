@@ -1,0 +1,28 @@
+name: Session-start handoff diagnosis
+on:
+  push:
+    branches: [lane/desk-3989-da31fca9]
+    paths:
+      - .github/workflows/session-start-handoff.yml
+      - tests/desk/mcp/__tests__/runtime/session_start_handoff.test.js
+      - plugins/desk/hooks/session-start.sh
+      - plugins/desk/hooks/lib/save-input
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  handoff:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/desk/mcp/__tests__/runtime/session_start_handoff.test.js
