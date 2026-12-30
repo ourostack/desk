@@ -37,7 +37,7 @@ Before asking, giving steps or saying "unverified", try every route (page option
 
 ## Claims
 
-Check primary sources; answer the question. Cite sources inline, drafts too, and explain numbers, or label inference or unverifiable with what was tried (`evidence-discipline`). Final designs name limits' concrete harms.
+Uncited? Run an available primary check; read its result. Cite inline, drafts too; explain numbers or label inference or unverifiable with what was tried (`evidence-discipline`). Final designs name limits' concrete harms.
 
 ## Own the stack
 

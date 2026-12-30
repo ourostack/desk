@@ -880,15 +880,19 @@ contract("evidence-discipline owns the citation procedure and the estimate rule"
     /share a link/iu,
     /source column/iu,
     /inference drawn from cited facts[\s\S]+unverifiable with what was tried/iu,
-    /Try before you label[\s\S]+Run it:[\s\S]+Read its result[\s\S]+state what it supports with its source/u,
+    /Try before you label[\s\S]+accessible primary source[\s\S]+run the existing lookup and read its result before naming a cause or choosing a label[\s\S]+Cite what it supports/u,
+    /already-cited fact needs no fresh lookup[\s\S]+use existing checks, not new checking machinery/u,
+    /Name what you actually tried, the exact error or missing access, and your next feasible verification action/u,
     /unverifiable: tried <X, Y>; blocked by <exact error or missing access>/u,
     /"Unverified" is never a resting state:[^\n]+only for a check that is already running[^\n]+say when the answer lands/u,
-    /Don't send guesses to a human[^\n]+Check them first[^\n]+checking <what>, back by <when>/u,
-    /Inference stays allowed[^\n]+facts you have cited[^\n]+not a stand-in for a check you could have run/u,
+    /A check that has not started is not running/u,
+    /Don't present guesses as findings[^\n]+accessible primary check first[^\n]+report the actual blocker/u,
+    /Inference stays allowed[^\n]+facts you have cited[^\n]+not a stand-in for an accessible primary check/u,
     /own actions[\s\S]+link to the artifact[\s\S]+before it has happened/iu,
     /estimate cites the historical data behind it or carries no number/iu,
     /secrets, credentials, raw private transcripts and customer data stay out of Git[\s\S]+pointer/iu,
   ]) assert.match(section, pattern);
+  assert.doesNotMatch(section, /A claim without a source is a check you haven't run yet/u);
   assert.match(skill.split("---", 3)[1], /factual claim/iu);
 });
 contract("each organization and citation rule has one owner", () => {

@@ -7,7 +7,7 @@
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "plugins/desk/skills/independent-review/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "a8a4ad40558bf5c6dd36bfa43d37eead640d28ae7163536a966fafd5288cd0c6",
+  "reviewedSourceFingerprint": "0d4350a92184afee68f1084f6bdf2c6653da007a65ee79f69129c59a2c4b13cc",
   "requirements": [
     {
       "id": "goal-judging-limits",
