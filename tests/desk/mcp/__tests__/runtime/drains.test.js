@@ -2466,6 +2466,10 @@ const claimPost = (id, name, when, login) => ouroPrPost(id, `Claimed by ${name}:
 const releasePost = (id, name, when) => ouroPrPost(id, `Released by ${name}.`, `claim-release: ${name}`, when)
 const by = (author_association, post) => ({ ...post, author_association, user: { login: "somebody" } })
 const savedClaim = (id, when) => ({ ...claim(id, `Ready for review: ${work}`, when), created_at: when })
+const waitingClaim = (id, name, when, until, text = "Waiting for its coordinator to hand it on.", edited = when) => ({ ...claimPost(id, name, when), updated_at: edited, body: `Claimed by ${name}: building this now.\n\n${text}\nLook again by: ${until.replace(/:\d\dZ$/u, "Z")}\n\n<!-- ouro-claim: ${name} -->` })
+const renewal = (id, name, when) => ouroPrPost(id, `Claim renewed by ${name}: still working on this.`, `claim: ${name}`, when)
+const replacing = (id, when) => ouroPrPost(id, `Claimed by ${owner.claimAs}: building this now. It replaces the claim by peer, which lapsed.`, `claim: ${owner.claimAs}`, when)
+const waitLines = (reason, line) => ouroPrPost(1, `Claimed by peer: building this now.\n\n${reason}\n${line}`, "claim: peer", T(0))
 const hoursOn = hours => new Date(Date.parse(T(0)) + hours * HOUR).toISOString().replace(".000Z", "Z")
 
 for (const [name, comments, id] of [
@@ -2485,6 +2489,26 @@ for (const [name, comments, id] of [
   ["notes below a peer's marker don't lose the peer's claim", [{ ...claimPost(1, "peer", hoursOn(0)), body: `${claimPost(1, "peer", hoursOn(0)).body}\nTests pass.` }, claimPost(2, owner.claimAs, hoursOn(0.1))]],
   ["a peer that claimed first keeps the issue", [claimPost(1, "peer", hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(0.1))]],
   ["a peer that claimed after its lapse has the issue", [savedClaim(1, hoursOn(0)), claimPost(2, "peer", hoursOn(3))]],
+  // #4338: a claim nobody may take over yet outlasts its two hours, and its reason is private.
+  ["a peer's claim that waits keeps the issue past two hours", [by("MEMBER", waitingClaim(1, "peer", hoursOn(0), hoursOn(3.5))), claimPost(2, owner.claimAs, hoursOn(3))]],
+  ["a peer's blocked claim keeps it too", [by("MEMBER", waitingClaim(1, "peer", hoursOn(0), hoursOn(3.5), "Blocked: Sam has to renew the certificate, asked in chat.")), claimPost(2, owner.claimAs, hoursOn(3))]],
+  ["a peer's claim that waits keeps it for two hours after its time", [by("MEMBER", waitingClaim(1, "peer", hoursOn(0), hoursOn(1.5))), claimPost(2, owner.claimAs, hoursOn(3.4))]],
+  ["a peer's claim that waits is over two hours after its time", [by("MEMBER", waitingClaim(1, "peer", hoursOn(0), hoursOn(0.5))), claimPost(2, owner.claimAs, hoursOn(3))], 2],
+  ["a peer's abandoned claim is over past two hours", [by("MEMBER", claimPost(1, "peer", hoursOn(0))), claimPost(2, owner.claimAs, hoursOn(3))], 2],
+  ["a time with no reason keeps nothing", [by("MEMBER", waitingClaim(1, "peer", hoursOn(0), hoursOn(3.5), "Tests pass.")), claimPost(2, owner.claimAs, hoursOn(3))], 2],
+  ["a wait a peer wrote after losing the issue takes nothing back", [by("MEMBER", waitingClaim(1, "peer", hoursOn(0), hoursOn(5), undefined, hoursOn(3.2))), replacing(2, hoursOn(3))], 2],
+  ["a wait on a peer's first claim still counts after it renewed", [by("MEMBER", waitingClaim(1, "peer", hoursOn(0), hoursOn(3.5), undefined, hoursOn(1.5))), by("MEMBER", renewal(2, "peer", hoursOn(1))), claimPost(3, owner.claimAs, hoursOn(3.2))]],
+  ["a wait from before a peer's release keeps nothing", [by("MEMBER", waitingClaim(1, "peer", hoursOn(0), hoursOn(5))), by("MEMBER", releasePost(2, "peer", hoursOn(0.1))), by("MEMBER", claimPost(3, "peer", hoursOn(0.2))), claimPost(4, owner.claimAs, hoursOn(3))], 4],
+  ["a claim that came during a peer's wait stays second once the peer moves its time", [by("MEMBER", waitingClaim(1, "peer", hoursOn(0), hoursOn(6), undefined, hoursOn(3.2))), claimPost(2, owner.claimAs, hoursOn(3))]],
+  ["a claim that came during a peer's wait stays second once the peer renews and takes the wait out", [by("MEMBER", { ...claimPost(1, "peer", hoursOn(0)), updated_at: hoursOn(3.3) }), claimPost(2, owner.claimAs, hoursOn(3)), by("MEMBER", renewal(3, "peer", hoursOn(3.2)))]],
+  ["a peer's renewal takes nothing back from a claim that replaced its lapsed one", [by("MEMBER", { ...claimPost(1, "peer", hoursOn(0)), updated_at: hoursOn(3.3) }), replacing(2, hoursOn(3)), by("MEMBER", renewal(3, "peer", hoursOn(3.2)))], 2],
+  ...[
+    ["on 30 February", "Look again by: 2027-02-30T10:00Z"], ["on 31 April", "Look again by: 2027-04-31T10:00Z"], ["in month 13", "Look again by: 2027-13-01T10:00Z"],
+    ["at hour 24", "Look again by: 2027-04-30T24:00Z"], ["indented as code", "    Look again by: 2027-04-30T10:00Z"], ["in a code fence", "```\nLook again by: 2027-04-30T10:00Z\n```"],
+  ].map(([where, line]) => [`a peer's wait ${where} keeps nothing`, [by("MEMBER", waitLines("Waiting for its coordinator.", line)), claimPost(2, owner.claimAs, hoursOn(3))], 2]),
+  ["a peer's wait whose reason is indented keeps nothing", [by("MEMBER", waitLines("  Waiting for its coordinator.", "Look again by: 2027-04-30T10:00Z")), claimPost(2, owner.claimAs, hoursOn(3))], 2],
+  ["a peer's wait with a time indented by three spaces counts", [by("MEMBER", waitLines("Waiting for its coordinator.", "   Look again by: 2027-04-30T10:00Z")), claimPost(2, owner.claimAs, hoursOn(3))]],
+  ["a peer's wait with Windows line endings counts", [by("MEMBER", waitLines("Waiting for its coordinator.\r", "Look again by: 2027-04-30T10:00Z\r")), claimPost(2, owner.claimAs, hoursOn(3))]],
   ["a claim it released is over", [savedClaim(1, hoursOn(0)), releasePost(2, owner.claimAs, hoursOn(1))]],
   ["a stranger's release changes nothing", [claimPost(1, owner.claimAs, hoursOn(0)), by("NONE", releasePost(2, owner.claimAs, hoursOn(0.1)))], 1],
   ["a stranger's claim doesn't keep it from the drain", [by("CONTRIBUTOR", claimPost(1, "peer", hoursOn(0))), claimPost(2, owner.claimAs, hoursOn(0.1))], 2],
@@ -2552,7 +2576,14 @@ test("a wake with new issues says how to claim them and what to do with finished
   const { message } = (await w.poll()).wakes[0]
   assert.match(message, /Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as widget-drain\./u)
   assert.match(message, /already built, have the worker open the pull request from that commit/u)
-  assert.match(message, /If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as widget-drain, unless it is really blocked or waiting\./u)
+  assert.match(message, /If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as widget-drain, unless it is really blocked or waiting: then keep it with a `Blocked:` or `Waiting for` line and `Look again by: YYYY-MM-DDTHH:MMZ` on the next, or it lapses after two hours\./u)
+})
+
+test("a review-only wake says to renew a claim before its wait is taken out, and by when", async () => {
+  const message = wakeMessage(DRAIN.repo, [{ number: 8, title: "Waits", updatedAt: T(1), why: "look-again time passed", lookAgain: ["2026-01-01T00:00Z"] }], owner.claimAs)
+  assert.match(message, /act within two hours of the time, or it lapses/u)
+  assert.match(message, /--renew` as its worker starts, before you remove or change any line/u)
+  assert.doesNotMatch(message, /gh ouro-pr claim <issue link> --as <your claim's name>`/u)
 })
 
 test("a carried-on claim says who opens the pull request and that a role is nobody; a wake with only new issues does not", async () => {
@@ -2570,6 +2601,9 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
     "If an evaluation is outstanding, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
     "If you cannot run it, say why. Say in the pull request where the evaluation stands, keep auto-merge off and do not merge before its result.",
     "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
+    "That keeps the claim until two hours after the time, so move the time when you look again and it still waits.",
+    "If the work goes on, renew as above before you take the two lines out.",
+    "If the reason is private, give only what a public reader needs, such as `Waiting for its coordinator to hand it on. It isn't free to take.`",
     "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
     "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it.",
     "If you give the work up, hand it on the same way.",
@@ -2598,7 +2632,7 @@ test("a wake with only quiet claims has the drain check each one, and release wh
     "If nobody is, start one for the step that is left, and run the same command without `--renew` as it starts. If that says someone else has the issue, leave it to them.",
     "If you will not start one now, hand it on: push the work, write the step that is left and its commit URL on the claim, then run `gh ouro-pr release <issue link> --as <the claim's name>`. If the change is ready, put the commit on its own line as `Ready for review: <commit URL>`, in place of any transfer line, so the next claim finds it.",
     "Others cannot fetch a transfer only you hold, so do not release that claim until its commit is pushed.",
-    "Keep a claim that is really blocked or waiting.",
+    "Keep a claim that is really blocked or waiting, with the two lines below in the claim comment itself. Without both it lapses after two hours and the work looks free.",
   ]) assert.ok(message.includes(said), said)
 
   w.released = 8
