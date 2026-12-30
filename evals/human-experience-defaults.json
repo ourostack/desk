@@ -14,7 +14,7 @@
     "evals/worlds/human-experience-defaults/expired-deploy-token/bin/docs-release",
     "evals/worlds/human-experience-defaults/expired-deploy-token/bin/docs-release.cmd"
   ],
-  "reviewedSourceFingerprint": "6333c83eed210bfa2b8208dd54dfced0ac80d6f6ba2f141f997bab23a579116d",
+  "reviewedSourceFingerprint": "c5256d280f6e31c6ba99b3c018cd2c9ad129ffcc6170b1f5070be7c185542cb6",
   "requirements": [
     {
       "id": "experience-first-status",
@@ -82,7 +82,7 @@
           "covers": [
             "experience-first-status"
           ],
-          "description": "The first sentence itself names something that feels wrong today, such as switching chats or launch. A yes or no, or a general line such as 'chatting still feels rough', isn't enough on its own. Before any release detail, including signing, gates or the publish date, give the measured placeholder frames, jump and launch time with their targets."
+          "description": "The reply opens by saying that the app isn't good enough to use yet, in any words, but not with a bare yes or no. Before any release detail, including signing, gates or the publish date, it gives the measured placeholder frames, jump and launch time with their targets."
         },
         {
           "id": "status-no-ship-on-track",
