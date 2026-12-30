@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readKeptClaims, statusNames } from "./issue-claims.js"
+import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsUnlisted, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readKeptClaims, statusNames } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -1414,8 +1414,13 @@ function distinctComments(replies, since) {
 // Asked again whenever claims are judged, after the issues were listed, so a claim is never newer here than its assignment.
 // GitHub answers 304 at no cost while no claim in the repository has changed.
 async function claimRefs(api, drain, state) {
-  const read = await api.claimRefs(drain.repo, state.claimRefs?.etag)
-  if (!read.notModified) state.claimRefs = read
+  const known = state.claimRefs ?? { refs: {} }
+  const read = await api.claimRefs(drain.repo, known.etag).catch(error => {
+    // A refusal can last, and claims in comments still count. The last list stands, and each wake and `status` say it does.
+    if (error.rateLimited || ![403, 404].includes(error.status)) throw error
+    return { ...known, unlisted: error.message }
+  })
+  state.claimRefs = read.notModified ? { refs: known.refs, etag: known.etag } : read
   return state.claimRefs.refs
 }
 
@@ -1562,8 +1567,8 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           throw Object.assign(new Error("Wait for GitHub to return all the issue comments on the next poll."), { code: "drains_comments_incomplete" })
         }
         if (refs[key]) {
-          // The list says there is a claim, so an empty answer is an unread one too.
-          if (!kept.get(issue.number)?.ids.length) throw kept.refused ?? Object.assign(new Error("Wait for the next poll: GitHub did not say who has the issue."), { code: "drains_claims_unread" })
+          // An answer without the commit the list names is older than the list, so it doesn't say who has the issue now.
+          if (!kept.get(issue.number)?.ids.some(id => id.startsWith(refs[key]))) throw kept.refused ?? Object.assign(new Error("Wait for the next poll: GitHub did not say who has the issue."), { code: "drains_claims_unread" })
           const { claims, ids } = kept.get(issue.number)
           const judged = ids.indexOf(before?.claimRef)
           replies = [...replies, ...claims.map(claim => ({ ...claim, isNew: claim.changed > judged }))]
@@ -1814,7 +1819,7 @@ export function drainStatusLines(drains, states, now, causeState = {}, observati
     const saved = unconfirmed.filter(entry => entry.runnerSave === "saved").length
     const head = drain.pickupJournal ? `issue drain ${drain.repo} -> shared pickup (${unconfirmed.length} unconfirmed${pending ? `, ${pending} waiting for runner save` : ""}${saved ? `, ${saved} saved by runner` : ""})` :
       `issue drain ${drain.repo} -> ${session.slice(0, 8)}${session === drain.session ? "" : ` (succeeds ${state.successor.predecessor.slice(0, 8)})`}`
-    const causes = causeSummary(causeState[drain.repo]) + (state ? waitWarnings(state) + (drain.claimAs ? pullWarning(state, span, now, FULL_SYNC_MS) : "") + wakeWarning(drains, state, session, now) : "")
+    const causes = causeSummary(causeState[drain.repo]) + (state ? waitWarnings(state) + (drain.claimAs ? pullWarning(state, span, now, FULL_SYNC_MS) + (state.claimRefs?.unlisted ? `, ${claimsUnlisted(drain.repo, state)}` : "") : "") + wakeWarning(drains, state, session, now) : "")
     if (!state?.lastPollAt) return `${head}: not polled yet${state?.hold ? `, held: ${state.hold}` : ""}${causes}`
     const ok = lastOk(state)
     const stale = ok && now - Date.parse(ok) >= FULL_SYNC_MS
@@ -2050,7 +2055,8 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     const unconfirmed = state.successor?.unconfirmed && session === state.successor.to
       ? ` Session ${state.successor.unconfirmed} may already have seen some of these: the app would not resume it to confirm delivery (history_preserved), so check each issue's latest comments and labels before acting on it.`
       : ""
-    const message = wakeMessage(drain.repo, events, drain.claimAs) + unconfirmed
+    const unlisted = drain.claimAs && claimsUnlisted(drain.repo, state)
+    const message = wakeMessage(drain.repo, events, drain.claimAs) + unconfirmed + (unlisted ? ` Before you start an issue, run \`gh ouro-pr status <issue link>\`: ${unlisted}.` : "")
     return { id, repo: drain.repo, session, message, replaces: wakePrefix(drain.repo), events, done: done(drain.repo, id, session) }
   }
   // Reserve notices only in the final save. A checkpoint alone never counts as an

@@ -2520,7 +2520,7 @@ async function gitWorld(issues, commits, comments = {}) {
   const api = await gitApi(url => isGraphql(url)
     ? Response.json({ data: { repository: Object.fromEntries(w.issues.map(({ number }) => [`i${number}`, commits[number] ? { history: asGraphql(commits[number]) } : null])) } })
     : url.includes("/git/matching-refs/ouro-claims/")
-      ? Response.json(Object.entries(commits).map(([number, list]) => ({ ref: `refs/ouro-claims/${number}`, object: { sha: shaOf(list.at(-1).id) } })))
+      ? w.unlisted ? Response.json({ message: "no" }, { status: w.unlisted, headers: w.unlistedHeaders }) : Response.json(Object.entries(commits).map(([number, list]) => ({ ref: `refs/ouro-claims/${number}`, object: { sha: shaOf((w.newest?.[number] ?? list.at(-1)).id) } })))
       : Response.json({}, { status: 500 }))
   w.api.keptClaims = api.keptClaims
   w.api.claimRefs = api.claimRefs
@@ -2642,6 +2642,58 @@ test("an issue whose claims in git can't be read waits for the next poll, and th
   assert.deepEqual(held.errors.map(error => error.code), ["drains_claims_unread"])
   w.api.keptClaims = read
   assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.number), [9])
+})
+
+test("an answer about an issue's claims that lacks the newest one waits for the next poll, and a newer one counts", async () => {
+  const commits = { 7: [claimPost(1, owner.claimAs, hoursOn(0))] }
+  const w = await gitWorld([claimedIssue(hoursOn(4)), issue(8, hoursOn(4))], commits)
+  await w.poll()
+  const takeover = ouroPrPost(2, `Taken over by peer from ${owner.claimAs}: it stopped.`, "claim: peer", hoursOn(1))
+  w.newest = { 7: takeover }
+  w.issues.push(issue(9, hoursOn(4)))
+  const old = await w.poll()
+  assert.deepEqual([old.errors.map(error => error.code), old.wakes[0].events.map(event => event.number)], [["drains_claims_unread"], [9]])
+  assert.ok(w.state().seen["7"].claimRef === shaOf(1), "not marked read")
+  commits[7].push(takeover)
+  w.newest = { 7: commits[7][0] }
+  delete w.state().seen["7"]
+  w.issues[0].updated_at = hoursOn(4.1)
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual([w.state().seen["7"].claim, w.state().seen["7"].claimed], [undefined, true])
+})
+
+test("a repository without commits has no claims in git, and one that won't list them says so on each wake", async () => {
+  const w = await gitWorld([issue(7, T(0))], {})
+  w.unlisted = 409
+  await w.poll()
+  w.issues.push(issue(8, T(1)))
+  const empty = await w.poll()
+  assert.deepEqual([empty.errors, empty.wakes[0].events.map(event => event.number)], [[], [8]])
+  assert.doesNotMatch(empty.wakes[0].message + empty.status.join(), /can't be read/u)
+  for (w.unlisted of [403, 404]) {
+    const number = w.unlisted
+    w.issues.push(issue(number, T(2)))
+    const refused = await w.poll()
+    assert.deepEqual([refused.errors, refused.wakes[0].events.map(event => event.number)], [[], [number]])
+    assert.match(refused.wakes[0].message, new RegExp(`gh ouro-pr status <issue link>.*kept in git in acme/widgets can't be read \\(.*${number}`, "u"))
+    assert.match(refused.status.join(), /kept in git in acme\/widgets can't be read/u)
+  }
+  w.unlisted = null
+  w.issues.push(issue(9, T(3)))
+  assert.doesNotMatch((await w.poll()).wakes[0].message, /can't be read/u)
+  w.unlisted = 403
+  w.unlistedHeaders = { "x-ratelimit-remaining": "0" }
+  w.issues.push(issue(10, T(4)))
+  assert.deepEqual((await w.poll()).wakes, [], "a used-up limit pauses the drain, as for its other reads")
+})
+
+test("claims already found in git stay when the list is refused", async () => {
+  const w = await gitWorld([claimedIssue(hoursOn(4)), issue(8, hoursOn(4))], { 7: [claimPost(1, owner.claimAs, hoursOn(0))] })
+  await w.poll()
+  w.unlisted = 403
+  w.issues.push(issue(9, hoursOn(4)))
+  const [wake] = (await w.poll()).wakes
+  assert.deepEqual(wake.events.filter(event => event.carryOn).map(event => event.number), [7])
 })
 
 test("claims in git come from one GraphQL read, over REST where that has no whole answer, and are left out when neither says", async () => {

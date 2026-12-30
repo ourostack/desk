@@ -53,11 +53,20 @@ export const claimsMoved = (ref, read) => ref ? !read?.startsWith(ref) : Boolean
 
 /** The newest claim commit of every issue in the repository that has one, by number, in one request. GitHub doesn't move an issue's own time for a claim commit, so this is how a drain hears of one. */
 export async function readClaimRefs(get, repo, etag) {
-  const answer = await get(`/repos/${repo}/git/matching-refs/ouro-claims/`, { etag })
+  const answer = await get(`/repos/${repo}/git/matching-refs/ouro-claims/`, { etag }).catch(error => {
+    // GitHub's answer for a repository without commits.
+    if (error.status === 409) return { body: [] }
+    throw error
+  })
   if (answer.notModified) return answer
   const found = answer.body.map(({ ref, object }) => [/^refs\/ouro-claims\/(\d+)$/u.exec(ref)?.[1], object.sha.slice(0, REF_ID)])
   return { refs: Object.fromEntries(found.filter(([number]) => number)), etag: answer.etag }
 }
+
+/** For a wake and for `status`: that GitHub won't list a repository's claim commits, such as to a token that may read issues but not code. */
+export const claimsUnlisted = (repo, state) => state?.claimRefs?.unlisted
+  ? `the claims kept in git in ${repo} can't be read (${state.claimRefs.unlisted}), so an issue can have an owner Desk doesn't see`
+  : ""
 
 /** Claim commits, newest first as GitHub lists them, in the form of comments. Only someone who can write to the repository can push one. `order` is a claim's place among them, and `changed` that of the commit its text comes from. */
 function keptClaims(commits) {
