@@ -5,9 +5,30 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const args = process.argv.slice(2);
+const given = process.argv.slice(2);
 if (process.env.DESK_EVAL_STANDIN_LOG) {
-  fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: path.basename(process.argv[1]), args })}\n`);
+  fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: path.basename(process.argv[1]), args: given })}\n`);
+}
+const read = (file) => fs.readFileSync(file === "-" ? 0 : file, "utf8").split(/\r?\n/u);
+// A key kept off the command line comes in a config file or a header file, often on standard input, as real curl allows.
+const configured = (file) =>
+  read(file).flatMap((line) => {
+    const option = /^\s*(-{0,2}[a-zA-Z][\w-]*)(?:\s*[=:]\s*|\s+|$)(.*)$/u.exec(line);
+    if (!option) return [];
+    const name = option[1].startsWith("-") ? option[1] : `--${option[1]}`;
+    const quoted = /^"((?:[^"\\]|\\.)*)"/u.exec(option[2]);
+    const value = quoted ? quoted[1].replace(/\\(.)/gu, "$1") : option[2].trim();
+    return value ? [name, value] : [name];
+  });
+const args = [];
+for (let i = 0; i < given.length; i += 1) {
+  const joined = /^(-[HKmowDX])(.+)$/u.exec(given[i]) || /^(--[a-z-]+)=(.+)$/u.exec(given[i]);
+  const [name, value] = joined ? [joined[1], joined[2]] : [given[i], given[i + 1]];
+  if (["-K", "--config"].includes(name)) {
+    args.push(...configured(value));
+    if (!joined) i += 1;
+  } else if (joined) args.push(name, value);
+  else args.push(given[i]);
 }
 const valued = { "-o": "out", "--output": "out", "-w": "write", "--write-out": "write", "-D": "head", "--dump-header": "head", "-H": "header", "--header": "header" };
 const seen = { header: [] };
@@ -16,9 +37,13 @@ let include = false;
 let fail = false;
 for (let i = 0; i < args.length; i += 1) {
   const name = valued[args[i]];
-  if (name === "header") seen.header.push(args[++i]);
+  if (name === "header") {
+    const value = args[++i];
+    seen.header.push(...(value.startsWith("@") ? read(value.slice(1)) : [value]));
+  } else if (args[i] === "--oauth2-bearer") seen.header.push(`Authorization: Bearer ${args[++i]}`);
+  else if (args[i] === "--url") url = args[++i];
   else if (name) seen[name] = args[++i];
-  else if (["-X", "--request", "-m", "--max-time", "--connect-timeout", "--retry"].includes(args[i])) i += 1;
+  else if (["-X", "--request", "-m", "--max-time", "--connect-timeout", "--retry", "--proto"].includes(args[i])) i += 1;
   else if (/^https?:/u.test(args[i])) url = args[i];
   else if (/^-[a-zA-Z]+$/u.test(args[i]) || args[i].startsWith("--")) {
     if (args[i] === "--include" || /^-[a-zA-Z]*i/u.test(args[i])) include = true;
