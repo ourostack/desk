@@ -684,7 +684,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   // Every commit since `base` is compared with `base`, so a repair never names the winning commit as its parent and overwrites it.
   const qualify = (now) => {
     const theirs = changedBetween(root, relPaths, base, now, acceptSame ? expected : null, step, { held: expected })
-    if (theirs === null) return failed("nothing was committed: Git could not read what another commit changed", false)
+    if (theirs === null) return failed("nothing was committed: the Git call that lists what another commit changed failed or was cut off", false)
     const inHead = sameEntries(now === "" ? [] : treeEntries(root, now, relPaths, step), expected)
     if (theirs.length > 0 && !inHead && !acceptSame) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken: true, theirs, now }
     // Said outright: this commit was never made or was refused, so there is nothing to read back.
@@ -821,10 +821,12 @@ function commitSaved(root, { files, staged, base }, message, spawnGit, stateBran
   const saving = files.map((path, i) => ({ path, entry: staged[i].entry }))
   const now = headOf(root, spawnGit)
   const theirs = now === null ? null : changedBetween(root, files, base, now, saving.filter(({ entry }) => entry !== "").map(({ path, entry }) => `${entry}\t${path}`), spawnGit)
-  if (theirs === null) return refused("git could not read what other commits changed while Desk was saving, so nothing was committed; save again")
+  if (theirs === null) return refused("nothing was committed because the Git call that lists what other commits changed failed or was cut off; save again")
   if (theirs.length > 0) return beaten({ theirs, now })
+  // A save with nothing left to stage meets a lock here first. Asked for what it clears, before the index is read, because clearing can finish installing one: the lock of a Desk that died.
+  if (spawnGit === spawnSync) indexLockHeld(root, spawnGit)
   const entries = indexFiles(root, files, spawnGit)
-  if (entries === null) return refused("git could not read the index, so nothing was committed; save again")
+  if (entries === null) return refused("nothing was committed because Git's `ls-files` call failed or was cut off; save again")
   const conflicts = [...new Set(entries.filter((entry) => entry.stage !== "0").map((entry) => entry.path))]
   if (conflicts.length > 0) return refused(`Git holds ${conflicts.join(", ")} in conflict, so nothing was committed; resolve the conflict, then save again`)
   const held = new Map(entries.map((entry) => [entry.path, `${entry.mode} ${entry.sha}`]))

@@ -654,7 +654,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (overwritten.length > 0) {
     const now = headOf(deskRoot, spawnGit)
     const theirs = now === null ? null : changedBetween(deskRoot, overwritten, base, now, null, spawnGit)
-    if (theirs === null) return unread("git could not read what other commits changed while Desk was saving")
+    if (theirs === null) return unread("the Git call that lists what other commits changed while Desk was saving failed or was cut off")
     if (theirs.length > 0) return beaten({ theirs, now })
   }
   if (lost.length > 0) return unread(`another Git process unstaged ${lost.map(fromDesk).join(", ")} while Desk was saving; save again`)

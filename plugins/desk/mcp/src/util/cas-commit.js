@@ -146,12 +146,12 @@ function keepOthers(run, { since, head, tree, hooked, scope }) {
   }
   const theirs = since === "" ? names("ls-tree", "-r", "-z", "--full-tree", "--name-only", head) : names("diff-tree", "-r", "-z", "--name-only", "--no-renames", since, head)
   const staged = theirs === null ? null : names("diff-tree", "-r", "-z", "--name-only", "--no-renames", tree, hooked)
-  if (staged === null) return { failure: "Git could not compare what the pre-commit hook staged with what another commit changed" }
+  if (staged === null) return { failure: "the Git call that compares what the pre-commit hook staged with what another commit changed failed or was cut off" }
   const [changed, captured] = [new Set(theirs), new Set(scope)]
   const undone = new Set(staged.filter((file) => changed.has(file) && !inScope(captured, file)))
   if (undone.size === 0) return { tree: hooked }
   const listed = names("ls-tree", "-r", "-z", "--full-tree", tree)
-  if (listed === null) return { failure: "Git could not read the files another commit changed" }
+  if (listed === null) return { failure: "the Git call that lists the files another commit changed failed or was cut off" }
   const kept = listed.filter((line) => undone.has(detailsAndPath(line)[1]))
   const none = "0".repeat(tree.length)
   const put = run(["update-index", "--add", "--replace", "-z", "--index-info"], [...[...undone].map((file) => `0 ${none}\t${file}`), ...kept].map((line) => `${line}\0`).join(""))

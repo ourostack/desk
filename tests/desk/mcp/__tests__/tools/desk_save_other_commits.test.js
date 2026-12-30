@@ -9,6 +9,7 @@ import { syncBuiltinESMExports } from "node:module"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { commitIndexPaths, commitPaths, indexEntries, stagedEntries } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { mkTempDeskRoot } from "./_helpers.js"
+import { removeTree } from "../_remove_tree.js"
 
 const THEIRS = "base\ntheir line\n"
 const realSpawn = childProcess.spawnSync
@@ -232,7 +233,7 @@ for (const [name, spec] of Object.entries(FULL)) {
           assert.match(answer.next, /another commit changed/u, said)
           assert.ok(stepSaying(answer.commit.route_around.steps, /desk_save call again/u), said)
         }
-        await fs.rm(root, { recursive: true, force: true, maxRetries: 5 })
+        await removeTree(root)
       }
       assert.ok(places > 2, `only ${places} places were tried`)
     })
