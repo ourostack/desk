@@ -19,7 +19,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEn
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { takeInLog } from "../util/newer-text.js"
 import { recordToolCommit } from "../util/tool-commits.js"
-import { checkoutOf, compareLog, entriesAt, logGit, logHoldReceipts, logText, readLogRecords, readWaitingLogs, recordsOf, writeLogBlob } from "./log-entries.js"
+import { checkoutOf, compareLog, entriesAt, logGit, logHoldReceipts, logText, markLogPlaceWritten, readLogRecords, readWaitingLogs, recordsOf, writeLogBlob } from "./log-entries.js"
 
 const APPEND_QUIET_MS = 5000
 const APPEND_MAX_WAIT_MS = 30_000
@@ -31,7 +31,11 @@ const isWaiting = (log) => log.missing.length > 0 || log.places.length > 0
 // The index entries of the places that go with a log's entries, or null when one is ignored or not as Desk wrote it: then the log waits, and `hold` says so.
 function placeEntries(git, top, log, hold) {
   const file = path.join(top, log.path)
-  const blocked = log.places.filter(({ place, ignored }) => ignored || !ensurePlace(file, place))
+  const blocked = log.places.filter(({ place, ignored, record }) => {
+    if (ignored || !ensurePlace(file, place)) return true
+    markLogPlaceWritten(record)
+    return false
+  })
   if (blocked.length > 0) {
     const ids = (items) => items.map(({ id }) => id)
     hold(log, "place", undefined, { placeIds: ids(blocked), unwrittenIds: ids(blocked.filter(({ place }) => placeOnDisk(file, place) === "missing")) })
