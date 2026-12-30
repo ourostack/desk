@@ -121,14 +121,17 @@ for (const onGit of [true, false]) {
   await scenario(`#4224 rename, ${where}`, async () => {
     const { root, r } = await fixture(LOCKED, call => call("track_update", { slug: "t", rename_to: "renamed" }))
     check(`#4224 rename, ${where}: says it happened, and it did`, r.to === "renamed" && /rename is done/u.test(r.not_checked_note) && fs.existsSync(path.join(root, "renamed/job/task.md")), r)
-    check(`#4224 rename, ${where}: names each unreadable path once`, same([...(r.not_checked ?? [])].sort(), LOCKED), r.not_checked)
-    check(`#4224 rename, ${where}: the readable record is updated`, read(root, "_shared/cites.json") === RECORD.replace("t/job", "renamed/job"), read(root, "_shared/cites.json"))
+    // A rename never reads or changes the JSON records, by design (only a task move does), so it has no unreadable record to name.
+    check(`#4224 rename, ${where}: names each unreadable path it looks in once`, same([...(r.not_checked ?? [])].sort(), LOCKED.slice(1)), r.not_checked)
+    check(`#4224 rename, ${where}: the record is left as it was`, read(root, "_shared/cites.json") === RECORD)
+    console.log(`     rename says: updated ${JSON.stringify(r.updated_files)}, mentions ${JSON.stringify(r.mentions)}`)
   })
 }
 
 // A link that leads out of the desk, to a file beside it.
-const outside = async (onGit, files = 0) => {
+const outside = async (onGit, files = 0, row = false) => {
   const d = await desk(onGit)
+  if (row) fs.appendFileSync(path.join(d.root, "t/track.md"), "\n| Task | Status |\n|---|---|\n| [job](job/task.md) | processing |\n")
   write(path.dirname(d.root), "outside.md", "x\n")
   fs.appendFileSync(path.join(d.root, "t/job/task.md"), "\n[Out](../../../outside.md)\n")
   for (let i = 0; i < files; i++) write(d.root, `t/job/n${i}.md`, "[Out](../../../outside.md)\n".repeat(400))
@@ -144,10 +147,10 @@ await scenario("#4224 stopped archive, Git", async () => {
   const { root, call } = await outside(true), first = await hold(root, () => call("task_archive", archive)), r = await call("task_archive", { track: "t", slug: "job" })
   check("#4224 stopped archive, Git: the retry finishes and warns once", first.status === "archive_pending" && r.status === "archived" && named(r) === 1, [first.status, r.status, r.links])
 })
-await scenario("#4224 stopped archive, no Git", async () => {
+for (const row of [true, false]) await scenario(`#4224 stopped archive, no Git, ${row ? "track card links the task" : "track card doesn't name the task"}`, async () => {
   let done = false
   for (let attempt = 1; attempt <= 6 && !done; attempt++) {
-    const d = await outside(false, 300), card = path.join(d.root, "t/_archive/job/task.md")
+    const d = await outside(false, 300, row), card = path.join(d.root, "t/_archive/job/task.md")
     const answer = d.call("task_archive", archive).then(() => "answered", () => "killed")
     while (!fs.existsSync(card)) await new Promise(r => setImmediate(r))
     d.s.child.kill("SIGKILL")
@@ -156,7 +159,7 @@ await scenario("#4224 stopped archive, no Git", async () => {
     await new Promise(r => setTimeout(r, 1500))
     const again = await start(d.root), r = (await ready(again, "task_archive", archive)).json
     done = true
-    check(`#4224 stopped archive, no Git: the server was killed after the folder moved; the retry says ${r?.status} and warns about the outside link once`, r?.status === "already_archived" && named(r) === 1, [r?.status, r?.links?.not_rewritten?.slice(0, 3)])
+    check(`#4224 stopped archive, no Git, ${row ? "with" : "without"} a row in the track card: the server was killed after the folder moved; the retry says ${r?.status} and warns about the outside link once`, r?.status === "already_archived" && named(r) === 1, [r?.status, r?.links?.not_rewritten?.slice(0, 3)])
   }
   if (!done) check("#4224 stopped archive, no Git: stopped in time", false)
 })
