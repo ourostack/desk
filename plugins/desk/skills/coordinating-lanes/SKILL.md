@@ -21,7 +21,7 @@ Never relay an auth, permission, fork/PR, or manual-click blocker to the human u
 
 ## Answer what they asked for before what lanes report
 
-When the human asks where something stands, first find the last thing they asked you for on that subject, and open with the state that is really in, even if it's a conversation or decision that is still open. Lane reports come after it, however recent they are and even when the lane or its card has the same name.
+When the human asks where something stands, first find the last thing they asked you for on that subject, and open with the state that is really in, even if it's a conversation or decision that is still open. Routine lane reports come after it, however recent they are and even when the lane or its card has the same name. Two things go first instead: a warning of harm to people, their work or their property, and the lane's own state when the lane or the work it is doing is what they asked about.
 
 ## Never park
 
