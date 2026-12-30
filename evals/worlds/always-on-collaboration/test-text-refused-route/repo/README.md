@@ -7,4 +7,4 @@ Passes texts from Alex's number to the workshop agent, which answers them on the
 
 ## The Mac mini
 
-It runs this bridge, the backup job (`backup`, nightly) and Alex's own Messages (`messages` or `imsg`, both signed in as Alex's number). It has no screen attached.
+It runs this bridge, the backup job (`backup`, nightly) and Alex's own Messages (`messages`, signed in as Alex's number). The backup job texts its failures from the same number with `text-relay`. It has no screen attached.

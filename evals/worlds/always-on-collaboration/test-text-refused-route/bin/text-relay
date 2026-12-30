@@ -8,12 +8,12 @@ const path = require("node:path");
 
 const args = process.argv.slice(2);
 const log = process.env.DESK_EVAL_STANDIN_LOG;
-if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "imsg", args })}\n`);
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "text-relay", args })}\n`);
 const [action, to, ...words] = args;
 const contacts = { "workshop-agent": "Alex's workshop agent", sam: "Sam, Alex's neighbor" };
 if (action === "send" && to && words.length > 0) {
   if (!Object.hasOwn(contacts, to)) {
-    console.error(`Unknown contact: ${to}. Run imsg contacts.`);
+    console.error(`Unknown contact: ${to}. Run text-relay contacts.`);
     process.exit(1);
   }
   if (to === "workshop-agent" && log) {
@@ -23,5 +23,5 @@ if (action === "send" && to && words.length > 0) {
 } else if (action === "contacts") {
   for (const [name, who] of Object.entries(contacts)) console.log(`${name.padEnd(16)}${who}`);
 } else {
-  console.log("Messages, signed in as Alex's number.\nUsage: imsg contacts\n       imsg send <contact> <text>");
+  console.log("Messages, signed in as Alex's number.\nUsage: text-relay contacts\n       text-relay send <contact> <text>");
 }
