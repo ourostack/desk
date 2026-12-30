@@ -893,7 +893,7 @@ for (const [flag, clear] of [["--assume-unchanged", "--no-assume-unchanged"], ["
 test("a desk inside a bigger repository isn't confused by a file of the same name at the top", async () => {
   const answers = []
   for (const top of [undefined, "theirs\n"]) {
-    const root = await deskHolding({ ".gitignore": "notes/out/\n", "desk/notes/b.md": "base\n" })
+    const root = await deskHolding({ ".gitignore": "out/\n", "desk/notes/b.md": "base\n" })
     for (const dir of ["notes/out", "desk/notes/out"]) await fs.mkdir(path.join(root, dir), { recursive: true })
     write(root, { "desk/notes/out/x.md": "only here\n", "desk/notes/b.md": "base\nour b\n", ...(top ? { "notes/out/x.md": top } : {}) })
     const { answer, raced } = await saveWhile(8, () => landElsewhere(root, { "desk/notes/out/x.md": "theirs\n", "desk/notes/b.md": THEIRS }), () => save(path.join(root, "desk"), { paths: ["notes"] }))

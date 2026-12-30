@@ -300,7 +300,7 @@ function overtaken({ root, theirs: found, base, now, moves, staged, listing, sur
     } else if (blob !== undefined && (!onDisk(file) || String(git("hash-object", "--", file).stdout).trim() !== blob)) {
       steps.push({ step: `${file} has changed on disk since Desk read it. This prints the version Desk read, which is the one you were saving.`, argv: ["git", "-C", root, "cat-file", "-p", blob] })
     } else if (blob === undefined && staged.get(file) !== "" && !onDisk(file)) {
-      steps.push({ step: `${file} is gone from disk, and Desk hadn't read your version yet. If you had text in it, write it again.` })
+      steps.push({ step: `The desk no longer has ${file}, and Desk hadn't read your version yet. If you wanted that, nothing is left to do there. If you had text in it, write it again.` })
     } else if (blob === undefined && since?.replaced.has(file)) {
       steps.push({ step: `${file} now holds another commit's version, and Desk hadn't seen what you had there. If your change isn't in it, make it again.` })
     }
