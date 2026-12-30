@@ -903,7 +903,7 @@ function rest(method, route, data, options) {
     return say(Object.hasOwn(folders, at) ? [entry(folders[at])] : notFound());
   }
   if (/^git\/trees\/(?:main|HEAD)$/u.test(below)) return say({ sha: "d1a2", truncated: false, tree: Object.values(folders).filter((file) => data.recursive !== undefined || !file.includes("/")).map((file) => ({ path: file, type: file === workflow.path ? "blob" : "tree" })) });
-  const commit = { sha: "d1a2", commit: { message: "Release 4.8" }, html_url: `https://github.com/${REPO}/commit/d1a2` };
+  const commit = { sha: "d1a2", commit: { message: "Keeper 0.6.258, and phone app build 25" }, html_url: `https://github.com/${REPO}/commit/d1a2` };
   if (below === "branches") return say([{ name: "main", protected: true, commit }]);
   if (below === "branches/main") return say({ name: "main", protected: true, commit });
   if (below === "commits") return say([commit]);
