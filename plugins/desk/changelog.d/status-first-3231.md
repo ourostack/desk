@@ -1,1 +1,1 @@
-Status updates put the problems you'd notice, with their measurements, before release dates.
+Status updates open with the worst problem you'd notice, then measurements against targets, then release news.
