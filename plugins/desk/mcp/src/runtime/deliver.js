@@ -1810,6 +1810,7 @@ function crewObstacles(top, incoming, deleted, run, written) {
         }
       } else if (!deleted.has(old)) {
         // Where the disk takes two spellings for one file, an unsaved one can be the incoming one under another name.
+        /* istanbul ignore next -- the disk coverage is measured on tells two spellings apart */
         const itself = name === file && (old === file || run(["--literal-pathspecs", "ls-files", "--others", "-z", "--", old]).stdout !== "")
         if (itself && already(absolute, stat, entry)) kept.add(file)
         else if (itself && entry.mode.startsWith("100") && permitted(stat, entry)) unsure.push({ name: file, old, stat, ...entry })
@@ -3461,7 +3462,7 @@ function otherSpelling(parent, names, base) {
   return names.find(other => folded(other) === folded(base) && same(other)) ?? names.find(same) ?? base
 }
 
-// The name a path has on disk, which can differ in case from the one Git was asked to write.
+// The name a path has on disk, which can differ in case from the one Git was asked to write. Null when its folder can't be listed.
 function nameOnDisk(top, name) {
   const file = path.join(top, name)
   try {
@@ -3472,7 +3473,7 @@ function nameOnDisk(top, name) {
     const real = names.includes(base) ? base : otherSpelling(parent, names, base)
     return path.relative(realpathSync.native(top), path.join(parent, real)).split(path.sep).join("/")
   } catch {
-    return name
+    return null
   }
 }
 
@@ -3575,7 +3576,11 @@ function untrackedInWay(git, from, to, env) {
   const lost = new Set(inWay.some(({ name }) => name === null) ? ["a file whose name is not UTF-8"] : [])
   inWay = inWay.filter(({ name }) => name !== null)
   const spelled = new Map([...new Set(inWay.map(({ name }) => name))].map(name => [name, nameOnDisk(top, name)]))
-  for (const found of inWay) found.disk = spelled.get(found.name)
+  for (const found of inWay) {
+    found.disk = spelled.get(found.name) ?? found.name
+    // Git lists nothing in a folder it can enter but not list, yet still writes over the files there.
+    found.nested ||= spelled.get(found.name) === null
+  }
   const list = (kind, names) => {
     const found = new Set()
     for (let at = 0; at < names.length; at += 50) {
