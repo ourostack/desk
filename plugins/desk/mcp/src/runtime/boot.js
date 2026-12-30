@@ -673,10 +673,11 @@ function openCardBodies(cards) {
 
 // The open cards as desk/delivered-waits.js reads them: their text without its frontmatter, and their times as numbers, 0 for one that can't be read.
 function waitingCards(cards) {
+  const pauseWords = (reason) => [reason?.operator_words, ...Object.values(reason?.blocker ?? {})].filter(Boolean).join(" ")
   const time = (value) => Date.parse(value instanceof Date ? value.toISOString() : value) || 0
   return openCardBodies(cards).map(({ name, body, card: { desk, data } }) => ({
     card: desk === null ? name : `desks/${redactName(desk)}/${name}`,
-    created: time(data.created), updated: time(data.updated), repos: data.repos, pause: Object.values(shownPauseReason(data.pause_reason)?.blocker ?? {}).join(" "),
+    created: time(data.created), updated: time(data.updated), repos: data.repos, pause: pauseWords(shownPauseReason(data.pause_reason)),
     body: body.replace(/^---\r?\n[\s\S]*?\n---\r?\n/u, ""),
   }))
 }

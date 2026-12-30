@@ -44,6 +44,14 @@ test("what a card says it is for names its issues, wherever it says so, and its 
     "Seal it.\n\n## Summary\n\nDeliver #12.",
     "**Next step:** Run the check\nat 3 bar.\n**Issue:** #12",
     "For #12. Unlike #13, it needs no valve.\n\n## Scope\n\nOut of scope: #40.",
+    "Deliver #12 (see also #40).",
+    "Similar to #10, this delivers #12.",
+    "Unlike #10, [#11](https://github.com/acme/widgets/issues/11) and #13, this delivers #12. #40 is out of scope.",
+    "Deliver #12, a seal that unlike the old one needs no valve.",
+    "Seal it.\n\n## Outcome\n\n### What\n\nDeliver #12.\n\n### Out of scope\n\n#40\n\n### Related\n\n#41",
+    "# Seal\n\n## Goals\n\nDeliver #12.\n\n- 2026-11-01: read #40.",
+    "# Outcome\n\nDeliver #12.\n\n## Notes\n\n#40",
+    "Unlike the old seal, this one covers:\n\n- #12\n\n**Out of scope:**\n\n- #40\n- #41\n\n```\ngit show #42\n```",
   ]) assert.deepEqual(waited(body), ["acme/widgets#12"], body)
   assert.deepEqual(waited("Tests acme/widgets#51, the fix for acme/widgets#12."), ["acme/widgets#51", "acme/widgets#12"])
   assert.deepEqual(waited("Tidy the seal.\n\n**Next step:** Read #20.\n\n## Notes\n\nSee #40."), [])
@@ -53,7 +61,7 @@ test("what a card says it is for names its issues, wherever it says so, and its 
 
 test("the next step's waits, the blocker, the pause reason and a blocked step's reason name what a card waits on", () => {
   for (const next of ["After [#12](https://github.com/acme/widgets/issues/12), [#15](https://github.com/acme/widgets/issues/15) land, ship.", "Read #20. Waiting for the seal check, tracked in #12 and #15.", "After lunch, once #12 and #15 land, ship."]) assert.deepEqual(waited(`**Next step:** ${next}`), ["acme/widgets#12", "acme/widgets#15"], next)
-  for (const [next, links] of [["Ship; no longer waiting on #12.", []], ["Don't wait for #12.", []], ["Not blocked on #12, but waiting for #15.", ["acme/widgets#15"]], ["Wait for these:\n- #12\n- #15, the valve\n\n## Notes\n\n#20", ["acme/widgets#12", "acme/widgets#15"]], ["Wait for these:", []]]) assert.deepEqual(waited(`**Next step:** ${next}`), links, next)
+  for (const [next, links] of [["Ship; no longer waiting on #12.", []], ["Don't wait for #12.", []], ["Not blocked on #12, but waiting for #15.", ["acme/widgets#15"]], ["Wait for these:\n- #12\n- #15, the valve\n\n## Notes\n\n#20", ["acme/widgets#12", "acme/widgets#15"]], ["Wait for these:\n1. #12 lands.\n2. the valve,\n   in #15.", ["acme/widgets#12", "acme/widgets#15"]], ["Wait for these:", []]]) assert.deepEqual(waited(`**Next step:** ${next}`), links, next)
   assert.deepEqual(waited("**Blocker:** The valve in #18.\n\n**Next step:** Test it."), ["acme/widgets#18"])
   assert.deepEqual(waited("Seal it.", { pause: "Needs acme/pumps#17." }), ["acme/pumps#17"])
   assert.deepEqual(waited("## Outcome\n\nA seal.\n\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| fit-it | — | acme/widgets | blocked | needs acme/pumps#19 |\n"), ["acme/pumps#19"])
@@ -110,12 +118,27 @@ test("a card leaves the list once it has been updated since and names each chang
     assert.ok(await onlyIssue(`For #12. ${words}`, issue), `${words} before it closed: it can be what the card waits for`)
   }
   for (const words of ["", "Uses acme/pumps#51.", "Read #512.", "\n\n**Next step:** Wait for #51 to merge, then run the seal check."]) assert.ok(await onlyIssue(`For #12. ${words}`, issue, since), words)
+  for (const words of [
+    "\n\n## Blocker\n\nThe seal needs #51.", "\n\n**Blocker:** The valve. It is in #51.", "\n\n**Blockers:**\n\n- the valve in #51", "\n\n**Waiting on:** #51 to merge.", "\n\n## Progress log\n\n- 2026-11-02: waiting for #51 to merge.",
+    "\n\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| fit-it | — | acme/widgets | blocked | needs https://github.com/acme/widgets/pull/51 |",
+    "\n\n**Next step:** Wait for these:\n\n- the valve.\n- #51 to merge.",
+  ]) {
+    assert.ok(await onlyIssue(`For #12.${words}`, issue, since), `${words} says it waits, not that it was read`)
+    for (const note of ["2026-11-04: Read #51, still waiting for Marlow.", "2026-11-04: waiting is over: #51 fits.", "2026-11-03: #51 ended the wait for the valve."]) assert.equal(await onlyIssue(`For #12.${words}\n\n## More\n\n- ${note}`, issue, since), undefined, note)
+  }
   const two = closed({ mentions: [pull(49, "2026-10-01T09:00:00Z"), pull(51)] })
   assert.ok(await onlyIssue("For #12. #49 added the valve.", two, since))
   assert.equal(await onlyIssue("For #12. #49 added the valve, and #51 fits the seal.", two, since), undefined)
   const elsewhere = closed({ closer: pull(51, undefined, "acme/pumps") })
   assert.ok(await onlyIssue("For #12. Read #51.", elsewhere, since), "a bare number is in the issue's own repository")
   assert.equal(await onlyIssue("For #12. Read acme/pumps#51.", elsewhere, since), undefined)
+})
+
+test("a long card is read once, however many sentences it has", () => {
+  const long = (lines) => card(`## Outcome\n\n${"Deliver #12 with a seal that holds.\n\n".repeat(lines)}\n## Notes\n\n${"The valve is in #40.\n\n".repeat(lines)}`)
+  const cost = (lines) => Math.min(...Array.from({ length: 5 }, () => { const from = process.cpuUsage(); waitedLinks(long(lines)); return process.cpuUsage(from).user }))
+  cost(100)
+  assert.ok(cost(1600) < cost(100) * 60, "sixteen times the text costs about sixteen times as much, not 256 times")
 })
 
 test("a long list is cut to ten issues and three changes each, and counts cards once", () => {
@@ -187,9 +210,10 @@ test("a synthetic handoff: the first worker's session start says what the second
   let asked = []
   const landedFn = async ({ links }) => { asked = links.map(({ number }) => number); return { landed: new Map(), pending: ["late"] } }
   write("paused-by-url", "Fit it.", "2026-11-02", "pause_reason:\n  blocker:\n    url: https://github.com/acme/widgets/issues/21\n")
+  write("paused-in-words", "Fit it.", "2026-11-02", "pause_reason:\n  operator_words: Pause this until acme/widgets#23 ships.\n")
   write("paused-by-id", "Fit it.", "2026-11-02", "pause_reason:\n  blocker:\n    id: acme/widgets#22\n", "desks/sam/tools")
   assert.ok((await boot({ landedFn })).pending.includes("late"))
-  assert.deepEqual(asked.sort(), [12, 14, 21, 22, 51])
+  assert.deepEqual(asked.sort(), [12, 14, 21, 22, 23, 51])
   const broken = await boot({ landedFn: async () => { throw new Error("gh gone") } })
   assert.ok(broken.degraded.includes("delivered_waits: gh gone"))
   const hung = await boot({ now: (() => { let at = 0; return () => (at += 10_000) })(), landedFn: () => new Promise(() => {}) })
