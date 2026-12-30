@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { promises as fs, writeFileSync } from "node:fs"
+import { promises as fs, rmSync, writeFileSync } from "node:fs"
 import childProcess, { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { syncBuiltinESMExports } from "node:module"
@@ -826,4 +826,83 @@ test("a commit that lands after a save has already been beaten is taken into its
     assert.equal(answer.status, "commit_failed")
     late = !names(answer, "notes/a.md")
   }
+})
+
+const GONE = {
+  "a deleted file": { paths: ["notes/a.md"], change: (root) => rmSync(path.join(root, "notes/a.md")) },
+  "a deleted file and an edit": { paths: ["notes/a.md", "notes/b.md"], edits: true, change: (root) => rmSync(path.join(root, "notes/a.md")) },
+  "a staged deletion": CASES["a staged deletion"],
+  "a deletion in a folder": { paths: ["notes"], change: CASES["a staged deletion"].change },
+  "a staged move": CASES["a staged move"],
+  "a tidy's deletion": { paths: ["notes/a.md"], tidy: true, change: (root) => rmSync(path.join(root, "notes/a.md")) },
+  "a tidy's move": CASES["a tidy's move"],
+}
+for (const [name, { paths, tidy, edits, change }] of Object.entries(GONE)) {
+  test(`${name} that another session here commits first is never asked for again`, () => {
+    let early = true
+    return sweep({
+      prepare: async () => {
+        const root = await deskHolding({ "notes/a.md": "base\n", "notes/b.md": "base\n" })
+        await change(root)
+        if (edits) write(root, { "notes/b.md": "base\nour b\n" })
+        return root
+      },
+      act: (root) => commitHere(root, ["add", "-A", "--", "notes", ...(edits ? [":!notes/b.md"] : [])]),
+      input: { paths, tidy },
+      check: async (root, answer, said) => {
+        assert.doesNotMatch(JSON.stringify(answer), /isn't there|once more|is gone from disk|put it back|no longer holds/u, said)
+        // Until Desk has read what was changed here, it can't tell whose deletion this is.
+        const neutral = /If you wanted that, nothing is left to do|If your change isn't in it/u.test(JSON.stringify(answer))
+        if (!neutral) early = false
+        assert.ok(early || !neutral, said)
+        if (edits && answer.status !== "committed") await save(root, { paths, tidy })
+        assert.equal(git(root, ["ls-tree", "--name-only", "HEAD", "notes/a.md"]), "", said)
+        if (edits) assert.equal(git(root, ["show", "HEAD:notes/b.md"]), "base\nour b", said)
+      },
+    })
+  })
+}
+
+for (const [flag, clear] of [["--assume-unchanged", "--no-assume-unchanged"], ["--skip-worktree", "--no-skip-worktree"]]) {
+  test(`the steps keep an edit Git was told not to look at with ${flag}`, () => sweep({
+    prepare: async () => {
+      const root = await deskHolding({ "notes/b.md": "base\n", "notes/c.md": "base\n", "notes/d.md": "base\n" })
+      git(root, ["update-index", flag, "notes/c.md", "notes/d.md"])
+      write(root, { "notes/b.md": "base\nour b\n", "notes/c.md": "base\nonly here\n" })
+      return root
+    },
+    act: (root) => landElsewhere(root, { "notes/b.md": THEIRS, "notes/c.md": THEIRS, "notes/d.md": THEIRS }),
+    input: { paths: ["notes"] },
+    check: async (root, answer, said) => {
+      const steps = stepsOf(answer)
+      runStep(root, stepSaying(steps, /run this first/u))
+      assert.equal(await onDisk(root, "notes/c.md"), "base\nonly here\n", said)
+      assert.equal(await onDisk(root, "notes/d.md"), THEIRS, said)
+      const told = stepSaying(steps, /told not to look for changes in notes\/c\.md/u)
+      assert.ok(told?.argv.includes(clear), said)
+      runStep(root, told)
+      write(root, { "notes/b.md": `${THEIRS}our b\n`, "notes/c.md": `${THEIRS}only here\n` })
+      const again = await save(root, { paths: ["notes"] })
+      assert.equal(again.status, "committed", `${said}\nthen ${JSON.stringify(again)}`)
+      assert.equal(git(root, ["show", "HEAD:notes/c.md"]), "base\ntheir line\nonly here", said)
+      assert.equal(git(root, ["show", "HEAD:notes/d.md"]), THEIRS.trim(), said)
+    },
+  }))
+}
+
+test("a desk inside a bigger repository isn't confused by a file of the same name at the top", async () => {
+  const answers = []
+  for (const top of [undefined, "theirs\n"]) {
+    const root = await deskHolding({ ".gitignore": "notes/out/\n", "desk/notes/b.md": "base\n" })
+    for (const dir of ["notes/out", "desk/notes/out"]) await fs.mkdir(path.join(root, dir), { recursive: true })
+    write(root, { "desk/notes/out/x.md": "only here\n", "desk/notes/b.md": "base\nour b\n", ...(top ? { "notes/out/x.md": top } : {}) })
+    const { answer, raced } = await saveWhile(8, () => landElsewhere(root, { "desk/notes/out/x.md": "theirs\n", "desk/notes/b.md": THEIRS }), () => save(path.join(root, "desk"), { paths: ["notes"] }))
+    assert.equal(raced, true)
+    const steps = stepsOf(answer)
+    runStep(path.join(root, "desk"), stepSaying(steps, /run this first/u))
+    assert.equal(await onDisk(root, "desk/notes/out/x.md"), "only here\n", JSON.stringify(answer))
+    answers.push(steps.map(({ step }) => step.replace(/[0-9a-f]{40,}/gu, "")))
+  }
+  assert.match(answers[0].join("\n"), /Another commit added notes\/out\/x\.md, and this checkout has its own/u)
+  assert.deepEqual(answers[1], answers[0])
 })
