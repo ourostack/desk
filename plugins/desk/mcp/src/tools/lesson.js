@@ -104,7 +104,7 @@ function notLoaded(who, prefix) {
   return `session start on this desk prints ${loaded}, not this file; set DESK_PERSON to the alias this session writes for`
 }
 
-async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, schedulePush, search, personOf }) {
+async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, schedulePush, search, personOf, fastForward }) {
   const alias = typeof person === "string" ? person.trim() : ""
   if (alias === "" && crewWorkspace(deskRoot).crew) {
     throw Object.assign(new Error("lesson_add: Call desk_status to see why there is no person, or use scope team: this is a shared workspace and this session has no person, so a personal lesson would land in the team's AGENTS.md; call desk_status to see why there is no person, or use scope team"), { code: "lesson_add_this_is_a_shared_workspace" })
@@ -115,7 +115,7 @@ async function addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, 
   const shelfWhere = deskRelativePath(deskRoot, shelfFile)
   const prefix = deskRelativePath(deskRoot, path.dirname(file))
   // Never write from a copy behind the remote: the write below replaces whole files.
-  const sync = await fastForwardStateBranch({ env, root: deskRoot })
+  const sync = await fastForward({ env, root: deskRoot })
   const fresh = sync.result !== "skipped" || ["no_upstream", "not_a_checkout", "no_state_branch"].includes(sync.reason)
   const place = await chatPlace(env, deskRoot)
   await fs.mkdir(path.dirname(file), { recursive: true })
@@ -272,13 +272,13 @@ async function addDesk({ deskRoot, person, env, now, topic, body, owner, addFric
  * failure never loses the write and comes back as `commit: { status: "failed", reason }`. A personal lesson is in effect
  * only when it is committed (on a Git desk) and session start resolves the same person the write used.
  */
-export async function lesson_add({ deskRoot, input, person = null, search, env = process.env, now, addFriction = friction_add, spawnGit = spawnSync, schedulePush = schedulePushDefault, personOf = improvementPerson, scan = factoryPluginScan, team = addTeamLesson }) {
+export async function lesson_add({ deskRoot, input, person = null, search, env = process.env, now, addFriction = friction_add, spawnGit = spawnSync, schedulePush = schedulePushDefault, personOf = improvementPerson, scan = factoryPluginScan, team = addTeamLesson, fastForward = fastForwardStateBranch }) {
   const values = input ?? {}
   if (!SCOPES.has(values.scope)) throw Object.assign(new Error("lesson_add: Pass `scope`: `scope` is required: personal (this person's preference), desk (how Desk's tools and installed plugins' skills behave) or team (every teammate's agents in a repository the team shares)"), { code: "lesson_add_scope_is_required_personal_this" })
   const topic = topicOf(values.topic)
   const body = oneLine(values.body, "body")
   const answer = values.scope === "personal"
-    ? await addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, schedulePush, search, personOf })
+    ? await addPersonal({ deskRoot, person, env, now, topic, body, spawnGit, schedulePush, search, personOf, fastForward })
     : values.scope === "desk"
       ? await addDesk({ deskRoot, person, env, now, topic, body, owner: values.owner, addFriction, spawnGit, schedulePush, search, scan })
       : await team({ deskRoot, person, topic, body, repo: values.repo, source: values.source, spawnGit, env })
