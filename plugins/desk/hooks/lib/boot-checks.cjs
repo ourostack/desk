@@ -594,7 +594,7 @@ function main(argv = process.argv.slice(2)) {
   const run = command === "--compatible" && root
     ? runCompatible(root, argv.slice(2))
     : command === "--fast-forward" && root
-    ? import("../../mcp/src/runtime/desk-health.js").then(({ fastForwardStateBranch }) => fastForwardStateBranch({ env: process.env, root }))
+    ? import("../../mcp/src/runtime/desk-health.js").then(({ fastForwardStateBranch }) => fastForwardStateBranch({ env: process.env, root, background: true }))
     : command === "--repair" && root
     ? startRepair(root)
     : command === "--ack" && root && id && digest && canonicalEvidence
