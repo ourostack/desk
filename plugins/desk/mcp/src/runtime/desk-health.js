@@ -21,13 +21,15 @@
 // as the Desk server resolves it, else `main`), that has tracked changes, a Git
 // operation or an index lock in progress, no upstream, or commits its upstream
 // lacks. It fetches the upstream's remote in the background, checks all of
-// that again, and then runs `git merge --ff-only @{u}`. A fast-forward is
+// that again and that no ignored file is in the way, and then runs
+// `git merge --ff-only @{u}`. A fast-forward is
 // recorded in Desk's `repairs.log`.
 
 import { closeSync, constants, existsSync, lstatSync, openSync, readSync, realpathSync } from "node:fs"
 import * as path from "node:path"
 
 import { appendRepairLog, lastStartPath, resolveDeskStateDir } from "./last-start.js"
+import { lostToCheckout } from "./deliver.js"
 import { isStateBranchName, runGit } from "./state-branch.js"
 import { resolveStartupStateBranch } from "./startup-resolve.js"
 import { recordFetchOk } from "./sync-worker.js"
@@ -154,6 +156,8 @@ export async function fastForwardStateBranch({ env = process.env, root, git = ru
     if (!counts.ok || !Number.isSafeInteger(ahead) || !Number.isSafeInteger(behind)) return { result: "skipped", reason: "no_upstream" }
     if (ahead > 0) return { result: "skipped", reason: "diverged" }
     if (behind === 0) return { result: "up_to_date" }
+    // The sync worker, which moves the checkout too, names these files.
+    if (lostToCheckout({ root: toplevel, from: "HEAD", to: "@{upstream}" })?.length !== 0) return { result: "skipped", reason: "files_in_way" }
     const merged = await git({ cwd: toplevel, args: ["merge", "--ff-only", "--quiet", "@{upstream}"] })
     if (!merged.ok) return { result: "skipped", reason: "merge_refused" }
     try {

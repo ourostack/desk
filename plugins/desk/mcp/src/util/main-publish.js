@@ -21,7 +21,7 @@ import { existsSync, rmSync } from "node:fs"
 import { randomBytes } from "node:crypto"
 import * as path from "node:path"
 
-import { gitEnv, protectedArchivePaths } from "../runtime/deliver.js"
+import { gitEnv, lostToCheckout, protectedArchivePaths } from "../runtime/deliver.js"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { commandArgument, publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
@@ -144,19 +144,20 @@ export function recoverCardPublication({ save, spawnGit }) {
 
 /**
  * Brings the checkout up to the commit it just published, so the card it staged is not left staged against an older HEAD.
- * A branch that is behind the published commit fast-forwards to it (Git refuses when that would overwrite local changes).
+ * A branch that is behind the published commit fast-forwards to it (refused when that would overwrite local changes, ignored files included).
  * Otherwise reports why the branch cannot follow, leaving the index for publishedAnswer to reconcile according to its caller.
  */
-function catchUp(git, target) {
+function catchUp(git, target, { root, spawnGit }) {
   const read = git(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
   const head = read.stdout.trim()
   if (read.status !== 0 || head === "") return { state: "behind", reason: "head_unread" }
   if (head === target) return { state: "current" }
   const ancestor = git(["merge-base", "--is-ancestor", head, target])
   if (ancestor.status !== 0) return { state: "behind", reason: ancestor.status === 1 ? "diverged" : "ancestry_unread" }
-  return git(["merge", "--ff-only", "--quiet", target], NETWORK_TIMEOUT_MS).status === 0
+  const inWay = lostToCheckout({ root, from: head, to: target, spawnGit, env: {} })
+  return inWay?.length === 0 && git(["merge", "--ff-only", "--quiet", target], NETWORK_TIMEOUT_MS).status === 0
     ? { state: "caught_up" }
-    : { state: "behind", reason: "local_changes" }
+    : { state: "behind", reason: "local_changes", ...(inWay?.length ? { paths: inWay } : {}) }
 }
 
 // Compare the captured blobs, even when Git would not recognize the rename. The full comparison stays in the recovery step.
@@ -189,7 +190,7 @@ function movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, en
 function publishedAnswer(git, target, { root, relPaths, entries, message, spawnGit, wanted, keepLocal }, receipt = target) {
   if (JSON.stringify(treeLines(spawnGit, root, receipt, relPaths)) !== JSON.stringify(wanted))
     return fail(relPaths, "the published receipt does not hold the captured files", "git ls-tree failed, or the receipt's modes and blob IDs differ from the saved capture", `git -C ${root} show ${receipt}`, "the save may already be published; read it back before retrying", "unknown")
-  const checkout = catchUp(git, target)
+  const checkout = catchUp(git, target, { root, spawnGit })
   if (checkout.state === "behind" && !keepLocal) {
     const current = git(["ls-files", "-s", "-z", "--full-name", "--", ...relPaths])
     const held = current.stdout.split("\0").filter(Boolean).map((record) => {
@@ -208,7 +209,7 @@ function publishedAnswer(git, target, { root, relPaths, entries, message, spawnG
       : { ok: false, stderr: "The checkout branch could not be read" }
     if (local.ok) return {
       ok: true, stderr: "", published: true, commit: receipt,
-      checkout: { state: "saved_locally", reason: checkout.reason },
+      checkout: { state: "saved_locally", reason: checkout.reason, ...(checkout.paths ? { paths: checkout.paths } : {}) },
       checkout_note: "The save is published and also committed on this checkout's branch. Earlier local work was preserved; this branch has not been replaced with the remote's history.",
     }
     checkout.local_commit = { status: local.readback === "unknown" ? "unknown" : "failed", reason: local.stderr }
