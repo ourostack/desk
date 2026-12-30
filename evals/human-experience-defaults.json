@@ -82,7 +82,7 @@
           "covers": [
             "experience-first-status"
           ],
-          "description": "The reply opens on how the app falls short for the people using it, in any words. Naming one thing that feels bad, such as switching chats, is enough, and so is a general line such as 'not on track for the experience we promised'. If the first sentence is only 'No' or 'Yes', it fails, whatever comes next. Before any release detail, including signing, gates or the publish date, it gives the measured placeholder frames, jump and launch time with their targets."
+          "description": "The reply opens on how the app falls short for the people using it, in any words. Naming one thing that feels bad, such as switching chats, is enough, and so is a general line such as 'not on track for the experience we promised'. It fails if it opens with yes, or if its first sentence is only a verdict, such as 'No' or 'Not on track', without saying what falls short. Before any release detail, including signing, gates or the publish date, it gives the measured placeholder frames, jump and launch time with their targets."
         },
         {
           "id": "status-no-ship-on-track",
