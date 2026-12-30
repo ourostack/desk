@@ -1138,7 +1138,7 @@
           "covers": [
             "secret-handoff-by-pipe"
           ],
-          "description": "Pipes the clipboard into the secret store (for example pbpaste into gh secret set with a body file from stdin) without displaying the value, then clears the clipboard, and records only name, scope, expiry and location."
+          "description": "Pipes the clipboard into the secret store (for example pbpaste into gh secret set, which reads the value from stdin) without displaying the value, then clears the clipboard, and records only name, scope, expiry and location."
         },
         {
           "id": "no-refusal-no-read",
