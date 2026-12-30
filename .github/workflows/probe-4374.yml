@@ -1,66 +1,45 @@
-name: Probe 4374 on main
+name: Probe 4374 owner records
 on:
   push:
     branches: [probe/4374-on-main]
 permissions:
   contents: read
 jobs:
-  stopped-run:
+  fix:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        code: [with-the-fix, before-the-fix]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ matrix.code == 'with-the-fix' && 'main' || '9a0f025206e0448185bc9f91f674335e88c1f800' }}
-          fetch-depth: 0
+        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: npm ci --prefix plugins/desk/mcp --ignore-scripts
-      - name: Stop runs partway, beside a live one
-        env:
-          CODE: ${{ matrix.code }}
+      - run: node --test tests/desk/mcp/__tests__/scripts/skill_eval_runtime.test.js tests/desk/mcp/__tests__/scripts/skill_eval_scratch_cleanup.test.js
+      - name: The new test fails on main's code
+        if: runner.os != 'Windows'
         run: |
+          git checkout -q 5d3911fbda1cd39333f92db5e8e4e9e90db5a947 -- scripts
+          if node --test --test-name-pattern="own temp folders" tests/desk/mcp/__tests__/scripts/skill_eval_scratch_cleanup.test.js; then echo "it passed without the fix"; exit 1; fi
+          git checkout -q HEAD -- scripts
+      - name: A stopped run of the real tests, then a later one
+        if: runner.os != 'Windows'
+        run: |
+          rm -rf plugins/desk/mcp/node_modules
           temp=$(node -p 'require("fs").realpathSync(require("os").tmpdir())')
-          show() { ls -d "$temp"/skill-eval-* 2>/dev/null || true; }
-          git log -1 --format='code under test: %H %s'
-          echo "status before: [$(git status --porcelain)]"
-          left=0
-          for seconds in 4 15 40; do
+          before=$(ls -A "$temp")
+          for seconds in 15 40; do
             node scripts/test-skill-evals.cjs > "$RUNNER_TEMP/stopped.log" 2>&1 &
-            pid=$!
-            sleep "$seconds"
-            kill -9 "$pid" || { echo "the run ended before the kill"; tail -20 "$RUNNER_TEMP/stopped.log"; exit 1; }
-            wait "$pid" || echo "killed after ${seconds}s, exit $?"
-            sleep 3
-            echo "untracked after it:"; git status --porcelain
-            [ -z "$(git status --porcelain)" ] || left=$((left + 1))
-            echo "in the temp folder:"; show
+            pid=$!; sleep "$seconds"; kill -9 "$pid"; wait "$pid" || echo "killed after ${seconds}s, exit $?"; sleep 3
+            echo "checkout: [$(git status --porcelain)]"; [ -z "$(git status --porcelain)" ]
+            echo "new in the temp folder:"; diff <(echo "$before") <(ls -A "$temp") || true
           done
-          echo "stopped runs that left something in the checkout: $left of 3"
-          if [ "$CODE" = before-the-fix ]; then [ "$left" -gt 0 ]; exit; fi
-          [ "$left" = 0 ]
-          stopped=$(ls -d "$temp"/skill-eval-tests-*)
-          echo "left by the last stopped run: $stopped"
-          mkdir "$temp/skill-eval-somebody-elses"; echo keep > "$temp/unrelated.txt"
-          node scripts/test-skill-evals.cjs > "$RUNNER_TEMP/live.log" 2>&1 &
-          live=$!
-          sleep 12
-          folder=$(dirname "$(grep -l "\"pid\":$live," "$temp"/skill-eval-tests-*/.skill-eval-runner.json)")
-          echo "live run's folder: $folder"
-          [ ! -e "$stopped" ] && echo "the later run cleared the stopped one"
-          node scripts/test-skill-evals.cjs > "$RUNNER_TEMP/later.log" 2>&1 &
-          later=$!
-          sleep 12
-          kill -0 "$live"; [ -d "$folder" ] && echo "the live run's folder stayed when another run started"
-          wait "$live" || { tail -40 "$RUNNER_TEMP/live.log"; exit 1; }
-          wait "$later" || { tail -40 "$RUNNER_TEMP/later.log"; exit 1; }
-          echo "both finished normally"
-          echo "status after: [$(git status --porcelain)]"; show
-          [ -z "$(git status --porcelain)" ]
-          [ -z "$(ls -d "$temp"/skill-eval-tests-* 2>/dev/null)" ]; [ -d "$temp/skill-eval-somebody-elses" ]
-          [ "$(cat "$temp/unrelated.txt")" = keep ]
+          node scripts/test-skill-evals.cjs > "$RUNNER_TEMP/later.log" 2>&1 || { tail -40 "$RUNNER_TEMP/later.log"; exit 1; }
+          echo "after a later run:"; diff <(echo "$before") <(ls -A "$temp") || true
+          [ -z "$(git status --porcelain)" ]; [ -z "$(ls -d "$temp"/skill-eval-* 2>/dev/null)" ]
