@@ -8,6 +8,8 @@ import * as path from "node:path"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { createSaveReceipt } from "../../../../../plugins/desk/mcp/src/runtime/save-receipt.js"
+import { oneLine } from "../../../../../plugins/desk/mcp/src/tools/task-body.js"
+import { findCard } from "../../../../../plugins/desk/mcp/src/tools/task-card-file.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { makeGitDesk, git } from "./_admission_fixtures.js"
@@ -176,10 +178,10 @@ test("a marker for text the card never got leaves nothing out", async (t) => {
   const stateDir = path.join(desk.state, "late-saves")
   const args = { deskRoot: desk.root, person: null, input: { track: TRACK, slug: SLUG, note: "not there yet" } }
   const first = createSaveReceipt({ stateDir })
-  await first.alreadySaved(args)
+  await first.alreadySaved(args, { findCard, oneLine })
   first.begin("card")
   assert.equal(readdirSync(stateDir).length, 1)
-  assert.deepEqual((await createSaveReceipt({ stateDir }).alreadySaved(args)).saved, [])
+  assert.deepEqual((await createSaveReceipt({ stateDir }).alreadySaved(args, { findCard, oneLine })).saved, [])
 })
 
 test("git through task_update's own runner: each command has a time limit, and together the limits stay under 600 seconds", async (t) => {

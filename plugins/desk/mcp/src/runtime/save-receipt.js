@@ -5,12 +5,13 @@
 // stays true. `begin` also leaves one marker file per log, note and appended text, holding how many copies the card had,
 // and an answer in time removes it. A marker still there means the caller may not know the text was saved: the next call
 // with the same text leaves it out when the card has more copies than the marker counted.
+//
+// The session loads this before the runtime's packages are installed, so it imports only Node: tools/task-late-save.js
+// passes in the card helpers.
 
 import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { findCard } from "../tools/task-card-file.js"
-import { oneLine } from "../tools/task-body.js"
 
 // Under the 60 seconds that common MCP clients wait for a tool call.
 export const ANSWER_BUDGET_MS = 45_000
@@ -28,7 +29,7 @@ const read = (file) => {
   }
 }
 
-function copies(card, field, text, childSession) {
+function copies(card, field, text, childSession, oneLine) {
   const wanted = text.replace(/\r\n/gu, "\n").trim()
   if (field === "log") {
     const entry = `${childSession === undefined ? "" : `Child session: ${childSession}\n\n`}${wanted}`
@@ -59,7 +60,7 @@ export function createSaveReceipt({ stateDir, now = Date.now }) {
     step(text) { waiting = text },
 
     /** The input without the text an earlier, late-answered call already saved, and the names of the fields left out. */
-    async alreadySaved({ deskRoot, person, input }) {
+    async alreadySaved({ deskRoot, person, input }, { findCard, oneLine }) {
       const unchanged = { input, saved: [] }
       const { track, slug, to_track: toTrack = track, to_slug: toSlug = slug, child_session: childSession } = input ?? {}
       const fields = TEXT_FIELDS.filter((field) => typeof input?.[field] === "string" && input[field].trim() !== "")
@@ -79,7 +80,7 @@ export function createSaveReceipt({ stateDir, now = Date.now }) {
         const owner = field === "log" ? childSession : undefined
         const key = createHash("sha256").update(JSON.stringify([deskRoot, person, track, slug, field, owner ?? null, input[field].trim()])).digest("hex")
         const file = path.join(stateDir, `${key}.json`)
-        const count = copies(found.file, field, input[field], owner)
+        const count = copies(found.file, field, input[field], owner, oneLine)
         let marker = null
         try {
           marker = JSON.parse(readFileSync(file, "utf8"))
@@ -154,16 +155,4 @@ export function createSaveReceipt({ stateDir, now = Date.now }) {
       }
     },
   }
-}
-
-/** task_update's handler: leaves out what a late-answered call already saved, and says so. */
-export async function withSaveReceipt(args, update) {
-  const receipt = args.saveReceipt
-  if (!receipt) return update(args)
-  const { input, saved, path: card } = await receipt.alreadySaved(args)
-  if (saved.length === 0) return update(args)
-  if (card !== undefined) {
-    return { status: "already_saved", path: card, already_saved: saved, next: "Don't send it again: an earlier call, answered before it finished, saved this text." }
-  }
-  return { ...await update({ ...args, input }), already_saved: saved }
 }
