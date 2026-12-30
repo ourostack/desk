@@ -347,9 +347,49 @@ test("a Mac script warns when a name that held the first HOME means something el
   ]) assert.match((await decide({ tool_name: "Write", tool_input: { file_path: file, content } }, { platform: "darwin" })).hookSpecificOutput?.additionalContext ?? "", warned, content)
 })
 
+const writeNote = async (file, content) => (await decide({ tool_name: "Write", tool_input: { file_path: file, content } }, { platform: "darwin", homeDir: "/fixture/home" })).hookSpecificOutput?.additionalContext ?? ""
+
+test("a Mac script warns when its HOME may be the first one or another", async () => {
+  const js = (path) => `chromium.launch({ env: { ...process.env, HOME: ${path} } })`
+  const py = (path) => `p.chromium.launch(env={**os.environ, "HOME": ${path}})`
+  for (const [file, content] of [
+    ["a.mjs", `async function shoot(home = process.env.HOME) { await ${js("home")} }\nshoot("./tmp")\n`],
+    ["a.mjs", `const shoot = (page, home = process.env.HOME ?? "") => ${js("home")}\n`],
+    ["a.mjs", `async function shoot({ home = os.homedir() }) { await ${js("home")} }\n`],
+    ["a.mjs", `async function shoot(HOME = process.env.HOME) { await chromium.launch({ env: { ...process.env, HOME } }) }\n`],
+    ["a.py", `def shoot(home=os.environ["HOME"]):\n    ${py("home")}\n`],
+    ["a.mjs", `let home = process.argv[2]\nif (!home) home = os.homedir()\n${js("home")}\n`],
+    ["a.mjs", `let home = "./tmp"\nif (keep) { home = process.env.HOME }\n${js("home")}\n`],
+    ["a.mjs", `const options = parse(process.argv)\nif (!options.home) options.home = os.homedir()\n${js("options.home")}\n`],
+    ["a.py", `args = parser.parse_args()\nif not args.home:\n    args.home = os.path.expanduser("~")\n${py("args.home")}\n`],
+    ["a.mjs", `const options = { home: process.env.HOME }\nasync function shoot(options) { await ${js("options.home")} }\nshoot({ home: "./tmp" })\n`],
+    ["a.mjs", `const c = { home: os.homedir() }\nfor (const c of cases) ${js("c.home")}\n`],
+    ["a.mjs", `const options = { home: process.env.HOME, ...overrides }\n${js("options.home")}\n`],
+    ["a.mjs", `const options = { home: os.homedir() }\nObject.assign(options, overrides)\n${js("options.home")}\n`],
+    ["a.mjs", `const env = { ...process.env, X: f({ a: 1 }), HOME: scratch }\n${js("env.HOME")}\n`],
+    ["a.mjs", `const env = process.env\nprocess.env.HOME = scratch\n${js("env.HOME")}\n`],
+    ["a.mjs", `async function setup() { server.on("error", () => log()); process.env.HOME = scratch }\nawait setup()\nawait chromium.launch()\n`],
+    ["a.mjs", `const real = process.env.HOME\nprocess.env.HOME = process.env.HOME ? scratch : real\nchromium.launch()\n`],
+  ]) assert.match(await writeNote(file, content), warned, content)
+})
+
+test("a Mac script that saves HOME in a variable declared first, or in a copy of the environment, stays quiet", async () => {
+  const back = (declare, save, value) => `${declare}\n${save}\nprocess.env.HOME = scratch\nspawn("app")\nprocess.env.HOME = ${value}\nawait chromium.launch()\n`
+  for (const [file, content] of [
+    ["a.mjs", back("let real;", "real = process.env.HOME;", "real;")],
+    ["a.mjs", back("let real", "real = process.env.HOME", "real")],
+    ["a.ts", back("let browser, real;", "real = process.env.HOME", "real")],
+    ["a.mjs", `describe("app", () => {\n  let real;\n  beforeEach(() => { real = process.env.HOME; process.env.HOME = scratch })\n  afterEach(() => { process.env.HOME = real })\n  test("a", () => run())\n})\ndescribe("site", () => { test("b", () => chromium.launch()) })\n`],
+    ["a.mjs", back("", "const real = process.env.HOME\nconst cache = join(real, \"x\")", "real")],
+    ["a.mjs", back("", "const original = { ...process.env }", `original["HOME"]`)],
+    ["a.mjs", back("", "const original = Object.assign({}, process.env)", "original.HOME")],
+    ["a.mjs", `const real = process.env.HOME\nprocess.env.HOME = scratch\nspawn("app")\nif (real === undefined) delete process.env.HOME\nelse process.env.HOME = real\nchromium.launch()\n`],
+    ["a.py", `old = os.environ.copy()\nos.environ["HOME"] = tmp\nrun()\nos.environ["HOME"] = old["HOME"]\np.chromium.launch()\n`],
+  ]) assert.equal(await writeNote(file, content), "", content)
+})
+
 const spoiled = "const real = process.env.HOME\nprocess.env.HOME = scratch\nspawn('app')\n"
 const thenLaunch = "\nawait chromium.launch()\n"
-const writeNote = async (file, content) => (await decide({ tool_name: "Write", tool_input: { file_path: file, content } }, { platform: "darwin", homeDir: "/fixture/home" })).hookSpecificOutput?.additionalContext ?? ""
 
 test("a Mac script warns when a second HOME, a copy of the environment or a later clean-up leaves the browser another one", async () => {
   for (const [file, content] of [

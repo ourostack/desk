@@ -209,8 +209,8 @@ Desk can't see these, so keep the browser's normal `HOME` yourself:
 
 Desk stays quiet when the script saves the normal `HOME` and visibly gives it back above the launch, or passes it in `env`. It warns if it can't tell, so a safe script can still get the note, such as when:
 
-- a function like `restore()` gives `HOME` back, or the value comes from another file or function;
-- the name that holds the normal `HOME` is also a parameter or another variable in the script, or is used in a way Desk doesn't follow;
+- a function gives `HOME` back, such as `restore()`, a `.finally()` callback or a Python `@contextmanager`, or the value comes from another file or function;
+- the name or object that holds the normal `HOME` is also a parameter, may hold another value, or is used in a way Desk doesn't follow;
 - an edit changes any other option of a launch that already had another `HOME`.
 
 If the browser really gets the normal `HOME`, carry on.

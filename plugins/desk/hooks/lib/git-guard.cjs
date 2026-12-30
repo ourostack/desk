@@ -3644,12 +3644,22 @@ const HOME_FORMS = [
 ];
 const NAME = /^[A-Za-z_$][\w$]*$/u;
 
-// `a.b.c` from `start`: its text without spaces, and the index after it.
+const FIELD = /^["'](\w+)["']$/u;
+
+// `a.b`, `a["b"]` or `a` from `start`: written with dots, and the index after it.
 function pathAt(tokens, start) {
   if (!NAME.test(tokens[start] ?? "")) return { path: "", next: start };
+  let path = tokens[start];
   let next = start + 1;
-  while (tokens[next] === "." && NAME.test(tokens[next + 1] ?? "")) next += 2;
-  return { path: tokens.slice(start, next).join(""), next };
+  for (;;) {
+    if (tokens[next] === "." && NAME.test(tokens[next + 1] ?? "")) {
+      path += `.${tokens[next + 1]}`;
+      next += 2;
+    } else if (tokens[next] === "[" && FIELD.test(tokens[next + 1] ?? "") && tokens[next + 2] === "]") {
+      path += `.${tokens[next + 1].match(FIELD)[1]}`;
+      next += 3;
+    } else return { path, next };
+  }
 }
 
 // What the value at `start` makes HOME: "inherited" (whatever it is by then), "real" (the one the script started with) or
@@ -3681,9 +3691,25 @@ function homeVariableStart(tokens, i) {
 
 const isProcessEnv = (tokens, start) => tokens.slice(start, start + 3).join(" ") === "process . env" && !/^[.[]$/u.test(tokens[start + 3] ?? "");
 
-// Whether every use of a name can only mean one variable. A name that is also a parameter or a loop or fixture variable may
-// hold something else at the launch.
-function meansOneThing(tokens) {
+// Whether the value at `start` is a new copy of the whole environment.
+function copiesEnv(tokens, start) {
+  return /^(?:os \. environ \. copy \( \)|dict \( os \. environ \)|Object \. assign \( \{ \} , process \. env \))(?= |$)/u.test(tokens.slice(start, start + 12).join(" "));
+}
+
+// The index of the bracket that closes the one at `open`.
+function closing(tokens, open) {
+  let depth = 0;
+  for (let j = open; j < tokens.length; j++) {
+    if (/^[([{]$/u.test(tokens[j])) depth++;
+    else if (/^[)\]}]$/u.test(tokens[j]) && --depth === 0) return j;
+  }
+  return tokens.length;
+}
+
+// Whether a name or field that got the first HOME can hold nothing else: it isn't also a parameter or a loop or fixture
+// variable, and nothing in the script gives it another value. Without a match, the browser may get whatever that is.
+function holdsOneValue(tokens, home) {
+  const none = { home, saved: new Set() };
   const uses = new Map();
   const opens = [];
   const stack = [];
@@ -3696,19 +3722,31 @@ function meansOneThing(tokens) {
       uses.get(token).push(j);
     }
   });
-  const answers = new Map();
-  const check = (name) => uses.get(name).every((j) => {
+  const isValue = (start) => homeValue(tokens, start, none) !== "other" || /^(?:""|''|null|undefined|None)$/u.test(tokens[start]);
+  const isObject = (start) => tokens[start] === "{" || copiesEnv(tokens, start);
+  // Whether what `=` gives a name at `j` is one of the values it may have. A parameter's default is only one of its values.
+  const assigned = (j, next, allowed) => {
+    const open = opens[j];
+    if (tokens[open] === "(" || (tokens[open] === "{" && /^(?:\(|,|const|let|var)$/u.test(tokens[open - 1]))) return false;
+    return tokens[next + 1] !== ">" && allowed(next + 1);
+  };
+  // `let real`, `let real: string` or `let browser, real;`
+  const declared = (j) => tokens[opens[j]] !== "(" &&
+    (/^(?:let|var)$/u.test(tokens[j - 1]) || (tokens[j - 1] === "," && tokens[j + 1] === ";"));
+  const variable = (name) => uses.get(name).every((j) => {
     const [last, next] = [tokens[j - 1], tokens[j + 1]];
     const open = opens[j];
     if (last === "." && tokens[j - 2] !== ".") return true;
-    if (next === "=") return tokens[j + 2] !== ">";
-    if (next === ":" && ((name === "HOME" && tokens[open] === "{") || /^(?:const|let|var)$/u.test(last))) return true;
+    if (next === "=" && tokens[j + 2] === "=") return true;
+    if (next === "=") return assigned(j, j + 1, isValue);
+    if (declared(j)) return true;
+    if (next === ":" && ((name === "HOME" && tokens[open] === "{") || last === "const")) return true;
     if (tokens.slice(j + 1, j + 4).join(" ") === ": str =" || /^(?:if|not)$/u.test(last)) return open === undefined;
     if (last === "=" && homeVariableStart(tokens, j - 2) >= 0) return true;
     if (tokens[open] === "(") {
       const word = tokens[open - 1];
-      if (word === "if") return /^[(!&|]$/u.test(last) && /^[)!&|]$/u.test(next);
-      return NAME.test(word) && tokens[open - 2] === "." && /^[(,]$/u.test(last) && /^[,)]$/u.test(next);
+      if (word === "if") return true;
+      return (/^(?:join|resolve)$/u.test(word) || (NAME.test(word) && tokens[open - 2] === ".")) && /^[(,]$/u.test(last) && /^[,)]$/u.test(next);
     }
     if (tokens[open] !== "{") return open === undefined && next === ",";
     const value = /^["']?HOME["']?$/u.test(tokens[j - 2]) && last === ":";
@@ -3718,16 +3756,32 @@ function meansOneThing(tokens) {
     const close = tokens.indexOf("}", j);
     return /^[:=]$/u.test(tokens[open - 1]) || (tokens[close + 1] === "=" && isProcessEnv(tokens, close + 2));
   });
-  return (name) => {
-    if (!answers.has(name)) answers.set(name, check(name));
-    return answers.get(name);
+  // An object is only declared, copied or read by field here. Passed anywhere else, it may come back changed.
+  const object = (name) => uses.get(name).every((j) => {
+    if (tokens[j - 1] === ".") return tokens[j - 2] !== "." || tokens[opens[j]] === "{";
+    if (tokens[j + 1] === "=") return assigned(j, j + 1, isObject);
+    return declared(j) || pathAt(tokens, j).next > j + 1 || (tokens[j - 1] === "=" && tokens[j - 2] === "env");
+  });
+  const check = (path) => {
+    const [name, ...fields] = path.split(".");
+    if (!fields.length) return variable(name);
+    if (!/^(?:this|self)$/u.test(name) && !object(name)) return false;
+    return uses.get(name).every((j) => {
+      const at = pathAt(tokens, j);
+      return at.path !== path || tokens[j - 1] === "." || tokens[at.next] !== "=" || assigned(j, at.next, isValue);
+    });
+  };
+  const answers = new Map();
+  return (path) => {
+    if (!answers.has(path)) answers.set(path, check(path));
+    return answers.get(path);
   };
 }
 
 // Follows the `=` at `i`: which names and fields hold the first HOME from here on.
-function saveHome(tokens, i, names, changed, oneThing) {
+function saveHome(tokens, i, names, changed, oneValue) {
   const { saved } = names;
-  const keep = (path, real) => (real && !changed && (path.includes(".") || oneThing(path)) ? saved.add(path) : saved.delete(path));
+  const keep = (path, real) => (real && !changed && oneValue(path) ? saved.add(path) : saved.delete(path));
   if (tokens[i - 1] === "}" && isProcessEnv(tokens, i + 1)) {
     const pattern = tokens.slice(tokens.lastIndexOf("{", i), i);
     const at = pattern.indexOf("HOME");
@@ -3740,17 +3794,27 @@ function saveHome(tokens, i, names, changed, oneThing) {
   // Python's `real, port = os.environ["HOME"], 1`
   while (tokens[i + 1] === "os" && tokens[end - 1] === "," && NAME.test(tokens[end - 2])) end -= 2;
   let start = end;
-  while (tokens[start - 1] === "." && NAME.test(tokens[start - 2] ?? "")) start -= 2;
+  for (;;) {
+    if (tokens[start] === "]" && FIELD.test(tokens[start - 1]) && tokens[start - 2] === "[") start -= 3;
+    else if (tokens[start - 1] === ".") start -= 2;
+    else break;
+  }
   const { path } = pathAt(tokens, start);
   if (!path) return;
   keep(path, homeValue(tokens, i + 1, names) !== "other");
   saved.delete(`${path}.HOME`);
-  if (isProcessEnv(tokens, i + 1)) keep(`${path}.HOME`, true);
+  if (copiesEnv(tokens, i + 1)) keep(`${path}.HOME`, true);
   if (tokens[i + 1] !== "{") return;
-  for (let j = i + 2; j < tokens.length && tokens[j] !== "}"; j++) {
-    if (tokens[j - 1] === "." && isProcessEnv(tokens, j)) keep(`${path}.HOME`, true);
-    else if (tokens[j + 1] === ":" && NAME.test(tokens[j])) keep(`${path}.${tokens[j]}`, homeValue(tokens, j + 2, names) !== "other");
+  const fields = new Map();
+  const close = closing(tokens, i + 1);
+  for (let j = i + 2; j < close; j++) {
+    if (/^[([{]$/u.test(tokens[j])) j = closing(tokens, j);
+    else if (tokens[j - 1] === "." && isProcessEnv(tokens, j)) fields.set("HOME", true);
+    // Any other `...options` may replace what came before it.
+    else if (tokens[j - 1] === "." && tokens[j - 2] === "." && tokens[j] !== ".") fields.clear();
+    else if (tokens[j + 1] === ":" && NAME.test(tokens[j])) fields.set(tokens[j], homeValue(tokens, j + 2, names) !== "other");
   }
+  for (const [field, real] of fields) keep(`${path}.${field}`, real);
 }
 
 // What `process.env = …` leaves HOME as.
@@ -3788,7 +3852,7 @@ function riskyLaunches(tokens, prefixOverride, home) {
   const launches = [];
   const doubles = new Set();
   const names = { home, saved: new Set() };
-  const oneThing = meansOneThing(tokens);
+  const oneValue = holdsOneValue(tokens, home);
   let own = { override: prefixOverride, script: false };
   // The first half of an `if` and `else`, and the Python function being read.
   let branch;
@@ -3816,7 +3880,7 @@ function riskyLaunches(tokens, prefixOverride, home) {
       } else if (word === "env" && tokens[i - 1] === "." && tokens[i - 2] === "process") {
         own = { override: replacedHome(tokens, i + 2, names, own), script: true };
       } else {
-        saveHome(tokens, i + 1, names, own.override, oneThing);
+        saveHome(tokens, i + 1, names, own.override, oneValue);
       }
     }
     if (opensBrowser(tokens, i, doubles)) {
@@ -3849,10 +3913,10 @@ function riskyLaunches(tokens, prefixOverride, home) {
         if (launch.override) risky.push(tokens.slice(launch.start, i).join(" "));
       } else if (closed?.later) {
         // The test or group this clean-up belongs to ends with HOME as it was.
-        if (!own.override || closed.restores) outer.cleans = true;
+        if ((!own.override && own !== closed.own) || closed.restores) outer.cleans = true;
         own = closed.own;
       } else if (closed?.body) {
-        if (!own.override) outer.restores = true;
+        if (!own.override && own !== closed.own) outer.restores = true;
         if (closed.cleans) own = closed.own;
         else leave(closed.own);
       } else if (word === "}" && closed) {
@@ -3953,7 +4017,7 @@ function inspectMacKeychain(command, home) {
     }
     if (!source) continue;
     const code = scriptTokens(source, python);
-    if (python && callsNativeKeychain(code)) return { noteFirst: KEYCHAIN_TEST_NOTE };
+    if (python && callsNativeKeychain(code.filter((token) => token !== PYTHON_LINE))) return { noteFirst: KEYCHAIN_TEST_NOTE };
     if (overridesBrowserHome(code, override, home)) return { noteFirst: BROWSER_HOME_NOTE };
   }
   return { warn, draftNote };

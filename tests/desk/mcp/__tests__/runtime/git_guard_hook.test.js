@@ -1325,6 +1325,7 @@ test("macOS shell guard shows its note before a direct inline native Keychain pr
     `python3 -c 'from Security import SecItemAdd; SecItemAdd(item, None)'`,
     `python3 -c 'from Security import kSecClass, SecItemAdd; SecItemAdd(item, None)'`,
     `python3 -c 'from Security import SecItemAdd as add; add(item, None)'`,
+    `python3 - <<'PY'\nfrom Security import (\nkSecClass,\nSecItemAdd,\n)\nSecItemAdd(item, None)\nPY`,
     `python3 -c 'import Security as sec; sec.SecItemUpdate(query, attrs)'`,
     `python3.9 -c 'import ctypes; sec = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security"); sec.SecItemDelete(query)'`,
   ]) {
