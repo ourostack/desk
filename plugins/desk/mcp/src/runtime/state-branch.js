@@ -31,10 +31,10 @@ export function isStateBranchName(value) {
 }
 
 /** Run one git command in `cwd` without blocking. Never rejects: a missing git or a failed command is `{ ok: false }`. */
-export function runGit({ cwd, args, execFileImpl = execFile, env = process.env, timeoutMs = 15_000 }) {
+export function runGit({ cwd, args, execFileImpl = execFile, env = process.env, timeoutMs = 15_000, includeExitCode = false }) {
   // Branch and ref questions on a plain checkout are answered from `.git`; a process costs 100-250 ms on a loaded machine.
   const quick = execFileImpl === execFile && env === process.env ? fastGitAnswer(cwd, args) : null
-  if (quick !== null) return Promise.resolve({ ok: quick.status === 0, stdout: String(quick.stdout).trim(), stderr: "" })
+  if (quick !== null) return Promise.resolve({ ok: quick.status === 0, stdout: String(quick.stdout).trim(), stderr: "", ...(includeExitCode ? { exitCode: quick.status } : {}) })
   const childEnv = { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" }
   for (const name of GIT_LOCATION_VARIABLES) delete childEnv[name]
   return new Promise((resolve) => {
@@ -50,6 +50,7 @@ export function runGit({ cwd, args, execFileImpl = execFile, env = process.env, 
         stdout: String(stdout ?? "").trim(),
         stderr: String(stderr ?? "").trim() || (error ? error.message : ""),
         ...(error?.killed ? { timedOut: true } : {}),
+        ...(includeExitCode && Number.isInteger(error?.code) ? { exitCode: error.code } : {}),
       })
     })
   })
