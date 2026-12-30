@@ -1,0 +1,53 @@
+name: Observe released Desk for 4420
+on:
+  push:
+    branches: [probe/observe-4420-v1630]
+    paths:
+      - .github/workflows/observe-4420-v1630.yml
+      - probe/resume-quiet-drain-claims-1a106f3d-step-4420-attempt-1/**
+permissions:
+  contents: read
+jobs:
+  observe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        version: [3.2.1629, 3.2.1630]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Install separate released copy and saved observer
+        shell: pwsh
+        env:
+          OBSERVE_VERSION: ${{ matrix.version }}
+          OBSERVE_REVISION: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clone --quiet --depth 1 --single-branch --branch probe/observe-4420-v1630 https://github.com/ourostack/desk.git observer
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((git -C observer rev-parse HEAD) -ne $env:OBSERVE_REVISION) { throw 'Observer ref moved; refusing a different script revision.' }
+          git clone --quiet --depth 1 --single-branch --branch release https://github.com/ourostack/desk.git installed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $latest = (Get-Content installed\plugins\desk\.claude-plugin\plugin.json -Raw | ConvertFrom-Json).version
+          Write-Output "Newest installed release at run time: $latest"
+          if ($latest -ne '3.2.1630') { throw 'Release moved; this frozen pair needs rechecking before execution.' }
+          if ($env:OBSERVE_VERSION -eq '3.2.1629') {
+            git -C installed fetch --quiet --depth 1 origin 78f6a62b474ee019fa6a006921486fb5329cc767
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            git -C installed -c advice.detachedHead=false checkout --quiet --detach FETCH_HEAD
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $actual = (Get-Content installed\plugins\desk\.claude-plugin\plugin.json -Raw | ConvertFrom-Json).version
+          if ($actual -ne $env:OBSERVE_VERSION) { throw "Wrong installed copy: $actual" }
+          git -C installed log -1 --format='%H %s'
+          node --version
+          npm ci --prefix (Resolve-Path installed\plugins\desk\mcp).Path --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Walk released background jobs with offline services
+        shell: pwsh
+        env:
+          OBSERVE_VERSION: ${{ matrix.version }}
+        run: |
+          node (Resolve-Path observer\probe\resume-quiet-drain-claims-1a106f3d-step-4420-attempt-1\observe.mjs).Path installed
+          exit $LASTEXITCODE
