@@ -601,7 +601,9 @@ async function push(root, change) {
 
 // Runs the commands an answer gives, as its reader would.
 const follow = (step) => {
-  for (const command of /run (git .+?) and then (git .+?)(?:, make |, and )/u.exec(step).slice(1)) {
+  const commands = [...step.matchAll(/run (git .+?)(?: and then (git .+?))?(?:, make |, then |, and )/gu)].flatMap((found) => found.slice(1).filter(Boolean))
+  assert.ok(commands.length > 0, step)
+  for (const command of commands) {
     const ran = spawnSync("sh", ["-c", command], { encoding: "utf8" })
     assert.equal(ran.status, 0, `${command}: ${ran.stderr}`)
   }
@@ -898,4 +900,173 @@ for (const verb of ["merge-base", "--raw", "ls-tree"]) test(`a save that can't c
   const answer = await save(["a.md"], { spawnGit })
   assert.match(answer.commit.reason, /gave no history of these files/u)
   assert.equal(show("a.md"), "theirs")
+})
+
+for (const how of ["merge commit", "squash", "push"]) test(`a branch goes on after its work reached the default branch by ${how}, and a later push still stands`, async () => {
+  const { root, worktree, write, show, save, pushLatest } = await diverged({ "a.md": "a\n", "b.md": "b\n" })
+  await write("a.md", "one\n")
+  git(worktree, ["commit", "-qam", "One"])
+  if (how === "push") git(worktree, ["push", "-q", "origin", "HEAD:main"])
+  else {
+    await push(root, (theirs) => theirs("b.md", "theirs\n"))
+    git(root, how === "squash" ? ["merge", "-q", "--squash", "save-lane"] : ["merge", "-q", "--no-ff", "--no-edit", "save-lane"])
+    if (how === "squash") git(root, ["commit", "-qm", "Squashed"])
+    git(root, ["push", "-q", "origin", "main"])
+  }
+  await write("a.md", "two\n")
+  git(worktree, ["commit", "-qam", "Two"])
+  for (const text of ["three", "four"]) {
+    await write("a.md", `${text}\n`)
+    const answer = await save(["a.md"])
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    assert.equal(show("a.md"), text)
+  }
+  await pushLatest((theirs) => theirs("a.md", "theirs\n"))
+  await write("a.md", "five\n")
+  refused(await save(["a.md"]), "a.md")
+  assert.equal(show("a.md"), "theirs")
+})
+
+for (const touched of [false, true]) test(`a merged pull request older than the branch ${touched ? "stops a save of a file its merge changed" : "doesn't stop a save of a file it never touched"}`, async () => {
+  const { root, worktree, write, show, save } = await diverged({ "a.md": "a\n", "b.md": "b\n" })
+  git(root, ["branch", "older"])
+  await push(root, (theirs) => theirs("a.md", "changed\n"))
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["merge", "-q", "--no-edit", "origin/main"])
+  await write("a.md", "changed\nmine\n")
+  git(worktree, ["commit", "-qam", "Mine"])
+  git(root, ["switch", "-q", "older"])
+  await fs.writeFile(path.join(root, "b.md"), "theirs\n")
+  git(root, ["commit", "-qam", "Older work"])
+  git(root, ["switch", "-q", "main"])
+  git(root, ["merge", "-q", "--no-ff", "--no-commit", "older"])
+  if (touched) await fs.writeFile(path.join(root, "a.md"), "changed in the merge\n")
+  git(root, ["commit", "-qam", "Merge older work"])
+  git(root, ["push", "-q", "origin", "main"])
+  await write("a.md", "changed\nmine\nmore\n")
+  const answer = await save(["a.md"])
+  if (touched) refused(answer, "a.md")
+  else assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual([show("a.md"), show("b.md")], [touched ? "changed in the merge" : "changed\nmine\nmore", "theirs"])
+})
+
+test("a branch goes back to its own earlier version, and brings back a file it deleted", async () => {
+  const { worktree, at, write, show, save } = await diverged({ "a.md": "a\n", "b.md": "b\n" })
+  for (const text of ["one\n", "two\n"]) {
+    await write("a.md", text)
+    assert.equal((await save(["a.md"])).status, "committed")
+  }
+  git(worktree, ["revert", "--no-edit", "HEAD"])
+  await write("a.md", "one\nmore\n")
+  await fs.rm(at("b.md"))
+  assert.equal((await save(["b.md"])).status, "committed")
+  await write("b.md", "b\n")
+  const answer = await save(["a.md", "b.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual([show("a.md"), show("b.md")], ["one\nmore", "b"])
+})
+
+test("a push that was undone before this branch ever had it doesn't stop a save", async () => {
+  const { root, worktree, write, show, save } = await diverged({ "a.md": "a\n" })
+  await write("a.md", "a\nmine\n")
+  git(worktree, ["commit", "-qam", "Mine"])
+  await push(root, (theirs) => theirs("a.md", "oops\n"))
+  await push(root, (theirs) => theirs("a.md", "a\n"))
+  await write("a.md", "a\nmine\nmore\n")
+  const answer = await save(["a.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show("a.md"), "a\nmine\nmore")
+})
+
+const refusingHook = async (root) => {
+  const hook = path.join(root, ".git", "hooks", "pre-commit")
+  await fs.mkdir(path.dirname(hook), { recursive: true })
+  await fs.writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+  return hook
+}
+
+test("a push that undoes a save stands even when the save's commit on this branch failed", posix, async () => {
+  const { root, write, published, show, save, pushLatest } = await diverged({ "a.md": "a\n" })
+  const hook = await refusingHook(root)
+  await write("a.md", "secret\n")
+  await write("n.md", "secret\n")
+  assert.match(JSON.stringify(await save(["a.md", "n.md"])), /local_commit/u)
+  await fs.rm(hook)
+  await pushLatest(async (theirs) => { await theirs("a.md", "a\n"); await fs.rm(path.join(root, "n.md")) })
+  for (const name of ["a.md", "n.md"]) await write(name, "secret\nmore\n")
+  const step = refused(await save(["a.md", "n.md"]), "a.md, n.md")
+  assert.equal(show("a.md"), "a")
+  assert.deepEqual(published(), ["a.md"])
+  follow(step)
+  await write("a.md", "a\nmore\n")
+  await write("n.md", "more\n")
+  const answer = await save(["a.md", "n.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual([show("a.md"), show("n.md")], ["a\nmore", "more"])
+})
+
+test("a save goes through after its commit on this branch failed and one save never reached the remote", async () => {
+  const { root, write, show, save } = await diverged({ "a.md": "a\n" })
+  await refusingHook(root)
+  await write("a.md", "one\n")
+  await save(["a.md"])
+  await write("a.md", "two\n")
+  const offline = (command, args, options) => args.includes("fetch") ? { status: 1, stdout: "", stderr: "offline" } : spawnSync(command, args, options)
+  assert.equal((await save(["a.md"], { spawnGit: offline })).status, "commit_failed")
+  const answer = await save(["a.md"])
+  assert.equal(show("a.md"), "two", JSON.stringify(answer))
+})
+
+test("a save still says it is published when this worktree's record of it can't be written", async () => {
+  const { worktree, write, show, save } = await diverged({ "a.md": "a\n" })
+  await fs.writeFile(path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), "desk-published"), "in the way\n")
+  await write("a.md", "one\n")
+  assert.equal((await save(["a.md"])).status, "committed")
+  assert.equal(show("a.md"), "one")
+})
+
+test("a save during a merge says how to finish the merge, and keeps the resolution", posix, async () => {
+  const { root, worktree, write, show, save } = await diverged({ "a.md": "a\n" })
+  await write("a.md", "mine\n")
+  git(worktree, ["commit", "-qam", "Mine"])
+  await push(root, (theirs) => theirs("a.md", "theirs\n"))
+  git(worktree, ["fetch", "-q", "origin"])
+  assert.notEqual(spawnSync("git", ["-C", worktree, "merge", "-q", "origin/main"]).status, 0)
+  await write("a.md", "theirs\nmine\n")
+  git(worktree, ["add", "a.md"])
+  const step = refused(await save(["a.md"]), "a.md")
+  assert.equal(show("a.md"), "theirs")
+  follow(step)
+  await write("a.md", "theirs\nmine\nmore\n")
+  const answer = await save(["a.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show("a.md"), "theirs\nmine\nmore")
+})
+
+test("the steps for a name that became a folder keep the other files of the save in it", async () => {
+  const { root, write, save } = await remoteFixture({ "b.md": "b\n" })
+  await push(root, async (theirs) => { await fs.mkdir(path.join(root, "spot")); await theirs("spot/x.md", "theirs\n") })
+  await write("spot", "mine\n")
+  await write("b.md", "mine\n")
+  assert.match(refused(await save(["spot", "b.md"]), "spot"), /in place of spot, along with everything else you were saving/u)
+})
+
+test("the steps leave a desk with a content policy able to save", posix, async () => {
+  const policy = { schema_version: 1, mode: "declared-purpose", repository: "sample/context", context_purposes: ["coordination"], product_purposes: ["product-tool"] }
+  const { worktree, write, show, pushLatest } = await remoteFixture({ "a.md": "a\n", "b.md": "b\n", ".desk/content-home.json": JSON.stringify(policy) })
+  const save = (name) => desk_save({ deskRoot: worktree, input: { paths: [name], message: "Save notes", content_home: { purpose: "coordination", lifecycle: "current" } }, schedulePush() {} })
+  await write("b.md", "mine\n")
+  assert.equal((await save("b.md")).status, "committed")
+  await pushLatest(async (theirs) => { await theirs("a.md", "theirs\n"); await theirs("b.md", "theirs\n") })
+  await write("a.md", "mine\n")
+  follow(refused(await save("a.md"), "a.md"))
+  for (const name of ["a.md", "n.md"]) {
+    await write(name, "theirs\nmine\n")
+    const answer = await save(name)
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    assert.equal(show(name), "theirs\nmine")
+  }
+  git(worktree, ["commit", "-q", "--allow-empty", "-m", "By hand"])
+  await write("a.md", "again\n")
+  await assert.rejects(save("a.md"), /content_home_unpublished_base/u)
 })

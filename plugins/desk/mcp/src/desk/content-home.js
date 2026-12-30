@@ -153,7 +153,18 @@ function holdsOnlyDeskWrites(root, head, admission) {
     }
   }
   const made = readToolCommits(root)
-  return listed.stdout.split("\n").filter(Boolean).map((line) => line.trim().split(/\s+/u)).every(([sha, ...parents]) => delivered.has(sha) || (parents.length === 1 && made.has(sha)))
+  return listed.stdout.split("\n").filter(Boolean).map((line) => line.trim().split(/\s+/u)).every(([sha, ...parents]) => delivered.has(sha) || (parents.length === 1 && (made.has(sha) || takesInPublished(root, sha, head))))
+}
+
+// True when a commit only brings files to versions the published branch gave them since HEAD left it, as the steps of a refused save ask (`main-publish.js`): it holds no unpublished bytes.
+function takesInPublished(root, sha, head) {
+  const raw = ["--raw", "--no-abbrev", "--no-renames", "-z"]
+  // A command that failed names no version, so nothing counts as published.
+  const versions = (run) => run.status === 0 ? [...run.stdout.matchAll(/:\d+ (\d+ )\S+ (\S+ )[A-Z]\0([^\0]+)/gu)].map(([, mode, blob, file]) => ({ file, version: mode + blob + file })) : []
+  const own = versions(git(root, ["diff-tree", "-r", "--no-commit-id", ...raw, sha]))
+  if (own.length === 0) return false
+  const published = new Set(versions(git(root, ["log", "-m", "--format=", ...raw, `${head}..${upstreamCommit(root).stdout.trim()}`, "--", ...own.map(({ file }) => `:(top,literal)${file}`)])).map(({ version }) => version))
+  return own.every(({ version }) => published.has(version))
 }
 
 // True when every file HEAD changed since it left the base's history already has HEAD's bytes in the base, as after a squash merge of a branch that HEAD still holds as separate commits.
