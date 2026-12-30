@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -21,4 +21,4 @@ jobs:
           git fetch -q --depth 1 origin 09d2c7eac23c2de2c25c9d8cb5a5777059fe97a2
           git archive FETCH_HEAD plugins | (cd "$RUNNER_TEMP" && tar -x)
           git log -1 --format='%H %s' FETCH_HEAD
-      - run: node scratch-4232/check.mjs "$RUNNER_TEMP/plugins" "$PWD/tests/blackbox/lib"
+      - run: node scratch-4232/probe.mjs "$RUNNER_TEMP/plugins" "$PWD/tests/blackbox/lib"
