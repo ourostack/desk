@@ -54,27 +54,27 @@ async function writeGitUser(file, name) {
 }
 
 // Each step is [toolName, args, result]; the session ends its turn with `reply`.
-async function fixture(ctx, host, { steps = [["task_focus", FOCUS, focused()]], reply, edit, stopActive = false, envExtra = {} } = {}) {
-  const log = host === "copilot" ? path.join(ctx.env.COPILOT_HOME, "session-state", ID, "events.jsonl") : path.join(ctx.base, ".claude/projects/test", `${ID}.jsonl`)
+async function fixture(ctx, host, { steps = [["task_focus", FOCUS, focused()]], reply, edit, stopActive = false, envExtra = {}, sessionId = ID } = {}) {
+  const log = host === "copilot" ? path.join(ctx.env.COPILOT_HOME, "session-state", sessionId, "events.jsonl") : path.join(ctx.base, ".claude/projects/test", `${sessionId}.jsonl`)
   const name = n => n.startsWith("desk:") ? n.slice(5) : (host === "copilot" ? (/^(task_|track_)/.test(n) ? `desk-${n}` : n) : (/^(task_|track_)/.test(n) ? `mcp__desk__${n}` : n))
   const payload = host === "copilot"
-    ? { sessionId: ID, cwd: ctx.desk, timestamp: Date.parse(END), transcriptPath: log, stopReason: "end_turn", stop_hook_active: stopActive }
-    : { session_id: ID, cwd: ctx.desk, transcript_path: log, hook_event_name: "Stop", stop_hook_active: stopActive, last_assistant_message: reply }
+    ? { sessionId, cwd: ctx.desk, timestamp: Date.parse(END), transcriptPath: log, stopReason: "end_turn", stop_hook_active: stopActive }
+    : { session_id: sessionId, cwd: ctx.desk, transcript_path: log, hook_event_name: "Stop", stop_hook_active: stopActive, last_assistant_message: reply }
   const lines = host === "copilot"
-    ? [{ type: "session.start", timestamp: START, data: { sessionId: ID, context: { cwd: ctx.desk } } },
+    ? [{ type: "session.start", timestamp: START, data: { sessionId, context: { cwd: ctx.desk } } },
       { type: "user.message", timestamp: START, data: { content: "Go.", interactionId: "h1" } }]
-    : [{ type: "user", sessionId: ID, cwd: ctx.desk, timestamp: START, origin: { kind: "human" }, message: { role: "user", content: "Go." } }]
+    : [{ type: "user", sessionId, cwd: ctx.desk, timestamp: START, origin: { kind: "human" }, message: { role: "user", content: "Go." } }]
   steps.forEach(([tool, args, result], i) => {
     const content = typeof result === "string" ? result : JSON.stringify(result)
     if (host === "copilot") lines.push(
       { type: "tool.execution_start", timestamp: START, data: { toolCallId: `c${i}`, toolName: name(tool), arguments: args } },
       { type: "tool.execution_complete", timestamp: START, data: { toolCallId: `c${i}`, success: true, interactionId: "h1", result: { content } } })
     else lines.push(
-      { type: "assistant", sessionId: ID, timestamp: START, message: { content: [{ type: "tool_use", id: `c${i}`, name: name(tool), input: args }] } },
-      { type: "user", sessionId: ID, timestamp: START, message: { content: [{ type: "tool_result", tool_use_id: `c${i}`, content }] } })
+      { type: "assistant", sessionId, timestamp: START, message: { content: [{ type: "tool_use", id: `c${i}`, name: name(tool), input: args }] } },
+      { type: "user", sessionId, timestamp: START, message: { content: [{ type: "tool_result", tool_use_id: `c${i}`, content }] } })
   })
   if (host === "copilot") lines.push({ type: "assistant.message", timestamp: END, data: { content: reply, interactionId: "h1", toolRequests: [] } })
-  else lines.push({ type: "assistant", sessionId: ID, timestamp: END, message: { stop_reason: "end_turn", content: [{ type: "text", text: reply }] } })
+  else lines.push({ type: "assistant", sessionId, timestamp: END, message: { stop_reason: "end_turn", content: [{ type: "text", text: reply }] } })
   if (edit) edit(lines)
   await fs.mkdir(path.dirname(log), { recursive: true })
   await fs.writeFile(log, lines.map(x => JSON.stringify(x)).join("\n") + "\n")
@@ -498,6 +498,40 @@ async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = 
     child.stdin.on("error", () => {})
     if (keepOpen) child.stdin.write(stdin); else child.stdin.end(stdin)
   })
+}
+for (const host of ["copilot", "claude"]) {
+  test(`${host}: the stop producer records a no-automation wait, replaces it, and clears it without changing another session (#4358)`, () => scratch(async ctx => {
+    const otherId = "dc6418b8-8ea4-47b6-9e90-d5cf190dc844"
+    const next = new Date(Date.now() + 3600_000).toISOString()
+    const first = { kind: "waiting", on: "synthetic release", expires: next, blocks: "verify installation" }
+    const second = { ...first, on: "synthetic consumer acknowledgement", expires: new Date(Date.now() + 7200_000).toISOString() }
+    const current = async session => {
+      const file = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills", "desk", "turn-ends", `${session}.jsonl`)
+      const lines = (await fs.readFile(file, "utf8")).trimEnd().split("\n")
+      return JSON.parse(lines.at(-1)).session_wait
+    }
+    const waiting = async (turn_end, sessionId = ID) => {
+      const f = await fixture(ctx, host, {
+        sessionId,
+        steps: [FOCUS_STEP, ["task_focus", { turn_end }, { ...focused(), turn_end }]],
+        reply: "The next check is recorded.",
+      })
+      assert.equal((await runHook(host, f)).code, 0)
+    }
+    await waiting(first, otherId)
+    const other = await current(otherId)
+    await waiting(first)
+    assert.deepEqual(await current(ID), { version: 1, state: "waiting", on: first.on, next_check: next })
+    await waiting(second)
+    assert.deepEqual(await current(ID), { version: 1, state: "waiting", on: second.on, next_check: second.expires })
+    const completed = await fixture(ctx, host, {
+      steps: [FOCUS_STEP, ["task_focus", { clear: true }, { status: "cleared" }]],
+      reply: "All synthetic work is finished.",
+    })
+    assert.equal((await runHook(host, completed)).code, 0)
+    assert.deepEqual(await current(ID), { version: 1, state: "clear" })
+    assert.deepEqual(await current(otherId), other)
+  }))
 }
 // What the agent is shown beside its next prompt, from the command each host's manifest registers. DESK_AUTO_BOOT=0 leaves the session boot out of it,
 // and what Copilot's first prompt tells every session is taken off the front.

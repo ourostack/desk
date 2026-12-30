@@ -464,6 +464,8 @@ test("task_focus accepts structured turn_end closures on the focused card or wit
   // Optional waiting.condition is accepted and trimmed when given, omitted when absent, and refused when empty/non-string or on other kinds (#2064).
   const waitWithoutCondition = await taskFocus({ deskRoot: root, input: { turn_end: { kind: "waiting", on: "CI", wake: "a509f765-4e51-45e1-affb-304eff83121e", expires: "2099-01-01T00:00:00Z", blocks: "merge" } }, statusContext })
   assert.deepEqual(waitWithoutCondition.turn_end, { kind: "waiting", on: "CI", wake: "a509f765-4e51-45e1-affb-304eff83121e", expires: "2099-01-01T00:00:00Z", blocks: "merge" })
+  const declaredWait = { kind: "waiting", on: "release", expires: "2099-01-01T00:00:00Z", blocks: "verify" }
+  assert.deepEqual((await taskFocus({ deskRoot: root, input: { turn_end: declaredWait }, statusContext })).turn_end, declaredWait)
   const waitWithCondition = await taskFocus({ deskRoot: root, input: { turn_end: { kind: "waiting", on: "CI", condition: "  https://github.com/ourostack/desk/pull/1900  ", wake: "a509f765-4e51-45e1-affb-304eff83121e", expires: "2099-01-01T00:00:00Z", blocks: "merge" } }, statusContext })
   assert.equal(waitWithCondition.turn_end.condition, "https://github.com/ourostack/desk/pull/1900")
   await assert.rejects(taskFocus({ deskRoot: root, input: { turn_end: { kind: "waiting", on: "CI", condition: "   ", wake: "a509f765-4e51-45e1-affb-304eff83121e", expires: "2099-01-01T00:00:00Z", blocks: "merge" } }, statusContext }), /must be a non-empty string when given/u)
