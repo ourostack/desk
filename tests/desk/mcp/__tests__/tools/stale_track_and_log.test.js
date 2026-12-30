@@ -9,6 +9,7 @@ import { moveTaskWith, renameTrackWith } from "../../../../../plugins/desk/mcp/s
 import { track_create, track_update } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { otherTextState, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
+import { joinTexts } from "../../../../../plugins/desk/mcp/src/util/newer-text.js"
 import { assertRoute } from "./_route_around.js"
 import { git, push, TRACK, LOG, TABLE, HEADER, entry, fixture, updateTrack, log, count, clean, FENCE, behind, refusing, saveFile } from "./_stale_checkouts.js"
 
@@ -738,24 +739,208 @@ const NO_NOTE = (text) => text.replace("First note.\n", "")
 const PUT_BACK = (text) => `${text}First note.\n`
 const status = (from, to) => (text) => text.replace(`(a/task.md) | ${from}`, `(a/task.md) | ${to}`)
 // Makes each change a minute after the one before, on this branch, on main or on both.
-const inTurn = async ({ mine, other, theirs }, steps) => {
-  const start = Math.floor(Date.now() / 1000)
+const inTurn = async ({ mine, other, theirs }, steps, seconds = steps.map((_, i) => 60 * (i + 1)), file = TRACK, start = Math.floor(Date.now() / 1000)) => {
   try {
     for (const [i, [change, where]] of steps.entries()) {
-      process.env.GIT_COMMITTER_DATE = `@${start + 60 * (i + 1)} +0000`
+      process.env.GIT_COMMITTER_DATE = `@${start + seconds[i]} +0000`
+      process.env.GIT_AUTHOR_DATE = process.env.GIT_COMMITTER_DATE
       if (where === "merge") {
         git(other, "merge", "-q", "--no-ff", "--no-edit", "mine")
         git(other, "push", "-q", "origin", "main")
         continue
       }
-      if (where !== "theirs") await commitOwn(mine, TRACK, change)
-      if (where !== "mine") await theirs(TRACK, change)
+      if (where !== "theirs") await commitOwn(mine, file, change)
+      if (where !== "mine") await theirs(file, change)
     }
   } finally {
     delete process.env.GIT_COMMITTER_DATE
+    delete process.env.GIT_AUTHOR_DATE
   }
 }
+// The save is published with main's text, and the answer names the branch's edit and the commit that has it.
+const saysWhatItReplaced = ({ answer, says, head, file, saved, wanted }) => {
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(saved.replace(/\n{2,}/gu, "\n\n").trimEnd(), wanted.replace(/\n{2,}/gu, "\n\n").trimEnd())
+  assert.match(answer.merge_note, says)
+  assert.match(answer.merge_note, /main's text was kept/u)
+  assert.doesNotMatch(answer.merge_note, /kept both changes/u)
+  assert.ok(answer.merge_note.includes(`make only that edit again in the file as it is now, taking out what it took out, and save. \`git show '${head.slice(0, 12)}:${file}'\` has the branch's version.`), answer.merge_note)
+}
 const LONG = "Published words. ".repeat(30).trim()
+for (const [what, track, steps, seconds, says] of [
+  ["main rewords a replaced line", TABLE, [
+    [(text) => text.replace("First note.", "Ask Lee."), "mine"],
+    [(text) => text.replace("First note.", "First note, theirs.\n\nAsk Lee."), "theirs"],
+  ], undefined, /took out .*First note\./u],
+  ["main rewords before adding the replacement", TABLE, [
+    [(text) => text.replace("First note.", "Ask Lee."), "mine"],
+    [(text) => text.replace("First note.", "First note, theirs."), "theirs"],
+    [(text) => `${text}\nAsk Lee.\n`, "theirs"],
+  ], undefined, /took out .*First note\./u],
+  ["main adds the words under a different new bold label", inOrder("Intro."), [
+    [(text) => text.replace("Intro.", "Intro.\n\n**Risks**\n\nNone yet."), "mine"],
+    [(text) => text.replace("Intro.", "Intro.\n\n**Risks**\n\nFixed.\n\n**Asks**\n\nNone yet."), "theirs"],
+  ], undefined, /None yet\./u],
+  ["main adds the words under a different new bold label with a colon after it", inOrder("Intro."), [
+    [(text) => text.replace("Intro.", "Intro.\n\n**Risks**:\n\nNone yet."), "mine"],
+    [(text) => text.replace("Intro.", "Intro.\n\n**Risks**:\n\nFixed.\n\n**Asks**:\n\nNone yet."), "theirs"],
+  ], undefined, /None yet\./u],
+  ["main adds the words inside a different new list item", inOrder("Intro."), [
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n\n  None yet."), "mine"],
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n\n  Fixed.\n\n- Asks\n\n  None yet."), "theirs"],
+  ], undefined, /None yet\./u],
+  ["main adds the words under the same bold label in a different new list item", inOrder("Intro."), [
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n\n  **Details:**\n\n  None yet."), "mine"],
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n\n  Fixed.\n\n- Asks\n\n  **Details:**\n\n  None yet."), "theirs"],
+  ], undefined, /None yet\./u],
+  ["main adds the words under a different new list item", inOrder("Intro."), [
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n  - None yet."), "mine"],
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n  - Fixed.\n- Asks\n  - None yet."), "theirs"],
+  ], undefined, /None yet\./u],
+  ["main adds a tab-indented item under a different parent", inOrder("Intro."), [
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n\t- None yet."), "mine"],
+    [(text) => text.replace("Intro.", "Intro.\n\n- Risks\n  - Asks\n\t- None yet."), "theirs"],
+  ], undefined, /None yet\./u],
+  ["main has a restored line elsewhere", TABLE, [
+    [NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"],
+    [(text) => `${text}\n## Asks\n\nFirst note.\n`, "theirs"], [PUT_BACK, "mine"],
+  ], undefined, /First note\./u],
+  ["both restorations share a Git second", TABLE, [
+    [NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"], [PUT_BACK, "mine"],
+  ], [1, 3, 4, 3], /First note\./u],
+  ["the branch restoration has an earlier Git second", TABLE, [
+    [NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"], [PUT_BACK, "mine"],
+  ], [1, 3, 4, 2], /First note\./u],
+]) test(`a save never undoes the branch's edit unsaid when ${what}`, async () => {
+  const checkouts = await fixture({ track })
+  const { mine, main, origin } = checkouts
+  await inTurn(checkouts, steps, seconds)
+  const before = main(TRACK)
+  const tip = git(origin, "rev-parse", "main")
+  const mineNow = (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later.")
+  await fs.writeFile(path.join(mine, TRACK), mineNow)
+  const head = git(mine, "rev-parse", "HEAD").trim()
+  const answer = await again(mine, TRACK)
+  // Git's history is the same as after an ordinary published edit here, so the save goes through and names what it replaced.
+  if (what.includes("Git second") || what.includes("rewords")) return saysWhatItReplaced({ answer, says, head, file: TRACK, saved: main(TRACK), wanted: before.replace("Why it exists.", "Saved later.") })
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, says)
+  assert.equal(git(origin, "rev-parse", "main"), tip)
+  assert.equal(main(TRACK), before)
+  assert.equal(await fs.readFile(path.join(mine, TRACK), "utf8"), mineNow)
+})
+
+test("a put-back before or after main's same-second put-back can have identical Git history", async () => {
+  const checkouts = await fixture()
+  const { mine, other, origin } = checkouts
+  const fork = git(mine, "rev-parse", "HEAD").trim()
+  const start = 1800000000
+  await inTurn(checkouts, [[NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"], [PUT_BACK, "mine"]], [1, 3, 4, 3], TRACK, start)
+  const tips = [git(mine, "rev-parse", "HEAD"), git(origin, "rev-parse", "main")]
+  git(origin, "update-ref", "refs/heads/main", fork)
+  git(other, "reset", "--hard", fork)
+  git(mine, "reset", "--hard", fork)
+  await inTurn(checkouts, [[NO_NOTE, "both"], [PUT_BACK, "mine"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"]], [1, 3, 3, 4], TRACK, start)
+  assert.deepEqual([git(mine, "rev-parse", "HEAD"), git(origin, "rev-parse", "main")], tips)
+})
+
+for (const [what, ours, theirs] of [
+  ["a bold label", "Intro.\n\n**Risks**\n\nNone yet.", "Intro.\n\n**Risks**\n\nNone yet.\n\n**Asks**\n\nHelp."],
+  ["a nested list", "Intro.\n\n- Risks\n  - None yet.", "Intro.\n\n- Risks\n  - None yet.\n- Asks\n  - Help."],
+  ["a bold label after another", "Intro.\n\n**Risks**\n\nNone yet.", "Intro.\n\n**Other**\n\nHelp.\n\n**Risks**\n\nNone yet."],
+  ["a nested list after another", "Intro.\n\n- Risks\n  - None yet.", "Intro.\n\n- Other\n  - Help.\n- Risks\n  - None yet."],
+  ["a paragraph after an unrelated list", "Intro.\n\nNone yet.", "Intro.\n\n- Check alarms\n\nNone yet."],
+  ["a tab-indented list after another", "Intro.\n\n- Risks\n\t- None yet.", "Intro.\n\n- Other\n\t- Help.\n- Risks\n\t- None yet."],
+]) test(`a branch can save after main took in ${what} and added another`, async () => {
+  const { mine, theirs: editMain, main } = await fixture({ track: inOrder("Intro.") })
+  await commitOwn(mine, TRACK, (text) => text.replace("Intro.", ours))
+  await editMain(TRACK, (text) => text.replace("Intro.", theirs))
+  const wanted = main(TRACK).replace("Why it exists.", "Saved later.")
+  await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later."))
+  const answer = await again(mine, TRACK)
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(main(TRACK).trimEnd(), wanted.trimEnd())
+  assert.match(answer.merge_note, /kept both changes/u)
+})
+
+test("a branch can save after main took in its replacement and added a separate note", async () => {
+  const { mine, theirs, main } = await fixture()
+  await commitOwn(mine, TRACK, (text) => text.replace("First note.", "Ask Lee."))
+  await theirs(TRACK, (text) => text.replace("First note.", "Ask Lee.\n\nTheir own note."))
+  const wanted = main(TRACK).replace("Why it exists.", "Saved later.")
+  await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later."))
+  const answer = await again(mine, TRACK)
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(main(TRACK).trimEnd(), wanted.trimEnd())
+  assert.match(answer.merge_note, /kept both changes/u)
+})
+
+test("a save names every place the branch edited when none of them clashes by itself", async () => {
+  const { mine, theirs, main } = await fixture({ track: inOrder("Call Lee.\nNothing new.\nWater the beds.\nToo dry.\nNothing new.") })
+  const ours = (text) => text.replace("Water the beds.\nToo dry.", "Weed first.\nWater the beds.\nStill dry.")
+  await commitOwn(mine, TRACK, ours)
+  await theirs(TRACK, (text) => ours(text).replace("Call Lee.", "Nothing new."))
+  const wanted = main(TRACK).replace("Why it exists.", "Saved later.")
+  await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later."))
+  const answer = await again(mine, TRACK)
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(main(TRACK).trimEnd(), wanted.trimEnd())
+  assert.match(answer.merge_note, /Weed first\..*Still dry\..*took out .*Too dry\./u)
+})
+
+const TO_LEE = ["Intro.", "Ask Lee."]
+const TO_KIM = ["Ask intro.", "Ask Kim."]
+for (const [what, asks, names, omits] of [
+  ["both lines the branch replaced, in two commits", "Ask intro, theirs.\n\nAsk Kim.", /took out "## Risks\\nIntro\.\\n## Asks\\nAsk intro\."/u, /added "## (?:Risks|Asks)\\n(?:Intro|Ask intro)/u],
+  ["the line the first of the branch's two commits replaced", "Ask Kim.", /took out "## Risks\\nIntro\."/u, /Ask intro|Ask Kim/u],
+]) test(`a save names what it replaced when main has a new wording of ${what}`, async () => {
+  const checkouts = await fixture({ track: RISKS })
+  const { mine, main } = checkouts
+  await inTurn(checkouts, [
+    [(text) => text.replace(...TO_LEE), "mine"],
+    [(text) => text.replace(...TO_KIM), "mine"],
+    [(text) => text.replace("Ask intro.", asks).replace("Intro.", "Intro, theirs.\n\nAsk Lee."), "theirs"],
+  ])
+  const wanted = main(TRACK).replace("Why it exists.", "Saved later.")
+  await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later."))
+  const answer = await again(mine, TRACK)
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(main(TRACK).trimEnd(), wanted.trimEnd())
+  assert.match(answer.merge_note, names)
+  assert.doesNotMatch(answer.merge_note, omits)
+})
+
+for (const [what, steps] of [
+  ["a replaced line is reworded", [
+    [(text) => text.replace("First note.", "Ask Lee."), "mine"],
+    [(text) => text.replace("First note.", "First note, theirs.\n\nAsk Lee."), "theirs"],
+  ]],
+  ["the same words are under another new label", [
+    [(text) => text.replace("First note.", "**Risks**\n\nNone yet."), "mine"],
+    [(text) => text.replace("First note.", "**Risks**\n\nFixed.\n\n**Asks**\n\nNone yet."), "theirs"],
+  ]],
+  ["the restored line is in another entry", [
+    [NO_NOTE, "both"], [PUT_BACK, "theirs"], [NO_NOTE, "theirs"],
+    [(text) => text + entry(2, "First note."), "theirs"], [PUT_BACK, "mine"],
+  ]],
+]) test(`a log save never undoes the branch's edit unsaid when ${what}`, async () => {
+  const checkouts = await fixture({ log: HEADER + entry(1, "First note.") })
+  const { mine, main, origin } = checkouts
+  await inTurn(checkouts, steps, undefined, LOG)
+  const before = main(LOG)
+  const tip = git(origin, "rev-parse", "main")
+  const mineNow = (await fs.readFile(path.join(mine, LOG), "utf8")) + entry(3, "Saved later.")
+  await fs.writeFile(path.join(mine, LOG), mineNow)
+  const head = git(mine, "rev-parse", "HEAD").trim()
+  const answer = await again(mine, LOG)
+  if (what.includes("reworded")) return saysWhatItReplaced({ answer, says: /took out ".*First note\./u, head, file: LOG, saved: main(LOG), wanted: before + entry(3, "Saved later.") })
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /First note\.|None yet\./u)
+  assert.equal(git(origin, "rev-parse", "main"), tip)
+  assert.equal(main(LOG), before)
+  assert.equal(await fs.readFile(path.join(mine, LOG), "utf8"), mineNow)
+})
+
 for (const [what, steps, says] of [
   ["took back text main has", [[PARA, "both"], [(text) => text.replace("\n\nBranch paragraph", ""), "mine"]], /took out "## Notes\\nBranch paragraph"/u],
   ["put back text main took out", [[(text) => text.replace("First note.\n", ""), "both"], [(text) => `${text}First note.\n`, "mine"]], /added "## Notes\\nFirst note\."/u],
@@ -782,6 +967,8 @@ for (const [what, steps] of [
   ["a line the branch took out and put back, both published", [[NO_NOTE, "both"], [PUT_BACK, "both"], [(text) => text.replace("First note.", "First note, theirs."), "theirs"]]],
   ["a line the branch took out and published, by putting it back", [[NO_NOTE, "both"], [PUT_BACK, "theirs"]]],
   ["a line the branch took out too, by taking it out first", [[NO_NOTE, "theirs"], [NO_NOTE, "mine"], [status("processing", "done"), "theirs"]]],
+  ["a line the branch put back too, by putting it back first", [[NO_NOTE, "both"], [PUT_BACK, "theirs"], [PUT_BACK, "mine"], [status("processing", "done"), "theirs"]]],
+  ["nothing but a blank line at the end", [[NO_NOTE, "both"], [PUT_BACK, "both"], [(text) => `${text}\n`, "theirs"]]],
 ]) test(`a branch can save after main changes ${what}`, async () => {
   const checkouts = await fixture()
   const { mine, main } = checkouts
@@ -1533,16 +1720,32 @@ for (const whole of [true, false]) for (const at of [2, 3, 4, 5]) test(`new entr
   assert.match(answer.merge_note, /track\/result\/log\.md/u)
 })
 
-test("a save repeated after a refused push has each entry of two joined logs once", async () => {
+for (const [what, start] of [["", HEADER], [" that only have a title", "# Log: track/outcome\n"]]) test(`a save repeated after a refused push has each entry of two joined logs${what} once`, async () => {
   const { mine, theirs, main } = await fixture({ log: null })
-  await theirs(OTHER, () => HEADER.replace("outcome", "result") + entry(1, "Their first entry"))
+  await theirs(OTHER, () => start.replace("outcome", "result") + entry(1, "Their first entry"))
   git(mine, "pull", "-q", "--ff-only", "origin", "main")
-  await theirs(LOG, () => HEADER + entry(3, "Their outcome entry"))
+  await theirs(LOG, () => start + entry(3, "Their outcome entry"))
   taskMoves(mine)
   assert.equal((await saveFolder(mine, ["track"], { spawnGit: refusing })).status, "commit_failed")
   const answer = await saveFolder(mine, ["track"])
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   kept(main, mine, OTHER, ["Their first entry", "Their outcome entry"])
+})
+
+for (const line of ["", "Append-only.\n\n"]) test(`joining a log again into one that has it changes nothing${line ? "" : " when they only have titles"}, whichever has grown`, async () => {
+  const { mine } = await fixture({ log: null })
+  const join = (base, main, own) => joinTexts({ name: "log.md", base, main, mine: own, top: mine, gitDir: path.dirname(mine), spawnGit: spawnSync }).text
+  const one = `# Log: track/one\n\n${line}## 2026-01-01 00:00\n\nfirst\n`, two = `# Log: track/two\n\n${line}## 2026-01-02 00:00\n\nsecond\n`, late = "\n## 2026-01-03 00:00\n\nlate\n"
+  const joined = join(null, one, two)
+  const once = (text, ...parts) => { for (const part of ["# Log: track/one", "# Log: track/two", "\nfirst\n", "\nsecond\n", ...parts]) assert.equal(`${text}`.split(part).length, 2, `${part}\n${text}`) }
+  once(joined)
+  for (const same of [two, one, joined]) assert.equal(join(null, joined, same), joined)
+  for (const [base, main, own] of [[null, joined, two + late], [null, joined, one + late], [null, one + late, joined], [null, two + late, joined], [one, one + late, joined]]) once(join(base, main, own), "\nlate\n")
+  // Words added under an entry stay there, whatever follows on either side.
+  const under = join(one, one + late, `${one}more on it\n\n${two}`)
+  once(under, "\nlate\n", "first\nmore on it\n")
+  // A line of main's that only starts with the same words isn't that line.
+  assert.deepEqual(join(one, `${one}checked again\n`, `${one}checked\n`).match(/^checked.*$/gmu).sort(), ["checked", "checked again"])
 })
 
 test("a save publishes nothing when Git can't say whether main has the log where a task moves", async () => {

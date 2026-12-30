@@ -52,6 +52,8 @@ exec 4< "$desk_out"
       case $desk_root in *[\"\\]*) ;; *) desk_text="$desk_text, then, unless started with \`--agent\`, act as Desk's worker: read $desk_root/agents/worker.agent.md" ;; esac
     fi
     desk_text="${desk_text%.}. Desk's startup hadn't answered when this session started. Call desk_status for its result before you say anything about the desk's state. A child agent with a bounded brief, or a session the operator told not to boot, follows its brief and ignores this."
+    # The rule in lib/shared-computer.cjs, word for word, because only Node could read it from there; a test compares them.
+    desk_text="$desk_text Other agents may be working on this computer. To stop something you started, use its task ID, shell ID or exact process ID. Without one, check a process's folder and start time first, and if you can't tell whose it is, leave it running and say so. Ending processes by name or pattern (\`pkill\`, \`killall\`, \`taskkill /IM\`) stops theirs too, and on a Mac an option after \`pkill\`'s pattern counts as another pattern."
     # Node may turn these off in Copilot's settings after this, and it only says so in the answer that wasn't ready.
     if [ "$desk_host" = copilot ]; then desk_text="$desk_text Unless the person's Copilot settings turn them on, add no AI co-author trailer to commits, save nothing to Copilot's own memory, and ask questions in plain chat, never with the ask_user form."; fi
     if [ "$desk_host" = claude ]; then
