@@ -416,7 +416,7 @@ export function createIsolatedHome({ homeDir, sharedCacheDir, host = "claude", k
   if (keychain) symlinkSync(path.join(realHome, "Library", "Keychains"), path.join(homeDir, "Library", "Keychains"))
   if (sharedCacheDir) {
     mkdirSync(sharedCacheDir, { recursive: true })
-    symlinkSync(sharedCacheDir, path.join(homeDir, ".cache"), "junction")
+    symlinkSync(path.resolve(sharedCacheDir), path.join(homeDir, ".cache"), "junction")
   }
   // gh's own account list (`~/.config/gh/hosts.yml` -- which accounts exist,
   // no secret material) is separate from the macOS Keychain entries that

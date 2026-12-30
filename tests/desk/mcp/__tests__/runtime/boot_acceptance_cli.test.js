@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { test } from "node:test"
@@ -31,8 +31,8 @@ test("boot acceptance CLI reaches say-hi with an offline agent", () => {
       GIT_TERMINAL_PROMPT: "0",
       CLAUDE_CODE_OAUTH_TOKEN: "offline",
     }
-    const result = spawnSync(process.execPath, ["--require", guard, cli, "--out-dir", out, "--scenario", "say-hi", "--runs", "1"], {
-      cwd: root, env, encoding: "utf8", timeout: 120000,
+    const result = spawnSync(process.execPath, ["--require", guard, cli, "--out-dir", "output", "--scenario", "say-hi", "--runs", "1", "--keep-fixtures"], {
+      cwd: temp, env, encoding: "utf8", timeout: 120000,
     })
     assert.equal(result.status, 0, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`)
     const summary = JSON.parse(readFileSync(path.join(out, "say-hi", "run-1", "summary.json"), "utf8"))
@@ -45,6 +45,9 @@ test("boot acceptance CLI reaches say-hi with an offline agent", () => {
     assert.ok(summary.outcome_notes.includes("FAIL: never got the boot: Desk's own boot left no result for the agent"))
     assert.equal(summary.critique, "Offline critique.")
     assert.equal(summary.total_cost_usd, 0)
+    const fixture = readdirSync(temp).find((name) => name.startsWith("boot-acceptance-say-hi-"))
+    assert.ok(fixture, "the run kept its fixture")
+    assert.equal(realpathSync(path.join(temp, fixture, "home", ".cache")), realpathSync(path.join(out, ".shared-runtime-cache")))
   } finally {
     rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
