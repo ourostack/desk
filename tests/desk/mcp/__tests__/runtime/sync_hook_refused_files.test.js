@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process"
 import { mkdirSync, writeFileSync, chmodSync, symlinkSync, readFileSync, readdirSync } from "node:fs"
 import * as path from "node:path"
 import { commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { hookOn, work, status, upstreamMoves, good, BEHIND, bad, gitRunsConfiguredHooks, put } from "./_hook_refused.js"
+import { hookOn, work, status, upstreamMoves, unsavedRemote, good, BEHIND, bad, gitRunsConfiguredHooks, put } from "./_hook_refused.js"
 import { deliveryPaths } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 
 test("a hook that changes repositories inside the desk changes them in the checkout only", async () => {
@@ -59,7 +59,7 @@ test("a file that can't be named twice, or an absolute link, still finds the sav
   ]) {
     for (const save of [good, bad]) {
       const { origin, desk, elsewhere } = await mkShared()
-      await upstreamMoves(elsewhere, "notes/remote.md")
+      await unsavedRemote(desk, elsewhere, "notes/remote.md")
       prepare(desk)
       await hookOn(desk, "[ -x vendor/bin/check ] || exit 0\nexec \"$(cd vendor/bin && pwd -P)/check\"")
       await save(desk)
@@ -73,7 +73,7 @@ test("a file that can't be named twice, or an absolute link, still finds the sav
 test("an item in the Git folder that nobody can read does not hold good saves", { skip: process.platform === "win32" }, async () => {
   for (const make of [(at) => writeFileSync(at, "x"), (at) => mkdirSync(at)]) {
     const { origin, desk, elsewhere } = await mkShared()
-    await upstreamMoves(elsewhere, "notes/remote.md")
+    await unsavedRemote(desk, elsewhere, "notes/remote.md")
     await hookOn(desk, BEHIND)
     await good(desk)
     const at = path.join(desk, ".git", "locked")
@@ -86,14 +86,14 @@ test("an item in the Git folder that nobody can read does not hold good saves", 
 
 test("a folder a hook locks in the copy doesn't stop the save that landed from being recorded", { skip: process.platform === "win32" }, async () => {
   const { origin, desk, elsewhere } = await mkShared()
-  await upstreamMoves(elsewhere, "notes/remote.md")
+  await unsavedRemote(desk, elsewhere, "notes/remote.md")
   await good(desk)
   await hookOn(desk, `${BEHIND}\nmkdir -p out/deep && touch out/deep/log && chmod 000 out/deep`)
   assert.equal((await work(desk)).result, "ok")
   assert.ok(subjectsOnOrigin(origin).includes("mine"))
 })
 
-test("wherever the hook is kept, it decides about the saves as they would land, not about a checkout that is behind", async () => {
+test("wherever the hook is kept, accepted saves land from behind and ambiguous refusals stay local", async () => {
   const places = {
     "the repository's own folder": (desk) => path.join(desk, ".git", "hooks"),
     "an ignored folder": (desk) => { git(desk, ["config", "core.hooksPath", ".husky/_"]); return path.join(desk, ".husky", "_") },
@@ -102,7 +102,7 @@ test("wherever the hook is kept, it decides about the saves as they would land, 
     ...(gitRunsConfiguredHooks() ? { "Git's own settings": null } : {}),
   }
   for (const [place, folder] of Object.entries(places)) {
-    for (const [body, lands] of [["[ -f notes/remote.md ] || exit 1\nexit 0", true], ["exit 1", false]]) {
+    for (const [body, lands] of [["exit 0", true], ["[ -f notes/remote.md ] || exit 1\nexit 0", false], ["exit 1", false]]) {
       const { origin, desk, elsewhere } = await mkShared()
       const script = `#!/bin/sh\n${body}\n`
       if (folder === null) {
