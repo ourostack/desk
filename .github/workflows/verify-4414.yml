@@ -1,0 +1,52 @@
+name: Verify 4414 deadline regression
+on:
+  push:
+    branches: [lane/desk-4414-da31fca9]
+    paths: [.github/workflows/verify-4414.yml]
+permissions:
+  contents: read
+jobs:
+  deadline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --prefix plugins/desk/mcp --ignore-scripts
+      - name: Reproduce both reported busy readings and verify the corrected cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=tests/desk/mcp/__tests__/scripts/skill_eval_runtime.test.js
+          scratch="$RUNNER_TEMP/resume-quiet-drain-claims-1a106f3d-step-4414-attempt-1"
+          mkdir -p "$scratch"
+          cp "$file" "$scratch/corrected.js"
+          cat >"$scratch/busy.cjs" <<'JS'
+          require(process.cwd() + "/scripts/skill-evals-busy.cjs").busyNumbers = () =>
+            `load ${process.env.FIXTURE_LOAD} over 1 minute and ${process.env.FIXTURE_LOAD} over 5, on 3 processors; memory pressure normal`;
+          JS
+          for load in 65 72; do
+            git show f4d18ccf286cccfa9b37265aa2e96172126cf258:"$file" >"$file"
+            set +e
+            FIXTURE_LOAD="$load" node --require "$scratch/busy.cjs" --test --test-name-pattern="the suite deadline still applies" "$file" >"$scratch/before-$load.log" 2>&1
+            status=$?
+            set -e
+            cat "$scratch/before-$load.log"
+            test "$status" -ne 0
+            grep -F "suite(s) didn't finish on a busy computer: fixture." "$scratch/before-$load.log"
+            grep -F "load $load over 1 minute" "$scratch/before-$load.log"
+            cp "$scratch/corrected.js" "$file"
+            FIXTURE_LOAD="$load" node --require "$scratch/busy.cjs" --test --test-name-pattern="the suite deadline still applies" "$file" >"$scratch/after-$load.log" 2>&1
+            cat "$scratch/after-$load.log"
+          done
+      - name: Run runtime and busy diagnostics tests
+        run: node --test tests/desk/mcp/__tests__/scripts/skill_eval_runtime.test.js tests/desk/mcp/__tests__/scripts/skill_eval_busy.test.js
