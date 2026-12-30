@@ -353,11 +353,13 @@ function fileInTheWay({ git, onto, files }) {
  * With `asked`, every other saved file is kept the same way (`pushedMeanwhile`), and the answer names it and how to finish.
  * `logs`, when supplied, publishes task logs without the index: `logs.build(commit)` gives the entries to put on top of each fetched commit (a map of
  * path to `{ mode, sha }`), or null, and `logs.takeIn(commit)` is told what was published before the checkout follows it.
+ * `requireUnchanged` refuses when the default branch has changed any of the paths since `cardBase`, unless `carried(file, commit)` says that what is
+ * published here already holds that commit's change to the file.
  * `movedFolders` names the source and destination of a move. Check both trees, including cards added only on the remote.
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, cardBase = "HEAD", expectedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, logs }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, logs }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -432,8 +434,10 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (previous === null) return fail(relPaths, "git ls-tree failed while reading the remote's captured paths", "git ls-tree did not return a readable tree for the fetched commit", `git -C ${root} status`, "nothing was published; retry the write")
       // The fetch can reveal a reader declared after the caller looked; an archive's answer names it.
       const readers = message.startsWith("task_archive: ") && !same(previous, wanted) ? { readers: protectedArchivePaths(git, onto, full, prefix).flatMap((item) => item.readers) } : {}
-      if (requireUnchanged && !same(previous, baseline) && !same(previous, wanted))
-        return fail(relPaths, "the changes remain staged", "the remote files differ from the original checkout or Git returned no readable base tree", `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying")
+      const since = () => [...previous.filter((line) => !baseline.includes(line)), ...baseline.filter((line) => !previous.includes(line))]
+      const changedThere = requireUnchanged && !same(previous, wanted) && baseline !== null ? since().map((line) => detailsAndPath(line)[1]).find((file) => !carried(file, onto)) : undefined
+      if (changedThere !== undefined || (requireUnchanged && baseline === null && !same(previous, wanted)))
+        return { ...fail(relPaths, "the changes remain staged", `the remote files differ from the original checkout${changedThere === undefined ? " or Git returned no readable base tree" : `: ${changedThere}`}`, `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying"), changedThere, onto }
       if (folders) {
         const changed = previous.find(line => /\/(?:merged-)?task\.md$/u.test(line) && !knownCards.has(line))
         if (changed) return movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries })

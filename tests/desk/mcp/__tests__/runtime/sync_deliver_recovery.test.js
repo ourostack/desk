@@ -297,7 +297,7 @@ test("the push worker delivers a commit that arrived during the fetch on its nex
   assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
 })
 
-test("a pre-push hook tests the rebuilt tree that lands, not the shared checkout that has not caught up yet (#1680)", async () => {
+test("a rebuilt tree's acceptance cannot overturn an ambiguous hook refusal from behind (#1680, #4360)", async () => {
   const { origin, desk, elsewhere } = await mkShared()
   await commit(elsewhere, "notes/shared.md", "trimmed\n", "trim shared notes")
   git(elsewhere, ["push", "-q", "origin", "main"])
@@ -307,7 +307,12 @@ test("a pre-push hook tests the rebuilt tree that lands, not the shared checkout
 
   const result = deliver({ root: desk })
 
-  assert.equal(result.state, "delivered", JSON.stringify(result))
+  assert.equal(result.reason, "hook_refused", JSON.stringify(result))
+  assert.equal(subjectsOnOrigin(origin).includes("desk: card update"), false)
+  assert.equal(result.hook_refusal.unsure, true)
+  writeFileSync(hook, '#!/bin/sh\nwhile read -r _ sha _ base; do\n  git show "$sha:notes/shared.md" | grep -q trimmed || exit 1\ndone\n')
+  const accepted = deliver({ root: desk })
+  assert.equal(accepted.state, "delivered", JSON.stringify(accepted))
   assert.ok(subjectsOnOrigin(origin).includes("desk: card update"))
 })
 

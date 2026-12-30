@@ -63,7 +63,9 @@ const DAY_MS = 24 * 60 * 60 * 1000
 // `deadlineMs`. It bounds `chooseAccount` and every `gh` call this function itself makes afterward
 // (`auth token`, the dedup listing, the create), never just the account lookup, so a hanging runner
 // never leaves this function running past it -- see `desk_problem_file.test.js`'s deadline test.
-const DEFAULT_DEADLINE_MS = 30000
+// Each `gh` call gets only the time that is left, so several slow ones can't add up to more.
+// The default is the detached filer's: nobody waits for it, so its limit only has to end an attempt that hangs.
+const DEFAULT_DEADLINE_MS = 5 * 60_000
 const RECURRENCE_MARKER = "<!-- desk-problem-recurrence -->"
 const RECURRENCE_LINES = {
   count: /^- Hits recorded from this account: (\d+)$/u,
@@ -126,10 +128,10 @@ function parseRecurrence(body) {
  * or the issue is closed and the comment does not yet say it came back after its fix. Skipped writes are fine: each machine's local
  * `status.json` count stays authoritative. Never throws: `{ recorded: true }` or `{ recorded: false, code }`.
  */
-async function recordRecurrence(env, { runner, token, timeoutMs, number, closed, account, host, version, now }) {
+async function recordRecurrence(env, { runner, token, number, closed, account, host, version, now }) {
   if (isHeadlessFactorySession(env)) return { recorded: false, code: "headless_session" }
   try {
-    const client = issuesClient({ runner, repo: STORE, token, timeoutMs })
+    const client = issuesClient({ runner, repo: STORE, token })
     const date = new Date(now()).toISOString().slice(0, 10)
     const mine = (await client.listComments(number)).find((comment) => typeof comment.author === "string"
       && comment.author.toLowerCase() === account.toLowerCase() && comment.body.includes(RECURRENCE_MARKER))
@@ -182,7 +184,7 @@ async function selectAccount(env, { runner, now, deadlineMs }) {
  * of time, `"no_suitable_account"`, or a `gh`/HTTP error code) and a paste-ready `body` (title and body
  * joined) come with `"not_filed"`. Never throws.
  *
- * `deadlineMs` (default 30 s, ruling 3) bounds the whole attempt -- account selection and every `gh`
+ * `deadlineMs` (default five minutes, ruling 3) bounds the whole attempt -- account selection and every `gh`
  * call this function makes afterward -- so a hanging runner or a slow network never keeps this running
  * past its bound; the caller most exposed to that is the detached filer
  * (`mcp/scripts/file-desk-problem.js`, `runFileDeskProblemCli` below), started off a boot check's own
@@ -225,6 +227,10 @@ async function attemptFiling(env, {
   const pasteReady = `${title}\n\n${body}`
   const deadline = now() + deadlineMs
   const remaining = () => Math.max(0, deadline - now())
+  const timed = async (args, options) => {
+    const timeoutMs = remaining()
+    return timeoutMs > 0 ? runner(args, { ...options, timeoutMs }) : { code: null, stdout: "", stderr: "", timedOut: true }
+  }
 
   const selected = await selectAccount(env, { runner, now, deadlineMs: remaining() })
   if (selected.account === null) {
@@ -233,11 +239,11 @@ async function attemptFiling(env, {
   if (remaining() <= 0) return { result: "not_filed", reason: "deadline", body: pasteReady }
 
   try {
-    const auth = await runner(["auth", "token", "--user", selected.account], { timeoutMs: remaining() })
+    const auth = await timed(["auth", "token", "--user", selected.account])
     const token = auth.code === 0 ? String(auth.stdout ?? "").trim() : ""
     if (token === "") return { result: "not_filed", reason: "no_suitable_account", body: pasteReady }
 
-    const client = issuesClient({ runner, repo: STORE, token, timeoutMs: remaining() })
+    const client = issuesClient({ runner: timed, repo: STORE, token })
     const marker = `${FINGERPRINT_PREFIX}${fingerprint} -->`
     const known = { marker, label: LABEL, state: "all" }
     const existing = await issueWithMarker(client, known)
@@ -249,7 +255,7 @@ async function attemptFiling(env, {
       if (hitLost) process.stderr.write(`desk-problem: Run it again to record this hit: known_hit_not_recorded ${recorded.code}\n`)
       // The public trace of the hit: one comment per account, which never changes the result either.
       const noted = remaining() > 0
-        ? await recordRecurrence(env, { runner, token, timeoutMs: remaining(), number: existing.number, closed: existing.state === "closed", account: selected.account, host, version: runningVersion, now })
+        ? await recordRecurrence(env, { runner: timed, token, number: existing.number, closed: existing.state === "closed", account: selected.account, host, version: runningVersion, now })
         : { recorded: false, code: "deadline" }
       if (!noted.recorded && noted.code !== "headless_session") process.stderr.write(`desk-problem: Run it again to add the recurrence comment: recurrence_comment_failed ${noted.code}\n`)
       return { result: "known", url: existing.url, hitLost }
