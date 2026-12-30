@@ -217,6 +217,12 @@ function workspaceFacts(top, spawnGit) {
   return { git, origin, base, hasOrigin: url.ok }
 }
 
+// The Crew workspace this clone holds. One that is only on disk, such as what a failed start left, is not one yet.
+function committedCrew(top, git) {
+  const workspace = crewWorkspace(top)
+  return workspace.crew && git(["ls-tree", "--name-only", "HEAD", "--", ROSTER, "desks"]).stdout !== "" ? workspace : null
+}
+
 const deskOf = (alias) => `desks/${alias}`
 
 /**
@@ -229,9 +235,9 @@ const deskOf = (alias) => `desks/${alias}`
 export async function crewStatus({ repo, identity, spawnGit = spawnSync, session = false, env = process.env, memberFn = resolveMember }) {
   const top = toplevel(repo, spawnGit)
   if (top === null) return { state: "not_git", repo, message: notGit(repo) }
-  const workspace = crewWorkspace(top)
-  const { origin, base } = workspaceFacts(top, spawnGit)
-  if (!workspace.crew) return { state: "not_crew", repo: top, message: NOT_CREW_MESSAGE }
+  const { git, origin, base } = workspaceFacts(top, spawnGit)
+  const workspace = committedCrew(top, git)
+  if (workspace === null) return { state: "not_crew", repo: top, message: NOT_CREW_MESSAGE }
   const config = readCrewConfig(top)
   const declared = config.tooling ?? inRepoPlugin(top, base)
   const tooling = declared === null ? null : { ...declared, ...installFor(declared, origin) }
@@ -405,16 +411,21 @@ function rootName(top, name) {
 // Whether a file Crew would add is already there: a top-level one in any case.
 const present = (top, rel) => (rel.includes("/") ? exists(top, rel) : rootName(top, rel) !== null)
 
-function rootAgentsProblem(top, git) {
-  const agents = rootName(top, "AGENTS.md") ?? "AGENTS.md"
-  const ignored = git(["check-ignore", "--quiet", "--", agents])
-  if (ignored.ok) return `${agents} is ignored by Git, so Crew cannot share its section. Change the ignore rules to allow it, move any personal file out of the way, then run start again`
-  if (ignored.code !== 1) return `Could not check whether ${agents} is ignored by Git (${firstLine(ignored.stderr) || "git check-ignore failed"}); fix that and run start again`
-  return null
+// Why Git would not commit `paths`, naming each one its ignore rules cover, or null. Git reports no file it already tracks.
+function ignoredProblem(git, paths) {
+  const ignored = git(["-c", "core.quotePath=false", "check-ignore", "--", ...paths])
+  if (ignored.code === 1) return null
+  if (!ignored.ok) return `Could not check whether Git ignores the files Crew adds (${firstLine(ignored.stderr) || "git check-ignore failed"}); fix that and run the same command again`
+  const names = ignored.stdout.split("\n")
+  const [are, them] = names.length === 1 ? ["is", "it"] : ["are", "them"]
+  return `${names.join(", ")} ${are} ignored by Git, so Crew cannot share ${them}. Change the ignore rules to allow ${them}, move any personal file out of the way, then run the same command again`
 }
 
 // Writes `files` and adds to `created` each folder it had to make, outermost first, so a failure can remove them.
-function writeFiles(top, files, created) {
+// Writes nothing when Git ignores any of them: the commit would fail, and Git's own clean-up leaves ignored files behind.
+function writeFiles(top, git, files, created) {
+  const problem = ignoredProblem(git, Object.keys(files))
+  if (problem !== null) throw new Failed("rebuild", problem)
   for (const [rel, content] of Object.entries(files)) {
     const abs = path.join(top, ...rel.split("/"))
     const made = mkdirSync(path.dirname(abs), { recursive: true })
@@ -870,7 +881,7 @@ async function finishStart({ action, top, git, apply, connect, result, origin })
   const already = alreadyCrew(action, top)
   // A clone that ever fetched a commit from its origin has a remote-tracking branch: that origin is not empty.
   const fetched = git(["for-each-ref", "--count=1", "refs/remotes/origin/"]).stdout !== ""
-  if (fetched || !git(["config", "--get", "remote.origin.url"]).ok || !git(["rev-parse", "--verify", "--quiet", "HEAD"]).ok) return already
+  if (fetched || !git(["config", "--get", "remote.origin.url"]).ok) return already
   try {
     await connect()
     const { empty, named = currentBranch(git) } = remoteHead(git)
@@ -907,7 +918,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   const parsed = parseCrewConfig(JSON.stringify(declaration))
   const result = { action, repo: top, setup: parsed.setup, declaration: { tooling: parsed.tooling } }
   const connect = () => connectTo(git, origin, { gh, result })
-  if (crewWorkspace(top).crew) return finishStart({ action, top, git, apply, connect, result, origin })
+  if (committedCrew(top, git) !== null) return finishStart({ action, top, git, apply, connect, result, origin })
   if (parsed.problems.length > 0) return refuse(parsed.problems.join("; "))
   if (founder !== undefined) {
     const problem = aliasProblem(founder.alias)
@@ -926,10 +937,11 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   if (founder !== undefined) {
     for (const [rel, content] of Object.entries(TEMPLATE_FILES)) files[`${deskOf(founder.alias)}/${rel}`] = render(content, founder)
   }
+  const agentsAtPlan = rootName(top, "AGENTS.md")
+  const ignored = ignoredProblem(git, [agentsAtPlan ?? "AGENTS.md", ROSTER, ...Object.keys(files)].sort())
+  if (ignored !== null) return refuse(ignored)
   const conflicts = [...Object.keys(files), ROSTER].filter((rel) => present(top, rel)).sort()
   if (conflicts.length > 0) return refuse(`Move ${conflicts.join(", ")} out of the way and run start again: it already exists, and starting a crew never overwrites a file`)
-  const agentsProblem = rootAgentsProblem(top, git)
-  if (agentsProblem !== null) return refuse(agentsProblem)
 
   // Where the team's plugin is: the tooling repository must hold what is declared; a monorepo's plugin must be there.
   let plugin = parsed.tooling
@@ -943,7 +955,6 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     if (plugin?.several) return refuse(`Name the team's plugin with --tooling-path plugins/<name> --tooling-plugin <name>: this repository has several plugins in plugins/ (${plugin.several.join(", ")})`)
   }
 
-  const agentsAtPlan = rootName(top, "AGENTS.md")
   const changes = [{ path: agentsAtPlan ?? "AGENTS.md", change: agentsAtPlan === null ? "add" : "append" }, { path: ROSTER, change: "add" }, ...Object.keys(files).map((rel) => ({ path: rel, change: "add" }))]
     .sort((a, b) => (a.path < b.path ? -1 : 1))
   const shape = parsed.setup === "dual-repo" ? SHAPE : [...SHAPE, "plugins/"]
@@ -964,15 +975,13 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     // appends to an AGENTS.md a teammate added rather than replacing it.
     const appeared = [...Object.keys(files), ROSTER].filter((rel) => present(top, rel))
     if (appeared.length > 0) throw new Failed("rebuild", `${appeared.join(", ")} appeared on the default branch meanwhile, and starting a crew never overwrites a file`)
-    const problem = rootAgentsProblem(top, git)
-    if (problem !== null) throw new Failed("rebuild", problem)
     const agents = rootName(top, "AGENTS.md")
     const current = agents === null ? startAgents() : readFileSync(path.join(top, agents), "utf8")
     const eol = eolOf(current)
     const separator = current.endsWith("\n") ? eol : `${eol}${eol}`
     const roster = founder === undefined ? rosterFile() : withRosterRow(null, { ...founder, origin })
     written = { ...files, [agents ?? "AGENTS.md"]: `${current}${separator}${section(eol)}`, [ROSTER]: roster }
-    writeFiles(top, written, created)
+    writeFiles(top, git, written, created)
     return Object.keys(written).sort()
   }
   // What the fetched default branch lacks of this run's commit `ours`: every file the start wrote, compared as Git
@@ -1007,7 +1016,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
       return { ...result, state: "published", commit, message: `Started: this repository is now a ${parsed.setup} Crew workspace. The repository had no commits for a pull request to merge into, so the first commit was pushed straight to ${checkout.branch}. Teammates join it with crew:join-crew.` }
     }
     // Brought up to date, the clone may show the workspace is already on GitHub (a start whose answer was lost).
-    if (crewWorkspace(top).crew) return alreadyCrew(action, top)
+    if (committedCrew(top, git) !== null) return alreadyCrew(action, top)
     const reuse = origin === null ? undefined : await openPullRequest(checkout.hub, origin, { account: result.account, base: checkout.base, branch: /^crew\/start-[0-9a-z]+$/u, paths: changes.map((change) => change.path) })
     const body = `${message}.\n\nOpened by Crew's crew.js. It is merged at once: a pull request to a shared path here serializes concurrent writes and is not a review.`
     const landed = await landByPullRequest({ git, base: checkout.base, origin, write, message, body, prefix: "crew/start-", stamp: now(), hub: checkout.hub, wait, result, reuse, created })
@@ -1224,7 +1233,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
         }
         const missing = template.filter((rel) => !adopting || !exists(top, `${desk}/${rel}`))
         if (missing.length === 0) return adopting && !recordedAdoption(git, desk) ? [] : null
-        writeFiles(top, Object.fromEntries(missing.map((rel) => [`${desk}/${rel}`, render(readFileSync(path.join(top, ...TEMPLATE.split("/"), ...rel.split("/")), "utf8"), member)])), created)
+        writeFiles(top, git, Object.fromEntries(missing.map((rel) => [`${desk}/${rel}`, render(readFileSync(path.join(top, ...TEMPLATE.split("/"), ...rel.split("/")), "utf8"), member)])), created)
         return missing.map((rel) => `${desk}/${rel}`)
       }
       const deskMessage = `Crew: ${adopting ? "adopt" : "add"} ${alias}'s desk`
@@ -1259,7 +1268,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
         if (problem !== null) throw new Failed("desk", problem)
       }
       const current = exists(top, ROSTER) ? readFileSync(path.join(top, ...ROSTER.split("/")), "utf8") : null
-      writeFiles(top, { [ROSTER]: withRosterRow(current, member) }, created)
+      writeFiles(top, git, { [ROSTER]: withRosterRow(current, member) }, created)
       return [ROSTER]
     }
     const mark = `${IDENTITY_TRAILER}: ${identity}`

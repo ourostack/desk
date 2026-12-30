@@ -68,6 +68,19 @@ test("a new member joins: own desk pushed first, then the roster row merged; too
   assert.match(again.message, /^newbie_example is already on the roster as newbie; nothing to add\./u)
 })
 
+test("a join whose new desk Git ignores names its files and leaves none behind, so it works once the rules allow it", async () => {
+  const repo = await adopted()
+  await pushFromElsewhere(repo, { ".gitignore": "/desks/newbie/\n" })
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const result = await joinWorkspace(join(repo, { apply: true }))
+    assert.equal(result.state, "failed", result.message)
+    assert.match(result.reason, /^desks\/newbie\/AGENTS\.md, desks\/newbie\/README\.md, desks\/newbie\/_meta\/friction\.md are ignored by Git/u)
+    await assert.rejects(fs.access(path.join(repo.clone, "desks", "newbie")), { code: "ENOENT" })
+  }
+  await pushFromElsewhere(repo, { ".gitignore": "" })
+  assert.equal((await joinWorkspace(join(repo, { apply: true }))).state, "joined")
+})
+
 test("a returning identity keeps its recorded alias, whatever alias is offered", async () => {
   const repo = await adopted()
   const result = await joinWorkspace(join(repo, { identity: "TEST-FOUNDER-PLACEHOLDER", alias: "someone-else", apply: true }))

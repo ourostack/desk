@@ -223,7 +223,7 @@ test("start respects Git's tracked and absent root AGENTS.md ignore state", asyn
   await assert.rejects(fs.access(path.join(absent, "AGENTS.md")), { code: "ENOENT" })
 })
 
-test("start refuses when Git cannot check whether AGENTS.md is ignored", async () => {
+test("start refuses when Git cannot check whether its files are ignored", async () => {
   const dir = await mkTempRoot("crew-start-ignore-error-")
   spawnSync("git", ["init", "-q", "-b", "main", dir])
   for (const [stderr, expected] of [["fatal: cannot read ignore rules\n", "fatal: cannot read ignore rules"], ["", "git check-ignore failed"]]) {
@@ -232,7 +232,7 @@ test("start refuses when Git cannot check whether AGENTS.md is ignored", async (
       : spawnSync(cmd, args, options)
     const result = await startWorkspace({ repo: dir, apply: true, spawnGit, now: NOW })
     assert.equal(result.state, "refused")
-    assert.ok(result.message.includes(`Could not check whether AGENTS.md is ignored by Git (${expected})`), result.message)
+    assert.ok(result.message.includes(`Could not check whether Git ignores the files Crew adds (${expected})`), result.message)
     assert.deepEqual(await fs.readdir(dir), [".git"])
   }
 })
@@ -264,6 +264,69 @@ test("start rechecks for an ignored AGENTS.md immediately before writing", async
   assert.deepEqual((await fs.readdir(dir)).sort(), [".git", "AGENTS.md", "README.md"])
   assert.equal(git(dir, ["rev-parse", "HEAD"]), head)
   assert.equal(git(dir, ["status", "--porcelain"]), "")
+})
+
+async function localRepo(files) {
+  const dir = await mkTempRoot("crew-start-ignored-paths-")
+  spawnSync("git", ["init", "-q", "-b", "main", dir])
+  git(dir, ["config", "user.email", "m@example.com"])
+  git(dir, ["config", "user.name", "M"])
+  for (const [name, content] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true })
+    await fs.writeFile(path.join(dir, name), content)
+  }
+  git(dir, ["add", "-Af"])
+  git(dir, ["commit", "-qm", "initial"])
+  return dir
+}
+
+test("start names every path Git ignores and writes nothing, however often it runs", async () => {
+  const founder = { alias: "pat", identity: "pat_example" }
+  const desk = (alias) => ["AGENTS.md", "README.md", "_meta/friction.md"].map((file) => `desks/${alias}/${file}`)
+  for (const [rules, extra, named] of [
+    ["_meta/\ndesks/\n", {}, ["_meta/crew.json", "_meta/desks.md", ...desk("_template")]],
+    ["/desks/pat/\n", { founder }, desk("pat")],
+    ["_shared/landscape/\n", {}, ["_shared/landscape/README.md"]],
+  ]) {
+    const dir = await localRepo({ ".gitignore": rules })
+    for (const apply of [false, true, true]) {
+      const result = await startWorkspace({ repo: dir, apply, now: NOW, ...extra })
+      assert.equal(result.state, "refused", result.message)
+      assert.ok(result.message.startsWith(`${named.join(", ")} ${named.length === 1 ? "is" : "are"} ignored by Git`), result.message)
+      assert.match(result.message, /Nothing was written\.$/u)
+      assert.deepEqual((await fs.readdir(dir)).sort(), [".git", ".gitignore"])
+      assert.equal((await crewStatus({ repo: dir })).state, "not_crew")
+    }
+    await fs.writeFile(path.join(dir, ".gitignore"), "")
+    git(dir, ["commit", "-qam", "allow Crew's folders"])
+    assert.equal((await startWorkspace({ repo: dir, apply: true, now: NOW, ...extra })).state, "committed")
+    assert.equal((await startWorkspace({ repo: dir, apply: true, now: NOW, ...extra })).state, "already_crew")
+  }
+})
+
+test("files an older failed start left behind are not a Crew workspace, and start keeps them", async () => {
+  const dir = await localRepo({ ".gitignore": "_meta/\ndesks/\n" })
+  const left = path.join(dir, "desks", "_template", "AGENTS.md")
+  await fs.mkdir(path.dirname(left), { recursive: true })
+  await fs.writeFile(left, "left behind\n")
+  assert.equal((await crewStatus({ repo: dir })).state, "not_crew")
+  assert.match((await startWorkspace({ repo: dir, apply: true, now: NOW })).message, /desks\/_template\/AGENTS\.md.* are ignored by Git/u)
+  await fs.writeFile(path.join(dir, ".gitignore"), "")
+  git(dir, ["commit", "-qam", "allow Crew's folders"])
+  const result = await startWorkspace({ repo: dir, apply: true, now: NOW })
+  assert.equal(result.state, "refused")
+  assert.match(result.message, /^Move desks\/_template\/AGENTS\.md out of the way/u)
+  assert.equal(await fs.readFile(left, "utf8"), "left behind\n")
+})
+
+test("start checks the ignore rules it fetched, not only the ones the clone had", async () => {
+  const repo = await teamRepo({ "README.md": "# Team\n" })
+  await pushFromElsewhere(repo, { ".gitignore": "_meta/\n" })
+  const result = await startWorkspace({ ...startCit(repo), tooling: undefined, apply: true })
+  assert.equal(result.state, "failed", result.message)
+  assert.match(result.reason, /^_meta\/crew\.json, _meta\/desks\.md are ignored by Git/u)
+  assert.deepEqual((await fs.readdir(repo.clone)).sort(), [".git", ".gitignore", "README.md"])
+  assert.deepEqual(branches(repo.bare), ["main"])
 })
 
 test("start refuses what it cannot honor before writing anything, and never overwrites a file", async () => {

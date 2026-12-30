@@ -1,0 +1,1 @@
+`crew start` now checks every file it would add before it writes anything. If your repository's `.gitignore` covers any of them, such as `_meta/` or `desks/`, it names them and leaves the repository as it was. `crew join` checks the new desk the same way, and files left by a start that failed no longer count as a Crew workspace.
