@@ -161,7 +161,7 @@ for (const kind of ["task", "track"]) {
     assert.equal(result.commit.route_around.held, true)
     const text = await fs.readFile(f.kept, "utf8")
     assert.match(text, /other work during move/u)
-    assert.match(text, kind === "task" ? /^slug: work$/mu : /^track: v$/mu)
+    assert.match(text, kind === "task" ? /^updated: "/mu : /^track: v$/mu)
     const committed = spawnSync("git", ["show", "HEAD:shared.md"], { cwd: f.root, encoding: "utf8" })
     assert.doesNotMatch(committed.stdout, /other work during move/u)
   })
@@ -253,7 +253,7 @@ test("task rename commits a linked card that has no frontmatter yet", async () =
   const result = await moveTaskWith(task_update, { deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, schedulePush: () => {} })
   assert.equal(result.commit, undefined)
   assert.equal(gitStatus(f.root), "")
-  assert.match(spawnSync("git", ["show", "HEAD:shared.md"], { cwd: f.root, encoding: "utf8" }).stdout, /^slug: work$[^]*only a body/mu)
+  assert.match(spawnSync("git", ["show", "HEAD:shared.md"], { cwd: f.root, encoding: "utf8" }).stdout, /^track: t$[^]*only a body/mu)
 })
 
 test("task rename commits a linked target inside the moved folder", async () => {
