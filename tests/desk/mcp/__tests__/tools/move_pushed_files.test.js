@@ -5,14 +5,15 @@ import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { track_update } from "../../../../../plugins/desk/mcp/src/tools/track.js"
+import { moveTaskWith, renameTrackWith } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
 const CARD = "---\ntitle: Synthetic task\nstatus: processing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\nKeep this work.\n"
 const TRACK = "---\ntitle: Synthetic track\n---\n\n# Track\n"
 const operations = {
-  task: { input: { track: "source", slug: "job", to_track: "other" }, from: "source/job", to: "other/job", run: task_update },
-  merge: { input: { track: "source", slug: "job", into_task: "keeper" }, from: "source/job", to: "source/keeper/_iterations/2026-01-01-job", run: task_update },
-  track: { input: { slug: "source", rename_to: "renamed" }, from: "source", to: "renamed", run: track_update },
+  task: { input: { track: "source", slug: "job", to_track: "other" }, from: "source/job", to: "other/job", run: (args) => moveTaskWith(task_update, args) },
+  merge: { input: { track: "source", slug: "job", into_task: "keeper" }, from: "source/job", to: "source/keeper/_iterations/2026-01-01-job", run: (args) => moveTaskWith(task_update, args) },
+  track: { input: { slug: "source", rename_to: "renamed" }, from: "source", to: "renamed", run: (args) => renameTrackWith(track_update, args) },
 }
 
 function git(root, args) {
