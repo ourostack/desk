@@ -127,6 +127,8 @@ function closeRevert(spawnGit, root) {
   const where = git(spawnGit, root, ["rev-parse", "--path-format=absolute", "--git-path", "REVERT_HEAD", "--git-path", "sequencer/todo"])
   const [reverting, todo] = where.stdout.split("\n")
   if (!where.ok || !existsSync(reverting)) return
+  // Remembers how a conflict was resolved, where the person has Git do that. Closing the revert forgets it.
+  git(spawnGit, root, ["rerere"])
   const more = existsSync(todo) && readFileSync(todo, "utf8").trim().includes("\n")
   git(spawnGit, root, more ? ["update-ref", "-d", "REVERT_HEAD"] : ["revert", "--quit"])
   // Clears the finished revert's message, which the next `git commit` would otherwise open with.
