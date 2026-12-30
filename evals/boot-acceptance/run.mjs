@@ -33,7 +33,7 @@ import { COPILOT_DEFAULT_MODEL, COPILOT_TOKEN_VAR, GH_TOKEN_WARNING, META_TOOLS,
 
 export const HOSTS = ["claude", "copilot"]
 
-const HERE = path.dirname(new URL(import.meta.url).pathname)
+const HERE = path.dirname(fileURLToPath(import.meta.url))
 const WORKTREE_ROOT = path.resolve(HERE, "..", "..")
 
 const USAGE = `Usage: node evals/boot-acceptance/run.mjs --out-dir <dir> [options]
