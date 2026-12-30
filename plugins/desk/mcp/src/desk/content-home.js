@@ -5,7 +5,7 @@ import * as path from "node:path"
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { commandArgument } from "../runtime/pr-publication.js"
-import { catchUpBehind } from "../runtime/deliver.js"
+import { catchUpBehind, lostToCheckout } from "../runtime/deliver.js"
 import { checkoutDelivery } from "../runtime/sync-worker.js"
 import { canonicalPath } from "../util/paths.js"
 import { readToolCommits } from "../util/tool-commits.js"
@@ -206,7 +206,8 @@ export function assertPublishedContentBase(root, admission, tool) {
   const base = publishedBaseHolding(root, tip, admission)
   if (base !== null) {
     // A squash or rebase merge published these commits as new ones, so the checkout never became an ancestor of the base: it holds no bytes the base lacks, and is moved onto the base, keeping any local edits.
-    git(root, ["reset", "--keep", "-q", base])
+    // An ignored file in the way stops the move, as Git itself stops it for a local edit or an untracked file.
+    if (lostToCheckout({ root, from: tip, to: base, spawnGit: gitSeam.spawn })?.length === 0) git(root, ["reset", "--keep", "-q", base])
     return
   }
   throw new Error(deskFailure({
