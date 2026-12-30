@@ -1,0 +1,1 @@
+When a job an agent is responsible for keeps failing, the agent is now told to put today's result right, fix what the failures share, and remove the agent-built pieces that only chase failures once a normal run has got through what used to break it. Open failures, tests, alerts and anything a person asked for stay.
