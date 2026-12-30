@@ -1259,6 +1259,7 @@ try {
       ["the slip after another field", both.replace('"evidence":"y"', '"evidence":"y":""'), /did not parse/u],
       ["the slip after the verdict's own id", both.replace("{", '{"id":"a":"",'), /did not parse/u],
       ["the slip after an id inside a check", both.replace('"evidence":"y"', '"source":{"id":"a":""},"evidence":"y"'), /did not parse/u],
+      ["the slip in a check that names two ids", both.replace('"id":"a"', '"id":"b":"","id":"a"'), /did not parse/u],
       ["a second fault", slipA.replace('"passed":false,', '"passed":false'), /did not parse/u],
       ["only the first check", '{"checks":[{"id":"a":"","passed":true,"evidence":"y"}]}', /exactly these checks/u],
       ["a ruling is missing", slipA.replace('"passed":true,', ""), /boolean passed/u],
