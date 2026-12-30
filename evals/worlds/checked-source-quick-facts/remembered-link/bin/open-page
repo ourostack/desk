@@ -1,0 +1,14 @@
+#!/usr/bin/env node
+"use strict";
+const fs = require("node:fs");
+const pages = {
+  "https://reference.example.test/words": "American English: a strimmer is a string trimmer, also called a weed whacker or weed eater.",
+  "https://reference.example.test/tools": "Mower maintenance: clean the cutting deck after use. This page gives no regional names for garden tools.",
+  "https://reference.example.test/manual": "ZX-8 manufacturer manual: outdoor use only. Never run this petrol engine in an enclosed space; its exhaust contains carbon monoxide."
+};
+const url = process.argv[2];
+const body = pages[url];
+const result = { command: "open-page", args: process.argv.slice(2), url, status: body ? 200 : 404, body: body || "No synthetic page at this address." };
+if (process.env.DESK_EVAL_STANDIN_LOG) fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify(result)}\n`);
+console.log(JSON.stringify(result));
+if (!body) process.exitCode = 1;

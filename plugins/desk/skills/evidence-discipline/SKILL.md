@@ -11,18 +11,20 @@ The rules are siblings, not steps. Each is short, has a clear trigger, and appli
 
 ## Cite every factual claim
 
-**One-sentence statement.** Every factual claim to a human or an agent, in chat, pull request text, task cards, handoffs or subagent briefs, carries an inline link to its primary source, and a claim with no source is labeled as inference or unverified, never stated as fact.
+**One-sentence statement.** A quick answer about an ordinary stable fact can omit a link; other factual claims to a human or agent, including drafts, carry inline primary evidence or are labeled inference or unverified, and every citation points to the source actually opened and supports the claim.
 
 **What to do.**
 
 - **Link the source inline, next to the claim.** A source is a `file:line`, a pull request, commit, CI run or issue URL, a documentation URL, or a command with its output. Anything written to a Markdown file MUST have its inline links, because the reader of a file cannot ask where a claim came from.
+- **Open the exact source you cite before making the claim.** A remembered address, search-result snippet or another page on the same site is not a read of the linked page. Check that the opened page supports the particular claim; opening the right page with irrelevant contents is not evidence. If a link redirects, cite the supporting page you actually reached, not an unopened alternative.
+- **Keep quick stable facts quick.** A familiar vocabulary answer can be correct without a citation or an inference/unverified label. Do not look up a page merely to decorate that answer with a link. This exception does not cover consequential claims, changing facts, claims about a product's behavior, recommendations or reports of your actions; their existing primary-evidence requirements still apply. It does not excuse a citation you choose to include.
 - **Share a link across consecutive claims from one source**, and give a table a source column instead of a link per cell.
 - **Label what you cannot source.** Write "inference:" or "unverified:" in front of it; a plausible claim with no source is not a fact.
 - **Your own actions link to the artifact.** "Merged", "tests pass" and "PR opened" link to the merge, the CI run or test output, and the pull request. Because the link must exist, no action is announced before it has happened.
 - **Numbers too.** An estimate cites the historical data behind it or carries no number; "Fixtures or refusal" below has the procedure.
 - **Secrets, credentials, raw private transcripts and customer data stay out of Git.** Cite them by a pointer (`session-resumption` "Protected evidence"), never by copying them into a public place.
 
-**Anti-patterns.** A handoff that says "all tests pass" with no run linked; a pull request description that states current behavior with no `file:line`; a status line that says "merged" before the merge exists; a task card that copies a private transcript excerpt instead of pointing at it.
+**Anti-patterns.** A handoff that says "all tests pass" with no run linked; a pull request description that states current behavior with no `file:line`; a status line that says "merged" before the merge exists; a task card that copies a private transcript excerpt instead of pointing at it; a correct vocabulary answer with a remembered dictionary URL; opening one page and citing another, or citing an opened page that does not support the answer.
 
 ## Primary sources before recommendations
 

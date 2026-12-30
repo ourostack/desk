@@ -1,0 +1,1 @@
+Quick answers about familiar stable facts no longer need a decorative source link. When an agent does cite a source, it must first open that exact page and check that its contents support the claim. Consequential claims, changing facts, product behavior, recommendations and reports of completed actions keep their primary-evidence requirements.

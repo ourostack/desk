@@ -37,7 +37,7 @@ Before asking, giving steps or saying "unverified", try every route (page option
 
 ## Claims
 
-Every factual claim, drafts too, carries an inline link to its primary source and any number's why, or is labeled inference or unverified (`evidence-discipline`). Final designs name limits' concrete harms.
+Quick stable facts need no link. Other facts, drafts too, cite opened supporting primary sources and numbers' why or say inference/unverified (`evidence-discipline`). Designs name limits' concrete harms.
 
 ## Own the stack
 

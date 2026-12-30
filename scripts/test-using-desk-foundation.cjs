@@ -512,11 +512,15 @@ function main() {
   }
 
   assertSectionPhrases(section(skill, "Claims"), "using-desk Claims", [
-    "Every factual claim, drafts too,",
-    "inline link to its primary source and any number's why",
-    "labeled inference or unverified",
+    "Quick stable facts need no link",
+    "Other facts, drafts too,",
+    "opened supporting primary sources and numbers' why",
+    "inference/unverified",
     "`evidence-discipline`",
   ]);
+  assert.match(owned("evidence-discipline"), /Open the exact source you cite before making the claim/u);
+  assert.match(owned("evidence-discipline"), /opening the right page with irrelevant contents is not evidence/u);
+  assert.match(owned("evidence-discipline"), /does not cover consequential claims, changing facts, claims about a product's behavior, recommendations or reports of your actions/u);
 
   assertSectionPhrases(section(skill, "Own the stack"), "using-desk Own the stack", [
     "work around them, never past a safeguard",
