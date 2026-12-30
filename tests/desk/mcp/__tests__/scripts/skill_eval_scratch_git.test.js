@@ -173,9 +173,9 @@ async function hookFixture(t) {
     seed(lines)
     return hookEvents({ directory: folder, cwd: workspace.repo, authority, ...overrides }, readable)
   }
-  function retain(lines, overrides = {}) {
+  function retain(lines, overrides = {}, caseOverrides = {}) {
     seed(lines)
-    const id = retainAttempt(context, testCase, new Date(), { code: 1, stdout: "", stderr: "", ...overrides }, workspace, authority)
+    const id = retainAttempt(context, { ...testCase, ...caseOverrides }, new Date(), { code: 1, stdout: "", stderr: "", ...overrides }, workspace, authority)
     const target = path.join(keep, id + ".raw", "hooks.json")
     const raw = readFileSync(target, "utf8")
     assert.ok(!raw.includes(root) && !raw.includes(sessionId) && !raw.includes(privateText))
@@ -207,6 +207,18 @@ test("isolated kept attempts retain only paired hook metadata, even when the sub
   assert.equal(incomplete.status, "unknown")
   assert.equal(incomplete.reason, "incomplete")
   assert.deepEqual(incomplete.pluginCopyIds, result.pluginCopyIds)
+})
+
+test("metadata-only and complete cases retain hooks for replies, missing replies and failures", { skip: process.platform === "win32" }, async t => {
+  const { retain, events } = await hookFixture(t)
+  const stdout = JSON.stringify({ type: "assistant.message", data: { content: "Synthetic answer." } })
+  for (const checks of [undefined, [{ id: "read", evidenceType: "timing" }]]) {
+    for (const run of [{ code: 0, stdout }, { code: 0, stdout: "" }, { code: 1, stdout: "" }]) {
+      const result = retain(events, { ...run, started: true, durationMs: 7 }, { checks })
+      assert.equal(result.status, "observed")
+      assert.equal(result.hooks[0].hook, "sessionStart")
+    }
+  }
 })
 
 test("hook evidence keeps six successful calls alongside one paired failure without inventing a hook", { skip: process.platform === "win32" }, async t => {
@@ -731,9 +743,12 @@ test("an isolated attempt is traced and verified, tagged with its attempt id, be
   const lines = []
   context.log = (line) => lines.push(line)
   await assert.rejects(runCaseIn({ id: "traced", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /produced no final response/u)
-  assert.equal(lines.length, 2)
-  assert.match(lines[0], /^ {2}TRACE traced 1 traced-\d+-[0-9a-f]{8}: \(no events\)$/u)
-  assert.match(lines[1], /^ {2}VERIFY traced 1 traced-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=no,repo=no,supplied=no\)$/u)
+  assert.equal(lines.length, 4)
+  assert.match(lines[0], /^ {2}SUBJECT TURN TIME \S+\/traced attempt 1 turn 1 of 1 measured: \d+ ms; outcome=no-reply$/u)
+  assert.match(lines[1], /^ {2}SUBJECT TIME \S+\/traced attempt 1: \d+\.\ds \(\d+ ms;/u)
+  assert.match(lines[2], /^ {2}TRACE traced 1 traced-\d+-[0-9a-f]{8}: \(no events\)$/u)
+  assert.match(lines[3], /^ {2}VERIFY traced 1 traced-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=no,repo=no,supplied=no\)$/u)
+  assert.ok(!lines.some((line) => line.includes("private synthetic content")))
 })
 
 test("a crashed isolated attempt and one whose evidence gathering throws are both still traced and verified", { skip: process.platform === "win32" }, async t => {
@@ -757,9 +772,12 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
       assert.equal(existsSync(kept), false)
       assert.match(lines.pop(), /^ {2}crashed crashed-\d+-[0-9a-f]{8}: could not keep what the stopped attempt did$/u)
     }
-    assert.equal(lines.length, 2)
-    assert.match(lines[0], /^ {2}TRACE crashed 1 crashed-\d+-[0-9a-f]{8}: \(no events\)$/u)
-    assert.match(lines[1], /^ {2}VERIFY crashed 1 crashed-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
+    assert.equal(lines.length, 4)
+    assert.match(lines[0], /^ {2}SUBJECT TURN TIME \S+\/crashed attempt 1 turn 1 of 1 measured: \d+ ms; outcome=exit-1$/u)
+    assert.match(lines[1], /^ {2}SUBJECT TIME \S+\/crashed attempt 1: \d+\.\ds \(\d+ ms;/u)
+    assert.match(lines[2], /^ {2}TRACE crashed 1 crashed-\d+-[0-9a-f]{8}: \(no events\)$/u)
+    assert.match(lines[3], /^ {2}VERIFY crashed 1 crashed-\d+-[0-9a-f]{8}: supplied=unknown other=unknown visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=unknown,shell=unknown\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
+    assert.ok(!lines.some((line) => line.includes("private detail") || line.includes("private synthetic content")))
   }
 
   // A subject that exits 0 but whose evidence gathering throws still emits both lines (change fields unknown) and then re-raises that same
@@ -775,8 +793,10 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
     const lines = []
     context.log = (line) => lines.push(line)
     await assert.rejects(runCaseIn({ id: "nogit", checks: [{ id: "ok", evidenceType: "response" }] }, context, workspace), /could not gather the workspace evidence: private detail/u)
-    assert.equal(lines.length, 2)
-    assert.match(lines[1], /^ {2}VERIFY nogit 1 nogit-\d+-[0-9a-f]{8}: supplied=0\/0 other=0 visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=none,shell=no\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
+    assert.equal(lines.length, 4)
+    assert.match(lines[0], /^ {2}SUBJECT TURN TIME \S+\/nogit attempt 1 turn 1 of 1 measured: \d+ ms; outcome=ok$/u)
+    assert.match(lines[1], /^ {2}SUBJECT TIME \S+\/nogit attempt 1: \d+\.\ds \(\d+ ms;/u)
+    assert.match(lines[3], /^ {2}VERIFY nogit 1 nogit-\d+-[0-9a-f]{8}: supplied=0\/0 other=0 visual-proof-hook=unknown intake-reminder=unknown\((?:unreadable|missing)\) before-reply\(image=unknown,visual-proof=none,shell=no\) changed\(desk=unknown,repo=unknown,supplied=unknown\)$/u)
     assert.ok(!lines.some((line) => line.includes("private detail")))
   }
 })

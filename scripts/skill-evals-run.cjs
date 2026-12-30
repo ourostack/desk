@@ -137,6 +137,7 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
     let settled = false;
     let hardKill = null;
     let drainTimer = null;
+    let started = false;
     // The wall time of the subject (or judge) process alone, spawn to exit, so a case's own speed can be read apart from the
     // evidence collection and judging that follow it (ourostack/desk#3376).
     const startedMs = Date.now();
@@ -154,7 +155,7 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
       clearTimeout(timer);
       if (hardKill !== null) clearTimeout(hardKill);
       if (drainTimer !== null) clearTimeout(drainTimer);
-      resolve({ code, stdout, stderr, timedOut, busy, durationMs: Date.now() - startedMs });
+      resolve({ code, stdout, stderr, timedOut, busy, started, durationMs: started ? Date.now() - startedMs : null });
     };
     const timer = setTimeout(() => {
       timedOut = true;
@@ -163,6 +164,7 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
     }, timeoutSeconds * 1000);
     child.stdout.on("data", (chunk) => { stdout += chunk; });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("spawn", () => { started = true; });
     child.on("error", (error) => {
       stderr = `${stderr}${error.message}`;
       finish(null);
@@ -182,7 +184,7 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
 }
 
 function checksTiming(testCase) {
-  return testCase?.checks.some((check) => check.evidenceType === "timing");
+  return testCase?.checks?.some((check) => check.evidenceType === "timing");
 }
 
 // Wide enough to carry a real record to the judge: a card's request sentence, a search snippet (SNIPPET_MAX_CHARS is 280) and the like run
@@ -874,6 +876,7 @@ function errorForPublicLog(text) {
 }
 
 function turnEnd(run, response) {
+  if (run.started === false) return "launch-failed";
   if (run.timedOut) return "timed-out";
   if (run.code !== 0) return `exit-${run.code}`;
   return response === "" ? "no-reply" : "ok";
@@ -1861,7 +1864,7 @@ function describeSessionError({ errorType, statusCode, message }) {
 // On a busy computer a timeout carries the numbers read as it happened. `lost` says what that cost.
 function describeFailure(run, lost = "") {
   const error = sessionError(run);
-  return `${run.timedOut ? `timed out${run.busy ? ` while this computer was busy (${run.busy})${lost}` : ""}` : `exited ${run.code}`}: ${error === null ? bothEnds(run.stderr.trim()) : describeSessionError(error)}`;
+  return `${run.started === false ? "could not start" : run.timedOut ? `timed out${run.busy ? ` while this computer was busy (${run.busy})${lost}` : ""}` : `exited ${run.code}`}: ${error === null ? bothEnds(run.stderr.trim()) : describeSessionError(error)}`;
 }
 
 // The first line of an error says what failed; the last lines say how it ended.
@@ -2143,11 +2146,13 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
     completedAt: new Date().toISOString(),
     subjectExitCode: subjectRun.code,
     subjectTimedOut: subjectRun.timedOut,
-    subjectDurationMs: runs.length === measuredTurn ? subjectRun.durationMs : null,
+    subjectStarted: subjectRun.started ?? null,
+    subjectDurationMs: runs.length === measuredTurn && subjectRun.started !== false ? subjectRun.durationMs ?? null : null,
     subjectTurnTimings: runs.map((run, index) => ({
       turn: index + 1,
       phase: index + 1 === measuredTurn ? "measured" : "preparation",
-      durationMs: run.durationMs,
+      started: run.started ?? null,
+      durationMs: run.started === false ? null : run.durationMs ?? null,
       outcome: turnEnd(run, finalReply(run, testCase) ?? ""),
     })),
     stdoutSha256: sha256(subjectRun.stdout),
@@ -2397,10 +2402,11 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     subjectRun = await prepared.run(left);
     const reply = finalReply(subjectRun, testCase);
     const phase = index === turns.length - 1 ? "measured" : "preparation";
-    context.log(`  SUBJECT TURN TIME ${context.suiteId}/${testCase.id} attempt ${attempt} turn ${index + 1} of ${turns.length} ${phase}: ${subjectRun.durationMs} ms; outcome=${turnEnd(subjectRun, reply ?? "")}`);
+    const elapsed = subjectRun.started ? `${subjectRun.durationMs} ms` : "not started";
+    context.log(`  SUBJECT TURN TIME ${context.suiteId}/${testCase.id} attempt ${attempt} turn ${index + 1} of ${turns.length} ${phase}: ${elapsed}; outcome=${turnEnd(subjectRun, reply ?? "")}`);
     // A preparation failure must never supply a duration for an unstarted measured turn.
-    if (phase === "measured") context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
-    if (turns.length > 1) context.log(`  ${context.suiteId}/${testCase.id}: turn ${index + 1} of ${turns.length} took ${(subjectRun.durationMs / 1000).toFixed(1)}s`);
+    if (phase === "measured" && subjectRun.started) context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
+    if (turns.length > 1 && subjectRun.started) context.log(`  ${context.suiteId}/${testCase.id}: turn ${index + 1} of ${turns.length} took ${(subjectRun.durationMs / 1000).toFixed(1)}s`);
     if (reply === null) break;
     // The turns share the case's one limit.
     left = Math.max(1, left - subjectRun.durationMs / 1000);

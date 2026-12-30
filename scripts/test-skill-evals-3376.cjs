@@ -365,7 +365,7 @@ else {
     assert.equal(metadata.subjectDurationMs, null, "the measured turn never started");
     assert.equal(metadata.subjectTurnTimings.length, 1);
     const [timing] = metadata.subjectTurnTimings;
-    assert.deepEqual({ ...timing, durationMs: 0 }, { turn: 1, phase: "preparation", durationMs: 0, outcome: "exit-3" });
+    assert.deepEqual({ ...timing, durationMs: 0 }, { turn: 1, phase: "preparation", started: true, durationMs: 0, outcome: "exit-3" });
     assert.ok(Number.isInteger(timing.durationMs) && timing.durationMs >= 0, "retain the process that actually ran");
   }
   fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake"], { prompt: "stop here" })));
