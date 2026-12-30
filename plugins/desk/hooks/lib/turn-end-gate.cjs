@@ -200,7 +200,7 @@ function deskResult(raw) {
 
 function state(sessionId) {
   return { retained: 0, calls: new Map(), target: null, status: null, session: sessionId, produced: [], observedConditions: [], wake: createWakeTracker(sessionId), unsupported: new Set(), unrecognized: false, unrecognizedCondition: false,
-    human: null, turn: 0, focusSeq: 0, appliedFocusSeq: 0, declarations: [], answered: false, interrupted: false, toolCut: false, background: false, final: null, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
+    human: null, turn: 0, focusSeq: 0, appliedFocusSeq: 0, declarations: [], answered: false, interrupted: false, cut: null, assistant: null, background: false, final: null, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
 }
 
 // Charge the projected text plus a fixed cost per entry, so neither huge values nor
@@ -291,9 +291,16 @@ function standing(s) {
   return now;
 }
 
+// A reply shows that the turn went on after whatever may have cut it off.
+function answered(s) {
+  s.answered = true;
+  if (s.cut) s.interrupted = false;
+  s.cut = null;
+}
+
 function finalReply(s, reply, at) {
   s.final = reply;
-  s.answered = true;
+  answered(s);
   const ending = endingOf(reply);
   keepDeclarations(s, d => d.source !== "reply" || d.finished || d.turn !== s.turn);
   if (ending) settle(s, declare(s, { source: "reply", seq: s.focusSeq, at }), "accepted", ending);
@@ -312,16 +319,17 @@ function finishTurn(s) {
 
 // A turn that gave its final reply was over before the interruption, so what it declared stands.
 function interrupt(s) {
+  s.interrupted = !s.answered;
   finishTurn(s);
-  s.interrupted = true;
-  s.toolCut = false;
+  s.answered = !s.interrupted;
+  s.cut = null;
   keepDeclarations(s, d => d.finished);
 }
 
 // Whoever sent it, a message after an interruption starts a turn that can finish. Claude Code also adds its own (`meta`) in the middle of one.
 function startTurn(s, meta = false) {
   finishTurn(s);
-  if (s.toolCut && !meta) interrupt(s);
+  if (s.cut && !meta) interrupt(s);
   s.interrupted = false;
 }
 
@@ -573,14 +581,16 @@ function copilot(s, e, payload, eventTime) {
     // Copilot can answer such a message under an interaction id the message didn't carry.
     s.background = !text(d.interactionId) || d.interactionId !== s.human;
   }
-  if (e.type === "abort" || e.type === "session.error" || e.type === "session.shutdown" && !text(s.final) && !s.answered) interrupt(s);
+  if (e.type === "abort" || e.type === "session.shutdown" && !text(s.final) && !s.answered) interrupt(s);
+  // Copilot often carries on after an error, so only the next message, without a reply first, shows that the turn ended there.
+  if (e.type === "session.error" && !s.answered && !s.interrupted) { s.interrupted = true; s.cut = "error"; }
   if (e.type === "tool.execution_start") started(s, d.toolCallId, callOf(d.toolName, d.arguments), eventTime);
   if (e.type === "tool.execution_complete") {
     toolDone(s, takeCall(s, d.toolCallId), d.success === false || d.result?.isError === true, d.result?.content, eventTime, d.success === true);
   }
   if (e.type === "assistant.message" && !d.toolRequests?.length && text(d.content) && d.content.trim()) {
     if (d.interactionId === s.human || s.background && (s.final === null || endingOf(d.content))) finalReply(s, d.content, eventTime);
-    else s.answered = true;
+    else answered(s);
   }
   // task_complete ends the interaction without a final assistant.message.
   if (e.type === "session.task_complete" && d.success === true && s.human && (d.interactionId === undefined || d.interactionId === s.human || s.background)) {
@@ -596,21 +606,25 @@ function claude(s, e, payload, eventTime) {
   const content = text(blocks) ? blocks : Array.isArray(blocks) ? blocks.filter(x => x?.type === "text" && text(x.text)).map(x => x.text).join("\n") : "";
   if (e.type === "user") {
     const stopped = content.startsWith("[Request interrupted by user");
-    if (!stopped && (text(blocks) || Array.isArray(blocks) && blocks.some(x => x?.type !== "tool_result"))) startTurn(s, e.isMeta === true);
+    if (!stopped && (text(blocks) || Array.isArray(blocks) && blocks.some(x => x?.type !== "tool_result"))) startTurn(s, e.isMeta === true && e.promptSource !== "system");
     if (!e.isMeta && !e.isCompactSummary && !["system", "sdk"].includes(e.promptSource) && e.origin?.kind === "human"
       && (text(blocks) || Array.isArray(blocks) && blocks.some(x => ["text", "image"].includes(x?.type)))) {
       onHumanTurn(s, content, "human");
     }
     if (stopped) interrupt(s);
   }
-  // A command can be cut off while its turn goes on, so only the next message, without a reply first, shows that the turn ended there.
-  if (e.toolUseResult?.interrupted) s.toolCut = true;
+  // A command can be cut off while its turn goes on, so only the next message, with nothing new from the agent first, shows that the turn ended there.
+  // One assistant message can be written as several lines, so another line of the message that ran the command isn't new.
+  if (e.toolUseResult?.interrupted) s.cut = "tool";
+  if (e.type === "assistant") {
+    if (s.cut && (!text(e.message?.id) || e.message.id !== s.assistant)) s.cut = null;
+    s.assistant = e.message?.id ?? null;
+  }
   if (e.message?.stop_reason === "refusal") interrupt(s);
   if (e.type === "assistant" && Array.isArray(blocks)) {
     for (const b of blocks) if (b.type === "tool_use") started(s, b.id, callOf(b.name, b.input), eventTime);
     if (["end_turn", "stop_sequence"].includes(e.message?.stop_reason)) {
       const replyText = blocks.filter(x => x?.type === "text" && text(x.text)).map(x => x.text).join("\n");
-      s.toolCut = false;
       if (replyText.trim()) finalReply(s, replyText, eventTime);
     }
   }
@@ -804,7 +818,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
     if (host === "claude" && text(payload.last_assistant_message) && payload.last_assistant_message !== s.final) finalReply(s, payload.last_assistant_message, until);
   } catch (error) { return cannotJudge(error instanceof TranscriptLimit ? "transcript_limit" : "transcript_unreadable"); }
   if (!s.envelope) return cannotJudge("foreign_session");
-  if (!s.human || s.interrupted) return { status: "no_open_job" };
+  if (!s.human || s.interrupted) return { status: "no_open_job", judged: false };
   const at = now();
   const entry = { session: id, host, at: new Date(at).toISOString(), turn_ended_at: new Date(until).toISOString(), card: s.target, card_status: s.status };
   const final = host === "claude" ? payload.last_assistant_message : s.final;
