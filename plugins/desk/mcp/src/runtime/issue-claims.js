@@ -70,11 +70,12 @@ export const ownClaimComment = (comment, login, claimAs) => Boolean(claimAs) &&
   /^(?:Claimed|Claim renewed|Taken over|Released) by /u.test(comment.body) &&
   new RegExp(`^<!-- ouro-claim(?:-release)?: ${claimAs.replaceAll(".", "\\.")} -->\\s*$`, "mu").test(comment.body)
 
-// Only a live claim identifies the drain. Several drains can post with the same GitHub login.
-export function readClaim(drain, issue, everyComment, waits) {
-  const owned = reply => reply.user?.login?.toLowerCase() === drain.account.toLowerCase()
-  // Anybody can comment on a public issue, so a claim or release counts only from the repository's own people, as in `gh ouro-pr`.
-  // The drain's own account always counts: GitHub can call it NONE. `gh ouro-pr` makes that exception for one fixed account.
+const ownedBy = account => reply => reply.user?.login?.toLowerCase() === account.toLowerCase()
+
+// Anybody can comment on a public issue, so a claim or release counts only from the repository's own people, as in `gh ouro-pr`.
+// The drain's own account always counts: GitHub can call it NONE. `gh ouro-pr` makes that exception for one fixed account.
+function claimsIn(account, everyComment) {
+  const owned = ownedBy(account)
   const comments = everyComment.filter(comment => owned(comment) || ["OWNER", "MEMBER", "COLLABORATOR"].includes(comment.author_association))
   const claims = []
   for (const comment of comments) {
@@ -82,6 +83,23 @@ export function readClaim(drain, issue, everyComment, waits) {
     const text = withoutFences(comment.body).trimEnd()
     for (const [, name] of text.matchAll(claimed)) claims.push({ comment, text, name })
   }
+  return { comments, claims }
+}
+
+/** Who holds the claim now, and since when. A push keeps a claim alive as a renewal does. */
+export function liveClaim(account, everyComment, pushedAt, now) {
+  const { comments, claims } = claimsIn(account, everyComment)
+  const held = standingClaims(claims, comments)
+  if (!held.length) return null
+  const renewed = Date.parse(held.at(-1).comment.created_at)
+  if (now - Math.max(renewed, pushedAt || 0) > LAPSE_MS) return null
+  return { name: held[0].name, since: Date.parse(held[0].comment.created_at) }
+}
+
+// Only a live claim identifies the drain. Several drains can post with the same GitHub login.
+export function readClaim(drain, issue, everyComment, waits) {
+  const owned = ownedBy(drain.account)
+  const { comments, claims } = claimsIn(drain.account, everyComment)
   if (!claims.some(item => owned(item.comment))) return {}
   // A held or competing claim isn't ours to advance, but isn't a new assignment either.
   const assigned = { claimed: true }

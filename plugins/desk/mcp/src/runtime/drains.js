@@ -15,6 +15,7 @@ import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { aliasFailures, CARRY, carriable, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, statusNames } from "./issue-claims.js"
+import { ackDraft, commitSession, draftOffer, draftWakes, draftWarnings, pollDrafts } from "./held-drafts.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -1124,6 +1125,8 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       if (spare > 0) await checkPulls(api, drain, state, now, () => canSpend(api, state, now), Math.min(spare, PULL_ANSWER_MS))
     }
     if (!pickups) state.claimOwner = claimOwner(drain)
+    // Drafts come last and fail alone: the issues above are already recorded.
+    const unread = await pollDrafts(api, drain, state, { listed, now, canRead, successor: sessionOf(drain, state) }).then(() => null, error => error)
     if (!listed.untouched || deferred.length) {
       if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = causeObservation(listed, deferred)
       // The tag of the list is kept only once every change in it is recorded: a failed poll, or an issue left for the next one, asks for the same list again, never a 304 for it.
@@ -1139,6 +1142,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
         if (specific) left.code = specific
       }
     } else if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = { cycle: "unchanged" }
+    if (unread && (!left || unread.code === "drains_gh_token_refused")) left = { message: unread.message, code: unread.code }
     if (!state.refresh && (!pickups || state.seeded)) state.lastOkAt = new Date(now).toISOString()
     delete state.lastError
     delete state.lastErrorCode
@@ -1147,6 +1151,8 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       state.lastErrorCode = left.code
     }
   } catch (error) {
+    // The listing may have moved on past a draft this poll never reached.
+    delete state.drafts?.syncedAt
     keepInventory(state, progress, now, desk)
     failedPoll(drain, state, error)
     // A failed second pass must not replace a successful first listing with a later one.
@@ -1785,7 +1791,7 @@ export function drainStatusLines(drains, states, now, causeState = {}, observati
     const saved = unconfirmed.filter(entry => entry.runnerSave === "saved").length
     const head = drain.pickupJournal ? `issue drain ${drain.repo} -> shared pickup (${unconfirmed.length} unconfirmed${pending ? `, ${pending} waiting for runner save` : ""}${saved ? `, ${saved} saved by runner` : ""})` :
       `issue drain ${drain.repo} -> ${session.slice(0, 8)}${session === drain.session ? "" : ` (succeeds ${state.successor.predecessor.slice(0, 8)})`}`
-    const causes = causeSummary(causeState[drain.repo]) + (state ? waitWarnings(state) + (drain.claimAs ? pullWarning(state, span, now, FULL_SYNC_MS) : "") + wakeWarning(drains, state, session, now) : "")
+    const causes = causeSummary(causeState[drain.repo]) + (state ? waitWarnings(state) + draftWarnings(state) + (drain.claimAs ? pullWarning(state, span, now, FULL_SYNC_MS) : "") + wakeWarning(drains, state, session, now) : "")
     if (!state?.lastPollAt) return `${head}: not polled yet${state?.hold ? `, held: ${state.hold}` : ""}${causes}`
     const ok = lastOk(state)
     const stale = ok && now - Date.parse(ok) >= FULL_SYNC_MS
@@ -2035,6 +2041,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     prepared.set(drain.repo, wake)
     const notice = watchWake({ paths, drains, drain, state, wake, now, done, env, recovered })
     if (notice) notices.push(notice)
+    notices.push(...draftWakes(drain, state, now, () => configured().find(entry => entry.repo === drain.repo), done))
   }
   const { states, moved } = savePolled(paths.state, stored, polled, undefined, { keepRemovals: true })
   if (recovered.size) {
@@ -2131,6 +2138,9 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     notice.deliveredAt = new Date(now).toISOString()
     return { ok: true, changed: true, reason: "recorded only the owner alert's delivery" }
   }
+  const draft = wake.startsWith("draft-") ? draftOffer(state, wake, expected) : undefined
+  if (draft === null) return { ok: true, changed: false, reason: "no matching draft offer is waiting" }
+  const toAuthor = draft?.offer.role === "author"
   const claimed = error && CLAIMED_BATCH.test(error)
   // Shepherd's own list checks ("held: issue-list-archive: a live entry is also marked archived") say the app's session list
   // couldn't be trusted, not that this drain is gone.
@@ -2138,7 +2148,7 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
   const terminal = error && !claimed && !listCheck && (SESSION_GONE.test(error) || OVER_CAP.test(error))
   const refused = terminal || (error && !claimed && UNRESUMABLE.test(error))
   let session
-  if (state && (expected || refused || claimed)) {
+  if (state && !toAuthor && (expected || refused || claimed)) {
     if (!paths.config) throw problem("desk_drains_ack_target", "drains ack", `--state alone does not identify which config sent the wake for ${repo}`, "check the original poll command", "retry this command with --config <file> using the poll's config")
     const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
     session = drain && sessionOf(drain, state)
@@ -2148,6 +2158,7 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
       throw problem("desk_drains_ack_target", "drains ack", why, "check the poll's config and session", "restore the poll's --config file and retry this command, or repeat the original poll for the new session")
     }
   }
+  if (toAuthor) return ackDraft(draft, { error, gone: refused && (terminal || unresumableStreak(draft.offer, draft.offer.session, error, now)), now })
   if (state && refused) {
     const gone = terminal ? error.slice(0, 200) : unresumableStreak(state, session, error, now)
     // A successor being started or checked keeps its record; a later failed wake must not replace it and start a second one.
@@ -2159,6 +2170,10 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
   if (state && !error && state.unresumable) {
     delete state.unresumable
     if (state.targetGone?.unconfirmed && !state.recoverAt && !state.targetGone.candidate) delete state.targetGone
+  }
+  if (draft) {
+    if (!error) delete state.targetGone
+    return ackDraft(draft, { error, now })
   }
   if (!state) return { ok: true, changed: false, reason: "nothing is waiting" }
   // `over` says these events are gone, so this callback is finished with. A lost list, or events only held back for a read, prove nothing.
@@ -2656,5 +2671,9 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     },
     timeline: (repo, issue, since) => (since ? recent(`/repos/${repo}/issues/${issue}/timeline`, reachesBack(since)) : all(`/repos/${repo}/issues/${issue}/timeline`)),
     pull: async (repo, number) => (await get(`/repos/${repo}/pulls/${number}`)).body,
+    issue: async (repo, number) => (await get(`/repos/${repo}/issues/${number}`)).body,
+    openPulls: repo => all(`/repos/${repo}/pulls?state=open&sort=updated&direction=desc`, true),
+    // From the newest page back to the first commit that names a session.
+    pullCommits: (repo, number) => recent(`/repos/${repo}/pulls/${number}/commits`, page => page.some(commitSession)),
   }
 }

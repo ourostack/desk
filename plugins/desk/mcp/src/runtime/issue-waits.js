@@ -21,42 +21,65 @@ const validTime = text => {
   return Number.isFinite(at) && new Date(at).toISOString() === text.replace("Z", ":00.000Z")
 }
 
+// Each visible `Look again by:` line, with the `Hold:` line directly below it when there is one.
+function waitLines(body) {
+  const found = []
+  if (!body?.includes("Look again by:")) return found
+  const visible = withoutFences(body).replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
+  const hidden = []
+  const lines = visible.split("\n")
+  for (const [index, line] of lines.entries()) {
+    for (const tag of line.matchAll(/<(\/?)(pre|code|blockquote)\b[^>]*>/giu)) {
+      const name = tag[2].toLowerCase()
+      if (!tag[1]) hidden.push(name)
+      else if (hidden.at(-1) === name) hidden.pop()
+    }
+    if (hidden.length) continue
+    const match = /^ {0,3}Look again by:[ \t]*(.*)$/u.exec(line)
+    if (!match) continue
+    const time = match[1].trimEnd()
+    if (!validTime(time)) {
+      found.push({ problem: time ? "invalid" : "missing" })
+      continue
+    }
+    const key = /^ {0,3}Hold:[ \t]*(.*)$/u.exec(lines[index + 1])?.[1].trimEnd()
+    found.push({ time, ...(key !== undefined && (validHoldKey(key) ? { key } : { invalidHold: true })) })
+  }
+  return found
+}
+
+const ownComment = (comment, login) => Boolean(login) && comment.user?.login?.toLowerCase() === login.toLowerCase()
+
+/** What a draft waits for: its hold parts, its times with no hold part, and whether any line can't be read. */
+export function draftWaits(pull, comments, login) {
+  const lines = [pull.body, ...comments.filter(comment => ownComment(comment, login)).map(comment => comment.body)].flatMap(waitLines)
+  return {
+    holds: [...new Set(lines.flatMap(({ key }) => key ?? []))].sort(),
+    times: [...new Set(lines.flatMap(({ time, key }) => time && !key ? time : []))].sort(),
+    unclear: lines.some(({ problem, invalidHold }) => problem || invalidHold),
+  }
+}
+
 // A marker is live until it is removed. A later comment does not cancel a different hold.
 export function issueWaits(issue, comments, login, previous) {
   const times = new Set()
   const holds = new Map()
   const waits = {}
   const read = (body, reply = false) => {
-    if (!body?.includes("Look again by:")) return
-    const visible = withoutFences(body).replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
-    const hidden = []
-    const lines = visible.split("\n")
-    for (const [index, line] of lines.entries()) {
-      for (const tag of line.matchAll(/<(\/?)(pre|code|blockquote)\b[^>]*>/giu)) {
-        const name = tag[2].toLowerCase()
-        if (!tag[1]) hidden.push(name)
-        else if (hidden.at(-1) === name) hidden.pop()
-      }
-      if (hidden.length) continue
-      const match = /^ {0,3}Look again by:[ \t]*(.*)$/u.exec(line)
-      if (!match) continue
+    for (const { time, key, problem, invalidHold } of waitLines(body)) {
       if (reply) waits.replies = true
-      const time = match[1].trimEnd()
-      if (!validTime(time)) {
-        waits.problem ??= time ? "invalid" : "missing"
+      if (problem) {
+        waits.problem ??= problem
         continue
       }
       times.add(time)
-      const hold = /^ {0,3}Hold:[ \t]*(.*)$/u.exec(lines[index + 1])
-      if (!hold) continue
-      const key = hold[1].trimEnd()
-      if (!validHoldKey(key)) waits.invalidHold = true
-      else holds.set(`${key} ${time}`, { key, time })
+      if (invalidHold) waits.invalidHold = true
+      if (key) holds.set(`${key} ${time}`, { key, time })
     }
   }
   read(issue.body)
   for (const comment of comments) {
-    if (login && comment.user?.login?.toLowerCase() === login.toLowerCase()) read(comment.body, true)
+    if (ownComment(comment, login)) read(comment.body, true)
   }
   if (times.size) {
     waits.times = [...times].sort()
