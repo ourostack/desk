@@ -587,39 +587,98 @@ if (args.includes("--version")) { console.log("Stand-in 1.0.0"); process.exit(0)
 const prompt = args[args.indexOf("-p") + 1]
 const judging = args.includes("-s")
 fs.appendFileSync(process.env.STAND_IN_LOG, (judging ? "judge" : "subject") + "\\n")
-if (judging) console.log(JSON.stringify({ checks: ["must", "must_not"].map((id) => ({ id, passed: true, evidence: "It answered." })) }))
-else {
+if (judging && prompt.includes("JUDGE-FAILS")) process.exit(3)
+else if (judging && prompt.includes("JUDGE-SILENT")) process.exit(0)
+else if (judging && prompt.includes("JUDGE-HANGS")) setTimeout(() => {}, 60000)
+else if (judging && prompt.includes("JUDGE-UNCLEAR")) console.log("It passed, I think.")
+else if (judging && prompt.includes("JUDGE-CORRECTS")) {
+  const checks = ["must", "must_not"].map((id) => ({ id, passed: true, evidence: "It answered." }))
+  console.log(JSON.stringify({ checks: checks.slice(0, 1), _: null }) + "\\n\\nCorrection, full object:\\n\\n" + JSON.stringify({ checks }))
+}
+else if (judging) console.log(JSON.stringify({ checks: ["must", "must_not"].map((id) => ({ id, passed: true, evidence: "It answered." })) }))
+else if (!prompt.includes("NO-REPLY")) {
   console.log(JSON.stringify({ type: "assistant.message", data: { content: "PRIVATE-WORDS" } }))
   if (prompt.includes("NEVER-ENDS")) setTimeout(() => {}, 60000)
 }
 `
 
+// Runs the shipped shell and the real runner. Each version's cases get the prompts given here.
+function pairedRun(main, prompts, env = {}) {
+  writeFileSync(path.join(main, "stand-in.cjs"), standIn)
+  for (const [version, tree] of [["A", "wording-under-test"], ["B", "second-wording-under-test"]]) {
+    mkdirSync(path.join(main, tree, "evals"), { recursive: true })
+    writeFileSync(path.join(main, tree, "note.md"), "Synthetic.\n")
+    writeFileSync(path.join(main, tree, file), JSON.stringify({
+      schemaVersion: 1, id: "comparison", description: "Compare.", sources: ["note.md"], reviewedSourceFingerprint: sourceFingerprint(["note.md"], path.join(main, tree)),
+      requirements: [{ id: "answer", description: "Answer." }],
+      cases: [prompts[version]].flat().map((prompt, index) => ({ id: `case-${index + 1}`, description: "Answer.", prompt, checks: ["must", "must_not"].map((polarity) => ({ id: polarity, polarity, covers: ["answer"], evidenceType: "response", description: "Check the answer." })) })),
+    }))
+  }
+  const log = path.join(main, "calls")
+  const stub = `node() {
+    shift
+    args=()
+    for a in "$@"; do if [ "$a" = --isolated ]; then args+=(--harness "$PWD/stand-in.cjs"); else args+=("$a"); fi; done
+    command node "${path.join(root, "scripts/skill-evals.cjs")}" "\${args[@]}"
+  }`
+  const result = stepResult(main, { stub, timeout: 120000, env: { STAND_IN_LOG: log, SECOND_REF: "other", SUITES_FROM: "candidate", PLUGINS_FROM: "candidate", CASE_TIMEOUT: "10", SUITE_TIMEOUT: "60", KEEPS_TRANSCRIPTS: "true", VERIFY_RECEIPTS: "false", ...env } })
+  return {
+    ...result, shown: `${result.stdout}\n${result.stderr}`, roles: readFileSync(log, "utf8").trim().split("\n"),
+    rounds: [...result.stdout.matchAll(/^::group::round (\d+) — .*?(?:, version ([AB]))?$/gmu)].map(([, round, side]) => `${round}${side ?? ""}`),
+    lastLine: result.stdout.trim().split("\n").at(-1),
+  }
+}
+
+test("a judge reply that can't be read is counted as unjudged, and both versions keep taking turns", skipOffShell, t => {
+  const pair = pairedRun(folder(t, "pair-unread-"), { A: "Answer.", B: "JUDGE-UNCLEAR" }, { ROUNDS: "2" })
+  assert.deepEqual(pair.rounds, ["1A", "1B", "2B", "2A"], pair.shown)
+  assert.deepEqual(pair.roles, Array(4).fill(["subject", "judge"]).flat(), "no agent runs again and no judge is asked again")
+  assert.equal(pair.stdout.match(/version B: counted as unjudged/gu)?.length, 2, pair.shown)
+  assert.doesNotMatch(pair.stdout, /Stopped without a verdict/u)
+  assert.equal(pair.lastLine, "::error title=Runs without a full verdict::version A: 0 of 2, version B: 2 of 2.")
+  assert.equal(pair.status, 1, "a comparison with missing verdicts isn't a finished one")
+})
+
+test("a judge that corrects itself has given its verdict", skipOffShell, t => {
+  const pair = pairedRun(folder(t, "pair-corrected-"), { A: "Answer.", B: "JUDGE-CORRECTS" }, { ROUNDS: "2" })
+  assert.equal(pair.status, 0, pair.shown)
+  assert.deepEqual(pair.rounds, ["1A", "1B", "2B", "2A"])
+  assert.equal(pair.stdout.match(/: every case's checks passed/gu)?.length, 4, pair.shown)
+  assert.equal(pair.lastLine, "Runs without a full verdict: version A: 0 of 2, version B: 0 of 2.")
+})
+
+for (const [name, prompt] of [
+  ["the judge's process fails", "JUDGE-FAILS"],
+  ["the judge times out", "JUDGE-HANGS"],
+  ["the judge says nothing", "JUDGE-SILENT"],
+  ["the agent gives no reply", "NO-REPLY"],
+  ["one case's reply can't be read and another's agent gives none", ["JUDGE-UNCLEAR", "NO-REPLY"]],
+]) test(`two versions stop when ${name}`, skipOffShell, t => {
+  const pair = pairedRun(folder(t, "pair-stops-"), { A: prompt, B: "Answer." }, { ROUNDS: "2" })
+  assert.deepEqual(pair.rounds, ["1A"], pair.shown)
+  assert.match(pair.stdout, /::error title=Stopped without a verdict::round 1 — /u)
+  assert.match(pair.lastLine, /version A: 1 of 1, version B: 0 of 0\./u)
+  assert.equal(pair.status, 1)
+})
+
+test("one version under one_attempt still stops at a judge reply that can't be read", skipOffShell, t => {
+  const single = pairedRun(folder(t, "single-unread-"), { A: "JUDGE-UNCLEAR", B: "Answer." }, { ROUNDS: "2", SECOND_REF: "", ONE_ATTEMPT: "true", ALLOW_STALE: "true" })
+  assert.deepEqual(single.rounds, ["1"], single.shown)
+  assert.deepEqual(single.roles, ["subject", "judge"])
+  assert.match(single.stdout, /::error title=Stopped without a verdict::round 1/u)
+  assert.doesNotMatch(single.stdout, /version [AB]/u)
+  assert.equal(single.status, 1)
+})
+
 for (const [lost, order, roles] of [["A", ["A"], ["subject"]], ["B", ["A", "B"], ["subject", "judge", "subject"]]]) {
   test(`a run of version ${lost} without a verdict is kept, isn't tried again and stops both versions`, skipOffShell, t => {
     const main = folder(t, "pair-stop-")
-    writeFileSync(path.join(main, "stand-in.cjs"), standIn)
-    for (const [version, tree] of [["A", "wording-under-test"], ["B", "second-wording-under-test"]]) {
-      mkdirSync(path.join(main, tree, "evals"), { recursive: true })
-      writeFileSync(path.join(main, tree, "note.md"), "Synthetic.\n")
-      writeFileSync(path.join(main, tree, file), JSON.stringify({
-        schemaVersion: 1, id: "comparison", description: "Compare.", sources: ["note.md"], reviewedSourceFingerprint: sourceFingerprint(["note.md"], path.join(main, tree)),
-        requirements: [{ id: "answer", description: "Answer." }],
-        cases: [{ id: "one", description: "Answer.", prompt: version === lost ? "NEVER-ENDS" : "Answer.", checks: ["must", "must_not"].map((polarity) => ({ id: polarity, polarity, covers: ["answer"], evidenceType: "response", description: "Check the answer." })) }],
-      }))
-    }
-    const log = path.join(main, "calls")
-    const stub = `node() {
-      shift
-      args=()
-      for a in "$@"; do if [ "$a" = --isolated ]; then args+=(--harness "$PWD/stand-in.cjs"); else args+=("$a"); fi; done
-      command node "${path.join(root, "scripts/skill-evals.cjs")}" "\${args[@]}"
-    }`
-    const result = stepResult(main, { stub, timeout: 120000, env: { STAND_IN_LOG: log, SECOND_REF: "other", SUITES_FROM: "candidate", PLUGINS_FROM: "candidate", ROUNDS: "4", CASE_TIMEOUT: "10", SUITE_TIMEOUT: "60", KEEPS_TRANSCRIPTS: "true", VERIFY_RECEIPTS: "false" } })
-    const shown = `${result.stdout}\n${result.stderr}`
+    const result = pairedRun(main, { A: "Answer.", B: "Answer.", [lost]: "NEVER-ENDS" }, { ROUNDS: "4" })
+    const { shown } = result
     assert.equal(result.status, 1, shown)
     assert.deepEqual([...result.stdout.matchAll(/^::group::round (.*)$/gmu)].map((match) => match[1]), order.map((version) => `1 — ${file}, version ${version}`), shown)
     assert.match(result.stdout, new RegExp(`::error title=Stopped without a verdict::round 1 — .*, version ${lost} `, "u"))
-    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), roles, "no agent or judge started twice")
+    assert.deepEqual(result.roles, roles, "no agent or judge started twice")
 
     // Then the shipped encrypt step, and the private key on the other side.
     const script = path.join(root, "scripts/eval-transcripts.cjs")

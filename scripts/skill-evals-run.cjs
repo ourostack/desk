@@ -1806,6 +1806,21 @@ function jsonObjects(text) {
   return { objects, parseError };
 }
 
+// Why this object is not a complete verdict on the case, or null when it is one.
+function verdictProblem(verdict, expected) {
+  const returned = Array.isArray(verdict.checks) ? verdict.checks : [];
+  const ids = returned.map((check) => check?.id);
+  if (ids.length !== expected.length || expected.some((id) => !ids.includes(id))) return `the judge must return exactly these checks: ${expected.join(", ")}`;
+  const bad = returned.find((check) => typeof check.passed !== "boolean" || typeof check.evidence !== "string" || check.evidence.trim() === "");
+  return bad === undefined ? null : `the judge's check ${bad.id} needs a boolean passed and non-empty evidence`;
+}
+
+// Whether every check in this object is one the complete verdict holds, with the same ruling, so it can't change the result.
+function onlyRepeats(verdict, complete) {
+  return Array.isArray(verdict.checks) && verdict.checks.every((check) => complete.checks.some(({ id, passed }) => id === check?.id && passed === check.passed));
+}
+
+// A judge may close its JSON too early and then give it in full. That unfinished start is no second verdict unless a ruling differs (#4353).
 function parseVerdict(text, testCase) {
   const { objects, parseError } = jsonObjects(text);
   const verdicts = objects.filter((object) => Object.hasOwn(object, "checks"));
@@ -1813,19 +1828,13 @@ function parseVerdict(text, testCase) {
     if (parseError !== null) throw Object.assign(harnessError(`the judge's JSON did not parse: ${parseError.message}`), { forJudge: "the judge's JSON did not parse" });
     throw harnessError("the judge did not return a JSON object with its checks");
   }
-  if (verdicts.some((verdict) => JSON.stringify(verdict) !== JSON.stringify(verdicts[0]))) throw harnessError(`the judge returned ${verdicts.length} conflicting verdicts`);
-  const [verdict] = verdicts;
   const expected = testCase.checks.map((check) => check.id);
-  const returned = Array.isArray(verdict.checks) ? verdict.checks : [];
-  const ids = returned.map((check) => check?.id);
-  if (ids.length !== expected.length || expected.some((id) => !ids.includes(id))) {
-    throw harnessError(`the judge must return exactly these checks: ${expected.join(", ")}`);
-  }
-  for (const check of returned) {
-    if (typeof check.passed !== "boolean" || typeof check.evidence !== "string" || check.evidence.trim() === "") throw harnessError(`the judge's check ${check.id} needs a boolean passed and non-empty evidence`);
-  }
+  const distinct = [...new Map(verdicts.map((verdict) => [JSON.stringify(verdict), verdict])).values()];
+  const complete = distinct.filter((verdict) => verdictProblem(verdict, expected) === null);
+  if (distinct.length > 1 && (complete.length !== 1 || !distinct.every((verdict) => onlyRepeats(verdict, complete[0])))) throw harnessError(`the judge returned ${verdicts.length} conflicting verdicts`);
+  if (complete.length === 0) throw harnessError(verdictProblem(distinct[0], expected));
   return expected.map((id) => {
-    const { passed, evidence } = returned.find((check) => check.id === id);
+    const { passed, evidence } = complete[0].checks.find((check) => check.id === id);
     return { id, passed, evidence: evidence.trim() };
   });
 }
@@ -2215,6 +2224,7 @@ async function askJudge(prompt, testCase, context, attemptId) {
     const input = Buffer.byteLength(ask) > maxArgumentBytes ? ask : undefined;
     const judgeRun = await runProcess(command, judgeArguments(options, input === undefined ? ask : undefined), { input, cwd: root, env: judgeEnvironment(context), timeoutSeconds: budget(context, testCase, options.timeoutSeconds ?? judgeTimeoutSeconds, "wasn't judged") });
     let reason;
+    let unread = false;
     try {
       return parseVerdict(judgeRun.stdout, testCase);
     } catch (error) {
@@ -2224,12 +2234,14 @@ async function askJudge(prompt, testCase, context, attemptId) {
       } else {
         unreadable += 1;
         reason = error.message;
+        // The judge finished and said something. Saying nothing at all is a failed process, whatever its exit code.
+        unread = judgeRun.stdout.trim() !== "";
         // A parse error quotes the reply, which may show a ruling, so the judge gets only the fact.
         ask = rejudgePrompt(prompt, error.forJudge ?? reason);
         retainUnreadableReply(context, testCase, attemptId, unreadable, judgeRun.stdout);
       }
     }
-    if (options.oneAttempt || unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw Object.assign(harnessError(`case ${testCase.id}: ${reason}`), { busy: judgeRun.busy });
+    if (options.oneAttempt || unreadable === judgeReplyLimit || processFailures === judgeProcessLimit) throw Object.assign(harnessError(`case ${testCase.id}: ${reason}`), { busy: judgeRun.busy, unread });
     context.log(`  ${context.suiteId}/${testCase.id}: ${forPublicLog(reason)}; asking the judge again`);
   }
 }
@@ -2686,7 +2698,7 @@ async function runSuite(entry, context, api) {
     const broken = rejected.filter((error) => error.harnessError !== true).map((error) => error.message);
     // Every loss was a timeout on a busy computer and no check failed, so nothing here is about the wording.
     const busy = unexpected.length === 0 && broken.length > 0 && rejected.every((error) => error.harnessError === true || error.busy);
-    const lost = { busy, busyJudge: rejected.some((error) => error.harnessError === true && error.busy), ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged };
+    const lost = { busy, busyJudge: rejected.some((error) => error.harnessError === true && error.busy), ...(broken.length > 0 ? { error: broken.join("\n") } : {}), unjudged, onlyUnread: rejected.every((error) => error.unread === true) };
     if (suiteContext.completedAt >= suiteContext.deadline) {
       log(`${suite.id}: timed out after ${options.suiteTimeoutSeconds} s with ${cases.length}/${settled.length} case(s) finished. No receipt written${options.oneAttempt ? "" : `; ${busy ? "raise --suite-timeout-seconds" : "raise --suite-timeout-seconds or --concurrency"}, or narrow the run with --case`}.`);
       return { suite: suite.id, outcome: "failed", ...lost };
@@ -2867,6 +2879,9 @@ async function runCommand(args, api) {
   } else if (outcomes.length > 0 && outcomes.every(({ outcome }) => outcome === "passed" || outcome === "known-failure")) {
     if (outcomes.some(({ outcome }) => outcome === "known-failure")) markHostedRound(options, "known-failure");
     else markHostedRound(options, "judged-pass");
+  } else if (outcomes.every(({ outcome, judgedFailure, onlyUnread }) => outcome === "passed" || outcome === "known-failure" || judgedFailure || onlyUnread) && outcomes.some(({ onlyUnread }) => onlyUnread)) {
+    // Every agent finished and every judge replied; at least one reply could not be read. A comparison counts the run and goes on.
+    markHostedRound(options, "unread-verdict");
   }
   if (messages.length > 0) api.fail(errorForPublicLog(messages.join("\n")));
 }
