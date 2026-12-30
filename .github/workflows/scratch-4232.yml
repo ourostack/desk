@@ -1,0 +1,24 @@
+name: scratch 4232 installed checks
+on:
+  push:
+    branches: [scratch/4232-installed]
+permissions:
+  contents: read
+jobs:
+  installed:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Get the released Desk
+        run: |
+          git fetch -q --depth 1 origin 09d2c7eac23c2de2c25c9d8cb5a5777059fe97a2
+          git archive FETCH_HEAD plugins | (cd "$RUNNER_TEMP" && tar -x)
+          git log -1 --format='%H %s' FETCH_HEAD
+      - run: node scratch-4232/check.mjs "$RUNNER_TEMP/plugins" "$PWD/tests/blackbox/lib"
