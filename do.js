@@ -1,11 +1,6 @@
-for (let i = 0; i < 40; i++) { const t = flat((await w.locator(".interactive-response").allInnerTexts()).join(" || ")); if (t && !/Working|Considering|Reasoning|Evaluating|longer than/.test(t)) { log("answered", t); break; } await wait(8000); }
-await shot("hello");
-await command("MCP: Add Server"); await pick(/HTTP/); await wait(1500);
-await w.keyboard.type("https://my.ouro.bot/mcp"); await w.keyboard.press("Enter"); await wait(1500);
-await w.keyboard.press("Control+A"); await w.keyboard.type("desk"); await w.keyboard.press("Enter"); await wait(1500);
-await pick(/^Global/); await wait(1500); await pick(/Copilot Global/); await wait(15000); await around("added"); await shot("added");
-log("opened by itself after adding", fs.existsSync(T + "url"));
-await command("Chat: New Chat Editor"); await wait(20000); await around("new chat"); await shot("new-chat");
-log("new chat", flat((await w.locator(".interactive-session:visible").first().innerText())));
-log("opened by itself in a new chat", fs.existsSync(T + "url"));
-log("mcp logs", sh("grep -rhi -E 'mcp|auth' /tmp/trial/user/logs/*/agenthost.log /tmp/trial/user/logs/*/window1/agentHostMcp* | tail -15 | cut -c1-400 || true"));
+await w.locator(".tab").filter({ hasText: "Hello" }).first().click(); await wait(2000); log("hello said", flat((await w.locator(".interactive-response:visible").allInnerTexts()).join(" || ")));
+await w.locator(".tab").filter({ hasText: /^Chat/ }).last().click(); await wait(1500);
+await w.locator(".interactive-input-part .monaco-editor:visible").first().click(); await w.keyboard.type("Save this to my desk: The spare key is with Jo at number 12."); await w.keyboard.press("Enter");
+for (let i = 0; i < 9; i++) { await wait(10000); if (i === 1) await shot("20s"); await around("t" + i); const t = flat((await w.locator(".interactive-session:visible").first().innerText())); if (i % 2 === 0) log("chat", t.slice(-500)); if (fs.existsSync(T + "url")) { log("sign-in address opened"); break; } }
+log("links/buttons", JSON.stringify(await w.locator(".interactive-session:visible .monaco-button, .interactive-session:visible a").allInnerTexts()));
+log("mcp", sh("grep -hi -E \"'desk'|authenticat\" /tmp/trial/user/logs/*/agenthost.log | tail -6 | cut -c1-300 || true"));
