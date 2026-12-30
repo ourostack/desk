@@ -198,7 +198,7 @@ function deskResult(raw) {
 
 function state(sessionId) {
   return { retained: 0, calls: new Map(), target: null, status: null, session: sessionId, produced: [], observedConditions: [], wake: createWakeTracker(sessionId), unsupported: new Set(), unrecognized: false, unrecognizedCondition: false,
-    human: null, turn: 0, focusSeq: 0, appliedFocusSeq: 0, closureSeq: 0, sessionEnd: null, sessionEndCost: 0, interrupted: false, final: null, turnEnd: null, turnEndAttempted: false, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
+    human: null, turn: 0, focusSeq: 0, appliedFocusSeq: 0, closureSeq: 0, sessionEnd: null, sessionEndCost: 0, sessionEndBeforeTurn: { value: null, cost: 0 }, interrupted: false, final: null, turnEnd: null, turnEndAttempted: false, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
 }
 
 // Charge the projected text plus a fixed cost per entry, so neither huge values nor
@@ -236,7 +236,7 @@ function applyFocus(s, call, target, status) {
 }
 
 function rememberSessionEnd(s, value) {
-  s.retained -= s.sessionEndCost;
+  if (s.sessionEnd !== s.sessionEndBeforeTurn.value) s.retained -= s.sessionEndCost;
   const encoded = JSON.stringify(value);
   s.sessionEndCost = reserve(s, encoded.length);
   s.sessionEnd = JSON.parse(encoded);
@@ -244,12 +244,19 @@ function rememberSessionEnd(s, value) {
 
 function finalReply(s, reply, at) {
   s.final = reply;
-  if (s.sessionEnd?.turn === s.turn && s.sessionEnd.seq !== null) {
-    s.sessionEnd.at = at;
-    return;
-  }
+  if (s.sessionEnd?.turn === s.turn && s.sessionEnd.seq !== null) return;
   const ending = endingOf(reply);
   if (ending) rememberSessionEnd(s, { seq: null, turn: s.turn, card: s.target, at, ending, clear: false });
+}
+
+function startSessionTurn(s) {
+  const before = s.sessionEndBeforeTurn;
+  if (s.interrupted || !text(s.final)) {
+    if (s.sessionEnd !== before.value) s.retained -= s.sessionEndCost;
+    s.sessionEnd = before.value;
+    s.sessionEndCost = before.cost;
+  } else if (s.sessionEnd !== before.value) s.retained -= before.cost;
+  s.sessionEndBeforeTurn = { value: s.sessionEnd, cost: s.sessionEndCost };
 }
 
 function captureBlockedPause(s) {
@@ -261,6 +268,7 @@ function captureBlockedPause(s) {
 
 function onHumanTurn(s, content, human) {
   captureBlockedPause(s);
+  startSessionTurn(s);
   s.turn++;
   s.human = human;
   s.interrupted = false;
@@ -275,6 +283,7 @@ function onHumanTurn(s, content, human) {
 }
 
 function onAutomatedTurn(s, human) {
+  startSessionTurn(s);
   s.turn++;
   s.priorBlockedClosure = null;
   s.turnEnd = null;
@@ -324,7 +333,9 @@ function migrateCard(s, fromCard, toCard) {
   s.target = toCard;
   if (s.pausedCard === fromCard) s.pausedCard = toCard;
   if (s.priorBlockedClosure?.card === fromCard) s.priorBlockedClosure.card = toCard;
-  if (s.sessionEnd?.card === fromCard) rememberSessionEnd(s, { ...s.sessionEnd, card: toCard });
+  // Interrupted turns roll back intent, not the card's identity.
+  if (s.sessionEnd?.card === fromCard) s.sessionEnd.card = toCard;
+  if (s.sessionEndBeforeTurn.value?.card === fromCard) s.sessionEndBeforeTurn.value.card = toCard;
   for (const item of s.produced) if (item.card === fromCard) item.card = toCard;
   for (const item of s.observedConditions) if (item.card === fromCard) item.card = toCard;
   renameWakeCard(s.wake, fromCard, toCard);
@@ -332,6 +343,8 @@ function migrateCard(s, fromCard, toCard) {
 
 function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   if (!call || failed) return;
+  const oldFocusTurn = (call.kind === "task_focus" || call.kind === "task_create" && call.focus) && call.turn !== s.turn;
+  if (oldFocusTurn && !(call.kind === "task_focus" && s.sessionEnd?.seq === call.focusSeq)) return;
   const raw = resultText(content);
   const value = call.kind ? deskResult(raw) : null;
   if (call.kind && !value && raw.length > MAX_RESULT) throw Object.assign(new SyntaxError("Check that the Desk tool returned a complete JSON object. Its result could not be read."), { code: "transcript_unreadable" });
@@ -346,7 +359,7 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
       }
     }
   }
-  if ((call.kind === "task_focus" || call.kind === "task_create" && call.focus) && call.turn !== s.turn) return;
+  if (oldFocusTurn) return;
   const observe = (id, source) => keepEvidence(s, s.observedConditions, { id, source, card: call.card });
   if (SHELL.has(call.name)) {
     const words = simpleCommand(call.command);
@@ -753,7 +766,8 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
     return res.ok ? { status: "paused" } : { ...failure(res.code), card: s.target };
   }
   const res = record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } });
-  if (res.ok && ending?.kind === "waiting" && sessionWait(ending, at).state === "waiting" && !ending.fields.wake) return { status: "unverified" };
+  const declaredAt = declaration?.turn === s.turn && declaration.card === s.target && (s.turnEndAttempted || declaration.seq === null) ? declaration.at : at;
+  if (res.ok && ending?.kind === "waiting" && sessionWait(ending, declaredAt).state === "waiting" && !ending.fields.wake) return { status: "unverified" };
   return { status: "unverified", ...(res.ok ? {} : { diagnostic: res.code }), note:
     `Record where your open card stands, unless the new message settles it. Your last turn ended with ${s.target} open: ${verdict.why}. Answer the new message first. Then carry on with the card's ready work, or call task_focus with a turn_end object ("done", "waiting", "blocked" or "no_ready_work"). Keep this note out of your reply.` };
 }

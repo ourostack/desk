@@ -683,6 +683,14 @@ for (const host of ["copilot", "claude"]) {
       })
       await checkTurnEnd(f)
       assert.equal((await ledger(ctx)).at(-1).session_wait.state, expected)
+      const log = f.payload.transcriptPath ?? f.payload.transcript_path
+      const lines = (await fs.readFile(log, "utf8")).trimEnd().split("\n").map(JSON.parse)
+      const oldResult = lines.find(e => host === "copilot" ? e.type === "tool.execution_complete" && e.data.toolCallId === "c1" : e.message?.content?.[0]?.tool_use_id === "c1")
+      if (host === "copilot") oldResult.data.result.content = "x".repeat(1024 * 1024)
+      else oldResult.message.content[0].content = "x".repeat(1024 * 1024)
+      await fs.writeFile(log, lines.map(e => JSON.stringify(e)).join("\n") + "\n")
+      await checkTurnEnd(f)
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, expected, "an unreadable superseded result cannot replace the current declaration")
       const sameTurn = await fixture(ctx, host, {
         steps: [FOCUS_STEP, close(old), close(current)],
         reply: "Current turn ended.",
@@ -845,6 +853,50 @@ for (const host of ["copilot", "claude"]) {
           : { version: 1, state: "waiting", on: "release", next_check: future(2) })
       }
     }
+  }))
+  test(`${host}: an interrupted turn cannot clear or replace the earlier wait when a later turn finishes (#4358)`, () => scratch(async ctx => {
+    const waiting = { kind: "waiting", on: "release A", expires: future(2), blocks: "installation" }
+    const replacement = { ...waiting, on: "release B" }
+    for (const [args, result] of [
+      [{ clear: true }, { status: "cleared" }],
+      [{ turn_end: replacement }, { ...focused(), turn_end: replacement }],
+    ]) {
+      for (const withReply of [false, true]) {
+        for (const clear of [false, true]) {
+          const f = await fixture(ctx, host, {
+            steps: [FOCUS_STEP, ["task_focus", { turn_end: waiting }, { ...focused(), turn_end: waiting }]],
+            reply: "The unrelated check finished.",
+            edit(lines) {
+              appendTurn(lines, host, ctx, { id: "interrupted", prompt: "Check another thing.", tools: [["task_focus", args, result]], reply: "A preliminary reply." })
+              if (!withReply) lines.pop()
+              lines.push(host === "copilot"
+                ? { type: "abort", timestamp: END, data: {} }
+                : { type: "user", sessionId: ID, timestamp: END, message: { content: "[Request interrupted by user]" } })
+              appendTurn(lines, host, ctx, {
+                id: "later", prompt: "Check something unrelated.",
+                tools: [["task_focus", OTHER, { ...focused("done"), ...OTHER }], ...(clear ? [["task_focus", { clear: true }, { status: "cleared" }]] : [])],
+                reply: "The unrelated check finished.",
+              })
+            },
+          })
+          await checkTurnEnd(f)
+          assert.deepEqual((await ledger(ctx)).at(-1).session_wait, clear
+            ? { version: 1, state: "clear" }
+            : { version: 1, state: "waiting", on: waiting.on, next_check: waiting.expires })
+        }
+      }
+    }
+  }))
+  test(`${host}: a valid check becoming due while the reply finishes remains visible without requesting a wake (#4358)`, () => scratch(async ctx => {
+    const expires = new Date(Date.parse(START) + 30_000).toISOString()
+    const turn_end = { kind: "waiting", on: "release", expires, blocks: "installation" }
+    const r = await checkTurnEnd(await fixture(ctx, host, {
+      steps: [FOCUS_STEP, ["task_focus", { turn_end }, { ...focused(), turn_end }]],
+      reply: "The check is recorded.",
+    }))
+    assert.deepEqual((await ledger(ctx)).at(-1).session_wait, { version: 1, state: "waiting", on: "release", next_check: expires })
+    assert.equal(r.note, undefined)
+    assert.equal((await ledger(ctx)).at(-1).ending.kind, "unverified")
   }))
 }
 // What the agent is shown beside its next prompt, from the command each host's manifest registers. DESK_AUTO_BOOT=0 leaves the session boot out of it,
