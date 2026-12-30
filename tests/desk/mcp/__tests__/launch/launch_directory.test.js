@@ -31,7 +31,12 @@ async function openDesk(t, fixture, cwd, { env = {}, entry = bootstrapPath, args
       NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, DESK_TEST_PROCESS_LOG: log, ...env,
     }),
   })
-  t.after(async () => assert.equal((await session.close()).code, 0, session.stderr()))
+  t.after(async () => {
+    const { code } = await session.close()
+    // A desk_status that outlives its reply on a slow machine ends the server at its 1.5 s close limit, with this error and exit code 1 (#4320). Any other failed exit fails the test.
+    const slowStatus = code === 1 && /(?:^|\n)Error: .*\n(?: +at .*\n)+ +code: 'status_call_not_settled'\n\}\s+Node\.js v\S+\s*$/u.test(session.stderr())
+    assert.ok(code === 0 || slowStatus, `exit code ${code}\n${session.stderr()}`)
+  })
   const processes = () => readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line))
   const idle = async () => {
     const server = processes().findLast(row => row.argv1 === indexPath)

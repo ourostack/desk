@@ -5,7 +5,6 @@ import { lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { placeState } from "../factory/outbox.js"
 import { isHosted } from "../runtime/hosted.js"
-import { withoutLinkPaths } from "../util/archive-links.js"
 
 const HOSTS = ["COPILOT_AGENT_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "AGENCY_SESSION_ID", "CODEX_THREAD_ID"]
 const UNKNOWN = Object.freeze({ status: "unknown" })
@@ -68,21 +67,35 @@ const lf = text => text.replaceAll("\r\n", "\n")
 
 // The directory travels with a card. One line on a shared shelf, or one
 // occurrence of a repeated log entry, needs a finer address than its file.
-// Moving a task updates the paths in its log's links, so they aren't part of a log entry's address.
+const LOG_ID = /^\n?## \d{4}-\d\d-\d\d \d\d:\d\d\n\n<!-- desk-log-id: ([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}) -->\n/u
+const LOG_MARKER = /^<!-- desk-log-id:.*$/gmu
+
+/** An entry's identity, undefined for legacy text, or null for a damaged or ambiguous marker. */
+export function logEntryId(part) {
+  const text = part.replaceAll("\r\n", "\n")
+  const markers = text.match(LOG_MARKER) ?? []
+  if (markers.length === 0) return undefined
+  return markers.length === 1 ? LOG_ID.exec(text)?.[1] ?? null : null
+}
+
 function recordAddress(file, kind, part, occurrence) {
   const base = path.basename(file)
   const name = kind === "task" && base === "merged-task.md" ? "task.md" : base
-  return createHash("sha256").update(JSON.stringify([kind, name, kind === "log" ? withoutLinkPaths(lf(part)) : lf(part), occurrence])).digest("hex")
+  if (kind === "log") {
+    const id = logEntryId(part)
+    if (id === null) return null
+    if (id !== undefined) return createHash("sha256").update(JSON.stringify([kind, name, "id", id])).digest("hex")
+  }
+  return createHash("sha256").update(JSON.stringify([kind, name, part.replaceAll("\r\n", "\n"), occurrence])).digest("hex")
 }
 
-/** How many entries in the log `whole` have the address of `entry`, itself included: the `occurrence` of one just appended. Two that differ only in where a link leads count as copies. */
+/** How many exact copies of `entry` are in `whole`, itself included. Link destinations distinguish legacy entries; new entries carry their own identity. */
 export function logOccurrence(whole, entry) {
   const [log, own] = [lf(whole), lf(entry)]
-  const plain = withoutLinkPaths(own)
   // Only entries from the same minute can be copies.
   const heading = own.slice(0, own.indexOf("\n", 1) + 1)
   let copies = 0
-  for (let at = log.indexOf(heading); at !== -1; at = log.indexOf(heading, at + 1)) if (withoutLinkPaths(log.slice(at)).startsWith(plain)) copies += 1
+  for (let at = log.indexOf(heading); at !== -1; at = log.indexOf(heading, at + 1)) if (log.slice(at).startsWith(own)) copies += 1
   return copies
 }
 
@@ -92,7 +105,9 @@ const prefix = (kind, address) => `.desk-place-${kind}-${address}-`
 export const isLogPlace = file => /^\.desk-place-log-[0-9a-f]{64}-[0-9a-f-]{36}\.json$/u.test(path.basename(file))
 
 export function placeNames(file, kind, part = "", occurrence = 1) {
-  const start = prefix(kind, recordAddress(file, kind, part, occurrence))
+  const record = recordAddress(file, kind, part, occurrence)
+  if (record === null) return []
+  const start = prefix(kind, record)
   return readdirSync(path.dirname(file)).filter(name => name.startsWith(start) && /^[0-9a-f-]{36}\.json$/u.test(name.slice(start.length)))
 }
 
@@ -104,6 +119,7 @@ function placeText(record, { session, machine, at }) {
 export function newPlace(place, file, kind, { part = "", occurrence = 1 }) {
   if (place.status !== "known") return null
   const record = recordAddress(file, kind, part, occurrence)
+  if (record === null) return null
   return { name: `${prefix(kind, record)}${randomUUID()}.json`, text: placeText(record, { ...place, at: new Date().toISOString() }) }
 }
 
@@ -149,6 +165,12 @@ export function readPlace(file, kind, part = "", occurrence = 1) {
   const record = recordAddress(file, kind, part, occurrence)
   const folder = path.dirname(file)
   try {
+    if (record === null) return UNKNOWN
+    const id = kind === "log" ? logEntryId(part) : undefined
+    if (id !== undefined) {
+      const marker = `<!-- desk-log-id: ${id} -->`
+      if (readFileSync(file, "utf8").replaceAll("\r\n", "\n").split("\n").filter(line => line === marker).length !== 1) return UNKNOWN
+    }
     const names = placeNames(file, kind, part, occurrence)
     if (names.length !== 1) return UNKNOWN
     const target = path.join(folder, names[0])

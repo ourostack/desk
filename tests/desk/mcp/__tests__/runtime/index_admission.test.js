@@ -9,7 +9,8 @@ import { main, parseArgs, resolveStartupStateBranch } from "../../../../../plugi
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { recordCopilotSession } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
 import { mkTempRoot } from "../_temp_roots.js"
-import { idleSearchEngine } from "./_in_process_desk.js"
+import { idleSearchEngine, startInProcess } from "./_in_process_desk.js"
+import { sessionClosed } from "./_session_closed.js"
 import { osEnv } from "../_os_env.js"
 
 // Keep root resolution, the hook record, admission and protocol projection real.
@@ -360,6 +361,70 @@ test("a search engine that closes before the deadline exits cleanly without reta
   assert.deepEqual(closing.exits, [0])
   assert.equal(timeoutCount(), before, "normal shutdown must release its referenced deadline timer")
   assert.doesNotMatch(closing.messages.join(""), /shutdown.*timed out/u)
+})
+
+// A session whose real desk_status call is still reading when its input closes, until `release()`.
+async function closingDuringStatus() {
+  const { callTool, waitForStatusInspection } = await import("../../../../../plugins/desk/mcp/src/server.js")
+  const root = await mkTempRoot("desk-close-during-status-")
+  const reading = Promise.withResolvers()
+  const released = Promise.withResolvers()
+  const desk = await startInProcess({
+    argv: ["--root", root],
+    readinessPolicy: { semantic: "unsupported" },
+    runtimeInspector: null,
+    runtimeImporter: async () => ({
+      waitForStatusInspection,
+      createSearchEngine: () => idleSearchEngine(),
+      callTool: (request) => callTool({
+        ...request,
+        statusContext: {
+          ...request.statusContext,
+          search: { searchStatus: async () => { reading.resolve(); await released.promise; return { state: "idle" } } },
+        },
+      }),
+    }),
+  })
+  await desk.settled()
+  await desk.call("desk_status", { detail: true })
+  await reading.promise
+  await desk.client.close()
+  return { ...desk, release: released.resolve }
+}
+
+test("a test session closes once a desk_status call slower than the close wait has settled (#4320)", async () => {
+  const { handle, release } = await closingDuringStatus()
+  await assert.rejects(handle.closed, { code: "status_call_not_settled" })
+  const closed = sessionClosed(handle)
+  release()
+  await closed
+})
+
+test("a desk_status call that never settles still ends a session's close at the 1500 ms limit (#4320)", async () => {
+  const { handle, release } = await closingDuringStatus()
+  let retries = 0
+  const session = { dispose: () => { retries += 1; return handle.session.dispose() } }
+  await assert.rejects(handle.closed, { code: "status_call_not_settled", message: /within 1500 ms/u })
+  await assert.rejects(sessionClosed({ closed: handle.closed, session }, { deadlineMs: 1000 }), { code: "status_call_not_settled" })
+  assert.equal(retries, 1, "the wait for a slow call is bounded")
+  release()
+  await handle.session.dispose()
+})
+
+test("a session that fails to close for any other reason fails its test at once (#4320)", async () => {
+  const error = Object.assign(new Error("reader did not exit"), { code: "status_reader_not_exited" })
+  const session = { dispose: () => assert.fail("only an unsettled desk_status call is waited for again") }
+  await assert.rejects(sessionClosed({ closed: Promise.reject(error), session }), error)
+})
+
+test("closing a session again fails at once on a different error, and within its deadline if it never returns (#4320)", async () => {
+  const unsettled = () => Promise.reject(Object.assign(new Error("still reading"), { code: "status_call_not_settled" }))
+  const error = Object.assign(new Error("reader did not exit"), { code: "status_reader_not_exited" })
+  let retries = 0
+  await assert.rejects(sessionClosed({ closed: unsettled(), session: { dispose: async () => { retries += 1; throw error } } }), error)
+  assert.equal(retries, 1)
+  await assert.rejects(sessionClosed({ closed: unsettled(), session: { dispose: () => new Promise(() => {}) } }, { deadlineMs: 20 }), { code: "status_call_not_settled", message: /still reading; still unsettled after 20 ms more/u })
+  await assert.rejects(sessionClosed({ session: { dispose: unsettled } }, { deadlineMs: 20 }), { code: "status_call_not_settled", message: /still unsettled after 20 ms more/u })
 })
 
 test("crash handlers keep recording errors during the search engine close wait", { timeout: 10000 }, async (t) => {

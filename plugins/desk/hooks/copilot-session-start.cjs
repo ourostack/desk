@@ -248,6 +248,11 @@ function plainLanguagePointer() {
   try { return `${require("./lib/child-agent.cjs").PLAIN_LANGUAGE_POINTER}\n\n`; } catch { return ""; }
 }
 
+// How to stop only this session's own processes, with its blank line; a copy of the hook without the library adds nothing.
+function sharedComputerRule() {
+  try { return `${require("./lib/shared-computer.cjs").SHARED_COMPUTER_RULE}\n\n`; } catch { return ""; }
+}
+
 function emit(additionalContext) {
   // The host waits for this process to end, not for its output: once the output is written, nothing left running (a
   // check past its budget, a migration block being stopped) may hold it for long. Cancelled children get a moment to close
@@ -259,18 +264,18 @@ function emit(additionalContext) {
 (async () => {
   // A headless evaluator session gets no startup output and starts nothing (mcp/src/factory/headless-flag.cjs); a missing rule file falls back to the same exact comparison.
   try { if (require("../mcp/src/factory/headless-flag.cjs").isHeadlessFactorySession(process.env)) return; } catch { const v = String(process.env.DESK_FACTORY_HEADLESS ?? ""); if (v !== "" && v !== "0") return; }
-  // A Node older than Desk needs, with no newer one installed: say what to install and that a new session is needed, and nothing else.
+  // A Node older than Desk needs, with no newer one installed: say what to install and that a new session is needed.
   let nodeRequired = "";
   try { nodeRequired = require("./lib/node-required.cjs").nodeRequiredLine(); } catch { /* a check that cannot load never blocks the session */ }
   if (nodeRequired) {
-    emit(nodeRequired);
+    emit(`${nodeRequired}\n\n${sharedComputerRule()}`.trimEnd());
     return;
   }
   const memory = await nativeMemoryLine();
   const settings = await hostSettingLines();
   // When the rest is late, the agent gets this much (session-start.sh).
   try {
-    require("./lib/staged-answer.cjs").answerSoFar(JSON.stringify({ additionalContext: `Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${[BOOT_STAND_DOWN, settings, memory].filter(Boolean).join("\n\n")}\n\n${plainLanguagePointer()}${workerPointer}\n\n${foundationText()}\n\nDesk RFC: ${rfcPath}` }));
+    require("./lib/staged-answer.cjs").answerSoFar(JSON.stringify({ additionalContext: `Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${[BOOT_STAND_DOWN, settings, memory].filter(Boolean).join("\n\n")}\n\n${plainLanguagePointer()}${sharedComputerRule()}${workerPointer}\n\n${foundationText()}\n\nDesk RFC: ${rfcPath}` }));
   } catch { /* The whole answer names a foundation that can't be read. */ }
   try {
     const foundation = foundationText();
@@ -278,9 +283,9 @@ function emit(additionalContext) {
     // The startup line leads, as in the Claude hook: a host that keeps only a preview of a long context still shows the boot imperative.
     // The boot names the RFC itself; the foundation's pointer to it needs a line only when the boot has not arrived.
     const rfcLine = direction.includes("Desk RFC:") ? "" : `\n\nDesk RFC: ${rfcPath}`;
-    const output = `${direction}${settings ? `\n\n${settings}` : ""}${memory ? `\n\n${memory}` : ""}\n\n${plainLanguagePointer()}${workerPointer}\n\n${foundation}${rfcLine}`;
+    const output = `${direction}${settings ? `\n\n${settings}` : ""}${memory ? `\n\n${memory}` : ""}\n\n${plainLanguagePointer()}${sharedComputerRule()}${workerPointer}\n\n${foundation}${rfcLine}`;
     emit(output);
   } catch {
-    emit([settings, memory, `desk worker boot — the Desk foundation could not be read from ${foundationPath}. Desk runs its own boot; its result comes with your first Desk tool reply, and desk:session-start explains it. ${BOOT_STAND_DOWN}`].filter(Boolean).join("\n\n"));
+    emit([settings, memory, `desk worker boot — the Desk foundation could not be read from ${foundationPath}. Desk runs its own boot; its result comes with your first Desk tool reply, and desk:session-start explains it. ${BOOT_STAND_DOWN}`, sharedComputerRule().trimEnd()].filter(Boolean).join("\n\n"));
   }
 })();

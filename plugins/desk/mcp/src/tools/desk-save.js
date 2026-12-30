@@ -845,10 +845,12 @@ function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
   // anyway, and staging first would leave this tidy's files in the index for that operation's own commit.
   const operation = operationAnswer(spawnGit, deskRoot)
   if (operation) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), operation.reason) }
+  // Git names a staged file from the repository's top; `paths`, and the answers here, name it from the desk, which can be a folder in it.
+  const prefix = repositoryPrefix(deskRoot, spawnGit)
+  if (prefix === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not place the desk in its repository: its `rev-parse` call failed or was cut off") }
   // Only the paths that hold unstaged work are staged. The old side of a move `git mv` already staged is neither on disk nor in the index, and `git add` refuses the whole call for one such path.
   const waits = (p) => hasUnstagedWork(deskRoot, [p], spawnGit)
   let unstaged = rels.filter(waits)
-  const prefix = repositoryPrefix(deskRoot, spawnGit) ?? ""
   const before = stagedEntries(deskRoot, rels, spawnGit) ?? []
   const began = callersChanges({ root: deskRoot, prefix, base, listing: rels, waiting: unstaged.map((file) => path.posix.join(prefix, file)), staged: before, spawnGit })
   const gone = (file) => entryOnDisk(path.join(deskRoot, file)) === undefined
@@ -874,11 +876,15 @@ function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
   if (base === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not read HEAD") }
   const read = stagedSince(deskRoot, rels, base, spawnGit)
   if (read === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not list the staged changes: its call failed or was cut off") }
-  const { staged, everything } = read
+  const fromDesk = (file) => path.posix.relative(prefix, file)
+  const staged = read.staged.map((change) => ({ ...change, path: fromDesk(change.path) }))
+  const everything = read.everything.map((change) => ({ ...change, paths: change.paths.map(fromDesk) }))
   for (const change of everything) {
     const missing = change.paths.filter((p) => !listed.has(p))
     if (change.paths.length === 2 && missing.length === 1) {
-      throw Object.assign(new Error(`desk_save: add ${missing[0]} to \`paths\`: a move is committed with both its old and its new path`), { code: "desk_save_a_move_is_committed_with" })
+      throw Object.assign(new Error(missing[0].startsWith("../")
+        ? `desk_save: Commit this move with git: its other side, ${path.posix.join(prefix, missing[0])}, is outside this desk`
+        : `desk_save: add ${missing[0]} to \`paths\`: a move is committed with both its old and its new path`), { code: "desk_save_a_move_is_committed_with" })
     }
   }
   const changes = everything.filter((change) => change.paths.some((p) => listed.has(p)))

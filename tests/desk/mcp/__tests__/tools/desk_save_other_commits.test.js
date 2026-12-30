@@ -547,6 +547,23 @@ test("a tidy in a desk inside a bigger repository names only a file another comm
   }
 })
 
+test("a tidy's move in a desk inside a bigger repository keeps a commit that landed after the staged files were read", async () => {
+  for (const [file, stopped] of [["other.txt", false], ["desk/notes/a.md", true]]) {
+    const root = await deskHolding({ "desk/notes/a.md": "base\n", "other.txt": "base\n" })
+    git(root, ["mv", "desk/notes/a.md", "desk/notes/moved.md"])
+    let theirs = null
+    const race = raceAfter(buildsCommit, 1, () => { theirs = commitElsewhere(root, file, THEIRS) })
+    const answer = await desk_save({ deskRoot: path.join(root, "desk"), input: { paths: ["notes/a.md", "notes/moved.md"], message: "ours", tidy: true }, spawnGit: race.spawn, schedulePush: () => {} })
+    assert.equal(race.raced(), true)
+    assert.equal(answer.status, stopped ? "commit_failed" : "committed", JSON.stringify(answer))
+    assert.equal(git(root, ["show", `HEAD:${file}`]), THEIRS.trim())
+    if (stopped) {
+      assert.equal(git(root, ["rev-parse", "HEAD"]), theirs)
+      assert.deepEqual(answer.commit.route_around.overtaken, ["notes/a.md"])
+    } else assert.equal(git(root, ["ls-tree", "-r", "--name-only", "HEAD"]), "desk/notes/moved.md\nother.txt")
+  }
+})
+
 for (const [moment, when] of Object.entries({
   "before the staged files are read": [listsStaged, 1],
   "while they are read": [listsStaged, 2],

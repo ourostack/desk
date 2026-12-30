@@ -35,10 +35,10 @@ export function rewriteCitations(text, sourcePrefix, destinationPrefix) {
 }
 
 /** The JSON records under `_shared/` and `pages/` that cite a path of `pairs` (`[from, to]`, applied in order), as `[{ file, rel, before, after, rewritten }]`; `before` is a Buffer.
- * A record that can't be read, or that cites one and isn't UTF-8 text, goes to `unread(rel, reason)`, and so does a folder that can't be listed. */
+ * A record that can't be read, or that cites one and isn't UTF-8 text, goes to `unread(rel, reason, error)`, and so does a folder that can't be listed; `error` is only there when reading failed. */
 export async function planCitationRewrites({ root, pairs, unread }) {
   const planned = [], relOf = (file) => path.relative(root, file).split(path.sep).join("/")
-  const unlisted = (dir, error) => unread(relOf(dir), `this folder couldn't be listed (${error.code}), so the records in it were not checked`)
+  const unlisted = (dir, error) => unread(relOf(dir), `this folder couldn't be listed (${error.code}), so the records in it were not checked`, error)
   for (const top of CITING_ROOTS) {
     for (const file of await jsonFiles(path.join(root, top), unlisted)) {
       const rel = relOf(file)
@@ -46,7 +46,7 @@ export async function planCitationRewrites({ root, pairs, unread }) {
       try {
         before = await fs.readFile(file)
       } catch (error) {
-        unread(rel, error.message)
+        unread(rel, error.message, error)
         continue
       }
       let text = before.toString("utf8")

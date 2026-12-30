@@ -1252,10 +1252,10 @@ const OWN_FILES = 1000
 const OWN_BYTES = 1024 * 1024
 
 /**
- * Asks a hook that refused these saves in the checkout about the saves alone, and pushes them if that is what it accepts. A checkout that is
- * behind, or a tracked file somebody is still editing, has no say. But a hook can also accept them because the copy it is asked in lacks
- * something it needs, and skips its check (#4247). So its yes counts only when it also refuses in a copy that stands where the checkout does:
- * then what changed its mind is the difference between the two, which is only what isn't in the saves.
+ * Asks a hook that refused these saves in the checkout about the saves alone. An unsaved tracked edit can explain why it refused.
+ * But a hook can also accept them because the copy it is asked in lacks
+ * something it needs, and skips its check (#4247). So its yes counts only when it also refuses in a copy at the same commit, with the
+ * checkout's unsaved edits. A different history can itself explain that refusal, hiding a skipped check in both copies (#4360).
  * Returns the push that decides, or `{ unjudged }` when Desk couldn't ask and `{ unsure }` when it can't tell.
  */
 function pushAsLanded({ git, spawnGit, paths, candidateHead, push }) {
@@ -1264,11 +1264,17 @@ function pushAsLanded({ git, spawnGit, paths, candidateHead, push }) {
     const top = git(["rev-parse", "--show-toplevel"]).stdout.replace(/\r?\n$/u, "")
     if (unwatched((args) => git(["-C", top, ...args]), top).length === 0) return { unsure: true }
   }
-  const ask = (as, dry) => inPrivateCopy({ git, spawnGit, paths, candidateHead, as }, (run) => push(run, dry))
+  const ask = (as, dry) => inPrivateCopy({ git, spawnGit, paths, candidateHead, as }, (run) => {
+    if (as === "checkout") {
+      const head = run(["rev-parse", "HEAD"])
+      if (head.status !== 0 || head.stdout.trim() !== candidateHead) return { unsure: true }
+    }
+    return push(run, dry)
+  })
   const asked = ask("landed", true)
   if (asked?.status !== 0) return asked ? { pushed: asked } : { unjudged: true }
   const control = ask("checkout", true)
-  if (control?.status === 0) return { unsure: true }
+  if (control?.unsure || control?.status === 0) return { unsure: true }
   if (!control?.hookRefused) return control ? { pushed: control } : { unjudged: true }
   const pushed = ask("landed", false)
   return pushed ? { pushed } : { unjudged: true }

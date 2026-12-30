@@ -1245,6 +1245,18 @@ test("macOS shell guard shows its note before an inline Playwright launch with a
     `python3 -c 'p.chromium.launch(env={"HOME": scratch})'`,
     `HOME=./scratch python3 -c 'p.chromium.launch(env={"HOME": os.environ.get("HOME")})'`,
     `python3 -c 'p.chromium.launch(env={"HOME": os.environ.get("HOME") + "/test"})'`,
+    `node -e 'process.env.HOME = scratch; chromium.launch()'`,
+    `node -e 'process.env["HOME"] = scratch; chromium.launch({env: {...process.env, HOME: process.env.HOME}})'`,
+    `node -e 'const real = process.env.HOME; process.env.HOME = real + "/scratch"; chromium.launch()'`,
+    `node -e 'process.env.HOME = scratch; const late = process.env.HOME; process.env.HOME = late; chromium.launch()'`,
+    `python3 -c 'os.environ["HOME"] = scratch; p.chromium.launch()'`,
+    `node -e 'puppeteer.launch({env: {...process.env, HOME: scratch}})'`,
+    `node -e 'require("puppeteer-core").launch({executablePath, env: {HOME: scratch}})'`,
+    `node -e 'process.env.HOME = scratch; puppeteer.launch()'`,
+    `HOME=./scratch node -e 'puppeteer.launch()'`,
+    `HOME=./scratch node -e 'const HOME = process.env.HOME; chromium.launch({env: {...process.env, HOME}})'`,
+    `HOME=./scratch node -e 'process.env = {...process.env, DEBUG: "1"}; chromium.launch()'`,
+    `node -e 'process.env.HOME = scratch; chromium.launch({env: process.env})'`,
   ]) {
     const payload = { ...copilotCall(command), agentId: "reviewer", parentAgentId: "root", toolArgs: JSON.stringify({ command }) }
     assertNoteFirst(payload, { platform: "darwin", env }, /(?=.*Leave HOME as it is.*chromium\.launch\(\).*empty temporary profile)(?=.*temporary HOME.*only.*app).*not a block/isu, command)
@@ -1313,6 +1325,7 @@ test("macOS shell guard shows its note before a direct inline native Keychain pr
     `python3 -c 'from Security import SecItemAdd; SecItemAdd(item, None)'`,
     `python3 -c 'from Security import kSecClass, SecItemAdd; SecItemAdd(item, None)'`,
     `python3 -c 'from Security import SecItemAdd as add; add(item, None)'`,
+    `python3 - <<'PY'\nfrom Security import (\nkSecClass,\nSecItemAdd,\n)\nSecItemAdd(item, None)\nPY`,
     `python3 -c 'import Security as sec; sec.SecItemUpdate(query, attrs)'`,
     `python3.9 -c 'import ctypes; sec = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security"); sec.SecItemDelete(query)'`,
   ]) {
@@ -1334,6 +1347,17 @@ test("macOS shell guard leaves app isolation, fresh profiles, inert examples and
     `HOME=./scratch node -e 'const chromium = { launch() {} }; chromium.launch()'`,
     `node -e 'spawn("app", [], {env: {HOME: scratch}}); chromium.launch({headless: true})'`,
     `node -e 'chromium.launch(); spawn("app", [], {env: {HOME: scratch}})'`,
+    `node -e 'chromium.launch(); process.env.HOME = scratch; spawn("app")'`,
+    `node -e 'const real = process.env.HOME; process.env.HOME = scratch; spawn("app"); process.env.HOME = real; chromium.launch()'`,
+    `node -e 'const real = process.env.HOME; process.env.HOME = scratch; chromium.launch({env: {...process.env, HOME: real}})'`,
+    `node -e 'const HOME = process.env.HOME; process.env.HOME = scratch; chromium.launch({env: {...process.env, HOME}})'`,
+    `node -e 'const real = os.homedir(); process.env.HOME = scratch; process.env.HOME = real; chromium.launch()'`,
+    `node -e 'process.env.HOME = scratch; delete process.env.HOME; chromium.launch()'`,
+    `node -e 'process.env.HOME = "/fixture/home"; chromium.launch()'`,
+    `node -e 'if (process.env.HOME === scratch) throw 1; child.env.HOME = scratch; chromium.launch({env: {HOME: process.env.HOME!}})'`,
+    `python3 -c 'real = os.environ["HOME"]; os.environ["HOME"] = scratch; os.environ["HOME"] = real; p.chromium.launch()'`,
+    `node -e 'spawn("app", [], {env: {HOME: scratch}}); puppeteer.launch({headless: true, env: {...process.env}})'`,
+    `HOME=./scratch node -e 'const puppeteer = { launch() {} }; puppeteer.launch(); app.launch(); require("./app").launch()'`,
     `cat <<'DOC'\n${edgeCapture}\n${keychainProbe}\nDOC`,
     edgeCapture.replace("<<'NODE'", `> capture.log app.js <<'NODE'`),
     edgeCapture.replace("<<'NODE'", `'>capture.log' <<'NODE'`),
@@ -2248,6 +2272,44 @@ test("merging the base says nothing when the merge is kept, isn't one, or can't 
   assert.match(noteOf(ask("git pull origin main").out), /acme\/app#7/u, "the branch's own setting wins")
   okGit(dir, ["remote", "set-url", "origin", "https://git.example.invalid/acme/app.git"])
   assert.deepEqual(ask("git merge origin/main").calls, [], "not on GitHub")
+})
+
+// Desk can't name the PR or its base here, so the note hands over the lookup of this branch's own PR, whatever is being merged.
+// The lookup can miss a PR in another repository or under another branch name, so an empty answer isn't "no PR".
+test("a merge GitHub is too slow to answer about comes with Desk's own lookup, and what each answer means", async () => {
+  const { dir } = await initRepo({ remoteUrl: "https://github.com/acme/app.git", branch: "fix-1" })
+  const slow = { status: null, signal: "SIGTERM", error: Object.assign(new Error("spawnSync gh ETIMEDOUT"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" }
+  const ask = (command) => {
+    const gh = fakeGh({ graphql: slow })
+    return { out: decide(claudeCall(command, dir), { phase: "pre", env: {}, spawnGh: gh.spawnGh }), calls: gh.calls }
+  }
+  const lookedUp = (command, branch) => {
+    const { out, calls } = ask(command)
+    const lines = noteOf(out, command).split("\n")
+    assert.equal(calls.length, 1, command)
+    assert.equal(askedBranch(calls[0]), branch, command)
+    assert.match(lines[0], /^If this merge conflicts, look up how your PR's merge queue merges before you settle anything\./u)
+    assert.equal(lines[1].replaceAll("'", ""), `gh ${calls[0].join(" ")}`, "the lookup Desk ran")
+    assert.match(lines[2], /^REBASE on your PR: follow desk:git-hygiene.*rebase on the PR's baseRefName in the repository the PR goes into, not its headRepository, and push to the PR's own branch\.$/u)
+    assert.match(lines[3], /^SQUASH, MERGE or a null mergeQueue on your PR: settle the conflict here/u)
+    assert.match(lines[4], /^Your PR isn't listed: if you have one open, ask again .*Settle the conflict here only if you have none\.$/u)
+    assert.match(lines[5], /^An error or a null repository says nothing about the queue: ask again/u)
+    assert.equal(lines.length, 6)
+  }
+  for (const command of [
+    "git merge origin/main", "git pull origin main", "git merge origin/release", "git merge origin/HEAD", "git merge origin/main~3",
+    "git merge fix-other && git merge origin/main", "git merge origin/main && git merge fix-other",
+  ]) lookedUp(command, "fix-1")
+  lookedUp("git switch release && git merge origin/main", "release")
+  for (const command of ["git merge --squash origin/main", "git merge --abort", "git pull --rebase origin main"]) assert.deepEqual(ask(command), { out: {}, calls: [] }, command)
+
+  // The base comes from one remote and the branch is pushed to another, under another name.
+  okGit(dir, ["remote", "set-url", "origin", "https://github.com/me/app.git"])
+  okGit(dir, ["remote", "add", "upstream", "https://github.com/upstream/app.git"])
+  okGit(dir, ["config", "branch.fix-1.remote", "origin"])
+  okGit(dir, ["config", "branch.fix-1.merge", "refs/heads/fix-gh"])
+  okGit(dir, ["config", "push.default", "upstream"])
+  lookedUp("git merge upstream/main", "fix-gh")
 })
 
 test("merging the base finds a fork's PR in the parent repository", async () => {

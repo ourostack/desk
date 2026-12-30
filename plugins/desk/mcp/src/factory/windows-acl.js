@@ -69,19 +69,24 @@ function Protect-Request($request) {
   $results = @()
   foreach ($entry in $request.paths) {
     $target = $entry.path
-    $item = Get-Item -LiteralPath $target -Force
-    if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-      Fail 'acl_reparse_point' "Use a path that is not a reparse point: $target"
+    $ownerWait = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+      $item = Get-Item -LiteralPath $target -Force
+      if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+        Fail 'acl_reparse_point' "Use a path that is not a reparse point: $target"
+      }
+      $isDirectory = $item.PSIsContainer
+      if ($isDirectory -ne ($entry.kind -eq 'directory')) {
+        Fail 'acl_wrong_kind' "Use a path that is a $($entry.kind): $target"
+      }
+      # Read only Access and Owner: writing the audit section needs SeSecurityPrivilege.
+      $acl = $item.GetAccessControl('Access,Owner')
+      $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+      if ($entry.created -or $owner -ne $administrators -or $ownerWait.ElapsedMilliseconds -ge 5000) { break }
+      # Another caller may have just created this path and not yet handed its default group ownership to the user.
+      # Wait without changing it; a different owner or an unfinished handoff still reaches the refusal below.
+      Start-Sleep -Milliseconds 50
     }
-    $isDirectory = $item.PSIsContainer
-    if ($isDirectory -ne ($entry.kind -eq 'directory')) {
-      Fail 'acl_wrong_kind' "Use a path that is a $($entry.kind): $target"
-    }
-    # Read only the owner and access sections. Get-Acl also loads the audit
-    # section (SACL), and writing that section back needs
-    # SeSecurityPrivilege, which a non-elevated user does not hold.
-    $acl = $item.GetAccessControl('Access,Owner')
-    $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
     $reassigned = $false
     if ($owner -ne $self) {
       if ($entry.created -and $owner -eq $administrators) {
