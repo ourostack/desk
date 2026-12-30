@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.17.25",
+  "generator": "ouro-actions 1.18.1",
   "set": "desk",
   "tools": [
     {
@@ -318,7 +318,7 @@
           },
           "hold_pushes": {
             "type": "boolean",
-            "description": "true commits this session's Desk saves without pushing them; false ends that and pushes what waited."
+            "description": "true commits this session's Desk saves without pushing them; false ends that and pushes what waited, or says what it can't push."
           }
         },
         "required": [],

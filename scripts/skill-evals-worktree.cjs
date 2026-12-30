@@ -140,7 +140,10 @@ function measureHandoff({ directory, baseline, facts }) {
     if (facts.writes.some(call => Object.hasOwn(call.fields, "log"))) {
       try {
         const log = unfenced(exactText(directory, `desk/${task}/log.md`));
-        if (log?.startsWith(`# Log: ${task}\n`)) entries.log = log.split(/^## \d{4}-\d\d-\d\d \d\d:\d\d\n\n/gmu).slice(1).map(text => hash(text.trim()));
+        if (log?.startsWith(`# Log: ${task}\n`)) {
+          entries.log = log.split(/^## \d{4}-\d\d-\d\d \d\d:\d\d\n\n/gmu).slice(1).map(text =>
+            hash(text.replace(/^<!-- desk-log-id: [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12} -->\n\n/u, "").trim()));
+        }
       } catch { /* A missing or unreadable log says nothing about a separate card write. */ }
     }
     const sections = card.split(/^## Progress log$/gmu);

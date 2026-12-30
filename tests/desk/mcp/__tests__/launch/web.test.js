@@ -828,6 +828,7 @@ test("mine open on macOS warns when the browser did not load copied sign-ins, an
       native.context.cookies = async () => [{ domain: "github.com", name: "logged_in", value: "SECRET_VALUE" }]
       const partly = await open()
       assert.match(partly.sessionWarning, /^SESSION_MAY_BE_MISSING: 1 of 2 saved cookies did not load in the copy/)
+      assert.match(partly.sessionWarning, /A work account can still be signed in without them\. Open the page before deciding it is signed out/)
       assert.match(partly.note, /GitHub uses whatever account carried in the copied profile \(see sessionWarning/)
       assert.doesNotMatch(JSON.stringify(partly), /SECRET_VALUE|user_session/)
       native.context.cookies = async () => ["user_session", "logged_in"].map((name) => ({ domain: "github.com", name, value: "x" }))
