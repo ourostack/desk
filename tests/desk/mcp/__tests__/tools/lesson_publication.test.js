@@ -18,7 +18,7 @@ const line = (topic, body) => `- **${topic}.** ${body} (2026-01-01)\n`
 const shelf = (lessons) => `${SHELF_HEADER}\n## Lessons\n\n${lessons}`
 const noop = () => {}
 
-async function fixture(diverged) {
+async function fixture(diverged, { emptyShelf = false } = {}) {
   const root = await mkTempRoot("desk-lesson-publication-")
   const origin = path.join(root, "origin.git")
   const writer = path.join(root, "writer")
@@ -29,7 +29,7 @@ async function fixture(diverged) {
   git(writer, "config", "user.email", "test@example.com")
   git(writer, "config", "user.name", "Test")
   writeFileSync(path.join(writer, "AGENTS.md"), "# Invented desk\n")
-  writeFileSync(path.join(writer, "LESSONS.md"), shelf(line("Seed", "Keep this rule.")))
+  if (!emptyShelf) writeFileSync(path.join(writer, "LESSONS.md"), shelf(line("Seed", "Keep this rule.")))
   git(writer, "add", ".")
   git(writer, "commit", "-qm", "seed")
   git(writer, "remote", "add", "origin", origin)
@@ -42,12 +42,41 @@ async function fixture(diverged) {
     git(mine, "commit", "-qm", "branch-only work")
   }
   const publish = (topic, body) => {
-    writeFileSync(path.join(writer, "LESSONS.md"), shelf(line("Seed", "Keep this rule.") + line(topic, body)))
-    git(writer, "commit", "-qam", "another writer records a lesson")
+    writeFileSync(path.join(writer, "LESSONS.md"), shelf((emptyShelf ? "" : line("Seed", "Keep this rule.")) + line(topic, body)))
+    git(writer, "add", "LESSONS.md")
+    git(writer, "commit", "-qm", "another writer records a lesson")
     git(writer, "push", "-q", "origin", "main")
   }
   const remoteShelf = () => git(origin, "show", "main:LESSONS.md")
   return { origin, writer, mine, publish, remoteShelf }
+}
+
+for (const sameTopic of [false, true]) {
+  test(`lesson_add keeps ${sameTopic ? "both first wordings visible" : "both first lessons"} when a shelf is created during publication`, async () => {
+    const { mine, publish, remoteShelf } = await fixture(false, { emptyShelf: true })
+    let raced = false
+    const spawnGit = (command, args, options) => {
+      if (!raced && args.includes("push")) {
+        raced = true
+        publish(sameTopic ? "Mine" : "Theirs", "Their published wording.")
+      }
+      return spawnSync(command, args, options)
+    }
+    const result = await lesson_add({
+      deskRoot: mine, env: {}, personOf: async () => ({ status: "ok", personPrefix: "" }),
+      input: { scope: "personal", topic: "Mine", body: "My new wording." },
+      spawnGit, schedulePush: noop,
+    })
+    assert.equal(raced, true)
+    assert.match(remoteShelf(), /Their published wording\./u)
+    if (sameTopic) {
+      assert.equal(result.in_effect, false, JSON.stringify(result))
+      assert.match(readFileSync(path.join(mine, "LESSONS.md"), "utf8"), /My new wording\./u)
+    } else {
+      assert.equal(result.in_effect, true, JSON.stringify(result))
+      assert.match(remoteShelf(), /My new wording\./u)
+    }
+  })
 }
 
 for (const diverged of [false, true]) {
