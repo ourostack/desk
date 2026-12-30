@@ -41,16 +41,18 @@ function sentencesOf(body) {
     if (indent === undefined) [lead, nested] = [next, null]
     else {
       nested = next ?? nested
-      if (lead !== null) lead.listed = true
+      // Where its first item starts, so what is indented further is still inside the list.
+      if (lead?.listed === false) lead.listed = indent
     }
     open = null
   }
   const raw = body.split(/\r?\n/u)
   for (const [index, line] of withoutFences(body).split("\n").entries()) {
-    // A code block is what its line introduced, not the text below it.
-    if (line === "" && raw[index].trim() !== "") {
+    // A code block is what its line introduced, not the text below it. One inside a list's item leaves the list going; one outside ends it.
+    const [, fence] = line === "" ? (/^(\s*)(?:`{3}|~{3})/u.exec(raw[index]) ?? []) : []
+    if (fence !== undefined) {
       close()
-      if (lead?.listed === false) lead = null
+      if (lead !== null && (lead.listed === false || fence.length <= lead.listed)) [lead, nested] = [null, null]
     }
     const [, marks, name] = /^(#{1,6})\s+(.*)$/u.exec(line) ?? []
     const [, space, words] = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/u.exec(line) ?? []
@@ -101,7 +103,7 @@ const NOT_WAITING = /\b(?:no longer|not|never|stopped|don['’]t|needn['’]t)\s
 const nextWaits = (sentences) => sentences.filter(({ step }) => step).map(({ text, lead }) => [text, lead].map((words) => words.replace(NOT_WAITING, ""))).filter((words) => words.some((part) => WAITING.test(part))).map(([text]) => text)
 
 /** The issues or pull requests an open card is for or waits on, as links: those that say what the task is, then those in its blocker, its pause reason, its blocked steps and its next step's waits. */
-export function waitedLinks({ body, repos, pause = "" }) {
+export function waitedLinks({ body, repos, pause }) {
   const sentences = sentencesOf(body)
   const reasons = (stepsOf(body).steps?.blocked ?? []).map(({ reason }) => reason)
   return linksIn([...purpose(sentences), blockerOf(body) ?? "", pause, ...reasons, ...nextWaits(sentences)].join("\n"), repos, body).links

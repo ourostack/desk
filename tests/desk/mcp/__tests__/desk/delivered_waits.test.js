@@ -67,7 +67,13 @@ test("what a card says it is for names its issues, wherever it says so, and its 
 
 test("the next step's waits, the blocker, the pause reason and a blocked step's reason name what a card waits on", () => {
   for (const next of ["After [#12](https://github.com/acme/widgets/issues/12), [#15](https://github.com/acme/widgets/issues/15) land, ship.", "Read #20. Waiting for the seal check, tracked in #12 and #15.", "After lunch, once #12 and #15 land, ship."]) assert.deepEqual(waited(`**Next step:** ${next}`), ["acme/widgets#12", "acme/widgets#15"], next)
-  for (const [next, links] of [["Ship; no longer waiting on #12.", []], ["Don't wait for #12.", []], ["Not blocked on #12, but waiting for #15.", ["acme/widgets#15"]], ["Wait for these:\n- #12\n- #15, the valve\n\n## Notes\n\n#20", ["acme/widgets#12", "acme/widgets#15"]], ["Wait for these:\n1. #12 lands.\n2. the valve,\n   in #15.", ["acme/widgets#12", "acme/widgets#15"]], ["Wait for these:\n- #12\n  ```\n  check\n  ```\n- #15", ["acme/widgets#12", "acme/widgets#15"]], ["Two things are left:\n- wait for the checks:\n  - #12\n  - #15\n- read #20", ["acme/widgets#12", "acme/widgets#15"]], ["Wait for these:\n\n#12 and #15.", ["acme/widgets#12", "acme/widgets#15"]], ["Wait for these:", []]]) assert.deepEqual(waited(`**Next step:** ${next}`), links, next)
+  for (const [next, links] of [["Ship; no longer waiting on #12.", []], ["Don't wait for #12.", []], ["Not blocked on #12, but waiting for #15.", ["acme/widgets#15"]], ["Wait for these:\n- #12\n- #15, the valve\n\n## Notes\n\n#20", ["acme/widgets#12", "acme/widgets#15"]], ["Wait for these:\n1. #12 lands.\n2. the valve,\n   in #15.", ["acme/widgets#12", "acme/widgets#15"]], ["Two things are left:\n- wait for the checks:\n  - #12\n  - #15\n- read #20", ["acme/widgets#12", "acme/widgets#15"]], ["Wait for these:\n\n#12 and #15.", ["acme/widgets#12", "acme/widgets#15"]], ["Wait for these:", []]]) assert.deepEqual(waited(`**Next step:** ${next}`), links, next)
+  // Under a heading of their own, so only the wait can name them.
+  const fenced = (indent) => `${indent}\`\`\`\n${indent}check #77\n${indent}\`\`\``
+  assert.deepEqual(waited(`## Notes\n\n**Next step:** Wait for these:\n- #12\n${fenced("  ")}\n- #15\n\nRead #20.`), ["acme/widgets#12", "acme/widgets#15"], "a code block inside an item leaves the list going")
+  assert.deepEqual(waited(`## Notes\n\n**Next step:** Wait for these:\n- the valve\n  - #12\n${fenced("  ")}\n- #15`), ["acme/widgets#12", "acme/widgets#15"], "so does one after a list inside an item")
+  assert.deepEqual(waited(`## Notes\n\n**Next step:** Wait for these:\n- #12\n\n${fenced("")}\n\n- Read #20.`), ["acme/widgets#12"], "a code block outside the list ends it")
+  assert.deepEqual(waited(`## Outcome\n\nOut of scope:\n- #12\n\n${fenced("")}\n\n- Deliver #15.`), ["acme/widgets#15"])
   assert.deepEqual(waited("**Blocker:** The valve in #18.\n\n**Next step:** Test it."), ["acme/widgets#18"])
   assert.deepEqual(waited("Seal it.", { pause: "Needs acme/pumps#17." }), ["acme/pumps#17"])
   assert.deepEqual(waited("## Outcome\n\nA seal.\n\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| fit-it | — | acme/widgets | blocked | needs acme/pumps#19 |\n"), ["acme/pumps#19"])
@@ -205,6 +211,12 @@ test("a synthetic handoff: the first worker's session start says what the second
   assert.match(formatBootText(first), /were written \(1\): [^\n]+\n- tools\/fit-seal: acme\/widgets#12 closed/u)
   assert.doesNotMatch(formatBootText(await boot({ taskQuery: "no-delivery" })), /were written/u)
   assert.match(formatBootText(await boot({ taskQuery: "fit-seal" })), /- tools\/fit-seal: acme\/widgets#12 closed/u)
+
+  write("sam-seal", `For #12.\n\n${wait}`, "2026-11-02", "", "desks/sam/tools")
+  const sams = formatBootText(await boot({ taskQuery: "sam-seal" }))
+  assert.match(sams, /were written \(1\): [^\n]+\n- desks\/sam\/tools\/sam-seal: acme\/widgets#12 closed/u)
+  assert.doesNotMatch(sams, /- tools\/fit-seal: acme/u)
+  fs.rmSync(path.join(root, "desks"), { recursive: true })
 
   const read = async () => { write("fit-seal", "For #12.\n\n**Next step:** Get Marlow's reading for the label.\n\n## Progress log\n\n- 2026-11-04: Landed: acme/widgets#51 ran the seal check.", "2026-11-04"); return { state: "synced" } }
   assert.equal((await boot({ syncFn: read })).delivered_waits, null, "the card as it is after the sync is what counts")
