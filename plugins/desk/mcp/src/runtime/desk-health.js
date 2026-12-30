@@ -168,12 +168,8 @@ export async function fastForwardStateBranch({ env = process.env, root, git = ru
     if (realpathSync(toplevel) !== realpathSync(root)) return { result: "skipped", reason: "not_a_checkout" }
     const before = await inspect(run, toplevel, gitDir, branch, logFailure)
     if (before.skip) return { result: "skipped", reason: before.skip }
+    if (before.unborn) return { result: "skipped", reason: "no_upstream" }
     const remote = await run({ cwd: toplevel, args: ["config", "--get", `branch.${branch}.remote`] })
-    if (before.unborn) {
-      const merge = await run({ cwd: toplevel, args: ["config", "--get", `branch.${branch}.merge`] })
-      if (remote.timedOut || merge.timedOut) return { result: "skipped", reason: "head_unavailable" }
-      return { result: "skipped", reason: remote.ok && remote.stdout !== "" && remote.stdout !== "." && merge.ok && merge.stdout !== "" ? "head_unborn" : "no_upstream" }
-    }
     const upstream = await run({ cwd: toplevel, args: ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"] })
     if (!remote.ok || !upstream.ok || remote.stdout === "" || remote.stdout === ".") return { result: "skipped", reason: "no_upstream" }
     const fetchStartedAt = new Date().toISOString()

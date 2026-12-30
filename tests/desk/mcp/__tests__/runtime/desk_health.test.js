@@ -168,7 +168,7 @@ for (const withUpstream of [false, true]) test(`an unborn desk ${withUpstream ? 
     env, root, background: true,
     git: (options) => { calls.push(options.args); return runGit(options) },
   })
-  assert.deepEqual(result, { result: "skipped", reason: withUpstream ? "head_unborn" : "no_upstream" })
+  assert.deepEqual(result, { result: "skipped", reason: "no_upstream" })
   assert.equal(calls.some((args) => args[0] === "fetch" || args[0] === "merge"), false)
   assert.equal(await fs.readFile(path.join(root, "AGENTS.md"), "utf8"), "# Notes\n")
   assert.equal(existsSync(path.join(stateDir, "repairs.log")), false)
@@ -189,20 +189,29 @@ test("an unborn desk without an upstream replaces an older personal lesson", asy
   assert.equal(existsSync(path.join(stateDir, "repairs.log")), false)
 })
 
-test("an unborn desk with a configured upstream does not replace an older personal lesson", async () => {
-  const { base, env } = await fixture()
+test("a desk cloned from an empty repository replaces an older personal lesson", async () => {
+  const { fastForwardStateBranch } = await load()
+  const { base, env, stateDir } = await fixture()
+  const upstream = path.join(base, "empty.git")
   const root = path.join(base, "empty")
-  execFileSync("git", ["init", "-q", "-b", "main", root])
-  git(root, "remote", "add", "origin", path.join(base, "not-fetched.git"))
-  git(root, "config", "branch.main.remote", "origin")
-  git(root, "config", "branch.main.merge", "refs/heads/main")
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", upstream])
+  execFileSync("git", ["clone", "-q", upstream, root], { stdio: "ignore" })
   const agents = "# Notes\n\n## Lessons\n\n- **Example.** Old wording. (2026-01-01)\n"
   await fs.writeFile(path.join(root, "AGENTS.md"), agents)
+  const calls = []
+  const result = await fastForwardStateBranch({
+    env, root, background: true,
+    git: (options) => { calls.push(options.args); return runGit(options) },
+  })
   await lesson_add({
     deskRoot: root, env, input: { scope: "personal", topic: "Example", body: "New wording." },
     personOf: async () => ({ status: "ok", personPrefix: "" }), schedulePush: () => {},
   })
-  assert.equal(await fs.readFile(path.join(root, "AGENTS.md"), "utf8"), agents)
+  assert.doesNotMatch(await fs.readFile(path.join(root, "AGENTS.md"), "utf8"), /Old wording/u)
+  assert.match(await fs.readFile(path.join(root, "LESSONS.md"), "utf8"), /New wording/u)
+  assert.deepEqual(result, { result: "skipped", reason: "no_upstream" })
+  assert.equal(calls.some((args) => args[0] === "fetch" || args[0] === "merge"), false)
+  assert.equal(existsSync(path.join(stateDir, "repairs.log")), false)
 })
 
 test("an unborn desk with a failed or timed-out ref probe stays unchanged and records the failure", async () => {
