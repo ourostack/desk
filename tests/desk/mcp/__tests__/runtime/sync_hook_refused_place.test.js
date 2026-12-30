@@ -4,8 +4,43 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { mkTempRoot } from "../_temp_roots.js"
 import { commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { hookOn, counting, work, status, bad, good, upstreamMoves, BEHIND, REFUSE_BAD, put, decides, settingsFor } from "./_hook_refused.js"
+import { hookOn, counting, work, status, show, bad, good, upstreamMoves, BEHIND, REFUSE_BAD, put, decides, settingsFor } from "./_hook_refused.js"
+
+test("a behind refusal cannot vouch for a check skipped outside the private copies", async () => {
+  const outside = (desk, body) => {
+    const tools = path.join(path.dirname(desk), "outside-tools")
+    mkdirSync(tools)
+    writeFileSync(path.join(tools, "check"), `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+  }
+  const check = "[ -x ../outside-tools/check ] || exit 0\nexec ../outside-tools/check"
+  for (const [label, body, prepare] of [
+    ["a refused save", `${BEHIND}\n${check}`, (desk) => outside(desk, "exit 1")],
+    ["the same tree with different history", `git merge-base --is-ancestor '@{u}' HEAD || exit 1\n${check}`, (desk) => outside(desk, "exit 1")],
+    ["an ambiguous refusal", BEHIND, () => {}],
+    ["an accepted save", check, (desk) => outside(desk, REFUSE_BAD)],
+  ]) {
+    const { origin, desk: original, elsewhere } = await mkShared()
+    const desk = path.join(await mkTempRoot("desk-outside-"), "desk")
+    renameSync(original, desk)
+    if (label === "the same tree with different history") {
+      git(elsewhere, ["commit", "-q", "--allow-empty", "-m", "remote history"])
+      git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
+    } else await upstreamMoves(elsewhere, "notes/remote.md")
+    await prepare(desk)
+    await (label === "an accepted save" ? good : bad)(desk)
+    await hookOn(desk, body)
+    const before = git(desk, ["rev-parse", "HEAD"])
+    await work(desk)
+    await work(desk)
+    assert.equal(subjectsOnOrigin(origin).includes("mine"), label === "an accepted save", label)
+    if (label === "an accepted save") continue
+    assert.equal(status(desk).reason, "hook_refused", label)
+    assert.equal(git(desk, ["rev-parse", "HEAD"]), before, label)
+    assert.match(await show(desk), /pre-push hook refused/u, label)
+  }
+})
 
 test("a setting or tool found by where the desk is still decides about the saves", async () => {
   const ownHooks = (desk) => {
@@ -95,7 +130,7 @@ test("a tracked tool put back by hand outside a sparse checkout decides about th
     await hookOn(desk, `[ -x checks/run ] || exit 0\n${behind ? BEHIND : ":"}\nexec checks/run`)
     await save(desk)
     await work(desk)
-    assert.equal(subjectsOnOrigin(origin).includes("mine"), save === good)
-    if (save === bad) assert.equal(status(desk).reason, "hook_refused")
+    assert.equal(subjectsOnOrigin(origin).includes("mine"), save === good && !behind)
+    if (save === bad || behind) assert.equal(status(desk).reason, "hook_refused")
   }
 })

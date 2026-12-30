@@ -64,10 +64,10 @@ function parseArgs(argv) {
 // Each entry is a real bug, not a weakened check. Key: "<host>:<check id>" or "*:<check id>".
 // Parity gaps use "parity:<parity id>".
 const KNOWN = {
-  "*:hook.session_start.no_flood": "On a loaded Mac the Desk session start context sometimes passes 10,000 characters (Claude Code 10,502 in 1 of 3 runs, usually about 9,200; Copilot 10,830 in 1 of 3, usually about 9,500): past 10,000 Claude Code shows the agent only a 2 KB preview. The foundation alone is most of the budget, so any extra pre-check line tips it over.",
+  "copilot:hook.session_start.no_flood": "On a loaded Mac the Desk session start context sometimes passes 10,000 characters in Copilot (10,830 in 1 of 3 runs, usually about 9,500). Claude Code's points to the foundation instead of including it past that length. The foundation alone is most of the budget, so any extra pre-check line tips it over.",
   "parity:speed.desk_session_start_hook_ms": "Copilot's Desk sessionStart hook does more than Claude Code's (it records the session folder for the server and checks Copilot's settings), and on Windows Copilot starts it through PowerShell: p50 1.4 s against 0.8 s on Windows CI; on macOS the two vary run to run between 0.9 and 2.8 s.",
   "parity:speed.boot_ms": "The boot script under Copilot's environment is slower than under Claude Code's on macOS: p50 8.1 s against 2.4 s, and 4.5 s against 2.3 s, in two 3-repeat runs (one other run was even).",
-  "parity:reliability.hook.session_start.no_flood": "Follows *:hook.session_start.no_flood, which happens on both hosts.",
+  "parity:reliability.hook.session_start.no_flood": "Follows copilot:hook.session_start.no_flood: only Claude Code's hook shortens a long context.",
   "parity:reliability.copilot_not_worse": "Copilot fails more checks than Claude Code only through the known Copilot failures above.",
   "parity:speed.desk_server_cold_start_ms": "On a loaded Mac (load average about 50) the Copilot server's cold start was slower in 2 of 5 runs (p50 660 ms against 280 ms, 1.9 s against 0.6 s) and even in the others; Linux and Windows CI show no gap.",
 }
