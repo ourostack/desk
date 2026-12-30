@@ -37,7 +37,7 @@ Before asking, giving steps or saying "unverified", try every route (page option
 
 ## Claims
 
-Every factual claim, drafts too, carries an inline link to its primary source and any number's why, or is labeled inference or unverified (`evidence-discipline`). Final designs name limits' concrete harms.
+Every factual claim, drafts too, carries an inline link to its primary source and any number's why, or is labeled inference or unverified (`evidence-discipline`). Beside each limit, say what harm it stops.
 
 ## Own the stack
 
