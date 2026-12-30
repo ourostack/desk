@@ -1140,7 +1140,13 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies, refused: retryRefused ? null : statusBefore?.hook_refusal ?? null })
     // Recorded now, not on delivery: a Crew push can be confirmed by a later sync that replays nothing.
     recordOldCopies(root, env, [...oldCopies.values()])
-    if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified(outcome.checkout, statusBefore)
+    if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) {
+      // A worker that publishes these saves moves the checkout past them, then clears the evidence for them. Their old tip can no longer be
+      // proved, so start again from the new one.
+      const tip = run(spawnGit, root, ["rev-parse", pending.head]).stdout.trim()
+      if (tip && headBeforeDeliver && tip !== headBeforeDeliver) continue
+      return unverified(outcome.checkout, statusBefore)
+    }
     if (outcome.state === "nothing") return finishCheckout(outcome.checkout, statusBefore, { published: outcome.delivered })
     if (outcome.reason === "no_upstream") {
       if (!delivery.target && await upstreamBack({ root, spawnGit, clock })) continue

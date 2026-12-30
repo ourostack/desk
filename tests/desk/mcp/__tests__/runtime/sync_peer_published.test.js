@@ -97,7 +97,7 @@ exec '${real}' "$@"
       assert.ok(waited < 1200 && child.exitCode === null, `the first worker reaches its third replay step: ${said}`)
       await sleep(50)
     }
-    return { child, exited, release: () => { writeFileSync(go, ""); return exited } }
+    return { child, exited, said: () => said, release: () => { writeFileSync(go, ""); return exited } }
   }
 
   // Replay steps and pushes `role` started, before and after the moment the test marked.
@@ -163,8 +163,9 @@ for (const [name, kind] of KINDS) {
     assert.equal(w.run("peer").status, 0)
     assert.deepEqual(w.unpublished(), [], "the remote holds exactly the waiting saves")
     w.mark()
-    assert.equal(await first.release(), 0)
+    const status = await first.release()
     report(t, w)
+    assert.equal(status, 0, first.said())
     // The third step was already running when the peer published.
     assert.deepEqual(w.counts("first"), { before: { steps: HELD_STEP, pushes: 0 }, after: { steps: 0, pushes: 0 } })
     assert.ok(w.counts("peer").before.pushes > 0)
