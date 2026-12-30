@@ -1550,12 +1550,73 @@ test("under the idle proxy a refusal and desk_status ask for this server to be k
     assert.match(payload(await session.callTool({ name, input: harbor })).summary, /Desk is restarting itself now/u)
     assert.deepEqual({ asked, kept }, { asked: count, kept: [true, true] })
   }
-  loading.resolve({ runtimeServer: fakeRuntime(), runtimeStatus: {} })
-  await waitUntil(() => session.admission.snapshot().state === "ready")
-  await session.callTool({ name: "desk_skill", input: {} })
-  assert.deepEqual(kept, [true, true], "a call that needs no started desk leaves the hold for the retry")
+})
+
+// A session whose start waits for `finish()`, and what it told the idle proxy to do.
+async function heldSession(t, loadRuntime) {
+  const kept = []
+  const loading = Promise.withResolvers()
+  const finish = () => loading.resolve({ runtimeServer: fakeRuntime(), runtimeStatus: {} })
+  const { session } = await makeSession(t, {
+    loadRuntime: loadRuntime ?? (() => loading.promise),
+    timers: { setTimeout: setImmediate, clearTimeout: clearImmediate },
+    disposeAdmissionWaitMs: 0,
+    replaceStalled: { afterMs: 120_000, ask() {}, keep: (waiting) => { kept.push(waiting) } },
+  })
+  t.after(finish)
+  void session.start()
+  await waitUntil(() => session.context.phase?.name === "loading_runtime")
+  return { session, kept, finish, ready: () => waitUntil(() => session.admission.snapshot().state === "ready" && session.context.phase === null) }
+}
+
+test("under the idle proxy a server is kept until the refused tool is called again, whatever else is called meanwhile (#4199)", async (t) => {
+  const { session, kept, finish, ready } = await heldSession(t)
+  await session.callTool({ name: "task_update", input: harbor })
+  assert.equal(kept.at(-1), true)
+  finish()
+  await ready()
+  for (const name of ["desk_skill", "desk_status", "desk_search"]) await session.callTool({ name, input: { query: "harbor" } })
+  assert.equal(kept.includes(false), false, "the refused write has not been sent again yet")
   for (let i = 0; i < 2; i += 1) await session.callTool({ name: "task_update", input: harbor })
-  assert.deepEqual(kept, [true, true, false], "the hold ends once, when a call has run")
+  assert.deepEqual(kept.filter((waiting) => !waiting), [false], "the hold ends once")
+  assert.equal(kept.at(-1), false)
+})
+
+test("under the idle proxy desk_status keeps a server only until its start ends (#4199)", async (t) => {
+  const { session, kept, finish, ready } = await heldSession(t)
+  await session.callTool({ name: "desk_status", input: {} })
+  assert.deepEqual(kept, [true])
+  finish()
+  await ready()
+  assert.deepEqual(kept, [true, false])
+})
+
+test("under the idle proxy a call refused while a failed start is tried again keeps the server, unless that try is stuck (#4199)", async (t) => {
+  const again = Promise.withResolvers()
+  let attempts = 0
+  const { session, kept } = await heldSession(t, () => {
+    attempts += 1
+    return attempts === 1 ? { outcome: { state: "degraded", code: "fixture_failure" } } : again.promise
+  })
+  t.after(() => again.resolve({ runtimeServer: fakeRuntime(), runtimeStatus: {} }))
+  await waitUntil(() => attempts === 2 && session.context.phase?.name === "loading_runtime")
+  const call = async () => payload(await session.callTool({ name: "task_update", input: harbor })).code
+  assert.equal(await call(), "admitting")
+  assert.deepEqual(kept, [true])
+  session.context.phase.since = new Date(Date.now() - 121_000).toISOString()
+  assert.equal(await call(), "admitting")
+  assert.deepEqual(kept, [true, false])
+})
+
+test("under the idle proxy a call the host gave up on during the start keeps the server too (#4199)", async (t) => {
+  const { session, kept, finish, ready } = await heldSession(t)
+  const abort = new AbortController()
+  abort.abort()
+  assert.equal(payload(await session.callTool({ name: "task_update", input: harbor, signal: abort.signal })).code, "cancelled")
+  assert.deepEqual(kept, [true])
+  finish()
+  await ready()
+  assert.deepEqual(kept, [true])
 })
 
 test("a forty-minute startup refusal names the step, and reconnecting writes the entry exactly once", async (t) => {
@@ -2006,7 +2067,8 @@ test("a branch change during a long search is checked at once, and another desk 
 
 test("a call whose wait budget is spent refuses as admitting instead of rejoining", async (t) => {
   const runtime = fakeRuntime()
-  const { session } = await makeSession(t, { runtime, focusWaitMs: 0 })
+  const kept = []
+  const { session } = await makeSession(t, { runtime, focusWaitMs: 0, replaceStalled: { afterMs: 120_000, ask() {}, keep: (waiting) => { kept.push(waiting) } } })
   await session.admission.refresh()
   const refresh = session.admission.refresh
   let gates = 0
@@ -2021,6 +2083,7 @@ test("a call whose wait budget is spent refuses as admitting instead of rejoinin
   assert.equal(gates, 1, "no rejoin once the budget is spent")
   assert.match(payload(refused).summary, /open but busy/u, "a desk that has opened doesn't say it is opening")
   assert.match(payload(refused).fix, /same task_focus call again/u)
+  assert.deepEqual(kept, [true], "the idle proxy keeps this server for the retry")
   assert.deepEqual(runtime.calls, [])
   await session.admission.idle()
 })

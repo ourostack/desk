@@ -1,6 +1,6 @@
 // Desk MCP idle proxy: what bootstrap.cjs runs to supervise index.js under the selected Node.
 //
-// A Desk server holds about 200 MB once it has loaded its runtime, its tools and its search index, and a host keeps one per hosted session for days. This proxy is the process the host talks to: it holds none of that. It starts the real server (index.js) as a child, passes the MCP stream through line by line, and when nothing has crossed it for DESK_MCP_IDLE_MS (3 minutes by default) and no call is waiting for an answer, it ends the child, which gives all of that memory back. The next message from the host starts a new child first: the proxy replays the `initialize` handshake the host already sent (the child's answer to that replay is dropped, so the host never sees a second handshake) and then delivers the message.
+// A Desk server holds about 200 MB once it has loaded its runtime, its tools and its search index, and a host keeps one per hosted session for days. This proxy is the process the host talks to: it holds none of that. It starts the real server (index.js) as a child, passes the MCP stream through line by line, and when nothing has crossed it for DESK_MCP_IDLE_MS (3 minutes by default) and no call is waiting for an answer, it ends the child, which gives all of that memory back. A child that turned a call away because it wasn't ready yet is kept for up to 30 minutes instead (STARTING_KEEP_MS). The next message from the host starts a new child first: the proxy replays the `initialize` handshake the host already sent (the child's answer to that replay is dropped, so the host never sees a second handshake) and then delivers the message.
 //
 // Before the first server is up the proxy answers `initialize`, `ping`, `tools/list` and `server/discover` itself (options.front), so a busy machine has only this small file to load before the host is answered: a host gives up on a server that takes longer than its limit, 60 seconds in Copilot. The first server is then started like any later one, by replaying that handshake.
 //
@@ -186,9 +186,9 @@ function createIdleProxy(options) {
     idleTimer = null;
     if (child === null || stopping || resuming) return;
     var quiet = options.now() - lastTraffic;
-    var limit = gen.starting ? Math.max(options.idleMs, STARTING_KEEP_MS) : options.idleMs;
-    if (quiet < limit || live(clientCalls) || live(serverCalls)) {
-      armIdle(quiet < limit ? limit - quiet : options.idleMs);
+    var left = Math.max(options.idleMs - quiet, gen.keepUntil - options.now());
+    if (left > 0 || live(clientCalls) || live(serverCalls)) {
+      armIdle(left > 0 ? left : options.idleMs);
       return;
     }
     stop();
@@ -348,7 +348,7 @@ function createIdleProxy(options) {
       lateNoted: false,
       stdinEnded: false,
       retired: false,
-      starting: false,
+      keepUntil: 0,
       ipcClosed: false,
       left: false,
       snapId: null
@@ -525,7 +525,7 @@ function createIdleProxy(options) {
     } else if (message.op === "binding" && typeof message.binding === "string") {
       launchBinding = message.binding;
     } else if (message.op === "starting") {
-      g.starting = message.waiting === true;
+      g.keepUntil = message.waiting === true ? options.now() + STARTING_KEEP_MS : 0;
       // The timer may be set for the longer time, so set it again.
       armIdle(options.idleMs);
     } else if (message.op === "stalled") {

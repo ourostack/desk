@@ -179,7 +179,7 @@ export function watchGitHead(gitDir, options, listener) {
 /**
  * Build a session. `deps` carries everything index.js resolved or was given:
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
- * replaceStalled (`{ afterMs, ask(), keep(waiting) }` when the idle proxy can replace a server stuck starting: after that long in one step, a reply asks it to, and before that a reply asks it to keep this server, until a call has run; otherwise null),
+ * replaceStalled (`{ afterMs, ask(), keep(waiting) }` when the idle proxy can replace a server stuck starting: after that long in one step, a reply asks it to; before that, a reply asks it to keep this server until the start ends and every tool turned away has been called again; otherwise null),
  * args, authorityProviders, readinessStateHome, deskStateDir, git, watch, timers, stderr, notifyToolsChanged, launcher.
  */
 function switchFailureReason(snapshot) {
@@ -433,6 +433,33 @@ export function createDeskSession(deps) {
     context.stateBranchName = null
   }
 
+  // What the idle proxy is asked to keep this server for: the tools turned away and not called again yet, and a start somebody was told about.
+  const turnedAway = new Set()
+  let askedAboutStart = false
+  let held = false
+
+  function hold() {
+    held = true
+    deps.replaceStalled.keep(true)
+  }
+
+  function releaseHold() {
+    if (!held || askedAboutStart || turnedAway.size > 0) return
+    held = false
+    deps.replaceStalled.keep(false)
+  }
+
+  // A step past this server's own limit is stuck: a new server is the way out, so it isn't kept.
+  function stepOverdue() {
+    return context.phase !== null && Date.now() - Date.parse(context.phase.since) >= deps.replaceStalled.afterMs
+  }
+
+  function keepForRetry(name) {
+    if (!deps.replaceStalled || disposed || stepOverdue()) return
+    turnedAway.add(name)
+    hold()
+  }
+
   // The automatic state-branch switch belongs to the session's first admission attempt only, whatever that attempt ends in (ready, any degraded state, or a throw). After it, only desk_doctor's switch_state_branch repair switches.
   async function admitOnce(revalidateOnly = false) {
     onlyChecking = revalidateOnly
@@ -448,6 +475,8 @@ export function createDeskSession(deps) {
       context.startupDone = true
       context.phase = null
       onlyChecking = false
+      askedAboutStart = false
+      releaseHold()
     }
     // A new root can finish in the same state as the previous root, without a
     // state transition. Its own start record must still receive the outcome.
@@ -1113,6 +1142,7 @@ export function createDeskSession(deps) {
       if (name === "desk_skill") return deskSkill(input, { env })
       if (name === "desk_doctor" && !context.root) return await deskDoctor(input, signal)
       const requirement = toolRequirement(name)
+      turnedAway.delete(name)
       let waitMs = name === "task_focus" ? deps.focusWaitMs ?? FOCUS_WAIT_MS : GATE_WAIT_MS
       let startupDestination
       // Without a focus handoff the write can be the first message to start admission.
@@ -1134,10 +1164,13 @@ export function createDeskSession(deps) {
       })
     } catch (error) {
       return toolException(name, error)
+    } finally {
+      releaseHold()
     }
   }
 
   function cancelled(name) {
+    if (context.phase !== null) keepForRetry(name)
     return jsonResult({
       status: "degraded", state: admission.snapshot().state, tool: name, code: "cancelled",
       summary: `${name} was cancelled before dispatch.`,
@@ -1145,18 +1178,16 @@ export function createDeskSession(deps) {
     }, true)
   }
 
-  // Whether the proxy was asked to keep this server for a call it turned away while starting.
-  let keptForRetry = false
-
-  // Where the start is. A reply that finds it stuck asks the proxy for a new server, which comes once this reply is sent. Any other asks it to keep this one for the retry, so the start isn't thrown away.
-  function startupPhase() {
+  // Where the start is. A reply that finds it stuck asks the proxy for a new server, which comes once this reply is sent. Any other asks it to keep this one until the start ends, so the start isn't thrown away.
+  function startupPhase(name) {
     const phase = { phase: context.phase?.name ?? null, phase_since: context.phase?.since ?? null }
     if (!deps.replaceStalled) return phase
-    const restarting = Date.now() - Date.parse(phase.phase_since) >= deps.replaceStalled.afterMs
+    const restarting = stepOverdue()
     if (restarting) deps.replaceStalled.ask()
     else {
-      keptForRetry = true
-      deps.replaceStalled.keep(true)
+      if (name === undefined) askedAboutStart = true
+      else turnedAway.add(name)
+      hold()
     }
     return { ...phase, restarting }
   }
@@ -1164,6 +1195,7 @@ export function createDeskSession(deps) {
   function pendingRefusal(name) {
     const { state } = admission.snapshot()
     if (state === "ready") {
+      keepForRetry(name)
       return jsonResult({
         status: "degraded", state, tool: name, code: "admitting",
         summary: `Desk is open but busy: ${name} did not get its turn in time and was not run.`,
@@ -1171,7 +1203,7 @@ export function createDeskSession(deps) {
       }, true)
     }
     if (!disposed && state === "admitting") {
-      const phase = startupPhase()
+      const phase = startupPhase(name)
       const startup = startingStatus(phase)
       return jsonResult({
         status: "degraded", state, tool: name, code: "admitting",
@@ -1180,6 +1212,7 @@ export function createDeskSession(deps) {
         fix: `${startup.fix} ${name} was not dispatched or saved.`,
       }, true)
     }
+    keepForRetry(name)
     return degradedResult(name, {
       state,
       code: "admitting",
@@ -1189,10 +1222,6 @@ export function createDeskSession(deps) {
 
   async function dispatch(name, input, signal, release, requestId, startupDestination) {
     const requirement = toolRequirement(name)
-    if (keptForRetry) {
-      keptForRetry = false
-      deps.replaceStalled.keep(false)
-    }
     if (requirement === "doctor") return deskDoctor(input, signal, release)
     // Looking up a member's card without the person would silently search the workspace instead.
     if (requirement === "focus") {

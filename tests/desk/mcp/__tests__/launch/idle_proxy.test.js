@@ -844,6 +844,7 @@ test("a server that turned a call away while starting is kept for a retry sent a
   assert.equal(ipcOps(first, "snapshot").length, 0, "the start it is waiting for is not thrown away")
   await h.host(CALL(3))
   assert.equal(delivered(first, CALL(3)), 1, "the retry goes to the server that kept starting")
+  await h.advance(IDLE * 2)
   first.ipc("starting", { waiting: false })
   answer(first, 3)
   await h.flush()
@@ -862,6 +863,20 @@ test("a server that turned a call away while starting is kept for a retry sent a
   assert.equal(ipcOps(forgotten.last(), "snapshot").length, 0)
   await forgotten.advance(1)
   assert.equal(ipcOps(forgotten.last(), "snapshot").length, 1, "a retry that never comes does not hold the memory for ever")
+
+  const busy = harness({ ipc: true })
+  await handshaken(busy)
+  busy.last().hello()
+  await busy.host(CALL(2))
+  busy.last().ipc("starting", { waiting: true })
+  answer(busy.last(), 2)
+  await busy.flush()
+  await busy.advance(HOUR / 2 - 1)
+  await busy.host(CALL(3))
+  answer(busy.last(), 3)
+  await busy.flush()
+  await busy.advance(IDLE)
+  assert.equal(ipcOps(busy.last(), "snapshot").length, 1, "other calls don't make the hold any longer")
 })
 
 test("each server gets its own private token, and nothing of the handoff reaches the host's stream", async () => {
