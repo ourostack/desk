@@ -487,6 +487,45 @@ String.prototype.trimEnd = function () {
   }
 })
 
+test("a Copilot prompt hook stopped after it has answered, but before it has ended, gives it all again with the next prompt", () => {
+  const { desk, env } = deskFixture("copilot-unread-answer")
+  const hook = path.join(plugin, "hooks", "copilot-boot-prompt.cjs")
+  // Copilot throws away the answer of a hook that is still running at its limit. This stops the hook as soon as its answer is out.
+  const cut = path.join(path.dirname(desk), "unread.cjs")
+  writeFileSync(cut, `const write = process.stdout.write.bind(process.stdout);
+process.stdout.write = (...args) => { write(...args); process.kill(process.pid, "SIGKILL"); };
+`)
+  const elsewhere = path.join(path.dirname(desk), "no-desk-here")
+  mkdirSync(elsewhere, { recursive: true })
+  const { DESK: _bound, ...unbound } = env
+  const away = { ...unbound, HOME: elsewhere, USERPROFILE: elsewhere }
+  const run = (input, runEnv, ...args) => spawnSync(process.execPath, [...args, hook], { input: JSON.stringify(input), env: runEnv, encoding: "utf8", timeout: 60_000 })
+  const given = (result) => JSON.parse(result.stdout).additionalContext ?? ""
+  for (const [who, input] of [
+    ["session", { sessionId: "unread", cwd: elsewhere, prompt: "hi" }],
+    ["child", { sessionId: "unread-child", agentId: "unread-child", parentAgentId: "p", cwd: elsewhere, prompt: "hi" }],
+  ]) {
+    assert.notEqual(run(input, away, "--require", cut).status, 0, `${who}: the hook was stopped`)
+    assert.ok(given(run(input, away)).includes(SHARED_COMPUTER_RULE), `${who}: told with the next prompt`)
+    assert.equal(given(run(input, away)), "", `${who}: and only once`)
+  }
+})
+
+test("a Copilot prompt hook stopped after it has answered leaves the boot's result for the next prompt too", { skip: process.platform === "win32" ? "a Windows hook doesn't hand over the boot" : false }, async () => {
+  const { desk, env } = deskFixture("copilot-unread-boot")
+  const hook = path.join(plugin, "hooks", "copilot-boot-prompt.cjs")
+  const cut = path.join(path.dirname(desk), "unread.cjs")
+  writeFileSync(cut, `const write = process.stdout.write.bind(process.stdout);
+process.stdout.write = (...args) => { write(...args); process.kill(process.pid, "SIGKILL"); };
+`)
+  const sessionId = "unread-boot"
+  await bootAhead({ env, key: bootKey({ sessionId }), folder: desk, sessionId })
+  const run = (...args) => spawnSync(process.execPath, [...args, hook], { input: JSON.stringify({ sessionId, cwd: desk, prompt: "hi" }), env, encoding: "utf8", timeout: 60_000 })
+  assert.equal(run("--require", cut).signal, "SIGKILL")
+  assert.match(JSON.parse(run().stdout).additionalContext, /^Desk boot \(session start/u)
+  assert.deepEqual(JSON.parse(run().stdout), {}, "and only once")
+})
+
 test("a subagent's first prompt gets one short child line and no boot, and the main session start points at Plain Language", () => {
   const { desk, env } = deskFixture("copilot-child")
   const run = (script, input) => {

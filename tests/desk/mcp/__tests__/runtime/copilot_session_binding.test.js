@@ -9,7 +9,7 @@ import * as path from "node:path"
 // Run on its own, the default-environment test below claims a session id under this machine's real state folder and fails on every later run.
 import "../_isolated_env.mjs"
 
-import { COPILOT_SESSION_DIR, copilotBootClaimFile, copilotSessionFile, markBootDirected, readCopilotSession, recordCopilotSession, watchCopilotSessionRecord } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
+import { COPILOT_SESSION_DIR, canBootDirect, copilotBootClaimFile, copilotSessionFile, markBootDirected, readCopilotSession, recordCopilotSession, watchCopilotSessionRecord } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
 import { resolveStartupActivationConfigPath, resolveStartupDeskRoot } from "../../../../../plugins/desk/mcp/src/runtime/startup-resolve.js"
 import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -255,7 +255,8 @@ test("the boot direction is claimed once per session id, before or after the ses
   assert.equal(markBootDirected({ sessionId: "boot-new", env }), false)
   // What every session is told has a claim of its own, which a resume clears too.
   const lines = { sessionId: "boot-new", what: "lines", env }
-  assert.deepEqual([markBootDirected(lines), markBootDirected(lines)], [true, false])
+  assert.deepEqual([canBootDirect(lines), canBootDirect(lines)], [true, true], "asking claims nothing")
+  assert.deepEqual([markBootDirected(lines), markBootDirected(lines), canBootDirect(lines)], [true, false, false])
   recordCopilotSession({ sessionId: "boot-new", folder, source: "resume", env })
   assert.equal(markBootDirected(lines), true)
   // Resuming a session that never claimed is harmless.
@@ -268,6 +269,7 @@ test("the boot direction is claimed once per session id, before or after the ses
   const claim = copilotBootClaimFile(stateDirOf(env), "boot-ro")
   mkdirSync(claim)
   assert.equal(markBootDirected({ sessionId: "boot-ro", env }), false)
+  assert.equal(canBootDirect({ sessionId: "boot-ro", env }), false, "or it would be told again with every prompt")
   assert.equal(recordCopilotSession({ sessionId: "boot-ro", folder, source: "resume", env }), true)
   assert.ok(readCopilotSession({ env: { ...env, COPILOT_AGENT_SESSION_ID: "boot-ro" } }))
   // The record write can fail without the claim being involved.

@@ -10,7 +10,7 @@
 
 import { createHash } from "node:crypto"
 import { promises as fsPromises } from "node:fs"
-import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 import { resolveDeskStateDir } from "./last-start.js"
@@ -137,6 +137,24 @@ export function watchCopilotSessionRecord({ env, stateDir = resolveDeskStateDir(
   return () => {
     stopped = true
     if (timer !== null) clearTimeout(timer)
+  }
+}
+
+/**
+ * True while `markBootDirected` would still succeed, without claiming anything. The hook asks this before it answers and claims as it ends, so
+ * an answer the host never read isn't recorded as given. A claim that couldn't be made is false, so nothing repeats with every prompt. Never throws.
+ */
+export function canBootDirect({ sessionId, what = "boot", env = process.env, stateDir = resolveDeskStateDir({ env }) } = {}) {
+  if (!hasText(sessionId)) return false
+  try {
+    assertNotRealStateUnderTest(stateDir)
+    const file = copilotBootClaimFile(stateDir, sessionId, what)
+    if (existsSync(file)) return false
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
+    accessSync(path.dirname(file), constants.W_OK)
+    return true
+  } catch {
+    return false
   }
 }
 
