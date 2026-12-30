@@ -48,7 +48,7 @@ import { assertKnownStatus, assertOneStatus, assertStaysFinished, assertTrackNot
 import { commitOwnLog } from "./task-log.js"
 import { logPlaces, otherTextState, stagedOnlyState } from "../runtime/log-entries.js"
 import { objectInput } from "../util/object-input.js"
-import { resumeStatus } from "./task.js"
+import { linkKeepsReferent, prospectiveArchiveDir, resumeStatus } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
 import { resolveTaskHandle, resolveTrackHandle } from "../desk/handles.js"
 import {
@@ -303,6 +303,20 @@ function gitStepFailed(step, what, stderr) {
     keepWorking: "the move did not complete, so keep working and retry after the desk's git state is clean",
     fix: "resolve the git error shown, then call the move tool again",
   })))
+}
+
+// Whether moving `folder` to `destination` would leave the link `card`, a task.md in it, leading somewhere else: the card is written
+// after the move, so that is found first. A folder that is itself a link moves as the link, and what is in it stays where it is.
+async function cardLinkWouldChange(folder, card, destination) {
+  if (!(await fs.lstat(card)).isSymbolicLink() || (await fs.lstat(folder)).isSymbolicLink()) return false
+  return !(await linkKeepsReferent({ file: card, card: path.relative(folder, card),
+    realSrcDir: await fs.realpath(folder), realArchiveDir: await prospectiveArchiveDir(destination) }))
+}
+
+// The same question for `link`, a task folder that is itself a link, when `moved` (that link, or the track it is in) goes to `destination`.
+async function folderLinkWouldChange(moved, link, destination) {
+  return !(await linkKeepsReferent({ file: link, card: path.relative(moved, link),
+    realSrcDir: path.join(await fs.realpath(path.dirname(moved)), path.basename(moved)), realArchiveDir: await prospectiveArchiveDir(destination) }))
 }
 
 // ── Git plumbing ─────────────────────────────────────────────────────────
@@ -698,19 +712,50 @@ async function findTaskCards(dir) {
   return found
 }
 
+/** The task folders of the track at `dir`, live and archived, that are links; `findTaskCards` doesn't look behind those. */
+async function findLinkedTaskFolders(dir) {
+  const found = []
+  for (const parent of [dir, path.join(dir, "_archive")]) {
+    if (!(await pathExists(parent))) continue
+    for (const entry of await fs.readdir(parent, { withFileTypes: true })) {
+      const folder = path.join(parent, entry.name)
+      if (entry.isSymbolicLink() && await pathExists(path.join(folder, "task.md"))) found.push(folder)
+    }
+  }
+  return found
+}
+
 // ── Mentions report ─────────────────────────────────────────────────────────
+
+async function readOrNote(root, target, unread, read) {
+  try {
+    return await read()
+  } catch (error) {
+    // Gone since it was listed: there is nothing in it left to check.
+    if (error.code !== "ENOENT") unread.add(relPath(root, target))
+    return undefined
+  }
+}
+
+/** Names on `result` what couldn't be read after the move or rename (`done`), so nobody takes it for checked. */
+function noteUnread(result, unread, done, checkedFor) {
+  if (unread.size === 0) return
+  result.not_checked = [...unread].sort().map(shownPath)
+  result.not_checked_note = `The ${done} is done; don't run it again. The system refused Desk's read of each path in \`not_checked\`, so it wasn't checked for ${checkedFor}. Make those paths readable, then search them for the old path.`
+}
 
 /**
  * Other `.md` files under `root` whose text still contains `oldRelPath`
  * (the moved item's pre-move path, relative to `root`, POSIX-separated).
  * Never rewritten — only reported. `exclude` skips the files this move
- * already touched, so a rewritten frontmatter field can't self-report.
+ * already touched, so a rewritten frontmatter field can't self-report. The move has happened by now, so a file or folder that
+ * can't be read is added to `unread` instead of stopping the reply.
  */
-async function findMentions({ root, oldRelPath, exclude }) {
+async function findMentions({ root, oldRelPath, exclude, unread }) {
   const mentions = []
   async function walk(current) {
-    const entries = await fs.readdir(current, { withFileTypes: true })
-    for (const entry of entries) {
+    const entries = await readOrNote(root, current, unread, () => fs.readdir(current, { withFileTypes: true }))
+    for (const entry of entries ?? []) {
       const abs = path.join(current, entry.name)
       if (entry.isDirectory()) {
         if (SKIP_DIRS.has(entry.name)) continue
@@ -719,8 +764,8 @@ async function findMentions({ root, oldRelPath, exclude }) {
       }
       if (!entry.isFile() || !entry.name.endsWith(".md")) continue
       if (exclude.has(abs)) continue
-      const text = await fs.readFile(abs, "utf8")
-      if (text.includes(oldRelPath)) mentions.push(abs)
+      const text = await readOrNote(root, abs, unread, () => fs.readFile(abs, "utf8"))
+      if (text?.includes(oldRelPath)) mentions.push(abs)
     }
   }
   await walk(root)
@@ -732,19 +777,28 @@ async function findMentions({ root, oldRelPath, exclude }) {
 
 /**
  * Repoints citations of a moved folder (and, for a merge, its renamed card) in the JSON records under `_shared/` and `pages/`, so the
- * workspace's own record checks keep passing. A record with unstaged work on a Git desk, or one that can't be read, is left alone and named. Returns
+ * workspace's own record checks keep passing. A record with unstaged work on a Git desk, or one that isn't UTF-8, is left alone and named, and one that can't be read is added to `unread`. Returns
  * `{ files, left }`: absolute paths written, and `[{ file, reason }]`.
  */
-async function repointCitations({ root, pairs, spawnGit }) {
+async function repointCitations({ root, pairs, spawnGit, unread }) {
   const files = [], left = []
   const git = isGitRepository(root, spawnGit)
-  const unread = (file, reason) => left.push({ file, reason })
-  for (const cited of await planCitationRewrites({ root, pairs, unread })) {
+  const missed = (file, reason, error) => {
+    if (!error) left.push({ file, reason })
+    // Gone since it was listed: there is no record left to update.
+    else if (error.code !== "ENOENT") unread.add(file)
+  }
+  for (const cited of await planCitationRewrites({ root, pairs, unread: missed })) {
     if (git && hasUnstagedWork(root, [cited.rel], spawnGit)) {
       left.push({ file: cited.rel, reason: "it has unstaged or untracked changes, so another session may be editing it" })
       continue
     }
-    await fs.writeFile(cited.file, cited.after)
+    try {
+      await fs.writeFile(cited.file, cited.after)
+    } catch (error) {
+      left.push({ file: cited.rel, reason: `the system refused the write (${error.code}), so it still cites the old path; make it writable, then change that path to the new one` })
+      continue
+    }
     files.push(cited.file)
   }
   return { files, left }
@@ -817,7 +871,7 @@ function trueOrAbsent(tool, field, value) {
  * `commit: { status: "failed", reason }` on the result, omitted entirely on
  * a normal, silent success or on a non-Git desk.
  *
- * Returns: { status, from, to, updated_files, mentions, name_note?, merge_note?, commit?, desk_push? }
+ * Returns: { status, from, to, updated_files, mentions, not_checked?, not_checked_note?, name_note?, merge_note?, commit?, desk_push? }
  */
 export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
@@ -889,6 +943,10 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
       throw Object.assign(new Error(
         `task_update: Check the track and slug, then try again: the task to merge into doesn't exist at ${shownRelPath(deskRoot, await target([toTrack, intoTask]))}`), { code: "task_update_move_the_task_to_merge_into" })
     }
+    // Through a link, the merge would rename the kept task's own card and leave no task.
+    if (await fs.realpath(srcFile) === await fs.realpath(await target([toTrack, intoTask, "task.md"]))) {
+      throw Object.assign(new Error(`task_update: Name a different task in \`into_task\`: ${shownRelPath(deskRoot, srcDir)} links to that task's own card, so it would be merged into itself. Nothing was moved`), { code: "task_update_move_a_task_cannot_be_merged" })
+    }
     const keeper = await readMarkdown(await target([toTrack, intoTask, "task.md"]))
     if (!TERMINAL_STATUSES.has(srcCard.data.status) && TERMINAL_STATUSES.has(keeper.data.status)) {
       mergeNote = `Use task_update to reopen the task you merged into if work is left. It is ${keeper.data.status} and the task merged into it was still live, so nothing on the active list carries that work now.`
@@ -907,6 +965,30 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     ? planUnarchive({ root: effectiveRoot, deskRoot, from: srcDir, to: destDir, exists, spawnGit }) : null
   if (exists && !restore) {
     throw Object.assign(new Error(`task_update: Choose another name: target already exists at ${shownRelPath(deskRoot, destDir)}`), { code: "task_update_move_target_already_exists_at" })
+  }
+
+  if (lstatSync(srcDir).isSymbolicLink()) {
+    // Git stages nothing behind a link, so the card's new fields could never be committed with the move.
+    const reason = isGitRepository(effectiveRoot, spawnGit) ? "A linked task folder can't be moved on a Git desk"
+      : await folderLinkWouldChange(srcDir, srcDir, destDir) ? `The link would no longer lead to the same folder from ${shownRelPath(deskRoot, destDir)}` : null
+    if (reason !== null) {
+      throw Object.assign(new Error(`task_update: Use a real folder instead of the symlink at ${shownRelPath(deskRoot, srcDir)}: replace the link with the folder it leads to, then move again. ${reason}. Nothing was moved`), { code: "task_update_move_linked_task_folder" })
+    }
+  }
+  if (isGitRepository(effectiveRoot, spawnGit)) {
+    // Git can't hold files behind a link either: it would drop the link from its index to add them.
+    for (let depth = 1; depth < destSegments.length; depth += 1) {
+      const parent = await target(destSegments.slice(0, depth))
+      if (!lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) continue
+      throw Object.assign(new Error(`task_update: Use a real folder instead of the symlink at ${shownRelPath(deskRoot, parent)}: replace the link with the folder it leads to, then move again. Nothing can be moved into a linked folder on a Git desk. Nothing was moved`), { code: "task_update_move_into_linked_folder" })
+    }
+  }
+  if (await cardLinkWouldChange(srcDir, srcFile, destDir)) {
+    throw Object.assign(new Error(`task_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, srcFile)}: replace the link with a copy of the file it leads to, then move again. The link would no longer lead to the same card from ${shownRelPath(deskRoot, destDir)}. Nothing was moved`), { code: "task_update_move_task_md_link_would_change" })
+  }
+  // A merge on a Git desk renames the card's own file in Git's index, which holds only the link.
+  if (intoTask !== undefined && isGitRepository(effectiveRoot, spawnGit) && lstatSync(srcFile).isSymbolicLink()) {
+    throw Object.assign(new Error(`task_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, srcFile)}: replace the link with a copy of the file it leads to, then merge again. A linked card can't be merged on a Git desk. Nothing was moved`), { code: "task_update_move_linked_card_cannot_be_merged" })
   }
 
   const srcTrackMd = await target([track, "track.md"])
@@ -1017,7 +1099,8 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
 
   const pairs = intoTask === undefined ? [] : [[`${relPath(effectiveRoot, srcDir)}/task.md`, relPath(effectiveRoot, destFile)]]
   pairs.push([relPath(effectiveRoot, srcDir), relPath(effectiveRoot, destDir)])
-  const cited = await repointCitations({ root: effectiveRoot, pairs, spawnGit })
+  const unread = new Set()
+  const cited = await repointCitations({ root: effectiveRoot, pairs, spawnGit, unread })
   for (const file of cited.files) updatedFiles.push(relPath(deskRoot, file))
 
   const writtenFiles = updatedFiles.map((p) => path.join(deskRoot, p))
@@ -1044,6 +1127,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     root: effectiveRoot,
     oldRelPath: relPath(effectiveRoot, srcDir),
     exclude: touched,
+    unread,
   })
 
   search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
@@ -1058,6 +1142,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     updated_files: updatedFiles.map(shownPath),
     mentions: mentions.map(shownPath),
   }
+  noteUnread(result, unread, "move", "mentions of the old path or for records to update")
   if (cited.left.length > 0) result.citations_not_repointed = cited.left.map((entry) => ({ ...entry, file: shownPath(entry.file) }))
   if (nameNote !== undefined) result.name_note = nameNote
   if (mergeNote !== undefined) result.merge_note = mergeNote
@@ -1095,7 +1180,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
  * on the result, omitted entirely on a normal, silent success or on a
  * non-Git desk.
  *
- * Returns: { from, to, updated_files, mentions, name_note?, commit? }
+ * Returns: { from, to, updated_files, mentions, not_checked?, not_checked_note?, name_note?, commit? }
  */
 export async function renameTrack({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, updateCard = false }) {
   const values = input ?? {}
@@ -1131,6 +1216,14 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
       const card = error.code === "fm_invalid_utf8" ? shownRelPath(deskRoot, file) : "a task card"
       throw Object.assign(new Error(`track_update: Fix the card, then try again: nothing was renamed, because ${card} cannot be updated: ${error.message}`, { cause: error }), { code: "track_update_rename_nothing_was_renamed_because_a" })
     }
+    if (await cardLinkWouldChange(srcDir, file, destDir)) {
+      throw Object.assign(new Error(`track_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, file)}: replace the link with a copy of the file it leads to, then rename again. The link would no longer lead to the same card under the new name. Nothing was renamed`), { code: "track_update_rename_task_md_link_would_change" })
+    }
+  }
+  for (const folder of await findLinkedTaskFolders(srcDir)) {
+    if (await folderLinkWouldChange(srcDir, folder, destDir)) {
+      throw Object.assign(new Error(`track_update: Use a real folder instead of the symlink at ${shownRelPath(deskRoot, folder)}: replace the link with the folder it leads to, then rename again. The link would no longer lead to the same folder under the new name. Nothing was renamed`), { code: "track_update_rename_linked_task_folder" })
+    }
   }
 
   const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
@@ -1157,10 +1250,12 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   })
   if (commit === undefined && isGitRepository(effectiveRoot, spawnGit)) schedulePush({ root: deskRoot })
 
+  const unread = new Set()
   const mentions = await findMentions({
     root: effectiveRoot,
     oldRelPath: relPath(effectiveRoot, srcDir),
     exclude: new Set([path.join(destDir, "track.md"), ...taskFiles]),
+    unread,
   })
 
   search?.noteChange(relPath(deskRoot, srcDir), { folder: true })
@@ -1173,6 +1268,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     updated_files: updatedFiles.map(shownPath),
     mentions: mentions.map(shownPath),
   }
+  noteUnread(result, unread, "rename", "mentions of the old path")
   if (nameNote !== undefined) result.name_note = nameNote
   if (commit) result.commit = hideNames([track])(commit)
   const current = statusContext.focus?.get() ?? null
