@@ -2618,9 +2618,9 @@ test("a wake with only quiet claims has the drain check each one, and release wh
     "If a model provider refused a request on content grounds, that comes first: start no worker on the refused work and offer it to nobody. Keep the refusal off the issue. Say there only what is done, what else is left, and which part isn't being worked on and isn't free to take. Keep the claim until someone has taken over, and privately ask the agent that coordinates the work again. Never take a refusal to a person: if no agent coordinates the work, record it privately.",
     "If somebody is on it, do not start another writer. Run `gh ouro-pr claim <issue link> --as <the claim's name> --renew`. In the claim's last hour, or once it has lapsed, that gives it a fresh two hours. Before then it posts nothing and says when it can: check on the worker again a minute after that time, and renew if it is still going. Never renew on a timer alone. If it refuses, read why: someone else has the issue, or it was released. If someone else has it, leave it to them. Run it without `--renew` only if nobody has the issue and the work should go on. Editing the claim does not renew it.",
     "If nobody is, start one for the step that is left, and run the same command without `--renew` as it starts. If that says someone else has the issue, leave it to them.",
-    "If you will not start one now, hand it on: push the work, write the step that is left and its commit URL on the claim, then run `gh ouro-pr release <issue link> --as <the claim's name>`. If the change is ready, put the commit on its own line as `Ready for review: <commit URL>`, in place of any transfer line, so the next claim finds it.",
+    "If you will not start one now, hand it on: push only if authorized, verify that a successor can retrieve the work, write the step that is left and its commit URL on the claim, then run `gh ouro-pr release <issue link> --as <the claim's name>`. If the change is ready, put the commit on its own line as `Ready for review: <commit URL>`, in place of any transfer line, so the next claim finds it.",
     "Others cannot fetch a transfer only you hold, so do not release that claim until its commit is pushed.",
-    "If a person put the work on hold or asked to wait, or a rule stops everyone, push any work, note the hold and its `Look again by:` time on the issue, then release the claim. Offer the held work to nobody.",
+    "If a person put the work on hold or asked to wait, or a rule stops everyone, push only if authorized, verify that a successor can retrieve the work, note the hold and its `Look again by:` time on the issue, then release the claim. Offer the held work to nobody.",
     "If only another machine can do what is left, ask on the issue for a worker that can, and hand it on the same way.",
     "Keep a claim that waits for something you follow up yourself, such as an answer you asked for.",
   ]) assert.ok(message.includes(said), said)
@@ -2893,6 +2893,30 @@ test("publication waits in the earlier note format are just as restricted on the
   assert.doesNotMatch(due.message, /gh ouro-pr|push the work|hand the issue on/iu)
 })
 
+test("publication waits are recognised however the pause is worded", async () => {
+  const notes = [
+    "The operator has paused publication until licensing clears.",
+    "Publication has been paused by the operator.",
+    "Publication is paused until v1.2 ships.",
+    "Sam checks whether v1.2 permits publication.",
+  ]
+  const w = await acceptedWorld(Object.fromEntries(notes.map((note, i) => [7 + i, claim(71 + i * 10, `Look again by: ${publicationTime}\n${note}`)])))
+  const [due] = (await w.poll(NOW + MINUTE)).wakes
+  assert.deepEqual(due.events.map(e => [e.number, e.localOnly]), [[7, true], [8, true], [9, true], [10, true]])
+})
+
+test("an ended publication hold tells the drain to carry on, not only to tidy the note", () => {
+  const message = wakeMessage(DRAIN.repo, [{ number: 7, title: "Index", updatedAt: T(1), endedHolds: ["h7:publish"], localOnly: true }], owner.claimAs)
+  assert.match(message, /confirm the hold ended.*carry on with what is authorized/iu)
+  assert.match(message, /only the hold is left.*release it once a successor can retrieve the work.*offer the work to nobody/iu)
+  assert.doesNotMatch(message, /do not publish, claim, renew or release/iu)
+})
+
+test("a drain that stops keeps its claim on work a model provider refused", () => {
+  assert.match(wakeMessage(DRAIN.repo, [{ number: 8, title: "New", updatedAt: T(1), why: "new issue" }], owner.claimAs),
+    /release <issue link> --as widget-drain, unless it waits for something you follow up yourself or a model provider refused the work on content grounds/u)
+})
+
 test("a separate publication restriction suppresses ordinary claim offers without disclosing its reason", async () => {
   const w = await acceptedWorld({ 7: claim(71, "Working."), 8: claim(81, "Working.") })
   w.notes[7] = [w.notes[7], { ...statusComment(72, T(1)), body: "Private reason: Paper Kestrel.\nDo not publish." }]
@@ -2945,12 +2969,12 @@ test("a refused publication reminder keeps its limits when a linked PR takes ove
 test("after lapse a local review distinguishes a live hold from a conditional safe handoff", async () => {
   const w = await acceptedWorld({ 7: claim(71, `${localOnly}\n${publicationWait}`) })
   const held = await w.wake(NOW)
-  assert.match(held.message, /#7 .*do not publish.*keep the claim while .*hold/iu)
-  assert.doesNotMatch(held.message.split("Local reviews:").at(-1), /release only your own claim/iu)
+  assert.match(held.message, /#7 .*do not publish.*keep the claim while a review is active/iu)
+  assert.match(held.message.split("Local reviews:").at(-1), /only a hold is left.*verify.*successor.*release only your own claim.*offer the held work to nobody/iu)
   w.edit(7, `Publication hold ended.\n${localOnly}`, 1)
   const resumed = (await w.wake(NOW + 3 * HOUR)).message.split("Local reviews:").at(-1)
   assert.match(resumed, /check.*owner.*reviewer.*renew only if.*active/iu)
-  assert.match(resumed, /nobody continues.*ready work.*no .*hold.*verify.*successor.*release only your own claim/iu)
+  assert.match(resumed, /nobody continues.*ready work.*verify.*successor.*release only your own claim/iu)
   assert.match(resumed, /keep the claim.*only copy.*cannot verify/iu)
   assert.doesNotMatch(resumed, /push the work|open the pull request|or release the claim/iu)
   w.notes[7] = [w.notes[7], claimPost(72, "peer", hoursOn(3))]

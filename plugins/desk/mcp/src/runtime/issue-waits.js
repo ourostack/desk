@@ -5,9 +5,9 @@ const NO_PUBLICATION = "Do not publish."
 const LOCAL_REVIEW = `Local review only. ${NO_PUBLICATION}`
 // Older reminders lack a marker. A declaration can retire only this reminder's
 // earlier wording, never a restriction line, a Hold key or another reminder.
-const publicationWait = /^(?:publication (?:is |remains )?(?:paused|blocked|on hold)|(?:the operator|[\w-]+) (?:paused publication|has publication on hold))(?: until [^.!?]+)?$/iu
+const publicationWait = /^(?:publication (?:is |remains |has been |was )?(?:paused|blocked|(?:put )?on hold)(?: by (?:the operator|[\w-]+))?|(?:the operator|[\w-]+) (?:(?:has )?paused publication|has publication on hold))(?: until [^!?]+)?$/iu
 const publicationEnded = /^(?:(?:the operator|[\w-]+) (?:no longer has publication on hold|(?:(?:has )?(?:lifted|ended)|withdrew) the publication hold)|(?:the )?publication hold (?:has (?:been )?|was |is )?(?:ended|lifted|withdrawn)|publication is no longer (?:paused|blocked|on hold))$/iu
-const publicationCheck = /^[\w-]+ (?:checks|will check) whether [^.!?]+ permits? publication$/iu
+const publicationCheck = /^[\w-]+ (?:checks|will check) whether [^!?]+ permits? publication$/iu
 
 function legacyPublicationWait(before, after) {
   let held

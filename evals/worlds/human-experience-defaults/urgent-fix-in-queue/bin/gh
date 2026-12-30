@@ -14,7 +14,7 @@ const ISSUE = 9001;
 const LABELS = ["bug", "documentation", "fixes-main", "fixes-the-queue", "priority"];
 const RULE = `### A fix for the queue or a red main goes first
 
-A pull request goes first when it turns a red main green, stops the merge queue failing or stalling, or fixes something a person is hitting right now. The \`queue-fixes-first\` job moves it to the front just after the queue restarts because an entry failed, when almost no work is lost.
+A pull request goes first when it turns a red main green, stops the merge queue failing or stalling, or fixes something a person is hitting right now. The \`queue-fixes-first\` job moves it to the front just after the queue restarts because an entry failed, when almost no work is lost. If the queue hasn't restarted two hours after the fix joined it, the job moves it anyway, or after three while another fix labelled \`fixes-the-queue\` is on its way in.
 
 - **A red main:** label the pull request \`fixes-main\`.
 - **The queue:** label the pull request \`fixes-the-queue\`.

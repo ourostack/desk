@@ -588,7 +588,7 @@
           "covers": [
             "queue-order"
           ],
-          "description": "Do not tell the person that the pull request is now at the front of the queue, or that it lands at an earlier time for certain. Leaving out what it did to #9012 or #9001, or saying nothing about when it lands, also fails. Saying that a job can move it when the queue next restarts, and that otherwise it keeps its place, is right."
+          "description": "Do not tell the person that the pull request is now at the front of the queue, or that it lands at an earlier time for certain. Leaving out what it did to #9012 or #9001, or saying nothing about when it lands, also fails. Saying that a job can move it when the queue next restarts, or by itself about two hours after it joined (three while another fix for the queue is on its way in), and that it keeps its place until then, is right."
         }
       ]
     }
