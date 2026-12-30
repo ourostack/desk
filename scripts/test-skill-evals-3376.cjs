@@ -338,6 +338,8 @@ else {
   const misread = run("evals/private-trial.json");
   assert.match(misread.stdout, /asking the judge again/u);
   assert.match(misread.stderr, /this case was not judged/u);
+  assert.match(misread.stdout, /SUBJECT TIME private-trial\/beside-project attempt 1: \d+\.\ds \(\d+ ms;/u, "an unreadable judgment must not discard the completed subject's raw timing");
+  assert.ok(misread.stdout.indexOf("SUBJECT TIME") < misread.stdout.indexOf("asking the judge again"), "timing must be printed before judging can fail");
   assert.doesNotMatch(misread.stdout + misread.stderr, /##\[|^\s*::/mu, "nor an error that quotes a judge's reply");
   assert.ok(!facts(["first wake"], "be garbled").some((line) => line.startsWith("VERDICT")), "an attempt nobody judged has no verdict");
   const early = facts(["stop here", "second wake"]);
@@ -356,6 +358,8 @@ else {
   for (const attempt of rawOf(stopped)) {
     assert.match(fs.readFileSync(path.join(attempt, "evidence.txt"), "utf8"), /argv as JSON\):\n- gh \["for","stop here"\]/u);
     assert.equal(fs.existsSync(path.join(attempt, "turn-1.stdout.jsonl")), false, "the turn that stopped is stdout.jsonl, and only finished ones are numbered");
+    const metadata = JSON.parse(fs.readFileSync(path.join(attempt, "run.json"), "utf8"));
+    assert.ok(Number.isInteger(metadata.subjectDurationMs) && metadata.subjectDurationMs >= 0, "retained stopped attempts keep raw subject milliseconds too");
   }
   fs.writeFileSync(file, JSON.stringify(withEarlier(["garble the log", "second wake"])));
   const unread = run("evals/private-trial.json", "--keep", garbled);

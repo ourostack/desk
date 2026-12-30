@@ -1805,7 +1805,7 @@ if (!judging) {
         ].map(line).join(""), "retained stdout equals the emitted string exactly");
         assert.equal(stderr, "synthetic stderr\n\n");
         const meta = JSON.parse(read(path.join(rawDir, "run.json")));
-        assert.deepEqual(Object.keys(meta).sort(), ["attemptId", "caseId", "completedAt", "judgeModel", "reasoningEffort", "runnerFingerprint", "runtimeRevision", "sourceHead", "startedAt", "stderrSha256", "stdoutSha256", "subjectExitCode", "subjectModel", "subjectTimedOut", "suiteFingerprint", "suiteId", "workingTreeDirty"]);
+        assert.deepEqual(Object.keys(meta).sort(), ["attemptId", "caseId", "completedAt", "judgeModel", "reasoningEffort", "runnerFingerprint", "runtimeRevision", "sourceHead", "startedAt", "stderrSha256", "stdoutSha256", "subjectDurationMs", "subjectExitCode", "subjectModel", "subjectTimedOut", "suiteFingerprint", "suiteId", "workingTreeDirty"]);
         assert.equal(meta.stdoutSha256, sha(stdout));
         assert.equal(meta.stderrSha256, sha(stderr));
         assert.equal(meta.attemptId, base);
@@ -1817,6 +1817,7 @@ if (!judging) {
         assert.equal(meta.runtimeRevision, "Fake Harness 1.2.3");
         assert.equal(meta.subjectExitCode, 0);
         assert.equal(meta.subjectTimedOut, false);
+        assert.ok(Number.isInteger(meta.subjectDurationMs) && meta.subjectDurationMs >= 0);
         assert.equal(meta.sourceHead, head, "the full actual source head");
         assert.equal(typeof meta.workingTreeDirty, "boolean");
         assert.equal(meta.runnerFingerprint, sha(fs.readFileSync(path.join(root, "scripts", "skill-evals-run.cjs"), "utf8")));

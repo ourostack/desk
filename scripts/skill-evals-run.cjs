@@ -2141,6 +2141,7 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
     completedAt: new Date().toISOString(),
     subjectExitCode: subjectRun.code,
     subjectTimedOut: subjectRun.timedOut,
+    subjectDurationMs: subjectRun.durationMs,
     stdoutSha256: sha256(subjectRun.stdout),
     stderrSha256: sha256(subjectRun.stderr),
   }, null, 2)}\n`);
@@ -2391,6 +2392,8 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     // The turns share the case's one limit.
     left = Math.max(1, left - subjectRun.durationMs / 1000);
   }
+  // Keep the measured subject time even when evidence collection or judging fails.
+  context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
   const livePageRecord = livePage === null ? null : await livePage.finish(finalReply(subjectRun, testCase));
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority, earlierRuns);
   if (livePageRecord !== null) {
@@ -2458,9 +2461,6 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   context.log(`  ${context.suiteId}/${testCase.id}: ${verdictChecks.filter((check) => check.passed).length}/${verdictChecks.length} checks passed`);
   // The line above and FAILED lines name a case. With several rounds or a rerun, only this says which attempt a verdict is for.
   if (options.printReplies && attemptId !== null) context.log(`  VERDICT ${testCase.id} ${attempt} ${attemptId}: missed=${verdictChecks.filter((check) => !check.passed).map((check) => check.id).join(",") || "none"}`);
-  // The subject's own wall time for this case: measured around the subject process alone, so it reports a case's speed (e.g. a
-  // quick factual question) apart from the evidence collection and judging that follow it (ourostack/desk#3376).
-  context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
   // A storage failure here is not a bad verdict and not a dropped subject, so neither retry path may see it.
   try {
     if (options.keep !== null) {
