@@ -49,12 +49,35 @@ function ghResolve(short, env, execFileSync) {
   return execFileSync("gh", ["api", `repos/${repository}/commits/${short}`, "--jq", ".sha"], { encoding: "utf8" });
 }
 
-// `node scripts/eval-ref.cjs <ref>` prints the ref to check out (a short SHA expanded, anything else unchanged) and nothing
-// else, so the workflow can do `full=$(node scripts/eval-ref.cjs "$REF")`. Returns the exit code: 0 with the ref on `out`, or
-// 1 with the error on `err`.
-function cli(argv, out, err, resolve) {
+// The runner a hosted run may use besides main's own (ourostack/desk#4431): the full SHA of a commit already on main. The runner is
+// started beside the Copilot login, so a branch name, or a commit that never merged, is refused. standing(full) says where the commit
+// is compared with main, in the words of GitHub's compare API: "behind" is part of main's history, "identical" is its newest commit.
+function runnerOnMain(ref, resolve, standing) {
+  if (!["short", "full"].includes(refKind(ref))) throw new Error("a runner commit has to be a full or short commit SHA, not a branch or tag name");
+  const full = resolveRef(ref, resolve);
+  let status;
   try {
-    out(resolveRef(argv[2], resolve));
+    status = standing(full).trim();
+  } catch (error) {
+    throw new Error(`could not check that ${full} is on main (${error.message})`);
+  }
+  if (status !== "behind" && status !== "identical") throw new Error(`${full} is not on main (compared with main it is "${status}")`);
+  return full;
+}
+
+// Compares with the commit of main this run was started from. The hosted jobs run from main only, so GITHUB_SHA is on it.
+function ghStanding(full, env, execFileSync) {
+  const { GITHUB_REPOSITORY: repository, GITHUB_SHA: main } = env;
+  if (!repository || !main) throw new Error("GITHUB_REPOSITORY and GITHUB_SHA have to be set");
+  return execFileSync("gh", ["api", `repos/${repository}/compare/${main}...${full}?per_page=1`, "--jq", ".status"], { encoding: "utf8" });
+}
+
+// `node scripts/eval-ref.cjs <ref>` prints the ref to check out (a short SHA expanded, anything else unchanged) and nothing
+// else, so the workflow can do `full=$(node scripts/eval-ref.cjs "$REF")`. `--on-main <commit>` prints a runner's full SHA the
+// same way. Returns the exit code: 0 with the ref on `out`, or 1 with the error on `err`.
+function cli(argv, out, err, resolve, standing) {
+  try {
+    out(argv[2] === "--on-main" ? runnerOnMain(argv[3], resolve, standing) : resolveRef(argv[2], resolve));
     return 0;
   } catch (error) {
     err(`${error.message}\n`);
@@ -62,9 +85,9 @@ function cli(argv, out, err, resolve) {
   }
 }
 
-module.exports = { refKind, resolveRef, ghResolve, cli };
+module.exports = { refKind, resolveRef, ghResolve, runnerOnMain, ghStanding, cli };
 
-/* istanbul ignore next -- dispatch only; cli() and ghResolve() are unit-tested directly */
+/* istanbul ignore next -- dispatch only; cli(), ghResolve() and ghStanding() are unit-tested directly */
 if (require.main === module) {
   const { execFileSync } = require("node:child_process");
   process.exitCode = cli(
@@ -72,5 +95,6 @@ if (require.main === module) {
     (text) => process.stdout.write(text),
     (text) => process.stderr.write(text),
     (short) => ghResolve(short, process.env, execFileSync),
+    (full) => ghStanding(full, process.env, execFileSync),
   );
 }
