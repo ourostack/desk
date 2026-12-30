@@ -1051,10 +1051,9 @@ let setupGitConfig = null;
 
 function setupGitEnvironment() {
   if (setupGitConfig === null) {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-gitconfig-"));
+    const directory = require("./skill-evals-scratch.cjs").processScratch("skill-eval-gitconfig-");
     setupGitConfig = path.join(directory, "gitconfig");
     fs.writeFileSync(setupGitConfig, isolatedGitConfig);
-    process.once("exit", () => fs.rmSync(directory, { recursive: true, force: true }));
   }
   // Ambient GIT_* variables (a template dir, injected config, or a GIT_DIR from a hook that runs these tests) outrank the config file.
   return { ...withoutGitVariables(process.env), GIT_CONFIG_GLOBAL: setupGitConfig, GIT_CONFIG_NOSYSTEM: "1" };
