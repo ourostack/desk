@@ -34,6 +34,7 @@ import { runtimeIdentity } from "./runtime-identity.js"
 import { checkPluginUpdate } from "./plugin-update.js"
 import { deskPluginRoot, deskVersion } from "../package-metadata.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
+import { ANSWER_BUDGET_MS, createSaveReceipt } from "./save-receipt.js"
 import { createStaleCardLead, withStaleCardLead } from "./stale-card-lead.js"
 import { inspectStateBranch, inspectWriteBranch, writeBranchProblem, repairStateBranch, runGit, stateBranchProblem, isStateBranchName, STATE_BRANCH_REPAIR } from "./state-branch.js"
 import { removeReadinessLeftovers } from "../readiness/leftovers.js"
@@ -180,7 +181,8 @@ export function watchGitHead(gitDir, options, listener) {
  * Build a session. `deps` carries everything index.js resolved or was given:
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
  * replaceStalled (`{ afterMs, ask() }` when the idle proxy can replace a server stuck starting: after that long in one step, a reply asks it to; otherwise null),
- * args, authorityProviders, readinessStateHome, deskStateDir, git, watch, timers, stderr, notifyToolsChanged, launcher.
+ * args, authorityProviders, readinessStateHome, deskStateDir, git, watch, timers, stderr, notifyToolsChanged, launcher,
+ * answerBudgetMs (how long task_update may take before it answers with what it has saved).
  */
 function switchFailureReason(snapshot) {
   const observed = snapshot.diagnostic?.observed
@@ -207,6 +209,7 @@ export function createDeskSession(deps) {
     notifyToolsChanged = () => {},
     launcher = null,
     statusRunLimitMs = STATUS_RUN_LIMIT_MS,
+    answerBudgetMs = ANSWER_BUDGET_MS,
     removeLeftovers = removeReadinessLeftovers,
     removeRuntimes = removeOldRuntimes,
     env = process.env,
@@ -1043,7 +1046,7 @@ export function createDeskSession(deps) {
     }
   }
 
-  function runtimeCall(name, input, signal, search = context.search, requestId, release) {
+  function runtimeCall(name, input, signal, search = context.search, requestId, release, saveReceipt) {
     const status = statusContext(search)
     if (context.runtimeServer.logConflictFields) status.checkLogs = options => {
       // The tool has finished. Let the next operation start before waiting for optional local Git reads.
@@ -1058,12 +1061,13 @@ export function createDeskSession(deps) {
       person: context.person ?? null,
       statusContext: status,
       signal,
+      ...(saveReceipt ? { saveReceipt } : {}),
       ...(Number.isSafeInteger(requestId) && requestId >= 0 ? { traceRequestId: requestId } : {}),
     })
   }
 
   // Runs `work` once admission is settled, inside the operation queue.
-  async function admitted({ waitMs, revalidateOnly, pending, work, signal, read = false }) {
+  async function admitted({ waitMs, revalidateOnly, pending, work, signal, read = false, saveReceipt }) {
     // A background attempt (a .git/HEAD change, a retry on the backoff) can start after this call's own
     // attempt settled and before its turn to dispatch. Never dispatch across it: join it and gate again, a
     // bounded number of times and only while the call's wait budget lasts, instead of refusing a call that
@@ -1072,6 +1076,7 @@ export function createDeskSession(deps) {
     const deadline = Date.now() + waitMs
     let budget = waitMs
     for (let gate = 0; ; gate += 1) {
+      saveReceipt?.step("Desk's startup check")
       await admission.refresh({
         waitMs: budget,
         // A running status/HEAD attempt may have sampled context before this
@@ -1084,9 +1089,11 @@ export function createDeskSession(deps) {
         signal,
       })
       if (signal?.aborted || Date.now() >= deadline) return pending()
+      saveReceipt?.step("an earlier Desk write to finish")
       const result = await operation((release) => {
         if (disposed || signal?.aborted) return pending()
         if (admission.running && !onlyChecking) return gate < GATE_REJOINS ? GATE_RETRY : pending()
+        saveReceipt?.step("reading the card and checking Git")
         return work(release)
       }, read)
       if (result !== GATE_RETRY) return result
@@ -1096,7 +1103,28 @@ export function createDeskSession(deps) {
     }
   }
 
-  async function callTool({ name, input = {}, signal, requestId }) {
+  // task_update always answers: past its budget it says what it has saved, and the call carries on behind the answer.
+  async function callTool(call) {
+    if (call.name !== "task_update") return runTool(call)
+    const saveReceipt = createSaveReceipt({ stateDir: deskStateDir && path.join(deskStateDir, "late-saves") })
+    const late = new AbortController()
+    const signal = call.signal ? AbortSignal.any([call.signal, late.signal]) : late.signal
+    const work = runTool({ ...call, signal, saveReceipt })
+    const first = await raceWithTimer(work, answerBudgetMs)
+    if (!first.timedOut) {
+      // A cancelled call's answer is not read, so its markers stay.
+      if (!call.signal?.aborted) saveReceipt.settle()
+      return first.value
+    }
+    const answer = saveReceipt.expire(answerBudgetMs)
+    // Work that has written nothing leaves the queue; work that has begun is left to finish.
+    if (!saveReceipt.begun) late.abort()
+    log(`task_update answered ${answer.status} while waiting on ${answer.waiting_on}`)
+    work.then((result) => log(`a late task_update ended${result.isError ? " with an error" : ""}`))
+    return jsonResult(answer, answer.status === "not_saved")
+  }
+
+  async function runTool({ name, input = {}, signal, requestId, saveReceipt }) {
     if (!TOOL_NAMES.includes(name)) {
       return { content: [{ type: "text", text: unknownToolMessage(name, TOOL_NAMES, "Desk's") }], structuredContent: { code: "unknown_door" }, isError: true }
     }
@@ -1107,6 +1135,7 @@ export function createDeskSession(deps) {
       // Before anything is awaited, so a save sent together with it is covered.
       if (name === "desk_doctor" && typeof input?.hold_pushes === "boolean") return await holdPushes(input.hold_pushes)
       pokeRefresher(name)
+      saveReceipt?.step("an earlier Desk write to finish")
       await swapPendingRuntime(name)
       if (disposed) return pendingRefusal(name)
       if (name === "desk_status") return await deskStatus(input, signal)
@@ -1119,6 +1148,7 @@ export function createDeskSession(deps) {
       // Start or join it before choosing the fresh check, so we don't queue a second full admission.
       if (requirement === "write" && !context.startupDone) {
         const deadline = Date.now() + waitMs
+        saveReceipt?.step("Desk's startup check")
         await admission.refresh({ waitMs, signal })
         waitMs = deadline - Date.now()
         if (signal?.aborted) return cancelled(name)
@@ -1127,10 +1157,10 @@ export function createDeskSession(deps) {
         startupDestination = resolvedOwnershipKey
       }
       return await admitted({
-        waitMs, signal, read: requirement === "read",
+        waitMs, signal, read: requirement === "read", saveReceipt,
         revalidateOnly: name === "desk_doctor" || requirementMet(requirement, context),
         pending: () => signal?.aborted ? cancelled(name) : pendingRefusal(name),
-        work: (release) => dispatch(name, input, signal, release, requestId, startupDestination),
+        work: (release) => dispatch(name, input, signal, release, requestId, startupDestination, saveReceipt),
       })
     } catch (error) {
       return toolException(name, error)
@@ -1180,7 +1210,7 @@ export function createDeskSession(deps) {
     }, REQUIREMENT_TEXT[toolRequirement(name)] ?? "a verified desk destination")
   }
 
-  async function dispatch(name, input, signal, release, requestId, startupDestination) {
+  async function dispatch(name, input, signal, release, requestId, startupDestination, saveReceipt) {
     const requirement = toolRequirement(name)
     if (requirement === "doctor") return deskDoctor(input, signal, release)
     // Looking up a member's card without the person would silently search the workspace instead.
@@ -1196,12 +1226,12 @@ export function createDeskSession(deps) {
         fix: "Call desk_status and check the desk and write scope before retrying. No operation was dispatched.",
       }, true)
     }
-    if (requirement === "write") return write(name, input, signal, requestId, release)
+    if (requirement === "write") return write(name, input, signal, requestId, release, saveReceipt)
     return runtimeCall(name, input, signal, undefined, requestId, release)
   }
 
   // Right before a write, HEAD must still be on the state branch; it can move under a ready session.
-  async function write(name, input, signal, requestId, release) {
+  async function write(name, input, signal, requestId, release, saveReceipt) {
     const inspection = await inspectStateBranch({ root: context.root.root, branch: context.stateBranchName, git })
     if (!inspection.ok) {
       context.stateBranch = inspection
@@ -1223,7 +1253,7 @@ export function createDeskSession(deps) {
         fix: "Call desk_status to verify the branch before retrying. No operation was dispatched.",
       }, true)
     }
-    return runtimeCall(name, input, signal, undefined, requestId, release)
+    return runtimeCall(name, input, signal, undefined, requestId, release, saveReceipt)
   }
 
   function refusal(name, requirement) {

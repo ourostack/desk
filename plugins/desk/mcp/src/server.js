@@ -88,6 +88,7 @@ export async function checkFocusCard({ deskRoot, person = null, track, slug }) {
 }
 import { searchRouter } from "./search/files-router.js"
 import { headlessRefusal } from "./factory/headless-flag.js"
+import { withSaveReceipt } from "./runtime/save-receipt.js"
 import { NATIVE_STAGES, NATIVE_STAGE_MAX_US, nativeStageTraceEnabled, runWithNativeStageScope } from "./tools/native-stage-context.js"
 
 
@@ -97,7 +98,7 @@ const NON_WRITE_TOOLS = new Set(["desk_status", "desk_doctor", "desk_skill", "de
 // Exported so tests can register a probe impl to assert dispatch threading.
 export const TOOL_IMPLS = {
   task_create,
-  task_update: (args) => (taskMoveRequested(args.input) ? moveTaskWith(task_update, args) : task_update(args)),
+  task_update: (args) => withSaveReceipt(args, (call) => (taskMoveRequested(call.input) ? moveTaskWith(task_update, call) : task_update(call))),
   task_archive,
   task_focus: taskFocus,
   task_signoff: taskSignoff,
@@ -311,7 +312,7 @@ export function logConflictFields(options) {
  * exercise the dispatch table directly (no stdio transport needed).
  */
 export async function callTool({ deskRoot, name, input, person = null, statusContext = {}, signal, env = process.env,
-  traceRequestId = null, traceWrite = line => process.stderr.write(line, () => {}) }) {
+  traceRequestId = null, traceWrite = line => process.stderr.write(line, () => {}), saveReceipt }) {
   if (!TOOL_NAMES.includes(name)) {
     return {
       content: [{ type: "text", text: unknownToolMessage(name, TOOL_NAMES, "Desk's") }],
@@ -368,7 +369,7 @@ export async function callTool({ deskRoot, name, input, person = null, statusCon
     const targetPerson = target.person === undefined ? person : target.person
     const invoke = () => impl({
       deskRoot: target.deskRoot, input: target.input, person: targetPerson, statusContext: target.statusContext, search: target.search,
-      queryRouter: searchRouter(target.search), signal, env,
+      queryRouter: searchRouter(target.search), signal, env, saveReceipt,
     })
     let stageStore = null
     const run = () => name === "task_archive" && nativeStageTraceEnabled(env)

@@ -1,0 +1,3 @@
+**`task_update` now answers when it can't finish in time, and says whether the card was saved.** On a very busy computer it could run for minutes with no answer. After 45 seconds it now replies `not_saved` (nothing was written, and that call never writes later) or `saving` (what is already saved, among the card, log and move), with the step it is still waiting on. While the Desk server itself is still starting, a `task_update` waiting for it gets the `not_saved` answer after 15 seconds.
+
+**Sending the same update again after such an answer doesn't add its log entry, note or appended text twice.** Desk remembers for a day what that call was about to write, leaves out what the card and log already hold, and names it in `already_saved`.

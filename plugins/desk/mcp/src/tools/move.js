@@ -108,10 +108,16 @@ export function taskMoveRequested(input) {
  * Everything that would stop the move is checked before either half is written, and so is the revision the caller last read, because the move itself changes the card.
  */
 export async function moveTaskWith(update, args) {
-  const { deskRoot, person = null, input } = args
+  const { deskRoot, person = null, input, saveReceipt } = args
+  const write = async (call) => {
+    saveReceipt?.begin("move")
+    const moved = await moveTask(call)
+    saveReceipt?.wrote("move", "the update that goes with the move")
+    return moved
+  }
   const { expected_hash: expectedHash, expected_mtime: expectedMtime, ...rest } = otherFields(input, TASK_MOVE_FIELDS)
   const guarded = expectedHash !== undefined || expectedMtime !== undefined
-  if (Object.keys(rest).length === 0 && !guarded) return moveTask(args)
+  if (Object.keys(rest).length === 0 && !guarded) return write(args)
   if (given(rest, ["archived_track", "archived_task"])) {
     throw Object.assign(new Error("task_update: Leave out both archive flags when moving a task. The resource update follows the moved card. To change another card, send its resource update separately. Nothing was changed."), { code: "task_update_move_archive_flags" })
   }
@@ -132,7 +138,7 @@ export async function moveTaskWith(update, args) {
       expected: parseExpectedRevision({ tool: "task_update", expectedHash, expectedMtime }),
     })
   }
-  if (Object.keys(rest).length === 0) return moveTask(move)
+  if (Object.keys(rest).length === 0) return write(move)
   const frontmatter = objectInput(rest.frontmatter, { tool: "task_update", field: "frontmatter" })
   const status = rest.status ?? frontmatter?.status
   // A namesake can already occupy another archive location at either end of the move.
@@ -157,7 +163,7 @@ export async function moveTaskWith(update, args) {
       () => update({ ...edit, schedulePush: () => "deferred" }))))
     if (updated.commit?.status) return { ...updated, next: `${updated.next} The merge has not run.` }
     try {
-      return { ...hide(await moveTask(move)), update: updated }
+      return { ...hide(await write(move)), update: updated }
     } catch (error) {
       if (error.code === "task_update_merge_interrupted") throw error
       if (!(await pathExists(planned.file)) || await pathExists(planned.destDir)) throw interruptedMerge(deskRoot, planned.destDir, error)
@@ -177,7 +183,7 @@ export async function moveTaskWith(update, args) {
       throw Object.assign(new Error(`task_update: Choose another name: a live task is already at ${shownRelPath(deskRoot, path.dirname(live))}, and the update would change it instead of the archived one. Nothing was changed.`), { code: "task_update_move_live_task_has_that_name" })
     }
   }
-  const moved = await moveTask(move)
+  const moved = await write(move)
   if (moved.commit) return { ...moved, next: `${moved.next} The accompanying update has not run.` }
   const updated = await secondHalf(() => update({ ...args, input: { ...rest, ...resourceTarget, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
   return { ...moved, update: updated }

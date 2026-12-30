@@ -2510,3 +2510,36 @@ test("native: a broken newer sibling session copy falls back to the bundled copy
 })
 
 
+
+// #4405: nothing limited how long a call waited for a server that was starting.
+test("a task_update still waiting for the server to start is told nothing was written, and never runs later", async () => {
+  const update = (id) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "task_update", arguments: { track: "work", slug: "slow", log: "entry" } } })
+  const h = harness({ front: FRONT })
+  h.proxy.begin()
+  await h.host(INIT)
+  await h.host(INITIALIZED)
+  await h.host(update(2))
+  await h.host(CALL(3))
+  await h.advance(14999)
+  assert.deepEqual(h.sees().map((message) => message.id), [1])
+  await h.advance(1)
+  const answer = h.sees().at(-1)
+  assert.equal(answer.id, 2)
+  assert.equal(answer.result.isError, true)
+  assert.equal(JSON.parse(answer.result.content[0].text).status, "not_saved")
+  await h.advance(HOUR)
+  h.last().say(RESUMED)
+  await h.flush()
+  assert.deepEqual(h.last().written.filter((message) => message.method === "tools/call"), [CALL(3)])
+
+  const quick = harness({ front: FRONT })
+  quick.proxy.begin()
+  await quick.host(INIT)
+  await quick.host(INITIALIZED)
+  await quick.host(update(2))
+  quick.last().say(RESUMED)
+  await quick.flush()
+  await quick.advance(HOUR)
+  assert.deepEqual(quick.sees().map((message) => message.id), [1])
+  assert.equal(quick.last().written.filter((message) => message.method === "tools/call").length, 1)
+})

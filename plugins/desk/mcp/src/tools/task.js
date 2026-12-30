@@ -1319,7 +1319,7 @@ async function otherOpenCards(root, own, everyDesk) {
   return cards.flat()
 }
 
-export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh }) {
+export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh, saveReceipt }) {
   const values = input ?? {}
   // A field this tool does not read would otherwise be dropped in silence, and the agent would believe the card changed.
   const unknown = Object.keys(values).filter((key) => !TASK_UPDATE_FIELDS.includes(key))
@@ -1361,7 +1361,10 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const logCompanions = []
   const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env, logCompanions })
   if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
-    logged = (await prepareLog())()
+    const append = await prepareLog()
+    saveReceipt?.begin("log")
+    logged = append()
+    saveReceipt?.wrote("log", "committing the log")
     if (lane) {
       const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, logCompanions, `${track}/${slug}`, deskRoot)
       if (failure) return withNext({ status: failure.status === "unknown" ? "commit_unknown" : "commit_failed", commit: failure })
@@ -1443,6 +1446,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (archived && resourceRows !== undefined) {
     const about = ["content_home", "display_label", "expected_hash", "expected_mtime", "archived_track", "archived_task"]
     if (await onlyDispositions({ file: filePath, values: Object.fromEntries(Object.entries(values).filter(([key]) => !about.includes(key))), resources: resourceRows })) {
+      saveReceipt?.begin("card")
       const result = await recordArchivedDisposition({ deskRoot, file: filePath, track, slug, resources: resourceRows, search, env, spawnGit, helpers: { relPath, stagingAllowed, commitCard, cardReceipt, schedulePush } })
       if (contentAdmission !== null) result.content_admission = contentAdmission
       return { ...result, ...archivedAnswer({ deskRoot, found, track, slug }) }
@@ -1667,9 +1671,14 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
   const appendLog = logText === undefined ? null : await prepareLog()
   lane?.capture(filePath, serializeMarkdown(merged, newBody))
-  if (appendLog) logged = appendLog(filePath)
+  saveReceipt?.begin("card", ...(appendLog ? ["log"] : []))
+  if (appendLog) {
+    logged = appendLog(filePath)
+    saveReceipt?.wrote("log", "writing the card")
+  }
   // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
   await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
+  saveReceipt?.wrote("card", "committing the card")
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
   const open = openResources(newBody)
   const resourceWrite = resourceRows !== undefined || !isDeepStrictEqual(openResources(existing.content), open)
@@ -1689,6 +1698,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (trackRow?.file) search?.noteChange(relPath(deskRoot, trackRow.file))
   const rowNote = trackRow?.note ? { track_row_note: trackRow.note } : {}
   if (lane && commit) return withNext({ status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", path: relPath(deskRoot, filePath), commit, ...rowNote })
+  saveReceipt?.step("the factory sync and checks that follow the card")
   // A note on an archived card doesn't start its job's evaluation again.
   const finishedNow = !archived || statusChanged || given !== undefined
   if (finishedNow && TERMINAL_STATUSES.has(merged.status)) await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: merged.status })

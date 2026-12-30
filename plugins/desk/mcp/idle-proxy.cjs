@@ -47,6 +47,8 @@ function idleMs(env) {
 var LIST_ID = "desk-idle-proxy-list";
 // A host that was answered normally asks for the tools at once, and the first server starts after that. One that does not ask gets its server started after this long, or on its first call.
 var LIST_WAIT_MS = 10000;
+// How long a task_update waits for a server to start before it is told nothing was written. With the server's own 45 seconds (runtime/save-receipt.js) an answer stays within the 60 seconds common clients wait.
+var START_WAIT_MS = 15000;
 
 function parse(line) {
   try {
@@ -138,6 +140,7 @@ function createIdleProxy(options) {
 
   // A line is written to the server at one place: from here on its call, if it is one, is the server's to answer or the crash's to fail.
   function forward(entry) {
+    if (entry.timer !== undefined) options.clearTimer(entry.timer);
     writeToChild(entry.line);
     var message = entry.message;
     if (message !== null && hasId(message) && message.method !== undefined) {
@@ -756,6 +759,24 @@ function createIdleProxy(options) {
     return false;
   }
 
+  // A task_update still waiting for a server has written nothing: it is answered and dropped, so it never runs later.
+  function limitStartWait(entry) {
+    var message = entry.message;
+    if (message === null || !hasId(message) || message.method !== "tools/call" || !message.params || message.params.name !== "task_update") return;
+    entry.timer = options.setTimer(function () {
+      var at = queue.indexOf(entry);
+      if (at === -1 || finished !== null) return;
+      queue.splice(at, 1);
+      var answer = {
+        status: "not_saved",
+        tool: "task_update",
+        waiting_on: "the Desk server to start",
+        summary: "task_update: Send the call again: nothing was written, and this call will not write later. The Desk server had not started after " + START_WAIT_MS / 1000 + " seconds."
+      };
+      toClient(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: JSON.stringify(answer) }], isError: true } }));
+    }, START_WAIT_MS);
+  }
+
   function fromClient(line) {
     if (line === "") return;
     touch();
@@ -800,7 +821,11 @@ function createIdleProxy(options) {
       }
     }
     if (child === null || stopping || resuming) {
-      if (!answerKnownList(message)) queue.push({ line: line, message: message });
+      if (!answerKnownList(message)) {
+        var waiting = { line: line, message: message };
+        queue.push(waiting);
+        limitStartWait(waiting);
+      }
       if (child === null) ensureChild();
       return;
     }
