@@ -31,7 +31,7 @@ import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, literalPath } from "./git-st
 import { readOnlyEnv } from "./read-only-git.js"
 import { detailsAndPath, operationAnswer, readCurrentBranch, same, treeLines } from "./cas-commit.js"
 import { NEWER_TEXT_FILE, rememberVersion, saveEnded, takeNewerText } from "./newer-text.js"
-import { gitUnderWay, lineOf, mergingIn, pushedMeanwhile, rememberPublished } from "./pushed-meanwhile.js"
+import { gitUnderWay, lineOf, mergingIn, pushedMeanwhile, rememberPublished, rememberSent } from "./pushed-meanwhile.js"
 import { readToolCommits, recordToolCommit } from "./tool-commits.js"
 import { isLinkedCheckout } from "./paths.js"
 import { redactCredentialLikeText } from "./redact.js"
@@ -393,7 +393,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const over = new Map()
   const brought = new Map()
   const publishedFrom = (commit) => {
-    if (!logs) rememberPublished({ gitDir, top, files: full.filter((file) => !NEWER_TEXT_FILE.test(file)), wanted, commit, branch: checkout.branch, spawnGit })
+    if (!logs) rememberPublished({ gitDir, top, files: full.filter((file) => !NEWER_TEXT_FILE.test(file)), wanted, commit, branch: checkout.branch, merging, spawnGit })
   }
   const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal })
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
@@ -534,6 +534,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       } catch (error) {
         return fail(relPaths, error.message, "the repository's publication policy cannot be read", `git -C ${root} show ${onto}:.desk/publication.json`, "nothing was published; repair the policy through a pull request")
       }
+      if (others.length > 0) rememberSent({ gitDir, files: others, wanted, onto, head, branch: checkout.branch, merging })
       let target
       let publication
       if (policy !== null) {
