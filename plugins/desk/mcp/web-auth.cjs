@@ -1058,6 +1058,9 @@ function blankNavigationHint(lastGoto) {
   return "The page landed blank (about:): probably " + cause.probably + "; " + cause.keepWorking + ".";
 }
 
+// How to get through a sign-in page with the sign-in the person already has, and where that ends.
+var CHOOSE_ACCOUNT = "Click the way in the person uses here (for work, the work or school account), then the account the page shows as theirs or signed in, and read the page again. That is not a new sign-in: it uses the one they already have, as they would by clicking it themselves. Stop and tell the person this copy is signed out here if a page asks for an email address, a password, a code, an approval on a phone, a passkey, consent or a new account, if you can't tell which account is theirs, or if the same page comes back after one try. Type nothing on it.";
+
 function signInReport(cookiesLocked, asksForSecret) {
   if (cookiesLocked) {
     return {
@@ -1075,21 +1078,21 @@ function signInReport(cookiesLocked, asksForSecret) {
       state: "choose_account",
       reason: "no_secret_asked",
       headless: true,
-      note: "This page asks who is signing in, not for a password or code. The person may already be signed in to the account behind it, so this doesn't mean signed out.",
-      keepWorking: "Click the way in the person uses here (for work, the work or school account), then the account the page shows as theirs or signed in, and read the page again. That uses the sign-in they already have, as they would, and creates nothing. Stop if a page asks for an email address, a password or a code, for consent, or to make an account: then this copy has no session here, so type nothing and tell the person that."
+      note: "This is a sign-in page, and Desk sees no password or code box on it. The person may already be signed in to the account behind it, so this doesn't mean signed out.",
+      keepWorking: CHOOSE_ACCOUNT
     };
   }
   return {
     state: "needs_live_browser",
     reason: "session_not_present",
     headless: true,
-    note: "This site asked for a password or code inside a headless copy the person cannot see, so this copy has no session here. Type nothing.",
+    note: "This site asked for a password or code inside a headless copy the person cannot see, so this copy can't get in by itself. Type nothing.",
     keepWorking: "Use an API or CLI if one covers this; otherwise close this context and switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code), drive up to the human-only tap, poll until it clears, and open a new mine context with browser_context. Without that extension, tell the person this site is signed out here; don't open or drive their own browser windows some other way."
   };
 }
 
 // The likeliest cause, first match wins, with what probably happened and how to keep working from it.
-function likelyCause(d, stuck, cookiesLocked) {
+function likelyCause(d, stuck, cookiesLocked, asksForSecret) {
   if (d.externalScheme) {
     return {
       probably: "the page tried to open an app through its " + d.externalScheme + ": link; desk-web held it back, so the page stayed on its app prompt",
@@ -1103,6 +1106,9 @@ function likelyCause(d, stuck, cookiesLocked) {
         probably: "the page was waiting on a sign-in redirect because this headless copy skipped Windows Edge's locked Cookies file (EBUSY)",
         keepWorking: "close this context and switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) to act inside the person's signed-in browser, or use an API or CLI; reopening mine hits the same lock while Edge is open"
       };
+    }
+    if (!asksForSecret) {
+      return { probably: "the page was waiting on a sign-in redirect that has asked for no password or code yet", keepWorking: CHOOSE_ACCOUNT.replace(/\.$/u, "") };
     }
     return {
       probably: "the page was waiting on a sign-in redirect",
@@ -1119,8 +1125,8 @@ function likelyCause(d, stuck, cookiesLocked) {
   return { probably: "the page is still loading with no failing request", keepWorking: "wait again with [\"wait\",\"<text you expect>\"]; if it still does not show, run [\"snapshot\",\"--interactive\"] to see what the page wants next" };
 }
 
-function notReadyHint(d, text, gone, seconds, still, cookiesLocked) {
-  var cause = likelyCause(d, still !== undefined, cookiesLocked);
+function notReadyHint(d, text, gone, seconds, still, cookiesLocked, asksForSecret) {
+  var cause = likelyCause(d, still !== undefined, cookiesLocked, asksForSecret);
   var look = "[\"snapshot\"] to see the page as it is now" + (d.screenshot ? ", and the screenshot at " + d.screenshot : "; no screenshot was kept");
   var verdict = still !== undefined ?
     "The text did not " + (gone ? "go" : "show") + ", and the page has been still for " + still + " s (no request and no change on it), so waiting longer will not help." :
@@ -1747,7 +1753,7 @@ function create(context, outputDir, timeoutMs, options) {
         // The picture must fit in the command's time that is left, less a margin for the reply: the last poll can end late.
         var left = timeoutMs - (now - commandStarted) - REPLY_MARGIN_MS;
         last.diagnosis = await diagnose(reader.page, reader, Math.max(1, Math.min(evidenceMs, left)));
-        last.hint = notReadyHint(last.diagnosis, plan.text, plan.gone, limit / 1000, stillS, cookiesLocked);
+        last.hint = notReadyHint(last.diagnosis, plan.text, plan.gone, limit / 1000, stillS, cookiesLocked, authPrompts.get(last));
         return last;
       }
       // Cap each sleep to the remaining wait or stuck budget so a poll ending near the limit

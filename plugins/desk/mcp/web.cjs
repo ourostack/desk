@@ -751,7 +751,7 @@ function loadAuthDriver(s) {
 
 function sessionWarning(unreadable, uninspected, missing, locked) {
   var parts = [];
-  if (unreadable) parts.push("SESSION_MAY_BE_MISSING: " + unreadable.unreadable + " of " + unreadable.encrypted + " saved cookies did not load in the copy, so GitHub and other sign-ins can show signed out. Work accounts often stay signed in without them.");
+  if (unreadable) parts.push("SESSION_MAY_BE_MISSING: " + unreadable.unreadable + " of " + unreadable.encrypted + " saved cookies did not load in the copy, so GitHub and other sign-ins can show signed out. A work account can still be signed in without them.");
   if (uninspected) parts.push("COOKIES_NOT_INSPECTED: " + uninspected + " copied cookie file(s) could not be copied coherently or opened as a database here, so whether sign-ins carried is unknown.");
   if (missing) parts.push("COOKIES_MISSING: No Cookies database was found in the copied profile, so sign-ins did not carry over.");
   if (locked) {

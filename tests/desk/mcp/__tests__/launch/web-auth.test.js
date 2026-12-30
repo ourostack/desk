@@ -2428,6 +2428,20 @@ test("wait caps poll sleeps to the remaining deadline or stuck budget so an earl
   })
 })
 
+test("a wait that ends on a sign-in page with no password box says to choose the account, as signIn does", async () => {
+  const native = fakeDriver({ packet: nativeSnapshot({ type: "text", value: "" }) })
+  native.page.url = () => "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+  const adapter = adapterFor(native, await mkTempRoot("auth-not-ready-choose-"), WAIT_OUT_MS)
+  try {
+    const missing = await adapter.call(["wait", "never shows"])
+    // The hint and signIn agree: this page has asked for nothing only the person can give, so neither sends the agent away.
+    assert.match(missing.hint, /Probably the page was waiting on a sign-in redirect that has asked for no password or code yet; /u)
+    assert.equal(missing.signIn.state, "choose_account")
+    assert.ok(missing.hint.endsWith(missing.signIn.keepWorking))
+    assert.doesNotMatch(missing.hint, /complete sign-in in the person's own browser/u)
+  } finally { await adapter.close() }
+})
+
 test("a timed-out command's evidence names the main document's status, failed hosts with their codes and a sign-in redirect", async () => {
   const root = await mkTempRoot("auth-timeout-evidence-signin-")
   const native = fakeDriver()
@@ -4530,6 +4544,8 @@ test("sign-in pages and visible password/OTP prompts attach structured signIn gu
         assert.equal(signIn.state, state, `${type} on ${url}`)
         assert.equal(/close this context/u.test(signIn.keepWorking), state === "needs_live_browser")
         assert.match(`${signIn.note} ${signIn.keepWorking}`, /type nothing/iu)
+        // Everything only the person can give, and a page that keeps coming back, ends it.
+        if (state === "choose_account") for (const end of ["a password", "a code", "an approval on a phone", "a passkey", "consent", "a new account", "the same page comes back"]) assert.ok(signIn.keepWorking.includes(end), end)
         assert.deepEqual(vagueFailuresIn(signIn.note), [])
         assert.deepEqual(vagueFailuresIn(signIn.keepWorking), [])
       } finally { await adapter.close() }
