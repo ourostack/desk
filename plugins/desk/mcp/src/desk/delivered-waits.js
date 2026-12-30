@@ -41,8 +41,8 @@ function sentencesOf(body) {
     if (indent === undefined) [lead, nested] = [next, null]
     else {
       nested = next ?? nested
-      // The latest item that isn't inside another: what is indented as far as its words is still inside the list.
-      if (lead !== null && (lead.listed === false || indent <= lead.listed.indent)) lead.listed = { indent, inner }
+      // Where the words start in the latest item that isn't inside another: what is indented as far is still inside the list.
+      if (lead !== null && (lead.listed === false || indent < lead.listed)) lead.listed = inner
     }
     open = null
   }
@@ -52,7 +52,7 @@ function sentencesOf(body) {
     const [, fence] = line === "" ? (/^(\s*)(?:`{3}|~{3})/u.exec(raw[index]) ?? []) : []
     if (fence !== undefined) {
       close()
-      if (lead !== null && (lead.listed === false || fence.length < lead.listed.inner)) [lead, nested] = [null, null]
+      if (lead !== null && (lead.listed === false || fence.length < lead.listed)) [lead, nested] = [null, null]
     }
     const [, marks, name] = /^(#{1,6})\s+(.*)$/u.exec(line) ?? []
     const [, space, words] = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/u.exec(line) ?? []
