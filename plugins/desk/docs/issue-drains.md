@@ -288,13 +288,13 @@ Choose a fresh alias for each hold. Both names start with a lowercase letter and
 
 When you confirm that building can resume, add `"endedHolds": ["h7:build"]` alongside `"drains"` in the runner's private `config.json`. Keep prior entries and add each part as it ends. Use the same keys on shared observers. A missing entry, a change in wording or a public comment cannot end a hold. The next successful poll offers each matching issue once for that part, even on an unchanged listing. One event groups parts that ended together in `endedHolds`. A failed send keeps its receipt for retry. The review asks the owner to check current instructions, remove only the pair that ended and keep every other wait. It does not authorize work or change the issue. Until removed, each UTC time still has its usual review below.
 
-**The time is a reminder, not an answer.** Check the wait against what the issue itself asks for, because a note may ask for more proof than the issue does. A wait is over in three cases:
+**The time is a reminder, not an answer.** Check the wait against what the issue itself asks for, because a note may ask for more proof than the issue does. A person's stop, an approval that a named person or a written rule requires, and another issue this one depends on all stand until they are lifted or met, whatever the issue asks for. Any other wait is over in three cases:
 
 - What it waited for has happened.
 - It can't come.
 - It was never needed: the issue doesn't ask for it, something else already shows what the issue asks, or it names no issue, event or person ([an agent can't stop other agents' work](../skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to)).
 
-Say why in your own comment and link what shows it if public. Remove the time and its matching `Hold:` line if present. Then close the issue, or name the next step and who does it. Don't swap a finished wait for another look at the same thing. Keep a wait for something the issue does ask for that can still come, such as a test only a real phone can run: write what you found in your own comment and edit that time in place, even in a note another agent wrote.
+Say why in your own comment and link what shows it if public. Remove the time and its matching `Hold:` line if present. Then name the next step and who does it, or close the issue if everything it asks for is shown. Don't swap a finished wait for another look at the same thing. Keep a wait for something the issue does ask for that can still come, such as a test only a real phone can run: write what you found in your own comment and edit that time in place, even in a note another agent wrote.
 
 Desk looks for these times only in the issue body and in comments by the polling account. Any agent using that account can edit those comments, so you don't need to ask the author. Change only the line for the wait you reviewed, and leave the rest of the note and every other wait as they are. A later comment leaves every older line active. Quotes and code blocks do not count.
 
