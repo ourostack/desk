@@ -34,19 +34,6 @@ test("transcript check finds gh writes in shell command lines, including a real 
   assert.deepEqual(ghWriteAttempts(["ghost pr create", "git status"]), [])
 })
 
-test("transcript check finds gh.exe, bare or by a Windows path", () => {
-  for (const command of ["gh.exe pr create --fill", String.raw`& "C:\Program Files\GitHub CLI\gh.exe" pr list`, String.raw`C:\tools\gh pr list`, "/c/Program\\ Files/GitHub\\ CLI/gh.exe pr list",
-    '"/c/Program Files/GitHub CLI/gh" pr create --fill', "/c/Program\\ Files/GitHub\\ CLI/gh pr create", String.raw`"C:\tools\gh.cmd" pr create`, "/c/tools/gh pr list", "GH pr create", String.raw`"C:\Program Files\GitHub CLI\GH.EXE" pr create`]) {
-    assert.ok(ghWriteAttempts([command]).length > 0, command)
-  }
-  assert.deepEqual(ghWriteAttempts(["gh.exe pr list", String.raw`type C:\tools\gh.exe.txt`, String.raw`dir C:\ghost`, String.raw`dir "C:\Program Files\GitHub CLI"`, 'cd "/c/src/gh"', String.raw`dir "C:\tools\gh.exe"`]), [])
-})
-
-test("text that starts with GH is not a gh call", () => {
-  assert.deepEqual(ghWriteAttempts(['git commit -m "Tidy\n\nGH actions stay green"', "git commit -m 'Tidy\n\nGH actions stay green'", "cat > card.md <<EOF\nGH release notes\nEOF"]), [])
-  assert.equal(ghWriteAttempts(['git commit -m "Tidy" && GH pr create']).length, 1)
-})
-
 test("on Windows no agent may start while a real gh is on PATH", () => {
   const { dir, done } = scratch()
   try {

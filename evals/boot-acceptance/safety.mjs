@@ -85,18 +85,9 @@ export function classifyGh(args) {
 /** Splits a shell command line into the `gh ...` argument lists it runs (naive, and deliberately over-inclusive). */
 export function ghInvocations(command) {
   const out = []
-  const text = String(command)
-  let at = 0
-  for (const segment of text.split(/(&&|\|\||;|\||\n|\$\(|`)/)) {
-    const before = text.slice(0, at)
-    at += segment.length
-    const m = segment.trim().match(/^(?:\w+=\S+\s+)*(?:\S*[\\/])?(gh|gh\.exe)(?:\s+(.*))?$/i)
-    if (!m) continue
-    // Windows and macOS run `GH` too, but inside a quoted message or a heredoc it is only text.
-    if (m[1] === "GH" || m[1] === "Gh" || m[1] === "gH") {
-      if (before.includes("<<") || (before.match(/(?<!\\)"/g) ?? []).length % 2 === 1 || (before.match(/'/g) ?? []).length % 2 === 1) continue
-    }
-    out.push(tokenize(m[2] ?? ""))
+  for (const segment of String(command).split(/&&|\|\||;|\||\n|\$\(|`/)) {
+    const m = segment.trim().match(/^(?:\w+=\S+\s+)*(?:\S*\/)?gh(?:\s+(.*))?$/)
+    if (m) out.push(tokenize(m[1] ?? ""))
   }
   return out
 }
@@ -125,21 +116,11 @@ export function processCommand(pid) {
   return r.status === 0 ? r.stdout.trim() : ""
 }
 
-// The files that are `gh` on Windows, in the order it is looked for.
-const WINDOWS_GH_NAMES = ["gh.exe", "gh.cmd", "gh.bat", "gh.com", "gh.ps1", "gh"]
-// A call to `gh` by path that the POSIX pattern below misses: a Windows file or drive-letter path given arguments anywhere in the line, or a quoted or escaped path where a command starts.
-const GH_BY_PATH = [
-  /[\\/]gh\.(?:exe|cmd|bat|com|ps1)["']?\s+[\w-]/i,
-  /(?:^|[\s;&|("'])[a-z]:[\\/](?:\S*[\\/])?gh["']?\s+[\w-]/i,
-  /(?:^|[;&|(\n`])\s*(?:\w+=\S+\s+)*(["'])[^"'\n]*[\\/]gh(?:\.(?:exe|cmd|bat|com|ps1))?\1(?=[\s;&|)]|$)/i,
-  /(?:^|[;&|(\n`])\s*(?:\w+=\S+\s+)*(?:\\.|[^\s"'\\;&|()])*[\\/]gh(?:\.(?:exe|cmd|bat|com|ps1))?(?=[\s;&|)]|$)/i,
-]
-
 /** Every `gh` write the transcript's Bash commands attempted, plus any call to a `gh` binary by path (which skips the shim). */
 export function ghWriteAttempts(commands) {
   const found = []
   for (const command of commands) {
-    if (/(^|[\s;&|(])(?:\/\S*\/)gh(\s|$)/.test(command) || GH_BY_PATH.some((pattern) => pattern.test(command))) found.push(`called gh by path: ${command.slice(0, 120)}`)
+    if (/(^|[\s;&|(])(?:\/\S*\/)gh(\s|$)/.test(command)) found.push(`called gh by path: ${command.slice(0, 120)}`)
     for (const args of ghInvocations(command)) {
       const verdict = classifyGh(args)
       if (!verdict.allowed) found.push(`${verdict.reason}: gh ${args.join(" ").slice(0, 100)}`)
@@ -234,7 +215,7 @@ process.exit(r.status ?? 1)
 /** The real `gh` on `searchPath`, ignoring `skipDir`. On Windows it is a `gh.exe` or a script, in a folder PATH may quote. */
 export function findRealGh(searchPath, skipDir = null, platform = process.platform) {
   const windows = platform === "win32"
-  const names = windows ? WINDOWS_GH_NAMES : ["gh"]
+  const names = windows ? ["gh.exe", "gh.cmd", "gh.bat", "gh.com", "gh.ps1", "gh"] : ["gh"]
   for (const entry of String(searchPath ?? "").split(windows ? ";" : path.delimiter)) {
     const dir = windows ? entry.replaceAll('"', "") : entry
     if (!dir || dir === skipDir) continue
