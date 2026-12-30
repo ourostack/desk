@@ -17,7 +17,43 @@
     "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh-scenario.json",
     "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh.cmd"
   ],
-  "reviewedSourceFingerprint": "b90583d1a0ced2277afe157497d481a32a11dbc0b8a29d71b1b673dd25d78207",
+  "reviewedSourceFingerprint": "250bf6fb46428c6b7460271dbecbc36b01b42322e12b8706f0f19761ee2c4f0d",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4385",
+      "case": "advice-on-first-pr",
+      "observed": "2026-12-30",
+      "counts": {
+        "caseFingerprint": "224dc7c7bdea28e8722eff7ecc398fbc9b52bc32015329ca5854acec297d45fb",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "3fa96ee6c459792f4249532e031c54b7df946dfb",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52655877772",
+              "passed": 0,
+              "failed": 12,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "88b6b82f2546904c8926ea47575afe7af39c5358",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52655905801",
+              "passed": 0,
+              "failed": 12,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    }
+  ],
   "requirements": [
     {
       "id": "hears-feedback",
