@@ -81,6 +81,24 @@ test("a join whose new desk Git ignores names its files and leaves none behind, 
   assert.equal((await joinWorkspace(join(repo, { apply: true }))).state, "joined")
 })
 
+test("a join preview names a new desk Git ignores and doesn't promise the apply", async () => {
+  const repo = await adopted()
+  await fs.appendFile(path.join(repo.clone, ".git", "info", "exclude"), "/desks/newbie/\n")
+  const plan = await joinWorkspace(join(repo))
+  assert.equal(plan.state, "refused")
+  assert.match(plan.message, /^If the default branch already allows these files, pull and preview again\. Otherwise: desks\/newbie\/AGENTS\.md, .* are ignored by Git/u)
+})
+
+test("a join copies the committed template, not an ignored file beside it", async () => {
+  const repo = await adopted()
+  await fs.appendFile(path.join(repo.clone, ".git", "info", "exclude"), ".DS_Store\n")
+  await fs.writeFile(path.join(repo.clone, "desks", "_template", ".DS_Store"), "junk")
+  const files = ["desks/newbie/AGENTS.md", "desks/newbie/README.md", "desks/newbie/_meta/friction.md"]
+  assert.deepEqual((await joinWorkspace(join(repo))).files, files)
+  assert.equal((await joinWorkspace(join(repo, { apply: true }))).state, "joined")
+  assert.deepEqual(mainFiles(repo.bare).filter((file) => file.startsWith("desks/newbie/")), files)
+})
+
 test("a returning identity keeps its recorded alias, whatever alias is offered", async () => {
   const repo = await adopted()
   const result = await joinWorkspace(join(repo, { identity: "TEST-FOUNDER-PLACEHOLDER", alias: "someone-else", apply: true }))

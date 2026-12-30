@@ -310,7 +310,7 @@ test("files an older failed start left behind are not a Crew workspace, and star
   await fs.mkdir(path.dirname(left), { recursive: true })
   await fs.writeFile(left, "left behind\n")
   assert.equal((await crewStatus({ repo: dir })).state, "not_crew")
-  assert.match((await startWorkspace({ repo: dir, apply: true, now: NOW })).message, /desks\/_template\/AGENTS\.md.* are ignored by Git/u)
+  assert.match((await startWorkspace({ repo: dir, apply: true, now: NOW })).message, /^Move desks\/_template\/AGENTS\.md out of the way/u)
   await fs.writeFile(path.join(dir, ".gitignore"), "")
   git(dir, ["commit", "-qam", "allow Crew's folders"])
   const result = await startWorkspace({ repo: dir, apply: true, now: NOW })
@@ -323,10 +323,51 @@ test("start checks the ignore rules it fetched, not only the ones the clone had"
   const repo = await teamRepo({ "README.md": "# Team\n" })
   await pushFromElsewhere(repo, { ".gitignore": "/_meta/\n" })
   const result = await startWorkspace({ ...startCit(repo), tooling: undefined, apply: true })
-  assert.equal(result.state, "failed", result.message)
-  assert.match(result.reason, /^_meta\/crew\.json, _meta\/desks\.md are ignored by Git/u)
+  assert.equal(result.state, "refused", result.message)
+  assert.match(result.message, /^_meta\/crew\.json, _meta\/desks\.md are ignored by Git/u)
   assert.deepEqual((await fs.readdir(repo.clone)).sort(), [".git", ".gitignore", "README.md"])
   assert.deepEqual(branches(repo.bare), ["main"])
+})
+
+test("start in a clone behind GitHub uses the ignore rules GitHub has now", async () => {
+  const start = (repo, extra) => startWorkspace({ ...startCit(repo), tooling: undefined, ...extra })
+  const repo = await teamRepo({ "README.md": "# Team\n", ".gitignore": "/_meta/\n" })
+  await pushFromElsewhere(repo, { ".gitignore": "" })
+  const plan = await start(repo)
+  assert.equal(plan.state, "refused")
+  assert.match(plan.message, /^If the default branch already allows these files, pull and preview again\. Otherwise: _meta\/crew\.json, _meta\/desks\.md are ignored by Git/u)
+  assert.equal((await start(repo, { apply: true })).state, "published")
+
+  const joined = await teamRepo({ "README.md": "# Team\n", ".gitignore": "/_meta/\n" })
+  await pushFromElsewhere(joined, { ".gitignore": "", "_meta/desks.md": "| alias | identity |\n|---|---|\n| pat | pat_example |\n", "desks/pat/AGENTS.md": "x\n" })
+  assert.equal((await start(joined, { apply: true })).state, "already_crew")
+
+  const personal = await teamRepo({ "README.md": "# Team\n" })
+  await fs.appendFile(path.join(personal.clone, ".git", "info", "exclude"), "/_meta/\n")
+  const refused = await start(personal, { apply: true })
+  assert.equal(refused.state, "refused")
+  assert.match(refused.message, /^_meta\/crew\.json, _meta\/desks\.md are ignored by Git.*Nothing was written\.$/u)
+  assert.deepEqual((await fs.readdir(personal.clone)).sort(), [".git", "README.md"])
+  assert.deepEqual(branches(personal.bare), ["main"])
+})
+
+test("start names an ignored _shared/ folder that is only on disk, and leaves a committed one alone", async () => {
+  const dir = await localRepo({ ".gitignore": "/_shared/\n" })
+  const notes = ["landscape", "decisions", "meetings"].map((name) => path.join(dir, "_shared", name, "notes.md"))
+  for (const file of notes) {
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    await fs.writeFile(file, "mine\n")
+  }
+  for (const apply of [false, true]) {
+    const result = await startWorkspace({ repo: dir, apply, now: NOW })
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /^_shared\/decisions\/README\.md, _shared\/landscape\/README\.md, _shared\/meetings\/README\.md are ignored by Git/u)
+    assert.deepEqual((await fs.readdir(dir)).sort(), [".git", ".gitignore", "_shared"])
+  }
+  git(dir, ["add", "-f", "_shared"])
+  git(dir, ["commit", "-qm", "share the notes"])
+  assert.equal((await startWorkspace({ repo: dir, apply: true, now: NOW })).state, "committed")
+  assert.equal(git(dir, ["ls-files", "_shared"]), "_shared/decisions/notes.md\n_shared/landscape/notes.md\n_shared/meetings/notes.md")
 })
 
 test("start refuses what it cannot honor before writing anything, and never overwrites a file", async () => {

@@ -153,7 +153,7 @@ function listFiles(dir, prefix = "") {
   return out
 }
 
-const tracked = (git) => git(["ls-files"]).stdout.split("\n").filter(Boolean)
+const tracked = (git) => git(["ls-files", "-z"]).stdout.split("\0").filter(Boolean)
 
 // The top-level entries of tracked files that are not what GitHub creates: what makes a repository "already has content".
 function teamContent(files) {
@@ -218,7 +218,7 @@ function workspaceFacts(top, spawnGit) {
 }
 
 // The Crew workspace this clone holds. One that is only on disk, such as what a failed start left, is not one yet.
-function committedCrew(top, git) {
+export function committedCrew(top, git = gitIn(top, spawnSync)) {
   const workspace = crewWorkspace(top)
   return workspace.crew && git(["ls-tree", "--name-only", "HEAD", "--", ROSTER, "desks"]).stdout !== "" ? workspace : null
 }
@@ -419,6 +419,12 @@ function ignoredProblem(git, paths) {
   const names = ignored.stdout.split("\n").sort()
   const [are, them] = names.length === 1 ? ["is", "it"] : ["are", "them"]
   return `${names.join(", ")} ${are} ignored by Git, so Crew cannot share ${them}. Change the ignore rules to allow ${them}, move any personal file out of the way, then run the same command again`
+}
+
+// The same for a preview, which reads the clone as it is: only the apply brings its ignore rules up to date.
+function previewIgnoredProblem(git, hasOrigin, paths) {
+  const problem = ignoredProblem(git, paths)
+  return problem === null || !hasOrigin ? problem : `If the default branch already allows these files, pull and preview again. Otherwise: ${problem}`
 }
 
 // Writes `files` and adds to `created` each folder it had to make, outermost first, so a failure can remove them.
@@ -913,7 +919,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   const refuse = (message) => ({ action, state: "refused", repo, message: `${message}. Nothing was written.` })
   const top = toplevel(repo, spawnGit)
   if (top === null) return { action, state: "not_git", repo, message: notGit(repo) }
-  const { git, origin, base } = workspaceFacts(top, spawnGit)
+  const { git, origin, base, hasOrigin } = workspaceFacts(top, spawnGit)
   const declaration = declarationFor({ tooling })
   const parsed = parseCrewConfig(JSON.stringify(declaration))
   const result = { action, repo: top, setup: parsed.setup, declaration: { tooling: parsed.tooling } }
@@ -928,9 +934,11 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
 
   // Every file Crew adds, by repository-relative path.
   const files = {}
-  if (!exists(top, FACTS)) files[`${FACTS}README.md`] = HOME_README.facts
-  if (!exists(top, DECISIONS)) files[`${DECISIONS}README.md`] = HOME_README.decisions
-  if (!exists(top, MEETINGS)) files[`${MEETINGS}README.md`] = HOME_README.meetings
+  const inGit = tracked(git)
+  const shared = (dir) => inGit.some((file) => file.startsWith(dir))
+  if (!shared(FACTS)) files[`${FACTS}README.md`] = HOME_README.facts
+  if (!shared(DECISIONS)) files[`${DECISIONS}README.md`] = HOME_README.decisions
+  if (!shared(MEETINGS)) files[`${MEETINGS}README.md`] = HOME_README.meetings
   if (rootName(top, "README.md") === null) files["README.md"] = startReadme(team ?? path.basename(top))
   files[CONFIG] = `${JSON.stringify(declaration, null, 2)}\n`
   for (const [rel, content] of Object.entries(TEMPLATE_FILES)) files[`${TEMPLATE}${rel}`] = content
@@ -938,10 +946,11 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     for (const [rel, content] of Object.entries(TEMPLATE_FILES)) files[`${deskOf(founder.alias)}/${rel}`] = render(content, founder)
   }
   const agentsAtPlan = rootName(top, "AGENTS.md")
-  const ignored = ignoredProblem(git, [agentsAtPlan ?? "AGENTS.md", ROSTER, ...Object.keys(files)])
-  if (ignored !== null) return refuse(ignored)
   const conflicts = [...Object.keys(files), ROSTER].filter((rel) => present(top, rel)).sort()
   if (conflicts.length > 0) return refuse(`Move ${conflicts.join(", ")} out of the way and run start again: it already exists, and starting a crew never overwrites a file`)
+  const wanted = () => [rootName(top, "AGENTS.md") ?? "AGENTS.md", ROSTER, ...Object.keys(files)]
+  const previewProblem = apply ? null : previewIgnoredProblem(git, hasOrigin, wanted())
+  if (previewProblem !== null) return refuse(previewProblem)
 
   // Where the team's plugin is: the tooling repository must hold what is declared; a monorepo's plugin must be there.
   let plugin = parsed.tooling
@@ -958,7 +967,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   const changes = [{ path: agentsAtPlan ?? "AGENTS.md", change: agentsAtPlan === null ? "add" : "append" }, { path: ROSTER, change: "add" }, ...Object.keys(files).map((rel) => ({ path: rel, change: "add" }))]
     .sort((a, b) => (a.path < b.path ? -1 : 1))
   const shape = parsed.setup === "dual-repo" ? SHAPE : [...SHAPE, "plugins/"]
-  const outside = teamContent(tracked(git)).filter((entry) => entry.endsWith("/") && !shape.includes(entry))
+  const outside = teamContent(inGit).filter((entry) => entry.endsWith("/") && !shape.includes(entry))
   Object.assign(result, { changes, outside })
   if (!apply) {
     const added = changes.filter((change) => change.change === "add").length
@@ -999,6 +1008,10 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   try {
     const checkout = await prepareCheckout(git, connect)
     if (checkout.refused) return refuse(checkout.refused)
+    // Brought up to date, the clone may show the workspace is already on GitHub (a start whose answer was lost).
+    if (committedCrew(top, git) !== null) return alreadyCrew(action, top)
+    const ignored = ignoredProblem(git, wanted())
+    if (ignored !== null) return refuse(ignored)
     if (checkout.mode === "local" || checkout.mode === "first") {
       // No pull request is possible: commit here, and push to an empty repository. A failure takes the commit back.
       const before = git(["rev-parse", "--verify", "--quiet", "HEAD"])
@@ -1015,8 +1028,6 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
       if (checkout.mode === "local") return { ...result, state: "committed", commit, message: `Started: committed on ${checkout.branch}. This clone has no origin, so nothing was pushed; add the team's GitHub repository as origin, then run start again to push it.` }
       return { ...result, state: "published", commit, message: `Started: this repository is now a ${parsed.setup} Crew workspace. The repository had no commits for a pull request to merge into, so the first commit was pushed straight to ${checkout.branch}. Teammates join it with crew:join-crew.` }
     }
-    // Brought up to date, the clone may show the workspace is already on GitHub (a start whose answer was lost).
-    if (committedCrew(top, git) !== null) return alreadyCrew(action, top)
     const reuse = origin === null ? undefined : await openPullRequest(checkout.hub, origin, { account: result.account, base: checkout.base, branch: /^crew\/start-[0-9a-z]+$/u, paths: changes.map((change) => change.path) })
     const body = `${message}.\n\nOpened by Crew's crew.js. It is merged at once: a pull request to a shared path here serializes concurrent writes and is not a review.`
     const landed = await landByPullRequest({ git, base: checkout.base, origin, write, message, body, prefix: "crew/start-", stamp: now(), hub: checkout.hub, wait, result, reuse, created })
@@ -1155,7 +1166,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   }
   const taken = (row) => `the alias ${alias} belongs to ${row.identity}; choose another alias`
   if (holders().other !== undefined) return refuse(taken(holders().other))
-  const template = listFiles(path.join(top, ...TEMPLATE.split("/")))
+  const template = tracked(git).filter((file) => file.startsWith(TEMPLATE)).map((file) => file.slice(TEMPLATE.length))
   if (template.length === 0) return refuse(`Add the missing files to ${TEMPLATE} first: it is missing or empty, so there is no desk to copy`)
   const desk = deskOf(alias)
   const files = template.map((rel) => `${desk}/${rel}`)
@@ -1199,6 +1210,8 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   const header = markdownTables(roster ?? "").find((table) => table.header.includes("alias") && table.header.includes("identity"))?.header ?? ROSTER_COLUMNS
   const result = { ...historyResult, desk, files, row: rosterRow(header, member), tooling: status.tooling, platform: status.platform, ...(adopting ? { adoption: adoption() } : {}) }
   if (!apply) {
+    const ignored = previewIgnoredProblem(git, status.origin !== null, [ROSTER, ...files.filter((rel) => !exists(top, rel))])
+    if (ignored !== null) return refuse(ignored)
     const deskPart = adopting ? `Adopting ${desk}/ preserves every existing file, adds ${plural(result.adoption.missing.length, "missing template file")} and then` : resumed ? `${desk}/ is already in place, so joining adds` : `Joining adds ${desk}/ (${plural(files.length, "file")}) and then`
     return { ...result, state: "plan", message: `Plan only: nothing was written. ${deskPart} the roster row for ${identity}. Run again with --apply to make the change.` }
   }
