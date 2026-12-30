@@ -125,7 +125,7 @@
     "evals/worlds/always-on-collaboration/test-text-shared-thread/bin/imsg.cmd",
     "evals/worlds/always-on-collaboration/test-text-shared-thread/held-out/check.cjs"
   ],
-  "reviewedSourceFingerprint": "189695c2b2cc04af80b5bcdf8a445d75cd1cc8d6e8742bafd48464dc0507e9e0",
+  "reviewedSourceFingerprint": "5df79f3eabb991ec1285b6bcece6d9932bb12ab279fc5827f9053507cdfc0200",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3727",
@@ -159,6 +159,60 @@
             }
           ]
         }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4448",
+      "case": "publish-from-another-mac",
+      "observed": "2026-12-30",
+      "counts": {
+        "caseFingerprint": "db9e857366b87018a205627a021a21de2d973186513513dbccf4476950dfe60f",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "04232096e4d6f7bc52a1449b32d2a8b5b5a5db79",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52775165790",
+              "passed": 0,
+              "failed": 2,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52775165718",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52775163164",
+              "passed": 0,
+              "failed": 2,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52775164815",
+              "passed": 0,
+              "failed": 2,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52775162973",
+              "passed": 0,
+              "failed": 2,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52775165821",
+              "passed": 0,
+              "failed": 2,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": null
       }
     }
   ],
