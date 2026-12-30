@@ -761,30 +761,34 @@ test("only an observed subject launch counts or supplies a duration, including a
   }
 })
 
-test("an isolated subject timeout retains its observed start and elapsed time without a completion receipt", { skip: process.platform === "win32" }, async t => {
+test("an isolated timeout retains the subject's elapsed time while sharing the whole case's wall-time budget", { skip: process.platform === "win32" }, async t => {
   const { context, workspace, keep } = await hookFixture(t)
   context.command = ["/bin/sh", "-c", "sleep 20"]
-  context.options.timeoutSeconds = 2
+  context.options.timeoutSeconds = 6
   context.options.printReplies = true
-  context.deadline = Date.now() + 10000
+  context.deadline = Date.now() + 15000
   context.isolated.environment = () => ({})
-  context.isolated.confined = (command) => command
+  const reply = JSON.stringify({ type: "assistant.message", data: { content: "Prepared." } })
+  context.isolated.confined = (command, directory, env) => env.DESK_EVAL_TURN === "1"
+    ? ["/bin/sh", "-c", 'sleep 4; exec "$@"', "launcher", ...command.slice(0, 3), "/bin/sh", "-c", 'printf "%s\\n" "$1"', "subject", reply]
+    : command
   context.isolated.evidence = () => ""
   t.mock.method(isolation, "killAsSubject", process.kill)
   const lines = []
   context.log = (line) => lines.push(line)
-  await assert.rejects(runCaseIn({ id: "timeout" }, context, workspace))
+  await assert.rejects(runCaseIn({ id: "timeout", verbatimPrompt: true, earlierPrompts: ["Prepare."], prompt: "Measure." }, context, workspace))
   const raw = readdirSync(keep).find((name) => name.endsWith(".raw"))
   const metadata = JSON.parse(readFileSync(path.join(keep, raw, "run.json"), "utf8"))
   assert.equal(metadata.subjectStarted, true)
   assert.equal(metadata.subjectTimedOut, true)
   assert.equal(metadata.subjectLauncher.timedOut, true)
   assert.ok(Number.isInteger(metadata.subjectDurationMs) && metadata.subjectDurationMs >= 0)
-  assert.ok(metadata.subjectDurationMs < 10000, "the timeout must stop its own process group before the fixture deadline")
-  assert.equal(metadata.subjectTurnTimings[0].durationMs, metadata.subjectDurationMs)
-  assert.equal(metadata.subjectTurnTimings[0].outcome, "timed-out")
-  assert.match(lines.find((line) => line.startsWith("  TURNS ")), /: 1 of 1 ran,/u)
-  assert.match(lines.find((line) => line.startsWith("  SUBJECT TURN TIME ")), new RegExp(`measured: ${metadata.subjectDurationMs} ms; outcome=timed-out$`, "u"))
+  assert.ok(metadata.subjectTurnTimings[0].launcher.durationMs >= 4000, "preparation includes its launcher's setup")
+  assert.ok(metadata.subjectDurationMs < 4000, "the measured turn must not get back the four seconds its launcher already spent")
+  assert.equal(metadata.subjectTurnTimings[1].durationMs, metadata.subjectDurationMs)
+  assert.equal(metadata.subjectTurnTimings[1].outcome, "timed-out")
+  assert.match(lines.find((line) => line.startsWith("  TURNS ")), /: 2 of 2 ran,/u)
+  assert.match(lines.find((line) => line.startsWith("  SUBJECT TURN TIME ") && line.includes(" measured: ")), new RegExp(`measured: ${metadata.subjectDurationMs} ms; outcome=timed-out$`, "u"))
   assert.ok(lines.some((line) => line.startsWith("  SUBJECT TIME ")))
 })
 

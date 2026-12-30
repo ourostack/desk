@@ -2451,7 +2451,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     if (turns.length > 1 && subjectRun.started) context.log(`  ${context.suiteId}/${testCase.id}: turn ${index + 1} of ${turns.length} took ${(subjectRun.durationMs / 1000).toFixed(1)}s`);
     if (reply === null) break;
     // The turns share the case's one limit.
-    left = Math.max(1, left - subjectRun.durationMs / 1000);
+    left = Math.max(1, left - (subjectRun.launcher?.durationMs ?? subjectRun.durationMs) / 1000);
   }
   const livePageRecord = livePage === null ? null : await livePage.finish(finalReply(subjectRun, testCase));
   const attemptId = retainAttempt(context, testCase, startedAt, subjectRun, workspace, authority, earlierRuns);
