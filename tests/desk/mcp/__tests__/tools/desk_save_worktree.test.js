@@ -1053,11 +1053,12 @@ test("the steps for a name that became a folder keep the other files of the save
 
 test("the steps leave a desk with a content policy able to save", posix, async () => {
   const policy = { schema_version: 1, mode: "declared-purpose", repository: "sample/context", context_purposes: ["coordination"], product_purposes: ["product-tool"] }
-  const { worktree, write, show, pushLatest } = await remoteFixture({ "a.md": "a\n", "b.md": "b\n", ".desk/content-home.json": JSON.stringify(policy) })
+  const { root, worktree, write, show } = await remoteFixture({ "a.md": "a\n", "b.md": "b\n", ".desk/content-home.json": JSON.stringify(policy) })
   const save = (name) => desk_save({ deskRoot: worktree, input: { paths: [name], message: "Save notes", content_home: { purpose: "coordination", lifecycle: "current" } }, schedulePush() {} })
   await write("b.md", "mine\n")
   assert.equal((await save("b.md")).status, "committed")
-  await pushLatest(async (theirs) => { await theirs("a.md", "theirs\n"); await theirs("b.md", "theirs\n") })
+  git(root, ["pull", "-q", "origin", "main"])
+  await push(root, async (theirs) => { await theirs("a.md", "theirs\n"); await theirs("b.md", "theirs\n") })
   await write("a.md", "mine\n")
   follow(refused(await save("a.md"), "a.md"))
   for (const name of ["a.md", "n.md"]) {
@@ -1066,7 +1067,9 @@ test("the steps leave a desk with a content policy able to save", posix, async (
     assert.equal(answer.status, "committed", JSON.stringify(answer))
     assert.equal(show(name), "theirs\nmine")
   }
-  git(worktree, ["commit", "-q", "--allow-empty", "-m", "By hand"])
+  await write("hand.md", "unpublished\n")
+  git(worktree, ["add", "hand.md"])
+  git(worktree, ["commit", "-qm", "By hand"])
   await write("a.md", "again\n")
   await assert.rejects(save("a.md"), /content_home_unpublished_base/u)
 })
