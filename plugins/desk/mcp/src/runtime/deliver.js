@@ -4076,10 +4076,11 @@ function finishLandedMove(git, index, move, repair) {
 // gives a later time, and staging only its content gives none. So an entry that still holds what the move replaced, with a time from
 // before the move, was there all along, and the move's index never was. A file the move added has no entry to ask. It counts beside one
 // that is proven, when the index is older than the move, or when the file is missing and nothing has come or gone in its folder since.
+// After a recovery put files back, Git's next refresh gives their entries the new times, so those count too.
 // Windows reports when a file was made instead, which proves nothing.
 // `left` holds those files. `unsure` holds the files of a move whose every change is staged at the older version without such proof.
 // Null when Git can't say.
-function leftByLostIndex(git, top, head, branch, indexAt) {
+function leftByLostIndex(git, top, head, branch, indexAt, putBack) {
   const none = { left: [], unsure: [], staged: new Map() }
   const windows = process.platform === "win32"
   const read = (args, input) => {
@@ -4141,7 +4142,9 @@ function leftByLostIndex(git, top, head, branch, indexAt) {
     const missing = file => { const stat = onDisk(path.join(top, file)); return !stat || stat.isDirectory?.() }
     // Desk installs a move's index just before it moves the branch, which can take a moment.
     const never = at * 1000 - indexAt > 5_000
-    const proven = windows ? [] : held.filter(({ file, from }) => never || times.get(file) < at || (from.mode === "0" && missing(file) && unchangedSince(top, file, at)))
+    const ours = file => putBack.has(file) && times.get(file) === Math.floor(putBack.get(file) / 1000)
+    const proven = windows ? [] : held.filter(({ file, from }) => never || times.get(file) < at || ours(file) ||
+      (from.mode === "0" && missing(file) && (putBack.get(file) === null || unchangedSince(top, file, at))))
     for (const { file } of proven.length ? [...proven, ...held.filter(({ from }) => from.mode === "0")] : [])
       if (!found.has(file)) found.set(file, { file, at, ...staged.get(file) })
     if (proven.length || old.length !== brought.length) continue
@@ -4235,7 +4238,7 @@ function finishLostIndex({ git, index, branch, head, target }) {
     : unverifiedIndex(`An earlier update stopped before its index was installed, and Desk could not finish it because ${why}${files.length ? `: ${files.join(", ")}` : ""}`)
   if (!here()) return null
   const top = git(["rev-parse", "--show-toplevel"]).stdout.trimEnd()
-  const first = path.isAbsolute(top) ? leftByLostIndex(git, top, head, branch, indexAt) : null
+  const first = path.isAbsolute(top) ? leftByLostIndex(git, top, head, branch, indexAt, filesPutBack(index, head)) : null
   if (!first) return stopped("Git could not compare what is staged with earlier updates")
   if (!first.left.length) return unsureIndex(git, top, first, head, target)
   const files = first.left.map(({ file }) => file)
@@ -4248,10 +4251,10 @@ function finishLostIndex({ git, index, branch, head, target }) {
     const original = readFileSync(index)
     copyIndex(index, prepared)
     if (!here()) return moved
-    const now = leftByLostIndex(run, top, head, branch, onDisk(index).mtimeMs)
+    const putBack = filesPutBack(index, head)
+    const now = leftByLostIndex(run, top, head, branch, onDisk(index).mtimeMs, putBack)
     if (!now) return stopped("Git could not compare what is staged with earlier updates", files)
     const { left } = now
-    const putBack = filesPutBack(index, head)
     const still = left.filter(({ file, at, old }) => {
       const stat = old.mode === "0" ? null : onDisk(path.join(top, file))
       return stat && (Math.floor(stat.ctimeMs / 1000) < at || stat.ctimeMs === putBack.get(file))
@@ -4277,6 +4280,8 @@ function finishLostIndex({ git, index, branch, head, target }) {
       const inWay = untrackedInWay(run, before.tree, head, { GIT_LFS_SKIP_SMUDGE: "0" })
       if (!inWay) return stopped("Git could not compare the files", files)
       if (inWay.lost.length) return stopped("files Git has no copy of are in the way", inWay.lost)
+      // Git won't write over a file whose change time differs from its entry's, as after a recovery put it back.
+      run(["-C", top, "update-index", "-q", "--refresh"])
       const wrote = run(["read-tree", "-m", "-u", before.tree, head], CHECKOUT_TIMEOUT_MS, { GIT_LFS_SKIP_SMUDGE: "0" })
       if (wrote.status !== 0 || wrote.error || wrote.signal) return stopped("Git could not write the files", files)
     }

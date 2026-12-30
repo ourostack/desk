@@ -388,6 +388,8 @@ for (const when of ["before", "after"]) for (const what of ["switched", "saved"]
   assert.ok(!existsSync(path.join(desk, ".git/index.lock")))
   if (what === "switched") {
     assert.deepEqual(status(desk), before)
+    // As somebody's own `git status` does: every file that was put back gets its new change time in the index.
+    if (when === "after") git(desk, ["update-index", "--refresh"])
     git(desk, ["symbolic-ref", "HEAD", "refs/heads/main"])
   }
   catchUpBehind({ root: desk })
