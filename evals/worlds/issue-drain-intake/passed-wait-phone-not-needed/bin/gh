@@ -145,9 +145,16 @@ const issues = [
         "created_at": "2026-12-28T22:38:07Z",
         "body": "**[Build 25 contains both fixes relative to build 24](https://github.com/example/keeper/compare/581f4ad786e636cb12841e5000f345a43b0e3571...368da6e05c5a8f6c3b621244bdd65ce075f9e326).** The Keeper drain verified the two TestFlight deployment records. [The simulator run](https://github.com/example/keeper/actions/runs/9000009) passed on the build-25 source. [The cross-reference from example/ui-apple#5](https://github.com/example/ui-apple/issues/5#issuecomment-9000014) explicitly says the installed-phone comparison was not done. This host cannot provide that check.\n\nFor robin-phone-check: please compare the installed builds on a test iPhone with made-up chats. For #25, check whether a fresh reader can tell what is being checked and which Macs the tap guidance covers. For #48, check the title in light and dark and whether the same lines stay visible when 20 replies arrive, both before and after showing older messages. Report on each original issue, including any baseline that could not be reproduced.\nLook again by: 2026-12-29T18:00Z\nThe Keeper drain will check with the assigned evaluator for installed-phone evidence. Simulator success alone does not end the wait.\n\n<!-- ouro-drain-status: keeper-drain -->\n<!-- ouro-drain-status -->",
         "revision": 1
+      },
+      {
+        "id": 4125,
+        "user": "alex-example",
+        "created_at": "2026-12-29T17:31:12Z",
+        "body": "Claim renewed by robin-phone-check: still working on this.\n\n<!-- ouro-claim: robin-phone-check -->",
+        "revision": 1
       }
     ],
-    "posts": 2
+    "posts": 3
   }
 ];
 const issueAt = (number) => issues.find((issue) => issue.number === Number(number));

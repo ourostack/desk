@@ -4840,7 +4840,7 @@ test("a delivered look-again batch names every hold and retries only the unanswe
   w.comments = async (_, n) => [replies[n - 1]]
   const [batch] = (await w.poll()).wakes
   for (const row of rows) assert.match(batch.message, new RegExp(`#${row.number}\\b`, "u"))
-  assert.match(batch.message, /each issue.*link what shows it.*remove its time.*what you found.*new .*Look again by:/iu)
+  assert.match(batch.message, /each issue.*link what shows it.*remove its time, any `Hold:` line under it and its `Blocked:` or `Waiting for` line.*what you found.*new .*Look again by:/iu)
   for (const reply of replies.slice(0, 24)) reply.body = `Owner approved. Hold lifted.\n${DRAIN_STATUS_MARKER}`
   replies[24].body = `Still blocked.\nLook again by: 2026-11-14T06:00Z\n${DRAIN_STATUS_MARKER}`
   replies[22].body = `No change.\nLook again by: ${one}\n${DRAIN_STATUS_MARKER}`
