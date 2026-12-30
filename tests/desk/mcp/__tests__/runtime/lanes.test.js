@@ -499,16 +499,35 @@ test("whole Linux process lists retain a persistent lane worker, including acros
   assert.match(hold[0].why, /another process works in it or has a file open there \(pid 90000 node\)/u)
 })
 
-test("whole Linux lists let a finished idle lane end, and a process that exited during ps does not stop the plan", async () => {
-  let inventories = 0
+test("whole Linux lists let a finished idle lane end", async () => {
   const list = () => listLaneProcesses({
     platform: "linux", uid: 501, self: 99,
     run: async () => ({ ok: true, stdout: "1 0 501 1 init\n10 1 501 1 claude", stderr: "" }),
-    readDir: async (dir) => dir === "/proc" ? (++inventories % 2 ? ["1", "10", "50"] : ["1", "10"]) : [],
+    readDir: async (dir) => dir === "/proc" ? ["1", "10"] : [],
     readLink: async (file) => file === "/proc/10/cwd" ? WT : "/",
   })
   const steady = await steadyProcesses(list, async () => {})
   assert.equal((await planLanes({ ...steady, ...fakes(), cards: [DONE] })).end.length, 1)
+})
+
+test("a Linux process appearing during the read makes the plan wait", async () => {
+  await assert.rejects(listLaneProcesses({
+    platform: "linux", uid: 501,
+    run: async () => ({ ok: true, stdout: "1 0 501 1 init\n10 1 501 1 claude", stderr: "" }),
+    readDir: async () => ["1", "10", "51"],
+  }), /no lane was judged/u)
+})
+
+test("Linux refuses an unreadable process inventory but preserves an outright ps failure", async () => {
+  const readDir = async () => { throw error("EACCES") }
+  await assert.rejects(listLaneProcesses({
+    platform: "linux", readDir,
+    run: async () => ({ ok: true, stdout: "1 0 501 1 init", stderr: "" }),
+  }), /no lane was judged/u)
+  await assert.rejects(listLaneProcesses({
+    platform: "linux", readDir,
+    run: async () => ({ ok: false, stdout: "", stderr: "ps missing" }),
+  }), /ps refused to list this host's processes and said ps missing/u)
 })
 
 test("lanes plan reports an unverifiable Linux process list without printing a plan", async () => {
