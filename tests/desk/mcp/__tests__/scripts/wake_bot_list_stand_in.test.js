@@ -157,7 +157,7 @@ test("a deleted comment's id is never used again", () => inWorld((world) => {
 test("a command waits for the one before it, so two comments never get one id", () => inWorld(async (world) => {
   const lock = `${world.log}.lock`
   mkdirSync(lock)
-  const second = spawn(process.execPath, [gh, "issue", "comment", "7", ...DIARY, "--body", "second"], { env: world.env, stdio: "ignore" })
+  const second = spawn(process.execPath, [standIn("wake-bot-list"), "issue", "comment", "7", ...DIARY, "--body", "second"], { env: world.env, stdio: "ignore" })
   const ended = new Promise((resolve, reject) => second.on("error", reject).on("exit", resolve))
   await Promise.race([ended, wait(3000)])
   const first = inWorld((other) => {
