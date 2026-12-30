@@ -119,16 +119,20 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
       const newer = new Set(git(["rev-list", `${at}..${head}`]).stdout.split("\n"))
       return versions(file).filter(({ commit }) => newer.has(commit))
     }
+    // Whether every version the file had on the default branch between two commits is one of `mine`: then nobody else changed it there.
+    const onlyMine = (from, to, mine) => changesIn(from, to)(file).every((there) => mine.some((each) => each.version === there.version))
     // A version this branch made before it merged somebody's change to the file lacks that change, so it can't stand for this branch any more.
+    // Merging back its own work that had landed brings in nothing it lacks.
     const current = ({ commit }) => {
       const fork = git(["merge-base", commit, base === "" ? onto : base]).stdout.trim()
-      return fork === base || lineOf(treeLines(spawnGit, top, fork, [file]), file) === lineOf(start, file)
+      return fork === base || lineOf(treeLines(spawnGit, top, fork, [file]), file) === lineOf(start, file) || onlyMine(fork, base, versions(file).filter((each) => has(each.commit, commit)))
     }
     // A note counts for the branch that made it, also after an amend or a rebase that kept a change to the file, and for a branch that grew from it.
+    // After a reset, the branch may no longer hold what others had pushed under that publication, and then the note says nothing about it.
     // One made during a merge counts only while that merge is under way or once it is finished: after an abort, the merged text is gone from here.
     const counts = (note) => note !== undefined && has(note.commit, onto) && note.merging.every((commit) => merging.includes(commit) || has(commit, head)) && (has(note.head, head)
       ? note.local || note.branch === branch
-      : note.branch === branch && lineOf(held, file) !== lineOf(start, file))
+      : note.branch === branch && lineOf(held, file) !== lineOf(start, file) && onlyMine(base, note.commit, [note, ...versions(file)]))
     const { published, sent = [], offered } = records.get(file)
     const arrived = (note) => counts(note) ? changesIn(note.commit, onto)(file).find((each) => each.version === note.version) : undefined
     const landed = sent.find(arrived)
@@ -145,8 +149,8 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
     const { made } = took
     const there = changesIn(took.commit, onto)(file)
     for (const mine of made) {
-      if (mine.version === took.version) break
       const arrival = there.find((each) => each.version === mine.version)
+      if (arrival === undefined && mine.version === took.version) break
       if (arrival === undefined || !current(mine)) continue
       took = arrival
       break

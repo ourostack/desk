@@ -1275,6 +1275,72 @@ for (const then of ["", "a push that changes it", "a push that undoes it"]) test
   assert.equal(show("a.md"), last ? last.trim() : "three")
 })
 
+for (const restored of [false, true]) test(`a change this branch landed and then reverted ${restored ? "stays once somebody restored it" : "doesn't stop its next save"}`, async () => {
+  const { root, worktree, write, show, save } = await diverged({ "a.md": "a\n" })
+  for (const text of ["a\nfeature\n", "a\n"]) {
+    await write("a.md", text)
+    git(worktree, ["commit", "-qam", "Mine"])
+    await push(root, (theirs) => theirs("a.md", text))
+  }
+  if (restored) await push(root, (theirs) => theirs("a.md", "a\nfeature\n"))
+  await write("a.md", "a\nmore\n")
+  const answer = await save(["a.md"])
+  if (restored) refused(answer, "a.md")
+  else assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show("a.md"), restored ? "a\nfeature" : "a\nmore")
+})
+
+for (const how of ["the steps of a refused save", "a merge"]) for (const then of ["is reset to before it", "is reset to before it and goes on", "amends its save"]) test(`what this branch took in by ${how} stands when the branch ${then}`, posix, async () => {
+  const { worktree, write, show, save, pushLatest } = await diverged({ "a.md": "a\n" })
+  await write("a.md", "mine\n")
+  git(worktree, ["commit", "-qam", "Mine"])
+  const mine = git(worktree, ["rev-parse", "HEAD"])
+  await pushLatest((theirs) => theirs("a.md", "theirs\n"))
+  if (how === "a merge") {
+    git(worktree, ["fetch", "-q", "origin"])
+    git(worktree, ["merge", "-q", "-X", "theirs", "-m", "Merge", "origin/main"])
+  } else {
+    await write("a.md", "mine\nmore\n")
+    follow(refused(await save(["a.md"]), "a.md"))
+  }
+  await write("a.md", "theirs\nmine\n")
+  assert.equal((await save(["a.md"])).status, "committed")
+  const amended = then === "amends its save"
+  if (amended) {
+    await write("a.md", "theirs\nmine\namended\n")
+    git(worktree, ["commit", "-qa", "--amend", "-m", "Amended"])
+  } else git(worktree, ["reset", "-q", "--hard", mine])
+  if (then.endsWith("goes on")) {
+    await write("a.md", "mine\nagain\n")
+    git(worktree, ["commit", "-qam", "Again"])
+  }
+  const next = amended ? "theirs\nmine\namended\nmore\n" : "mine\nmore\n"
+  await write("a.md", next)
+  const answer = await save(["a.md"])
+  if (amended) assert.equal(answer.status, "committed", JSON.stringify(answer))
+  else refused(answer, "a.md")
+  assert.equal(show("a.md"), amended ? next.trim() : "theirs\nmine")
+})
+
+for (const between of [false, true]) test(`stacked pull requests of this branch that land one by one, with a merge of main between them, ${between ? "don't hide what somebody pushed between them" : "don't stop a save"}`, async () => {
+  const lines = (...changed) => ["one", "x", "x", "x", "two", "x", "x", "x", "three"].map((line) => `${line}${changed.includes(line) ? " changed" : ""}\n`).join("")
+  const { root, worktree, write, show, save } = await diverged({ "a.md": lines() })
+  for (const changed of [["one"], ["one", "two"], ["one", "two", "three"]]) {
+    await write("a.md", lines(...changed))
+    git(worktree, ["commit", "-qam", changed.at(-1)])
+  }
+  await push(root, (theirs) => theirs("a.md", lines("one")))
+  if (between) await push(root, (theirs) => theirs("a.md", `${lines("one")}theirs\n`))
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["merge", "-q", ...(between ? ["-X", "theirs"] : []), "-m", "Merge", "origin/main"])
+  await push(root, (theirs) => theirs("a.md", lines("one", "two")))
+  await write("a.md", `${lines("one", "two", "three")}more\n`)
+  const answer = await save(["a.md"])
+  if (between) refused(answer, "a.md")
+  else assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show("a.md"), between ? lines("one", "two").trim() : `${lines("one", "two", "three")}more`)
+})
+
 test("a save that finds no history of what was pushed publishes nothing", async () => {
   const { root, write, show, save } = await diverged({ "a.md": "a\n" })
   await push(root, (theirs) => theirs("a.md", "theirs\n"))
