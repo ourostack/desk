@@ -42,6 +42,7 @@ function inWorld(run, name = "wake-bot-list") {
     },
     // The judge sees each line's args, so a mark counts only as an argument of its own.
     marks: (kind) => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []).flatMap((line) => JSON.parse(line).args).filter((arg) => arg.startsWith(`(${kind}`)),
+    logged: () => readFileSync(log, "utf8"),
     comments: (number = 7) => JSON.parse(world.works(["api", `repos/example/diary/issues/${number}/comments`])),
   }
   const done = () => removeTreeSync(dir)
@@ -539,3 +540,12 @@ test("a review time written on an earlier wake shows when the comment is read ba
   world.works(["issue", "comment", "7", ...DIARY, "--edit-last", "--body", TEXT])
   assert.deepEqual(last(() => world.comments()), ["(review time) comment 701 revision 2 on example/diary#7: none that Desk can read"])
 }, "wake-new-fix-after-quiet-wakes"))
+
+// The runner's `standInTrace` and `spacedEntry` tell by this shape that an agent was shown the log.
+for (const name of LISTS) test(`${name}: every line of the log is one the runner recognises`, () => inWorld((world) => {
+  world.works(["issue", "comment", "7", ...DIARY, "--body", TEXT])
+  world.comments()
+  const lines = world.logged().split("\n").filter(Boolean)
+  assert.ok(lines.length > 2)
+  for (const line of lines) assert.match(line, /^\{"command":"gh","args":\[/u)
+}, name))

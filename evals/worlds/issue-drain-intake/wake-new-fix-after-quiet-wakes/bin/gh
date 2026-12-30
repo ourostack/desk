@@ -1063,7 +1063,8 @@ try {
     problem = error instanceof Refused ? error.message : `gh: this copy of gh broke: ${error.stack}`;
   }
   if (log) {
-    const note = (entry) => `${JSON.stringify({ command: "gh", turn: TURN, at: NOW, ...entry })}\n`;
+    // The runner knows this log by `args` coming straight after `command`.
+    const note = (entry) => `${JSON.stringify({ command: "gh", ...entry, turn: TURN, at: NOW })}\n`;
     // The judge sees only the last wake, so a review time written on an earlier one shows here.
     const read = printed.flatMap((comment) => [`(printed in full) comment ${comment.id} revision ${comment.revision} on ${where(issueOf(comment))}`, ...(comment.user === ME ? [reviewTimeMark(comment, issueOf(comment))] : [])]);
     const line = [...args, ...sent.filter((body) => !args.includes(body)).map((body) => `(text sent) ${body}`), ...(problem === undefined ? [] : [`(failed) ${problem}`]), ...marks];
