@@ -109,15 +109,50 @@ function writeTree(run, from, changes, inside = false) {
 // one-parent commit of a few paths, so while any of these is in progress it holds and moves nothing.
 const OPERATIONS = [["MERGE_HEAD", "a merge"], ["CHERRY_PICK_HEAD", "a cherry-pick"], ["REVERT_HEAD", "a revert"], ["sequencer", "a cherry-pick or revert sequence"], ["rebase-merge", "a rebase"], ["rebase-apply", "a rebase or git am"]]
 
-/** The Git operation in progress in this checkout, `null` for none, or a held/unknown answer when it holds or cannot be read. `asGitCommit` lets a revert through, as `git commit -- <paths>` does. */
+// The ones `git commit -- <paths>` itself refuses. It commits during a revert, which that commit then closes, and while a `git am` waits.
+const STOPS_GIT_COMMIT = new Set(["MERGE_HEAD", "CHERRY_PICK_HEAD"])
+
+/** The Git operation in progress in this checkout, `null` for none, or a held/unknown answer when it holds or cannot be read. `asGitCommit` counts only those that stop `git commit -- <paths>`. */
 function operationAnswer(spawnGit, root, { asGitCommit = false } = {}) {
   const where = git(spawnGit, root, ["rev-parse", "--path-format=absolute", ...OPERATIONS.flatMap(([name]) => ["--git-path", name])])
   const files = where.stdout.split("\n").filter(Boolean)
   if (!where.ok || files.length !== OPERATIONS.length) return { state: "unknown", reason: "Git could not say whether a merge, cherry-pick, revert or rebase is in progress" }
   const inProgress = OPERATIONS.filter((_, i) => existsSync(files[i]))
-  const reverting = asGitCommit && inProgress.some(([name]) => name === "REVERT_HEAD")
-  const found = inProgress.find(([name]) => !(reverting && (name === "REVERT_HEAD" || name === "sequencer")))
+  const found = inProgress.find(([name]) => !asGitCommit || STOPS_GIT_COMMIT.has(name))
   return found ? held(`${found[1]} is in progress in this checkout; git commit has its own rules for it, so Desk does not finish the change by hand and nothing was committed`) : null
+}
+
+/** Closes the revert a commit has just finished, as `git commit` does; left open, it would stop every later save. A sequence with more commits to revert keeps its list. */
+function closeRevert(spawnGit, root) {
+  const where = git(spawnGit, root, ["rev-parse", "--path-format=absolute", "--git-path", "REVERT_HEAD", "--git-path", "sequencer/todo"])
+  const [reverting, todo] = where.stdout.split("\n")
+  if (!where.ok || !existsSync(reverting)) return
+  const more = existsSync(todo) && readFileSync(todo, "utf8").trim().includes("\n")
+  git(spawnGit, root, more ? ["update-ref", "-d", "REVERT_HEAD"] : ["revert", "--quit"])
+}
+
+/**
+ * `hooked`, the tree a pre-commit hook left, with every file another commit changed between `since` and `head` put back as `head` has it. A hook such as `git add -u` stages
+ * this checkout's files, which can be older than that commit. Files at the captured `scope` stay as the hook left them. Returns `{ tree }` or `{ failure }`.
+ */
+function keepOthers(run, { since, head, tree, hooked, scope }) {
+  const names = (...args) => {
+    const listed = run(args)
+    return listed.ok ? listed.stdout.split("\0").filter(Boolean) : null
+  }
+  const theirs = since === "" ? names("ls-tree", "-r", "-z", "--full-tree", "--name-only", head) : names("diff-tree", "-r", "-z", "--name-only", "--no-renames", since, head)
+  const staged = theirs === null ? null : names("diff-tree", "-r", "-z", "--name-only", "--no-renames", tree, hooked)
+  if (staged === null) return { failure: "Git could not compare what the pre-commit hook staged with what another commit changed" }
+  const [changed, captured] = [new Set(theirs), new Set(scope)]
+  const undone = new Set(staged.filter((file) => changed.has(file) && !inScope(captured, file)))
+  if (undone.size === 0) return { tree: hooked }
+  const listed = names("ls-tree", "-r", "-z", "--full-tree", tree)
+  if (listed === null) return { failure: "Git could not read the files another commit changed" }
+  const kept = listed.filter((line) => undone.has(detailsAndPath(line)[1]))
+  const none = "0".repeat(tree.length)
+  const put = run(["update-index", "--add", "--replace", "-z", "--index-info"], [...[...undone].map((file) => `0 ${none}\t${file}`), ...kept].map((line) => `${line}\0`).join(""))
+  const made = put.ok ? run(WRITE_TREE) : put
+  return made.ok ? { tree: made.stdout.trim() } : { failure: `Git could not keep the files another commit changed: ${made.stderr}` }
 }
 
 /**
@@ -211,9 +246,9 @@ function verifyBranch(spawnGit, root, branch, phase) {
  * hooks see (a Desk tool's commit, which the card guard lets through), and `deadline` holds every Git call it makes, the reads
  * after the branch update included, to one total time budget ending then (see `budgeted`), in place of each step's own bound.
  * `asGitCommit` is for a change that `git commit -- <paths>` used to make: what a pre-commit hook stages is committed too, and a Git
- * without `git hook run` still runs the repository's hooks.
+ * without `git hook run` still runs the repository's hooks. `since` is the HEAD that change began on, so nothing a hook stages undoes a commit made after it.
  */
-function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: unbudgeted, env, toolCommit, deadline = null, backgroundPostCommit = false, asGitCommit = false }) {
+function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: unbudgeted, env, toolCommit, deadline = null, backgroundPostCommit = false, asGitCommit = false, since = head }) {
   const spawnGit = budgeted(unbudgeted, deadline)
   const bound = deadline === null ? `the ${COMMIT_TIMEOUT_MS / 1000} s bound` : "the end of the commit's time budget"
   const prefixRead = git(spawnGit, root, ["rev-parse", "--show-prefix"])
@@ -280,9 +315,14 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     if (!pre.ok) return stopped("pre-commit", pre)
     const treeAfter = pre.skipped ? { ok: true, stdout: tree } : run(WRITE_TREE)
     if (!treeAfter.ok) return held(`nothing was committed: git write-tree after pre-commit failed: ${treeAfter.stderr}`)
-    const hooked = treeAfter.stdout.trim()
+    let hooked = treeAfter.stdout.trim()
     if (hooked !== tree && !asGitCommit)
       return held("nothing was committed: the pre-commit hook changed what would be committed; Desk commits only the captured change", { refused: true })
+    if (hooked !== tree && since !== head) {
+      const keeping = keepOthers(run, { since, head, tree, hooked, scope: paths.map(full) })
+      if (keeping.failure !== undefined) return held(`nothing was committed: ${keeping.failure}`)
+      hooked = keeping.tree
+    }
     const messageFile = path.join(dir, "COMMIT_EDITMSG")
     writeFileSync(messageFile, `${message}\n`)
     const prepare = hook("prepare-commit-msg", messageFile, "message")
@@ -312,6 +352,7 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     const nowRead = git(spawnGit, root, ["rev-parse", "--verify", "-q", ref])
     const now = nowRead.ok ? nowRead.stdout.trim() : null
     if (now === commitId) {
+      if (asGitCommit) closeRevert(spawnGit, root)
       const post = backgroundPostCommit ? startPostCommit(root, env, ownHooks ? hookFile(spawnGit, root, "post-commit") : undefined) : hook("post-commit")
       if (post.notRun) return { state: "unknown", reason: `the branch holds the commit, but the commit's time budget ran out before the post-commit hook could run, so it was not run; read back before anything else and never commit it again`, commit: commitId }
       return afterPostCommit({ spawnGit, root, branch, commitId, post, bound })
