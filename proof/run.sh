@@ -22,5 +22,7 @@ case $2 in
         echo "stand-in for ssh still running:"; ps -o pid,etime,command -p "$(cat "$PROOF_PID")" || echo none ;;
   lesson-slow) behind; export PROOF_DELAY=60; node "$GITHUB_WORKSPACE/proof/lesson.mjs" "$src" "$desk"; log ;;
   lesson-empty) git init -q "$desk"; node "$GITHUB_WORKSPACE/proof/lesson.mjs" "$src" "$desk" older; log ;;
+  lesson-cloned-empty) git init -q --bare "$work/up.git"; git clone -q "ssh://local$work/up.git" "$desk"; node "$GITHUB_WORKSPACE/proof/lesson.mjs" "$src" "$desk" older; log ;;
+  background-cloned-empty) git init -q --bare "$work/up.git"; git clone -q "ssh://local$work/up.git" "$desk"; node "$src/plugins/desk/hooks/boot-checks.cjs" --fast-forward "$desk"; echo; log ;;
   background-empty) git init -q "$desk"; node "$src/plugins/desk/hooks/boot-checks.cjs" --fast-forward "$desk"; echo; log ;;
 esac
