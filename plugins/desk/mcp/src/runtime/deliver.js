@@ -3757,9 +3757,10 @@ function checkoutObstacles(git, head, target, earlier = [], inWay = {}) {
     removed.set(version, [...staged].filter(file => version.entries.has(file) && !otherStaging.has(file) && !onDisk(path.join(top, file))))
     const put = [...newer.keys()].filter(file => staged.has(file) && version.entries.has(file) && otherStaging.has(file) && !incoming.has(file))
     const wrote = finishedPaths(git, top, put, version.entries)
+    if (!wrote) return null
     const saved = savedStaging(git, top, head, put)
     for (const [file, entry] of newer) {
-      if (!staged.has(file) || !version.entries.has(file) || (otherStaging.has(file) && !(saved.has(file) && wrote?.has(file)))) continue
+      if (!staged.has(file) || !version.entries.has(file) || (otherStaging.has(file) && !(saved.has(file) && wrote.has(file)))) continue
       if (!incoming.has(file)) undone.add(file)
       incoming.set(file, entry)
     }
@@ -4143,6 +4144,7 @@ function leftByLostIndex(git, top, head, branch, indexAt, putBack) {
     // Desk installs a move's index just before it moves the branch, which can take a moment.
     const never = at * 1000 - indexAt > 5_000
     const ours = file => putBack.has(file) && times.get(file) === Math.floor(putBack.get(file) / 1000)
+    /* istanbul ignore next -- coverage is measured on Linux */
     const proven = windows ? [] : held.filter(({ file, from }) => never || times.get(file) < at || ours(file) ||
       (from.mode === "0" && missing(file) && (putBack.get(file) === null || unchangedSince(top, file, at))))
     for (const { file } of proven.length ? [...proven, ...held.filter(({ from }) => from.mode === "0")] : [])
@@ -4229,14 +4231,17 @@ function finishLostIndex({ git, index, branch, head, target }) {
   if (indexSettledAt(index) === head) return null
   const moved = { state: "behind", reason: "moved" }
   const clean = git(["diff-index", "--cached", "--quiet", head, "--"])
-  if (clean.status === 0) settleIndex(index, head)
-  if (clean.status !== 1) return git.slow ? moved : null
+  if (clean.status === 0) {
+    settleIndex(index, head)
+    return null
+  }
+  const stopped = (why, files = []) => git.slow ? moved
+    : unverifiedIndex(`An earlier update stopped before its index was installed, and Desk could not finish it because ${why}${files.length ? `: ${files.join(", ")}` : ""}`)
+  if (clean.status !== 1) return git.slow ? moved : unverifiedIndex("Git could not compare what is staged with this commit")
   const indexAt = onDisk(index)?.mtimeMs
   if (!indexAt) return null
   const here = () => git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() === branch && git(["rev-parse", "HEAD"]).stdout.trim() === head
-  const stopped = (why, files = []) => git.slow ? moved
-    : unverifiedIndex(`An earlier update stopped before its index was installed, and Desk could not finish it because ${why}${files.length ? `: ${files.join(", ")}` : ""}`)
-  if (!here()) return null
+  if (!here()) return moved
   const top = git(["rev-parse", "--show-toplevel"]).stdout.trimEnd()
   const first = path.isAbsolute(top) ? leftByLostIndex(git, top, head, branch, indexAt, filesPutBack(index, head)) : null
   if (!first) return stopped("Git could not compare what is staged with earlier updates")

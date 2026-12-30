@@ -120,6 +120,11 @@ for (const [what, matches, answer] of [
     writeFileSync(lock, "")
     return result
   }],
+  ["another Desk takes the lock first", comparesMoves, (run, lock) => {
+    const result = run()
+    writeFileSync(lock, `Desk process ${process.pid} is moving this checkout to ${"a".repeat(40)}. Its prepared index is index.desk-${process.pid}.\n`)
+    return result
+  }],
   ["the branch can't be read again under the lock", (args, locked) => locked && args.includes("rev-parse") && args.at(-1) === "HEAD", fail],
   ["the files can't be compared", (args, locked) => locked && args.includes("hash-object"), fail],
   ["the tree from before can't be written", (args, locked) => locked && args.includes("--missing-ok"), fail],
@@ -145,6 +150,53 @@ for (const [what, matches, answer] of [
   catchUpBehind({ root: desk })
   assert.deepEqual(status(desk), [" M mine.md"])
   assert.equal(await read(desk, "changed.md"), "changed.md two\n")
+})
+
+const timedOut = () => ({ status: null, signal: "SIGTERM", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" })
+for (const [how, answer] of [["fails", () => ({ status: 128, stdout: "", stderr: "fatal: failed" })], ["never answers", timedOut]]) for (const written of [["added.md", "changed.md"], []]) test(`#4384: when any one Git call ${how} while a lost index is recovered (${written.length ? "some" : "none"} of its files written), nothing is lost and the next sync finishes`, { skip: noChangeTimes }, async () => {
+  let desk = null
+  let before
+  const fresh = async () => {
+    ({ desk } = await lostIndex({ written, removed: false }))
+    await write(desk, "mine.md", "my draft\n")
+    await write(desk, "staged.md", "staged on purpose\n")
+    git(desk, ["add", "--", "staged.md"])
+    before = status(desk)
+  }
+  const recovered = async at => {
+    assert.deepEqual(status(desk), [" M mine.md", "A  staged.md"], at)
+    for (const [name, body] of [["changed.md", "changed.md two\n"], ["added.md", "added\n"], ["mine.md", "my draft\n"]]) assert.equal(await read(desk, name), body, at)
+    desk = null
+  }
+  let calls = Infinity
+  const wrong = []
+  for (let failing = 0; failing <= calls; failing += 1) {
+    if (!desk) await fresh()
+    let call = 0
+    let failed = "none"
+    const result = catchUpBehind({ root: desk, spawnGit: (cmd, args, opts) => {
+      call += 1
+      if (call !== failing) return spawnSync(cmd, args, opts)
+      failed = args.slice(2).join(" ")
+      return answer()
+    } })
+    const at = `call ${failing}: ${failed} -> ${JSON.stringify(result)}`
+    // The first pass fails nothing and says how many calls there are.
+    if (failing === 0) {
+      calls = call
+      await recovered(at)
+      continue
+    }
+    assert.ok(!existsSync(path.join(desk, ".git/index.lock")), at)
+    if (failing < calls && JSON.stringify(status(desk)) === JSON.stringify(before)) {
+      if (["current", "caught_up"].includes(result.state)) wrong.push(at)
+      continue
+    }
+    catchUpBehind({ root: desk })
+    await recovered(at)
+  }
+  assert.deepEqual(wrong, [], "a desk still to be recovered never reads as current")
+  assert.ok(calls > 20)
 })
 
 test("#4384: several lost updates that changed one file back and forth are recovered together", { skip: noChangeTimes }, async () => {
@@ -360,7 +412,7 @@ test("#4384: words Git leaves out when it stores a file survive a lost index, an
 
 const bytes = root => fs.readFile(path.join(root, ".git/index"))
 const recovers = args => args.includes("read-tree") && args.includes("-u")
-for (const when of ["before", "after"]) for (const what of ["switched", "saved"]) test(`#4384: a branch ${what} just ${when} the recovery writes its files keeps its own index and files`, { skip: noChangeTimes }, async () => {
+for (const when of ["before Desk writes the files", "after Desk writes the files", "as Desk installs the index"]) for (const what of ["switched", "saved"]) test(`#4384: a branch ${what} ${when} keeps its own index and files`, { skip: noChangeTimes }, async () => {
   // The update stopped before it wrote anything, so Desk can tell that nobody deleted added.md.
   const { desk } = await lostIndex({ written: [], removed: false })
   await write(desk, "staged.md", "staged on purpose\n")
@@ -369,14 +421,18 @@ for (const when of ["before", "after"]) for (const what of ["switched", "saved"]
   const [before, index, tip] = [status(desk), await bytes(desk), git(desk, ["rev-parse", "HEAD"]).trim()]
   const saved = git(desk, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "a save"]).trim()
   let moved = false
+  let wrote = false
   const change = () => {
     moved = true
     git(desk, what === "switched" ? ["symbolic-ref", "HEAD", "refs/heads/other"] : ["update-ref", "refs/heads/main", saved])
   }
   const spawnGit = (cmd, args, opts) => {
-    if (!moved && when === "before" && recovers(args)) change()
+    if (!moved && when.startsWith("before") && recovers(args)) change()
     const result = spawnSync(cmd, args, opts)
-    if (!moved && when === "after" && recovers(args)) change()
+    if (!moved && when.startsWith("after") && recovers(args)) change()
+    // Desk looks at the branch once more between writing the files and installing the index.
+    if (!moved && wrote && args.includes("rev-parse") && args.at(-1) === "HEAD") change()
+    wrote ||= recovers(args)
     return result
   }
   const first = catchUpBehind({ root: desk, spawnGit })
@@ -389,7 +445,7 @@ for (const when of ["before", "after"]) for (const what of ["switched", "saved"]
   if (what === "switched") {
     assert.deepEqual(status(desk), before)
     // As somebody's own `git status` does: every file that was put back gets its new change time in the index.
-    if (when === "after") git(desk, ["update-index", "--refresh"])
+    if (!when.startsWith("before")) git(desk, ["update-index", "--refresh"])
     git(desk, ["symbolic-ref", "HEAD", "refs/heads/main"])
   }
   catchUpBehind({ root: desk })
@@ -444,6 +500,84 @@ test("#4384: an update that only added files says so when nothing shows whether 
   assert.deepEqual(status(desk), before)
   git(desk, ["restore", "--staged", "--", "one.md", "two.md"])
   assert.equal(catchUpBehind({ root: desk }).state, "current")
+})
+
+async function onlyAdded(...names) {
+  const { desk, elsewhere } = await mkShared()
+  await nextSecond()
+  await upstream(desk, elsewhere, Object.fromEntries(names.map(name => [name, "added\n"])))
+  loseIndex(desk)
+  for (const name of names) await write(desk, name, "added\n")
+  return { desk, elsewhere }
+}
+
+test("#4384: an update that only added files doesn't stop later ones that leave those files alone", async () => {
+  const { desk, elsewhere } = await onlyAdded("one.md", "two.md")
+  const before = status(desk)
+  await upstream(desk, elsewhere, { "other.md": "unrelated\n" })
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  level(desk)
+  assert.deepEqual(status(desk), before)
+  assert.equal(await read(desk, "other.md"), "unrelated\n")
+})
+
+for (const [why, next, spawnGit] of [
+  ["takes it away again", { "one.md": null }, spawnSync],
+  ["changes something else and Git can't compare the two", { "other.md": "unrelated\n" }, (cmd, args, opts) => args.includes("diff-index") && args.at(-1) === "one.md" ? fail() : spawnSync(cmd, args, opts)],
+]) test(`#4384: a file such an update added is named, and not settled unseen, when upstream ${why}`, async () => {
+  const { desk, elsewhere } = await onlyAdded("one.md")
+  const before = status(desk)
+  await upstream(desk, elsewhere, next)
+  const result = catchUpBehind({ root: desk, spawnGit })
+  assert.deepEqual([result.state, result.reason], ["behind", "index_unverified"])
+  assert.match(result.detail, /one\.md is staged as before it.* git restore --staged on it$/u)
+  assert.deepEqual(status(desk), before)
+  assert.equal(await read(desk, "one.md"), "added\n")
+})
+
+test("#4384: a file such an update added and somebody then deleted stays deleted when the old index is proven", { skip: noChangeTimes }, async () => {
+  const { desk } = await onlyAdded("one.md")
+  await fs.utimes(path.join(desk, ".git/index"), 1, 1)
+  await fs.unlink(path.join(desk, "one.md"))
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.deepEqual(status(desk), ["D  one.md"])
+})
+
+test("#4384: an update's only file, staged back on purpose, stays staged while later updates arrive", async () => {
+  const { desk, elsewhere } = await mkShared()
+  await upstream(desk, elsewhere, { "one.md": "older\n" })
+  git(desk, ["pull", "-q", "--ff-only"])
+  await upstream(desk, elsewhere, { "one.md": "newer\n" })
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  git(desk, ["restore", "--staged", "--source=HEAD~1", "--", "one.md"])
+  // As under a Desk that didn't yet note which commit's index it had seen in place.
+  await fs.rm(path.join(desk, ".git/desk-index-settled"))
+  await upstream(desk, elsewhere, { "other.md": "unrelated\n" })
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(git(desk, ["show", ":one.md"]), "older\n")
+  assert.equal(await read(desk, "one.md"), "newer\n")
+  assert.equal(await read(desk, "other.md"), "unrelated\n")
+})
+
+test("#4384: when Git can't put the files back after a switch, they're named and the next sync on the first branch finishes", { skip: noChangeTimes }, async () => {
+  const { desk } = await lostIndex({ written: [], removed: false })
+  git(desk, ["branch", "other"])
+  const index = await bytes(desk)
+  let writes = 0
+  const result = catchUpBehind({ root: desk, spawnGit: (cmd, args, opts) => {
+    if (!recovers(args)) return spawnSync(cmd, args, opts)
+    writes += 1
+    if (writes === 2) return fail()
+    git(desk, ["symbolic-ref", "HEAD", "refs/heads/other"])
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.equal(writes, 2)
+  assert.deepEqual([result.state, result.reason], ["behind", "index_unverified"])
+  assert.match(result.detail, /could not put these files back: .*changed\.md/u)
+  assert.deepEqual(await bytes(desk), index)
+  git(desk, ["symbolic-ref", "HEAD", "refs/heads/main"])
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.deepEqual(status(desk), [])
 })
 
 test("#4384: Windows refuses a lost index it can't prove and names the files", { skip: process.platform !== "win32" }, async () => {

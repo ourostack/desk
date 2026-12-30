@@ -1,9 +1,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
+import { promises as fs } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { commit, git, instantClock, mkShared, write } from "./_sync_delivery.js"
-import { deskPushReceipt, heldBackWarning, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { deskPushReceipt, heldBackWarning, readSyncStatus, runPushWorker, stillHeldBackAsync, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 
@@ -90,6 +91,26 @@ test("#4384: when Git can't say which files still hold updates back, all of them
   git(desk, ["config", "status.showUntrackedFiles", "not-a-choice"])
   assert.equal(spawnSync("git", ["-C", desk, "status", "--porcelain"]).status, 128)
   assert.match(heldBackWarning({ root: desk, env }), /: changed\.md\./u)
+})
+
+for (const [what, breaks] of [
+  ["what is coming", desk => git(desk, ["branch", "--unset-upstream"])],
+  ["what the file would be stored as", desk => fs.chmod(path.join(desk, "changed.md"), 0)],
+]) test(`#4384: when Git can't say ${what}, a changed file stays named and a clean one doesn't`, async () => {
+  const { desk } = await mkBehind()
+  await write(desk, "changed.md", "my draft\n")
+  await breaks(desk)
+  const checkout = { state: "behind", reason: "local_changes", paths: ["changed.md", "edited.md"] }
+  assert.deepEqual(await stillHeldBackAsync({ root: desk, checkout }), { ...checkout, paths: ["changed.md"] })
+})
+
+test("#4384: an untracked file upstream doesn't have stays named, and so does a name Git can't be asked about", async () => {
+  const { desk } = await mkBehind()
+  await write(desk, "own.md", "only here\n")
+  const checkout = { state: "behind", reason: "local_changes", paths: ["own.md"] }
+  assert.deepEqual(await stillHeldBackAsync({ root: desk, checkout }), checkout)
+  updateSyncStatus(desk, env, { checkout: { ...checkout, paths: ["odd\0name.md"], since: new Date().toISOString() } })
+  assert.match(heldBackWarning({ root: desk, env }), /odd.name\.md/su)
 })
 
 test("#4384: a failed push keeps when an index that can't be verified first blocked the desk", async () => {
