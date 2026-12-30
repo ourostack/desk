@@ -218,7 +218,7 @@
         },
         {
           "code": "no-connection",
-          "means": "The host the message names couldn't be reached after 6 tries, so the command stopped there. A temporary setup app that an earlier run left may still be in the tenant, even if setup-app-left isn't printed.",
+          "means": "The host the message names couldn't be reached after 6 tries, so the command stopped. A temporary setup app that an earlier run left may still be in the tenant, even if setup-app-left isn't printed.",
           "fix": "Check this machine's connection, then run the same command again; it is safe to repeat. An on or off that finishes without printing setup-app-left has deleted the setup app."
         },
         {
