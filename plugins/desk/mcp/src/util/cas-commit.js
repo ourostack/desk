@@ -4,7 +4,7 @@
 // that knows how, so every caller that needs a commit published only against a qualified parent shares it.
 
 import { spawn, spawnSync } from "node:child_process"
-import { accessSync, constants as fsConstants, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { accessSync, constants as fsConstants, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 
@@ -112,11 +112,25 @@ const OPERATIONS = [["MERGE_HEAD", "a merge"], ["CHERRY_PICK_HEAD", "a cherry-pi
 // The ones `git commit -- <paths>` itself refuses. It commits during a revert, which that commit then closes, and while a `git am` waits.
 const STOPS_GIT_COMMIT = new Set(["MERGE_HEAD", "CHERRY_PICK_HEAD"])
 
+const ABSOLUTE = "--path-format=absolute"
+
+/** Where Git keeps each of `names`, as absolute paths in `files`, with the rest of Git's answer. */
+function gitPaths(spawnGit, root, names) {
+  const ask = (...format) => {
+    const answer = git(spawnGit, root, ["rev-parse", ...format, ...names.flatMap((name) => ["--git-path", name])])
+    return { ...answer, files: answer.stdout.split(/\r?\n/u).filter(Boolean) }
+  }
+  const found = ask(ABSOLUTE)
+  if (!found.ok || found.files[0] !== ABSOLUTE) return found
+  // A Git older than 2.31 prints the option back as if it were a name, and its paths start from the folder it ran in.
+  const plain = ask()
+  return { ...plain, files: plain.files.map((file) => path.resolve(realpathSync(root), file)) }
+}
+
 /** The Git operation in progress in this checkout, `null` for none, or a held/unknown answer when it holds or cannot be read. `asGitCommit` counts only those that stop `git commit -- <paths>`. */
 function operationAnswer(spawnGit, root, { asGitCommit = false } = {}) {
-  const where = git(spawnGit, root, ["rev-parse", "--path-format=absolute", ...OPERATIONS.flatMap(([name]) => ["--git-path", name])])
-  const files = where.stdout.split("\n").filter(Boolean)
-  if (!where.ok || files.length !== OPERATIONS.length) return { state: "unknown", reason: "Git could not say whether a merge, cherry-pick, revert or rebase is in progress" }
+  const { ok, files } = gitPaths(spawnGit, root, OPERATIONS.map(([name]) => name))
+  if (!ok || files.length !== OPERATIONS.length) return { state: "unknown", reason: "Git could not say whether a merge, cherry-pick, revert or rebase is in progress" }
   const inProgress = OPERATIONS.filter((_, i) => existsSync(files[i]))
   const found = inProgress.find(([name]) => !asGitCommit || STOPS_GIT_COMMIT.has(name))
   return found ? held(`${found[1]} is in progress in this checkout; git commit has its own rules for it, so Desk does not finish the change by hand and nothing was committed`) : null
@@ -124,9 +138,8 @@ function operationAnswer(spawnGit, root, { asGitCommit = false } = {}) {
 
 /** Closes the revert a commit has just finished, as `git commit` does; left open, it would stop every later save. A sequence with more commits to revert keeps its list. */
 function closeRevert(spawnGit, root) {
-  const where = git(spawnGit, root, ["rev-parse", "--path-format=absolute", "--git-path", "REVERT_HEAD", "--git-path", "sequencer/todo"])
-  const [reverting, todo] = where.stdout.split("\n")
-  if (!where.ok || !existsSync(reverting)) return
+  const { ok, files: [reverting, todo] } = gitPaths(spawnGit, root, ["REVERT_HEAD", "sequencer/todo"])
+  if (!ok || !existsSync(reverting)) return
   // Remembers how a conflict was resolved, where the person has Git do that. Closing the revert forgets it.
   git(spawnGit, root, ["rerere"])
   const more = existsSync(todo) && readFileSync(todo, "utf8").trim().includes("\n")
@@ -194,9 +207,9 @@ const RUN_HOOK_FILE = ["-c", `alias.desk-hook-file=!f() { "$DESK_HOOK_FILE" "$@"
 
 /** The hook `file` Git would run for `name`, null when there is none it would run, or `failed`, Git's own answer, when it can't say. */
 function hookFile(spawnGit, root, name) {
-  const found = git(spawnGit, root, ["rev-parse", "--path-format=absolute", "--git-path", `hooks/${name}`])
+  const found = gitPaths(spawnGit, root, [`hooks/${name}`])
   if (!found.ok) return { failed: { ...found, unplaced: true } }
-  const file = found.stdout.replace(/\r?\n$/u, "")
+  const [file] = found.files
   try {
     // On Windows this only asks whether the file is there.
     accessSync(file, fsConstants.X_OK)
@@ -347,6 +360,9 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     if (leftAfter) return leftAfter
     const operationLast = operationAnswer(spawnGit, root, { asGitCommit })
     if (operationLast) return operationLast
+    // Asked before the branch moves: a hook Git can't find then stops the commit instead of being skipped after it.
+    const post = backgroundPostCommit && ownHooks ? hookFile(spawnGit, root, "post-commit") : {}
+    if (post.failed) return stopped("post-commit", post.failed)
     // The one dispatch that moves anything: a compare-and-swap of the branch from exactly the HEAD that was qualified. If any
     // other writer moved it since, Git refuses and nothing is overwritten; it is never repeated.
     const subject = cleaned.stdout.split("\n")[0]
@@ -358,9 +374,9 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     const now = nowRead.ok ? nowRead.stdout.trim() : null
     if (now === commitId) {
       if (asGitCommit) closeRevert(spawnGit, root)
-      const post = backgroundPostCommit ? startPostCommit(root, env, ownHooks ? hookFile(spawnGit, root, "post-commit").file : undefined) : hook("post-commit")
-      if (post.notRun) return { state: "unknown", reason: `the branch holds the commit, but the commit's time budget ran out before the post-commit hook could run, so it was not run; read back before anything else and never commit it again`, commit: commitId }
-      return afterPostCommit({ spawnGit, root, branch, commitId, post, bound })
+      const ran = backgroundPostCommit ? startPostCommit(root, env, post.file) : hook("post-commit")
+      if (ran.notRun) return { state: "unknown", reason: `the branch holds the commit, but the commit's time budget ran out before the post-commit hook could run, so it was not run; read back before anything else and never commit it again`, commit: commitId }
+      return afterPostCommit({ spawnGit, root, branch, commitId, post: ran, bound })
     }
     // Each part says only what was read. Under a budget, a branch read that was cut off or failed is unread, and a branch update
     // the budget left no room for was never dispatched; the hand finish's words are unchanged.
