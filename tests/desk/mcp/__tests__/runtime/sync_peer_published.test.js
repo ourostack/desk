@@ -116,15 +116,15 @@ exec '${real}' "$@"
   const mark = () => appendFileSync(log, "MARK\n")
 
   // Asked of the remote itself, through a clone of its own: fetching in the desk would tell the first worker.
+  // The waiting saves are copied there now, because the desk's branch moves on once they are published.
   const pending = git(desk, ["rev-parse", "HEAD"]).trim()
+  git(elsewhere, ["fetch", "-q", desk, "main"])
   const unpublished = () => {
-    git(elsewhere, ["fetch", "-q", desk, "main"])
     git(elsewhere, ["fetch", "-q", "origin"])
     return git(elsewhere, ["log", "--right-only", "--cherry-pick", "--no-merges", "--format=%s", `origin/main...${pending}`]).split("\n").filter((subject) => subject.startsWith("save ")).sort()
   }
   // Another clone publishes the first `count` saves, and the desk fetches them.
   const publishSome = (count) => {
-    git(elsewhere, ["fetch", "-q", desk, "main"])
     git(elsewhere, ["cherry-pick", `${pending}~${SAVES}..${pending}~${SAVES - count}`])
     git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
     git(desk, ["fetch", "-q"])
@@ -182,9 +182,17 @@ for (const [name, kind] of KINDS) {
     w.mark()
     const status = await first.release()
     report(t, w)
-    assert.equal(status, 0)
     const { after } = w.counts("first")
-    assert.ok(after.steps >= SAVES - HELD_STEP && after.pushes > 0, JSON.stringify(after))
+    assert.ok(after.steps >= SAVES - HELD_STEP, JSON.stringify(after))
+    if (kind.squashed) {
+      // The peer changed the shared publication record, so the first worker stops before its push and the next run publishes.
+      assert.equal(status, 1)
+      assert.deepEqual(w.unpublished(), subjects)
+      assert.equal(w.run("later").status, 0)
+    } else {
+      assert.equal(status, 0)
+      assert.ok(after.pushes > 0, JSON.stringify(after))
+    }
     w.exactlyOnce()
     w.nextRunIsQuiet()
   })
