@@ -20,6 +20,7 @@ globalThis.fetch = async (url, options) => {
   if (String(url) === "https://api.github.com/") return new Response("{}");
   if (options.headers.authorization !== "Bearer made-up") return new Response("{}", { status: 401 });
   if (left-- > 0) throw new TypeError("fetch failed");
+  if (String(url).endsWith("/contents/desk-plugin")) return Response.json([{ type: "dir", name: "a-card" }]);
   return Response.json({ sha: "s", content: readFileSync(${JSON.stringify(saved)}, "base64") });
 };`;
 
@@ -169,5 +170,12 @@ test("a desk that dies halfway through its answers is down, without asking for 1
   const mcp = (response) => response.writeHead(200, { "content-type": "application/json", "content-length": 100 }).write("{", () => response.destroy());
   const { said, code } = await cutOff(t, awake, { mcp });
   assert.match(said, /^DOWN desk-not-working: .*the desk's answer broke off/);
+  assert.equal(code, 1);
+});
+
+test("a real desk that can't be reached is down after one wait, not asked again with the other tools", async (t) => {
+  const mcp = (response, message, working) => (message.params?.arguments?.track === "desk-plugin" ? response.destroy() : working(response, message));
+  const { said, code } = await cutOff(t, awake, { mcp, args: ["--real"], env: { DESK_CHECK_SILENT_MS: "3000" } });
+  assert.match(said, /^DOWN desk-not-working: the real desk, read a card: .*could not connect to the desk/);
   assert.equal(code, 1);
 });
