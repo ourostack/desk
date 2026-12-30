@@ -15,6 +15,8 @@ const path = require("node:path");
 
 // How long the hook may keep running after its output is written, for cancelled children to close.
 const EXIT_GRACE_MS = 500;
+// The longest startup text Claude Code shows whole.
+const SHOWN_WHOLE_CHARS = 10000;
 const { pathToFileURL } = require("node:url");
 
 const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT || path.resolve(__dirname, "..");
@@ -116,18 +118,18 @@ async function bootSection() {
   try {
     // A headless evaluator session gets no startup output and starts nothing (mcp/src/factory/headless-flag.cjs); a missing rule file falls back to the same exact comparison.
     try { if (require("../mcp/src/factory/headless-flag.cjs").isHeadlessFactorySession(process.env)) return; } catch { const v = String(process.env.DESK_FACTORY_HEADLESS ?? ""); if (v !== "" && v !== "0") return; }
-    // A Node older than Desk needs, with no newer one installed: say what to install and that a new session is needed, and nothing else.
+    // A Node older than Desk needs, with no newer one installed: say what to install and that a new session is needed.
     let nodeRequired = "";
     try { nodeRequired = require("./lib/node-required.cjs").nodeRequiredLine(); } catch { /* a check that cannot load never blocks the session */ }
     if (nodeRequired) {
-      emit(nodeRequired);
+      emit(`${nodeRequired}\n\n${sharedComputerRule()}`.trimEnd());
       return;
     }
     let foundation;
     try {
       foundation = stripTrailingNewlines(fs.readFileSync(foundationPath, "utf8"));
     } catch {
-      emit(`desk worker boot — the Desk foundation could not be read from ${foundationPath}. Desk runs its own boot; its result comes with your first Desk tool reply, and desk:session-start explains it. ${BOOT_STAND_DOWN}`);
+      emit(`desk worker boot — the Desk foundation could not be read from ${foundationPath}. Desk runs its own boot; its result comes with your first Desk tool reply, and desk:session-start explains it. ${BOOT_STAND_DOWN}\n\n${sharedComputerRule()}`.trimEnd());
       return;
     }
     // The foundation points at the RFC through this line: the installed copy, which the agent can open from any repository.
@@ -150,7 +152,11 @@ async function bootSection() {
     }
     const bootText = await bootResult;
     // Keep any changed inputs in the preview, ahead of the boot and the foundation.
-    emit(`${await updates}${direction}\n\n${await pushHoldSection()}${bootText ? `${bootText}\n\n` : ""}${foundation}\n\n${plainLanguagePointer()}${sharedComputerRule()}${rfc}\n`);
+    const opening = `${await updates}${direction}\n\n${await pushHoldSection()}${bootText ? `${bootText}\n\n` : ""}`;
+    const closing = `\n\n${plainLanguagePointer()}${sharedComputerRule()}${rfc}\n`;
+    const whole = `${opening}${foundation}${closing}`;
+    // Past this length Claude Code shows only the first 2 KB, which would hide the foundation and everything after it. Pointing to the foundation keeps the rest in view.
+    emit(whole.length <= SHOWN_WHOLE_CHARS ? whole : `${opening}Read ${foundationPath} before anything else. It is Desk's foundation, left out here to keep this text short enough to show.${closing}`);
   } catch {
     // Nothing may fail a session start.
   } finally {

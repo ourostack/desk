@@ -433,7 +433,12 @@ test("the Copilot first-prompt hook runs the boot itself and hands the agent its
   mkdirSync(elsewhere, { recursive: true })
   const { DESK: _bound, ...unbound } = env
   const bare = spawnSync(process.execPath, [path.join(plugin, "hooks", "copilot-boot-prompt.cjs")], { input: JSON.stringify({ sessionId: "hook-2", cwd: elsewhere, prompt: "hi" }), env: { ...unbound, HOME: elsewhere, USERPROFILE: elsewhere }, encoding: "utf8", timeout: 60_000 })
-  assert.deepEqual(JSON.parse(bare.stdout), {})
+  // It still learns, once, how to stop only its own processes (ourostack/desk#4337).
+  const told = JSON.parse(bare.stdout).additionalContext
+  assert.ok(told.includes(SHARED_COMPUTER_RULE))
+  assert.doesNotMatch(told, /Desk boot|Desk's boot/u)
+  const bareAgain = spawnSync(process.execPath, [path.join(plugin, "hooks", "copilot-boot-prompt.cjs")], { input: JSON.stringify({ sessionId: "hook-2", cwd: elsewhere, prompt: "again" }), env: { ...unbound, HOME: elsewhere, USERPROFILE: elsewhere }, encoding: "utf8", timeout: 60_000 })
+  assert.deepEqual(JSON.parse(bareAgain.stdout), {}, "once per session")
   // A headless evaluator and a payload with no session id get no boot either.
   const headless = spawnSync(process.execPath, [path.join(plugin, "hooks", "copilot-boot-prompt.cjs")], { input: JSON.stringify({ sessionId: "hook-3", cwd: desk }), env: { ...env, DESK_FACTORY_HEADLESS: "1" }, encoding: "utf8", timeout: 60_000 })
   assert.deepEqual(JSON.parse(headless.stdout), {})
@@ -573,7 +578,7 @@ test("Claude Code gives every child agent the rule about a shared computer befor
   assert.equal(result.status, 0, result.stderr)
   const { hookEventName, additionalContext, ...rest } = JSON.parse(result.stdout).hookSpecificOutput
   assert.deepEqual([hookEventName, rest], ["SubagentStart", {}], "it only informs")
-  assert.match(additionalContext, /use the ID your tool gave you for it \(a task or shell ID\) or its exact process ID/u)
+  assert.match(additionalContext, /use its task ID, shell ID or exact process ID/u)
   assert.match(additionalContext, /If you can't tell which is yours, leave it running/u)
-  assert.ok(Buffer.byteLength(additionalContext) < 650, "every agent reads this, so it stays short")
+  assert.ok(Buffer.byteLength(additionalContext) < 500, "every agent reads this, so it stays short")
 })

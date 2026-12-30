@@ -484,7 +484,7 @@
     {
       "id": "hook:desk copilot userPromptSubmitted copilot-boot-prompt.cjs",
       "group": "desk-session-hooks",
-      "when": "Each prompt a person sends in Copilot CLI: hands over the desk boot's result once per session, and any note the last turn's end left",
+      "when": "Each prompt a person sends in Copilot CLI: once per session, the desk boot's result and how to stop only its own processes; also any note the last turn's end left",
       "effect": "write",
       "errors": [
         {

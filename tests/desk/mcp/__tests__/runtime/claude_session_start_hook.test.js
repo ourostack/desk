@@ -389,8 +389,8 @@ test("the hook prints the SessionStart envelope: the startup line first, then th
   assert.ok(text.startsWith("Desk startup:"), "the startup line leads")
   assert.ok(text.indexOf("Desk runs the session boot itself") < foundation)
   // A main session is told how to stop only its own processes before it runs anything (ourostack/desk#4337).
-  assert.match(text, /use the ID your tool gave you for it \(a task or shell ID\) or its exact process ID/u)
-  assert.match(text, /On a Mac, an option after `pkill`'s pattern counts as another pattern/u)
+  assert.match(text, /use its task ID, shell ID or exact process ID/u)
+  assert.match(text, /on a Mac an option after `pkill`'s pattern counts as another pattern/u)
   // The separator follows the plugin root's own spelling: a Windows root keeps its backslashes.
   const sep = plugin.includes("\\") ? "\\" : "/"
   assert.ok(text.endsWith(`Desk RFC: ${plugin}${sep}docs${sep}agentic-engineering-v3-rfc.md\n`))
@@ -408,12 +408,26 @@ test("the foundation path defaults to the plugin's own when the host passes none
   assert.ok(text.endsWith(`Desk RFC: ${root}${sep}docs${sep}agentic-engineering-v3-rfc.md\n`))
 })
 
+const { SHARED_COMPUTER_RULE } = createRequire(import.meta.url)(path.join(plugin, "hooks/lib/shared-computer.cjs"))
+
 test("a foundation that cannot be read prints the boot fallback, which names no script, and still exits 0", () => {
   const { env, dir } = scratch()
   const missing = path.join(dir, "no-such-SKILL.md")
   const result = runNode([missing], env)
   assert.equal(result.status, 0, result.stderr)
-  assert.equal(context(result.stdout), `desk worker boot — the Desk foundation could not be read from ${missing}. Desk runs its own boot; its result comes with your first Desk tool reply, and desk:session-start explains it. The boot's instructions are for the operator's session: a child agent with a bounded brief, or a session the operator told not to boot, follows its brief and ignores them.`)
+  assert.equal(context(result.stdout), `desk worker boot — the Desk foundation could not be read from ${missing}. Desk runs its own boot; its result comes with your first Desk tool reply, and desk:session-start explains it. The boot's instructions are for the operator's session: a child agent with a bounded brief, or a session the operator told not to boot, follows its brief and ignores them.\n\n${SHARED_COMPUTER_RULE}`)
+})
+
+test("a startup too long for Claude Code to show whole points to the foundation, so nothing else is cut off", () => {
+  const long = path.join(ROOT, "long-fixture.cjs")
+  writeFileSync(long, 'module.exports = { checks: [], startFactory: async () => true, migrationLine: async () => `\\n\\nMigrations: ${"x".repeat(4000)} end` };\n')
+  const text = context(runNode([foundationPath], scratch({}, long).env).stdout)
+  assert.ok(text.length <= 10_000, `${text.length} characters`)
+  assert.ok(text.startsWith("Desk startup:"), "the startup line still leads")
+  assert.match(text, /Migrations: x+ end/u)
+  assert.ok(text.includes(`Read ${foundationPath} before anything else.`))
+  assert.ok(text.includes(SHARED_COMPUTER_RULE))
+  assert.match(text, /Desk RFC: /u)
 })
 
 test("a plugin root whose Desk modules cannot be loaded gets the could-not-resolve line, with the foundation and RFC line after it", () => {

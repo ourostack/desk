@@ -7,8 +7,8 @@ if (require("./lib/current-release.cjs").delegate(__filename)) return;
 // Copilot userPromptSubmitted: hands the model the session boot's result as context beside the message. Copilot weighs sessionStart
 // context lightly (boot acceptance rounds F and G), and it runs this hook before sessionStart on a new session, so this hook starts
 // the boot itself (mcp/src/runtime/startup-boot.js), waits for it within its budget and delivers it once; the sessionStart hook and
-// the first Desk tool reply deliver it when it was not ready here. A folder that resolves to no usable desk, a boot already delivered
-// and any failure answer `{}`; it always exits 0. It also hands over the note the session's last turn left at its end (lib/turn-end-note.cjs).
+// the first Desk tool reply deliver it when it was not ready here. In a folder that resolves to no usable desk, or with the boot turned off, the first prompt
+// gets only the lines every session needs. A boot already delivered and any failure answer `{}`; it always exits 0. It also hands over the note the session's last turn left at its end (lib/turn-end-note.cjs).
 
 // The hook's limit is 11 s (copilot-hooks.json); the boot takes 3 to 10 s on a busy machine and has a 15 s budget of its own, so a slow one finishes later and is delivered then.
 // The wait ends this long after the hook's process started, so a slow Node start shortens the wait instead of overrunning the limit.
@@ -43,18 +43,20 @@ process.stdin.on("end", async () => {
       return;
     }
     const { SHARED_COMPUTER_RULE } = require("./lib/shared-computer.cjs");
+    // Given once, on the first prompt: Copilot weighs sessionStart lightly.
+    const everySession = `${PLAIN_LANGUAGE_POINTER}\n\n${SHARED_COMPUTER_RULE}`;
     const boot = await import("../mcp/src/runtime/startup-boot.js");
     const { copilotBootRoot } = await import("../mcp/src/util/startup-direction.js");
     const { markBootDirected } = await import("../mcp/src/runtime/copilot-session.js");
     const sessionFolder = typeof cwd === "string" && cwd.length > 0 ? cwd : process.cwd();
     const key = boot.bootKey({ sessionId });
     if (key === null || !boot.autoBootEnabled(process.env) || copilotBootRoot({ env: process.env, sessionFolder }) === null) {
-      answer(sessionId);
+      answer(sessionId, markBootDirected({ sessionId, env: process.env }) ? everySession : null);
       return;
     }
     if (process.platform === "win32") {
       // A hook that starts the boot holds the host's pipe open for as long as the boot runs; the Desk server starts it instead.
-      answer(sessionId, markBootDirected({ sessionId, env: process.env }) ? `${boot.WINDOWS_BOOT_LINE}\n\n${PLAIN_LANGUAGE_POINTER}\n\n${SHARED_COMPUTER_RULE}` : null);
+      answer(sessionId, markBootDirected({ sessionId, env: process.env }) ? `${boot.WINDOWS_BOOT_LINE}\n\n${everySession}` : null);
       return;
     }
     const { paths } = boot.startBoot({ key, folder: sessionFolder, sessionId, env: process.env });
@@ -72,7 +74,7 @@ process.stdin.on("end", async () => {
     // emit no instruction update from sessionStart even when it already claimed the boot.
     const first = markBootDirected({ sessionId, env: process.env });
     if (pending && first) parts.push(boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }));
-    if (first) parts.push(PLAIN_LANGUAGE_POINTER, SHARED_COMPUTER_RULE);
+    if (first) parts.push(everySession);
     answer(sessionId, parts.join("\n\n"));
   } catch {
     process.stdout.write("{}\n");

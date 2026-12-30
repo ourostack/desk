@@ -16,6 +16,7 @@ import { removeTreeSync } from "../_remove_tree.js"
 const require = createRequire(import.meta.url)
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url)).replace(/[\\/]$/u, "")
 const { nodeRequiredLine } = require(path.join(plugin, "hooks", "lib", "node-required.cjs"))
+const { SHARED_COMPUTER_RULE } = require(path.join(plugin, "hooks", "lib", "shared-computer.cjs"))
 const readJson = (...parts) => JSON.parse(readFileSync(path.join(plugin, ...parts), "utf8"))
 const WINDOWS = process.platform === "win32"
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "node-missing-")))
@@ -86,6 +87,8 @@ function assertNodeMessage(t, label, result, { shape, install }) {
   assert.match(context, new RegExp(` Desk needs Node\\.js ${floor} or newer, and this machine has no Node\\.js \\(no \`node\` on PATH`, "u"))
   assert.ok(context.includes(install) && context.indexOf(install) < context.indexOf("Desk needs"), `${label} names ${install} before what Desk needs: ${context}`)
   assert.ok(context.includes(RESTART), `${label} says a new session is needed`)
+  // The PowerShell command holds its whole text itself, and leaves the rule out.
+  if (!/powershell|pwsh/iu.test(label)) assert.ok(context.endsWith(SHARED_COMPUTER_RULE), `${label} ends with the rule in lib/shared-computer.cjs, word for word`)
   t.diagnostic(`${label}: ${result.ms.toFixed(0)} ms (whole shell process)`)
   t.diagnostic(`${label} context: ${context}`)
 }

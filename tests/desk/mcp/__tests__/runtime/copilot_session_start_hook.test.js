@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -136,6 +137,8 @@ test("a slow optional check cannot hide settings changes from startup", () => {
   assert.match(JSON.parse(result.stdout).additionalContext, /set `includeCoAuthoredBy: false` and `askUser: false`/u)
 })
 
+const { SHARED_COMPUTER_RULE } = createRequire(import.meta.url)(path.join(plugin, "hooks/lib/shared-computer.cjs"))
+
 test("a Node install warning leaves Copilot settings untouched", () => {
   const home = path.join(ROOT, "node-warning-settings")
   mkdirSync(path.join(home, ".copilot"), { recursive: true })
@@ -152,7 +155,7 @@ test("a Node install warning leaves Copilot settings untouched", () => {
     encoding: "utf8", timeout: 10000,
   })
   assert.equal(result.status, 0, result.stderr)
-  assert.equal(JSON.parse(result.stdout).additionalContext, "Install the supported Node first.")
+  assert.equal(JSON.parse(result.stdout).additionalContext, `Install the supported Node first.\n\n${SHARED_COMPUTER_RULE}`)
   assert.equal(readFileSync(settings, "utf8"), original)
 })
 
