@@ -14,8 +14,8 @@ if (require("./lib/current-release.cjs").delegate(__filename)) return;
 // The wait ends this long after the hook's process started, so a slow Node start shortens the wait instead of overrunning the limit.
 const WAIT_UNTIL_MS = 8000;
 
-// Everything given once is held while this hook runs and counts as given only when it has ended well (lib/given-once.cjs), so a hook
-// that Copilot stops at its limit leaves it all for the next prompt.
+// Everything given once is held while this hook runs and counts as given only when it has ended well (mcp/src/runtime/given-once.cjs), so
+// what a hook that Copilot stops at its limit gave comes with the next prompt. A turn that ends in between still replaces its own note.
 const HOLD = { hold: true };
 
 function answer(sessionId, context = null) {
@@ -80,7 +80,7 @@ process.stdin.on("end", async () => {
     if (pending && first) parts.push(boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }));
     answer(sessionId, [...parts, everySession()].filter(Boolean).join("\n\n"));
   } catch {
-    try { require("./lib/given-once.cjs").letGo(); } catch { /* It is offered again only if this hook ends badly. */ }
+    try { require("../mcp/src/runtime/given-once.cjs").letGo(); } catch { /* It is offered again only if this hook ends badly. */ }
     process.stdout.write("{}\n");
   }
 });

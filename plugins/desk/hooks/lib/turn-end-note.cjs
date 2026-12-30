@@ -5,7 +5,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { claimTelling, wasCutOff } = require("./given-once.cjs");
+const { claimTelling, wasCutOff } = require("../../mcp/src/runtime/given-once.cjs");
 const MAX_BYTES = 64 * 1024;
 const SESSION_ID = /^(?!\.+$)[\w.-]{1,128}$/u;
 
@@ -15,17 +15,28 @@ function noteFile(env, session) {
   return path.join(base, "ouroboros-skills", "desk", "turn-end-notes", `${session}.json`);
 }
 
-// Taken by the prompt hook that hands the note over.
-const claimOf = (file) => `${file}.given`;
+// Taken by the prompt hook that hands the note over. Each note has its own, because an older release's turn end leaves the last one there.
+const claimOf = (file, { id }) => `${file}.${id}.given`;
+
+// The claims of this session's earlier notes.
+function clearClaims(file, current) {
+  try {
+    for (const name of fs.readdirSync(path.dirname(file))) {
+      const claim = path.join(path.dirname(file), name);
+      if (claim.startsWith(`${file}.`) && /\.\d+\.given/u.test(name) && !claim.startsWith(current)) fs.unlinkSync(claim);
+    }
+  } catch { /* They count for nothing where they are. */ }
+}
 
 // What the file holds goes to the agent, so only a small, plain file nobody else can write is read.
 function read(file) {
-  const none = { note: null, kind: null, told: [], after: 0 };
+  const none = { note: null, kind: null, told: [], after: 0, id: 0 };
   try {
     const info = fs.lstatSync(file);
     if (!info.isFile() || info.size > MAX_BYTES || (process.platform !== "win32" && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))) return none;
     const value = JSON.parse(fs.readFileSync(file, "utf8"));
-    return { note: typeof value?.note === "string" ? value.note : null, kind: typeof value?.kind === "string" ? value.kind : null, told: Array.isArray(value?.told) ? value.told : [], after: Number.isFinite(value?.after) ? value.after : 0 };
+    const after = Number.isFinite(value?.after) ? value.after : 0;
+    return { note: typeof value?.note === "string" ? value.note : null, kind: typeof value?.kind === "string" ? value.kind : null, told: Array.isArray(value?.told) ? value.told : [], after, id: Number.isFinite(value?.id) ? value.id : after };
   } catch { return none; }
 }
 
@@ -43,12 +54,12 @@ function setNote(env, session, note, { once = null, endedAt = Date.now() } = {})
   if (file === null) return;
   const before = read(file);
   if (endedAt < before.after) return;
-  const told = before.kind !== null && wasCutOff(claimOf(file)) ? before.told.filter((kind) => kind !== before.kind) : before.told;
+  const told = before.kind !== null && wasCutOff(claimOf(file, before)) ? before.told.filter((kind) => kind !== before.kind) : before.told;
   const next = once !== null && told.includes(once) ? null : note;
   const kind = next === null ? null : once;
   try {
     write(file, { note: next, kind, after: endedAt, told: kind === null ? told : [...told, kind] });
-    fs.rmSync(claimOf(file), { force: true });
+    fs.rmSync(claimOf(file, before), { force: true });
   } catch { /* A note is never worth a failed turn end. */ }
 }
 
@@ -59,7 +70,9 @@ function takeNote(env, session, { hold = false } = {}) {
   const left = read(file);
   try { write(file, { ...left, after: Date.now() }); } catch { return null; }
   // A claim that can't be saved is refused, so the note never comes back with every prompt.
-  return left.note !== null && claimTelling(claimOf(file), { hold }) ? left.note : null;
+  if (left.note === null || !claimTelling(claimOf(file, left), { hold })) return null;
+  clearClaims(file, claimOf(file, left));
+  return left.note;
 }
 
 module.exports = { setNote, takeNote };
