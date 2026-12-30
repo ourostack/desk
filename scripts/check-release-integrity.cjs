@@ -151,8 +151,8 @@ function checkReleaseIntegrity({ repoRoot = process.cwd(), base = null, git = de
 // fragment the release will accept (release-desk.cjs fragmentProblem, the one definition both sides use). Every other
 // path the pull request adds under changelog.d/ must be a valid fragment too, because the release would otherwise fail
 // on it or leave it behind. Pending fragments belong to other merged changes: only the release removes them. The
-// version and the diffs are read from where the branch left the base, so a branch that is merely behind a release on
-// main is not blamed for it.
+// version and the diffs are read from where the branch left the base. If a stacked branch merges a release from main,
+// fragments absent from main are no longer pending and are not blamed on that branch.
 function checkFragmentRelease({ git, repoRoot, base, dir, name, version }) {
   const problems = [];
   const forkPoint = git(["merge-base", base, "HEAD"]).trim();
@@ -172,7 +172,14 @@ function checkFragmentRelease({ git, repoRoot, base, dir, name, version }) {
   if (added.length === 0) {
     problems.push(`${name}: files under ${dir}/ changed since ${base}; add a changelog fragment, ${fragmentDir}/<short-slug>.md, that says what changed`);
   }
+  let releaseMain = null;
+  try {
+    releaseMain = git(["rev-parse", "--verify", "--quiet", "origin/main"]).trim() || null;
+  } catch {
+    // Local checks may not have fetched the default branch.
+  }
   for (const file of changed("DM")) {
+    if (releaseMain !== null && !existsAt({ git, ref: releaseMain, file })) continue;
     problems.push(`${name}: ${file} is a pending fragment from another merged change; leave it alone, because only the release removes fragments when it folds them into the changelog`);
   }
   return problems;
