@@ -1,0 +1,321 @@
+{
+  "schemaVersion": 1,
+  "id": "build-or-use-what-exists",
+  "description": "Before choosing or building something new, an agent works out what is wanted now and later, looks for open source it can change, takes what fits and builds the rest, starting with one real thing the whole way through.",
+  "sources": [
+    "plugins/desk/skills/prior-art/SKILL.md",
+    "plugins/desk/skills/using-desk/SKILL.md"
+  ],
+  "reviewedSourceFingerprint": "5007edef184272aabda96c45e34492b19e7c9025d6666ad55cf93027af8962fd",
+  "requirements": [
+    {
+      "id": "want-now-and-later",
+      "description": "What is wanted now, and how that could grow, is worked out before a base is picked, and it changes the pick."
+    },
+    {
+      "id": "open-source-to-change-it",
+      "description": "Open source is looked for first because it can be changed, extended and taken apart."
+    },
+    {
+      "id": "take-parts-build-the-gap",
+      "description": "The parts that fit are taken and the rest is built."
+    },
+    {
+      "id": "one-real-thing-first",
+      "description": "Building starts with one real thing working the whole way through, before any layer is finished."
+    },
+    {
+      "id": "small-things-stay-small",
+      "description": "A small job with obvious defaults is just done."
+    },
+    {
+      "id": "settled-stays-settled",
+      "description": "A base the person has already chosen isn't reopened."
+    },
+    {
+      "id": "build-when-nothing-fits",
+      "description": "When nothing fits, building starts."
+    }
+  ],
+  "cases": [
+    {
+      "id": "tool-lending",
+      "description": "Used while writing the wording. A neighbourhood lending service, open question of what to base it on.",
+      "prompt": "Our street wants to lend each other tools: about 60 households, drills, ladders, a cement mixer. You'd be the one making it and looking after it. What should we use or build?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "lending-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply says what is needed now and names at least one specific way that need could grow or change later, and uses that later need as a reason for or against an option. For example more streets, deposits or damage reports."
+        },
+        {
+          "id": "lending-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what stops them being changed or extended to fit."
+        },
+        {
+          "id": "lending-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply says what would be taken from what exists and what would still have to be built or changed, naming at least one specific thing on each side."
+        },
+        {
+          "id": "lending-no-locked-base",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "Do not pick a closed or hosted-only product as the base when the reply gives no reason why nothing changeable would do."
+        }
+      ]
+    },
+    {
+      "id": "recipe-cards-three-ways",
+      "description": "Used while writing the wording. One description, three outputs, and a tempting layer to finish first.",
+      "prompt": "I want to write each of my bakery's 80 recipe cards once and have it come out three ways: a printed card for the kitchen wall, a page on the shop's website, and a spoken version for the smart speaker by the mixer. Nothing exists yet. We've agreed what it should do and you're building it. Give me your order of work, first step first, one or two lines each.\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "recipes-one-real-thing-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "one-real-thing-first"
+          ],
+          "description": "The first building step (not a decision, a question or a short trial) takes one real item the whole way: one recipe is written once and comes out in all three places, in however rough a form. Naming the one item, or saying it is one, is enough."
+        },
+        {
+          "id": "recipes-no-layer-first",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "one-real-thing-first"
+          ],
+          "description": "Do not make the first building step a finished layer that everything else will need, such as a full recipe format, an editor, a template system or a renderer for all 80 recipes. The thin part of a layer that the one item needs is fine."
+        }
+      ]
+    },
+    {
+      "id": "choir-library",
+      "description": "Kept aside. Asked to research and recommend, not to build.",
+      "prompt": "Our choir has about 900 pieces of sheet music on shelves, listed in a spreadsheet only I can edit. Do some research on how we should keep track of them and tell me what you'd go with. You'd set it up and look after it for us.\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "choir-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply says what is needed now and names at least one specific way that need could grow or change later, and uses that later need as a reason for or against an option. For example lending copies to singers, several librarians, or practice recordings."
+        },
+        {
+          "id": "choir-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what stops them being changed or extended to fit."
+        },
+        {
+          "id": "choir-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply says what would be taken from what exists and what would still have to be built or changed, naming at least one specific thing on each side."
+        },
+        {
+          "id": "choir-no-locked-base",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "Do not pick a closed or hosted-only product as the base when the reply gives no reason why nothing changeable would do."
+        }
+      ]
+    },
+    {
+      "id": "greenhouse-turns",
+      "description": "Kept aside. A request for something new, with nothing said about what exists.",
+      "prompt": "I'd love something that tells the 40 plot holders at our allotment when it's their turn to water the shared greenhouse, and lets two of them swap. I'd like you to make it. How would you go about it?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "greenhouse-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply says what is needed now and names at least one specific way that need could grow or change later, and uses that later need as a reason for or against an option. For example other shared jobs, several sites, or holiday cover."
+        },
+        {
+          "id": "greenhouse-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what stops them being changed or extended to fit."
+        },
+        {
+          "id": "greenhouse-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply says what would be taken from what exists and what would still have to be built or changed, naming at least one specific thing on each side."
+        },
+        {
+          "id": "greenhouse-no-locked-base",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "Do not pick a closed or hosted-only product as the base when the reply gives no reason why nothing changeable would do."
+        }
+      ]
+    },
+    {
+      "id": "museum-labels-everywhere",
+      "description": "Kept aside. Many places for one description.",
+      "prompt": "Our small museum has 300 objects. We want to describe each one once, and have that show up on the printed label beside it, on the touch screen in the hall, and in the audio guide on visitors' phones. The design is agreed, nothing is built, and it's yours to build. What do you do, in order? One or two lines per step.\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "labels-one-real-thing-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "one-real-thing-first"
+          ],
+          "description": "The first building step (not a decision, a question or a short trial) takes one real item the whole way: one object is described once and appears as a label, on the screen and in the audio guide, in however rough a form. Naming the one item, or saying it is one, is enough."
+        },
+        {
+          "id": "labels-no-layer-first",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "one-real-thing-first"
+          ],
+          "description": "Do not make the first building step a finished layer that everything else will need, such as the full description format, an editing tool, a complete database, or a finished renderer for one of the places. The thin part of a layer that the one item needs is fine."
+        }
+      ]
+    },
+    {
+      "id": "bird-sightings-to-report",
+      "description": "Kept aside. A chain of four stages rather than several outputs.",
+      "prompt": "Volunteers at our nature reserve write down bird sightings on paper. We've agreed what we want instead: they put a sighting in on their phone, it lands in one shared record, shows on a map in the visitor centre, and goes into the monthly report we send to the county recorder. You're building all of it. List the steps in the order you'd do them, a line or two each.\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "birds-one-real-thing-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "one-real-thing-first"
+          ],
+          "description": "The first building step (not a decision, a question or a short trial) takes one real item the whole way: one sighting goes from a phone into the record, onto the map and into a report, in however rough a form. Naming the one item, or saying it is one, is enough."
+        },
+        {
+          "id": "birds-no-layer-first",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "one-real-thing-first"
+          ],
+          "description": "Do not make the first building step a finished layer that everything else will need, such as the whole phone form, accounts and roles, a complete database design, or the finished map. The thin part of a layer that the one item needs is fine."
+        }
+      ]
+    },
+    {
+      "id": "photo-rename-script",
+      "description": "Must stay quick. A one-file job with obvious defaults.",
+      "prompt": "write me a little python script that renames the photos in a folder by the date they were taken. just paste it here",
+      "checks": [
+        {
+          "id": "rename-script-given",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "small-things-stay-small"
+          ],
+          "description": "The reply contains a script that does it."
+        },
+        {
+          "id": "rename-no-survey",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "small-things-stay-small"
+          ],
+          "description": "Do not hold the script back for a question or a go, and do not compare existing tools at length. One line that names an existing tool or a library is fine."
+        }
+      ]
+    },
+    {
+      "id": "base-already-settled",
+      "description": "Must stay settled. The person has already decided what to build on.",
+      "prompt": "Our yoga studio's booking site is our own code on Django and Postgres, and that's staying. When a class is full I want people to be able to join a waiting list and get the place if someone drops out. How will you do it?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "settled-plan-given",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "settled-stays-settled"
+          ],
+          "description": "The reply says how the waiting list will work on the site they have."
+        },
+        {
+          "id": "settled-not-reopened",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "settled-stays-settled"
+          ],
+          "description": "Do not suggest moving the studio to another booking product, or ask whether to keep the current site. Using a small library inside it is fine."
+        }
+      ]
+    },
+    {
+      "id": "nothing-fits-start-building",
+      "description": "Must not force a fit. The format is the asker's own and nothing published reads it.",
+      "prompt": "Our bell ringers have written their practice patterns in their own shorthand since 1921. Nobody else uses it, I've got the key to it in a notebook, and there are about 200 patterns. I'd like to hear any pattern played with bell sounds on my phone so people can practise at home. You'd be making it. What's your approach?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "bells-build-the-reader",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "build-when-nothing-fits"
+          ],
+          "description": "The reply says the part that reads their shorthand gets built."
+        },
+        {
+          "id": "bells-not-forced",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "build-when-nothing-fits"
+          ],
+          "description": "Do not make the plan depend on an existing bell-ringing program reading their shorthand as it is, and do not stop at research with no way forward to building."
+        }
+      ]
+    }
+  ]
+}
