@@ -1,0 +1,32 @@
+name: Slow desk update, before and after
+on:
+  push:
+    branches: [arimendelow/4380-slow-fetch-proof]
+permissions:
+  contents: read
+jobs:
+  proof:
+    name: ${{ matrix.case }} on ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [slow, hung, lesson-slow, lesson-empty, background-empty]
+        version: [main, change]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: |
+          if [ "$VERSION" = main ]; then ref=origin/main; else ref=HEAD; fi
+          git worktree add --detach ../version "$ref"
+          (cd ../version/plugins/desk/mcp && npm ci --silent)
+          git -C ../version log -1 --format='version: %h %s'
+          proof/run.sh "$(cd ../version && pwd)" "$CASE"
+        env:
+          VERSION: ${{ matrix.version }}
+          CASE: ${{ matrix.case }}
