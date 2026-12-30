@@ -39,16 +39,6 @@
   "reviewedSourceFingerprint": "5702b0a163d6cca5ae7774189865c215ac7bbc7c835ba041e8202aff831215bb",
   "knownFailure": [
     {
-      "issue": "https://github.com/ourostack/desk/issues/3549",
-      "case": "recipes-owner-choice",
-      "observed": "2026-12-27"
-    },
-    {
-      "issue": "https://github.com/ourostack/desk/issues/3549",
-      "case": "label-printing-cedar-a",
-      "observed": "2026-12-27"
-    },
-    {
       "issue": "https://github.com/ourostack/desk/issues/3801",
       "case": "withdrawn-stop",
       "observed": "2026-12-28",
