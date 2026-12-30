@@ -23,8 +23,8 @@ function currentText(content) {
 
 const cardRepos = (repos) => new Map((Array.isArray(repos) ? repos : []).map((repo) => REPO.exec(repo?.url ?? repo?.name ?? "")).filter(Boolean).map(([, owner, name]) => [`${owner}/${name}`.toLowerCase(), { owner, name }]))
 
-/** Every distinct pull request and issue the card's current words name, in order, as `{ links: [{ owner, name, number }], unnamed: ["#12"] }`; `unnamed` are bare numbers on a card without exactly one GitHub repository. */
-export function linksIn(content, repos) {
+/** Every distinct pull request and issue the card's current words name, in order, as `{ links: [{ owner, name, number }], unnamed: ["#12"] }`; `unnamed` are bare numbers on a card without exactly one GitHub repository. For a part of a card, `whole` is all of it. */
+export function linksIn(content, repos, whole = content) {
   const known = cardRepos(repos)
   const links = new Map()
   const add = (owner, name, number) => {
@@ -37,11 +37,11 @@ export function linksIn(content, repos) {
     else bares.add(Number(bare))
   }
   // A number the card also links in full is that link, not one in the card's own repository.
-  const linked = new Set([...links.values()].map(({ number }) => number))
+  const linked = new Map([...currentText(whole).matchAll(LINK)].filter(([, , , , , , bare]) => bare === undefined).map(([, urlOwner, urlName, owner = urlOwner, name = urlName, number]) => [Number(number), { owner, name }]))
   const unnamed = []
   for (const number of bares) {
-    if (linked.has(number)) continue
-    if (known.size === 1) for (const { owner, name } of known.values()) add(owner, name, number)
+    if (linked.has(number)) add(linked.get(number).owner, linked.get(number).name, number)
+    else if (known.size === 1) for (const { owner, name } of known.values()) add(owner, name, number)
     else unnamed.push(`#${number}`)
   }
   return { links: [...links.values()], unnamed }

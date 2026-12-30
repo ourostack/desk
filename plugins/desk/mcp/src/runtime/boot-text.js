@@ -492,7 +492,8 @@ export function formatBootText(result) {
   if (result.task_only === true) middle.push(...routeSection(result.push_accounts))
   else taskSection(result, middle)
   if (result.task_only !== true) middle.push(...holdLines(result))
-  middle.push(...deliveredLines(result.delivered_waits, result.task?.status === "resolved" ? result.task.task.card : null))
+  const only = result.task?.status === "resolved" ? result.task.task : null
+  middle.push(...deliveredLines(result.delivered_waits, only && [only.desk && `desks/${only.desk}`, only.track, only.slug].filter(Boolean).join("/")))
   middle.push(...cleanupLines(result))
   middle.push(...unpushedLines(result.unpushed_commits ?? []))
   middle.push(...unsignedLines(result.unsigned_deliveries))

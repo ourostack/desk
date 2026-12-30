@@ -670,7 +670,11 @@ function openCardBodies(cards) {
 // The open cards as desk/delivered-waits.js reads them: their text without its frontmatter, and their times as numbers, 0 for one that can't be read.
 function waitingCards(cards) {
   const time = (value) => Date.parse(value instanceof Date ? value.toISOString() : value) || 0
-  return openCardBodies(cards).map(({ body, card }) => ({ card: cardLocation(card), created: time(card.data.created), updated: time(card.data.updated), body: body.replace(/^---\r?\n[\s\S]*?\n---\r?\n/u, ""), repos: card.data.repos }))
+  return openCardBodies(cards).map(({ name, body, card: { desk, data } }) => ({
+    card: desk === null ? name : `desks/${redactName(desk)}/${name}`,
+    created: time(data.created), updated: time(data.updated), repos: data.repos, pause: typeof data.pause_reason === "string" ? data.pause_reason : "",
+    body: body.replace(/^---\r?\n[\s\S]*?\n---\r?\n/u, ""),
+  }))
 }
 
 /**
@@ -1656,8 +1660,6 @@ export async function bootOnce({
   // Called now (a promise executor runs at once), not in a later microtask: the card guard below blocks the event loop
   // for a moment, and the search must already be under way.
   const prsStarted = earlyStores.length === 0 ? null : new Promise((resolve) => resolve(prFn({ stores: earlyStores, runner: ghAuth }))).catch((error) => ({ error }))
-  const waitedOn = waitingCards(earlyCards).flatMap(({ body, repos }) => waitedLinks(body, repos))
-  const landedStarted = waitedOn.length === 0 ? null : new Promise((resolve) => resolve(landedFn({ links: waitedOn, runner: ghAuth }))).catch((error) => ({ error }))
   const pushRunner = withAmbientToken(gh, env)
   const pushFor = (selected) => resolvePushAccounts({ root: root.path, cards: selected, runner: pushRunner, now, deadlineMs: Math.max(deadline - now(), 0), spawnGit, homeDir })
   const earlyNamed = taskQuery === null ? [] : namedCards(resolveTaskQuery(taskQuery, earlyCards, root.path), earlyCards)
@@ -1814,6 +1816,10 @@ export async function bootOnce({
     return !rel.startsWith("..") && !path.isAbsolute(rel)
   }
   const own = member?.crew === false ? cards : ownDesk === null ? [] : cards.filter(isOwn)
+  // The issues this person's cards wait on, asked about while the rest of boot runs.
+  const waiting = waitingCards(own)
+  const waitedOn = waiting.flatMap(waitedLinks)
+  const landedStarted = waitedOn.length === 0 ? { landed: new Map(), pending: [] } : new Promise((resolve) => resolve(landedFn({ links: waitedOn, runner: ghAuth }))).catch((error) => ({ error }))
   // Runs alongside the rest of boot, with its own limit; it never rejects.
   const unpushedStop = new AbortController()
   const unpushed = headless ? Promise.resolve([]) : Promise.resolve().then(() => unpushedFn(openCardBodies(own), { env, budgetMs: UNPUSHED_BUDGET_MS, stop: unpushedStop.signal })).catch(() => [])
@@ -1858,12 +1864,11 @@ export async function bootOnce({
     degraded.push(`open_prs: ${error.message}`)
   }
 
-  // The cards are read again after the sync, so one that another session has since brought up to date is left out.
   let delivered = null
   try {
-    const found = landedStarted === null ? { landed: new Map(), pending: [] } : await landedStarted
+    const found = await landedStarted
     if (found.error) throw found.error
-    delivered = deliveredWaits(waitingCards(own), found.landed)
+    delivered = deliveredWaits(waiting, found.landed)
     pending.push(...found.pending)
   } catch (error) {
     degraded.push(`delivered_waits: ${error.message}`)

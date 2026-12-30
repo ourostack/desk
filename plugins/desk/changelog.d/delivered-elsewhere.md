@@ -1,0 +1,1 @@
+Session start now lists your open cards whose issue closed after they were written, with the pull requests that closed or mention it, so a task stops waiting for something another worker has already delivered. Desk changes no card: read what landed, then end only the wait it met. (#4336)
