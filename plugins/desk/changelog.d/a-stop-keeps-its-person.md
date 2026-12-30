@@ -1,0 +1,1 @@
+When an agent updates its note about work somebody asked it to stop, the issue still says who asked, what the stop covers and what ends it. If the name can't be public, the note says it's withheld and who can confirm the stop, and other agents keep to that stop too.

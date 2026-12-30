@@ -6405,6 +6405,21 @@ function replied(sessionId, model = setup.model, home = process.env.COPILOT_HOME
   return { ok: true, session: sessionId, expected: setup }
 }
 
+test("Shepherd's list holds, even ones that say archived, leave the drain's session in place and start no successor", async () => {
+  for (const hold of [
+    "held: issue-list-incomplete: the plain list did not confirm the exact local, unarchived drain",
+    "held: issue-list-archive: a live entry is also marked archived",
+  ]) {
+    const w = await world([issue(1, "2026-11-13T01:00:00Z")])
+    await w.poll()
+    w.issues.push(issue(2, "2026-11-13T03:00:00Z", "New thing"))
+    w.refuse = hold
+    await w.poll()
+    assert.equal(w.state().pending.length, 1, hold)
+    assert.equal(w.state().targetGone, undefined, hold)
+  }
+})
+
 test("a drain whose session is archived starts a successor and sends its wakes there, keeping the waiting events", async () => {
   const w = await world([issue(1, "2026-11-13T01:00:00Z")])
   await w.poll()

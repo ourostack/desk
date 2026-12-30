@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -136,6 +137,8 @@ test("a slow optional check cannot hide settings changes from startup", () => {
   assert.match(JSON.parse(result.stdout).additionalContext, /set `includeCoAuthoredBy: false` and `askUser: false`/u)
 })
 
+const { SHARED_COMPUTER_RULE } = createRequire(import.meta.url)(path.join(plugin, "hooks/lib/shared-computer.cjs"))
+
 test("a Node install warning leaves Copilot settings untouched", () => {
   const home = path.join(ROOT, "node-warning-settings")
   mkdirSync(path.join(home, ".copilot"), { recursive: true })
@@ -152,14 +155,33 @@ test("a Node install warning leaves Copilot settings untouched", () => {
     encoding: "utf8", timeout: 10000,
   })
   assert.equal(result.status, 0, result.stderr)
-  assert.equal(JSON.parse(result.stdout).additionalContext, "Install the supported Node first.")
+  assert.equal(JSON.parse(result.stdout).additionalContext, `Install the supported Node first.\n\n${SHARED_COMPUTER_RULE}`)
   assert.equal(readFileSync(settings, "utf8"), original)
+})
+
+test("a Copilot session whose foundation can't be read is still told how to stop only its own processes", () => {
+  const home = path.join(ROOT, "no-foundation")
+  mkdirSync(home, { recursive: true })
+  const code = `
+    const fs = require("node:fs"), read = fs.readFileSync;
+    fs.readFileSync = (file, ...rest) => { if (/using-desk.SKILL\\.md$/u.test(String(file))) throw new Error("unreadable"); return read(file, ...rest); };
+    require(${JSON.stringify(path.join(plugin, "hooks/copilot-session-start.cjs"))});
+  `
+  const result = spawnSync(process.execPath, ["-e", code], {
+    input: JSON.stringify({ sessionId: "no-foundation", cwd: ROOT }),
+    env: { HOME: home, XDG_STATE_HOME: path.join(home, "state"), PATH: process.env.PATH, DESK_AUTO_BOOT: "0" },
+    encoding: "utf8", timeout: 10000,
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const text = JSON.parse(result.stdout).additionalContext
+  assert.match(text, /foundation could not be read/u)
+  assert.ok(text.endsWith(SHARED_COMPUTER_RULE))
 })
 
 test("the plugin registers only Desk's own boundary hooks for Copilot", () => {
   const hooks = JSON.parse(readFileSync(path.join(plugin, "hooks", "copilot-hooks.json"), "utf8")).hooks
   const commands = (event) => hooks[event].map((entry) => entry.bash)
-  assert.deepEqual(commands("preToolUse"), ['node "${PLUGIN_ROOT}/hooks/copilot-lane-model.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-durable-files.cjs"', 'node "${PLUGIN_ROOT}/hooks/git-guard.cjs" copilot pre'], "the hooks on the host's tool calls name a lane's model, point durable files at the desk, and guard git force-pushes and git add -A")
+  assert.deepEqual(commands("preToolUse").map((command) => command.split(" || ")[0]), ['node "${PLUGIN_ROOT}/hooks/copilot-lane-model.cjs"', 'node "${PLUGIN_ROOT}/hooks/copilot-durable-files.cjs"', 'node "${PLUGIN_ROOT}/hooks/git-guard.cjs" copilot pre'], "the hooks on the host's tool calls name a lane's model, point durable files at the desk, and guard git force-pushes and git add -A")
   assert.equal(hooks.preToolUse[0].matcher, "create_session|open_issue_session|open_pr_session|archive_session|send_session_message|task|write_agent")
   assert.equal(hooks.preToolUse[1].matcher, "create|edit|apply_patch|sql|[a-z_]*image[a-z_]*")
   assert.equal(hooks.preToolUse[2].matcher, "bash|powershell|Bash|PowerShell")

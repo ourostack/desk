@@ -1,0 +1,1 @@
+When Desk writes a brief for a task, it now copies every completion check for the work the brief covers into it in the same words, including ones the brief's instructions already cover, so whoever builds it checks for everything the person asked for.

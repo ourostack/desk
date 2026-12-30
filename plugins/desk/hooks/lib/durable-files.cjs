@@ -9,7 +9,7 @@
 // publication on main. A write to the agent's own notes asks whether the lesson is for every agent.
 // Fail-open: any problem leaves the call as it was.
 
-const { existsSync } = require("node:fs");
+const { existsSync, readFileSync, statSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -546,33 +546,100 @@ function formatAllow(host, additionalContext) {
   return { permissionDecision: "allow", additionalContext };
 }
 
+const unixLines = (text) => (typeof text === "string" ? text.replace(/\r\n/gu, "\n") : "");
+
+/** The script an edit is about to change, or undefined when it can't be read here. No larger than the call itself may be. */
+function scriptOnDisk(file, cwd) {
+  try {
+    const full = path.resolve(cwd, file);
+    const stat = statSync(full);
+    if (stat.isFile() && stat.size <= MAX_STDIN) return unixLines(readFileSync(full, "utf8"));
+  } catch {
+    // The file is new, gone or private: the edit's own text is all there is.
+  }
+}
+
+/** A script after a patch's hunks, each looked for below the one before it, or undefined when one doesn't fit. */
+function applyHunks(script, hunks) {
+  const lines = script.split("\n");
+  let next = 0;
+  const find = (wanted, same) => {
+    for (let at = next; at + wanted.length <= lines.length; at++) if (wanted.every((line, i) => same(line) === same(lines[at + i]))) return at;
+    return -1;
+  };
+  const seek = (wanted) => [(line) => line, (line) => line.trimEnd(), (line) => line.trim()].map((same) => find(wanted, same)).find((at) => at >= 0) ?? -1;
+  for (const { header, changes, before, after } of hunks) {
+    if (header) next = Math.max(next, seek([header]) + 1);
+    if (!changes) continue;
+    // With no old lines, the new ones go below the header, or else at the end.
+    const at = before.length ? seek(before) : header ? next : lines.length;
+    if (at < 0) return;
+    lines.splice(at, before.length, ...after);
+    next = at + after.length;
+  }
+  return lines.join("\n");
+}
+
+/** Each script a patch adds or updates: its file, the file it was, and its hunks. */
+function* patchedScripts(patch) {
+  for (const section of unixLines(patch).split(/^(?=\*\*\* (?:Add|Update|Delete) File: )/mu)) {
+    const [, action, was] = section.match(/^\*\*\* (Add|Update) File: (.+)$/mu) ?? [];
+    if (!action) continue;
+    const file = section.match(/^\*\*\* Move to: (.+)$/mu)?.[1] ?? was;
+    const body = section.split("\n").slice(1).filter((line) => !line.startsWith("*** ")).join("\n");
+    const hunks = body.split(/^(?=@@)/mu).map((text) => {
+      const lines = text.replace(/\n$/u, "").split("\n");
+      const header = lines[0].startsWith("@@") ? lines.shift().slice(2).trim() : "";
+      const side = (other) => lines.filter((line) => !line.startsWith(other)).map((line) => line.slice(1));
+      return { header, changes: lines.some((line) => /^[-+]/u.test(line)), before: side("+"), after: side("-") };
+    });
+    yield { file, was: action === "Update" ? was : undefined, hunks };
+  }
+}
+
 // The write may be the last time the host supplies the script's source. A later `node file` gives us only a path.
-function captureNote(toolName, args, home) {
+// An edit often shows only the lines it changes, so read the file it names and judge the whole script before and after.
+function captureNote(toolName, args, home, cwd) {
+  const { browserScriptNote, SCRIPT_FILE } = require("./git-guard.cjs");
   const check = (file, source, before) => {
     if (typeof source !== "string" || !source.includes("HOME") || !source.includes("launch")) return;
     // A hunk entirely inside a doc comment may omit its opening delimiter.
     if (source.split("\n").every((line) => /^\s*(?:\*|$)/u.test(line))) return;
-    return require("./git-guard.cjs").browserScriptNote(file, source, home, { before });
+    return browserScriptNote(file, source, home, { before });
+  };
+  // Without the file, or when a change doesn't fit it, each change's own text is all there is.
+  const checkEdit = (file, was, changes, apply) => {
+    if (typeof file !== "string" || !SCRIPT_FILE.test(file)) return;
+    const script = typeof was === "string" ? scriptOnDisk(was, cwd) : undefined;
+    const edited = script === undefined ? undefined : apply(script);
+    if (edited !== undefined) return check(file, edited, script);
+    for (const { before, after } of changes) {
+      const note = check(file, after, before);
+      if (note) return note;
+    }
   };
   if (PATCH_TOOL.test(toolName)) {
     const patch = args.patch ?? args.input;
-    if (typeof patch !== "string" || !patch.includes("HOME") || !patch.includes("launch")) return;
-    let file;
-    for (const chunk of patch.split(/^(?=\*\*\* |@@)/mu)) {
-      const [header, ...lines] = chunk.split(/\r?\n/u);
-      if (header.startsWith("*** ")) file = header.match(/^\*\*\* (?:Add File|Update File|Move to): (.+)$/u)?.[1];
-      if (!file || !lines.some((line) => line.startsWith("+"))) continue;
-      const side = (prefix) => lines.filter((line) => line.startsWith(prefix) || line.startsWith(" ")).map((line) => line.slice(1)).join("\n");
-      const note = check(file, side("+"), side("-"));
+    if (typeof patch !== "string") return;
+    for (const { file, was, hunks } of patchedScripts(patch)) {
+      const changes = hunks.map(({ before, after }) => ({ before: before.join("\n"), after: after.join("\n") }));
+      const note = checkEdit(file, was, changes, (script) => applyHunks(script, hunks));
       if (note) return note;
     }
-  } else if (toolName === "MultiEdit" && Array.isArray(args.edits)) {
-    for (const edit of args.edits) {
-      const note = check(args.file_path, edit?.new_string, edit?.old_string);
-      if (note) return note;
-    }
-  } else if (/^(?:create|edit|Write|Edit)$/u.test(toolName)) {
-    return check(args.path ?? args.file_path, args.file_text ?? args.content ?? args.new_str ?? args.new_string, args.old_str ?? args.old_string);
+  } else if (/^(?:create|Write)$/u.test(toolName)) {
+    return check(args.path ?? args.file_path, args.file_text ?? args.content);
+  } else if (/^(?:edit|Edit|MultiEdit)$/u.test(toolName)) {
+    const file = args.path ?? args.file_path;
+    const edits = (toolName !== "MultiEdit" ? [args] : Array.isArray(args.edits) ? args.edits : []).map((edit) => ({
+      before: unixLines(edit?.old_str ?? edit?.old_string), after: unixLines(edit?.new_str ?? edit?.new_string), all: edit?.replace_all === true,
+    }));
+    return checkEdit(file, file, edits, (script) => {
+      for (const { before, after, all } of edits) {
+        if (!before || !script.includes(before)) return;
+        script = all ? script.replaceAll(before, () => after) : script.replace(before, () => after);
+      }
+      return script;
+    });
   }
 }
 
@@ -613,7 +680,7 @@ async function decide(payload, options = {}) {
     if (files.length) notes.push(fileNoteFor(files, await folderFor(), { host, sensitive }));
     if (asks) notes.push(EVERY_AGENT);
     if ((options.platform ?? process.platform) === "darwin") {
-      const capture = captureNote(toolName, args, homeDir);
+      const capture = captureNote(toolName, args, homeDir, cwd);
       if (capture) notes.push(capture);
     }
     if (!notes.length) return {};

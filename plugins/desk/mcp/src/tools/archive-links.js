@@ -16,9 +16,9 @@ const posixPath = (file) => file.split(path.sep).join("/")
 const deskPath = (root, file) => posixPath(path.relative(root, file))
 const under = (target, prefix) => target === prefix || target.startsWith(`${prefix}/`)
 const NOT_UTF8 = "the file is not UTF-8 text, so its links were not checked"
+const unsureNote = (why) => `${why}, so Desk can't tell whether its links are already up to date; check them by hand`
 const UNREADABLE = "the file couldn't be read, so its links were not checked"
 const EITHER = "this link leads to a file from the task's old folder and to another from the new one, so Desk can't tell which it should open; check it by hand"
-const UNSURE = "Git ignores this file, so Desk can't tell whether its links are already up to date; check them by hand"
 
 // A folder inside `dir` that can't be listed goes to `unlisted(folder, error)`, so the files beside it are still found.
 async function markdownFiles(dir, unlisted, out = []) {
@@ -68,7 +68,7 @@ export function archivedTrackTexts({ text, slug, effectiveRoot, trackFile, srcDi
 }
 
 /** The text an archive leaves in the desk file `rel` that held `text`: Markdown links, or the task paths a JSON record cites. */
-function archivedText({ text, rel, effectiveRoot, srcDir, archiveDir }) {
+export function archivedText({ text, rel, effectiveRoot, srcDir, archiveDir }) {
   const sourcePrefix = deskPath(effectiveRoot, srcDir), destinationPrefix = deskPath(effectiveRoot, archiveDir)
   return rel.endsWith(".md") ? rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix }).text
     : rewriteCitations(text, sourcePrefix, destinationPrefix).text
@@ -469,7 +469,7 @@ export async function staleArchiveLinks({ effectiveRoot, srcDir, archiveDir, tra
       if (either.length === 0) continue
       const linked = rewrite(text, rel), updated = archive.updated(file, text, linked.text)
       if (updated === linked.text) old.set(rel, INNER_OLD)
-      else if (updated === null) once.push({ file: rel, reason: UNSURE })
+      else if (updated === null) once.push({ file: rel, reason: unsureNote("Git ignores this file") })
     }
   }
   // The track card comes last, because putting it right is how a desk without Git tells that an earlier Desk's archive finished.
@@ -525,8 +525,9 @@ export async function relinkArchiveLinks({ plan, prepared, archiveDir, card, not
         continue
       }
       const linked = rewriteForMove({ text, filePath: rel, sourcePrefix, destinationPrefix })
-      if (linked.rewritten > 0 && prepared.unsure(name)) {
-        noteMiss(state, { file: rel, reason: UNSURE })
+      const unsure = prepared.unsure(name)
+      if (linked.rewritten > 0 && unsure !== null) {
+        noteMiss(state, { file: rel, reason: unsureNote(unsure) })
         continue
       }
       noteUnresolved(state, rel, linked.unresolved)
@@ -582,6 +583,11 @@ export function relinkedCardText({ plan, text, cardRel, readable, prepared, card
     return text
   }
   const linked = rewriteForMove({ text, filePath: file, sourcePrefix: plan.sourcePrefix, destinationPrefix: plan.destinationPrefix })
+  const unsure = prepared.unsure(card)
+  if (linked.rewritten > 0 && unsure !== null) {
+    noteMiss(plan.state, { file, reason: unsureNote(unsure) })
+    return text
+  }
   noteUnresolved(plan.state, file, linked.unresolved)
   if (linked.rewritten === 0) return text
   plan.state.rewritten.push(file)

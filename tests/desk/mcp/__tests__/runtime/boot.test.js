@@ -10,7 +10,9 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { promises as fs } from "node:fs"
 import * as path from "node:path"
-import { execFileSync, spawnSync } from "node:child_process"
+import childProcess, { execFileSync, spawnSync } from "node:child_process"
+import { syncBuiltinESMExports } from "node:module"
+import os from "node:os"
 import { fileURLToPath } from "node:url"
 
 import { mkTempRoot } from "../_temp_roots.js"
@@ -395,7 +397,7 @@ test("checkPrereqs: called bare, the real gh and jq runners report missing binar
 
 const NO_WAIT = { sleep: async () => {} }
 
-test("checkPrereqs: a stale token is caught even with exit code 0; a rate limit, a timeout or a plain nonzero is only unverified", async () => {
+test("checkPrereqs: an invalid token message is inconclusive even with exit code 0; an explicit logout is different", async () => {
   const jq = fixedRunner({ "--version": { code: 0, stdout: "jq-1.7\n", stderr: "" } })
   const stale = fixedRunner({
     "--version": { code: 0, stdout: "gh version 2.54.0\n", stderr: "" },
@@ -410,7 +412,7 @@ test("checkPrereqs: a stale token is caught even with exit code 0; a rate limit,
     "auth status": { code: 1, stdout: "", stderr: "rate limited\n" },
   })
   const timeout = fixedRunner({ "--version": { code: 0, stdout: "gh version 2.54.0\n", stderr: "" }, "auth status": { code: null, stdout: "", stderr: "", timedOut: true } })
-  assert.equal((await checkPrereqs({ gh: stale, jq, authOptions: NO_WAIT })).auth.reason, "auth_stale")
+  assert.equal((await checkPrereqs({ gh: stale, jq, authOptions: NO_WAIT })).auth.reason, "auth_unverified")
   assert.equal((await checkPrereqs({ gh: loggedOut, jq, authOptions: NO_WAIT })).auth.reason, "auth_stale")
   const limited = (await checkPrereqs({ gh: otherFailure, jq, authOptions: NO_WAIT })).auth
   assert.deepEqual([limited.reason, limited.soft, limited.why], ["auth_unverified", true, "rate limited"])
@@ -847,7 +849,7 @@ test("bootOnce: a timed-out prereq is pending, not degraded, and does not flip s
   assert.ok(result.pending.some((line) => line.includes("gh_timeout")))
 })
 
-test("bootOnce: every other named prereq remediation — an old gh, a missing jq, a stale token", async () => {
+test("bootOnce: every other named prereq remediation — an old gh, a missing jq, an unverified token", async () => {
   const root = await mkDeskWorkspace()
   const factoryStatusFn = () => ({ store: null, source: "no_remote", consent: "held", stores: [], warnings: [] })
   const syncFn = async () => ({ state: "synced" })
@@ -874,7 +876,8 @@ test("bootOnce: every other named prereq remediation — an old gh, a missing jq
     }),
     jq: fixedRunner({ "--version": { code: 0, stdout: "jq-1.7\n", stderr: "" } }),
   })
-  assert.ok(staleAuth.instructions.some((line) => line.includes("gh auth login")))
+  assert.ok(staleAuth.pending.some((line) => line.includes("Could not verify GitHub sign-in")))
+  assert.doesNotMatch(formatBootText(staleAuth), /gh auth login/u)
 })
 
 const AUTH_BOOT = { factoryStatusFn: () => ({ store: null, source: "no_remote", consent: "held", stores: [], warnings: [] }), syncFn: async () => ({ state: "synced" }), authOptions: NO_WAIT }
@@ -934,7 +937,7 @@ test("auth: a transient online failure is retried once after a backoff, and a re
 })
 
 test("auth: a failure that persists is a warning with its reason, never a hard stop", async () => {
-  for (const [stderr, why] of [["HTTP 403: API rate limit exceeded", "rate limited"], ["dial tcp: lookup api.github.com: no such host", "network error"], ["something odd", "unrecognised gh error"]]) {
+  for (const [stderr, why] of [["HTTP 403: API rate limit exceeded", "rate limited"], ["dial tcp: lookup api.github.com: no such host", "network error"], ["something odd", "gh auth status gave no clear reason"]]) {
     const root = await mkDeskWorkspace()
     const gh = ghWith((args) => (args[1] === "token" ? { code: 1, stdout: "", stderr: "" } : { code: 1, stdout: "", stderr }))
     const result = await bootOnce({ env: { DESK: root }, cwd: root, homeDir: root, gh, jq: jqOk, ...AUTH_BOOT })
@@ -950,7 +953,7 @@ test("auth: real 'not logged in' blocks dependent authenticated operations, not 
   const gh = ghWith((args) => (args[1] === "token" ? { code: 1, stdout: "", stderr: "no oauth token found for github.com" } : { code: 1, stdout: "", stderr: "You are not logged into any GitHub hosts. To log in, run: gh auth login\n" }))
   const result = await bootOnce({ env: { DESK: root }, cwd: root, homeDir: root, gh, jq: jqOk, ...AUTH_BOOT })
   const stop = result.instructions.find((line) => line.startsWith("Prerequisite unavailable"))
-  assert.match(stop, /gh auth login --hostname github\.com\b.*gh said: You are not logged into any GitHub hosts/u)
+  assert.match(stop, /gh auth login --hostname github\.com\b.*gh reports no signed-in account/u)
   assert.match(stop, /Do not use an unverified identity/u)
   assert.match(stop, /Continue independent authorized work/u)
   assert.doesNotMatch(stop, /before anything else|never fall back/u)
@@ -1006,25 +1009,193 @@ test("auth: the worst case, a slow GitHub on every attempt, takes no longer than
   assert.ok(asked.reduce((total, ms) => total + ms, 0) + waits.reduce((total, ms) => total + ms, 0) <= 8000, `${asked} + ${waits}`)
 })
 
-test("auth: a token GitHub revoked, or a bad GH_TOKEN, passes the offline check and then shows as a warning from the pull-request lookup, once", async () => {
+async function publicationBoot(root, options) {
+  await writeCard(root, "track-a", "publish", VALID_CARD.replace("repos: []", "repos:\n  - name: acme/widgets\n    mode: remote"))
+  return healthyBoot(root, options)
+}
+
+test("auth: the login keychain on the affected Mac hangs after gh finds no token (#4173)", async () => {
+  const root = await mkDeskWorkspace()
+  await fs.writeFile(path.join(root, "hosts.yml"), "github.com:\n    users:\n        example:\n        other:\n            oauth_token: fixture-private-output\n    user: example\n")
+  const gh = async (args) => {
+    if (args[0] === "--version") return { code: 0, stdout: VERSION_OK }
+    if (args[0] === "api") return { code: 1, stderr: "gh: Bad credentials (HTTP 401)" }
+    if (args[1] === "token") return { code: 1, stderr: "no oauth token found for github.com" }
+    return { code: 1, stderr: "The token in default is invalid.\nRun gh auth login\nfixture-private-output" }
+  }
+  const security = async (args, { timeoutMs }) => {
+    assert.deepEqual(args, ["show-keychain-info", path.join(root, "Library", "Keychains", "login.keychain-db")])
+    assert.ok(timeoutMs > 0 && timeoutMs <= 1000)
+    return { code: null, timedOut: true, stderr: "fixture-private-output" }
+  }
+  const result = await publicationBoot(root, {
+    gh, prFn: openPullRequests, platform: "darwin", env: { DESK: root, GH_CONFIG_DIR: root }, authOptions: { ...NO_WAIT, security },
+  })
+  const text = formatBootText(result)
+  assert.ok(text.includes(`On ${result.host.hostname}, gh returned no token`))
+  assert.match(text, /login keychain.*locked or unresponsive/iu)
+  assert.match(text, /HTTP 401/u)
+  assert.match(text, /existing card or issue/iu)
+  assert.match(text, /push.*SSH.*same account.*another machine/iu)
+  assert.doesNotMatch(JSON.stringify(result), /gh auth login|GitHub rejected|revoked|fixture-private-output/iu)
+})
+
+test("auth: the metadata command only runs for an identified profile in the login home, even without a hostname", async (t) => {
+  const root = await mkDeskWorkspace()
+  const env = { DESK: root, GH_CONFIG_DIR: root }
+  const gh = ghWith((args) => args[1] === "token" ? { code: 1 } : { code: 1, stderr: "The token in default is invalid." })
+  const options = { ...NO_WAIT, env, platform: "darwin", homeDir: root }
+  const commands = []
+  let loginHome = root
+  t.mock.method(os, "userInfo", () => ({ username: "alex", homedir: loginHome }))
+  t.mock.method(os, "hostname", () => { throw new Error("no hostname") })
+  t.mock.method(childProcess, "spawn", (command, args) => {
+    commands.push([command, ...args])
+    return fakeChild({ onClose: 1, chunks: [["stderr", "fixture-private-output"]] })
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  assert.equal((await checkAuth(gh, options)).reason, "auth_unverified", "a missing profile is not a lock")
+  await fs.writeFile(path.join(root, "hosts.yml"), "github.com:\n    user: alex\nother.example:\n    users:\n        alex:\n            oauth_token: synthetic\n")
+  loginHome = path.join(root, "different")
+  assert.equal((await checkAuth(gh, options)).reason, "auth_unverified", "a substituted HOME is not the login home")
+  assert.deepEqual(commands, [])
+  loginHome = root
+  const result = await healthyBoot(root, { env, gh, platform: "darwin", authOptions: NO_WAIT })
+  assert.deepEqual(commands, [["/usr/bin/security", "show-keychain-info", path.join(root, "Library", "Keychains", "login.keychain-db")]])
+  assert.match(formatBootText(result), /On this Mac, .*login keychain.*locked or unresponsive/iu)
+  assert.doesNotMatch(JSON.stringify(result), /gh auth login|fixture-private-output|synthetic/iu)
+})
+
+test("auth: login names don't hide a keychain fault or override actual network and rate-limit diagnostics", async () => {
+  const root = await mkDeskWorkspace()
+  for (const login of ["geoff", "network-bot", "worker-429", "403-bot", "timeout"]) {
+    await fs.writeFile(path.join(root, "hosts.yml"), `github.com:\n    user: ${login}\n`)
+    const status = `github.com\n  Failed to log in to github.com account ${login} (default)\n  - The token in default is invalid.\n  - To forget about this account, run: gh auth logout -h github.com -u ${login}`
+    for (const [diagnostic, why] of [["", /login keychain/iu], ["unexpected EOF", /network error/u], ["HTTP 429", /rate limited/u], ["HTTP 403: Forbidden", /denied.*HTTP 403/u]]) {
+      const gh = ghWith((args) => args[1] === "token" ? { code: 1 } : { code: 1, stderr: `${status}\n${diagnostic}` })
+      const security = async () => {
+        assert.equal(diagnostic, "", "an actual transient does not probe the keychain")
+        return { code: null, timedOut: true }
+      }
+      const result = await checkAuth(gh, { ...NO_WAIT, env: { GH_CONFIG_DIR: root }, platform: "darwin", homeDir: root, security })
+      assert.match(result.why, why, `${login}: ${diagnostic}`)
+    }
+  }
+  let attempt = 0
+  const gh = ghWith((args) => args[1] === "token" ? { code: 1 } : { code: 1, stderr: ++attempt === 1 ? "The token in default is invalid." : "HTTP 403: Forbidden" })
+  const denied = await checkAuth(gh, { ...NO_WAIT, env: { GH_CONFIG_DIR: root }, platform: "darwin", homeDir: root, security: async () => ({ code: 1 }) })
+  assert.match(denied.why, /denied.*HTTP 403/u)
+})
+
+test("auth: timeouts and rate limits keep the diagnosis but never repeat partial login advice or diagnostics", async () => {
+  for (const [failure, why] of [[{ timedOut: true }, "timed out"], [{ stderr: "HTTP 429" }, "rate limited"], [{ stderr: "connection reset" }, "network error"]]) {
+    const gh = ghWith(() => ({ code: 1, stdout: "Run gh auth login\nfixture-private-output", ...failure }))
+    const result = await checkAuth(gh, NO_WAIT)
+    assert.equal(result.why, why)
+    assert.doesNotMatch(JSON.stringify(result), /gh auth login|fixture-private-output/u)
+  }
+})
+
+test("auth: a timeout or invalid token message alone proves neither a lock nor a refusal", async () => {
+  const root = await mkDeskWorkspace()
+  const env = { GH_CONFIG_DIR: root }
+  const profile = "github.com:\n    user: example\n"
+  const gh = ghWith((args) => args[1] === "token" ? { code: 1 } : { code: 1, stderr: "The token in default is invalid. Run gh auth login" })
+  const unexpected = () => assert.fail("no keychain check without a known keychain route")
+  for (const [platform, extra, config, security] of [
+    ["linux", {}, profile, unexpected],
+    ["darwin", { GH_TOKEN: "synthetic" }, profile, unexpected],
+    ["darwin", { GITHUB_TOKEN: "synthetic" }, profile, unexpected],
+    ["darwin", {}, `${profile}    oauth_token: synthetic\n`, unexpected],
+    ["darwin", {}, `${profile}\n    users:\n        example:\n            oauth_token: synthetic\n`, unexpected],
+    ["darwin", {}, "example.org:\n    user: example\n", unexpected],
+    ["darwin", {}, profile, async () => ({ spawnError: "ENOENT", code: null })],
+    ["darwin", {}, profile, async () => ({ code: 0 })],
+  ]) {
+    await fs.writeFile(path.join(root, "hosts.yml"), config)
+    const result = await checkAuth(gh, { ...NO_WAIT, env: { ...env, ...extra }, platform, homeDir: root, security })
+    assert.equal(result.reason, "auth_unverified")
+    assert.doesNotMatch(JSON.stringify(result), /gh auth login|synthetic|locked|refused|revoked/iu)
+  }
+  const timedOut = ghWith(() => ({ code: null, timedOut: true }))
+  const unavailable = await checkAuth(timedOut, { ...NO_WAIT, env, platform: "darwin", homeDir: root, security: async () => ({ code: 1 }) })
+  assert.match(unavailable.why, /login keychain.*locked or unresponsive/iu)
+})
+
+test("auth: a 401 from a pull-request search does not say whether gh sent a token", async () => {
   const runner = async () => ({ code: 1, stdout: "", stderr: "gh: Bad credentials (HTTP 401)\n" })
   const { prs, pending } = await openPullRequests({ stores: ["acme/a", "acme/b"], runner })
   assert.deepEqual(prs, [])
   assert.equal(pending.length, 1, "said once, not per repo")
-  assert.match(pending[0], /^auth: GitHub rejected the sign-in gh uses \(gh said: gh: Bad credentials \(HTTP 401\)\); pushes will fail until you run `gh auth login --hostname github\.com`, or unset or replace GH_TOKEN if it is set$/u)
+  assert.match(pending[0], /HTTP 401.*whether gh sent a token/u)
+  assert.doesNotMatch(pending[0], /gh auth login|rejected the sign-in|revoked/u)
+  const invalid = await openPullRequests({ stores: ["acme/a"], runner: async () => ({ code: 1, stderr: "The token in default is invalid." }) })
+  assert.match(invalid.pending[0], /whether gh sent a token/u)
+  assert.doesNotMatch(invalid.pending[0], /401|revoked|gh auth login/u)
   const limited = await openPullRequests({ stores: ["acme/a"], runner: async () => ({ code: 1, stdout: "", stderr: "HTTP 403: API rate limit exceeded" }) })
   assert.deepEqual(limited.pending, ["open pull requests: GitHub search failed"], "a rate limit is not a rejected token")
   const silent = await openPullRequests({ stores: ["acme/a"], runner: async () => ({ code: 1 }) })
   assert.deepEqual(silent.pending, ["open pull requests: GitHub search failed"], "a failure with no output says nothing about the token")
 })
 
-test("auth: a stored token rejected while the push routes were checked is a warning naming the account and the fix", async () => {
+test("auth: only a 401 after sending the selected account's token reports a refused token", async () => {
   const root = await mkDeskWorkspace()
-  await writeCard(root, "track-a", "push-task", VALID_CARD.replace("repos: []", "repos:\n  - name: acme/widgets\n    local_path: \"\"\n    mode: remote"))
   const gh = fakeGhRunner({ accounts: [{ login: "ari", active: true }], repos: { ari: 401 } })
-  const result = await healthyBoot(root, { gh, taskQuery: "push-task" })
-  assert.ok(result.pending.includes("auth: GitHub rejected the stored sign-in for ari; pushes as ari will fail until you run `gh auth login --hostname github.com`"), result.pending.join("|"))
-  assert.ok(!result.instructions.some((line) => /Hard stop/u.test(line)))
+  const result = await publicationBoot(root, { gh, taskQuery: "publish" })
+  assert.match(result.pending.join("|"), /GitHub refused the token.*ari.*HTTP 401/u)
+  assert.doesNotMatch(JSON.stringify(result), /gh auth login|token-ari|revoked|no signed-in account can push/u)
+  const unreadable = await publicationBoot(root, {
+    gh: async (args, options) => args[1] === "token" ? { code: 1, stderr: "no token" } : gh(args, options),
+    taskQuery: "publish",
+  })
+  assert.match(formatBootText(unreadable), /gh returned no token for ari.*never sent the access check/iu)
+  assert.doesNotMatch(formatBootText(unreadable), /refused|rejected|gh auth login|no signed-in account can push/iu)
+})
+
+test("auth: an interrupted route search says which account already showed push access", async () => {
+  const root = await mkDeskWorkspace()
+  const gh = fakeGhRunner({ accounts: [{ login: "first", active: true }, { login: "later", active: false }], repos: { first: PUBLIC_PUSH, later: 429 } })
+  const result = await publicationBoot(root, { gh, taskQuery: "publish" })
+  assert.match(formatBootText(result), /push access is unknown \(rate_limited; first: direct\)/u)
+  assert.doesNotMatch(formatBootText(result), /no signed-in account can push|gh auth login/u)
+})
+
+test("auth: one hidden repository and one unreadable account leave push access unknown", async () => {
+  const root = await mkDeskWorkspace()
+  const gh = fakeGhRunner({ accounts: [{ login: "local", active: true }, { login: "other", active: false }], repos: { other: 404 } })
+  const result = await publicationBoot(root, {
+    gh: (args, options) => args[1] === "token" && args[3] === "local" ? { code: 1 } : gh(args, options),
+    taskQuery: "publish",
+  })
+  assert.deepEqual(result.push_accounts[0].accounts, [{ account: "local", reason: "auth_failed" }, { account: "other", reason: "store_not_visible" }])
+  for (const output of [formatBootText(result), result.instructions.join("\n")]) {
+    assert.match(output, /push access.*unknown/iu)
+    assert.match(output, /other.*(store_not_visible|could not see)/iu)
+    assert.doesNotMatch(output, /no signed-in account can|ask the operator which account/iu)
+  }
+})
+
+test("auth: gh's failed login on maple is unchecked, even when a second account cannot see the repository", async () => {
+  const root = await mkDeskWorkspace()
+  const other = fakeGhRunner({ accounts: [{ login: "other", active: false }], repos: { other: 404 } })
+  const checked = []
+  const gh = async (args, options) => {
+    if (args[1] === "status") return {
+      code: 1, stdout: (await other(args)).stdout,
+      stderr: "github.com\n  Failed to log in to github.com account alex-example\n  The token in default is invalid.",
+    }
+    if (args[1] === "token" && args[2] === "--user") checked.push(args[3])
+    return other(args, options)
+  }
+  const result = await publicationBoot(root, { gh, taskQuery: "publish" })
+  assert.deepEqual(checked, ["other"])
+  for (const output of [formatBootText(result), result.instructions.join("\n")]) {
+    assert.match(output, /push access.*unknown/iu)
+    assert.match(output, /alex-example: .*before checking push access/iu)
+    assert.match(output, /other: could not see/iu)
+    assert.doesNotMatch(output, /no signed-in account can|ask the operator which account|rejected|refused|gh auth login/iu)
+  }
 })
 
 test("bootOnce: a corrupted task card degrades status and names the task, file location and handle in one action", async () => {
