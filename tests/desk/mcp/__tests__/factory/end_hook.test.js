@@ -9,6 +9,7 @@ import { factoryStateRoot, listMarkers, listProofMarkers, readStatus, requestEva
 import { END, ID, SENTINEL, START, STORE, json, scratch, session } from "./_session_helpers.js"
 
 import { readInput, runHook } from "../../../../../plugins/desk/hooks/lib/factory-end.cjs"
+import { setPushHold } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { LOOP_START_SCRIPT } from "../../../../../plugins/desk/mcp/src/factory/evaluate-kick.js"
 import { metadata } from "../../../../../plugins/desk/mcp/src/factory/plugin-sources.cjs"
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/hooks/factory-end.cjs", import.meta.url))
@@ -165,6 +166,11 @@ test("stop starts the advertised finalize command for each pending request and l
   const options = { host: "claude", payload: { session_id: ID, transcript_path: marker.log_path, cwd: ctx.desk, hook_event_name: "Stop" }, env: ctx.env, launch: async (...args) => calls.push(args) }
   await runHook({ ...options, supportsFinalize: false })
   assert.deepEqual(calls, [])
+  const held = { ...ctx.env, CLAUDE_PROJECT_DIR: ctx.desk }
+  setPushHold(held, true)
+  await runHook({ ...options, env: held })
+  assert.deepEqual(calls, [], "a session that holds its pushes sends no job facts")
+  setPushHold(held, false)
   await runHook(options)
   assert.deepEqual(calls[0][1], ["finalize", "--job", job])
   assert.equal((await fs.readdir(path.join(await factoryStateRoot(ctx.env), "finalize"))).length, 1)

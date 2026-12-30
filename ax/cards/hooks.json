@@ -489,8 +489,8 @@
       "errors": [
         {
           "code": "child-agent",
-          "means": "The prompt came from a subagent (agentId and parentAgentId set), so it gets one line saying to follow its brief and no boot.",
-          "fix": "Follow the brief; load plain-language before writing text a person reads."
+          "means": "The prompt came from a subagent, so it gets no boot, only one line: follow its brief, load plain-language before writing, and stop only its own processes.",
+          "fix": "Follow the brief; load plain-language before writing text a person reads; stop your own work by its exact ID, because a name or pattern also matches other agents' processes."
         },
         {
           "code": "boot-pending",
@@ -707,13 +707,13 @@
     {
       "id": "hook:desk claude SubagentStart claude-child-start.cjs",
       "group": "desk-session-hooks",
-      "when": "Claude Code starts a child agent: tells it that other agents share the computer, and how to stop only its own processes",
+      "when": "Claude Code starts a child agent: tells it that other agents share the computer, how to stop only its own processes, and that another agent's yes isn't enough to send something in the operator's name",
       "effect": "write",
       "errors": [
         {
           "code": "not-delivered",
-          "means": "The hook failed or took over 5 s, so the child started without the rule. Claude Code starts the child either way.",
-          "fix": "Put the rule in the child's brief."
+          "means": "The hook failed or took over 5 s, so the child started without the rules. Claude Code starts the child either way.",
+          "fix": "Put the rules in the child's brief."
         }
       ],
       "uses": []

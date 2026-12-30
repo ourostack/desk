@@ -156,6 +156,9 @@ async function runHook({ host, payload, env = process.env, pluginRoot = ownRoot,
     if (ended) {
       const root = await outbox.factoryStateRoot(env);
       await start(script, ["derive", "--marker", path.join(root, "markers", `${marker.host}-${id}.json`), "--wait-quiet", "30000"], env, resolveOnce);
+    } else if ((await import("../../mcp/src/runtime/push-hold.js")).pushesHeld(env, claude ? undefined : id)) {
+      // Finalizing sends the finished job's facts. The request waits for a session that may send.
+      return kept ? "kept" : "written";
     } else if (supportsFinalize ?? cli.SUPPORTED_COMMANDS.includes("finalize")) {
       const jobs = await outbox.listFinalizeJobs(env);
       for (const job of jobs) await start(script, ["finalize", "--job", job], workerEnv, resolveOnce);

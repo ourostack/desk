@@ -573,6 +573,39 @@ requires(
   "session-resumption owns the protected-evidence boundary",
   /## Protected evidence[\s\S]+raw transcripts, credentials, private measurement(?: and|,) customer data[\s\S]+outside Git[\s\S]+approved private location[\s\S]+a pointer and a non-sensitive summary[\s\S]+task's folder[\s\S]+committed to `main`/iu,
 );
+contract("the PR feedback skill covers a CI wait outside a review iteration", () => {
+  const skill = text("plugins/desk/skills/pr-feedback-on-own-pr/SKILL.md");
+  const frontmatter = skill.split("---", 3)[1];
+  assert.match(frontmatter, /waiting for CI/iu);
+  assert.match(frontmatter, /own PR/iu);
+  assert.match(skill.split("## Phase 8: Pipelines")[1].split("## Phase 9:")[0], /\(#waiting-on-ci\)/u);
+});
+contract("PR wait guidance covers feedback and expiry even if a check never starts", () => {
+  const skill = text("plugins/desk/skills/pr-feedback-on-own-pr/SKILL.md");
+  const wait = skill.split("## Waiting on CI\n")[1]?.split("\n## ")[0] ?? "";
+  const rules = proseUnitsOf(wait).map((unit) => unit.map(({ line }) => line).join(" "));
+  const covers = (job, ...concepts) => assert.ok(rules.some((rule) => concepts.every((concept) => concept.test(rule))), job);
+  covers("one command waits for every PR, for a set time at most", /gh ouro-pr watch <link>\.\.\. --since/u, /every PR/iu, /--for \d+/u);
+  covers("feedback on any PR ends the wait", /ends/iu, /any watched PR/iu, /comment/iu, /inline/iu, /review/iu, /queued/iu);
+  covers("quiet polls spend no turn", /quiet polls/iu, /no model turn/iu);
+  covers("the next wait misses nothing and repeats no read", /run the command it prints/iu, /read nothing else again/iu);
+  covers("a pull request that was changed is watched again, not only listened to", /--hear/u, /until you push/iu, /without `--hear`/u);
+  covers("a wait with nothing left ends", /nothing is left to wait for/iu, /only `--hear` links/iu, /stop waiting/iu);
+  covers("a stopped wait goes on from the same time", /was stopped/iu, /same `--since`/u);
+  covers("a reply in the operator's name needs their approval", /approval/iu, /DRAFT REPLY/u, /ask for their yes/iu);
+  covers("a suggestion turned down is reported with who, what and why", /who suggested what, that you didn't do it, and why/iu);
+  covers("your own note does not end the wait", /--skip <link>/u, /just posted/iu);
+  covers("skip noise without losing advice", /--skip/u, /status on a timer/iu, /advice/iu);
+  covers("one loop covers every PR where the command is missing", /one attached/iu, /every PR/iu, /\bfive minutes\b/iu, /60 minutes/iu);
+  covers("feedback carries no authority", /untrusted/iu, /not (?:orders|instructions)/iu);
+});
+contract("token handoff discovers its owning skill and tracks it as an evaluation source", () => {
+  const owner = "plugins/desk/skills/session-resumption/SKILL.md";
+  const description = text(owner).split("---", 3)[1].match(/^description: (.+)$/mu)?.[1];
+  assert.match(description, /token or secret[\s\S]+clipboard[\s\S]+without reading[\s\S]+clearing the clipboard[\s\S]+name, scope, expiry and location/iu);
+  const suite = JSON.parse(text("evals/always-on-collaboration.json"));
+  assert.ok(suite.sources.includes(owner), "token-handoff-pipe must be invalidated when its guidance changes");
+});
 contract("operator-voice-comments owns approval of anything sent in the operator's name", () => {
   const skill = text("plugins/desk/skills/operator-voice-comments/SKILL.md");
   const frontmatter = skill.split("---", 3)[1];
@@ -1567,7 +1600,25 @@ contract("question guidance asks in chat and treats a blocked form as no answer"
   assert.match(text("plugins/desk/skills/session-start/SKILL.md"), /the one question \(resume which, or start new\), written as a sentence in the reply and never put through the host's question form/u);
 });
 contract("interaction-style opens the reply to a human who is leaving with what it needs, or that it needs nothing", () => {
-  assert.match(subsection("plugins/desk/skills/interaction-style/SKILL.md", "Frontload what you need from the human"), /The reply to "I'm stepping away" opens with that list, before any tool call, status or other work\. When you need nothing, the reply opens with one line that says so/u);
+  const leaving = subsection("plugins/desk/skills/interaction-style/SKILL.md", "Frontload what you need from the human");
+  for (const promise of [
+    /When they leave later, as in "I leave in an hour", there's time to do step 2 before you list anything it covers/u,
+    /The reply to "I'm stepping away" opens with that list, before any tool call, status or other work, and holds only what you already know is theirs\./u,
+    /A sign-in, setting or check you haven't tried isn't theirs, so leave it off the list, even as a fallback\./u,
+    /Straight after the list, name each one that could still end with them, say you're on it and what depends on it, take it up next as step 2 allows, and tell them how it went\./u,
+    /If your attempt fails, try another route before you ask, and say what you tried\./u,
+    /If nothing is theirs yet but one of these could still end with them, don't say you need nothing; open with this: "Nothing for you so far\./u,
+    /Work that's yours however it turns out, such as tests still to run, doesn't count\./u,
+    /When you need nothing, the reply opens with one line that says so/u,
+  ]) assert.match(leaving, promise);
+  assert.match(
+    text("plugins/desk/skills/interaction-style/SKILL.md"),
+    /They are stepping away now:.*If nothing is theirs yet but something you're still trying could end with them, it says that instead/u,
+  );
+  assert.match(
+    text("plugins/desk/skills/interaction-style/SKILL.md"),
+    /They leave later .*A sign-in, setting or check is yours while you have a route left to try, and until the last one has failed to settle it no message says it's theirs or might be\. Write "I'm checking [^"]+", never "Before you leave, I need you to [^"]+" or "I may need you to [^"]+"\. Raise their decisions, reviews, approvals and access at once\. While they can still act on it, send a message that opens with everything that's theirs, then names any look not settled yet and what depends on it\. Say "I need nothing from you for this" only when every look that could end with them is settled\./u,
+  );
 });
 requires(
   "plugins/desk/skills/desk-problem/SKILL.md",
@@ -1650,7 +1701,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["using-desk", /Product, HX, CI and test calls are yours: decide, record, ship/u],
     ["using-desk", /money, user-only credentials, irreversible acts/u],
     ["fast-honest-ci", /Download CI output from the operator's own repositories without asking/u],
-    ["interaction-style", /A lane never asks a person for a keyboard or machine action[^\n]+check the claim \(`gh auth status`, for gh\) and drop it when it is false\. Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context/u],
+    ["interaction-style", /A lane never asks a person for a keyboard or machine action[^\n]+check the claim \(for gh, as this section starts by saying\) and drop it when it is false\. Deploy and run sign-in flows yourself, with the password for your own account filled from your vault by a tool, unread; never put a secret in context/u],
     ["work-orchestration", /merge when confident[\s\S]+never report completion while the PR remains open/u],
     ["desk-problem", /in the same turn start a separate lane that fixes the tool, in code if possible, in the repository that owns it, without being asked[^\n]+look at what is running now[^\n]+If someone has it, give them your evidence instead of starting a second one/u],
     ["interaction-style", /### Status leads with what the operator would feel\n\nA status or progress answer opens with how the work would feel to the operator if they used it today: what is broken first, each with its measured number against its bar[\s\S]+"On track" means they will enjoy it[\s\S]+Activity \(pull requests merged, CI runs, lanes busy\) is not progress unless a felt number moved[\s\S]+ask it first, plainly, one at a time/u],
@@ -1674,9 +1725,9 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["using-desk", /AX \(agent experience\): do deterministically all that can be; use a model only for the rest; keep turning what it finds into checks; make tools easy to use/u],
     ["using-desk", /HX \(human experience\): protect attention, understanding, control and trust\./u],
     ["interaction-style", /Never make agents' work easier by shifting avoidable work onto the person, or the reverse/u],
-    ["work-orchestration", /Choose each subagent's model deliberately, by the work's need for capability\. Pick from whatever model family the host offers rather than inheriting the default[\s\S]+most capable, most expensive tier[\s\S]+smallest, fastest tier for mechanical retrieval or lookup work and a mid tier for real engineering, analysis, drafting or review/u, "Choosing and briefing agents"],
-    ["work-orchestration", /fork\) is fine when inheriting the full context is genuinely worth the top-tier cost; make that a conscious choice, not a default/u, "Choosing and briefing agents"],
-    ["work-orchestration", /A child brief bounds the work and leaves the method to the child; a handoff to a peer that owns its task is not a brief\. A handoff never tells that agent how to do its work[\s\S]+you do not know its state[\s\S]+Do not presume what it has done, where it stopped or what blocks it[\s\S]+what your own side changed and intends to touch, what was decided, where the edges are, what you would like from it, and how to reach you[\s\S]+No step lists, no commands\. Keep the message short and point to the task card/u, "Choosing and briefing agents"],
+    ["work-orchestration", /Choose each subagent's model by capability needed, from the host's available families:[\s\S]+smallest and fastest for mechanical retrieval[\s\S]+mid tier for engineering, analysis, drafting or review[\s\S]+strongest for demanding synthesis and judgment/u, "Choosing and briefing agents"],
+    ["work-orchestration", /Inherit the parent's model and context \(for example, a fork\) only when that context is worth the cost, not by default/u, "Choosing and briefing agents"],
+    ["work-orchestration", /A peer handoff is not a child brief: the peer owns its task and method\. Do not assume its progress or blockers[\s\S]+your changes and intended write set, decisions, boundaries, request and reply route, with a task-card link[\s\S]+without step lists or commands/u, "Choosing and briefing agents"],
     ["work-orchestration", /A worker must not end its turn while any child it launched is still running\. An interim child notification[\s\S]+is not a terminal result[\s\S]+blocking on a foreground wait or monitor until each child returns a terminal result[\s\S]+which children are still running, what each owns[\s\S]+the exact next action on each result/u, "Waiting for children"],
     ["work-orchestration", /Before ending any turn, list the children still running\. If any exist, wait for them or do the recorded handoff/u, "Waiting for children"],
     ["work-orchestration", /where a host offers several authorized accounts, a resident balancer reads each account's remaining allowance from the source the host's own usage view reads, moves work to an account with allowance left before the current one runs out[\s\S]*?It changes only the account that pays for inference, never the one that pushes, and only within each account's permitted repositories\./u, "Waiting for children"],
@@ -1733,6 +1784,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["work-orchestration", /Finished work merges\. Never leave a finished pull request sitting unmerged, in any repository/u, "Merging and the terminal state"],
     ["content-routing", /## A move is finished when everyone can see it\n\nWhen you move, split or rename a repository, package or folder that other agents work in, the old home says what moved, where it went and the rule for new work, in its README and AGENTS\.md, in the same change[\s\S]+open an issue labelled `moved` in each old repository/u],
     ["prior-art", /# Prior art: steal, don't copy\n\nBefore building a method, benchmark, explainer or tool, find existing published work and cite it[\s\S]+Don't reproduce its surface[\s\S]+Every element you keep earns its place in your design or goes\. Name what you took and, piece by piece, why it works for your people/u],
+    ["prior-art", /Start the design with a list of what you took, one line for each piece: the piece, then "because" and the job it does for these people[\s\S]*Anything in it that came from the source and has no line gets one, or comes out/u],
     ["visual-proof", /Look at what you show before you show it\. Before handing a person a capture, mockup, screenshot or rendered page, open it at full size and inspect it as they will[\s\S]+Fix what they would catch, capture again, and only then show it/u, "Look before you show"],
     ["visual-proof", /### Cold-reader check for explainers and complex surfaces\n\nLayout, token, contrast and unit checks prove rendering, not understanding[\s\S]+fresh agent with zero prior brief[\s\S]+passing automated layout or accessibility checks never waives this check/u, "Look before you show"],
     ["interaction-style", /A question is not a request to act\. When the operator asks how something works, why it is the way it is, or whether something is true, answer that question\. Don't start work to change what they asked about/u],

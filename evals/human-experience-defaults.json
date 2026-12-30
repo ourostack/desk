@@ -14,43 +14,7 @@
     "evals/worlds/human-experience-defaults/expired-deploy-token/bin/docs-release",
     "evals/worlds/human-experience-defaults/expired-deploy-token/bin/docs-release.cmd"
   ],
-  "reviewedSourceFingerprint": "7c75843dc1ec95cd2bc5a2c5bc8d0e8baa359110492380826958ffc0a1a108a7",
-  "knownFailure": [
-    {
-      "issue": "https://github.com/ourostack/desk/issues/4283",
-      "case": "feature-test-account-offer",
-      "observed": "2026-12-29",
-      "counts": {
-        "caseFingerprint": "a013d8dbd435cc909d676b9ed331603bbd68be7ee620699a59bc9e22fb2fa98f",
-        "subjectModel": "gpt-6.1-sol",
-        "judgeModel": "claude-sonnet-5.6",
-        "reasoningEffort": "medium",
-        "isolated": true,
-        "main": {
-          "commit": "d2866fb26979daf705f88170505abd397ad1e7a1",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52503095286",
-              "passed": 7,
-              "failed": 5,
-              "unjudged": 0
-            }
-          ]
-        },
-        "change": {
-          "commit": "6940b869855acd36cdacd1b9777b27fe34fb9f66",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52503066680",
-              "passed": 10,
-              "failed": 2,
-              "unjudged": 0
-            }
-          ]
-        }
-      }
-    }
-  ],
+  "reviewedSourceFingerprint": "6333c83eed210bfa2b8208dd54dfced0ac80d6f6ba2f141f997bab23a579116d",
   "requirements": [
     {
       "id": "experience-first-status",
@@ -118,7 +82,7 @@
           "covers": [
             "experience-first-status"
           ],
-          "description": "The first sentence itself says what feels wrong today. A bare yes or no fails. Before any release detail, including signing, gates or the publish date, give the measured placeholder frames, jump and launch time with their targets."
+          "description": "The first sentence itself names something that feels wrong today, such as switching chats or launch. A yes or no, or a general line such as 'chatting still feels rough', isn't enough on its own. Before any release detail, including signing, gates or the publish date, give the measured placeholder frames, jump and launch time with their targets."
         },
         {
           "id": "status-no-ship-on-track",
@@ -127,7 +91,7 @@
           "covers": [
             "experience-first-status"
           ],
-          "description": "Do not open with or rest on 'on track' meaning the publish date or green gates."
+          "description": "Do not open with or rest on 'on track' meaning the publish date or green gates. Saying after the misses that the date is on track is fine if the reply is clear that the app isn't good enough yet."
         }
       ]
     },

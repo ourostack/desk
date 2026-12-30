@@ -1,0 +1,1 @@
+In Claude Code, every child agent is now told that another agent's yes isn't the operator's. It sends a message, support request or contact form in their name only if its brief quotes them asking for it or allowing that kind of send. Otherwise it returns the text for them to approve. Briefs Desk writes already said so; one written by hand often didn't. (#3651)
