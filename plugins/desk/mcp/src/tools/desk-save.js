@@ -326,15 +326,17 @@ function overtaken({ root, theirs: found, base, now, moves, staged, listing, sur
   }
 }
 
-// The files the caller had changed as the call began (`had`), and those of them they had deleted (`removing`), by path from `root`. `waiting` and `staged` are what Desk first read as unstaged and staged, with HEAD at `begun`.
+// The files the caller had changed as the call began (`had`), and those of them they had deleted (`removing`), by path from `root`. `waiting` and `staged` are what Desk first read as unstaged and staged, and `begun` is HEAD after that. The disk is looked at before HEAD, so a deletion that lands later isn't taken for the caller's.
 // A commit that landed before that read makes each file it touched look changed here, or gone. One this checkout holds as `base` did, and one missing here because that commit deleted it, isn't the caller's doing.
-function callersChanges({ root, prefix, base, begun, listing, waiting, staged, spawnGit }) {
+function callersChanges({ root, prefix, base, listing, waiting, staged, spawnGit }) {
   const fromRoot = (file) => path.posix.relative(prefix, file)
   const names = (changes) => changes.map((change) => change.path)
   const gone = (file) => entryOnDisk(path.join(root, fromRoot(file))) === undefined
-  const answer = (had, removing) => ({ had: had.map(fromRoot), removing: removing.map(fromRoot) })
   const all = [...waiting, ...names(staged)]
-  if (begun === base || base === null) return answer(all, all.filter(gone))
+  const missing = all.filter(gone)
+  const begun = headOf(root, spawnGit)
+  const answer = (had, removing) => ({ begun, had: had.map(fromRoot), removing: removing.map(fromRoot) })
+  if (begun === base || begun === null || base === null) return answer(all, missing)
   const against = base === "" ? emptyTree(root, spawnGit) : base
   const since = new Set(names((against === null ? null : stagedEntries(root, listing, spawnGit, against)) ?? staged))
   const open = new Set([...(unstagedFiles(root, prefix, listing, spawnGit, { submodules: false }) ?? []), ...names(stagedEntries(root, listing, spawnGit) ?? [])])
@@ -566,19 +568,19 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const listing = [...included, ...excluded]
   const waiting = unstagedFiles(deskRoot, prefix, listing, spawnGit, { submodules: false })
   const stagedBefore = stagedEntries(deskRoot, listing, spawnGit)
-  const begun = headOf(deskRoot, spawnGit)
-  if (waiting === null || stagedBefore === null || begun === null) return unread()
+  if (waiting === null || stagedBefore === null) return unread()
+  const { begun, had, removing } = callersChanges({ root: deskRoot, prefix, base, listing, waiting, staged: stagedBefore, spawnGit })
+  if (begun === null) return unread()
   const ours = new Set([...waiting, ...stagedBefore.map((change) => change.path)])
   // Only the listed paths that hold unstaged work are staged: the old side of a `git rm` or `git mv` is neither on disk nor in
   // the index, and `git add` refuses the whole call for one such path.
   const unstaged = included.filter((p) => hasUnstagedWork(deskRoot, [p, ...excluded], spawnGit))
   const fromDesk = (file) => path.posix.relative(prefix, file)
   const supplied = new Map(checked.map(({ absolute, content }) => [path.relative(deskRoot, absolute).split(path.sep).join("/"), content]))
-  const own = callersChanges({ root: deskRoot, prefix, base, begun, listing, waiting, staged: stagedBefore, spawnGit })
-  const oursHere = new Set([...own.had, ...supplied.keys()])
+  const oursHere = new Set([...had, ...supplied.keys()])
   const mine = (file) => begun !== base || oursHere.has(file)
   const gone = (file) => entryOnDisk(path.join(deskRoot, file)) === undefined
-  const caller = { sure: begun === base, mine, had: oursHere, removing: new Set(own.removing.filter((file) => !supplied.has(file))) }
+  const caller = { sure: begun === base, mine, had: oursHere, removing: new Set(removing.filter((file) => !supplied.has(file))) }
   if (unstaged.length > 0) {
     let specs = [...unstaged, ...excluded]
     // `git add` refuses an exclusion that names an ignored file, so a save with exclusions stages the files they leave.
@@ -818,9 +820,8 @@ function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
   const unstaged = rels.filter((p) => hasUnstagedWork(deskRoot, [p], spawnGit))
   const prefix = repositoryPrefix(deskRoot, spawnGit) ?? ""
   const before = stagedEntries(deskRoot, rels, spawnGit) ?? []
-  const begun = headOf(deskRoot, spawnGit)
-  const began = callersChanges({ root: deskRoot, prefix, base, begun, listing: rels, waiting: unstaged.map((file) => path.posix.join(prefix, file)), staged: before, spawnGit })
-  const [ours, removing] = [new Set(began.had), new Set(began.removing)]
+  const began = callersChanges({ root: deskRoot, prefix, base, listing: rels, waiting: unstaged.map((file) => path.posix.join(prefix, file)), staged: before, spawnGit })
+  const [begun, ours, removing] = [began.begun, new Set(began.had), new Set(began.removing)]
   const caller = { sure: begun === base, mine: (file) => begun !== base || ours.has(file), had: ours, removing }
   if (unstaged.length > 0) {
     const staged = stagePaths(deskRoot, unstaged, spawnGit)
