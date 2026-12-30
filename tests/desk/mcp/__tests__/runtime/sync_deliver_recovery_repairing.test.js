@@ -162,9 +162,7 @@ async function lateMove({ later, removes = false } = {}) {
   })
   const head = git(desk, ["rev-parse", "HEAD"]).trim()
   const target = git(desk, ["rev-parse", "origin/main"]).trim()
-  // Left by an earlier move, so this one is a repair. Its staged text is in no commit.
-  await write(desk, "z.txt", "staged only\n")
-  git(desk, ["add", "z.txt"])
+  // Matching incoming working bytes require a repair without inventing a staged user edit.
   await write(desk, "z.txt", "two\n")
   dieAt(desk, ["update-ref", "-m"], "before")
   if (later) await later(desk, elsewhere)
@@ -216,7 +214,7 @@ test("#3731: finishes the index when a dead repair's Git moves the branch after 
   assert.equal(staged(desk), "mine.md\n")
   assert.equal(git(desk, ["diff", "--name-only"]), "old.txt\n")
   assert.equal(readFileSync(path.join(desk, "old.txt"), "utf8"), "my draft\n")
-  assert.ok(keptTexts(desk).includes("staged only\n"))
+  assert.ok(keptTexts(desk).includes("one\n"))
   assert.ok(!existsSync(marker))
   assert.deepEqual((await indexFiles(desk)), ["index"])
 

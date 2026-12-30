@@ -220,7 +220,7 @@ export function clearDeadLock(git, index) {
     // An archive never moved the checkout, and the index in place is whole on either side of its rename.
     if (held.kind !== "archiving") {
       // The time is off the note while files are written, except by an older version of Desk that was repairing.
-      const written = held.kind === "moving" ? readMove(index)?.written : undefined
+      const written = readMove(index)?.written
       if (reached === 1) recordUnfinished(index, { ...held, from, written })
       else if (existsSync(held.prepared)) renameWithRetry(held.prepared, index)
     }

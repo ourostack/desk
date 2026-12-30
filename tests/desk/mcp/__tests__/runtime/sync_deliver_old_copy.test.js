@@ -26,7 +26,7 @@ function assertCurrent(desk) {
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 }
 
-function leaveInterruptedAt(desk, revision) {
+function leaveInterruptedAt(desk, revision, acknowledged = true) {
   const target = git(desk, ["rev-parse", revision]).trim()
   git(desk, ["update-ref", "refs/remotes/origin/main", target])
   const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
@@ -34,8 +34,10 @@ function leaveInterruptedAt(desk, revision) {
     import { spawnSync } from "node:child_process"
     import { catchUpBehind } from ${JSON.stringify(module.href)}
     catchUpBehind({ root: process.cwd(), spawnGit(cmd, args, opts) {
-      if (args.includes("update-ref") && args.includes("-m")) process.exit(79)
-      return spawnSync(cmd, args, opts)
+      if (${acknowledged} && args.includes("update-ref") && args.includes("-m")) process.exit(79)
+      const result = spawnSync(cmd, args, opts)
+      if (!${acknowledged} && args.includes("read-tree") && result.status === 0) process.exit(79)
+      return result
     } })
   `], { cwd: desk, encoding: "utf8", timeout: 60_000 })
   assert.equal(child.status, 79, child.stderr)
@@ -52,6 +54,31 @@ test("#4384: historical bytes without an interrupted-move receipt remain an inte
   assert.equal(await onDisk(desk), "one\n")
   assert.equal(git(desk, ["rev-parse", "HEAD"]), head)
   assert.equal(git(desk, ["ls-files", "--stage"]), index)
+})
+
+test("#4384: a crash before the write receipt cannot authorize a later historical restoration", async () => {
+  const { desk, fetch } = await published("one\n", "two\n")
+  fetch()
+  leaveInterruptedAt(desk, "@{u}^", false)
+  await write(desk, FILE, "a draft after the crash\n")
+  await write(desk, FILE, "one\n")
+  const index = git(desk, ["ls-files", "--stage"])
+  assert.deepEqual(catchUpBehind({ root: desk }), blocked)
+  assert.equal(await onDisk(desk), "one\n")
+  assert.equal(git(desk, ["ls-files", "--stage"]), index)
+})
+
+test("#4384: matching incoming working bytes do not authorize replacing an unrelated staged edit", async () => {
+  const { desk, fetch } = await published("one\n", "two\n")
+  fetch()
+  await write(desk, FILE, "staged edit\n")
+  git(desk, ["add", FILE])
+  await write(desk, FILE, "two\n")
+  const index = git(desk, ["ls-files", "--stage"])
+  assert.deepEqual(catchUpBehind({ root: desk }), blocked)
+  assert.equal(git(desk, ["ls-files", "--stage"]), index)
+  assert.equal(git(desk, ["show", `:${FILE}`]), "staged edit\n")
+  assert.equal(await onDisk(desk), "two\n")
 })
 
 test("#4384: a verified interrupted move resumes through intermediate incoming versions", async () => {
