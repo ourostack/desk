@@ -1,0 +1,1 @@
+Agents now have one rule for the clipboard: on a computer a person uses, they leave it alone, except to move a new secret into its store once and then clear it. The command they were given for that never worked, because `gh secret set` has no `--body-file` option, and now it does.
