@@ -7,6 +7,8 @@ description: Use for 'start a task', 'track this' or 'work on X', or when work i
 
 > Boot: Desk ran its boot at session start; its result is the `Desk boot` text in your context or in your first Desk tool reply. When the operator picks a task, call `task_focus` for it: its reply carries the task's push route and repos. A child agent with a bounded brief follows its brief and ignores the boot's instructions.
 
+**Before you write any file, check that you have the operator's go.** A new outcome they haven't approved needs one. Until they give it, change no production or test file: reply with the proposal from [Path A](#path-a--operator-described), step 3, and ask for the go. A request to "get this started" or permission over a repository isn't go. If they have already given it, carry on without asking again.
+
 Resolve the canonical task and its actual intake proposal before entering the adapter. Follow the lookup/create steps below first, then invoke `desk:using-superpowers-with-desk` at its `start` entry for the engineering handoff. Desk retains outcome identity, scope and the explicit go; Superpowers consumes them without another intake or lifecycle.
 
 Before designing a capability, search the repo history for one that existed (`git log -S`, closed PRs and issues). If it did, the work is a regression: find the change that broke it and restore it.
