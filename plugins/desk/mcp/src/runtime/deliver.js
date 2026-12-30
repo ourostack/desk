@@ -3393,13 +3393,13 @@ function onDisk(file) {
 // Which of these paths already are on disk what the target holds. A file matches by
 // its bytes or as Git would store them, so line endings and LFS content count too. A
 // path the target deletes matches once it is gone. Cut-short moves can leave hundreds.
-function finishedPaths(git, top, files, incoming) {
-  const finished = matchingEntries(git, top, files, new Map(files.map(file => [file, [incoming.get(file)]])))
+function finishedPaths(git, top, files, incoming, whole) {
+  const finished = matchingEntries(git, top, files, new Map(files.map(file => [file, [incoming.get(file)]])), whole)
   return finished && new Set(finished.keys())
 }
 
-// The first of each path's `versions` that is already on disk.
-function matchingEntries(git, top, files, versions) {
+// The first of each path's `versions` that is already on disk. `whole` collects the files that hold exactly its bytes.
+function matchingEntries(git, top, files, versions, whole = new Set()) {
   const found = new Map()
   let regular = []
   for (const file of files) {
@@ -3431,6 +3431,7 @@ function matchingEntries(git, top, files, versions) {
       names.forEach((file, at) => {
         const entry = versions.get(file).find(({ mode, sha }) => mode.startsWith("100") && sha === ids[at])
         if (entry) found.set(file, entry)
+        if (entry && filters.length) whole.add(file)
       })
     }
     regular = regular.filter(file => !found.has(file))
@@ -3520,7 +3521,13 @@ function checkoutObstacles(git, head, target, earlier = []) {
   if (!finished) return null
   const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
   const resumed = []
+  const contested = new Set()
   for (const { entries, note } of earlier) {
+    // Desk's own write is still on disk, but somebody has staged another version since. Settling the file would undo that staging, so it is named.
+    const under = [...staged].filter(file => entries.has(file) && !finished.has(file) && !incoming.has(file))
+    const wrote = finishedPaths(git, top, under, entries)
+    if (!wrote) return null
+    for (const file of wrote) if (!(note && isTheirs(note, top, file))) contested.add(file)
     const candidates = [...touched].filter(file => entries.has(file) && !finished.has(file) &&
       (incomingPaths.has(file) || (!incoming.has(file) && !staged.has(file))))
     const verified = finishedPaths(git, top, candidates, entries)
@@ -3545,7 +3552,7 @@ function checkoutObstacles(git, head, target, earlier = []) {
     finished.add(file)
   }
   const drafts = new Set([...touched].filter(file => !finished.has(file)))
-  const blocked = new Set()
+  const blocked = new Set(contested)
   // A deletion staged on both sides is absent from incomingPaths. Git still
   // protects untracked files there, including those inside a replacement folder.
   const deleted = new Set([...drafts].filter(file => incoming.get(file)?.mode === "0"))
@@ -3612,10 +3619,8 @@ function checkoutMove(git, upstream, head, target) {
   clearDeadLock(git, index)
   const unfinished = unfinishedMove(git, index, upstream, head, target)
   if (unfinished === UNVERIFIED_MOVE) return { state: "behind", reason: "moved" }
-  // Looking costs a Git process, so an update that nothing holds up looks only when the index is plainly older than the last move.
-  if (!unfinished && upstream.merge === `refs/heads/${upstream.branch}` && (head === target || olderThanLastMove(index)))
-    finishLostIndex({ git, index, branch: upstream.branch, head })
-  return { index, unfinished }
+  const lost = !unfinished && upstream.merge === `refs/heads/${upstream.branch}` ? finishLostIndex({ git, index, branch: upstream.branch, head, target }) : null
+  return lost ?? { index, unfinished }
 }
 
 function forgetMove({ file, text }, restore) {
@@ -3795,11 +3800,14 @@ function finishLandedMove(git, index, move, repair) {
 // then looks staged at its older version, as if somebody had put it back, and holds up every later update.
 // Git's index says which it was: each entry keeps the change time its file had when that entry was made. Staging a file after the move
 // gives a later time, and staging only its content gives none. So an entry that still holds what the move replaced, with a time from
-// before the move, was there all along, and the move's index never was. A file the move added has no entry to ask, so it counts only
-// beside one that is proven. Windows reports when a file was made instead, which proves nothing.
-function leftByLostIndex(git, top, head, branch) {
-  /* istanbul ignore next -- the Windows suite runs this; coverage is measured on Linux. */
-  if (process.platform === "win32") return []
+// before the move, was there all along, and the move's index never was. A file the move added has no entry to ask. It counts beside one
+// that is proven, when the index is older than the move, or when the file is missing and nothing has come or gone in its folder since.
+// Windows reports when a file was made instead, which proves nothing.
+// `left` holds those files. `unsure` holds the files of a move whose every change is staged at the older version without such proof.
+// Null when Git can't say.
+function leftByLostIndex(git, top, head, branch, indexAt) {
+  const none = { left: [], unsure: [], staged: new Map() }
+  const windows = process.platform === "win32"
   const read = (args, input) => {
     const result = git(["-C", top, "--literal-pathspecs", ...args], CHECKOUT_TIMEOUT_MS, { GIT_NO_REPLACE_OBJECTS: "1" }, input)
     return result.status !== 0 || result.error || result.signal || result.stdout.includes("\uFFFD") ? null : result.stdout
@@ -3810,36 +3818,39 @@ function leftByLostIndex(git, top, head, branch) {
     const entry = (mode, sha) => ({ mode: mode === "000000" ? "0" : mode, sha })
     return { file: fields[at + 1], status, from: entry(from, was), to: entry(to, now) }
   }
-  const index = read(["diff-index", "--cached", ...raw.slice(1), head, "--"])?.split("\0") ?? []
+  const index = read(["diff-index", "--cached", ...raw.slice(1), head, "--"])?.split("\0")
+  if (!index) return null
   const staged = new Map()
   for (let at = 0; at + 1 < index.length; at += 2) {
     const { file, status, from, to } = change(index, at)
     // Somebody is in the middle of a merge.
-    if (status === "U") return []
+    if (status === "U") return none
     staged.set(file, { head: from, old: to })
   }
+  if (!staged.size) return none
   const kept = [...staged].filter(([, { old }]) => old.mode !== "0").map(([file]) => file)
-  if (!kept.length) return []
+  const debug = kept.length ? read(["ls-files", "--debug", "-z", "--", ...kept]) : ""
+  if (debug === null) return null
   const times = new Map()
-  const debug = read(["ls-files", "--debug", "-z", "--", ...kept]) ?? ""
   for (const [, file, ctime, mtime] of debug.matchAll(/([^\0]*)\0 {2}ctime: (\d+):\d+\n {2}mtime: (\d+):\d+\n(?: {2}(?:dev|uid|size): .*\n)*/gu))
     if (ctime !== "0" && mtime !== "0") times.set(file, Number(ctime))
-  if (!times.size) return []
-  const oldest = Math.min(...times.values())
+  // Without a log of the branch there is no move to compare with.
   const log = lines(read(["log", "-g", "--max-count=1000", "--no-show-signature", "--date=unix", "--format=%T %gd %gs", `refs/heads/${branch}`]) ?? "")
     .map(line => /^(?<tree>[0-9a-f]+) .*@\{(?<at>\d+)\} (?<why>.*)$/u.exec(line)?.groups)
-  const moves = log.flatMap((move, at) => move?.why === CAUGHT_UP && log[at + 1] && Number(move.at) > oldest
-    ? [{ at: Number(move.at), trees: `${log[at + 1].tree} ${move.tree}`, changes: [] }] : [])
-  if (!moves.length) return []
-  const changes = read(["diff-tree", "--stdin", ...raw, "--", ...staged.keys()], `${moves.map(({ trees }) => trees).join("\n")}\n`)?.split("\0") ?? []
+  const moves = log.flatMap((move, at) => move?.why === CAUGHT_UP && log[at + 1] ? [{ at: Number(move.at), trees: `${log[at + 1].tree} ${move.tree}`, changes: [] }] : [])
+  if (!moves.length) return none
+  const changes = read(["diff-tree", "--stdin", ...raw], `${moves.map(({ trees }) => trees).join("\n")}\n`)?.split("\0")
+  if (!changes) return null
   let next = 0
   let move = null
   for (let at = 0; at + 1 < changes.length;) {
     if (!changes[at].startsWith(":")) {
       // Git ends the line that names the two trees with a newline, even with -z.
       const end = changes[at].indexOf("\n")
-      move = changes[at].slice(0, end) === moves[next]?.trees ? moves[next++] : null
-      if (end === -1 || !move) return []
+      const named = moves.findIndex(({ trees }, place) => place >= next && trees === changes[at].slice(0, end))
+      if (end === -1 || named === -1) return null
+      move = moves[named]
+      next = named + 1
       changes[at] = changes[at].slice(end + 1)
       continue
     }
@@ -3848,83 +3859,151 @@ function leftByLostIndex(git, top, head, branch) {
   }
   const same = (one, other) => one.mode === other.mode && (one.mode === "0" || one.sha === other.sha)
   const found = new Map()
+  const unsure = new Set()
   for (const { at, changes: brought } of moves) {
-    const held = brought.filter(({ file, from, to }) => same(staged.get(file).old, from) && same(staged.get(file).head, to))
-    const proven = held.filter(({ file }) => times.get(file) < at)
-    if (!proven.length) continue
-    for (const { file } of [...proven, ...held.filter(({ from }) => from.mode === "0")])
+    const old = brought.filter(({ file, from }) => staged.has(file) && same(staged.get(file).old, from))
+    const held = old.filter(({ file, to }) => same(staged.get(file).head, to))
+    if (!held.length) continue
+    const missing = file => { const stat = onDisk(path.join(top, file)); return !stat || stat.isDirectory?.() }
+    // Desk installs a move's index just before it moves the branch, which can take a moment.
+    const never = at * 1000 - indexAt > 5_000
+    const proven = windows ? [] : held.filter(({ file, from }) => never || times.get(file) < at || (from.mode === "0" && missing(file) && unchangedSince(top, file, at)))
+    for (const { file } of proven.length ? [...proven, ...held.filter(({ from }) => from.mode === "0")] : [])
       if (!found.has(file)) found.set(file, { file, at, ...staged.get(file) })
+    if (proven.length || old.length !== brought.length) continue
+    // Staged after the move, or deleted since, so it is somebody's own.
+    const theirs = ({ file, from }) => from.mode === "0" ? missing(file) && !unchangedSince(top, file, at) : !windows
+    if (!held.some(theirs)) for (const { file } of held) unsure.add(file)
   }
-  return [...found.values()]
+  return { left: [...found.values()], unsure: [...unsure].filter(file => !found.has(file)), staged }
 }
 
-// Desk installs a move's index just before it moves the branch. HEAD's log is read as a file, so this starts no process.
-function olderThanLastMove(index) {
-  try {
-    const log = readFileSync(path.join(path.dirname(index), "logs", "HEAD"), "utf8")
-    const at = / (\d+) [+-]\d{4}$/u.exec(log.slice(0, Math.max(0, log.lastIndexOf(`\t${CAUGHT_UP}\n`))).slice(-40))?.[1]
-    return Number(at) * 1000 - onDisk(index)?.mtimeMs > 5_000
-  } catch {
-    return false
-  }
+// True when nothing has come or gone in the file's folder since before the move.
+function unchangedSince(top, file, at) {
+  let folder = path.dirname(path.join(top, file))
+  while (folder !== top && !onDisk(folder)) folder = path.dirname(folder)
+  const stat = onDisk(folder)
+  return Boolean(stat?.isDirectory?.()) && Math.floor(stat.ctimeMs / 1000) < at
 }
 
-// The files such a move added and never wrote. A missing file can also be one somebody deleted afterwards, so this needs a sign of
-// which it was: nothing has come or gone in its folder since before the move, or the move stopped before it got that far. Git makes a
-// move's deletions first and then writes its files in path order.
-function neverWritten(top, left, untouched) {
-  const before = (one, other) => Buffer.compare(Buffer.from(one), Buffer.from(other)) < 0
-  return left.filter(({ file, at, old, head }) => {
-    if (old.mode !== "0" || head.mode === "0" || onDisk(path.join(top, file))) return false
-    let folder = path.dirname(path.join(top, file))
-    while (folder !== top && !onDisk(folder)) folder = path.dirname(folder)
-    const stat = onDisk(folder)
-    if (!stat?.isDirectory?.()) return false
-    return Math.floor(stat.ctimeMs / 1000) < at ||
-      left.some(other => other.at === at && untouched.has(other.file) && (other.head.mode === "0" || before(other.file, file)))
-  })
+// Which files such a move added and never wrote (`never`), and which of the rest somebody has deleted or renamed since (`theirs`).
+// A missing file can be either, so this needs a sign: its folder hasn't changed since before the move, or the move stopped before it
+// got that far. Git makes a move's deletions first and then writes its files in path order, unless it writes several at once, so a
+// later file that is already there means the order proves nothing. A file Desk saw a moment ago, or that is staged under another name, was there.
+function neverWritten(git, top, { left, staged }, untouched, seen) {
+  const place = ({ file, head }) => Buffer.from(`${head.mode === "0" ? "0" : "1"}${file}`)
+  const before = (one, other) => Buffer.compare(place(one), place(other)) < 0
+  const stat = file => onDisk(path.join(top, file))
+  const gone = left.filter(({ file, old, head }) => old.mode === "0" && head.mode !== "0" && (!stat(file) || stat(file).isDirectory?.()))
+  const present = left.filter(item => item.head.mode !== "0" && !untouched.has(item.file) && !gone.includes(item))
+  const written = gone.length ? finishedPaths(git, top, present.map(({ file }) => file), new Map(present.map(({ file, head }) => [file, head]))) : new Set()
+  if (!written) return null
+  const renamed = new Set([...staged.values()].filter(({ head, old }) => head.mode === "0" && old.mode !== "0").map(({ old }) => old.sha))
+  const never = new Set()
+  const theirs = new Set()
+  for (const item of gone) {
+    const { file, at, head } = item
+    const stopped = left.some(other => other.at === at && untouched.has(other.file) && before(other, item) &&
+      !left.some(later => later.at === at && written.has(later.file) && before(other, later)))
+    if (seen.has(file) || renamed.has(head.sha) || !(stopped || unchangedSince(top, file, at))) theirs.add(file)
+    // Somebody's file where its folder belongs keeps it from being written.
+    else if (parentPaths(file).every(parent => !stat(parent) || stat(parent).isDirectory?.() || untouched.has(parent))) never.add(file)
+  }
+  return { never, theirs }
 }
+
+const parentPaths = file => file.split("/").slice(1).map((_, at) => file.split("/").slice(0, at + 1).join("/"))
 
 // Installs what that lost index held. The one it replaces is kept under refs/desk/abandoned-index/ first. A file somebody has edited
 // since keeps its edit and loses only the staging. One that nobody has touched since before the move, and still holds what the move
-// replaced, gets the version the branch has, and so does one the move never wrote. Whatever goes wrong, everything stays as it was and the update names what holds it up.
-// True when it installed that index.
-function finishLostIndex({ git, index, branch, head }) {
+// replaced, gets the version the branch has, and so does one the move never wrote. Whatever goes wrong, everything stays as it was.
+// Null when there is nothing left to finish. Otherwise the answer for this update, which must not go on: Git would take a leftover for
+// somebody's staging, or call it settled when upstream returns to the older version.
+function finishLostIndex({ git, index, branch, head, target }) {
+  const clean = git(["diff-index", "--cached", "--quiet", head, "--"])
+  const indexAt = onDisk(index)?.mtimeMs
+  if ((clean.status === 0 && !clean.error && !clean.signal) || !indexAt) return null
+  const moved = { state: "behind", reason: "moved" }
   const here = () => git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() === branch && git(["rev-parse", "HEAD"]).stdout.trim() === head
+  const stopped = (why, files = []) => git.slow ? moved
+    : unverifiedIndex(`An earlier update stopped before its index was installed, and Desk could not finish it because ${why}${files.length ? `: ${files.join(", ")}` : ""}`)
+  if (!here()) return null
   const top = git(["rev-parse", "--show-toplevel"]).stdout.trimEnd()
-  if (!path.isAbsolute(top) || !leftByLostIndex(git, top, head, branch).length || !here()) return false
-  if (lockIndex(index, `moving this checkout to ${head}`, `Branch: ${branch}\n`) !== "locked") return false
+  const first = path.isAbsolute(top) ? leftByLostIndex(git, top, head, branch, indexAt) : null
+  if (!first) return stopped("Git could not compare what is staged with earlier updates")
+  if (!first.left.length) return unsureIndex(git, top, first, head, target)
+  const files = first.left.map(({ file }) => file)
+  const seen = new Set(files.filter(file => { const stat = onDisk(path.join(top, file)); return stat && !stat.isDirectory?.() }))
+  const taken = lockIndex(index, `moving this checkout to ${head}`, `Branch: ${branch}\n`)
+  if (taken !== "locked") return taken === "held" && (deskLock(index) || !existsSync(`${index}.lock`)) ? moved : stopped("the index is locked", files)
   const prepared = `${index}.desk-${process.pid}`
   const run = (args, timeout, env, input, bytes) => git(args, timeout, { ...env, GIT_INDEX_FILE: prepared }, input, bytes)
   try {
+    const original = readFileSync(index)
     copyIndex(index, prepared)
-    if (!here()) return false
-    const left = leftByLostIndex(run, top, head, branch)
+    if (!here()) return moved
+    const now = leftByLostIndex(run, top, head, branch, onDisk(index).mtimeMs)
+    if (!now) return stopped("Git could not compare what is staged with earlier updates", files)
+    const { left } = now
     const still = left.filter(({ file, at, old }) => {
       const stat = old.mode === "0" ? null : onDisk(path.join(top, file))
       return stat && Math.floor(stat.ctimeMs / 1000) < at
     })
-    const untouched = finishedPaths(git, top, still.map(({ file }) => file), new Map(still.map(({ file, old }) => [file, old])))
-    for (const { file } of untouched ? neverWritten(top, left, new Set(untouched)) : []) untouched.add(file)
-    const matches = left.filter(({ file }) => !untouched?.has(file)).map(({ file, head: entry }) => ({ file, ...entry }))
-    if (!left.length || !untouched || !(matches.length ? stageMatchingFiles(run, head, matches) : keepIndex(run, head))) return false
+    const whole = new Set()
+    const untouched = finishedPaths(git, top, still.map(({ file }) => file), new Map(still.map(({ file, old }) => [file, old])), whole)
+    // Git can store two texts the same, so a file that only stores the same may hold words of its own.
+    for (const { file, old } of untouched ? still : []) if (untouched.has(file) && !whole.has(file) && !keptWhole(git, top, file, old)) untouched.delete(file)
+    const missing = untouched && neverWritten(git, top, now, untouched, seen)
+    if (!missing) return stopped("Git could not compare the files", files)
+    for (const file of missing.never) untouched.add(file)
+    const matches = left.filter(({ file }) => !untouched.has(file) && !missing.theirs.has(file)).map(({ file, head: entry }) => ({ file, ...entry }))
+    if (!matches.length && !untouched.size) return null
+    if (!(matches.length ? stageMatchingFiles(run, head, matches) : keepIndex(run, head))) return stopped("Git could not prepare the index", files)
+    let before = null
     if (untouched.size) {
       const topGit = (args, ...rest) => git(["-C", top, ...args], ...rest)
-      const overrides = left.filter(({ file }) => untouched.has(file)).map(({ file, old }) => ({ path: file, entry: old.mode === "0" ? null : old }))
-      const before = buildTreeWithOverrides({ topGit, gitDir: path.dirname(index), baseCommit: head, overrides })
-      if (!before.ok) return false
+      // A folder's files go first, or Git refuses the file that takes its place.
+      const overrides = left.filter(({ file }) => untouched.has(file)).map(({ file, old }) => ({ path: file, entry: old.mode === "0" ? null : old })).sort((a, b) => (a.entry !== null) - (b.entry !== null))
+      before = buildTreeWithOverrides({ topGit, gitDir: path.dirname(index), baseCommit: head, overrides })
+      if (!before.ok) return stopped("Git could not prepare the files", files)
+      if (!here()) return moved
       const wrote = run(["read-tree", "-m", "-u", before.tree, head], CHECKOUT_TIMEOUT_MS, { GIT_LFS_SKIP_SMUDGE: "0" })
-      if (wrote.status !== 0 || wrote.error || wrote.signal) return false
+      if (wrote.status !== 0 || wrote.error || wrote.signal) return stopped("Git could not write the files", files)
     }
+    // A save or a switch needs no lock on this index, so one can land at any moment until it is installed, and the index belongs to neither.
+    // After a save the files already hold what its branch holds, and the next update finishes the rest. Another branch gets them back as they were.
+    const goBack = published => {
+      const switched = git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() !== branch
+      if (published) copyIndex(index, prepared)
+      const back = switched && before ? run(["read-tree", "-m", "-u", head, before.tree], CHECKOUT_TIMEOUT_MS, { GIT_LFS_SKIP_SMUDGE: "0" }) : { status: 0 }
+      if (published) {
+        writeFileSync(prepared, original)
+        renameWithRetry(prepared, index)
+      }
+      return back.status === 0 ? moved : stopped("the checkout changed branch meanwhile and Git could not put these files back", [...untouched])
+    }
+    if (!here()) return goBack(false)
     renameWithRetry(prepared, index)
-    return true
-  } catch {
+    return here() ? null : goBack(true)
+  } catch (error) {
     // The next sync tries again.
-    return false
+    return stopped(`of an error (${error.code ?? error.message})`, files)
   } finally {
     try { removeScratchIndex(prepared) }
     finally { removeWithRetry(`${index}.lock`, { force: true }) }
   }
+}
+
+// Every change of an update is staged at the older version, and nothing shows whether the update's index was lost or somebody did that.
+// Neither is undone. Desk says so while the checkout would otherwise read as current, or while the next update would settle it unseen.
+function unsureIndex(git, top, { unsure }, head, target) {
+  if (!unsure.length) return null
+  if (head !== target) {
+    const returns = git(["-C", top, "--literal-pathspecs", "diff-index", "--cached", "--name-only", "--no-renames", "--no-relative", "-z", target, "--", ...unsure])
+    const differs = returns.status === 0 && !returns.error && !returns.signal ? new Set(returns.stdout.split("\0")) : new Set()
+    if (unsure.every(file => differs.has(file))) return null
+  }
+  return unverifiedIndex(`An earlier update may have stopped before its index was installed: ${unsure.join(", ")} ${unsure.length === 1 ? "is" : "are"} staged as before it, and nothing shows whether somebody chose that. If nobody did, run git restore --staged on ${unsure.length === 1 ? "it" : "them"}`)
 }
 
 // The tree to put back when the branch refused to move: what the branch holds now,
@@ -4242,7 +4321,6 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
   }
   // Git's index may hold stale file stamps, and refreshing them stats every file; do it only when the move is refused for them.
   let first = attempt(null)
-  if (first.refusal && !earlier.length && !existsSync(unfinishedFile(index)) && finishLostIndex({ git, index, branch: upstream.branch, head })) first = attempt(null)
   if (first.refusal && /not uptodate/u.test(first.refusal.stderr)) {
     git(["update-index", "-q", "--refresh"])
     if (!stillAtHead()) return changed

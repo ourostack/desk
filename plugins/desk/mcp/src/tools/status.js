@@ -11,7 +11,7 @@ import { crewCountSource } from "../runtime/unmerged-saves.js"
 import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, replayRetryState, retrySaves, staleCheckoutWarning, stillHeldBackAsync, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
 import { replayDiagnostic, scrubPublicGitText } from "../runtime/argv-safe-reason.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
-import { alsoHeldBackWords, recentOldCopies } from "../runtime/checkout-words.js"
+import { alsoHeldBackWords, heldBackFiles, recentOldCopies } from "../runtime/checkout-words.js"
 import { hookRefusedFix } from "../runtime/pr-publication.js"
 import { rootStatus } from "../runtime/status-root.js"
 import { savesStillWaiting } from "../runtime/waiting-saves.js"
@@ -49,8 +49,8 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     : {}
   const sloBreaches = recorded?.publication_slo_breaches > 0 ? { publication_slo_breaches: recorded.publication_slo_breaches } : {}
   const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
-  // Only the files still in the way get named. Once none is, the record stands until the next sync moves the checkout.
-  const stuckOn = await stillHeldBackAsync({ root: deskRoot, checkout: recorded?.checkout, signal }) ?? recorded?.checkout
+  // Only the files still in the way get named.
+  const stuckOn = await stillHeldBackAsync({ root: deskRoot, checkout: recorded?.checkout, signal })
   const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded: { ...recorded, checkout: stuckOn }, counts })
   const stale = checkoutWarning ? { checkout: stuckOn, checkout_warning: checkoutWarning } : {}
   const oldCopies = recentOldCopies(recorded?.old_copies)
@@ -99,7 +99,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
   }
   // A merge receipt can arrive before the worker knows which saves it skipped.
   const verified = delivery && recorded.checkout?.state === "behind" && recorded.unpushed === 0 && countMatches(recorded.checkout.counted)
-  const heldBack = !delivery && counts?.behind > 0 ? await stillHeldBackAsync({ root: deskRoot, checkout: recorded?.checkout, signal }) : null
+  const heldBack = !delivery && counts?.behind > 0 && heldBackFiles(stuckOn) ? stuckOn : null
   return {
     blocked: false,
     ...(verified ? { checkout: { state: "behind", reason: recorded.checkout.reason }, unpushed: recorded.unpushed }

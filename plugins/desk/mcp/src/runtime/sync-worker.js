@@ -302,12 +302,40 @@ export async function aheadBehindCountsAsync({ root, signal }) {
 }
 
 /** The recorded checkout with only the files that are still uncommitted, or `null` when none is: the record is from the last sync, and a file may have been settled since. */
-export async function stillHeldBackAsync({ root, checkout, signal }) {
-  if (!heldBackFiles(checkout)) return null
-  const result = await runAsync(root, ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", ...checkout.paths.map((file) => `:(top,literal)${file}`)], signal)
-  const changed = result.status === 0 ? result.stdout.split("\0").filter(Boolean).map((row) => row.slice(3)) : []
-  const paths = checkout.paths.filter((file) => changed.some((name) => name === file || name.startsWith(`${file}/`)))
+function* stillHeldBack(checkout) {
+  if (!heldBackFiles(checkout)) return checkout
+  const status = yield ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", ...checkout.paths.map((file) => `:(top,literal)${file}`)]
+  const top = status === null ? null : yield ["rev-parse", "--show-toplevel"]
+  if (top === null) return checkout
+  // Git writes a file that is only missing, so that one holds nothing back.
+  const changed = status.split("\0").filter((row) => row && !row.startsWith(" D")).map((row) => row.slice(3))
+  let paths = checkout.paths.filter((file) => changed.some((name) => name === file || name.startsWith(`${file}/`)))
+  if (paths.length === 0) return null
+  const incoming = yield ["ls-tree", "-z", "--full-tree", "@{upstream}", "--", ...paths]
+  if (incoming === null) return { ...checkout, paths }
+  const theirs = new Map(incoming.split("\0").filter(Boolean).map((row) => [row.slice(row.indexOf("\t") + 1), row.split(/[ \t]/u)]))
+  const file = (name) => lstatSync(path.join(top.trimEnd(), name), { throwIfNoEntry: false })
+  const here = paths.filter((name) => theirs.get(name)?.[0].startsWith("100") && file(name)?.isFile())
+  const hashes = here.length > 0 ? yield ["-C", top.trimEnd(), "hash-object", "--", ...here] : ""
+  const same = new Set(hashes === null ? [] : here.filter((name, at) => hashes.split("\n")[at] === theirs.get(name)[2]))
+  // A file that already holds what is coming, or is gone where it is being deleted, is finished.
+  paths = paths.filter((name) => !same.has(name) && (theirs.has(name) || file(name)))
   return paths.length > 0 ? { ...checkout, paths } : null
+}
+
+/** The checkout record with only the files that still hold it back, the record itself when Git can't say, or null once none does. */
+export function stillHeldBackAsync({ root, checkout, signal }) {
+  return awaitReads(stillHeldBack(checkout), (args) => runAsync(root, args, signal))
+}
+
+const HELD_BACK_READ_MS = 1500
+
+function stillHeldBackNow(root, checkout) {
+  try {
+    return runReads(stillHeldBack(checkout), (args) => spawnSync("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: HELD_BACK_READ_MS, env: gitEnv(), maxBuffer: 64 * 1024 * 1024 }))
+  } catch {
+    return checkout
+  }
 }
 
 /** True only when Git positively says this checkout has no push target (not a Git repository, no remote, or no upstream configured for its branch); a read that failed is not absence. */
@@ -673,12 +701,18 @@ const localChanges = checkout => checkout?.state === "behind" && checkout.reason
 export const gitTimedOut = checkout => checkout?.state === "behind" && checkout.reason === "git_timed_out"
 const stuck = checkout => localChanges(checkout) || gitTimedOut(checkout) || checkout?.reason === "index_unverified"
 
-export function staleCheckoutWarning({ root, env, recorded = readSyncStatus({ root, env }), counts }) {
+/** What session start and a save say about a checkout that can't be updated: from the first refusal, and naming only what still holds it back. */
+export function heldBackWarning({ root, env, recorded = readSyncStatus({ root, env }) }) {
+  return staleCheckoutWarning({ root, env, recorded: { ...recorded, checkout: stillHeldBackNow(root, recorded?.checkout) }, early: true })
+}
+
+export function staleCheckoutWarning({ root, env, recorded = readSyncStatus({ root, env }), counts, early = false }) {
   const checkout = recorded?.checkout
   if (!stuck(checkout)) return null
   const unverified = checkout.reason === "index_unverified"
   // Files in the way are named from the first sync. This longer warning waits, because most are settled within the hour.
-  if (localChanges(checkout) && !(Date.now() - Date.parse(checkout.since) > 60 * 60_000)) return null
+  const recent = localChanges(checkout) && !(Date.now() - Date.parse(checkout.since) > 60 * 60_000)
+  if (recent && !early) return null
   const refs = readUpstreamRefs(root)
   const level = refs && refs.head === refs.target
   if (level && !unverified) return null
@@ -696,7 +730,7 @@ export function staleCheckoutWarning({ root, env, recorded = readSyncStatus({ ro
   const paths = Array.isArray(checkout.paths) ? checkout.paths : []
   if (!paths.length) return `${desk} Files read from this checkout are out of date. Git has refused to update it since ${since} without naming a file. Run git -C ${shellQuote(root)} status, and check for an index.lock that a stopped Git command left in the Git directory.`
   const blocking = `: ${paths.join(", ")}`
-  return `${desk} Files read from this checkout are out of date. Local changes have blocked updates since ${since}${blocking}. ${inspect}`
+  return `${desk}${recent ? "" : " Files read from this checkout are out of date."} Local changes have blocked updates since ${since}${blocking}. ${inspect}`
 }
 
 function changedBlock(current, observed) {
@@ -1213,7 +1247,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const deliveryPatch = (current) => ({
       delivered: followed ? [] : deliveredWith(current, deliveredNow),
       // An early push failure says nothing about whether the checkout caught up.
-      checkout: outcome.checkout ?? (localChanges(current.checkout) || gitTimedOut(current.checkout) ? current.checkout : null),
+      checkout: outcome.checkout ?? (stuck(current.checkout) ? current.checkout : null),
       publication: recordedPublication ?? (!followed && current.publication?.source_head && isCrewWorkspace(root) ? current.publication : null),
       ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
       ...sloBreachPatch(current, breachReceipt),
@@ -1868,7 +1902,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
         const after = readSyncStatus({ root, env })
         // Workers run at once and share the record: a sibling may have moved the checkout up since one of them saw it behind, so Git decides.
         const behind = ran?.result === "behind" || (ran?.result === "ok" && after?.checkout?.state === "behind")
-        const stillBehind = behind && !holdsUpstream({ root, spawnGit })
+        const stillBehind = behind && (after?.checkout?.reason === "index_unverified" || !holdsUpstream({ root, spawnGit }))
         const outcome = behind && !stillBehind ? { result: "ok" } : ran
         if (stillBehind) {
           const reason = outcome.reason ?? after?.checkout?.reason
@@ -2057,7 +2091,7 @@ function withOverdueSave(receipt, { root, env = process.env, spawnGit = spawnSyn
 export function deskPushReceipt(options) {
   const receipt = withOverdueSave(pushReceipt(options), options)
   if (receipt.desk_push === "not_applicable" || receipt.desk_push_blocked === "no_upstream") return receipt
-  const warning = staleCheckoutWarning({ root: options.root, env: options.env ?? process.env })
+  const warning = heldBackWarning({ root: options.root, env: options.env ?? process.env })
   if (warning) receipt.desk_note = receipt.desk_note ? `${warning} ${receipt.desk_note}` : warning
   return receipt
 }
@@ -2180,7 +2214,7 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
       keepWorking: `${hook || recorded.hook_refusal ? RETRIES_ON_CHANGE : "Desk retries with every write and at session start"}, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed${hook ? "" : ", and run no git for it"}`,
       ...(publication ? {} : { fix: hook ? hookRefusedFix(root) : `run ${publicationRecovery(root)} to retry the push without forcing anything` }),
     })
-    const alsoHeldBack = alsoHeldBackWords(recorded.checkout)
+    const alsoHeldBack = alsoHeldBackWords(stillHeldBackNow(root, recorded.checkout))
     return {
       desk_note: `${desk_note}${alsoHeldBack && ` ${alsoHeldBack}`}`,
       ...(left === null || unreadableStatus || left === 0 ? {} : { desk_unpushed: left }),

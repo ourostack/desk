@@ -11,7 +11,7 @@ import { spawn, spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
 import { deskFailure } from "./desk-failure.js"
-import { adoptMarkedEntries, blockDelivered, caughtUpStatus, clearLogsPending, commitPendingLogs, crewSyncAdvice, gitTimedOut, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
+import { adoptMarkedEntries, blockDelivered, caughtUpStatus, clearLogsPending, commitPendingLogs, crewSyncAdvice, gitTimedOut, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, heldBackWarning, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -225,7 +225,7 @@ async function syncCheckout(options) {
   const { checkout, ...result } = synced
   // `desk_status` reads this back, so its health word carries a failed sync the way boot's does.
   const recorded = recordPullOutcome({ root: options.root, env: options.env, result, checkout })
-  const warning = !result.nothingToSync && staleCheckoutWarning({ root: options.root, env: options.env, recorded })
+  const warning = !result.nothingToSync && heldBackWarning({ root: options.root, env: options.env, recorded })
   if (warning) result.checkout_warning = warning
   // Whatever could not be committed now is the worker's to finish, which waits longer for a busy machine.
   return withDelivery(options, result, !["committed", "empty"].includes(logs) || hasWaitingSaves(options) || finishesLater(options, result, recorded))

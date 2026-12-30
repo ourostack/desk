@@ -401,3 +401,34 @@ for (const reset of ["--mixed", "--hard"]) test(`#3731: after such a move, git r
   assert.equal(readFileSync(path.join(desk, "new.md"), "utf8"), "added\n")
   assert.ok(!existsSync(marker))
 })
+
+for (const moment of ["before Desk looks", "before Desk takes the lock"]) test(`#4384: a version staged over an interrupted write ${moment} stays, and the file is named until it's settled`, async () => {
+  const { desk, elsewhere } = await behindBy(root => write(root, "z.txt", "two\n"))
+  dieAt(desk, ["update-ref", "-m"], "before")
+  await fs.rm(path.join(desk, ".git/index.lock"), { force: true })
+  await commit(elsewhere, "z.txt", "one\n", "put it back")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
+  let done = false
+  const stage = () => {
+    done = true
+    const blob = spawnSync("git", ["-C", desk, "hash-object", "-w", "--stdin"], { input: "three\n", encoding: "utf8" }).stdout.trim()
+    git(desk, ["update-index", "--cacheinfo", `100644,${blob},z.txt`])
+  }
+  if (moment === "before Desk looks") stage()
+  const spawnGit = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (!done && args.includes("hash-object") && !existsSync(path.join(desk, ".git/index.lock"))) stage()
+    return result
+  }
+  catchUpBehind({ root: desk, spawnGit })
+  assert.ok(done)
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["z.txt"] })
+  assert.equal(git(desk, ["show", ":z.txt"]), "three\n")
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
+  git(desk, ["restore", "--staged", "z.txt"])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "one\n")
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
