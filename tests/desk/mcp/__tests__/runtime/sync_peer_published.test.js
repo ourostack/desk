@@ -341,40 +341,59 @@ for (const [how, leave] of [
 }
 
 // A delivery around a withheld file publishes the other saves as one commit, and Git goes on listing them all (#4479).
-for (const [name, kind] of [
+for (const [name, kind, { later = false, allowed = false } = {}] of [
   ["a desk that has withheld a file before", { withheld: "earlier" }],
   ["a crew desk that has withheld a file before", { withheld: "earlier", crew: true }],
   ["a desk that withholds a file for the first time", { withheld: "new" }],
   ["a crew desk that withholds a file for the first time", { withheld: "new", crew: true }],
+  ["a desk that withholds a file and then gets a newer save", { withheld: "earlier" }, { later: true }],
+  ["a desk whose withheld file is now allowed", { withheld: "earlier" }, { allowed: true }],
 ]) {
-  test(`after another worker publishes all it can on ${name}, the first one replays and pushes nothing more`, { skip }, async (t) => {
+  test(`the first worker stops once another has published all it can on ${name}`, { skip }, async (t) => {
     const w = await world(kind)
-    const landedOnce = () => {
-      for (const [i, subject] of subjects.entries()) {
-        assert.equal(bare(w.origin, ["show", `main:tasks/m${i}.md`]), `${subject}\n`)
-        assert.equal(bare(w.origin, ["log", "--format=%h", "main", "--", `tasks/m${i}.md`]).trim().split("\n").length, 1, subject)
+    const landedOnce = (file, content) => {
+      assert.equal(bare(w.origin, ["show", `main:${file}`]), content)
+      assert.equal(bare(w.origin, ["log", "--format=%h", "main", "--", file]).trim().split("\n").length, 1, file)
+    }
+    const check = () => {
+      for (const [i, subject] of subjects.entries()) landedOnce(`tasks/m${i}.md`, `${subject}\n`)
+      const { blocked, reason, paths, partial_delivery, quarantine } = readSyncStatus({ root: w.desk, env: process.env })
+      const recorded = { blocked, reason, paths, partial_delivery, held: quarantine?.paths.map((entry) => entry.path) }
+      assert.equal(readFileSync(path.join(w.desk, WITHHELD), "utf8"), "<p>private</p>\n")
+      if (allowed) {
+        landedOnce(WITHHELD, "<p>private</p>\n")
+        assert.deepEqual(recorded, { blocked: false, reason: null, paths: [], partial_delivery: false, held: undefined })
+      } else {
+        assert.equal(bare(w.origin, ["log", "--format=%h", "main", "--", WITHHELD]), "")
+        assert.deepEqual(recorded, { blocked: true, reason: "admission_blocked", paths: [WITHHELD], partial_delivery: true, held: [WITHHELD] })
       }
     }
-    const stillWithheld = () => {
-      assert.equal(bare(w.origin, ["log", "--format=%h", "main", "--", WITHHELD]), "")
-      assert.equal(readFileSync(path.join(w.desk, WITHHELD), "utf8"), "<p>private</p>\n")
-      const { blocked, reason, paths, partial_delivery, quarantine } = readSyncStatus({ root: w.desk, env: process.env })
-      assert.deepEqual({ blocked, reason, paths, partial_delivery, held: quarantine?.paths.map((entry) => entry.path) },
-        { blocked: true, reason: "admission_blocked", paths: [WITHHELD], partial_delivery: true, held: [WITHHELD] })
-    }
     const first = await w.startFirst(t)
+    if (allowed) writeFileSync(path.join(w.desk, ".git", "hooks", "pre-push"), "#!/bin/sh\n")
     const peer = w.run("peer")
-    landedOnce()
-    stillWithheld()
+    check()
     const tip = bare(w.origin, ["rev-parse", "main"])
+    if (later) await commit(w.desk, "tasks/later.md", "later\n", "later save")
     w.mark()
     const status = await first.release()
-    w.run("next")
     report(t, w)
-    landedOnce()
-    stillWithheld()
-    assert.equal(bare(w.origin, ["rev-parse", "main"]), tip)
+    check()
     assert.equal(status, peer.status, first.said())
-    assert.deepEqual(w.counts("first"), { before: { steps: HELD_STEP, pushes: 0 }, after: { steps: 0, pushes: 0 } }, first.said())
+    const { before, after } = w.counts("first")
+    assert.deepEqual(before, { steps: HELD_STEP, pushes: 0 })
+    if (later) {
+      // Only the newer save is replayed. Its push is refused with the withheld file in it, then goes through without.
+      assert.deepEqual(after, { steps: 1, pushes: 2 }, first.said())
+      landedOnce("tasks/later.md", "later\n")
+    } else {
+      assert.deepEqual(after, { steps: 0, pushes: 0 }, first.said())
+      assert.equal(bare(w.origin, ["rev-parse", "main"]), tip)
+    }
+    const settled = bare(w.origin, ["rev-parse", "main"])
+    w.run("next")
+    t.diagnostic(`next: ${JSON.stringify(w.counts("next"))}`)
+    assert.equal(w.counts("next").after.steps, 0)
+    assert.equal(bare(w.origin, ["rev-parse", "main"]), settled)
+    check()
   })
 }

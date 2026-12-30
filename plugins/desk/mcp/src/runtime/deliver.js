@@ -2658,7 +2658,7 @@ export function deliver(request) {
   return outcome.publication ? { ...outcome, publication: { ...outcome.publication, ...unreadDate(unread) } } : outcome
 }
 
-function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map(), oldCopies = new Map(), refused = null, memory }) {
+function deliverCommits({ root, env = process.env, spawnGit = spawnSync, delivered = [], quarantine = null, publicationClock, unread, crew, acceptsUpstream, patchIds, held = new Map(), oldCopies = new Map(), refused = null, overtaken = () => false, memory }) {
   const git = runner(spawnGit, root, { patient: true })
   if (crewHistoryHeld(root, git)) return failedState("publication_unverified", blockedWords("publication_unverified"))
   // Branch, upstream and head are read from `.git` when that is plain; each Git process saved is a delay not paid on a loaded machine.
@@ -2824,7 +2824,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
 
       if (replayCommits.length > 0) {
         usedWorktree = true
-        built = replay({ git, spawnGit, paths, onto: seededBase, main: onto, commits: replayCommits, prefix, unread })
+        built = replay({ git, spawnGit, paths, onto: seededBase, main: onto, commits: replayCommits, prefix, unread, landed: overtaken })
       } else {
         built = { head: seededBase, replayed: [], skipped: [] }
       }
@@ -2867,6 +2867,8 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         let seen = null
         let superseded = false
         const landed = () => {
+          superseded = overtaken()
+          if (superseded) return true
           const target = promoted ? null : readUpstreamRefs(root)
           if (!target || target.tracking !== upstream.tracking || target.target === onto) return false
           const recorded = readSyncStatus({ root, env })?.delivered
@@ -2906,6 +2908,10 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     }
 
     const cleanup = () => { if (usedWorktree) removeWorktree(git, paths) }
+    if (built.landed || overtaken()) {
+      cleanup()
+      return { state: "superseded", delivered: [], skipped: [] }
+    }
     if (built.error !== undefined) {
       cleanup()
       return failedState("replay_failed", built.error.trim(), promotedMeta(activeQuarantine, promoted))
