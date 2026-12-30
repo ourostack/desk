@@ -1,0 +1,1 @@
+**Agents no longer jump a merge queue by hand.** The `fast-honest-ci` skill told whoever found a fix to put it at the front, which restarts every build in progress. It now says to join at the back and, where a repository has a job that moves urgent fixes, to mark the fix so that job finds it ([#4214](https://github.com/ourostack/desk/issues/4214)).

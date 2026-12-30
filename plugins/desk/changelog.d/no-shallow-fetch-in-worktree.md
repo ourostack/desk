@@ -1,0 +1,1 @@
+**Agents are warned that `git fetch --depth` in one worktree cuts the history of them all.** The `git-hygiene` skill now says so beside the advice to use worktrees, with how to spot it and how to get the history back ([#3921](https://github.com/ourostack/desk/issues/3921)).
