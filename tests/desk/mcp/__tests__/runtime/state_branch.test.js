@@ -132,11 +132,28 @@ test("#4284: an ignored file the state branch would replace stops the switch and
   writeFile(path.join(desk, "local.env"), "mine\n")
   const inspection = await inspectStateBranch({ root: desk, branch: "main" })
   assert.equal(inspection.repairable, true)
-  const refused = await repairStateBranch({ inspection })
+  // A hook can leave GIT_DIR naming another repository; the check has to look at the one the switch changes.
+  const elsewhere = await makeGitDesk("desk-state-branch-elsewhere-")
+  const before = process.env.GIT_DIR
+  process.env.GIT_DIR = path.join(elsewhere.desk, ".git")
+  let refused
+  try {
+    refused = await repairStateBranch({ inspection })
+  } finally {
+    if (before === undefined) delete process.env.GIT_DIR
+    else process.env.GIT_DIR = before
+  }
   assert.deepEqual([refused.repaired, readFileSync(path.join(desk, "local.env"), "utf8")], [false, "mine\n"])
   assert.match(stateBranchProblem(inspection, { failedRepair: refused }).fix, /would replace local\.env/u)
   const unanswered = await repairStateBranch({ inspection, filesInWay: () => null })
   assert.match(unanswered.message, /did not say/u)
+  // HEAD is read after the look for files, however long that takes.
+  const moved = await repairStateBranch({ inspection, filesInWay: () => {
+    git(desk, "commit", "-q", "--allow-empty", "-m", "meanwhile")
+    return []
+  } })
+  assert.equal(moved.reason, "head_moved")
+  git(desk, "checkout", "-q", "--detach", "HEAD~1")
   // The same bytes lose nothing.
   writeFile(path.join(desk, "local.env"), "theirs\n")
   assert.equal((await repairStateBranch({ inspection })).repaired, true)

@@ -4,9 +4,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
 import * as path from "node:path"
-import { CIT_SHAPED, bareGit, fakeGh, git, mainFiles, noWait, pushFromElsewhere, teamRepo } from "./_fixtures.js"
-import { startWorkspace } from "../../../../../plugins/desk/mcp/src/crew/workspace.js"
+import { CIT_SHAPED, bareGit, fakeGh, git, mainFiles, noWait, pushFromElsewhere, startedTeamRepo, teamRepo } from "./_fixtures.js"
+import { joinWorkspace, startWorkspace } from "../../../../../plugins/desk/mcp/src/crew/workspace.js"
 
 const NOW = () => 1767225600000
 const MINE = "my own settings\n"
@@ -64,9 +65,75 @@ test("a teammate's file that lands with the merge leaves the ignored file alone,
   const result = await start(repo, { gh })
   assert.equal(result.state, "published", result.message)
   assert.equal(result.confirmed, false)
-  assert.match(result.message, /This computer's copy was not updated: .*local\.env/u)
+  // `git pull` would replace the file, so moving it comes before updating.
+  assert.match(result.message, /^Move or rename local\.env in this copy of the workspace, .*\. Then update this copy/u)
   assert.doesNotMatch(result.message, /network/u)
   assert.equal(kept(), MINE)
   assert.ok(mainFiles(repo.bare).includes("_meta/crew.json"))
   assert.equal(bareGit(repo.bare, ["show", "main:local.env"]), THEIRS.trim())
+})
+
+// Git in which, before each of the run's pushes to main, a teammate pushes that content (null: the push is refused).
+function racedGit(repo, pushes) {
+  const waiting = [...pushes]
+  return (cmd, args, options) => {
+    if (args.includes("push") && args.includes("HEAD:refs/heads/main") && waiting.length > 0) {
+      const next = waiting.shift()
+      if (next === null) return { status: 1, stdout: "", stderr: "remote: Permission denied" }
+      teammatePushes(repo, next)
+    }
+    return repo.spawnGit(cmd, args, options)
+  }
+}
+
+function teammatePushes(repo, content) {
+  const other = path.join(repo.base, `teammate-${content.length}`)
+  assert.equal(spawnSync("git", ["clone", "-q", repo.bare, other]).status, 0)
+  git(other, ["config", "user.email", "other@example.com"])
+  git(other, ["config", "user.name", "Other"])
+  writeFileSync(path.join(other, "local.env"), content)
+  git(other, ["add", "local.env"])
+  git(other, ["commit", "-q", "-m", "teammate change"])
+  git(other, ["push", "-q", "origin", "main"])
+}
+
+const join = (repo, spawnGit) => joinWorkspace({ repo: repo.clone, spawnGit, gh: fakeGh(repo.bare).gh, identity: "newbie_example", alias: "newbie", wait: noWait, now: NOW, apply: true })
+
+test("a teammate's file that arrives while a join pushes stops the retry before it replaces the ignored one", async () => {
+  const repo = await startedTeamRepo()
+  const kept = ignoredFile(repo)
+  const result = await join(repo, racedGit(repo, [THEIRS]))
+  assert.equal(result.state, "failed", result.message)
+  assert.equal(result.stage, "reset")
+  assert.match(result.message, /local\.env/u)
+  assert.equal(kept(), MINE)
+})
+
+test("a join that fails after taking in a teammate's identical file leaves the ignored one where it was", async () => {
+  const repo = await startedTeamRepo()
+  const kept = ignoredFile(repo, THEIRS)
+  const result = await join(repo, racedGit(repo, [THEIRS, null, null, null, null, null]))
+  assert.equal(result.state, "failed", result.message)
+  assert.equal(result.stage, "push")
+  assert.equal(git(repo.clone, ["ls-files", "local.env"]), "")
+  assert.equal(kept(), THEIRS)
+})
+
+test("a rebuilt pull request that takes in a teammate's file stops before it replaces the ignored one, and keeps an identical one when it stays open", async () => {
+  for (const [mine, state] of [[MINE, "failed"], [THEIRS, "pr_open"]]) {
+    const repo = await teamRepo(CIT_SHAPED)
+    const kept = ignoredFile(repo, mine)
+    const fake = fakeGh(repo.bare, { merge: () => ({ code: 1, stdout: "", stderr: "not mergeable" }), view: () => ({ code: 0, stdout: JSON.stringify({ state: "OPEN", mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }), stderr: "" }) })
+    let raced = false
+    const gh = async (args, options) => {
+      if (args[0] === "pr" && args[1] === "merge" && !raced) {
+        raced = true
+        teammatePushes(repo, THEIRS)
+      }
+      return fake.gh(args, options)
+    }
+    const result = await start(repo, { gh })
+    assert.equal(result.state, state, result.message)
+    assert.equal(kept(), mine)
+  }
 })
