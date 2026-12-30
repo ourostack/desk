@@ -4,8 +4,8 @@
 //
 // Local and bounded: no network call, `gh` is never started, and at most
 // `MAX_HOSTS_BYTES` of `hosts.yml` is read. Only each host's `user:` value
-// and the keys under its `users:` map are kept; token values are never
-// returned or stored. A missing, unreadable or malformed file gives no
+// and the keys under its `users:` map are kept. For github.com, note where
+// an oauth_token key exists, never its value. A missing or unreadable file gives no
 // logins. Dependency-free: the tidy's Detect runs this from the installed
 // plugin, where no npm dependency is installed.
 
@@ -48,7 +48,19 @@ function scalar(text) {
  * skipped.
  */
 export function parseGhHostLogins(raw) {
+  return ghHostMetadata(raw).logins
+}
+
+/** Only the active account and github.com's host fallback supply the default token. */
+export function githubUsesKeychain(raw) {
+  return ghHostMetadata(raw).usesKeychain
+}
+
+function ghHostMetadata(raw) {
   const logins = []
+  const tokenUsers = new Set()
+  let hostToken = false
+  let user = null
   let active = null
   let host = null
   let hostIndent = null
@@ -71,6 +83,7 @@ export function parseGhHostLogins(raw) {
     if (indent <= hostIndent) {
       usersIndent = key === "users" ? indent : null
       userKeyIndent = null
+      if (host === "github.com" && key === "oauth_token") hostToken = true
       if (key === "user" && entry[2] !== undefined && scalar(entry[2]) !== "") {
         logins.push(scalar(entry[2]))
         if (host === "github.com") active ??= scalar(entry[2])
@@ -79,9 +92,15 @@ export function parseGhHostLogins(raw) {
     }
     if (usersIndent === null) continue
     userKeyIndent ??= indent
-    if (indent === userKeyIndent) logins.push(key)
+    if (indent === userKeyIndent) {
+      user = key
+      logins.push(key)
+    } else if (host === "github.com" && key === "oauth_token") tokenUsers.add(user.toLowerCase())
   }
-  return [...new Set(active === null ? logins : [active, ...logins])]
+  return {
+    logins: [...new Set(active === null ? logins : [active, ...logins])],
+    usesKeychain: /^[\w-]+$/u.test(active ?? "") && !hostToken && !tokenUsers.has(active.toLowerCase()),
+  }
 }
 
 function readBounded(file) {

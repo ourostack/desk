@@ -642,6 +642,9 @@ function commitTidy({ deskRoot, paths, message, spawnGit }) {
   // anyway, and staging first would leave this tidy's files in the index for that operation's own commit.
   const operation = operationAnswer(spawnGit, deskRoot)
   if (operation) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), operation.reason) }
+  // Git names a staged file from the repository's top; `paths`, and the answers here, name it from the desk, which can be a folder in it.
+  const prefix = repositoryPrefix(deskRoot, spawnGit)
+  if (prefix === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not place the desk in its repository: its `rev-parse` call failed or was cut off") }
   // Only the paths that hold unstaged work are staged. The old side of a move `git mv` already staged is neither on disk nor in the index, and `git add` refuses the whole call for one such path.
   const unstaged = rels.filter((p) => hasUnstagedWork(deskRoot, [p], spawnGit))
   if (unstaged.length > 0) {
@@ -649,12 +652,14 @@ function commitTidy({ deskRoot, paths, message, spawnGit }) {
     if (!staged.ok) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), staged.stderr) }
   }
   const listed = new Set(rels)
-  const everything = stagedChanges(deskRoot, [], spawnGit)
+  const everything = stagedChanges(deskRoot, [], spawnGit)?.map((change) => ({ ...change, paths: change.paths.map((p) => path.posix.relative(prefix, p)) })) ?? null
   if (everything === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not list the staged changes: its call failed or was cut off") }
   for (const change of everything) {
     const missing = change.paths.filter((p) => !listed.has(p))
     if (change.paths.length === 2 && missing.length === 1) {
-      throw Object.assign(new Error(`desk_save: add ${missing[0]} to \`paths\`: a move is committed with both its old and its new path`), { code: "desk_save_a_move_is_committed_with" })
+      throw Object.assign(new Error(missing[0].startsWith("../")
+        ? `desk_save: Commit this move with git: its other side, ${path.posix.join(prefix, missing[0])}, is outside this desk`
+        : `desk_save: add ${missing[0]} to \`paths\`: a move is committed with both its old and its new path`), { code: "desk_save_a_move_is_committed_with" })
     }
   }
   const changes = everything.filter((change) => change.paths.some((p) => listed.has(p)))
