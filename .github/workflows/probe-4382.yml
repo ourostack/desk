@@ -1,0 +1,41 @@
+name: probe 4382 release
+on:
+  push:
+    branches: [probe/4382-release]
+permissions:
+  contents: read
+jobs:
+  t:
+    name: ${{ matrix.side }} ${{ matrix.case }}
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+        case: [lookup-slow, lookup-hang, report-slow, report-too-slow, report-hang, worktrees-slow, worktrees-hang]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.18.0"
+      - name: Put that release's Desk in place
+        env:
+          SHA: ${{ matrix.side == 'before' && '78f6a62b474ee019fa6a006921486fb5329cc767' || 'e1b723934be7e9825d5c6975698a0637c9feb8fd' }}
+        run: |
+          git fetch -q origin release
+          rm -rf plugins/desk && git checkout -q "$SHA" -- plugins/desk
+          git log -1 --format='%H %s' "$SHA"
+          npm ci --prefix plugins/desk/mcp
+      - name: Make `git worktree list` slow on request
+        run: |
+          sudo mv /usr/bin/git /usr/bin/git.real
+          sudo tee /usr/bin/git >/dev/null <<'S'
+          #!/bin/bash
+          if [ -f /tmp/probe-list-seconds ] && [[ " $* " == *" worktree list "* ]]; then echo x >> /tmp/probe-list-count; sleep "$(cat /tmp/probe-list-seconds)"; fi
+          exec /usr/bin/git.real "$@"
+          S
+          sudo chmod 755 /usr/bin/git; git --version
+      - run: node probe/run.mjs . ${{ matrix.case }}
