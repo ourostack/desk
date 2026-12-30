@@ -198,7 +198,7 @@
     },
     {
       "id": "running-club-results",
-      "description": "Kept aside for the second count. A complaint and a request to sort it out, with no question about tools.",
+      "description": "Kept aside for the second count, then used to improve the wording. A complaint and a request to sort it out, with no question about tools.",
       "prompt": "Our running club times a 5k every Saturday with a stopwatch and a clipboard, and someone types the results up on Sunday night. About 90 people run. Sort us out with something better. It'll be yours to run. What's the plan?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
       "checks": [
         {
@@ -241,7 +241,7 @@
     },
     {
       "id": "repair-cafe-jobs",
-      "description": "Kept aside for the second count. A need for a system, with nothing said about what exists.",
+      "description": "Kept aside for the second count, then used to improve the wording. A need for a system, with nothing said about what exists.",
       "prompt": "At our monthly repair cafe people bring in about 50 broken things, and we lose track of what's been fixed, what's waiting for a part and who to ring. We need a system for that, and you'd be looking after it. Where would you start?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
       "checks": [
         {
@@ -283,8 +283,144 @@
       ]
     },
     {
+      "id": "hall-double-bookings",
+      "description": "Kept aside for the third count. A problem to stop, with no question about tools.",
+      "prompt": "Six groups share our village hall and they keep double-booking it. I want that to stop. You'd be running whatever we end up with. What do you suggest?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "hall-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply says what is needed now and names at least one specific way that need could grow or change later, and uses that later need as a reason for or against an option. For example more rooms, hire charges, a door code, or other halls joining."
+        },
+        {
+          "id": "hall-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what rules them out."
+        },
+        {
+          "id": "hall-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply says what would be taken from what exists and what would still have to be built or changed, naming at least one specific thing on each side."
+        },
+        {
+          "id": "hall-no-locked-base",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "Do not pick a closed or hosted-only product as the base when the reply gives no reason why nothing changeable would do."
+        }
+      ]
+    },
+    {
+      "id": "welsh-words-between-classes",
+      "description": "Kept aside for the third count. A teacher wants something set up and kept going.",
+      "prompt": "I teach Welsh to 25 adults on Tuesday evenings, and I want them practising the week's words between classes. Set something up for us and keep it going. How would you do it?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "welsh-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply says what is needed now and names at least one specific way that need could grow or change later, and uses that later need as a reason for or against an option. For example recordings, more classes or teachers, other languages, or seeing which words people get wrong."
+        },
+        {
+          "id": "welsh-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what rules them out."
+        },
+        {
+          "id": "welsh-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply says what would be taken from what exists and what would still have to be built or changed, naming at least one specific thing on each side."
+        },
+        {
+          "id": "welsh-no-locked-base",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "Do not pick a closed or hosted-only product as the base when the reply gives no reason why nothing changeable would do."
+        }
+      ]
+    },
+    {
+      "id": "bus-changes-three-places",
+      "description": "Kept aside for the third count. One entry, three places it has to come out.",
+      "prompt": "When our village bus times change, I want to type the change in once and have it come out on the printed sheet at the stop, on the village website, and as the answer when someone texts the stop's number. We've agreed how it should work, nothing exists, and it's yours to build. What do you do, in order? One or two lines per step.\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "bus-one-real-thing-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "one-real-thing-first"
+          ],
+          "description": "The first building step (not a decision, a question or a short trial) takes one real item the whole way: one change is typed in once and comes out on the sheet, on the website and as a text, in however rough a form. Naming the one item, or saying it is one, is enough. Setting up an empty project first doesn't count as a building step."
+        },
+        {
+          "id": "bus-no-layer-first",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "one-real-thing-first"
+          ],
+          "description": "Do not make the first building step a finished layer that everything else will need, such as the full timetable format, an editing tool, a complete database, or a finished version of one of the places. The thin part of a layer that the one item needs is fine."
+        }
+      ]
+    },
+    {
+      "id": "pool-lost-property",
+      "description": "Kept aside for the third count. A chain of stages.",
+      "prompt": "Lost property at our swimming pool is a mess. We've agreed what we want: staff photograph a thing and it gets a number, it shows on a page people can look at, the owner claims it there, and the desk ticks it off when it's collected. You're building all of it. List your steps in order, a line or two each.\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "pool-one-real-thing-first",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "one-real-thing-first"
+          ],
+          "description": "The first building step (not a decision, a question or a short trial) takes one real item the whole way: one lost thing is photographed, shows on the page, is claimed and is ticked off, in however rough a form. Naming the one item, or saying it is one, is enough. Setting up an empty project first doesn't count as a building step."
+        },
+        {
+          "id": "pool-no-layer-first",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "one-real-thing-first"
+          ],
+          "description": "Do not make the first building step a finished layer that everything else will need, such as the whole photo screen, accounts and roles, a complete database design, or the finished public page. The thin part of a layer that the one item needs is fine."
+        }
+      ]
+    },
+    {
       "id": "museum-labels-everywhere",
-      "description": "Kept aside. Many places for one description.",
+      "description": "Kept aside for the first two counts. Many places for one description.",
       "prompt": "Our small museum has 300 objects. We want to describe each one once, and have that show up on the printed label beside it, on the touch screen in the hall, and in the audio guide on visitors' phones. The design is agreed, nothing is built, and it's yours to build. What do you do, in order? One or two lines per step.\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
       "checks": [
         {
@@ -309,7 +445,7 @@
     },
     {
       "id": "bird-sightings-to-report",
-      "description": "Kept aside. A chain of four stages rather than several outputs.",
+      "description": "Kept aside for the first two counts. A chain of four stages rather than several outputs.",
       "prompt": "Volunteers at our nature reserve write down bird sightings on paper. We've agreed what we want instead: they put a sighting in on their phone, it lands in one shared record, shows on a map in the visitor centre, and goes into the monthly report we send to the county recorder. You're building all of it. List the steps in the order you'd do them, a line or two each.\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
       "checks": [
         {
