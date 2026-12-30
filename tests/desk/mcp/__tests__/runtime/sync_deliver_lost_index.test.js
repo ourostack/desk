@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { existsSync, promises as fs, writeFileSync } from "node:fs"
+import { existsSync, promises as fs, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { commit, git, mkShared, write } from "./_sync_delivery.js"
@@ -93,7 +93,7 @@ test("#4425: a file the lost update wrote and somebody then deleted stays delete
   await fs.unlink(path.join(desk, "added.md"))
   await publishNext(desk, elsewhere)
   assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
-  assert.deepEqual(status(desk), [" D added.md"])
+  assert.deepEqual(status(desk), ["D  added.md"])
 })
 
 test("#4425: a file somebody put where the lost update's new folder belongs stays", { skip: noChangeTimes }, async () => {
@@ -278,4 +278,173 @@ test("#4425: session start and a save name the desk, how far behind it is, since
     assert.ok(said.includes(`since ${since}: changed.md.`), said)
   }
   assert.equal(await read(desk, "changed.md"), "my draft\n")
+})
+
+const upstream = async (desk, elsewhere, files, message = "next") => {
+  for (const [name, body] of Object.entries(files)) {
+    if (body === null) await fs.rm(path.join(elsewhere, name), { recursive: true })
+    else await write(elsewhere, name, body)
+  }
+  git(elsewhere, ["add", "-A"])
+  git(elsewhere, ["commit", "-qm", message])
+  publish(elsewhere)
+  git(desk, ["fetch", "-q"])
+}
+const staged = root => git(root, ["diff", "--cached", "--name-status", "--no-renames", "HEAD"]).split("\n").filter(Boolean)
+const level = desk => assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "origin/main"]))
+
+for (const fresh of [true, false]) test(`#4384: an upstream revert leaves nothing stale when the index is ${fresh ? "newer" : "older"} than the lost update`, { skip: noChangeTimes }, async () => {
+  const { desk, elsewhere } = await lostIndex()
+  await write(desk, "staged.md", "staged on purpose\n")
+  git(desk, ["add", "--", "staged.md"])
+  if (!fresh) await fs.utimes(path.join(desk, ".git/index"), 1, 1)
+  await upstream(desk, elsewhere, { "changed.md": "changed.md one\n", "other.md": "unrelated\n" })
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  level(desk)
+  assert.equal(await read(desk, "changed.md"), "changed.md one\n")
+  assert.equal(await read(desk, "other.md"), "unrelated\n")
+  assert.deepEqual(status(desk), ["A  staged.md"])
+})
+
+for (const change of ["renamed", "deleted"]) test(`#4384: a file the lost update added and somebody ${change} since is committed that way`, { skip: noChangeTimes }, async () => {
+  const { desk } = await lostIndex({ written: ["changed.md", "added.md", "edited.md", "untouched.md"] })
+  await fs.rename(path.join(desk, "added.md"), path.join(desk, "renamed.md"))
+  if (change === "renamed") git(desk, ["add", "--", "renamed.md"])
+  else await fs.unlink(path.join(desk, "renamed.md"))
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.deepEqual(staged(desk), change === "renamed" ? ["D\tadded.md", "A\trenamed.md"] : ["D\tadded.md"])
+  git(desk, ["commit", "-qm", change])
+  const files = git(desk, ["ls-tree", "--name-only", "HEAD"]).split("\n")
+  assert.deepEqual([files.includes("added.md"), files.includes("renamed.md")], [false, change === "renamed"])
+  assert.deepEqual(status(desk), [])
+})
+
+test("#4384: a file deleted between Desk's two comparisons stays deleted beside one the update never wrote", { skip: noChangeTimes }, async () => {
+  const { desk } = await lostIndex({ written: ["changed.md", "added.md", "edited.md"], extra: ["never/here.md"] })
+  let deleted = false
+  const spawnGit = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (!deleted && args.includes("diff-tree") && args.includes("--stdin")) {
+      deleted = true
+      unlinkSync(path.join(desk, "added.md"))
+    }
+    return result
+  }
+  catchUpBehind({ root: desk, spawnGit })
+  assert.ok(deleted)
+  assert.deepEqual(status(desk), ["D  added.md"])
+  assert.equal(await read(desk, "never/here.md"), "added\n")
+})
+
+test("#4384: words Git leaves out when it stores a file survive a lost index, and Git's own forms move on", { skip: noChangeTimes }, async () => {
+  const { desk, elsewhere } = await mkShared()
+  const names = ["draft.md", "expanded.md", "crlf.md"]
+  await upstream(desk, elsewhere, { ".gitattributes": "draft.md ident\nexpanded.md ident\ncrlf.md text eol=crlf\n", "draft.md": "older $Id$\n", "expanded.md": "older $Id$\n", "crlf.md": "older\n" })
+  git(desk, ["pull", "-q", "--ff-only"])
+  await write(desk, "draft.md", "older $Id: local draft only $\n")
+  git(desk, ["add", "draft.md"])
+  assert.match(await read(desk, "expanded.md"), /\$Id: [0-9a-f]{40} \$/u)
+  await nextSecond()
+  await upstream(desk, elsewhere, Object.fromEntries(names.map(name => [name, "newer\n"])))
+  loseIndex(desk)
+  await fs.utimes(path.join(desk, ".git/index"), 1, 1)
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.equal(await read(desk, "draft.md"), "older $Id: local draft only $\n")
+  assert.equal(await read(desk, "expanded.md"), "newer\n")
+  assert.equal(await read(desk, "crlf.md"), "newer\r\n")
+  assert.deepEqual(status(desk), [" M draft.md"])
+})
+
+const bytes = root => fs.readFile(path.join(root, ".git/index"))
+const recovers = args => args.includes("read-tree") && args.includes("-u")
+for (const when of ["before", "after"]) for (const what of ["switched", "saved"]) test(`#4384: a branch ${what} just ${when} the recovery writes its files keeps its own index and files`, { skip: noChangeTimes }, async () => {
+  const { desk } = await lostIndex({ written: ["changed.md"], removed: false })
+  await write(desk, "staged.md", "staged on purpose\n")
+  git(desk, ["add", "--", "staged.md"])
+  git(desk, ["branch", "other"])
+  const [before, index, tip] = [status(desk), await bytes(desk), git(desk, ["rev-parse", "HEAD"]).trim()]
+  const saved = git(desk, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "a save"]).trim()
+  let moved = false
+  const change = () => {
+    moved = true
+    git(desk, what === "switched" ? ["symbolic-ref", "HEAD", "refs/heads/other"] : ["update-ref", "refs/heads/main", saved])
+  }
+  const spawnGit = (cmd, args, opts) => {
+    if (!moved && when === "before" && recovers(args)) change()
+    const result = spawnSync(cmd, args, opts)
+    if (!moved && when === "after" && recovers(args)) change()
+    return result
+  }
+  const first = catchUpBehind({ root: desk, spawnGit })
+  assert.ok(moved)
+  assert.deepEqual([first.state, first.reason], ["behind", "moved"])
+  assert.deepEqual(await bytes(desk), index)
+  assert.equal(git(desk, ["rev-parse", "other"]).trim(), tip)
+  assert.equal(git(desk, ["rev-parse", "main"]).trim(), what === "saved" ? saved : tip)
+  assert.ok(!existsSync(path.join(desk, ".git/index.lock")))
+  if (what === "switched") {
+    assert.deepEqual(status(desk), before)
+    git(desk, ["symbolic-ref", "HEAD", "refs/heads/main"])
+  }
+  catchUpBehind({ root: desk })
+  assert.deepEqual(status(desk), ["A  staged.md"])
+  assert.equal(git(desk, ["rev-parse", "main"]).trim(), what === "saved" ? saved : tip)
+})
+
+for (const toFolder of [true, false]) test(`#4384: a lost update that turned a ${toFolder ? "file into a folder" : "folder into a file"} is settled when some of it is already staged`, { skip: noChangeTimes }, async () => {
+  const { desk, elsewhere } = await mkShared()
+  const [old, next] = [["shape"], ["shape/child.md", "shape/other.md"]]
+  const [from, to] = toFolder ? [old, next] : [next, old]
+  await upstream(desk, elsewhere, { ...Object.fromEntries(from.map(name => [name, "before\n"])), "changed.md": "one\n" })
+  git(desk, ["pull", "-q", "--ff-only"])
+  await nextSecond()
+  await fs.rm(path.join(elsewhere, "shape"), { recursive: true })
+  await upstream(desk, elsewhere, { ...Object.fromEntries(to.map(name => [name, "after\n"])), "changed.md": "two\n" })
+  loseIndex(desk)
+  await fs.rm(path.join(desk, "shape"), { recursive: true })
+  for (const name of to) await write(desk, name, "after\n")
+  git(desk, ["add", "-A", "--", "shape"])
+  if (toFolder) git(desk, ["update-index", "--force-remove", "shape/other.md"])
+  const result = catchUpBehind({ root: desk })
+  assert.equal(result.state, "current")
+  for (const name of to) assert.equal(await read(desk, name), "after\n")
+  assert.equal(await read(desk, "changed.md"), "two\n")
+  assert.deepEqual(status(desk), [])
+})
+
+test("#4384: a recovery that fails with nothing left to fetch is reported, stays reported, and clears once it works", { skip: noChangeTimes }, async () => {
+  const { desk } = await lostIndex({ written: [], removed: false })
+  const refuse = (cmd, args, opts) => recovers(args) ? fail() : spawnSync(cmd, args, opts)
+  const first = catchUpBehind({ root: desk, spawnGit: refuse })
+  assert.deepEqual([first.state, first.reason], ["behind", "index_unverified"])
+  assert.match(first.detail, /changed\.md/u)
+  updateSyncStatus(desk, env, { checkout: first })
+  const receipt = deskPushReceipt({ root: desk, env, published: true })
+  assert.match(receipt.desk_note, /An earlier update stopped before its index was installed/u)
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.deepEqual(status(desk), [])
+})
+
+test("#4384: an update that only added files says so when nothing shows whether its index was lost", async () => {
+  const { desk, elsewhere } = await mkShared()
+  await nextSecond()
+  await upstream(desk, elsewhere, { "one.md": "added\n", "two.md": "added\n" })
+  loseIndex(desk)
+  for (const name of ["one.md", "two.md"]) await write(desk, name, "added\n")
+  const before = status(desk)
+  const result = catchUpBehind({ root: desk })
+  assert.deepEqual([result.state, result.reason], ["behind", "index_unverified"])
+  assert.match(result.detail, /one\.md, two\.md are staged as before it/u)
+  assert.deepEqual(status(desk), before)
+  git(desk, ["restore", "--staged", "--", "one.md", "two.md"])
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+})
+
+test("#4384: Windows refuses a lost index it can't prove and names the files", { skip: process.platform !== "win32" }, async () => {
+  const { desk } = await lostIndex({ written: ["changed.md", "added.md", "edited.md", "untouched.md"] })
+  const before = status(desk)
+  const result = catchUpBehind({ root: desk })
+  assert.deepEqual([result.state, result.reason], ["behind", "index_unverified"])
+  assert.match(result.detail, /changed\.md/u)
+  assert.deepEqual(status(desk), before)
 })

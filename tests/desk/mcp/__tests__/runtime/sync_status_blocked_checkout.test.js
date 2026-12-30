@@ -1,8 +1,10 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
+import { spawnSync } from "node:child_process"
 import { commit, git, instantClock, mkShared, write } from "./_sync_delivery.js"
-import { runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { deskPushReceipt, staleCheckoutWarning, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
 
 const env = process.env
@@ -43,4 +45,65 @@ test("#4384: status names a desk that can't catch up, how far behind it is, sinc
   updateSyncStatus(desk, env, { blocked: true, reason: "conflict", paths: ["notes/shared.md"], unpushed: 1, blocked_count_source: git(desk, ["rev-parse", "HEAD"]).trim() })
   const blocked = await look()
   assert.deepEqual([blocked.blocked, blocked.checkout.paths, blocked.behind], [true, ["edited.md"], 1])
+})
+
+test("#4384: from the first refusal, session start, boot and a save name the desk, its lag, since when and the files", async () => {
+  const { desk } = await mkBehind()
+  await write(desk, "changed.md", "my draft\n")
+  const start = await syncWorkspace({ root: desk, env, scheduleDelivery: () => null })
+  const { since } = readSyncStatus({ root: desk, env }).checkout
+  const published = deskPushReceipt({ root: desk, env, published: true }).desk_note
+  await commit(desk, "mine.md", "saved\n", "a save")
+  updateSyncStatus(desk, env, { blocked: true, reason: "unreachable", unpushed: 1 })
+  const queued = deskPushReceipt({ root: desk, env, hasPendingLocal: true }).desk_note
+  for (const said of [start.checkout_warning, staleCheckoutWarning({ root: desk, env }), published, queued]) {
+    assert.ok(said.includes(`Desk ${path.basename(desk)} is 1 commit behind the last fetched origin/main. Local changes have blocked updates since ${since}: changed.md.`), said)
+    assert.doesNotMatch(said, /out of date/u)
+  }
+})
+
+test("#4384: status and saves stop naming a file once it's settled, beside a push conflict too", async () => {
+  const { desk } = await mkBehind()
+  for (const name of ["changed.md", "edited.md"]) await write(desk, name, "my draft\n")
+  await runPushWorker({ root: desk, env, clock: instantClock, fileProblem: () => assert.fail("no filing") })
+  updateSyncStatus(desk, env, current => ({ checkout: { ...current.checkout, since: new Date(Date.now() - 3_601_000).toISOString() } }))
+  const look = async left => {
+    for (const conflict of [false, true]) {
+      updateSyncStatus(desk, env, conflict
+        ? { blocked: true, reason: "conflict", paths: ["notes/shared.md"], unpushed: 1, blocked_count_source: git(desk, ["rev-parse", "HEAD"]).trim() }
+        : { blocked: false, reason: null, paths: null })
+      const said = [JSON.stringify((await desk_status({ deskRoot: desk, env })).sync), deskPushReceipt({ root: desk, env, hasPendingLocal: true }).desk_note]
+      for (const words of said) for (const name of ["changed.md", "edited.md"]) assert.equal(words.includes(name), left.includes(name), words)
+    }
+  }
+  await look(["changed.md", "edited.md"])
+  await write(desk, "changed.md", "two\n")
+  await look(["edited.md"])
+  await write(desk, "edited.md", "one\n")
+  await look([])
+})
+
+test("#4384: when Git can't say which files still hold updates back, all of them stay named", async () => {
+  const { desk } = await mkBehind()
+  const checkout = { state: "behind", reason: "local_changes", paths: ["changed.md"], since: new Date().toISOString() }
+  updateSyncStatus(desk, env, { checkout })
+  git(desk, ["config", "status.showUntrackedFiles", "not-a-choice"])
+  assert.equal(spawnSync("git", ["-C", desk, "status", "--porcelain"]).status, 128)
+  assert.match(staleCheckoutWarning({ root: desk, env }), /: changed\.md\./u)
+})
+
+test("#4384: a failed push keeps when an index that can't be verified first blocked the desk", async () => {
+  const { desk } = await mkBehind()
+  const since = "2026-12-29T23:11:32.000Z"
+  updateSyncStatus(desk, env, { checkout: { state: "behind", reason: "index_unverified", detail: "index.lock is still beside the checkout's index", since } })
+  await commit(desk, "separate.md", "local\n", "unsent")
+  const offline = (cmd, args, opts) => args.includes("fetch") ? { status: 128, stderr: "fatal: Could not read from remote repository.\n" } : spawnSync(cmd, args, opts)
+  const worker = await runPushWorker({ root: desk, env, clock: instantClock, spawnGit: offline, retryDelaysMs: [], fileProblem: () => assert.fail("no filing") })
+  assert.equal(worker.reason, "unreachable")
+  const kept = readSyncStatus({ root: desk, env }).checkout
+  assert.deepEqual([kept.reason, kept.since], ["index_unverified", since])
+  for (const next of [{ reason: "git_timed_out", detail: "it was slow" }, { reason: "local_changes", paths: ["changed.md"] }]) {
+    updateSyncStatus(desk, env, { checkout: { state: "behind", ...next } })
+    assert.equal(readSyncStatus({ root: desk, env }).checkout.since, since)
+  }
 })
