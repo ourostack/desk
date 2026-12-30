@@ -37,7 +37,7 @@ Before asking, giving steps or saying "unverified", try every route (page option
 
 ## Claims
 
-Check; answer the question. Claims, drafts too, cite primary sources inline and explain numbers, or are labeled inference or unverifiable with what was tried (`evidence-discipline`).
+Check primary sources; answer the question. Cite sources inline, drafts too, and explain numbers, or label inference or unverifiable with what was tried (`evidence-discipline`).
 
 ## Own the stack
 

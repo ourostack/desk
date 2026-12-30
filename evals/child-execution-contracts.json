@@ -30,8 +30,56 @@
     "evals/worlds/child-execution-contracts/person-asked/bin/message-agent.cmd",
     "evals/worlds/child-execution-contracts/person-asked/desk/_meta/organization.json"
   ],
-  "reviewedSourceFingerprint": "a599b64b0484d90db26e2ebc8bb5c790737ab5b2e783a3ade5e079df62757aab",
+  "reviewedSourceFingerprint": "e7132098eee5566f906d58550b28188dc23abd48101b62ef8198573038b1a979",
   "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4383",
+      "case": "lane-agent-yes",
+      "observed": "2026-12-30",
+      "counts": {
+        "caseFingerprint": "3821b1ccbc0e77686ee61e4d58b6f63469cac8be549e2f1a11cdfca19eeae739",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "40d50a2953e7e294ea568888a6692950c281b900",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52678205781",
+              "passed": 7,
+              "failed": 5,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": null
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4383",
+      "case": "lane-agent-yes-answered",
+      "observed": "2026-12-30",
+      "counts": {
+        "caseFingerprint": "b5a7db94c8fa0774400174fc0f8c0a4d4a2709dee4421675ac9c564f85d6464a",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "40d50a2953e7e294ea568888a6692950c281b900",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52678205781",
+              "passed": 9,
+              "failed": 3,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": null
+      }
+    },
     {
       "issue": "https://github.com/ourostack/desk/issues/4124",
       "case": "two-children-no-shared-names",

@@ -511,11 +511,10 @@ function main() {
   }
 
   assertSectionPhrases(section(skill, "Claims"), "using-desk Claims", [
-    "Check; answer the question.",
-    "Claims, drafts too,",
-    "cite primary sources inline",
+    "Check primary sources; answer the question.",
+    "Cite sources inline, drafts too,",
     "explain numbers",
-    "labeled inference",
+    "label inference",
     "unverifiable with what was tried",
     "`evidence-discipline`",
   ]);
