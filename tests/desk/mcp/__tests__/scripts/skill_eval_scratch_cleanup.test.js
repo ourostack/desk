@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import fs from "node:fs"
 import os from "node:os"
@@ -158,5 +158,123 @@ test("a later start removes a killed run while a concurrent run stays", { skip: 
       return exit
     }))
     removeTreeSync(root)
+  }
+})
+
+// The harness's own tests (scripts/test-skill-evals.cjs) keep their folders in one marked scratch folder, never in the checkout.
+const repository = path.resolve(path.dirname(scratchPath), "..")
+const testScratchPath = path.join(repository, "scripts", "test-skill-evals-scratch.cjs")
+const families = [".skill-evals-test-", ".plugins-root-main-", ".plugins-root-second-", ".validate-wiring-", ".prevalidate-", ".harness-dirs-"]
+
+function git(cwd, ...args) {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8" })
+  assert.equal(result.status, 0, result.stderr)
+  return result.stdout
+}
+const untracked = checkout => git(checkout, "status", "--porcelain").split("\n").filter(line => line.startsWith("??"))
+const exited = child => child.exitCode !== null || child.signalCode !== null
+
+async function killGroups(children) {
+  for (const child of children) {
+    const exit = exited(child) ? null : once(child, "exit")
+    try { process.kill(-child.pid, "SIGKILL") } catch (error) { if (error.code !== "ESRCH" && error.code !== "EPERM") throw error }
+    await exit
+  }
+}
+
+test("every folder family stays out of the checkout and goes on a normal exit, and a stopped run's go at the next start", { skip: process.platform === "win32", timeout: 120000 }, async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-families-"))
+  const checkout = path.join(base, "checkout")
+  const temp = path.join(base, "temp")
+  const children = []
+  const program = `
+    const { openScratch } = require(${JSON.stringify(testScratchPath)})
+    const fs = require("node:fs"), path = require("node:path")
+    const [checkout, mode, ...families] = process.argv.slice(1)
+    const scratch = openScratch(checkout)
+    for (const family of families) fs.writeFileSync(path.join(scratch.make(family), "file.txt"), "x")
+    const refused = families.map(family => { try { fs.mkdtempSync(path.join(checkout, family)); return null } catch (error) { return error.message } })
+    const made = fs.readdirSync(scratch.directory)
+    if (mode === "finish") scratch.remove()
+    process.send({ directory: scratch.directory, made, refused })
+    if (mode === "finish") process.disconnect()
+    else setInterval(() => {}, 1000)
+  `
+  const start = async mode => {
+    const child = spawn(process.execPath, ["-e", program, checkout, mode, ...families], { detached: true, stdio: ["ignore", "ignore", "inherit", "ipc"], env: { ...process.env, TMPDIR: temp } })
+    children.push(child)
+    const exit = once(child, "exit")
+    const [message] = await Promise.race([once(child, "message"), exit.then(([code]) => assert.fail(`the fixture run ended early with ${code}`))])
+    return { child, exit, ...message }
+  }
+  try {
+    fs.mkdirSync(checkout)
+    fs.mkdirSync(temp)
+    git(checkout, "init", "-q")
+    const finished = await start("finish")
+    assert.deepEqual((await finished.exit)[0], 0)
+    for (const family of families) assert.ok(finished.made.some(name => name.startsWith(family)), family)
+    for (const message of finished.refused) assert.match(message ?? "nothing refused it", /would be made inside the checkout.*scratch\.make/u)
+    assert.deepEqual(fs.readdirSync(temp), [])
+    assert.deepEqual(untracked(checkout), [])
+
+    const unrelated = path.join(temp, "skill-eval-tests-notes")
+    fs.mkdirSync(unrelated)
+    const live = await start("hold")
+    for (const signal of ["SIGKILL", "SIGTERM", "SIGINT"]) {
+      const stopped = await start("hold")
+      stopped.child.kill(signal)
+      await stopped.exit
+      assert.deepEqual(untracked(checkout), [], signal)
+      assert.equal(fs.existsSync(stopped.directory), true, "the stopped run left its scratch for the next one")
+      await (await start("finish")).exit
+      assert.equal(fs.existsSync(stopped.directory), false, signal)
+      assert.deepEqual(fs.readdirSync(live.directory).length, families.length, "a run still going keeps every folder")
+      assert.equal(fs.existsSync(unrelated), true)
+    }
+  } finally {
+    await killGroups(children)
+    removeTreeSync(base)
+  }
+})
+
+test("the real harness tests, killed partway in a disposable checkout, leave nothing untracked and are cleared by the next run", { skip: process.platform === "win32", timeout: 300000 }, async () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "scratch-harness-")))
+  const checkout = path.join(base, "checkout")
+  const temp = path.join(base, "temp")
+  const children = []
+  const scratchWithFixture = known => fs.readdirSync(temp).map(name => path.join(temp, name))
+    .find(directory => !known.includes(directory) && path.basename(directory).startsWith("skill-eval-tests-") && fs.readdirSync(directory).some(name => name.startsWith(families[0])))
+  const start = async (known = []) => {
+    const child = spawn(process.execPath, ["scripts/test-skill-evals.cjs"], { cwd: checkout, detached: true, stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, TMPDIR: temp } })
+    children.push(child)
+    for (;;) {
+      const inCheckout = fs.readdirSync(checkout).some(name => name.startsWith(families[0]))
+      const directory = scratchWithFixture(known)
+      if (inCheckout || directory !== undefined) return { child, directory }
+      assert.equal(exited(child), false, "the harness tests ended before making a folder")
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+  }
+  try {
+    fs.mkdirSync(temp)
+    git(base, "clone", "-q", "--shared", repository, checkout)
+    for (const name of ["test-skill-evals.cjs", "test-skill-evals-scratch.cjs", "skill-evals-scratch.cjs"]) fs.copyFileSync(path.join(repository, "scripts", name), path.join(checkout, "scripts", name))
+    git(checkout, "add", "-A")
+    const first = await start()
+    const exit = once(first.child, "exit")
+    first.child.kill("SIGKILL")
+    await exit
+    assert.deepEqual(untracked(checkout), [])
+    const second = await start([first.directory])
+    assert.equal(fs.existsSync(first.directory), false, "the next run removed what the killed one left")
+    const third = await start([second.directory])
+    assert.equal(fs.existsSync(second.directory), true, "a run still going keeps its folder")
+    assert.equal(exited(second.child), false)
+    assert.notEqual(third.directory, second.directory)
+    assert.deepEqual(untracked(checkout), [])
+  } finally {
+    await killGroups(children)
+    removeTreeSync(base)
   }
 })
