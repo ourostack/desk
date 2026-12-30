@@ -1,7 +1,7 @@
 // What a save says when another session's commit was taken back, took a file out of Git, or did the same thing first (#4439, #4450).
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { mkdirSync } from "node:fs"
+import { mkdirSync, rmSync } from "node:fs"
 import * as path from "node:path"
 import { THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, runStep, save, saveWhile, stepsOf, sweep, withSpawn, write } from "./_other_commits.js"
 
@@ -67,7 +67,10 @@ test("every file whose text was taken back is named, and a version staged after 
   assert.equal(git(root, ["show", ":notes/a.md"]), "staged only", said)
 })
 
-test("text taken back in a file Git was told not to look at is pointed out when the rest is saved", async () => {
+for (const [what, theirs, note] of [
+  ["text", THEIRS, /put its own text in notes\/a\.md after this save began, and a later one took that back/u],
+  ["a deletion", null, /deleted notes\/a\.md after this save began, and a later one put it back, but it's still missing here/u],
+]) test(`${what} taken back in a file Git was told not to look at is pointed out when the rest is saved`, async () => {
   let told = 0
   await sweep({
     prepare: async () => {
@@ -77,19 +80,49 @@ test("text taken back in a file Git was told not to look at is pointed out when 
       return root
     },
     act: (root) => {
-      write(root, { "notes/a.md": THEIRS })
-      landElsewhere(root, { "notes/a.md": THEIRS })
+      if (theirs === null) rmSync(path.join(root, "notes/a.md"), { force: true })
+      else write(root, { "notes/a.md": theirs })
+      landElsewhere(root, { "notes/a.md": theirs })
       landElsewhere(root, { "notes/a.md": "base\n" })
     },
     input: { paths: ["notes"] },
     check: async (root, answer, said) => {
       assert.equal(answer.status, "committed", said)
       assert.equal(inHead(root, "notes/a.md"), "base\n", said)
-      if (/put its own text in notes\/a\.md after this save began, and a later one took that back/u.test(answer.desk_note)) told += 1
+      if (note.test(answer.desk_note)) told += 1
     },
   })
   assert.ok(told > 0)
 })
+
+// The other session's change is on disk before Desk first looks, so Desk can't tell whose it is.
+const ALREADY_HERE = {
+  "text another session wrote before Desk looked, then committed and took back,": { change: (root) => write(root, { "notes/a.md": THEIRS }), stage: ["add", "notes/a.md"], told: /a later one took/u, wrong: THEIRS, own: THEIRS },
+  "a file another session deleted before Desk looked, then committed and put back,": { change: (root) => rmSync(path.join(root, "notes/a.md")), stage: ["rm", "-q", "--cached", "--ignore-unmatch", "notes/a.md"], told: /still missing here/u, wrong: null, own: null },
+}
+
+for (const [name, { change, stage, told, wrong, own }] of Object.entries(ALREADY_HERE)) {
+  const race = { prepare: async () => {
+    const root = await deskHolding(TWO_FILES)
+    change(root)
+    return root
+  }, act: (root) => commitHere(root, stage) && landElsewhere(root, { "notes/a.md": "base\n", "notes/b.md": THEIRS }), input: { paths: ["notes"] } }
+
+  test(`${name} is pointed out, and following the answer keeps the later commit`, () => sweep({ ...race, check: async (root, answer, said) => {
+    assert.match(JSON.stringify(answer), told, said)
+    assert.match(JSON.stringify(answer), /it's gone from disk/u, said)
+    assert.doesNotMatch(JSON.stringify(answer), /now holds another commit's version|the desk now holds that version/u, said)
+    follow(root, answer)
+    await save(root, { paths: ["notes"] })
+    assert.notEqual(inHead(root, "notes/a.md"), wrong, said)
+  } }))
+
+  test(`${name} can still be saved by whoever really meant it`, () => sweep({ ...race, check: async (root, answer, said) => {
+    const again = await save(root, { paths: ["notes/a.md"] })
+    assert.equal(again.status, "committed", `${said}\nthen ${JSON.stringify(again)}`)
+    assert.equal(inHead(root, "notes/a.md"), own, said)
+  } }))
+}
 
 test("text of your own that another commit also added and took back can still be saved", async () => {
   const root = await deskHolding(TWO_FILES)

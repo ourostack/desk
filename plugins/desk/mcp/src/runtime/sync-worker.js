@@ -2064,17 +2064,17 @@ export function deskPushReceipt(options) {
 }
 
 /** Only a publisher's receipt confirms delivery. A worker can still be committing a log even when there is no remote. */
-function pushReceipt({ root, env = process.env, spawnGit = spawnSync, schedulePush: schedule = schedulePush, note, logs = false, published = false, publishedNote }) {
+function pushReceipt({ root, env = process.env, spawnGit = spawnSync, schedulePush: schedule = schedulePush, note, by = "Desk", logs = false, published = false, publishedNote }) {
   if (published) return { desk_push: "published", desk_pushed: true, desk_note: publishedNote }
   const queued = schedule({ root, ...(logs ? { logs: true } : {}), ...(publicationDeferred(env) ? { env } : {}) })
   const deferred = publicationDeferred(env) || queued === "deferred"
   // The retained push failure describes an earlier attempt, not who will commit this log.
   const committer = deferred || queued === "blocked" || queued === "skipped" ? "next_session_start" : "background_worker"
   const saved = { desk_pushed: false, ...(logs ? { committer } : {}) }
-  const result = { ...saved, ...deskPushNote({ root, env, spawnGit, note, hasPendingLocal: logs, deferred }) }
+  const result = { ...saved, ...deskPushNote({ root, env, spawnGit, note, by, hasPendingLocal: logs, deferred }) }
   if (deferred) return { ...result, desk_push: "deferred" }
   if ("desk_push_blocked" in result && queued !== "pending") return { ...result, desk_push: "blocked" }
-  const local = logs ? "Desk wrote the log locally. Its commit is queued." : "Desk committed this locally."
+  const local = logs ? "Desk wrote the log locally. Its commit is queued." : `${by} committed this locally.`
   try {
     if (!readUpstreamRefs(root) && !(logs && defaultBranchForPublication(root, spawnGit))) {
       const remotes = run(spawnGit, root, ["remote"])
@@ -2105,7 +2105,7 @@ export function deskPushNote(options) {
   if (options.deferred || publicationDeferred(options.env ?? process.env)) {
     result.desk_note = options.hasPendingLocal
       ? "Desk wrote the log locally. Publication is deferred: no background commit or push is scheduled. The next Desk session start can commit it. Do not resend it."
-      : "Desk committed this only on this machine. Publication is deferred: this session scheduled no push. Another session can still sync this checkout."
+      : `${options.by ?? "Desk"} committed this only on this machine. Publication is deferred: this session scheduled no push. Another session can still sync this checkout.`
   }
   return result
 }
@@ -2113,7 +2113,7 @@ export function deskPushNote(options) {
 // Said of a refusal by this machine's hook: what the hook reads outside the checkout can change without Desk seeing it.
 const RETRIES_ON_CHANGE = "Desk tries again by itself when the remote or the waiting saves change, but may not notice another repair"
 
-function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, hasPendingLocal = false }) {
+function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, by = "Desk", hasPendingLocal = false }) {
   try {
     const state = syncStatusState({ root, env })
     const unrecorded = unrecordedStartFailures.get(root)
@@ -2129,7 +2129,7 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
     if (count) {
       const why = recorded.blocked ? ` The last push stopped${when} because ${blockedWords(recorded.reason, Array.isArray(recorded.paths) ? recorded.paths : [], blockingEntriesFor(recorded))}.` : ""
       return {
-        desk_note: `Desk saved this only on this machine. ${count} Crew ${count === 1 ? "save is" : "saves are"} waiting for publication.${why} ${recorded.blocked && recorded.reason === "hook_refused" ? `To recover, ${hookRefusedFix(root)}.` : `${recorded.hook_refusal ? RETRIES_ON_CHANGE : "Desk retries on the next write or session sync"}. To retry now, run ${publicationRecovery(root)}.`}`,
+        desk_note: `${by} saved this only on this machine. ${count} Crew ${count === 1 ? "save is" : "saves are"} waiting for publication.${why} ${recorded.blocked && recorded.reason === "hook_refused" ? `To recover, ${hookRefusedFix(root)}.` : `${recorded.hook_refusal ? RETRIES_ON_CHANGE : "Desk retries on the next write or session sync"}. To retry now, run ${publicationRecovery(root)}.`}`,
         desk_unpushed: count,
         ...(recorded.blocked ? { desk_push_blocked: recorded.reason, ...failedAt } : {}),
         ...(recorded.reason === "publication_blocked" ? { desk_publication: recorded.publication } : {}),
@@ -2164,19 +2164,19 @@ function pushStatusNote({ root, env = process.env, spawnGit = spawnSync, note, h
       thing: "push",
       probably: publication
         ? partial
-          ? `Desk committed this locally; admissible changes were partially delivered, while withheld work has not merged into the shared upstream: ${detail}`
-          : `Desk committed this locally, but it has not merged into the shared upstream: ${detail}`
+          ? `${by} committed this locally; admissible changes were partially delivered, while withheld work has not merged into the shared upstream: ${detail}`
+          : `${by} committed this locally, but it has not merged into the shared upstream: ${detail}`
         : recorded.reason === "pending_unreadable"
-          ? `Desk committed this, but could not confirm it reached the remote: Git could not list the commits waiting for the push${text(recorded.error) !== null ? ` (${recorded.error})` : ""}, so ${waitingMaybe("the commits waiting could not be counted")}`
+          ? `${by} committed this, but could not confirm it reached the remote: Git could not list the commits waiting for the push${text(recorded.error) !== null ? ` (${recorded.error})` : ""}, so ${waitingMaybe("the commits waiting could not be counted")}`
         : unreadableStatus
-          ? `Desk committed this, but could not confirm it reached the remote: its push status record could not be read, so ${waitingMaybe("the commits waiting could not be counted either")}`
+          ? `${by} committed this, but could not confirm it reached the remote: its push status record could not be read, so ${waitingMaybe("the commits waiting could not be counted either")}`
         : left === null
-          ? `Desk committed this, but it may not be on the remote yet: the last push failed${when} because ${why}, and Desk could not count the local commits waiting, so treat this as only on this machine`
+          ? `${by} committed this, but it may not be on the remote yet: the last push failed${when} because ${why}, and Desk could not count the local commits waiting, so treat this as only on this machine`
         : left === 0
-          ? `Desk saved this locally, but it is not on the remote yet: the last push failed${when} because ${why}, so local Desk changes are only on this machine`
+          ? `${by} saved this locally, but it is not on the remote yet: the last push failed${when} because ${why}, so local Desk changes are only on this machine`
           : partial
-            ? `Desk committed this; admissible changes were partially delivered, while ${left} local Desk commit(s) remain withheld on this machine because the last push stopped${when}: ${why}`
-            : `Desk committed this, but it is not on the remote yet: the last push failed${when} because ${why}, so ${left} local Desk commit(s) are only on this machine`,
+            ? `${by} committed this; admissible changes were partially delivered, while ${left} local Desk commit(s) remain withheld on this machine because the last push stopped${when}: ${why}`
+            : `${by} committed this, but it is not on the remote yet: the last push failed${when} because ${why}, so ${left} local Desk commit(s) are only on this machine`,
       look: "call desk_status and read its sync section",
       keepWorking: `${hook || recorded.hook_refusal ? RETRIES_ON_CHANGE : "Desk retries with every write and at session start"}, so keep working; until desk_status shows sync not blocked, say this is saved locally, not pushed${hook ? "" : ", and run no git for it"}`,
       ...(publication ? {} : { fix: hook ? hookRefusedFix(root) : `run ${publicationRecovery(root)} to retry the push without forcing anything` }),

@@ -1,7 +1,7 @@
 // A save that commits says which files another session's commit left out of date here, so the next save can't undo that commit (#4438).
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { mkdirSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { FAILED, THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, realSpawn, runStep, save, withSpawn, write } from "./_other_commits.js"
 
@@ -43,6 +43,7 @@ test("a commit on top that changes the very file just saved is named too", async
   write(root, { "notes/a.md": "base\nour line\n" })
   const answer = await savedDuring(root, () => landElsewhere(root, { "notes/a.md": "base\nour line\ntheir line\n" }), { when: committed })
   assert.deepEqual(answer.out_of_date?.files, ["notes/a.md"], JSON.stringify(answer))
+  assert.equal(git(root, ["log", "-1", "--format=%s", answer.desk_commit]), "ours")
   await thenSaveTheFolder(root, answer)
   assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "base\nour line\ntheir line")
 })
@@ -136,3 +137,45 @@ test("the first save of a new desk names what landed on top of it, and counts th
   assert.match(answer.out_of_date.steps.map((step) => runStep(root, step)).join("\n"), /\+their line/u)
   assert.equal(await onDisk(root, "notes/1.md"), "mine\n")
 })
+
+test("a file another session committed in this same checkout and went on editing isn't out of date", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "base\nour line\n" })
+  const answer = await savedDuring(root, () => {
+    write(root, { "notes/c.md": THEIRS })
+    assert.ok(commitHere(root, ["add", "notes/c.md"]))
+    write(root, { "notes/c.md": `${THEIRS}still typing\n` })
+  }, { when: committed })
+  assert.ok(!("out_of_date" in answer), JSON.stringify(answer))
+})
+
+for (const [name, change] of Object.entries({ "edited again": "base\nour line\nmore\n", "put back as it was": "base\n" })) {
+  test(`the file just saved, ${name} since, isn't blamed on the commit that changed another`, async () => {
+    const root = await deskHolding(DESK)
+    write(root, { "notes/a.md": "base\nour line\n" })
+    const answer = await savedDuring(root, () => {
+      landElsewhere(root, { "notes/c.md": THEIRS })
+      write(root, { "notes/a.md": change })
+    }, { when: committed })
+    assert.deepEqual(answer.out_of_date?.files, ["notes/c.md"], JSON.stringify(answer))
+  })
+}
+
+test("files a formatting hook changed in the save's own commit aren't blamed on another one", async () => {
+  const root = await deskHolding(DESK)
+  writeFileSync(path.join(root, ".git/hooks/pre-commit"), "#!/bin/sh\nprintf 'base\\nformatted\\n' > notes/a.md\ngit add notes/a.md\n", { mode: 0o755 })
+  write(root, { "notes/a.md": "base\nour line\n" })
+  git(root, ["rm", "-q", "notes/b.md"])
+  const answer = await savedDuring(root, () => landElsewhere(root, { "notes/c.md": THEIRS }), { when: committed, input: { paths: ["notes/a.md", "notes/b.md"] } })
+  assert.deepEqual(answer.out_of_date?.files, ["notes/c.md"], JSON.stringify(answer))
+})
+
+for (const tidy of [false, true]) {
+  test(`a ${tidy ? "tidy" : "save"} whose change another session committed first says once whose commit it is`, async () => {
+    const root = await deskHolding(DESK)
+    write(root, { "notes/a.md": THEIRS })
+    const answer = await savedDuring(root, () => landElsewhere(root, { "notes/a.md": THEIRS }), { input: { paths: ["notes/a.md"], tidy } })
+    assert.match(answer.desk_note, /^Another session committed this locally\. This checkout has no remote\. That commit already held exactly these changes/u)
+    assert.doesNotMatch(answer.desk_note, /Desk committed/u)
+  })
+}

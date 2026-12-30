@@ -421,14 +421,14 @@ export function changedBetween(root, relPaths, base, now, expected, spawnGit, { 
   return blocking === null ? null : [...new Set([...changed, ...blocking])].sort()
 }
 
-/** Every version (`mode sha`, `""` for a deletion) that each commit between `base` and `now` left of the files at `specs` it changed, by path from `root`. Null when Git cannot say. */
-function versionsSince(root, specs, base, now, spawnGit) {
+/** Every version (`mode sha`, `""` for a deletion) that each commit between `base` and `now` left of the files at `specs` it changed, by path from `root`. `without` is a commit to leave out. Null when Git cannot say. */
+export function versionsSince(root, specs, base, now, spawnGit, without) {
   const found = new Map()
   if (base === now) return found
   const commits = run(spawnGit, root, ["rev-list", base === "" ? now : `${base}..${now}`])
   if (commits.error || commits.status !== 0) return null
   // `git log` would follow the person's settings, which can put signatures among these lines.
-  const shown = run(spawnGit, root, ["diff-tree", "--stdin", "-m", "-r", "--root", "--no-commit-id", ...RAW, "--", ...(fitsCommandLine(specs) ? specs : [])], { input: String(commits.stdout) })
+  const shown = run(spawnGit, root, ["diff-tree", "--stdin", "-m", "-r", "--root", "--no-commit-id", ...RAW, "--", ...(fitsCommandLine(specs) ? specs : [])], { input: String(commits.stdout).split("\n").filter((commit) => commit !== without).join("\n") })
   if (shown.error || shown.status !== 0) return null
   for (const [file, { entry }] of rawChanges(shown.stdout)) found.set(file, (found.get(file) ?? new Set()).add(entry))
   if (fitsCommandLine(specs)) return found
@@ -628,7 +628,7 @@ function afterFailedCommit(why, root, relPaths, message, before, expected, spawn
   const { readback, landed, commit } = answer
   if (readback === "committed") {
     recordToolCommit(root, process.env, commit)
-    return { ok: true, stderr, readback }
+    return { ok: true, stderr, readback, commit }
   }
   const capture = before !== null && expected !== null && branch ? { before, branch, expected } : null
   return { ok: false, stderr, readback: made && readback === "absent" ? "unknown" : readback, ...(landed ? { landed } : {}), ...(capture ? { capture } : {}) }
@@ -706,7 +706,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   }
   if (answer.state === "finished") {
     recordToolCommit(root, process.env, answer.commit)
-    return { ok: true, stderr: "" }
+    return { ok: true, stderr: "", commit: answer.commit }
   }
   return failed(answer.reason, answer.commit !== undefined)
 }
