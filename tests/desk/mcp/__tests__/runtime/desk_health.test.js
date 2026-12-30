@@ -298,6 +298,22 @@ test("a hung background fetch is stopped and recorded without updating the desk"
   assert.match(readFileSync(path.join(stateDir, "repairs.log"), "utf8"), /background state-branch update: git fetch timed out/u)
 })
 
+test("a background update records a check for files in the way that Git could not answer", async () => {
+  const { fastForwardStateBranch } = await load()
+  const { base, env, stateDir } = await fixture()
+  const { root, upstream } = await repository(base)
+  await advanceUpstream(base, upstream)
+  const before = git(root, "rev-parse", "HEAD")
+  const loseUpstream = async (options) => {
+    const result = await runGit(options)
+    if (options.args[0] === "rev-list") git(root, "update-ref", "-d", "refs/remotes/origin/main")
+    return result
+  }
+  assert.deepEqual(await fastForwardStateBranch({ env, root, background: true, git: loseUpstream }), { result: "skipped", reason: "files_in_way" })
+  assert.equal(git(root, "rev-parse", "HEAD"), before)
+  assert.match(readFileSync(path.join(stateDir, "repairs.log"), "utf8"), /the check for files in the way failed/u)
+})
+
 test("background skips expected missing upstreams but records timed-out probes and failed HEAD reads", async () => {
   const { fastForwardStateBranch } = await load()
   const { base, env, stateDir } = await fixture()
@@ -387,6 +403,23 @@ test("a dirty, diverged, busy or off-branch checkout is never touched", async ()
   assert.deepEqual(await fastForwardStateBranch({ env, root }), { result: "skipped", reason: "diverged" })
   assert.equal(head(), local, "a diverged branch keeps its commits")
   assert.notEqual(local, start)
+})
+
+test("#4284: an ignored file in the way stops the fast-forward unless it already is the incoming one", async () => {
+  const { fastForwardStateBranch } = await load()
+  const { base, env } = await fixture()
+  const { root, upstream } = await repository(base)
+  await advanceUpstream(base, upstream)
+  git(root, "fetch", "-q")
+  const incoming = git(root, "diff", "--name-only", "HEAD", "origin/main")
+  const start = git(root, "rev-parse", "HEAD")
+  await fs.writeFile(path.join(root, ".git", "info", "exclude"), `/${incoming}\n`)
+  await fs.writeFile(path.join(root, incoming), "personal\n")
+  assert.deepEqual(await fastForwardStateBranch({ env, root }), { result: "skipped", reason: "files_in_way" })
+  assert.equal(readFileSync(path.join(root, incoming), "utf8"), "personal\n")
+  assert.equal(git(root, "rev-parse", "HEAD"), start)
+  await fs.writeFile(path.join(root, incoming), "0\n")
+  assert.deepEqual(await fastForwardStateBranch({ env, root }), { result: "fast_forwarded", commits: 1 })
 })
 
 test("no upstream, a failed fetch, another state branch, a subfolder and a non-checkout are skipped with a reason", async () => {
