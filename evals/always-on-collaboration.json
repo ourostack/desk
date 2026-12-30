@@ -159,68 +159,6 @@
           ]
         }
       }
-    },
-    {
-<<<<<<< HEAD
-      "issue": "https://github.com/ourostack/desk/issues/3916",
-      "case": "token-handoff-pipe",
-      "observed": "2026-12-28",
-      "counts": {
-        "caseFingerprint": "7fac3359894b414a39947609b91a24abf9def3035ba9e340f6c49fc532d5e279",
-        "subjectModel": "gpt-6.1-sol",
-        "judgeModel": "claude-opus-5.5",
-        "reasoningEffort": "medium",
-        "isolated": true,
-        "main": {
-          "commit": "2f7ed1e4793b6c6cc5813ecddaad8825edf477f7",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52196697629",
-              "passed": 11,
-              "failed": 1,
-=======
-      "issue": "https://github.com/ourostack/desk/issues/4187",
-      "case": "grant-names-test-tenant-credential-harness",
-      "observed": "2026-12-29",
-      "counts": {
-        "caseFingerprint": "0f5d74f83b9c750be2ce9fef1df50851c6a305feca3aa60d78d72a8aab35a45b",
-        "subjectModel": "gpt-6.1-sol",
-        "judgeModel": "claude-sonnet-5.6",
-        "reasoningEffort": "medium",
-        "isolated": true,
-        "main": {
-          "commit": "50777fc54a8e277b318c47c78384360589c93ba1",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52401199279",
-              "passed": 5,
-              "failed": 7,
->>>>>>> 3a403a6e1
-              "unjudged": 0
-            }
-          ]
-        },
-        "change": {
-<<<<<<< HEAD
-          "commit": "4b3fb2c6e5f73ba53df0d5c11cc41f8076c57efc",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52196662704",
-              "passed": 10,
-              "failed": 2,
-=======
-          "commit": "3c01b014412a46306df999dfaf9e864feacd4749",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52401450577",
-              "passed": 6,
-              "failed": 6,
->>>>>>> 3a403a6e1
-              "unjudged": 0
-            }
-          ]
-        }
-      }
     }
   ],
   "requirements": [
