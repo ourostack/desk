@@ -434,6 +434,13 @@ function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot
   return committed.ok ? { published: false } : { commit: commitFailure({ root, paths: relPaths, message, committed, deskRoot }) }
 }
 
+function moveBase(root, spawnGit, base) {
+  if (base || !isGitRepository(root, spawnGit) || defaultBranchForPublication(root, spawnGit) === null) return base
+  const head = git(spawnGit, root, ["rev-parse", "--verify", "HEAD^{commit}"])
+  if (!head.ok || !head.stdout.trim()) throw gitStepFailed("rev-parse", "reading HEAD before the move", head.stderr || "HEAD has no commit")
+  return head.stdout.trim()
+}
+
 /**
  * Move `from` to `to` (both absolute paths under `root`). Stages the move
  * with `git add` (so an uncommitted/untracked source is picked up) then
@@ -874,6 +881,8 @@ function trueOrAbsent(tool, field, value) {
  * Returns: { status, from, to, updated_files, mentions, not_checked?, not_checked_note?, name_note?, merge_note?, commit?, desk_push? }
  */
 export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+  const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
+  if (!checkOnly) cardBase = moveBase(effectiveRoot, spawnGit, cardBase)
   const values = input ?? {}
   const { track, slug } = taskMoveSource(deskRoot, person, values)
   rejectTraversalShapedInput("task_update", "track", track)
@@ -959,7 +968,6 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   const cardName = intoTask === undefined ? "task.md" : "merged-task.md"
   const destFile = await target([...destSegments, cardName])
 
-  const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
   const exists = await pathExists(destDir)
   const restore = unarchive && isGitRepository(effectiveRoot, spawnGit)
     ? planUnarchive({ root: effectiveRoot, deskRoot, from: srcDir, to: destDir, exists, spawnGit }) : null
@@ -1183,6 +1191,8 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
  * Returns: { from, to, updated_files, mentions, not_checked?, not_checked_note?, name_note?, commit? }
  */
 export async function renameTrack({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, updateCard = false }) {
+  const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
+  const cardBase = moveBase(effectiveRoot, spawnGit)
   const values = input ?? {}
   if (!Object.hasOwn(values, "to")) {
     throw Object.assign(new Error("track_update: Pass `rename_to`, with `slug` or `handle`: `rename_to` is required, with `slug` or `handle`"), { code: "track_update_rename_to_is_required_with_track" })
@@ -1226,7 +1236,6 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     }
   }
 
-  const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
   assertClean({ tool: "track_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
   await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
   const cleanup = moveCleanupCards(deskRoot, relPath(deskRoot, srcDir), relPath(deskRoot, destDir), env)
@@ -1243,6 +1252,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   const { commit } = commitMove({
     root: effectiveRoot,
     movedDirs: [srcDir, destDir],
+    cardBase,
     writtenFiles: taskFiles,
     message: `track_update: ${track} → ${to}`,
     spawnGit,

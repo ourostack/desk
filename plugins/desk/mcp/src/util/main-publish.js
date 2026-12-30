@@ -312,7 +312,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * path to `{ mode, sha }`), or null, and `logs.takeIn(commit)` is told what was published before the checkout follows it.
  * `requireUnchanged` refuses when the default branch has changed any of the paths since `cardBase`, unless `carried(file, commit)` says that what is
  * published here already holds that commit's change to the file.
- * `movedFolders` names the source and destination of a move. Check both trees, including cards added only on the remote.
+ * `movedFolders` names the source and destination of a move. Check both trees, including files added or deleted only on the remote.
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
@@ -362,6 +362,9 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const beforeMove = folders && treeLines(spawnGit, top, cardBase, [folders[0]])
   if (beforeMove === null) return fail(relPaths, "the move is still staged", `git ls-tree failed while reading task cards at ${cardBase}`, `git -C ${root} status`, "nothing was published; compare the staged move with the default branch before retrying")
   const knownCards = folders && new Set([...beforeMove, ...wanted])
+  const moveHead = folders && git(["rev-parse", "--verify", `${cardBase}^{commit}`])
+  const tracked = folders && git(["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`])
+  let priorRemote = tracked?.status === 0 ? tracked.stdout.trim() : ""
   // The fetch lands in a ref only this call knows: fetching straight into the shared tracking ref fails when another publisher moves
   // that ref between the fetch's read of it and its update ("is at X but expected Y").
   const fetchedRef = `refs/desk/publish-fetch/${path.basename(indexFile)}`
@@ -390,6 +393,24 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (folders) {
         const changed = previous.find(line => /\/(?:merged-)?task\.md$/u.test(line) && !knownCards.has(line))
         if (changed) return movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries })
+        // History, rather than matching blobs, also catches a push that restored an older version.
+        const history = moveHead.status === 0 && git(["--literal-pathspecs", "log", "--first-parent", "--diff-merges=first-parent", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--format=", "-z", `${moveHead.stdout.trim()}..${onto}`, "--", ...folders])
+        const ancestry = priorRemote ? git(["merge-base", "--is-ancestor", priorRemote, onto]) : { status: 0 }
+        const rewind = ancestry.status === 1 && git(["--literal-pathspecs", "diff", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "-z", priorRemote, onto, "--", ...folders])
+        priorRemote = onto
+        const changes = `${history?.stdout ?? ""}\0${rewind?.stdout ?? ""}`
+        const files = [...changes.matchAll(/:\d+ \d+ \S+ \S+ [A-Z]\0([^\0]+)/gu)].map((match) => match[1])
+        // The existing text reconciliation carries newer track notes and logs to their new place; a deletion cannot be joined.
+        const file = files.find((name) => !NEWER_TEXT_FILE.test(name) || !lineOf(previous, name))
+        if (!history || history.status !== 0 || (ancestry.status !== 0 && ancestry.status !== 1) || (ancestry.status === 1 && (!rewind || rewind.status !== 0)) || file !== undefined) {
+          const again = "Keep the staged move. Reconcile both versions on a checkout of the latest default branch, then finish the move there"
+          const target = file?.startsWith(`${folders[0]}/`) ? folders[1] + file.slice(folders[0].length) : file
+          return {
+            ...fail(relPaths, file === undefined ? "Git could not check the moved folders for pushed changes" : `${file} changed on the default branch since this branch took it in`,
+              "the move could undo a pushed file change", "compare the staged move with the latest default branch", `nothing was published. ${again}`),
+            newer: { top, files: file === undefined ? folders : [...new Set([file, target])], remoteRef, again, staged: true },
+          }
+        }
       }
       if (guarded.length > 0) {
         const held = treeLines(spawnGit, top, "HEAD", guarded)

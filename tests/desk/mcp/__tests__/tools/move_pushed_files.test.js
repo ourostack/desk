@@ -111,3 +111,151 @@ for (const [name, operation] of Object.entries(operations)) {
     assert.equal(git(f.origin, ["show", `main:${file}`]), "Already pushed by another session.")
   })
 }
+
+test("a move stops when a pushed file was changed back to its earlier version", async () => {
+  const f = await fixture()
+  await fs.writeFile(path.join(f.mine, "source/job/notes.md"), "This branch's notes.\n")
+  git(f.mine, ["add", "source/job/notes.md"])
+  git(f.mine, ["commit", "-qm", "Local notes"])
+  await change(f.main, "edit", "source/job/notes.md")
+  await fs.writeFile(path.join(f.main, "source/job/notes.md"), "Original notes.\n")
+  git(f.main, ["add", "source/job/notes.md"])
+  git(f.main, ["commit", "-qm", "Restore notes"])
+  publish(f)
+  const remote = git(f.origin, ["rev-parse", "main"])
+  const result = await invoke(f, operations.task)
+  assert.equal(result.commit?.status, "failed", JSON.stringify(result))
+  assert.match(result.commit.reason, /source\/job\/notes\.md/u)
+  assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
+})
+
+test("a move can publish a file changed only on its own branch", async () => {
+  const f = await fixture()
+  await fs.writeFile(path.join(f.mine, "source/job/notes.md"), "This branch's notes.\n")
+  git(f.mine, ["add", "source/job/notes.md"])
+  git(f.mine, ["commit", "-qm", "Local notes"])
+  const result = await invoke(f, operations.task)
+  assert.equal(result.commit, undefined, JSON.stringify(result))
+  assert.equal(git(f.origin, ["show", "main:other/job/notes.md"]), "This branch's notes.")
+})
+
+test("a move checks the head from before the folder was staged", async () => {
+  const f = await fixture()
+  await change(f.main, "edit", "source/job/notes.md")
+  publish(f)
+  let advanced = false
+  const spawnGit = (command, args, options) => {
+    const result = spawnSync(command, args, options)
+    if (!advanced && args.includes("mv") && result.status === 0) {
+      advanced = true
+      git(f.mine, ["fetch", "origin", "main"])
+      git(f.mine, ["update-ref", "HEAD", git(f.main, ["rev-parse", "HEAD"])])
+    }
+    return result
+  }
+  const remote = git(f.origin, ["rev-parse", "main"])
+  const result = await invoke(f, operations.task, spawnGit)
+  assert.equal(advanced, true)
+  assert.equal(result.commit?.status, "failed", JSON.stringify(result))
+  assert.match(result.commit.reason, /source\/job\/notes\.md/u)
+  assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
+})
+
+test("an unrelated merge does not stop a move", async () => {
+  const f = await fixture()
+  git(f.main, ["branch", "side"])
+  await change(f.main, "edit", "source/job/notes.md")
+  publish(f)
+  git(f.mine, ["fetch", "origin", "main"])
+  git(f.mine, ["merge", "--ff-only", "origin/main"])
+  git(f.main, ["checkout", "-q", "side"])
+  await change(f.main, "add", "unrelated.md")
+  git(f.main, ["checkout", "-q", "main"])
+  git(f.main, ["merge", "--no-ff", "-qm", "Merge unrelated work", "side"])
+  publish(f)
+  const result = await invoke(f, operations.task)
+  assert.equal(result.commit, undefined, JSON.stringify(result))
+  assert.equal(git(f.origin, ["show", "main:other/job/notes.md"]), "Already pushed by another session.")
+  assert.equal(git(f.origin, ["show", "main:unrelated.md"]), "Already pushed by another session.")
+})
+
+test("a move does not restore a remotely deleted log", async () => {
+  const f = await fixture()
+  await fs.writeFile(path.join(f.main, "source/job/log.md"), "A log.\n")
+  git(f.main, ["add", "."])
+  git(f.main, ["commit", "-qm", "Add log"])
+  publish(f)
+  git(f.mine, ["fetch", "origin", "main"])
+  git(f.mine, ["merge", "--ff-only", "origin/main"])
+  await change(f.main, "delete", "source/job/log.md")
+  publish(f)
+  const remote = git(f.origin, ["rev-parse", "main"])
+  const result = await invoke(f, operations.task)
+  assert.equal(result.commit?.status, "failed", JSON.stringify(result))
+  assert.match(result.commit.reason, /source\/job\/log\.md/u)
+  assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
+})
+
+for (const [name, operation] of Object.entries(operations)) for (const kind of ["edit", "add", "delete"]) for (const when of ["before", "during"]) {
+  test(`${name} move keeps a pushed log ${kind} ${when} publication`, async () => {
+    const f = await fixture()
+    const file = "source/job/log.md"
+    if (kind !== "add") {
+      await fs.writeFile(path.join(f.main, file), "# Log\n\nOriginal entry.\n")
+      git(f.main, ["add", "."])
+      git(f.main, ["commit", "-qm", "Add log"])
+      publish(f)
+      git(f.mine, ["fetch", "origin", "main"])
+      git(f.mine, ["merge", "--ff-only", "origin/main"])
+    }
+    await change(f.main, kind, file)
+    if (when === "before") publish(f)
+    let raced = false
+    const spawnGit = (command, args, options) => {
+      if (!raced && when === "during" && args.includes("push")) {
+        raced = true
+        publish(f)
+      }
+      return spawnSync(command, args, options)
+    }
+    const remote = git(f.main, ["rev-parse", "HEAD"])
+    const result = await invoke(f, operation, spawnGit)
+    if (result.commit) {
+      assert.equal(result.commit.status, "failed", JSON.stringify(result))
+      assert.match(result.commit.reason, /source\/job\/log\.md/u)
+      assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
+    } else {
+      const target = `${operation.to}/${name === "track" ? "job/" : ""}log.md`
+      const shown = spawnSync("git", ["-C", f.origin, "show", `main:${target}`], { encoding: "utf8" })
+      if (kind === "delete") assert.notEqual(shown.status, 0)
+      else assert.match(shown.stdout, /Already pushed by another session\./u)
+    }
+  })
+}
+
+test("a move stops if Git cannot read the folder history", async () => {
+  const f = await fixture()
+  const remote = git(f.origin, ["rev-parse", "main"])
+  const spawnGit = (command, args, options) => args.includes("--diff-merges=first-parent")
+    ? { status: 1, stdout: "", stderr: "history unavailable" }
+    : spawnSync(command, args, options)
+  const result = await invoke(f, operations.task, spawnGit)
+  assert.equal(result.commit?.status, "failed", JSON.stringify(result))
+  assert.match(result.commit.reason, /could not check the moved folders/u)
+  assert.match(JSON.stringify(result.commit.route_around), /staged move/u)
+  assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
+})
+
+test("a move stops after the tracked remote is rewound across a folder change", async () => {
+  const f = await fixture()
+  const original = git(f.main, ["rev-parse", "HEAD"])
+  await change(f.main, "edit", "source/job/notes.md")
+  publish(f)
+  git(f.mine, ["fetch", "origin", "main"])
+  git(f.mine, ["merge", "--ff-only", "origin/main"])
+  git(f.origin, ["update-ref", "refs/heads/main", original])
+  const result = await invoke(f, operations.task)
+  assert.equal(result.commit?.status, "failed", JSON.stringify(result))
+  assert.match(result.commit.reason, /source\/job\/notes\.md/u)
+  assert.equal(git(f.origin, ["rev-parse", "main"]), original)
+})
