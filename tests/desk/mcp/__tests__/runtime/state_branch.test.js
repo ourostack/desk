@@ -2,7 +2,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import {
   inspectStateBranch, isStateBranchName, repairStateBranch, runGit, stateBranchProblem, STATE_BRANCH_REPAIR,
@@ -95,6 +95,28 @@ test("a switch that git refuses is not reported as a repair", async () => {
   assert.deepEqual(result, { repaired: false, reason: "switch_failed", message: "would be overwritten", blockers: [] })
   git(fixture.desk, "reset", "-q")
 })
+
+for (const same of [false, true]) {
+  test(`repair protects an ignored folder with ${same ? "identical" : "different"} incoming bytes`, async () => {
+    const fixture = await makeGitDesk("desk-state-ignored-")
+    writeFile(path.join(fixture.desk, ".state", "note"), "incoming\n")
+    git(fixture.desk, "add", "-f", ".state/note")
+    git(fixture.desk, "commit", "-m", "state file")
+    git(fixture.desk, "checkout", "--detach", "origin/feature")
+    const file = path.join(fixture.desk, ".state", "note")
+    writeFile(file, same ? "incoming\n" : "personal\n")
+    const inspection = await inspectStateBranch({ root: fixture.desk, branch: "main" })
+    const result = await repairStateBranch({ inspection })
+    if (same) assert.equal(result.repaired, true)
+    else {
+      assert.equal(result.repaired, false)
+      assert.match(result.message, /\.state\/note/u)
+      assert.equal(readFileSync(file, "utf8"), "personal\n")
+      rmSync(file)
+      assert.equal((await repairStateBranch({ inspection })).repaired, true)
+    }
+  })
+}
 
 test("runGit runs git asynchronously, drops Git location variables and never rejects", async () => {
   let seen
