@@ -3,6 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as path from "node:path"
+import { removeTreeSync } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { osEnv } from "../_os_env.js"
 import { DELIVERED_FIX, deliveredLines, deliveredWaits, landedIssues, waitedLinks } from "../../../../../plugins/desk/mcp/src/desk/delivered-waits.js"
@@ -214,7 +215,7 @@ test("a synthetic handoff: the first worker's session start says what the second
   assert.match(formatBootText(await boot({ taskQuery: "fit-seal" })), /- tools\/fit-seal: acme\/widgets#12 closed/u)
   write("fit-valve", `For #12.\n\n${wait}`, "2026-11-02", "", "desks/sam/tools")
   assert.match(formatBootText(await boot({ taskQuery: "fit-valve" })), /were written \(1\): [^\n]+\n- desks\/sam\/tools\/fit-valve: acme\/widgets#12 closed/u, "a card in a person's desk is found by its whole path")
-  fs.rmSync(path.join(root, "desks/sam/tools/fit-valve"), { recursive: true })
+  removeTreeSync(path.join(root, "desks/sam/tools/fit-valve"))
 
   const read = async () => { write("fit-seal", "For #12.\n\n**Next step:** Get Marlow's reading for the label.\n\n## Progress log\n\n- 2026-11-04: Landed: acme/widgets#51 ran the seal check.", "2026-11-04"); return { state: "synced" } }
   assert.equal((await boot({ syncFn: read })).delivered_waits, null, "the card as it is after the sync is what counts")
