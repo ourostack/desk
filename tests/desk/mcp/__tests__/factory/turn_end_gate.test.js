@@ -524,6 +524,8 @@ for (const host of ["copilot", "claude"]) {
     const otherBytes = await fs.readFile(otherFile, "utf8")
     await waiting(first)
     assert.deepEqual(await current(ID), { version: 1, state: "waiting", on: first.on, next_check: next })
+    const noteFile = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills", "desk", "turn-end-notes", `${ID}.json`)
+    assert.equal(JSON.parse(await fs.readFile(noteFile, "utf8")).note, null, "an optional wake must not produce a missing-wake correction")
     await waiting(second)
     assert.deepEqual(await current(ID), { version: 1, state: "waiting", on: second.on, next_check: second.expires })
     const completed = await fixture(ctx, host, {

@@ -692,6 +692,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
     return res.ok ? { status: "paused" } : { ...failure(res.code), card: s.target };
   }
   const res = record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } });
+  if (res.ok && entry.session_wait.state === "waiting" && !ending.fields.wake && !hasOwn(ending.fields, "condition")) return { status: "unverified" };
   return { status: "unverified", ...(res.ok ? {} : { diagnostic: res.code }), note:
     `Record where your open card stands, unless the new message settles it. Your last turn ended with ${s.target} open: ${verdict.why}. Answer the new message first. Then carry on with the card's ready work, or call task_focus with a turn_end object ("done", "waiting", "blocked" or "no_ready_work"). Keep this note out of your reply.` };
 }
