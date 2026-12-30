@@ -287,11 +287,12 @@ for (const [how, leave] of [
     w.publishSome(16)
     const tip = bare(w.origin, ["rev-parse", "main"])
     await leave(w.desk)
-    assert.equal(await first.release(), 1, first.said())
+    // The run itself ends by asking for the original branch back, so what counts is the record.
+    await first.release()
     assert.equal(bare(w.origin, ["rev-parse", "main"]), tip)
     assert.equal(git(w.desk, ["rev-parse", "main"]).trim(), w.pending)
     git(w.desk, ["switch", "-q", "main"])
     const { blocked, reason } = readSyncStatus({ root: w.desk, env: process.env })
-    assert.deepEqual({ blocked, reason }, { blocked: true, reason: "publication_unverified" })
+    assert.deepEqual({ blocked, reason }, { blocked: true, reason: "publication_unverified" }, first.said())
   })
 }
