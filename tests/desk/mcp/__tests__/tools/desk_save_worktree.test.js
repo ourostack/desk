@@ -1322,6 +1322,104 @@ for (const how of ["the steps of a refused save", "a merge"]) for (const then of
   assert.equal(show("a.md"), amended ? next.trim() : "theirs\nmine")
 })
 
+// Starts the branch again from the newest default branch. The function it gives then pushes the merge that a clone which was behind makes when it pulls: that changes only b.md.
+async function pullerBehind({ root, worktree, write }) {
+  git(root, ["branch", "behind"])
+  await push(root, (theirs) => theirs("a.md", "started\n"))
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["reset", "-q", "--hard", "origin/main"])
+  await write("lane.md", "lane\n")
+  git(worktree, ["add", "lane.md"])
+  git(worktree, ["commit", "-qm", "Lane"])
+  return async () => {
+    git(root, ["switch", "-q", "behind"])
+    await fs.writeFile(path.join(root, "b.md"), "theirs\n")
+    git(root, ["add", "b.md"])
+    git(root, ["commit", "-qm", "Another session"])
+    git(root, ["merge", "-q", "--no-edit", "main"])
+    git(root, ["push", "-q", "origin", "HEAD:main"])
+    git(root, ["switch", "-q", "main"])
+    git(root, ["merge", "-q", "--ff-only", "behind"])
+  }
+}
+
+test("PROBE amending on a branch that follows its own saves", async () => {
+  const { worktree, write, show, save } = await remoteFixture({ "a.md": "a\n" })
+  for (const text of ["1", "2", "3"]) {
+    await write("a.md", `${text}\n`)
+    const answer = await save(["a.md"])
+    console.log("PROBE", text, answer.status, show("a.md"))
+    await write("a.md", `${text} amended\n`)
+    git(worktree, ["commit", "-qa", "--amend", "-m", "Amended"])
+  }
+})
+
+for (const merged of [false, true]) test(`amending between saves doesn't stop them${merged ? " when somebody's merge left the file alone" : ""}`, async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { worktree, write, show, save } = fixture
+  if (merged) await (await pullerBehind(fixture))()
+  for (const text of ["1", "2", "3", "4"]) {
+    await write("a.md", `${text}\n`)
+    const answer = await save(["a.md"])
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    await write("a.md", `${text} amended\n`)
+    git(worktree, ["commit", "-qa", "--amend", "-m", "Amended"])
+  }
+  assert.equal(show("a.md"), "4")
+})
+
+test("amending a save that took in several pushes at once doesn't stop the next one", posix, async () => {
+  const { worktree, write, show, save, pushLatest } = await diverged({ "a.md": "a\n" })
+  await pushLatest((theirs) => theirs("a.md", "t1\n"))
+  await pushLatest((theirs) => theirs("a.md", "t1\nt2\n"))
+  await write("a.md", "mine\n")
+  follow(refused(await save(["a.md"]), "a.md"))
+  await write("a.md", "t1\nt2\nmine\n")
+  assert.equal((await save(["a.md"])).status, "committed")
+  await write("a.md", "t1\nt2\nmine\namended\n")
+  git(worktree, ["commit", "-qa", "--amend", "-m", "Amended"])
+  await write("a.md", "t1\nt2\nmine\nmore\n")
+  const answer = await save(["a.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show("a.md"), "t1\nt2\nmine\nmore")
+})
+
+test("a landed pull request that somebody reverted stays reverted after this branch merged main and redid it", async () => {
+  const { root, worktree, write, show, save } = await diverged({ "a.md": "a\n" })
+  for (const text of ["a\nT\n", "a\n", "a\nT fixed\n"]) {
+    await write("a.md", text)
+    git(worktree, ["commit", "-qam", "Mine"])
+  }
+  await push(root, (theirs) => theirs("a.md", "a\nT\n"))
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["merge", "-q", "-X", "ours", "-m", "Merge", "origin/main"])
+  await write("a.md", "a\nT fixed\n")
+  git(worktree, ["commit", "-qa", "--allow-empty", "-m", "Keep mine"])
+  await push(root, (theirs) => theirs("a.md", "a\n"))
+  await write("a.md", "a\nT fixed\nmore\n")
+  refused(await save(["a.md"]), "a.md")
+  assert.equal(show("a.md"), "a")
+})
+
+test("stacked pull requests don't stop a save when somebody's merge between them left the file alone", async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { root, worktree, write, show, save } = fixture
+  const pull = await pullerBehind(fixture)
+  for (const text of ["1\n", "2\n", "3\n"]) {
+    await write("a.md", text)
+    git(worktree, ["commit", "-qam", text.trim()])
+  }
+  await pull()
+  await push(root, (theirs) => theirs("a.md", "1\n"))
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["merge", "-q", "-X", "ours", "-m", "Merge", "origin/main"])
+  await push(root, (theirs) => theirs("a.md", "2\n"))
+  await write("a.md", "3\nmore\n")
+  const answer = await save(["a.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show("a.md"), "3\nmore")
+})
+
 for (const between of [false, true]) test(`stacked pull requests of this branch that land one by one, with a merge of main between them, ${between ? "don't hide what somebody pushed between them" : "don't stop a save"}`, async () => {
   const lines = (...changed) => ["one", "x", "x", "x", "two", "x", "x", "x", "three"].map((line) => `${line}${changed.includes(line) ? " changed" : ""}\n`).join("")
   const { root, worktree, write, show, save } = await diverged({ "a.md": lines() })
