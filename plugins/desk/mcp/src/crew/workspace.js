@@ -30,6 +30,7 @@ import { CREW_CONFIG_FILE, parseCrewConfig, readCrewConfig } from "../desk/crew-
 import { ghRunner, signedInAccounts } from "../factory/flush.js"
 import { memberMessage, memberSourceLabel, resolveMember } from "../desk/crew-member.js"
 import { hasCloudLine, withCloudLine, withoutAiCredit } from "../runtime/merge-credit.js"
+import { lostToCheckout } from "../runtime/deliver.js"
 import { resolveActivationConfigPath, resolveDeskRootWithSource } from "../util/paths.js"
 import { readOnlyEnv } from "../util/read-only-git.js"
 
@@ -119,7 +120,39 @@ function gitIn(cwd, spawnGit) {
     link = next
   }
   Object.defineProperty(run, "remote", { get: () => link.remote })
+  run.checkoutLoss = (from, to) => lostToCheckout({ root: cwd, from, to, spawnGit })
   return run
+}
+
+function checkoutProblem(git, from, to) {
+  const lost = git.checkoutLoss(from, to)
+  if (lost === null) return "could not check which files the checkout would replace"
+  return lost.length ? `move these files out of the way, then run the same command again: ${lost.join(", ")}` : null
+}
+
+function protectCheckout(git, from, to, stage) {
+  const problem = checkoutProblem(git, from, to)
+  if (problem !== null) throw new Failed(stage, problem)
+}
+
+function saveCheckoutCommit(git, problem) {
+  const head = git(["rev-parse", "HEAD"])
+  if (!head.ok) {
+    const error = new Failed("reset", `${problem}; could not save the local commit, so it remains at HEAD`)
+    error.keepHead = true
+    throw error
+  }
+  const commit = head.stdout
+  const branch = `crew/saved-${commit}`
+  if (git(["rev-parse", "--verify", `refs/heads/${branch}`]).stdout !== commit) {
+    const saved = git(["branch", branch, commit])
+    if (!saved.ok) {
+      const error = new Failed("reset", `${problem}; could not save the local commit on ${branch}, so it remains at HEAD`)
+      error.keepHead = true
+      throw error
+    }
+  }
+  throw new Failed("reset", `${problem}; the local commit is saved on ${branch}`)
 }
 
 // `owner/name` of a GitHub remote, in any spelling people use (https, scp-style, an SSH host alias such as github-emu), or null.
@@ -557,6 +590,8 @@ async function prepareCheckout(git, connect) {
   // A clone with no commit (a first push GitHub took although its answer was lost) simply takes origin's branch.
   const born = git(["rev-parse", "--verify", "--quiet", "HEAD"]).ok
   if (born && !git(["merge-base", "--is-ancestor", "HEAD", `origin/${base}`]).ok) return { refused: `Push or drop this clone's commits first: it has commits that are not on origin/${base}` }
+  const from = born ? "HEAD" : git.must(["hash-object", "-w", "-t", "tree", "--stdin"], "fetch")
+  protectCheckout(git, from, `origin/${base}`, "fetch")
   git.must(["merge", "--quiet", "--ff-only", `origin/${base}`], "fetch")
   return { mode: "remote", base, hub }
 }
@@ -673,6 +708,8 @@ async function landByPush({ git, base, write, message, created }) {
     for (let attempt = 1; attempt <= PUSH_TRIES; attempt += 1) {
       if (attempt > 1) {
         fetchBase(git, base)
+        const problem = checkoutProblem(git, "HEAD", `origin/${base}`)
+        if (problem !== null) saveCheckoutCommit(git, problem)
         git.must(["reset", "--quiet", "--hard", `origin/${base}`], "reset")
       }
       paths = write()
@@ -683,7 +720,7 @@ async function landByPush({ git, base, write, message, created }) {
     }
     throw new Failed("push", `the push was refused: ${firstLine(pushed.stderr)}`)
   } catch (error) {
-    restore(git, base, start, paths, created)
+    if (!error?.keepHead) restore(git, base, start, paths, created)
     throw error
   }
 }
@@ -733,6 +770,8 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
   // whatever was pushed onto it before. False when the default branch already has the change: the pull request closes.
   const rebuild = async () => {
     fetchBase(git, base)
+    const problem = checkoutProblem(git, "HEAD", `origin/${base}`)
+    if (problem !== null) saveCheckoutCommit(git, problem)
     git.must(["reset", "--quiet", "--hard", `origin/${base}`], "reset")
     let rebuilt
     try {
@@ -811,9 +850,12 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
     // GitHub merged it: a fetch that fails now leaves the change in effect, unconfirmed by this clone.
     const fetched = git(["fetch", "--quiet", git.remote, `+refs/heads/${base}:refs/remotes/origin/${base}`], { network: true })
     if (!fetched.ok) return { commit, unfetched: firstLine(fetched.stderr) }
+    const problem = checkoutProblem(git, "HEAD", `origin/${base}`)
+    if (problem !== null) return { commit, checkoutBlocked: problem }
     git.must(["merge", "--quiet", "--ff-only", `origin/${base}`], "fetch")
     return { commit: commit ?? git(["rev-parse", "HEAD"]).stdout, ours }
   } catch (error) {
+    if (error?.keepHead) throw error
     if (pushed && result.pr === undefined) unpush()
     restore(git, base, start, paths, created, currentBranch(git) === base ? undefined : name)
     throw error
@@ -833,6 +875,7 @@ const notConfirmed = (result, base, missing, what, next) => ({ ...result, state:
 // GitHub merged the pull request, and this clone could not fetch the default branch to read it back; Git's own words
 // go in `reason`, not in the message a person reads.
 const unconfirmedResult = (result, landed, state, done, next) => ({ ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `Update this copy of the workspace and check its status once the network is back. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. ${next}` })
+const checkoutBlockedResult = (result, landed, state, done, next) => ({ ...result, state, code: "checkout_blocked", confirmed: false, commit: landed.commit, reason: landed.checkoutBlocked, message: `Resolve what stopped the checkout, then run the same command again: ${landed.checkoutBlocked}. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect, but this clone was not updated. ${next}` })
 
 // A pull request left open, with GitHub's reason in plain words and the next step.
 function openResult(result, landed, base, lead) {
@@ -1002,6 +1045,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     if (landed.open !== undefined) return openResult(result, landed, checkout.base, "Not in effect yet: ")
     const next = "Teammates join it with crew:join-crew."
     if (landed.unfetched !== undefined) return unconfirmedResult(result, landed, "published", "Started", next)
+    if (landed.checkoutBlocked !== undefined) return checkoutBlockedResult(result, landed, "published", "Started", next)
     const missing = notHeld(landed.ours, `origin/${checkout.base}`)
     if (missing.length > 0) return notConfirmed(result, checkout.base, missing, "what this start wrote", "Someone may have changed it since.")
     return { ...result, state: "published", commit: landed.commit, message: `Started: this repository is now a ${parsed.setup} Crew workspace. The change merged in ${result.pr}. ${next}` }
@@ -1224,6 +1268,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
         const landedDesk = await landByPullRequest({ git, base: checkout.base, origin: status.origin, write: writeDesk, message: deskMessage, body: deskBody, prefix: deskPrefix, stamp: now(), hub: checkout.hub, wait, result, reuse: deskReuse, created })
         if (landedDesk.open !== undefined) return openResult(result, landedDesk, checkout.base, `Not joined yet: ${desk}/ is not in ${checkout.base} yet, and `)
         if (landedDesk.unfetched !== undefined) return unconfirmedResult(result, landedDesk, "joined", "The desk is in", "Run join again to add the roster row.")
+        if (landedDesk.checkoutBlocked !== undefined) return { ...checkoutBlockedResult(result, landedDesk, "failed", "The desk is in", "Run join again to add the roster row."), stage: "checkout" }
         result.deskPr = result.pr
         delete result.pr
         delete result.reused
@@ -1276,6 +1321,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     if (landed.open !== undefined) return openResult(result, landed, checkout.base, `Not joined yet: ${desk}/ is pushed, and `)
     const next = `A Desk session started in this clone writes to ${desk}/ while gh is signed in as ${identity}; Desk checks this before it reports the join as done. ${PLATFORM.about}${toolingNote}`
     if (landed.unfetched !== undefined) return unconfirmedResult(result, landed, "joined", "Joined", next)
+    if (landed.checkoutBlocked !== undefined) return checkoutBlockedResult(result, landed, "joined", "Joined", next)
     if (adopting && (changedAdoption("HEAD") || reservationAt("HEAD") !== null || adoptionOwnershipProblem(git, desk, identity) !== null)) return { ...result, state: "failed", stage: "verify", reason: "the adopted desk, template, registry reservations or pending claims changed during the roster merge", message: "Keep onboarding open and review the current contents and authority before continuing: the registry row merged, but the adopted desk, template, registry reservations or pending claims changed during the merge." }
     // Read back: the default branch must now hold this identity's row under this alias, and the whole desk.
     const missing = [

@@ -91,7 +91,7 @@ test("a switch that git refuses is not reported as a repair", async () => {
   // An untracked file where main has a tracked one: git switch refuses rather than overwrite it.
   git(fixture.desk, "rm", "--cached", "-q", "ops/harbor-lights/task.md")
   const scripted = ({ args, cwd }) => args[0] === "switch" ? { ok: false, stdout: "", stderr: "would be overwritten" } : runGit({ args, cwd })
-  const result = await repairStateBranch({ inspection, git: scripted })
+  const result = await repairStateBranch({ inspection, git: scripted, checkoutLoss: () => [] })
   assert.deepEqual(result, { repaired: false, reason: "switch_failed", message: "would be overwritten", blockers: [] })
   git(fixture.desk, "reset", "-q")
 })
@@ -146,19 +146,45 @@ test("a HEAD that moves between the check and the switch aborts the repair", asy
   const fixtureState = { sha: "a".repeat(40) }
   const git = ({ args }) => {
     const key = args.join(" ")
+    if (key.startsWith("rev-parse --verify refs/heads/")) return { ok: true, stdout: "d".repeat(40) }
     if (key.startsWith("symbolic-ref")) return { ok: false, stdout: "" }
     if (key.startsWith("rev-parse --verify --quiet HEAD")) return { ok: true, stdout: fixtureState.sha }
     assert.fail(`unexpected git ${key}`)
   }
   const inspection = { checked: true, ok: false, repairable: true, kind: "detached", branch: "main", toplevel: "/repo", gitDir: "/repo/.git", head: { branch: null, sha: "b".repeat(40) }, blockers: [] }
-  const moved = await repairStateBranch({ inspection, git })
+  const moved = await repairStateBranch({ inspection, git, checkoutLoss: () => [] })
   assert.equal(moved.reason, "head_moved")
   assert.match(stateBranchProblem(inspection, { failedRepair: moved }).fix, /HEAD moved while Desk was checking it/u)
+})
+
+test("repair does not switch when the checkout check fails", async () => {
+  const inspection = { checked: true, ok: false, repairable: true, kind: "detached", branch: "main", toplevel: "/repo", head: { branch: null, sha: "c".repeat(40) }, blockers: [] }
+  const result = await repairStateBranch({ inspection, checkoutLoss: () => null, git: ({ args }) => {
+    assert.equal(args[0], "rev-parse")
+    return { ok: true, stdout: "d".repeat(40) }
+  } })
+  assert.equal(result.repaired, false)
+  assert.match(result.message, /could not check/u)
+})
+
+test("repair stops if the state branch moves after its checkout check", async () => {
+  const inspection = { checked: true, ok: false, repairable: true, kind: "detached", branch: "main", toplevel: "/repo", head: { branch: null, sha: "c".repeat(40) }, blockers: [] }
+  let targetReads = 0
+  const git = ({ args }) => {
+    if (args[0] === "symbolic-ref") return { ok: false, stdout: "" }
+    if (args.includes("HEAD")) return { ok: true, stdout: inspection.head.sha }
+    if (args[0] === "rev-parse") return { ok: true, stdout: (++targetReads === 1 ? "d" : "e").repeat(40) }
+    assert.fail("must not switch")
+  }
+  const result = await repairStateBranch({ inspection, git, checkoutLoss: () => [] })
+  assert.equal(result.repaired, false)
+  assert.match(result.message, /state branch moved/u)
 })
 
 test("a switch that leaves commits off every local branch reports them", async () => {
   const git = ({ args }) => {
     const key = args.join(" ")
+    if (key.startsWith("rev-parse --verify refs/heads/")) return { ok: true, stdout: "d".repeat(40) }
     if (key.startsWith("symbolic-ref")) return { ok: false, stdout: "" }
     if (key.startsWith("rev-parse --verify --quiet HEAD")) return { ok: true, stdout: "c".repeat(40) }
     if (key === "switch --no-guess main") {
@@ -167,7 +193,7 @@ test("a switch that leaves commits off every local branch reports them", async (
     assert.fail(`unexpected git ${key}`)
   }
   const inspection = { checked: true, ok: false, repairable: true, kind: "detached", branch: "main", toplevel: "/repo", gitDir: "/repo/.git", head: { branch: null, sha: "c".repeat(40) }, blockers: [] }
-  const repaired = await repairStateBranch({ inspection, git })
+  const repaired = await repairStateBranch({ inspection, git, checkoutLoss: () => [] })
   assert.equal(repaired.line, `repaired: detached HEAD → main (was ${"c".repeat(12)}); git noted 2 commit(s) not on a local branch: 1234567, 89abcde`)
 })
 

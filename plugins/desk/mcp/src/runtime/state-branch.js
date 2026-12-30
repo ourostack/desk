@@ -7,16 +7,17 @@
 // - no Git operation in progress (merge, cherry-pick, revert, bisect, rebase) and no index.lock;
 // - no local-only commits: `git branch -r --contains HEAD` is non-empty, or the branch equals its upstream;
 // - `refs/heads/<state branch>` exists.
-// The repair is `git switch --no-guess <state branch>`, which keeps untracked files and refuses rather than overwrite one; HEAD is read again right before it, and a HEAD that moved since the check aborts it. Desk never fetches or resets.
+// The repair checks for files the switch would overwrite, including ignored ones, then runs `git switch --no-guess <state branch>`; HEAD is read again right before it. Desk never fetches or resets.
 //
 // When the switch happens (fix round 1 ruling): automatically only during the session's first admission attempt, whatever that attempt ends in (fix round 3 ruling), and then only for a detached HEAD or a branch equal to its upstream. Mid-session, a HEAD that leaves the state branch makes writes read-only and is never switched back automatically; the agent asks for the switch with desk_doctor's switch_state_branch repair, which runs the same preconditions.
 //
 // Git runs asynchronously, never blocking the thread that answers the host.
 
-import { execFile } from "node:child_process"
+import { execFile, spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import * as path from "node:path"
 import { fastGitAnswer } from "./fast-refs.js"
+import { lostToCheckout } from "./deliver.js"
 
 export const STATE_BRANCH_REPAIR = "switch_state_branch"
 const OPERATION_MARKERS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply"]
@@ -132,14 +133,31 @@ async function readHead(git, toplevel) {
 }
 
 /** Switch back to the state branch when `inspection` says it is safe. Returns the one-line report, or why it did not switch. */
-export async function repairStateBranch({ inspection, git = runGit }) {
+export async function repairStateBranch({ inspection, git = runGit, checkoutLoss = lostToCheckout }) {
   if (!inspection?.checked || inspection.ok || !inspection.repairable) {
     return { repaired: false, reason: "preconditions_not_met", blockers: inspection?.blockers ?? [] }
+  }
+  const targetRef = `refs/heads/${inspection.branch}^{commit}`
+  const target = await git({ cwd: inspection.toplevel, args: ["rev-parse", "--verify", targetRef] })
+  if (!target.ok) return { repaired: false, reason: "switch_failed", code: "state_branch_unavailable", message: "Run it again: could not check the state branch", blockers: inspection.blockers }
+  const spawnGit = (command, args, options) => {
+    const env = { ...options.env }
+    for (const name of GIT_LOCATION_VARIABLES) delete env[name]
+    return spawnSync(command, args, { ...options, env })
+  }
+  const lost = checkoutLoss({ root: inspection.toplevel, from: inspection.head.sha, to: target.stdout, spawnGit })
+  if (lost === null || lost.length > 0) {
+    const message = lost === null ? "could not check which files the switch would replace" : `move these files out of the way, then retry: ${lost.join(", ")}`
+    return { repaired: false, reason: "switch_failed", message, blockers: inspection.blockers }
   }
   // The checks above took several git calls; a commit or checkout in between would make them stale.
   const now = await readHead(git, inspection.toplevel)
   if (now.headBranch !== inspection.head.branch || now.sha !== inspection.head.sha) {
     return { repaired: false, reason: "head_moved", message: "Run it again: HEAD moved while Desk was checking it", blockers: inspection.blockers }
+  }
+  const currentTarget = await git({ cwd: inspection.toplevel, args: ["rev-parse", "--verify", targetRef] })
+  if (!currentTarget.ok || currentTarget.stdout !== target.stdout) {
+    return { repaired: false, reason: "switch_failed", code: "state_branch_moved", message: "Run it again: the state branch moved while Desk was checking it", blockers: inspection.blockers }
   }
   const switched = await git({ cwd: inspection.toplevel, args: ["switch", "--no-guess", inspection.branch] })
   if (!switched.ok) {
