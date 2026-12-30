@@ -1308,6 +1308,10 @@ for (const host of ["copilot", "claude"]) {
     const closeMoved = ["task_focus", { turn_end: { kind: "done", shipped: PR } }, { status: "focused", track: "desk-core", slug: "keep-moving-v2", task_status: "processing", turn_end: { kind: "done", shipped: PR } }]
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, prStep, WAKE_STEP, moveStep, renameStep, closeMoved], reply: "Shipped." }))).status, "complete")
     assert.equal((await ledger(ctx)).at(-1).card, "desk-core/keep-moving-v2")
+    const turn_end = { kind: "done", shipped: PR }
+    const closeBeforeMove = ["task_focus", { turn_end }, { ...focused(), turn_end }]
+    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, prStep, closeBeforeMove, moveStep, renameStep], reply: "Shipped." }))).status, "complete")
+    assert.deepEqual((await ledger(ctx)).at(-1).session_wait, { version: 1, state: "clear" }, "renaming a declaration's card must preserve its completion evidence")
     const closeWait = ["task_focus", { turn_end: { kind: "waiting", on: "CI", wake: WAKE_ID, expires: future(2), blocks: "merge" } }, { status: "focused", track: "desk-core", slug: "keep-moving-v2", task_status: "processing", turn_end: { kind: "waiting", on: "CI", wake: WAKE_ID, expires: future(2), blocks: "merge" } }]
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, moveStep, renameStep, closeWait], reply: "Waiting." }))).status, "complete")
   }))

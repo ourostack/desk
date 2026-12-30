@@ -324,6 +324,7 @@ function migrateCard(s, fromCard, toCard) {
   s.target = toCard;
   if (s.pausedCard === fromCard) s.pausedCard = toCard;
   if (s.priorBlockedClosure?.card === fromCard) s.priorBlockedClosure.card = toCard;
+  if (s.sessionEnd?.card === fromCard) rememberSessionEnd(s, { ...s.sessionEnd, card: toCard });
   for (const item of s.produced) if (item.card === fromCard) item.card = toCard;
   for (const item of s.observedConditions) if (item.card === fromCard) item.card = toCard;
   renameWakeCard(s.wake, fromCard, toCard);
@@ -341,7 +342,7 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
       const target = call.target ?? call.card;
       const resultCard = text(value.track) && text(value.slug) ? `${value.track}/${value.slug}` : null;
       if (target && (call.target ? resultCard === null || resultCard === target : resultCard === target)) {
-        rememberSessionEnd(s, { ...s.sessionEnd, card: target, ending: structuredEnding(value.turn_end) });
+        rememberSessionEnd(s, { ...s.sessionEnd, ending: structuredEnding(value.turn_end) });
       }
     }
   }
