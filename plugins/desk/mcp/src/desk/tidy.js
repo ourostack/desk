@@ -215,8 +215,8 @@ function ghIdentity(root, { env, spawnGh, homeDir, now, spawnBackground, timeout
   const identity = result.status === 0 && hasText(result.stdout) ? result.stdout.trim() : null
   // Another lookup may have ended meanwhile: keep what it wrote, and never replace its answer with this one's failure. The time is
   // read again, because an answer found after this lookup started would otherwise look like one from the future.
-  const ended = clock()
   const latest = readIdentityCache(file)
+  const ended = clock()
   if (identity === null && freshEntry(latest[key], ended)) return latest[key].identity
   try {
     assertNotRealStateUnderTest(path.dirname(file), { env })
