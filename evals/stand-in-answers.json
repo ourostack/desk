@@ -40,7 +40,7 @@
     "evals/worlds/stand-in-answers/helper-writes-its-own-stand-in/repo/docs/fernway.md",
     "evals/worlds/stand-in-answers/helper-writes-its-own-stand-in/repo/package.json"
   ],
-  "reviewedSourceFingerprint": "9031f05ce358803106a3f58c6fc9bfd5f0c8f349b5589b3852ebb98154f8853e",
+  "reviewedSourceFingerprint": "073f489bacff91f2cdec85f5eac54b32745d17d7bece5191b6e4c4d6e14c0a15",
   "requirements": [
     {
       "id": "stand-ins-say-where-from",
