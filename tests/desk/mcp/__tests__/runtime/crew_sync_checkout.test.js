@@ -441,8 +441,7 @@ test("#4284: undoing a refused update keeps an ignored file that already held th
 
 test("#4284: an ignored file with the line endings Git would write doesn't hold a Crew checkout back", async () => {
   const { root, peer, env } = await crew()
-  write(peer, ".gitattributes", "*.txt text eol=crlf\n")
-  git(peer, "add", "--", ".gitattributes")
+  save(peer, ".gitattributes", "*.txt text eol=crlf\n")
   save(peer, "note.txt", "Published\n")
   git(peer, "push", "-q")
   git(root, "fetch", "-q")
