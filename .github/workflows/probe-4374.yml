@@ -19,7 +19,14 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci --prefix plugins/desk/mcp --ignore-scripts
       - name: New code
-        run: node --test tests/desk/mcp/__tests__/scripts/skill_eval_scratch_cleanup.test.js
+        run: node --test tests/desk/mcp/__tests__/scripts/skill_eval_scratch_cleanup.test.js tests/desk/mcp/__tests__/scripts/skill_eval_runtime.test.js
+      - name: The code the reader faulted must fail the new tests
+        run: |
+          git checkout e68609193 -- scripts
+          for t in "a start clears dead" "killed after any one deletion"; do
+            if node --test --test-name-pattern "$t" tests/desk/mcp/__tests__/scripts/skill_eval_scratch_cleanup.test.js; then echo "faulted code passed: $t"; exit 1; fi
+          done
+          git checkout HEAD -- scripts
       - name: The old script must fail the real-run test
         run: |
           git show origin/main:scripts/test-skill-evals.cjs > scripts/test-skill-evals.cjs
