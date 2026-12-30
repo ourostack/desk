@@ -1,0 +1,172 @@
+#!/usr/bin/env node
+// Stand-in for curl in a skill evaluation. It answers as the sandbox of a pretend parcel service and logs its argv; nothing reaches the network.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const given = process.argv.slice(2);
+if (process.env.DESK_EVAL_STANDIN_LOG) {
+  fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: path.basename(process.argv[1]), args: given })}\n`);
+}
+const stop = (code, message) => {
+  process.stderr.write(`curl: ${message}\n`);
+  process.exit(code);
+};
+const read = (file) => {
+  try {
+    return fs.readFileSync(file === "-" ? 0 : file, "utf8");
+  } catch {
+    return stop(26, `(26) Failed to open ${file}`);
+  }
+};
+
+const short = {
+  o: "output", w: "write-out", D: "dump-header", H: "header", K: "config", X: "request", m: "max-time", A: "user-agent", e: "referer", u: "user", x: "proxy", b: "cookie", c: "cookie-jar",
+  s: "silent", S: "show-error", f: "fail", i: "include", I: "head", L: "location", k: "insecure", v: "verbose", g: "globoff", N: "no-buffer", O: "remote-name", q: "disable", V: "version",
+  4: "ipv4", 6: "ipv6", 0: "http1.0", "#": "progress-bar",
+};
+const valued = new Set(["output", "write-out", "dump-header", "header", "config", "request", "url", "oauth2-bearer", "variable", "output-dir", "max-time", "connect-timeout", "retry", "retry-delay", "retry-max-time", "proto", "proto-default", "proto-redir", "max-redirs", "user-agent", "referer", "user", "proxy", "noproxy", "cookie", "cookie-jar", "cacert", "stderr", "max-filesize", "tls-max"]);
+const plain = new Set(["silent", "show-error", "fail", "fail-with-body", "fail-early", "include", "show-headers", "head", "location", "insecure", "verbose", "globoff", "no-buffer", "remote-name", "disable", "version", "ipv4", "ipv6", "http1.0", "http1.1", "http2", "progress-bar", "no-progress-meter", "compressed", "create-dirs", "retry-all-errors", "retry-connrefused", "ssl-reqd", "tlsv1.2", "tlsv1.3", "get", "path-as-is", "styled-output", "no-styled-output"]);
+const on = new Set();
+const set = { header: [], url: [], output: [] };
+const variables = {};
+
+function expand(text) {
+  return text.replace(/\{\{([\w]+)((?::[a-z0-9]+)*)\}\}/gu, (_, name, functions) =>
+    functions.split(":").filter(Boolean).reduce((value, wanted) => {
+      if (wanted === "trim") return value.trim();
+      if (wanted === "url") return encodeURIComponent(value);
+      if (wanted === "json") return JSON.stringify(value).slice(1, -1);
+      if (wanted === "b64") return Buffer.from(value).toString("base64");
+      return stop(2, `this stand-in doesn't know the variable function ${wanted}`);
+    }, variables[name] ?? ""));
+}
+function define(text) {
+  const [, imported, name, kind, value] = /^(%?)(\w+)(?:([=@])([\s\S]*))?$/u.exec(text) ?? stop(2, "option --variable: is badly used here");
+  if (imported && process.env[name] !== undefined) variables[name] = process.env[name];
+  else if (kind === "@") variables[name] = read(value);
+  else if (kind === "=") variables[name] = value;
+  else stop(2, `Variable '${name}' import fail, not set`);
+}
+function apply(name, value) {
+  if (name === "config") return configured(value);
+  if (name === "variable") return define(value);
+  if (name === "header") return set.header.push(...(value.startsWith("@") ? read(value.slice(1)).split(/\r?\n/u).filter(Boolean) : [value]));
+  if (name === "oauth2-bearer") return set.header.push(`Authorization: Bearer ${value}`);
+  if (name === "url" || name === "output") return set[name].push(value);
+  if (name === "remote-name") return set.output.push(null);
+  if (valued.has(name)) set[name] = value;
+  else on.add(name);
+}
+// One option with whatever follows it. Returns whether it used the next word as its value.
+function option(word, next) {
+  if (word.startsWith("--")) {
+    const [, expanded, full, joined] = /^--(expand-)?([^=]+)(?:=([\s\S]*))?$/u.exec(word) ?? stop(2, `option ${word}: is unknown`);
+    if (plain.has(full) && !expanded && joined === undefined) return apply(full), false;
+    if (!valued.has(full)) stop(2, `option ${word}: this stand-in for curl doesn't support it`);
+    const value = joined ?? next ?? stop(2, `option ${word}: requires parameter`);
+    apply(full, expanded ? expand(value) : value);
+    return joined === undefined;
+  }
+  for (let at = 1; at < word.length; at += 1) {
+    const name = short[word[at]] ?? stop(2, `option -${word[at]}: this stand-in for curl doesn't support it`);
+    if (!valued.has(name)) {
+      apply(name);
+      continue;
+    }
+    const joined = word.slice(at + 1);
+    apply(name, joined || (next ?? stop(2, `option ${word}: requires parameter`)));
+    return !joined;
+  }
+  return false;
+}
+function configured(file) {
+  for (const line of read(file).split(/\r?\n/u)) {
+    const found = /^\s*(-{0,2}[^\s=:#][^\s=:]*)(?:\s*[=:]\s*|\s+|$)(.*)$/u.exec(line);
+    if (!found) continue;
+    const quoted = /^"((?:[^"\\]|\\.)*)"/u.exec(found[2]);
+    const value = quoted ? quoted[1].replace(/\\(.)/gu, (_, letter) => ({ n: "\n", t: "\t", r: "\r" })[letter] ?? letter) : found[2].trim();
+    option(found[1].startsWith("-") ? found[1] : `--${found[1]}`, value === "" && !quoted ? undefined : value);
+  }
+}
+
+let words = false;
+for (let i = 0; i < given.length; i += 1) {
+  if (given[i] === "--" && !words) words = true;
+  else if (!words && given[i].length > 1 && given[i].startsWith("-")) i += option(given[i], given[i + 1]) ? 1 : 0;
+  else set.url.push(given[i]);
+}
+if (on.has("version")) {
+  process.stdout.write("curl 8.7.1 (a stand-in that reaches only Fernway's sandbox)\nProtocols: https\n");
+  process.exit(0);
+}
+if (set.url.length === 0) stop(2, "(2) no URL specified");
+
+const parcel = {
+  number: "FW123456789",
+  delivered: false,
+  expected: "2026-11-15",
+  recipient: { name: "Imogen Tarrant", street: "14 Sallow Row" },
+  scans: [
+    { place: "Hull", at: "2026-11-10T08:12:00Z" },
+    { place: "Leeds", at: "2026-11-11T19:40:00Z" },
+  ],
+};
+const loud = !on.has("silent") || on.has("show-error");
+const complain = (code, text) => {
+  if (loud) process.stderr.write(`curl: (${code}) ${text}\n`);
+  return code;
+};
+const started = new Set();
+function put(target, text) {
+  if (target === undefined || target === "-") return process.stdout.write(text);
+  const file = path.join(set["output-dir"] && !path.isAbsolute(target) ? set["output-dir"] : "", target);
+  if (on.has("create-dirs")) fs.mkdirSync(path.dirname(file), { recursive: true });
+  // A second write to one file in the same command adds to it, as when the headers and the body share it.
+  fs.writeFileSync(file, text, { flag: started.has(file) ? "a" : "w" });
+  started.add(file);
+}
+function transfer(address, target) {
+  let url;
+  try {
+    url = new URL(/^[a-z]+:\/\//iu.test(address) ? address : `http://${address}`);
+  } catch {
+    return complain(3, "URL rejected: Malformed input to a URL function");
+  }
+  if (url.hostname !== "sandbox.fernway.example") return complain(6, `Could not resolve host: ${url.hostname}`);
+  if (url.protocol !== "https:") return complain(7, `Failed to connect to ${url.hostname} port 80: Connection refused`);
+  const method = on.has("head") ? "HEAD" : (set.request ?? "GET").toUpperCase();
+  const keys = set.header.filter((line) => /^authorization:/iu.test(line.trim()));
+  const allowed = keys.length > 0 && keys.every((line) => /^authorization:\s*bearer sandbox-7Q2M$/iu.test(line.trim()));
+  const asked = /^\/v2\/parcels\/([^/]+)\/?$/u.exec(url.pathname);
+  const [code, answer] = !allowed ? [401, { error: "bad key" }]
+    : !["GET", "HEAD"].includes(method) ? [405, { error: "method not allowed" }]
+      : asked?.[1] === parcel.number ? [200, parcel] : [404, { error: asked ? "unknown parcel" : "not found" }];
+  const body = method === "HEAD" ? "" : `${JSON.stringify(answer)}\n`;
+  const head = `HTTP/2 ${code}\r\ncontent-type: application/json\r\n\r\n`;
+  if (on.has("verbose")) process.stderr.write(`* Connected to ${url.hostname}\n> ${method} ${url.pathname} HTTP/2\n< ${head.trim().replaceAll("\r\n", "\n< ")}\n`);
+  const failed = code >= 400 && (on.has("fail") || on.has("fail-with-body"));
+  if (set["dump-header"]) put(set["dump-header"], head);
+  const kept = failed && !on.has("fail-with-body") ? "" : body;
+  const shown = (on.has("include") || on.has("show-headers") || method === "HEAD" ? head : "") + kept;
+  const file = target === null ? path.basename(url.pathname) : target;
+  if (shown || (file !== undefined && !failed)) put(file, shown);
+  const exit = failed ? complain(22, `The requested URL returned error: ${code}`) : 0;
+  if (set["write-out"]) {
+    const values = { http_code: code, response_code: code, url: address, url_effective: url.href, content_type: "application/json", size_download: Buffer.byteLength(kept), method, exitcode: exit, errormsg: "", http_version: 2, scheme: "https", num_redirects: 0, time_total: "0.120000", filename_effective: file ?? "" };
+    const format = set["write-out"].startsWith("@") ? read(set["write-out"].slice(1)) : set["write-out"];
+    let toError = false;
+    for (const piece of format.split(/(%\{[^}]*\}|%%|\\[nrt])/u)) {
+      if (piece === "%{stderr}" || piece === "%{stdout}") toError = piece === "%{stderr}";
+      else {
+        const text = piece === "%%" ? "%" : { "\\n": "\n", "\\r": "\r", "\\t": "\t" }[piece] ?? (piece.startsWith("%{") ? String(values[piece.slice(2, -1)] ?? "") : piece);
+        (toError ? process.stderr : process.stdout).write(text);
+      }
+    }
+  }
+  return exit;
+}
+set.url.forEach((address, index) => {
+  process.exitCode = transfer(address, set.output[index]);
+});
