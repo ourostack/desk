@@ -5,7 +5,7 @@
 import { test, mock } from "node:test"
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -13,7 +13,6 @@ import * as headless from "../../../../../plugins/desk/mcp/src/factory/headless.
 
 import {
   HEADLESS_ARGV,
-  HEADLESS_BUDGET_USD,
   HEADLESS_TIMEOUT_MS,
   CHILD_ENV_ALLOW,
   childEnvironment,
@@ -93,7 +92,6 @@ const baseOpts = (over = {}) => ({
 })
 
 test("constants are the named values", () => {
-  assert.equal(HEADLESS_BUDGET_USD, 1)
   assert.equal(HEADLESS_TIMEOUT_MS, 900000)
   assert.equal(CHILD_ENV_ALLOW.prefixes.includes("LC_"), true)
   assert.equal(CHILD_ENV_ALLOW.names.includes("CLAUDE_CONFIG_DIR"), true)
@@ -108,8 +106,6 @@ test("the argv is the pinned list exactly", () => {
     "desk:observer",
     "--output-format",
     "json",
-    "--max-budget-usd",
-    "1",
     "--no-session-persistence",
     "--permission-mode",
     "dontAsk",
@@ -136,7 +132,7 @@ test("context generation and privacy use distinct fixed prompts without changing
     assert.ok(args[1].includes(purpose === "context_privacy" ? "privacy" : "Generate"))
     assert.ok(args.includes("--no-session-persistence"))
     assert.equal(args[args.indexOf("--permission-mode") + 1], "dontAsk")
-    assert.equal(args[args.indexOf("--max-budget-usd") + 1], "1")
+    assert.equal(args.includes("--max-budget-usd"), false)
   }
   assert.throws(() => HEADLESS_ARGV({ briefPaths: [], evaluationDir: "/e", logDirs: [], purpose: "SENTINEL" }), TypeError)
 })
@@ -635,17 +631,11 @@ test("an output with total_cost_usd returns it; without it the cost is null, not
   assert.equal(neg.cost_usd, null)
 })
 
-test("is_error with a budget subtype gives budget_exceeded and keeps the cost", async () => {
-  const out = await runHeadless(baseOpts({ spawn: fakeSpawn(status({ is_error: true, subtype: "error_max_budget_usd", total_cost_usd: 1.02 }, 1)) }))
-  assert.equal(out.state, "budget_exceeded")
-  assert.equal(out.cost_usd, 1.02)
-})
-
-test("the budget subtype is detected whether or not is_error is set", async () => {
-  const out = await runHeadless(baseOpts({ spawn: fakeSpawn(status({ type: "result", subtype: "error_max_budget_usd", is_error: false, total_cost_usd: 1.01 })) }))
-  assert.deepEqual(out, { state: "budget_exceeded", cost_usd: 1.01, detail: null })
-  const bare = await runHeadless(baseOpts({ spawn: fakeSpawn(status({ subtype: "error_max_budget_usd" })) }))
-  assert.equal(bare.state, "budget_exceeded")
+test("nothing Desk starts an agent from sets a dollar limit", () => {
+  const root = new URL("../../../../../", import.meta.url)
+  for (const file of ["plugins/desk/mcp/src/factory/headless.js", "plugins/desk/mcp/src/runtime/launch.js", "evals/boot-acceptance/run.mjs"]) {
+    assert.doesNotMatch(readFileSync(new URL(file, root), "utf8"), /max-budget-usd|BUDGET_USD/u, file)
+  }
 })
 
 test("a run the subscription's usage limit ended is quota_reached, by its status or its message, and keeps the cost", async () => {

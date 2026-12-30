@@ -751,7 +751,7 @@ function loadAuthDriver(s) {
 
 function sessionWarning(unreadable, uninspected, missing, locked) {
   var parts = [];
-  if (unreadable) parts.push("SESSION_MAY_BE_MISSING: " + unreadable.unreadable + " of " + unreadable.encrypted + " saved cookies did not load in the copy, so GitHub and other sign-ins can show signed out.");
+  if (unreadable) parts.push("SESSION_MAY_BE_MISSING: " + unreadable.unreadable + " of " + unreadable.encrypted + " saved cookies did not load in the copy, so GitHub and other sign-ins can show signed out. A work account can still be signed in without them.");
   if (uninspected) parts.push("COOKIES_NOT_INSPECTED: " + uninspected + " copied cookie file(s) could not be copied coherently or opened as a database here, so whether sign-ins carried is unknown.");
   if (missing) parts.push("COOKIES_MISSING: No Cookies database was found in the copied profile, so sign-ins did not carry over.");
   if (locked) {
@@ -761,7 +761,7 @@ function sessionWarning(unreadable, uninspected, missing, locked) {
   }
   var tail = locked
     ? " Check the page before relying on this copy; if a site asks to sign in, close this context and switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) to act inside the person's running browser, or use an API or CLI (leave OS-level desktop screen control alone). Reopening mine hits the same lock while that browser is open."
-    : " Check the page before relying on this copy; Desk never asks the keychain for the browser's key, and no sign-in or approval was attempted.";
+    : " Open the page before deciding it is signed out; Desk never asks the keychain for the browser's key, and no sign-in or approval was attempted.";
   return parts.join(" ") + tail;
 }
 

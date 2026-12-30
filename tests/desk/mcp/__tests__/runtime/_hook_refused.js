@@ -2,10 +2,10 @@
 
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
-import { commit, git, instantClock, mkDiverged, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
+import { commit, git, instantClock, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
 import { readSyncStatus, runPushWorker, runSyncPushCli } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
 export const SECRET = "printed-by-the-hook"
@@ -55,6 +55,13 @@ export async function upstreamMoves(elsewhere, name) {
   git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
 }
 
+// Gives private-copy tests an unsaved deletion to isolate, without a history change that could hide a skipped check.
+export async function unsavedRemote(desk, elsewhere, name) {
+  await upstreamMoves(elsewhere, name)
+  git(desk, ["pull", "-q", "--ff-only", "origin", "main"])
+  rmSync(path.join(desk, name))
+}
+
 export const GUARDED = {
   "desks/bob/track-b/good-task/task.md": "---\ntitle: Good\nstatus: doing\n---\n\n- more\n",
   "desks/alice/track-a/t1/page.html": "<html></html>\n",
@@ -78,7 +85,8 @@ export const put = (desk, name, text, mode = 0o755) => {
   writeFileSync(path.join(desk, name), text, { mode })
 }
 
-// Two workers, one after the other. A good save must land; a bad one must stay, named as the hook's refusal, and be left alone the second time.
+// Two workers, one after the other. A good save lands unless the hook also refuses the behind checkout: that refusal cannot prove the
+// copies ran every check. Refused saves stay, named as the hook's refusal, and are left alone the second time.
 export async function decides({ label, prepare, body, behind }) {
   for (const save of [good, bad]) {
     const made = await mkShared()
@@ -89,8 +97,8 @@ export async function decides({ label, prepare, body, behind }) {
     await save(desk)
     const which = `${label}, ${behind ? "behind" : "not behind"}, ${save.name}`
     await work(desk)
-    assert.equal(subjectsOnOrigin(origin).includes("mine"), save === good, which)
-    if (save === good) continue
+    assert.equal(subjectsOnOrigin(origin).includes("mine"), save === good && !behind, which)
+    if (save === good && !behind) continue
     assert.equal(status(desk).reason, "hook_refused", which)
     const again = counting()
     await work(desk, { spawnGit: again.spawnGit })
@@ -108,7 +116,8 @@ export const settingsFor = (desk, text) => {
 // A hook refuses a half-finished edit, and `stop` says which of Desk's Git commands fail. The save must stay until they work again.
 export async function staysUntilRebuilt(cases) {
   for (const [label, stop, reason] of cases) {
-    const { origin, desk } = await mkDiverged()
+    const { origin, desk } = await mkShared()
+    await good(desk)
     const stops = stop(desk)
     mkdirSync(path.join(desk, "notes"), { recursive: true })
     writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
@@ -120,8 +129,8 @@ export async function staysUntilRebuilt(cases) {
     }
     await work(desk, { spawnGit })
     assert.equal(status(desk).reason, reason, label)
-    assert.equal(subjectsOnOrigin(origin).includes("desk: local change"), false, label)
+    assert.equal(subjectsOnOrigin(origin).includes("mine"), false, label)
     await work(desk, { retryRefused: true })
-    assert.ok(subjectsOnOrigin(origin).includes("desk: local change"), label)
+    assert.ok(subjectsOnOrigin(origin).includes("mine"), label)
   }
 }

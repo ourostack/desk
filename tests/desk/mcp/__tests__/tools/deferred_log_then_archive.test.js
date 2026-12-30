@@ -28,7 +28,7 @@ test("an edit that lands between Desk's append and its commit stays out of the c
   }
   const logged = await task_update({ deskRoot: root, input: { track: "track", slug: "existing", log: "Desk note." }, schedulePush() {}, env: deferredEnv, spawnGit })
   assert.equal(logged.committer, "this_session")
-  assert.match(git(root, ["show", "HEAD:track/existing/log.md"]), /^seed\n\n## [^\n]+\n\nDesk note\.$/u)
+  assert.match(git(root, ["show", "HEAD:track/existing/log.md"]), /^seed\n\n## [^\n]+\n\n<!-- desk-log-id: [0-9a-f-]{36} -->\n\nDesk note\.$/u)
   assert.match(readFileSync(log, "utf8"), /concurrent writer line/u)
   await assert.rejects(archive(root), "archive refuses the other writer's line")
 })

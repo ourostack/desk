@@ -2,11 +2,11 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { BEHIND, good, hookOn, put, status, upstreamMoves, work } from "./_hook_refused.js"
+import { BEHIND, good, hookOn, put, status, unsavedRemote, work } from "./_hook_refused.js"
 
 const windows = process.platform === "win32"
 const inCopy = (desk, body) => `if [ "$(pwd -P)" != '${realpathSync(desk)}' ]; then\n${body}\nfi`
@@ -29,14 +29,16 @@ const WRITES = "git branch by-hook\ngit tag by-hook\ngit config by.hook yes\nech
 test("a Git folder made of links to another repository keeps its branches, settings and stash", { skip: windows }, async () => {
   for (const [end, lands] of [["exit 1", false], [BEHIND, true]]) {
     const { origin, desk, elsewhere } = await mkShared()
-    await upstreamMoves(elsewhere, "notes/remote.md")
+    await unsavedRemote(desk, elsewhere, "notes/remote.md")
     await good(desk)
+    git(desk, ["restore", "--worktree", "notes/remote.md"])
     writeFileSync(path.join(desk, "notes", "shared.md"), "older\n")
     git(desk, ["stash", "-q"])
+    rmSync(path.join(desk, "notes", "remote.md"))
     git(desk, ["branch", "kept"])
     git(desk, ["pack-refs", "--all"])
     const outside = await linkedInto(path.join(desk, ".git"))
-    const hook = await hookOn(desk, `${inCopy(desk, WRITES)}\n${end}`)
+    const hook = await hookOn(desk, `answer=0\n[ -f notes/remote.md ] || answer=1\n${inCopy(desk, WRITES)}\n${lands ? 'exit "$answer"' : end}`)
     const before = held(desk), settings = readFileSync(path.join(outside, "config"), "utf8")
     await work(desk)
     assert.ok(hook.runs() > 1, end)
@@ -44,7 +46,7 @@ test("a Git folder made of links to another repository keeps its branches, setti
     if (!lands) assert.equal(status(desk).reason, "hook_refused")
     if (!lands) assert.equal(held(desk), before)
     assert.equal(git(desk, ["stash", "list"]).trim().split("\n").length, 1, end)
-    assert.equal(git(desk, ["status", "--porcelain"]), "", end)
+    assert.equal(git(desk, ["status", "--porcelain"]), " D notes/remote.md\n", end)
     assert.equal(git(desk, ["for-each-ref", "refs/heads/by-hook", "refs/tags/by-hook"]), "", end)
     assert.equal(readFileSync(path.join(outside, "config"), "utf8"), settings, end)
   }
@@ -52,7 +54,7 @@ test("a Git folder made of links to another repository keeps its branches, setti
 
 test("settings, folders and dead links that lead out of the Git folder are read, never written", { skip: windows }, async () => {
   const { origin, desk, elsewhere } = await mkShared()
-  await upstreamMoves(elsewhere, "notes/remote.md")
+  await unsavedRemote(desk, elsewhere, "notes/remote.md")
   await good(desk)
   const outside = await linkedInto(path.join(desk, ".git"), ["config"])
   const file = path.join(outside, "config")
@@ -86,7 +88,7 @@ test("a repository inside the desk that is made of links, or has checkouts elsew
     ["a checkout elsewhere", async (clone) => { git(clone, ["worktree", "add", "-q", path.join(await mkTempRoot("desk-other-"), "other")]) }, "for at in $(git -C clone worktree list --porcelain | sed -n 's/^worktree //p' | grep '/other$'); do git -C clone worktree remove --force \"$at\"; done"],
   ]) {
     const { origin, desk, elsewhere } = await mkShared()
-    await upstreamMoves(elsewhere, "notes/remote.md")
+    await unsavedRemote(desk, elsewhere, "notes/remote.md")
     await good(desk)
     git(desk, ["init", "-q", "-b", "main", "clone"])
     const clone = path.join(desk, "clone")
@@ -106,7 +108,7 @@ test("a repository inside the desk that is made of links, or has checkouts elsew
 test("a hook that writes to a file nobody has saved changes it in the checkout only", async () => {
   for (const [label, body] of [["writes", "echo generated > report.txt"], ["appends", "echo generated >> report.txt"], ["empties", ": > report.txt"]]) {
     const { origin, desk, elsewhere } = await mkShared()
-    await upstreamMoves(elsewhere, "notes/remote.md")
+    await unsavedRemote(desk, elsewhere, "notes/remote.md")
     await good(desk)
     put(desk, "report.txt", "mine\n", 0o644)
     await hookOn(desk, `[ -f notes/remote.md ] || exit 1\n${body}`)

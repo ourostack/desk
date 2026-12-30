@@ -32,6 +32,9 @@ before(async () => {
       }
     } else if (args.includes("-s")) {
       if (mode === "judge-failure") { console.error("judge unavailable"); process.exitCode = 7; return }
+      if (mode === "judge-silent") return
+      const second = args[args.indexOf("-p") + 1].includes("\\ntwo\\n")
+      if (mode === "judge-unread" || (mode.startsWith("one-unread") && second)) { console.log("It passed, I think."); return }
       if (mode === "unlisted") {
         const listed = args[args.indexOf("-p") + 1].includes("- id: listed-check")
         console.log(JSON.stringify({ checks: [
@@ -44,7 +47,7 @@ before(async () => {
         console.log(JSON.stringify({ checks: [{ id: "tool-state-standard-locations", passed: mode === "unversioned", evidence: "Synthetic cache check." }] }))
         return
       }
-      console.log(JSON.stringify({ checks: [{ id: "ok", passed: !["judged-miss", "known-failure"].includes(mode), evidence: "Synthetic answer." }] }))
+      console.log(JSON.stringify({ checks: [{ id: "ok", passed: !["judged-miss", "known-failure", "one-unread-one-missed"].includes(mode), evidence: "Synthetic answer." }] }))
     } else {
       if (mode === "mixed" && args[args.lastIndexOf("-p") + 1].endsWith("fictional sign-in")) return
       if (mode === "subject-error") { console.error("interrupted"); process.exitCode = 7; return }
@@ -255,6 +258,11 @@ test("a subject that exits before answering produces no behavior verdict", async
 
 for (const [mode, marker] of [
   ["mixed", null],
+  ["judge-silent", null],
+  ["judge-failure", null],
+  ["judge-unread", ".unread-verdict"],
+  ["one-unread", ".unread-verdict"],
+  ["one-unread-one-missed", ".unread-verdict"],
   ["judged-miss", ".judged-failure"],
   ["ready", ".judged-pass"],
   ["listed-pass", ".judged-pass"],
@@ -273,7 +281,8 @@ for (const [mode, marker] of [
   const lines = []
   t.mock.method(console, "log", line => lines.push(line))
   const { run, trace } = exercise(t, mode, "darwin", keep)
-  if (mode === "mixed" || mode === "judged-miss") await assert.rejects(run, /suite\(s\) failed: fixture/u)
+  if (mode.startsWith("judge-") || mode === "one-unread") await assert.rejects(run, /harness error in fixture \(not a behavior failure; this case was not judged\)/u)
+  else if (mode === "mixed" || mode === "judged-miss" || mode === "one-unread-one-missed") await assert.rejects(run, /suite\(s\) failed: fixture/u)
   else await run
   if (mode === "unchanged") {
     assert.equal(trace.subjects.length + trace.judges + trace.extractions.length, 0)

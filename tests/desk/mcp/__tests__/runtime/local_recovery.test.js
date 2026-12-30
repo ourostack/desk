@@ -10,6 +10,7 @@ import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { runAdmissionJob } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { standingAuthorityLine } from "../../../../../plugins/desk/mcp/src/runtime/standing-authority.js"
+import { sessionClosed } from "./_session_closed.js"
 import { statusObservedSince } from "./_status_observation.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -75,7 +76,7 @@ async function launch(options) {
       while (handle.admission.running && Date.now() < settleBy) await handle.admission.idle({ waitMs: settleBy - Date.now() })
       assert.equal(handle.admission.running, false, "fixture admission must settle before the session closes")
       toServer.end()
-      await handle.closed
+      await sessionClosed(handle)
     },
   }
 }
@@ -1358,23 +1359,29 @@ test("a deferred log entry reads observed when the desk is a subfolder of its re
   assert.match(git(top, "show", "HEAD:desk/work/one/log.md"), /stale index/u)
 })
 
-test("an entry added to a log that already held a draft is reported committed, and the draft stays out of the commit", async () => {
-  const root = fixture()
-  const headBefore = git(root, "rev-parse", "HEAD")
-  // Someone else's uncommitted draft at the log path, there before Desk's own entry.
-  writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\n## 2000-01-01 00:00\n\nnot Desk's bytes\n")
-  const result = await recover(root, logOnly, ["--publication", "deferred"])
-  assert.equal(result.report.effects.log, "observed", JSON.stringify(result.report))
-  assert.equal(result.report.code, "tool_completed")
-  assert.equal(result.exitCode, 0)
-  assert.equal(result.report.queued, undefined)
-  assert.match(result.report.readback, /committed locally.*That file may also hold other text that is still uncommitted/u)
-  assert.notEqual(git(root, "rev-parse", "HEAD"), headBefore)
-  const committed = git(root, "show", "HEAD:work/one/log.md")
-  assert.match(committed, /stale index/u)
-  assert.doesNotMatch(committed, /not Desk's bytes/u)
-  assert.match(readFileSync(path.join(root, "work/one/log.md"), "utf8"), /not Desk's bytes[\s\S]*stale index/u)
-})
+for (const [suffix, extra] of [
+  ["", {}],
+  [" with a literal identity marker", { log: `<!-- desk-log-id: 11111111-1111-4111-8111-111111111111 -->\n\n${logOnly.log}` }],
+  [" with a long child session", { child_session: `child-${"x".repeat(122)}` }],
+]) {
+  test(`an entry added to a log that already held a draft is reported committed, and the draft stays out of the commit${suffix}`, async () => {
+    const root = fixture()
+    const headBefore = git(root, "rev-parse", "HEAD")
+    // Someone else's uncommitted draft at the log path, there before Desk's own entry.
+    writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\n## 2000-01-01 00:00\n\nnot Desk's bytes\n")
+    const result = await recover(root, { ...logOnly, ...extra }, ["--publication", "deferred"])
+    assert.equal(result.report.effects.log, "observed", JSON.stringify(result.report))
+    assert.equal(result.report.code, "tool_completed")
+    assert.equal(result.exitCode, 0)
+    assert.equal(result.report.queued, undefined)
+    assert.match(result.report.readback, /committed locally.*That file may also hold other text that is still uncommitted/u)
+    assert.notEqual(git(root, "rev-parse", "HEAD"), headBefore)
+    const committed = git(root, "show", "HEAD:work/one/log.md")
+    assert.match(committed, /stale index/u)
+    assert.doesNotMatch(committed, /not Desk's bytes/u)
+    assert.match(readFileSync(path.join(root, "work/one/log.md"), "utf8"), /not Desk's bytes[\s\S]*stale index/u)
+  })
+}
 
 for (const [name, value, draft] of [
   ["a correction without a log", { correct: [{ wrong: " One\r\ntwo (a+b). ", right: "Three.\nFour.", checked: " the config " }] }],
