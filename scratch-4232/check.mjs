@@ -151,12 +151,16 @@ for (const row of [true, false]) await scenario(`#4224 stopped archive, no Git, 
   let done = false
   for (let attempt = 1; attempt <= 6 && !done; attempt++) {
     const d = await outside(false, 300, row), card = path.join(d.root, "t/_archive/job/task.md")
+    const all = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8" }).trim().split("\n").map(l => l.trim().split(/\s+/u).map(Number))
+    const tree = [d.s.child.pid]
+    for (const pid of tree) for (const [child, parent] of all) if (parent === pid) tree.push(child)
     const answer = d.call("task_archive", archive).then(() => "answered", () => "killed")
     while (!fs.existsSync(card)) await new Promise(r => setImmediate(r))
-    d.s.child.kill("SIGKILL")
-    // The bootstrap may run the server as its own child, which closes when its pipe does.
+    // The bootstrap runs the server as its own child, so the child goes first: killing only the bootstrap lets the archive finish.
+    for (const pid of tree.toReversed()) try { process.kill(pid, "SIGKILL") } catch { /* gone */ }
     if (await answer === "answered") { console.log(`     attempt ${attempt}: it finished before the stop`); continue }
     await new Promise(r => setTimeout(r, 1500))
+    console.log(`     stopped ${tree.length} processes; card ${read(card).match(/^status:.*$/mu)?.[0]}; track still links the old folder: ${/\(job\/task\.md\)/u.test(read(d.root, "t/track.md"))}; old folder there: ${fs.existsSync(path.join(d.root, "t/job"))}`)
     const again = await start(d.root), r = (await ready(again, "task_archive", archive)).json
     done = true
     check(`#4224 stopped archive, no Git, ${row ? "with" : "without"} a row in the track card: the server was killed after the folder moved; the retry says ${r?.status} and warns about the outside link once`, r?.status === "already_archived" && named(r) === 1, [r?.status, r?.links?.not_rewritten?.slice(0, 3)])
