@@ -13,6 +13,30 @@ task_focus({ turn_end: { kind: "blocked", on: "<verified person from this desk o
 task_focus({ turn_end: { kind: "no_ready_work", checked: "<where you looked for ready work>" } })
 ```
 
+Before ending a waiting turn, record `on`, `expires` (the next check, with a timezone, within seven days) and `blocks`. `wake` is optional for recording the wait: omit it when no supported automation exists. Recording a wait does not schedule a check. A verified `ending.kind: "waiting"` still requires the registered wake described below; the independent `session_wait` record preserves declared intent even when that gate verdict is `unverified`.
+
+### Session wait contract for cleanup consumers
+
+The actual Claude `Stop` and Copilot `agentStop` producer above writes the existing local ledger at `<state>/ouroboros-skills/desk/turn-ends/<session-id>.jsonl`. `<state>` is an absolute `XDG_STATE_HOME`, or `HOME/.local/state` (the operating-system home when `HOME` is unset). Read only the file for the session being considered. No desk card, settings change, network request or live archive operation is needed to read it.
+
+Each judged turn now includes `session_wait`, independently of the gate's `ending` outcome:
+
+```json
+{"session":"00000000-0000-4000-8000-000000000001","host":"copilot","at":"2026-12-30T09:00:00.000Z","turn_ended_at":"2026-12-30T09:00:00.000Z","card":"work/check-release","session_wait":{"version":1,"state":"waiting","on":"release installation","next_check":"2026-12-30T10:00:00.000Z"}}
+```
+
+| `session_wait.state` | Meaning |
+| --- | --- |
+| `waiting` | The agent declared `on` and a next check. `next_check` is normalized to UTC. Keep the session, and show both. This is intent, not verified condition identity or a guaranteed wake. |
+| `clear` | This turn has no declared wait: a verified done/no-ready-work closure, a closed card or an explicit cleared focus. This removes the prior wait, not the history. All other cleanup/ownership/unfinished-work guards still apply. |
+| `unknown` | Desk could not establish the current intent; `why` says why. Keep the session or use another authoritative guard, never assume completion. |
+
+A new wait replaces the previous wait for this session only. A successful turn with no open/focused card writes a `clear` row even though it has no gate outcome (`ending` is absent), unless that turn explicitly declares another wait; do not filter these rows through the outcome-only `readEndings` reader. A completed task can still be waiting for its release. Paused turns without a dated wait record `unknown`. A malformed wait, unreadable/over-budget transcript or unverified non-wait closure does not clear an older wait. Excluded child, interrupted and non-turn-end hooks do not modify it.
+
+Read complete newline-terminated JSON records and validate the session identity. Select the greatest `turn_ended_at` (falling back to `at` on an older/diagnostic record), not simply the last appended line: background hooks can finish out of order. Conflicting states at the same time are unknown. Treat a missing/unreadable/untrusted file, a partial or malformed record, an unsupported version or a newest row without `session_wait` as unknown, not as `clear`. Preserve the existing ledger trust checks (real regular files, owner-only writes on POSIX). A due or overdue `next_check` is a reason to check again, **never** permission to clear or archive. A hook killed before it can append leaves no new receipt: compare this receipt with the host's latest completed turn before using `clear`. A running/newer/unmatched turn remains unknown.
+
+The producer regression in `turn_end_gate.test.js` runs the real stop entrypoint on disposable Copilot and Claude histories: no-automation wait, replacement, completion with cleared focus and an unchanged second session. Housesitter can implement this read contract without importing Desk's runtime or interpreting the agent's final prose. Headless checks and older Desk versions do not provide this contract; their missing projection stays unknown.
+
 The gate reads events in order, so an early tool result still counts for the card that produced it even in a long session. It checks its deadline as it reads, which on Windows leaves the last 300 ms of its 1.5 s for recording the outcome. There is no file-size cutoff. If a line exceeds 16 MiB, pending calls and evidence exceed their memory budget, or the transcript is broken or changes during the read, Desk records that it couldn't judge the ending. It never judges from a partial history.
 
 Copilot can finish with a `session.task_complete` summary instead of a final text reply. The gate checks either ending. A peer message or scheduled wake starts a fresh turn: the previous turn's closure cannot finish this one. The focused card survives Desk's appended startup notes and a same-directory resume that omits the session ID after a verified start. A milestone or a recovery schedule alone never closes a turn. An interrupted turn is left alone.

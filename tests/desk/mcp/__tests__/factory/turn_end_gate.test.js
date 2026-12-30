@@ -520,6 +520,8 @@ for (const host of ["copilot", "claude"]) {
     }
     await waiting(first, otherId)
     const other = await current(otherId)
+    const otherFile = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills", "desk", "turn-ends", `${otherId}.jsonl`)
+    const otherBytes = await fs.readFile(otherFile, "utf8")
     await waiting(first)
     assert.deepEqual(await current(ID), { version: 1, state: "waiting", on: first.on, next_check: next })
     await waiting(second)
@@ -531,6 +533,29 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await runHook(host, completed)).code, 0)
     assert.deepEqual(await current(ID), { version: 1, state: "clear" })
     assert.deepEqual(await current(otherId), other)
+    assert.equal(await fs.readFile(otherFile, "utf8"), otherBytes)
+  }))
+  test(`${host}: uncertain intent never clears a wait, and a completed card may still declare a release wait (#4358)`, () => scratch(async ctx => {
+    const declared = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    const close = turn_end => ["task_focus", { turn_end }, { ...focused(), turn_end }]
+    for (const [expires, reason] of [[future(-1), "past"], ["2026-09-26T10:00:00", "missing timezone"], ["not-a-time", "malformed"]]) {
+      const bad = { ...declared, expires }
+      await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, close(bad)], reply: "Check recorded." }))
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, "unknown", reason)
+    }
+    const offset = { ...declared, expires: "2026-09-26T12:01:00+02:00" }
+    await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, close(offset)], reply: "Check recorded." }))
+    assert.deepEqual((await ledger(ctx)).at(-1).session_wait, { version: 1, state: "waiting", on: "release", next_check: future(2) })
+    const closed = ["task_focus", FOCUS, focused("done")]
+    await checkTurnEnd(await fixture(ctx, host, {
+      steps: [closed],
+      reply: `Ending: waiting; on: release; expires: ${future(2)}; blocks: installation`,
+    }))
+    assert.equal((await ledger(ctx)).at(-1).session_wait.state, "waiting")
+    await checkTurnEnd(await fixture(ctx, host, { reply: "More soon." }))
+    assert.equal((await ledger(ctx)).at(-1).session_wait.state, "unknown")
+    await checkTurnEnd(await fixture(ctx, host, { steps: [closed], reply: "Installation checked; finished." }))
+    assert.equal((await ledger(ctx)).at(-1).session_wait.state, "clear")
   }))
 }
 // What the agent is shown beside its next prompt, from the command each host's manifest registers. DESK_AUTO_BOOT=0 leaves the session boot out of it,
@@ -1746,7 +1771,8 @@ for (const host of ["copilot", "claude"]) {
     const pauseOnlyHook = await runHook(host, t1PauseOnly)
     assert.deepEqual([pauseOnlyHook.code, pauseOnlyHook.stdout, pauseOnlyHook.stderr], [0, "", ""])
     assert.equal((await checkTurnEnd(t1PauseOnly)).status, "paused")
-    assert.deepEqual(await ledger(ctx), [])
+    assert.deepEqual((await ledger(ctx)).map(e => e.session_wait), [{ version: 1, state: "unknown", why: "paused_without_wait" }])
+    assert.deepEqual(readEndings(endingsDir(ctx.env)), [])
 
     // Turn 1b: explicit pause WITH a successful blocked closure records the blocked ending with no note.
     const t1Closed = await fixture(ctx, host, {

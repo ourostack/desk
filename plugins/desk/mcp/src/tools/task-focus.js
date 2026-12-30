@@ -36,13 +36,13 @@ export const PROGRESS_ENTRY_CHARS = 300
 const ACCEPTED = "pass `track` and `slug` to focus a task, `turn_end` to record a turn closure on the focused task, or `clear: true` alone to declare no task; `display_label` is optional only with a task"
 const TURN_END_REQUIRED = Object.freeze({
   done: ["shipped"],
-  waiting: ["on", "wake", "expires", "blocks"],
+  waiting: ["on", "expires", "blocks"],
   blocked: ["on", "resume"],
   no_ready_work: ["checked"],
 })
 const TURN_END_OPTIONAL = Object.freeze({
   done: ["fixes"],
-  waiting: ["condition"],
+  waiting: ["condition", "wake"],
 })
 
 function normalizeTurnEnd(raw) {

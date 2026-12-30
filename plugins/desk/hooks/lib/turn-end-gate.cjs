@@ -466,6 +466,20 @@ function claude(s, e, payload, eventTime) {
 }
 
 const SESSION_ID = /^(?!\.+$)[\w.-]{1,128}$/u;
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
+
+// Declared intent is not proof of a registered wake or a verified external condition.
+function sessionWait(ending, at) {
+  if (!ending) return { version: 1, state: "unknown", why: "no_turn_end_declaration" };
+  if (ending.kind === "blocked") return { version: 1, state: "unknown", why: "blocked_without_check" };
+  if (ending.kind !== "waiting") return { version: 1, state: "clear" };
+  const f = ending.fields;
+  const next = ISO_TIME.test(f.expires ?? "") ? Date.parse(f.expires) : NaN;
+  if (!f.on || !f.blocks || !Number.isFinite(next) || next <= at || next - at > MAX_WAIT_MS) {
+    return { version: 1, state: "unknown", why: "invalid_wait_declaration" };
+  }
+  return { version: 1, state: "waiting", on: f.on, next_check: new Date(next).toISOString() };
+}
 
 function ledgerDir(env) {
   const home = env.HOME || os.homedir();
@@ -619,7 +633,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
   // only when the transcript showed an open one.
   const cannotJudge = code => {
     const card = s.target && !CLOSED.has(s.status) ? s.target : null;
-    record(env, { session: id, host, at: new Date(now()).toISOString(), card, ...(card === null ? {} : { card_status: s.status }), ending: { kind: "unverified", why: `Desk could not judge this ending (${code})` } });
+    record(env, { session: id, host, at: new Date(now()).toISOString(), card, ...(card === null ? {} : { card_status: s.status }), session_wait: { version: 1, state: "unknown", why: code }, ending: { kind: "unverified", why: `Desk could not judge this ending (${code})` } });
     return { ...failure(code), ...(card === null ? {} : { card }) };
   };
   const home = host === "copilot" ? env.COPILOT_HOME || path.join(env.HOME || "", ".copilot") : path.join(env.CLAUDE_CONFIG_DIR || path.join(env.HOME || "", ".claude"), "projects");
@@ -637,11 +651,19 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
     if (diagnostic) return cannotJudge(diagnostic);
   } catch (error) { return cannotJudge(error instanceof TranscriptLimit ? "transcript_limit" : "transcript_unreadable"); }
   if (!s.envelope) return cannotJudge("foreign_session");
-  if (!s.human || s.interrupted || !s.target || CLOSED.has(s.status)) return { status: "no_open_job" };
+  if (!s.human || s.interrupted) return { status: "no_open_job" };
+  const at = now();
+  const entry = { session: id, host, at: new Date(at).toISOString(), turn_ended_at: new Date(until).toISOString(), card: s.target, card_status: s.status };
   const final = host === "claude" ? payload.last_assistant_message : s.final;
   if (!text(final)) return cannotJudge("final_reply_unavailable");
-  const at = now();
   const ending = s.turnEndAttempted ? s.turnEnd : endingOf(final);
+  entry.session_wait = s.turnEndAttempted && !ending
+    ? { version: 1, state: "unknown", why: "invalid_wait_declaration" }
+    : sessionWait(ending, at);
+  if (!s.target || CLOSED.has(s.status)) {
+    const res = record(env, { ...entry, session_wait: ending?.kind === "waiting" || s.turnEndAttempted ? entry.session_wait : { version: 1, state: "clear" } });
+    return res.ok ? { status: "no_open_job" } : { ...failure(res.code), ...(s.target ? { card: s.target } : {}) };
+  }
   let resolvedPeople = null;
   const people = () => (resolvedPeople ??= resolveAuthoritativePeople({ cwd: payload.cwd, env }));
   // Only what was produced, observed, or registered under the card now focused counts: another card's output, or output before any focus, is not this job's proof.
@@ -652,10 +674,10 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
     people: ending?.kind === "blocked" ? people() : [],
   };
   const verdict = judge(ending, evidence, at, true);
+  if (!verdict.ok && entry.session_wait.state === "clear") entry.session_wait = { version: 1, state: "unknown", why: "unverified_turn_end" };
   if (!verdict.ok && ending?.kind === "waiting" && s.unsupported.size) verdict.why += `; ${[...s.unsupported].join(", ")} registered something this gate cannot confirm (only save_session_automation is supported), so it counts as unverified`;
   if (!verdict.ok && ending?.kind === "waiting" && s.unrecognizedCondition && hasOwn(ending.fields, "condition")) verdict.why += "; a shell command here mentioned gh pr, gh run, gh issue or gh ouro-pr but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
   if (!verdict.ok && ending?.kind === "done" && s.unrecognized) verdict.why += "; a shell command here mentioned gh pr create, gh ouro-pr or git commit but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
-  const entry = { session: id, host, at: new Date(at).toISOString(), card: s.target, card_status: s.status };
   if (verdict.ok) {
     const res = record(env, { ...entry, ending: verdict.record });
     return res.ok ? { status: "complete" } : { ...failure(res.code), card: s.target };
@@ -665,7 +687,10 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
       && s.priorBlockedClosure.card === s.target
       && PAUSABLE_STATUSES.has(s.status)
       && judge(s.priorBlockedClosure.ending, { ...evidence, people: people() }, at, true).ok);
-  if (paused) return { status: "paused" };
+  if (paused) {
+    const res = record(env, { ...entry, session_wait: entry.session_wait.state === "waiting" ? entry.session_wait : { version: 1, state: "unknown", why: "paused_without_wait" } });
+    return res.ok ? { status: "paused" } : { ...failure(res.code), card: s.target };
+  }
   const res = record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } });
   return { status: "unverified", ...(res.ok ? {} : { diagnostic: res.code }), note:
     `Record where your open card stands, unless the new message settles it. Your last turn ended with ${s.target} open: ${verdict.why}. Answer the new message first. Then carry on with the card's ready work, or call task_focus with a turn_end object ("done", "waiting", "blocked" or "no_ready_work"). Keep this note out of your reply.` };
