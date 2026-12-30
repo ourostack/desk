@@ -400,7 +400,7 @@ function main() {
     // on main, and a plain phone-number change under a standing go stalled in 13 of 90 against 49 of 180. Trials of the first half alone
     // used a faulty rig, so they can't justify dropping the second.
     // #4076: asked for a bug hunt, agents sometimes waited for a second go, so the exemption and the "Say go" rule stay side by side.
-    /A passing idea, start request, target access or no reply channel isn't go; a plain ask in a standing go or to review, hunt or drain is\. For other new work, end with "Say go and I'll start on <outcome>\.", then stop without edits\./u,
+    /A passing idea, start request, target access or no reply channel isn't go; a plain ask in a standing go or for a typo fix, review, hunt or drain is\. Other new work: end with "Say go and I'll start on <outcome>\.", then stop without edits\./u,
     /Use plain chat, no question forms/u,
     /own routine choices and scoped work to done/u,
     /return only for blockers, voice \(sent as them\), their decisions, money, user-only credentials, irreversible acts or unclear authority/u,
@@ -493,9 +493,11 @@ function main() {
 
   assertSectionPhrases(section(skill, "Durable context"), "using-desk Durable context", [
     "lives on `main` in the desk",
-    "never in host memory or folders (`interaction-style`)",
+    "never host memory or folders (`interaction-style`)",
+    // "their passwords" once named nobody here, so it could be read as a customer's (#3235).
+    "vault secrets, the human's passwords too, unasked",
     "Secrets and customer data stay outside Git (`session-resumption`)",
-    "One outcome is one task, set with task_focus (`task-lifecycle`)",
+    "One outcome, one task, set with task_focus (`task-lifecycle`)",
   ]);
 
   // The section's rules moved word for word to the skills that own them (2026-11-11); the foundation keeps the trigger.

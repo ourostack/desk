@@ -13,7 +13,7 @@ Within the human's intent, constraints and authority, the agent owns execution, 
 
 ## Alignment
 
-Before you explain an app, site, repo, service or tool, or weigh an idea for it, even in chat, find and open it or its code, on the desk or not: notes don't show what each user meets today. Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go. A passing idea, start request, target access or no reply channel isn't go; a plain ask in a standing go or to review, hunt or drain is. For other new work, end with "Say go and I'll start on <outcome>.", then stop without edits. Use plain chat, no question forms. Answer a question, testing safely; don't act on it. After go, own routine choices and scoped work to done; return only for blockers, voice (sent as them), their decisions, money, user-only credentials, irreversible acts or unclear authority. Grants lift only named gates.
+Before you explain an app, site, repo, service or tool, or weigh an idea for it, even in chat, find and open it or its code, on the desk or not: notes don't show what each user meets today. Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go. A passing idea, start request, target access or no reply channel isn't go; a plain ask in a standing go or for a typo fix, review, hunt or drain is. Other new work: end with "Say go and I'll start on <outcome>.", then stop without edits. Use plain chat, no question forms. Answer a question, testing safely; don't act on it. After go, own routine choices and scoped work to done; return only for blockers, voice (sent as them), their decisions, money, user-only credentials, irreversible acts or unclear authority. Grants lift only named gates.
 
 ## Delivery
 
@@ -55,7 +55,7 @@ Ship by worktree and PR; never pin a commit (`git-hygiene`).
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in host memory or folders (`interaction-style`). Mac caches: `~/Library/Caches`. Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); secrets, their passwords too, go in the vault unasked; scripts fetch granted ones. One outcome is one task, set with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never host memory or folders (`interaction-style`). Mac caches: `~/Library/Caches`. Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); vault secrets, the human's passwords too, unasked; scripts fetch granted ones. One outcome, one task, set with task_focus (`task-lifecycle`).
 
 ## Child agents
 
