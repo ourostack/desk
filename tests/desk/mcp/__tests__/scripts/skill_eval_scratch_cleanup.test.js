@@ -365,13 +365,17 @@ test("a removal refused after its record has gone is tried again", { skip: proce
   t.after(() => removeTreeSync(root))
   const directory = deadScratch(root, "refused", false)
   const { rmdirSync } = fs
-  let refused = 0
-  t.mock.method(fs, "rmdirSync", (...args) => {
-    if (refused++ === 0) throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "rmdir" })
-    return rmdirSync(...args)
+  let left = null
+  // Node 22's rmSync calls fs.rmdirSync too, so refuse only the folder the record has left.
+  t.mock.method(fs, "rmdirSync", (target, ...rest) => {
+    if (left === null && String(target) === `${directory}.removing`) {
+      left = fs.readdirSync(target)
+      throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "rmdir" })
+    }
+    return rmdirSync(target, ...rest)
   })
   suiteScratch(directory).removeSuite()
-  assert.ok(refused > 0)
+  assert.deepEqual(left, [])
   assert.deepEqual(fs.readdirSync(root), [])
 })
 
