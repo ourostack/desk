@@ -5,7 +5,7 @@ import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { deflateSync } from "node:zlib"
@@ -969,9 +969,13 @@ test("fastGitAnswer defers index, tree, hash-object, diff, and untracked edge ca
       removeTreeSync(realCard)
       run(root, ["checkout", "-q", "--", "t/card"])
 
+      // A Mac's disk usually takes TASK.md for task.md, so only a disk that tells them apart gets a second, untracked file here.
+      const oneFile = existsSync(path.join(root, "t/card/TASK.md"))
       put(path.join(root, "t/card/TASK.md"), "upper\n")
-      assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/card"]), null)
+      const others = ["ls-files", "--others", "-z", "--", "t/card"]
+      assert.equal(fastGitAnswer(root, others), oneFile ? run(root, others) : null)
       rmSync(path.join(root, "t/card/TASK.md"))
+      if (oneFile) run(root, ["checkout", "-q", "--", "t/card/task.md"])
 
       const fifo = path.join(root, "t/card/pipe")
       if (spawnSync("mkfifo", [fifo]).status === 0) {
