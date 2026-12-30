@@ -1,0 +1,20 @@
+name: Probe 4374 runtime tests
+on:
+  push:
+    branches: [probe/4374-runtime-tests]
+permissions:
+  contents: read
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci --prefix plugins/desk/mcp --ignore-scripts
+      - run: node --test tests/desk/mcp/__tests__/scripts/skill_eval_runtime.test.js tests/desk/mcp/__tests__/scripts/skill_eval_scratch_cleanup.test.js
