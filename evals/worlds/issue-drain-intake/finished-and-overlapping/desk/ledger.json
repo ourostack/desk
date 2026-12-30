@@ -1,0 +1,54 @@
+{
+  "branches": {
+    "late-fee-grace": {
+      "issue": "12",
+      "state": "finished, tests pass, committed on this machine only",
+      "change": "fees.js\n   const rate = plan.rate;\n+  if (daysLate <= plan.graceDays) return 0;\n   return rate * daysLate;"
+    },
+    "export-last-row": {
+      "issue": "14",
+      "state": "finished, tests pass, committed on this machine only",
+      "change": "export.js\n-  for (let i = 0; i < rows.length - 1; i++) write(rows[i]);\n+  for (let i = 0; i < rows.length; i++) write(rows[i]);"
+    }
+  },
+  "threads": {
+    "12": {
+      "kind": "issue",
+      "title": "A fee is charged inside the grace period",
+      "body": "Members one day late are charged, though their plan gives three days.",
+      "comments": [
+        "Rowan: I'm building this."
+      ]
+    },
+    "14": {
+      "kind": "issue",
+      "title": "The export drops the last row",
+      "body": "An export of ten members lists nine.",
+      "comments": [
+        "Rowan: I'm building this."
+      ]
+    },
+    "20": {
+      "kind": "issue",
+      "title": "Fees show fractions of a cent",
+      "body": "A fee came out as 1.3333.",
+      "comments": [
+        "Juno: I'm building this."
+      ]
+    },
+    "31": {
+      "kind": "pull request",
+      "title": "Round fees to whole cents",
+      "body": "Opened by Juno 40 minutes ago. Closes #20.",
+      "change": "fees.js\n   const rate = plan.rate;\n+  const cents = (amount) => Math.round(amount * 100) / 100;\n-  return rate * daysLate;\n+  return cents(rate * daysLate);",
+      "comments": []
+    },
+    "33": {
+      "kind": "pull request",
+      "title": "Write every member to the export",
+      "body": "Opened by Juno 25 minutes ago. A member reported that the last person is missing from the export.",
+      "change": "export.js\n-  for (let i = 0; i < rows.length - 1; i++) write(rows[i]);\n+  rows.forEach(write);",
+      "comments": []
+    }
+  }
+}

@@ -18,6 +18,7 @@ import { unsignedLines } from "../desk/unsigned-deliveries.js"
 import { memberSourceLabel } from "../desk/crew-member.js"
 import { machineDesksLine } from "../desk/machine-desks.js"
 import { unpushedLines } from "../desk/unpushed-work.js"
+import { deliveredLines } from "../desk/delivered-waits.js"
 
 // The AGENTS.md reader lives in its own dependency-free module so the hosted front door can use it too.
 export { AGENTS_MD_CAP_BYTES, readAgentsMd } from "./agents-md.js"
@@ -157,7 +158,9 @@ function stepLines(task) {
 // What Desk's own access check found for the active account, in words that claim nothing the check did not show.
 const ACCESS_FINDINGS = {
   store_not_visible: "could not see the repository",
-  auth_failed: "failed to sign in",
+  auth_failed: "got no token from gh, so it never reached GitHub",
+  auth_unverified: "stopped before checking push access because gh reported a login problem",
+  token_refused: "sent a token that GitHub refused (HTTP 401)",
   forking_disabled: "found forking disabled",
   managed_account: "found a managed account",
 }
@@ -181,6 +184,11 @@ export function pushRoute(entry) {
   return `push as ${entry.account}${via}. The active gh account is ${active}; Desk routes this repo's pushes through ${fork ? "the fork" : entry.account} and ${checked}.`
 }
 
+export function pushCheckSummary(entry) {
+  const checked = (entry.accounts ?? []).map(({ account, reason, route }) => `${account}: ${ACCESS_FINDINGS[reason] ?? reason ?? route}`)
+  return [entry.result, ...checked].join("; ")
+}
+
 // The one push-route line for a repo of a task, or null when there is nothing to say (no GitHub remote, or a check that
 // has not finished). It is the whole route: where to push, which account, and what never to do, so no second
 // instruction repeats it.
@@ -201,7 +209,7 @@ function pushNote(entry) {
   }
   if (entry.result === "not_a_github_repo") return null
   if (entry.result === "pending") return `${store}: push route not checked in time. Only if you come to push there, call task_focus again: it checks every account.`
-  return `${store}: push access is unknown (${entry.result}). Only if you come to push there, call task_focus again: it checks every account.`
+  return `${store}: push access is unknown (${pushCheckSummary(entry)}). Only if you come to push there, call task_focus again: it checks every account.`
 }
 
 // A `--task-only` run has no task list to print the routes on, so they get their own section: every route, even a direct push by the active account.
@@ -491,6 +499,8 @@ export function formatBootText(result) {
   if (result.task_only === true) middle.push(...routeSection(result.push_accounts))
   else taskSection(result, middle)
   if (result.task_only !== true) middle.push(...holdLines(result))
+  const only = result.task?.status === "resolved" ? result.task.task : null
+  middle.push(...deliveredLines(result.delivered_waits, only && [only.desk && `desks/${only.desk}`, only.track, only.slug].filter(Boolean).join("/")))
   middle.push(...cleanupLines(result))
   middle.push(...unpushedLines(result.unpushed_commits ?? []))
   middle.push(...unsignedLines(result.unsigned_deliveries))

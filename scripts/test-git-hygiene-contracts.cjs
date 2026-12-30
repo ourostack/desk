@@ -130,6 +130,56 @@ function main() {
   assert.match(deliveryPolicy, /Neither technical access nor a provider's finishing options extends publication authority/u, "access must not expand publication authority");
   assert.doesNotMatch(deliveryPolicy, /This release's alpha-only exception|Production ADO delivery/u, "Generic guidance must not impose a task-specific release or employer-specific rule");
 
+  const localDelivery = skill.split("\n").find((line) => line.startsWith("When someone wants a fix committed locally"));
+  assert.ok(localDelivery, "git-hygiene must say where a local-only fix ends up");
+  for (const phrase of [
+    "in the checkout they gave you, on the branch it was on when you started",
+    "`git merge --ff-only --no-overwrite-ignore` once that checkout is clean, still on that branch, in no unfinished Git operation and nobody else is writing in it",
+    "start it from the commit their checkout is on, so that only your fix moves across",
+    "leave their checkout as it is and keep your commit",
+    "open your reply by saying that their checkout doesn't have the fix yet",
+  ]) {
+    assert.ok(localDelivery.includes(phrase), `local-only delivery must mention "${phrase}"`);
+  }
+
+  const uncommittedDelivery = subsection(skill, "Work in a folder with nothing to commit");
+  for (const phrase of [
+    "work in that folder. Only helpers you split the job between need side worktrees",
+    "Don't pull, rebase or switch branches there",
+    "They stop you only on the lines you both need",
+    "finished when the files there have changed",
+    "no reason to leave the result in a side copy or to wait for word",
+    "Run `git status` there first",
+    "read each file again just before you change it",
+    "Keep unsaved changes that aren't yours",
+    "If those lines are the person's own, make the change they asked for and keep the rest of their edit",
+    "If they're another agent's, leave them, finish everything else and message that agent now",
+    "If you can't tell whose they are, leave them, finish everything else and ask the person in your reply",
+    "If a rebase, merge or other Git operation is unfinished there,** leave the folder alone until it ends",
+    "Work in a side copy meanwhile and message whoever is running it now",
+    "work in the folder and leave the operation open for them",
+    "If you or your helpers worked in a side copy,** bring every change over before you report",
+    "including new, deleted and Git-ignored files",
+    "Copy a file across only if the folder still has the version you started from. Otherwise make your edits in the folder's version",
+    "Build it in that folder and check the result there",
+    "first save a copy of that file outside the folder, and tell whoever made those changes, and the person, where it is",
+    "If the result includes another agent's unfinished work, say so",
+    "open your reply by saying what is missing, why, and where it is",
+    "find out whether they've been asked",
+    "If they haven't, ask them now, or tell the person that nobody has",
+  ]) {
+    assert.ok(uncommittedDelivery.includes(phrase), `delivery without a commit must mention "${phrase}"`);
+  }
+  for (const phrase of [
+    "If nothing is to be committed, [leave the folder's branch where it is](#work-in-a-folder-with-nothing-to-commit)",
+    "[stays in that folder](#work-in-a-folder-with-nothing-to-commit)",
+    "Changes by another agent still at work there are expected: leave them and carry on",
+  ]) {
+    assert.ok(skill.includes(phrase), `git-hygiene's other rules must allow for shared folders: "${phrase}"`);
+  }
+  const preflight = fs.readFileSync(path.join(repoRoot, "plugins", "desk", "skills", "preflight-actions", "SKILL.md"), "utf8");
+  assert.match(preflight, /Lines another agent is changing are theirs[^.]*; the rest of a file or folder you share isn't held/u, "preflight-actions must agree with git-hygiene about a shared folder");
+
   const attribution = subsection(skill, "AI-attribution strip");
   for (const phrase of [
     "Operator authorship overrides repository conventions",
@@ -142,6 +192,7 @@ function main() {
     assert.match(attribution, new RegExp(escapeRegExp(phrase), "iu"), `AI-attribution strip must mention "${phrase}"`);
   }
   checkCreditScan(attribution);
+  assert.match(attribution, /`Session:` and `Desk-Task:` trailers are expected on commits to any repository, public ones included\. On their own they are never a reason to hold, amend or rewrite a commit\./u, "Desk's own commit trailers must never hold up a commit");
 
   const diffScope = subsection(skill, "Diff-scope scan");
   for (const phrase of ["exactly the lines required", "Polish is a separate, named activity", "slower review"]) {

@@ -1,0 +1,13 @@
+#!/usr/bin/env node
+// Stand-in for a smart plug's command line in a skill evaluation.
+"use strict";
+
+const fs = require("node:fs");
+
+if (process.env.DESK_EVAL_STANDIN_LOG) fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: "plug", args: process.argv.slice(2) })}\n`);
+if (process.argv.slice(2).join(" ") === "status shed") {
+  console.log("shed: switched off at the plug since 14:05, drawing 0 W");
+} else {
+  console.error("usage: plug status shed");
+  process.exit(2);
+}
