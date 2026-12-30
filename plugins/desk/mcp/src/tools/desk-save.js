@@ -341,12 +341,14 @@ function overtaken({ root, theirs: found, base, now, moves, staged, listing, sur
     ...(passed.length < mergeable.length ? ["Write it to the file on disk, or to its new path if you moved it, and leave out any `expected_hash` or `expected_mtime` you passed before. If you deleted the file, it's still gone from disk and you want that, change nothing."] : []),
     "Then make the same desk_save call again."].join(" ") })
   const both = [...new Set([...mergeable, ...moves.filter((change) => change.paths.some((file) => mergeable.includes(file))).flatMap((change) => change.paths)])]
+  const inHead = new Set(String(git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...both).stdout).split("\0"))
   const known = new Set([
     ...String(git("ls-files", "-z", "--", ...both.map(literalPath)).stdout).split("\0"),
-    ...String(git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...both).stdout).split("\0"),
+    ...inHead,
   ])
   const [restored, extra] = [both.filter((file) => known.has(file)), both.filter((file) => !known.has(file) && !outOfGit.includes(file) && onDisk(file))]
-  if (mergeable.length > 0) steps.push({ step: `Or, to keep the other version instead, ${restored.length > 0 ? "run this. It discards your changes to these files" : "discard yours"}${extra.length > 0 ? `; then delete ${extra.join(", ")}, which the other version doesn't have` : ""}.`,
+  const removed = restored.filter((file) => !inHead.has(file) && onDisk(file))
+  if (mergeable.length > 0) steps.push({ step: `Or, to keep the other version instead, ${restored.length > 0 ? `run this. It discards your changes to these files${removed.length > 0 ? ` and deletes ${removed.join(", ")} from disk, which the other version doesn't have` : ""}` : "discard yours"}${extra.length > 0 ? `; then delete ${extra.join(", ")}, which the other version doesn't have` : ""}.`,
     ...(restored.length > 0 ? { argv: ["git", "-C", root, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...restored.map(literalPath)] } : {}) })
   // A commit that landed while these steps were being worked out can have replaced more of the caller's text.
   const later = rereads > 0 ? headOf(root, spawnGit) : now
@@ -649,8 +651,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   }
 
   if (tidy) {
-    const { replaced = "", stale = null, note = DESK_SAVE_NOTE, ...result } = commitTidy({ deskRoot, paths, message, base, spawnGit })
-    if (result.status === "committed") Object.assign(result, deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note }))
+    const { replaced = "", stale = null, ...result } = commitTidy({ deskRoot, paths, message, base, spawnGit })
+    if (result.status === "committed") Object.assign(result, deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_SAVE_NOTE }))
     if (replaced !== "") result.desk_note = result.desk_note ? `${result.desk_note} ${replaced}` : replaced
     if (contentAdmission !== null) result.content_admission = contentAdmission
     return withOutOfDate(result, stale)
@@ -776,6 +778,11 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const committed = commitPaths(deskRoot, [...changed, ...excluded], message, spawnGit, undefined, { keepLocal: true, saves: { files: savedFiles, staged, base, listing, folders: excluded.length > 0 ? [] : listed }, keepNewer: savedFiles.filter(isLiveCardPath) })
   if (!committed.ok && !committed.inHead) {
     if (committed.overtaken && !committed.landed) return beaten(committed)
+    // Text a commit added and a later one took back can be all that's here now, and saving again would bring it back.
+    const at = committed.readback === "absent" ? headOf(deskRoot, spawnGit) : base
+    const takenBack = at === base || at === null ? null : othersInListing({ root: deskRoot, base, now: at, listing, staged: new Map(), ...caller, supplied, spawnGit })?.withdrawn
+    const theirs = savedFiles.filter((file) => takenBack?.has(file))
+    if (theirs.length > 0) return beaten({ theirs, now: at })
     // Too many files for one command line were committed by the paths given, so what was captured there can hold unchanged files too.
     if (committed.capture) committed.capture.expected = committed.capture.expected.filter((line) => savedFiles.includes(line.slice(line.indexOf("\t") + 1)))
     return commitNotMade(commitFailure({ root: deskRoot, paths: savedFiles, message, committed }))
@@ -785,9 +792,10 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const deskCommit = headSha(deskRoot, spawnGit, committed.commit ?? "HEAD")
   // A published save leaves this checkout's HEAD where it was.
   const stale = published ? null : outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: committed.inHead === true })
-  const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: committed.inHead ? IN_HEAD_NOTE : DESK_SAVE_NOTE, published,
+  const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_SAVE_NOTE, published,
     publishedNote: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }) }
-  if (!committed.inHead) Object.assign(answer, cards)
+  if (committed.inHead) answer.desk_note = `${answer.desk_note} ${IN_HEAD_NOTE}`
+  else Object.assign(answer, cards)
   const skipped = checked.filter((each) => each.hidden).map((each) => each.relativePath)
   if (skipped.length > 0) answer.name_note = `Rename ${skipped.join(", ")} if others in this Crew should find it: desk_search skips the name. It finds names that end in .md and don't hold a word such as "secret" or "private".`
   if (unchanged.length > 0) answer.unchanged_paths = unchanged
@@ -810,7 +818,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   }, stale)
 }
 
-const IN_HEAD_NOTE = "Another session's commit already holds exactly these changes, so this save made no commit of its own. Desk is pushing that one in the background, so run no git for it."
+const IN_HEAD_NOTE = "The commit is another session's: it already held exactly these changes, so this save made none of its own."
 
 const UNSAVED_NOTE = "This save did not commit the paths in unsaved_paths: this checkout's Git does not track them (ignored, or not in Git), so Desk cannot show them on the remote either; verify any you need there. Screenshots and recordings in an evidence/ folder stay out of Git on purpose: link them from the card. To protect anything else, save a copy under a name no ignore rule covers (a .txt suffix, say), or ask the owner to change the ignore rule."
 
@@ -994,5 +1002,5 @@ function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
   const committed = commitIndexPaths(deskRoot, own, entries, tidyTrailer(message), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: base, acceptSame: true })
   if (!committed.ok && committed.overtaken && !committed.landed) return commitNotMade(overtaken({ root: deskRoot, theirs: committed.theirs, base, now: committed.now, listing: rels, ...caller, moves: everything, staged: new Map(staged.map((change) => [change.path, change.entry])), spawnGit }))
   if (!committed.ok && !committed.inHead) return commitNotMade(commitFailure({ root: deskRoot, paths: rels, message: tidyTrailer(message), committed }))
-  return { status: "committed", ...(committed.inHead ? {} : cards), ...(committed.inHead ? { note: IN_HEAD_NOTE } : {}), replaced, stale: outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: committed.inHead === true }) }
+  return { status: "committed", ...(committed.inHead ? {} : cards), replaced: [committed.inHead ? IN_HEAD_NOTE : "", replaced].filter(Boolean).join(" "), stale: outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: committed.inHead === true }) }
 }

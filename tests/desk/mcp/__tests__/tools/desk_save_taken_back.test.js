@@ -11,7 +11,7 @@ const inHead = (root, file) => git(root, ["ls-tree", "--name-only", "HEAD", file
 
 // Follows the steps an answer gives, up to the one that writes the caller's text again.
 function follow(root, answer) {
-  const steps = [...stepsOf(answer), ...(answer.out_of_date?.steps ?? [])]
+  const steps = [...(answer.commit?.route_around?.overtaken ? stepsOf(answer) : []), ...(answer.out_of_date?.steps ?? [])]
   const end = steps.findIndex(({ step }) => /^To save yours as well|^Or, to keep/u.test(step))
   for (const step of end < 0 ? steps : steps.slice(0, end)) runStep(root, step)
 }
@@ -36,12 +36,33 @@ test("text another session committed over yours and then took back is never save
         assert.match(JSON.stringify(answer), /it's gone from disk/u, said)
       }
       follow(root, answer)
-      await save(root, { paths: ["notes"] })
+      const next = await save(root, { paths: ["notes"] })
+      said += `\nthen ${JSON.stringify(next)}`
       assert.notEqual(inHead(root, "notes/a.md"), THEIRS, said)
       assert.equal(inHead(root, "notes/b.md"), THEIRS, said)
     },
   })
   assert.ok(told > 0)
+})
+
+test("every file whose text was taken back is named, and one staged differently keeps its staged version", async () => {
+  const root = await deskHolding({ ...TWO_FILES, "notes/c.md": "base\n" })
+  write(root, { "notes/a.md": OURS, "notes/b.md": OURS })
+  const { answer } = await saveWhile(3, () => {
+    write(root, { "notes/a.md": THEIRS, "notes/b.md": THEIRS })
+    assert.ok(commitHere(root, ["add", "notes"]))
+    landElsewhere(root, { "notes/a.md": "base\n", "notes/b.md": "base\n", "notes/c.md": THEIRS })
+    write(root, { "notes/a.md": "staged only\n" })
+    git(root, ["add", "notes/a.md"])
+    write(root, { "notes/a.md": THEIRS })
+  }, () => save(root, { paths: ["notes"] }))
+  const said = JSON.stringify(answer)
+  const step = stepsOf(answer).find((one) => /took back or replaced/u.test(one.step))
+  assert.match(step?.step ?? said, /^notes\/a\.md, notes\/b\.md on disk hold text/u)
+  runStep(root, step)
+  assert.equal(await onDisk(root, "notes/a.md"), "base\n", said)
+  assert.equal(await onDisk(root, "notes/b.md"), "base\n", said)
+  assert.equal(git(root, ["show", ":notes/a.md"]), "staged only", said)
 })
 
 test("text of your own that another commit also added and took back can still be saved", async () => {
@@ -61,21 +82,21 @@ test("text of your own that another commit also added and took back can still be
 })
 
 for (const [name, tidy] of [["a save", false], ["a tidy", true]]) {
-  test(`${name} never asks for an edited file to be deleted because another session took it out of Git`, () => sweep({
+  test(`${name} never costs you a file you took out of Git when another session commits that and changes another file`, () => sweep({
     prepare: async () => {
-      const root = await deskHolding(TWO_FILES)
-      write(root, { "notes/a.md": OURS })
+      const root = await deskHolding({ ".gitignore": "", "notes/b.md": "base\n", "notes/k.txt": "only here\n" })
+      write(root, { ".gitignore": "notes/k.txt\n" })
+      assert.ok(commitHere(root, ["add", ".gitignore"]))
+      git(root, ["rm", "-q", "--cached", "notes/k.txt"])
+      write(root, { "notes/b.md": OURS })
       return root
     },
-    act: (root) => commitHere(root, ["rm", "-q", "-f", "--cached", "notes/a.md"]),
-    input: { paths: ["notes/a.md"], tidy },
+    act: (root) => commitHere(root) && landElsewhere(root, { "notes/b.md": THEIRS }),
+    input: { paths: ["notes/k.txt", "notes/b.md"], tidy },
     check: async (root, answer, said) => {
-      assert.doesNotMatch(JSON.stringify(answer), /delete notes\/a\.md|discard yours|write it again|now holds|no longer has that file/u, said)
-      assert.match(JSON.stringify(answer), /notes\/a\.md/u, said)
-      for (const step of stepsOf(answer)) runStep(root, step)
-      assert.equal(await onDisk(root, "notes/a.md"), OURS, said)
-      if (inHead(root, "notes/a.md") === null) await save(root, { paths: ["notes/a.md"], tidy })
-      assert.equal(inHead(root, "notes/a.md"), OURS, said)
+      assert.doesNotMatch(JSON.stringify(answer), /delete[^.]*notes\/k\.txt|write it again|no longer has that file/u, said)
+      if (answer.commit?.route_around?.overtaken) for (const step of stepsOf(answer)) runStep(root, step)
+      assert.equal(await onDisk(root, "notes/k.txt"), "only here\n", said)
     },
   }))
 
@@ -111,7 +132,7 @@ for (const [where, folder] of [["a desk", ""], ["a desk inside a bigger reposito
       input: { paths: ["notes/a.md", "old/a.md"], tidy: true },
       check: (root, answer, said) => {
         assert.doesNotMatch(JSON.stringify(answer), /nothing to commit: HEAD already/u, said)
-        if (/made no commit of its own/u.test(answer.desk_note ?? "")) {
+        if (/made none of its own/u.test(answer.desk_note ?? "")) {
           told += 1
           assert.equal(answer.status, "committed", said)
         }
