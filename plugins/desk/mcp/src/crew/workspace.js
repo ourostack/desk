@@ -124,35 +124,16 @@ function gitIn(cwd, spawnGit) {
   return run
 }
 
+// Why moving the clone from `from` to `to` must not go ahead, or null: Git replaces an ignored file without a word.
 function checkoutProblem(git, from, to) {
   const lost = git.checkoutLoss(from, to)
   if (lost === null) return "could not check which files the checkout would replace"
-  return lost.length ? `move these files out of the way, then run the same command again: ${lost.join(", ")}` : null
+  return lost.length ? `move these files elsewhere first, because Git has no copy of them and updating this clone would replace them: ${lost.join(", ")}` : null
 }
 
 function protectCheckout(git, from, to, stage) {
   const problem = checkoutProblem(git, from, to)
   if (problem !== null) throw new Failed(stage, problem)
-}
-
-function saveCheckoutCommit(git, problem) {
-  const head = git(["rev-parse", "HEAD"])
-  if (!head.ok) {
-    const error = new Failed("reset", `${problem}; Git did not resolve HEAD, so the local commit remains there`)
-    error.keepHead = true
-    throw error
-  }
-  const commit = head.stdout
-  const branch = `crew/saved-${commit}`
-  if (git(["rev-parse", "--verify", `refs/heads/${branch}`]).stdout !== commit) {
-    const saved = git(["branch", branch, commit])
-    if (!saved.ok) {
-      const error = new Failed("reset", `${problem}; Git refused to create ${branch}, so the local commit remains at HEAD (${firstLine(saved.stderr) || "git branch failed"})`)
-      error.keepHead = true
-      throw error
-    }
-  }
-  throw new Failed("reset", `${problem}; the local commit is saved on ${branch}`)
 }
 
 // `owner/name` of a GitHub remote, in any spelling people use (https, scp-style, an SSH host alias such as github-emu), or null.
@@ -664,11 +645,11 @@ function remoteBranch(git, name) {
   return seen.stdout.split(/\s/u)[0]
 }
 
-// A branch name `prefix<stamp>` that no local or origin branch has yet, counting the stamp up from `stamp`.
+// A branch name `prefix<stamp>` that no branch on origin has yet, counting the stamp up from `stamp`.
 function freeBranch(git, prefix, stamp) {
   for (let next = stamp; ; next += 1) {
     const name = `${prefix}${next.toString(36)}`
-    if (!git(["show-ref", "--verify", "--quiet", `refs/heads/${name}`]).ok && remoteBranch(git, name) === "") return name
+    if (remoteBranch(git, name) === "") return name
   }
 }
 
@@ -708,8 +689,7 @@ async function landByPush({ git, base, write, message, created }) {
     for (let attempt = 1; attempt <= PUSH_TRIES; attempt += 1) {
       if (attempt > 1) {
         fetchBase(git, base)
-        const problem = checkoutProblem(git, "HEAD", `origin/${base}`)
-        if (problem !== null) saveCheckoutCommit(git, problem)
+        protectCheckout(git, "HEAD", `origin/${base}`, "reset")
         git.must(["reset", "--quiet", "--hard", `origin/${base}`], "reset")
       }
       paths = write()
@@ -720,7 +700,7 @@ async function landByPush({ git, base, write, message, created }) {
     }
     throw new Failed("push", `the push was refused: ${firstLine(pushed.stderr)}`)
   } catch (error) {
-    if (!error?.keepHead) restore(git, base, start, paths, created)
+    restore(git, base, start, paths, created)
     throw error
   }
 }
@@ -753,9 +733,9 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
   let paths = []
   let pushed = false
   const unpush = () => git(["push", "--quiet", git.remote, "--delete", name], { network: true })
-  const back = (keep = false) => {
+  const back = () => {
     git.must(["switch", "--quiet", base], "branch")
-    if (!keep) git(["branch", "-D", name])
+    git(["branch", "-D", name])
   }
   // The pull request has nothing left to do: close it and its branch.
   const abandon = async (why) => {
@@ -770,8 +750,7 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
   // whatever was pushed onto it before. False when the default branch already has the change: the pull request closes.
   const rebuild = async () => {
     fetchBase(git, base)
-    const problem = checkoutProblem(git, "HEAD", `origin/${base}`)
-    if (problem !== null) saveCheckoutCommit(git, problem)
+    protectCheckout(git, "HEAD", `origin/${base}`, "reset")
     git.must(["reset", "--quiet", "--hard", `origin/${base}`], "reset")
     let rebuilt
     try {
@@ -840,7 +819,7 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
       } else if (state.mergeable === "UNKNOWN") await wait(2000)
       else break
     }
-    back(state.state === "MERGED")
+    back()
     if (state.state !== "MERGED") {
       result.branch = name
       return { open: state.mergeStateStatus ?? "unknown", refusal }
@@ -849,14 +828,12 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
     const commit = state.mergeCommit?.oid ?? null
     // GitHub merged it: a fetch that fails now leaves the change in effect, unconfirmed by this clone.
     const fetched = git(["fetch", "--quiet", git.remote, `+refs/heads/${base}:refs/remotes/origin/${base}`], { network: true })
-    if (!fetched.ok) return { commit, unfetched: firstLine(fetched.stderr), savedBranch: name }
+    if (!fetched.ok) return { commit, unfetched: firstLine(fetched.stderr) }
     const problem = checkoutProblem(git, "HEAD", `origin/${base}`)
-    if (problem !== null) return { commit, checkoutBlocked: problem, savedBranch: name }
+    if (problem !== null) return { commit, checkoutBlocked: problem }
     git.must(["merge", "--quiet", "--ff-only", `origin/${base}`], "fetch")
-    git(["branch", "-D", name])
     return { commit: commit ?? git(["rev-parse", "HEAD"]).stdout, ours }
   } catch (error) {
-    if (error?.keepHead) throw error
     if (pushed && result.pr === undefined) unpush()
     restore(git, base, start, paths, created, currentBranch(git) === base ? undefined : name)
     throw error
@@ -875,8 +852,10 @@ const notConfirmed = (result, base, missing, what, next) => ({ ...result, state:
 
 // GitHub merged the pull request, and this clone could not fetch the default branch to read it back; Git's own words
 // go in `reason`, not in the message a person reads.
-const unconfirmedResult = (result, landed, state, done, next) => ({ ...result, state, confirmed: false, commit: landed.commit, branch: landed.savedBranch, reason: landed.unfetched, message: `Update this copy of the workspace and check its status once the network is back. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. The local commit remains on ${landed.savedBranch}. ${next}` })
-const checkoutBlockedResult = (result, landed, state, done, next) => ({ ...result, state, code: "checkout_blocked", confirmed: false, commit: landed.commit, branch: landed.savedBranch, reason: landed.checkoutBlocked, message: `Resolve what stopped the checkout, then run the same command again: ${landed.checkoutBlocked}. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect, but this clone was not updated. The local commit remains on ${landed.savedBranch}. ${next}` })
+const unconfirmedResult = (result, landed, state, done, next) => ({ ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `Update this copy of the workspace and check its status once the network is back. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. ${next}` })
+
+// GitHub merged the pull request, and updating this clone afterwards would have replaced a file Git has no copy of.
+const checkoutBlockedResult = (result, landed, state, done, next) => ({ ...result, state, code: "checkout_blocked", confirmed: false, commit: landed.commit, reason: landed.checkoutBlocked, message: `Fix what stopped this clone from updating, then run the same command again: ${landed.checkoutBlocked}. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect, and only this clone is behind. ${next}` })
 
 // A pull request left open, with GitHub's reason in plain words and the next step.
 function openResult(result, landed, base, lead) {

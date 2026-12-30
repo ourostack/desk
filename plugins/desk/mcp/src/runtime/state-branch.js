@@ -11,7 +11,7 @@
 //
 // When the switch happens (fix round 1 ruling): automatically only during the session's first admission attempt, whatever that attempt ends in (fix round 3 ruling), and then only for a detached HEAD or a branch equal to its upstream. Mid-session, a HEAD that leaves the state branch makes writes read-only and is never switched back automatically; the agent asks for the switch with desk_doctor's switch_state_branch repair, which runs the same preconditions.
 //
-// Git runs asynchronously, never blocking the thread that answers the host.
+// Git runs asynchronously, so it doesn't block the thread that answers the host. The one exception is the check for files a switch would replace, which runs only when a switch is about to happen.
 
 import { execFile, spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
