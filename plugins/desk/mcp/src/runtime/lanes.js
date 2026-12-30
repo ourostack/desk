@@ -41,8 +41,18 @@ export function runCommand(file, args, { cwd, env = process.env, timeoutMs = 60_
  */
 export async function listLaneProcesses({ platform, uid, run = runCommand, readLink, readDir, self = process.pid }) {
   if (platform === "win32") return { processes: [], cwdReadable: false, unreadable: [] }
+  const before = platform === "linux" ? await readDir("/proc").catch(() => null) : null
   const ps = await run("ps", ["-axo", "pid=,ppid=,uid=,rss=,command="])
   if (!ps.ok) throw new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem: `no lane was judged: ps refused to list this host's processes and said ${ps.stderr || "nothing"}`, fix: "Run ps -axo pid=,ppid=,uid=,rss=,command= yourself to see why it fails, then run lanes plan again." })
+  const incomplete = () => new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem: "no lane was judged: the process list could not be verified as complete", fix: "Run lanes plan again when this host's process list can be read." })
+  if (!ps.stdout.trim()) throw incomplete()
+  if (platform === "linux") {
+    const after = await readDir("/proc").catch(() => null)
+    if (!before || !after) throw incomplete()
+    const listed = new Set(ps.stdout.split("\n").map((line) => /^\s*(\d+)\s+\d+\s+\d+\s+\d+\s+.+$/u.exec(line)?.[1]).filter(Boolean))
+    const remaining = new Set(after)
+    if (before.some((pid) => /^\d+$/u.test(pid) && remaining.has(pid) && !listed.has(pid))) throw incomplete()
+  }
   const cwds = new Map()
   const files = new Map()
   const failed = new Set()

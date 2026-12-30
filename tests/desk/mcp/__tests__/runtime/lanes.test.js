@@ -333,6 +333,7 @@ test("the host process table pairs each process with its working folder and open
       return links[file]
     },
     readDir: async (dir) => {
+      if (dir === "/proc") return ["10", "11", "12", "13", "99"]
       const pid = dir.split("/")[2]
       if (pid === "13") throw error("EACCES")
       if (!(pid in fds)) throw error("ENOENT")
@@ -466,4 +467,66 @@ test("a process seen only once, like a Git status an app polls in each worktree,
   const steady = await steadyProcesses(async () => tables.shift(), async () => { settled++ })
   assert.deepEqual([settled, steady.processes.map((proc) => proc.pid), steady.unreadable], [1, [1, 10, 11, 51], []])
   assert.match((await planLanes({ ...steady, ...fakes(), cards: [DONE] })).hold[0].why, /another process works in it or has a file open there \(pid 51 node\)/u)
+})
+
+test("lanes plan refuses an empty or shortened successful Linux process list in either read", async () => {
+  const whole = "1 0 501 1 init\n10 1 501 1 claude\n51 1 501 1 node server.js"
+  for (const cut of ["", "1 0 501 1 init\n10 1 501 1 claude"]) {
+    for (const shortRead of [0, 1]) {
+      let reads = 0
+      const list = () => listLaneProcesses({
+        platform: "linux", uid: 501, self: 99,
+        run: async () => ({ ok: true, stdout: reads++ === shortRead ? cut : whole, stderr: "" }),
+        readDir: async (dir) => dir === "/proc" ? ["1", "10", "51"] : [],
+        readLink: async (file) => file === "/proc/10/cwd" || file === "/proc/51/cwd" ? WT : "/",
+      })
+      await assert.rejects(steadyProcesses(list, async () => {}), /no lane was judged/u)
+    }
+  }
+})
+
+test("whole Linux process lists retain a persistent lane worker, including across PID wrap", async () => {
+  const table = "1 0 501 1 init\n10 1 501 1 claude\n90000 1 501 1 node server.js"
+  const list = () => listLaneProcesses({
+    platform: "linux", uid: 501, self: 99,
+    run: async () => ({ ok: true, stdout: table, stderr: "" }),
+    readDir: async (dir) => dir === "/proc" ? ["1", "10", "90000"] : [],
+    readLink: async (file) => file === "/proc/10/cwd" || file === "/proc/90000/cwd" ? WT : "/",
+  })
+  const steady = await steadyProcesses(list, async () => {})
+  const { end, hold } = await planLanes({ ...steady, ...fakes(), cards: [DONE] })
+  assert.equal(end.length, 0)
+  assert.match(hold[0].why, /another process works in it or has a file open there \(pid 90000 node\)/u)
+})
+
+test("whole Linux lists let a finished idle lane end, and a process that exited during ps does not stop the plan", async () => {
+  let inventories = 0
+  const list = () => listLaneProcesses({
+    platform: "linux", uid: 501, self: 99,
+    run: async () => ({ ok: true, stdout: "1 0 501 1 init\n10 1 501 1 claude", stderr: "" }),
+    readDir: async (dir) => dir === "/proc" ? (++inventories % 2 ? ["1", "10", "50"] : ["1", "10"]) : [],
+    readLink: async (file) => file === "/proc/10/cwd" ? WT : "/",
+  })
+  const steady = await steadyProcesses(list, async () => {})
+  assert.equal((await planLanes({ ...steady, ...fakes(), cards: [DONE] })).end.length, 1)
+})
+
+test("lanes plan reports an unverifiable Linux process list without printing a plan", async () => {
+  const deps = fakes()
+  let out = ""
+  let err = ""
+  const code = await runDrainsCli({
+    argv: ["lanes", "plan", "--desk", "/d"], script: "/x/drains.js",
+    env: { HOME: "/nowhere", DESK_DRAINS_HOME: "/nowhere/drains" },
+    io: { stdout: { write: (chunk) => { out += chunk } }, stderr: { write: (chunk) => { err += chunk } } },
+    lanes: { ...deps, listProcesses: () => listLaneProcesses({
+      platform: "linux", uid: 501,
+      run: async () => ({ ok: true, stdout: "1 0 501 1 init", stderr: "" }),
+      readDir: async () => ["1", "10"],
+    }) },
+  })
+  assert.equal(code, 1)
+  assert.equal(out, "")
+  assert.match(err, /no lane was judged/u)
+  assert.match(err, /Run lanes plan again/u)
 })
