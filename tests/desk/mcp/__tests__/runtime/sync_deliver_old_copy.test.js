@@ -26,6 +26,18 @@ function assertCurrent(desk) {
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 }
 
+test("#4384: historical bytes without an interrupted-move receipt remain an intentional or ambiguous edit", async () => {
+  const { desk, fetch } = await published("one\n", "two\n")
+  fetch()
+  await write(desk, FILE, "one\n")
+  const head = git(desk, ["rev-parse", "HEAD"])
+  const index = git(desk, ["ls-files", "--stage"])
+  assert.deepEqual(catchUpBehind({ root: desk }), blocked)
+  assert.equal(await onDisk(desk), "one\n")
+  assert.equal(git(desk, ["rev-parse", "HEAD"]), head)
+  assert.equal(git(desk, ["ls-files", "--stage"]), index)
+})
+
 test("#3731: a file holding any version main has since replaced doesn't stop the catch-up", async () => {
   for (const copy of ["one\n", "two\n", "three\n"]) {
     const { desk, fetch } = await published("one\n", "two\n", "three\n", "four\n")
