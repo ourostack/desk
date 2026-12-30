@@ -2573,7 +2573,7 @@ test("a wake with new issues says how to claim them and what to do with finished
   const { message } = (await w.poll()).wakes[0]
   assert.match(message, /Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as widget-drain\./u)
   assert.match(message, /already built, have the worker open the pull request from that commit/u)
-  assert.match(message, /If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as widget-drain, unless it waits for something you follow up yourself\./u)
+  assert.match(message, /If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as widget-drain, unless it waits for something you follow up yourself or a model provider refused the work on content grounds: then keep the claim\./u)
 })
 
 test("a carried-on claim says who opens the pull request and that a role is nobody; a wake with only new issues does not", async () => {
@@ -2920,6 +2920,28 @@ test("a publication hold that a note says ended, by whom or when, no longer rest
   assert.deepEqual(due.events.map(e => [e.number, e.localOnly]), endings.map((_, i) => [7 + i, undefined]))
 })
 
+test("a publication hold that ends on a day still to come keeps restricting the wake", async () => {
+  const endings = ["Publication is allowed again on Monday.", "Publication is allowed again on 2027-01-04.", "The publication hold is lifted on Monday."]
+  const w = await acceptedWorld(Object.fromEntries(endings.map((ending, i) => [7 + i, claim(71 + i * 10, `Look again by: ${publicationTime}\nThe operator paused publication. ${ending}`)])))
+  const [due] = (await w.poll(NOW + MINUTE)).wakes
+  assert.deepEqual(due.events.map(e => [e.number, e.localOnly]), endings.map((_, i) => [7 + i, true]))
+})
+
+test("a comment before a held new issue is delivered does not take back the offer of its other work", async () => {
+  for (const drain of [owner, DRAIN]) {
+    const w = await acceptedWorld({}, drain)
+    w.issues.push({ ...issue(7, T(1)), body: "Look again by: 2026-12-13T17:00Z\nHold: h7:publish" })
+    const offer = /start a worker on that part/iu
+    w.refuse = "not sent"
+    assert.match((await w.poll(NOW + MINUTE)).wakes[0].message, offer)
+    w.notes[7] = [statusComment(72, T(2), "alice")]
+    Object.assign(w.issues[0], { comments: 1, updated_at: T(2) })
+    const [later] = (await w.poll(NOW + 2 * MINUTE)).wakes
+    assert.match(later.events[0].why, /comment 72/u)
+    assert.match(later.message, offer)
+  }
+})
+
 test("a drain that claims nothing is told about a publication hold too", async () => {
   const w = await acceptedWorld({ 7: claim(71, `Do not publish.\n${publicationWait}`) }, DRAIN)
   const [due] = (await w.poll(NOW + MINUTE)).wakes
@@ -2935,7 +2957,7 @@ test("a new issue with a publication hold still offers the work the hold does no
 
 test("a local review whose publication hold ended is not told both to carry on and never to publish", () => {
   const message = wakeMessage(DRAIN.repo, [{ number: 7, title: "Index", updatedAt: T(1), endedHolds: ["h7:publish"], carryOn: { id: 71, at: T(0), localReview: true, publicationHeld: true } }], owner.claimAs)
-  assert.match(message, /do not push or open a pull request until you confirm that any publication hold ended and the review is over/iu)
+  assert.match(message, /do not push or open a pull request until you confirm that any publication hold is over and so is the review/iu)
   assert.match(message, /keep the claim if.*a model provider refused the work on content grounds/iu)
 })
 
