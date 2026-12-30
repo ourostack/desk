@@ -165,3 +165,19 @@ export async function timesToday(env, what) {
 }
 
 export const forgetOld = (env) => env.DB.batch(["limits", "invitations"].map((table) => env.DB.prepare(`DELETE FROM ${table} WHERE ends < ?`).bind(Date.now())));
+
+const stamp = (env, kind) => env.DB.prepare("INSERT INTO in_use (kind, at) VALUES (?1, unixepoch()) ON CONFLICT (kind) DO UPDATE SET at = excluded.at").bind(kind).run();
+let stamped = 0;
+/** Notes that a person is using Desk, once a minute at most, so that a deploy waits for them (../../infra/connected.mjs). Awaited before their request starts, so that one still running counts. Our own checks aren't people. */
+export async function inUse(env, request) {
+  if (request.headers.get("user-agent") === "hosted-desk-check" || Date.now() - stamped < 60_000) return;
+  try {
+    await stamp(env, "person");
+    stamped = Date.now();
+  } catch (error) {
+    // Theirs still goes ahead. The next request tries again.
+    console.error(error);
+  }
+}
+/** Says that people are being noted, so that nobody noted means nobody. */
+export const keepingTrack = (env) => stamp(env, "watching");

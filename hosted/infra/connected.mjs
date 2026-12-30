@@ -1,20 +1,16 @@
 #!/usr/bin/env node
-// Says whether anyone is using hosted Desk, so that a deploy cuts nobody off. Three places are read: the containers' own log, for a client other
-// than save-check.mjs that called in the last 15 minutes, longer than a container stays up idle; the same log, for a Crew's container that is up
-// and isn't the made-up one; and Cloudflare's count of calls to each desk of the Worker without containers (hosted/open), whose calls never reach
-// that log. There, every call counts but a desk's own timer and the made-up desk's. Prints no names.
+// Says whether anyone is using hosted Desk, so that a deploy cuts nobody off. Two places are read. The containers' log shows a client that called
+// in the last 15 minutes, longer than a container stays up idle, and a Crew's container that is up. The Worker without containers (../open) never
+// reaches that log, so it notes in its own database when a person last asked it something. Our own checks and the made-up Crew are nobody.
+// Prints no names.
 //
-// Cloudflare's counts run about a minute behind and look the same when they are stuck as when nobody called. So this searches the made-up desk
-// itself, and believes the counts only once they show that search. Someone who first called in that last minute can still be missed.
+// That Worker also notes every five minutes that it is keeping track. Without a recent one, nobody noted doesn't mean nobody.
 //
-// Needs CLOUDFLARE_LOGS_TOKEN, with Workers Observability and Account Analytics read, and ~/.ouro/hosted-open-check.json (../open/check.mjs).
+// Needs CLOUDFLARE_LOGS_TOKEN, with Workers Observability and D1 read.
 //
-//   node hosted/infra/connected.mjs      exit 0 nobody, 75 someone, 78 can't tell, because one of the three could not be read
+//   node hosted/infra/connected.mjs      exit 0 nobody, 75 someone, 78 can't tell, because one of the two could not be read
 //
-// ax: read-only. It queries the log and the counts, searches the made-up desk and prints; it changes nothing.
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+// ax: read-only. It reads the log and two times from the database, and prints; it changes nothing.
 
 const ACCOUNT = "4b157323bc7b08c0f6b0dc9c23b1e2b1";
 const RECENT = 15;
@@ -37,69 +33,42 @@ const read = async (needle, minutes) => {
   return j.result.events.events.map((e) => ({ at: e.timestamp, container: e.$containers?.container?.id, text: e.$metadata?.message ?? "" }));
 };
 
-// The desk of the Worker without containers that ../open/check.mjs uses, and its private link.
-const CHECK_DESK = "crew-check";
-const LINK = join(homedir(), ".ouro", "hosted-open-check.json");
-const MOST = 5_000;
-const TRIES = 18;
-const uncounted = (message) => Object.assign(new Error(message), { uncounted: true });
-const minuteOf = (time) => Math.floor(Date.parse(time) / 60_000);
+const DATABASE = "c7111b90-f827-4d97-95cb-c4d6f8909a2c";
+// Two of the notes that Worker makes every five minutes can go missing.
+const KEEPING_TRACK = 16 * 60;
+const untold = (message) => Object.assign(new Error(message), { untold: true });
 
-// The calls to each desk since `from`, a desk's own timer left out.
-const counted = async (from) => {
-  const query = `{viewer{accounts(filter:{accountTag:"${ACCOUNT}"}){durableObjectsInvocationsAdaptiveGroups(limit:${MOST},filter:{datetime_geq:"${from}",scriptName:"ouro-desk-open"},orderBy:[datetimeMinute_DESC]){sum{requests} dimensions{datetimeMinute name type}}}}}`;
-  const r = await fetch("https://api.cloudflare.com/client/v4/graphql", {
-    method: "POST", signal: AbortSignal.timeout(60_000), headers: { authorization: `Bearer ${process.env.CLOUDFLARE_LOGS_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ query }),
-  });
-  const j = await r.json();
-  const rows = j.data?.viewer?.accounts?.[0]?.durableObjectsInvocationsAdaptiveGroups;
-  if (j.errors?.length || !Array.isArray(rows)) throw new Error(`HTTP ${r.status}`);
-  if (rows.length >= MOST) throw new Error(`more than ${MOST} rows`);
-  return rows.map((row) => row.dimensions).filter((one) => one.type !== "alarm");
-};
-
-// How many desks without containers someone else called.
-async function openDesks() {
-  let url;
-  try {
-    ({ url } = JSON.parse(readFileSync(LINK, "utf8")));
-  } catch (error) {
-    throw uncounted(`${LINK} is missing or unreadable here (${error.code ?? "not what it should hold"})`);
-  }
-  const began = new Date();
-  const from = new Date(began - RECENT * 60_000).toISOString();
-  // What it answers doesn't matter, since a call that fails in the desk is counted too. Its error could hold the link.
-  await fetch(url, {
-    method: "POST", signal: AbortSignal.timeout(60_000), headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "desk_search", arguments: { note: "checks/desk-check.md" } } }),
-  }).catch(() => {});
-  for (let left = TRIES; left; left -= 1) {
-    const calls = await counted(from).catch((error) => { throw uncounted(`Cloudflare did not give the calls to each desk: ${error.message}`); });
-    const people = new Set(calls.filter((one) => one.name !== CHECK_DESK).map((one) => one.name));
-    if (people.size || calls.some((one) => one.name === CHECK_DESK && minuteOf(one.datetimeMinute) >= minuteOf(began))) return people.size;
-    await new Promise((done) => setTimeout(done, 10_000));
-  }
-  throw uncounted("Cloudflare's count of calls to each desk is over 3 minutes behind");
+// Whether a person asked the Worker without containers for something in the last RECENT minutes, by the database's own clock.
+async function openInUse() {
+  const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/d1/database/${DATABASE}/query`, {
+    method: "POST", signal: AbortSignal.timeout(60_000), headers: { authorization: `Bearer ${process.env.CLOUDFLARE_LOGS_TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify({ sql: "SELECT kind, unixepoch() - at AS ago FROM in_use" }),
+  }).catch((error) => { throw untold(`my.ouro.bot's database could not be reached: ${error.message}`); });
+  const j = await r.json().catch(() => ({}));
+  const rows = j.result?.[0]?.results;
+  if (!j.success || !Array.isArray(rows)) throw untold(`my.ouro.bot's database answered HTTP ${r.status}: ${j.errors?.[0]?.message ?? "no rows"}`);
+  const ago = Object.fromEntries(rows.map((row) => [row.kind, row.ago]));
+  if (ago.person <= RECENT * 60) return true;
+  if (!(ago.watching <= KEEPING_TRACK)) throw untold(ago.watching === undefined ? "my.ouro.bot has never said it is keeping track of who uses it" : `my.ouro.bot last said it is keeping track ${Math.round(ago.watching / 60)} minutes ago`);
+  return false;
 }
 
 try {
-  const open = await openDesks();
-  // Read last, because the log is the more current of the two.
-  const [calls, ...crews] = await Promise.all([read("request POST /mcp", RECENT), ...["listening on 8080 for", "Container exited"].map((n) => read(n, WEEK))]);
+  const [open, calls, ...crews] = await Promise.all([openInUse(), read("request POST /mcp", RECENT), ...["listening on 8080 for", "Container exited"].map((n) => read(n, WEEK))]);
   const people = calls.filter((c) => c.text.includes("POST /mcp 20") && !c.text.includes('ua="hosted-desk-check"'));
   const up = new Set();
   for (const e of crews.flat().sort((a, b) => a.at - b.at)) {
     up.delete(e.container);
     if (/listening on 8080 for/.test(e.text) && /crew\.ouro\.bot\/mcp/.test(e.text) && e.container !== CHECK_CREW) up.add(e.container);
   }
-  console.log(`${calls.length} calls in 15 minutes, ${people.length} by people, ${up.size} Crews up, ${open} desks without containers in use`);
+  console.log(`${calls.length} calls in 15 minutes, ${people.length} by people, ${up.size} Crews up, my.ouro.bot ${open ? "in use" : "quiet"}`);
   if (people.length || up.size || open) {
     const code = "in-use";
     console.log(`BUSY ${code}: someone is connected`);
     process.exitCode = 75;
   } else console.log("nobody connected");
 } catch (error) {
-  const code = error.uncounted ? "calls-unread" : "log-unread";
+  const code = error.untold ? "calls-unread" : "log-unread";
   console.log(`UNREAD ${code}: ${error.message}`);
   process.exitCode = 78;
 }

@@ -383,6 +383,21 @@ test("being stopped while saves go together tells nobody Saved, and makes none o
   }
 });
 
+test("anything a person's app asks is noted as someone using Desk, and our own checks and clean-up aren't", async () => {
+  const noted = async () => (await service.rows("SELECT kind FROM in_use ORDER BY kind")).map(({ kind }) => kind);
+  const asks = async (agent, key = keys.sam) => (await ask(key, "tools/list", {}, { headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "user-agent": agent } })).status;
+  // Started afresh, because it notes a person once a minute at most.
+  await service.stop();
+  await service.start();
+  await service.rows("DELETE FROM in_use");
+  await service.tick();
+  assert.equal(await asks("hosted-desk-check"), 200);
+  assert.equal(await asks("Claude-User", "not-a-key"), 404);
+  assert.deepEqual(await noted(), ["watching"]);
+  assert.equal(await asks("Claude-User"), 200);
+  assert.deepEqual(await noted(), ["person", "watching"]);
+});
+
 test("a link that is taken away stops at once", async () => {
   await service.rows("DELETE FROM links WHERE name = 'jo'");
   assert.equal((await ask(keys.jo, "tools/list")).status, 404);

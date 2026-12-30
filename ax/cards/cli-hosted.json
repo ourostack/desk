@@ -494,8 +494,8 @@
         },
         {
           "code": "calls-unread",
-          "means": "The line starts UNREAD: Cloudflare's count of calls to desks without containers could not be read or is over 3 minutes behind, so someone could be on one; exit 78.",
-          "fix": "Give CLOUDFLARE_LOGS_TOKEN Account Analytics read too, put the file the line names on this machine if it names one, or run it again in a few minutes."
+          "means": "The line starts UNREAD: my.ouro.bot's note of when someone last used it could not be read, or it has stopped keeping one, so someone could be on a desk there; exit 78.",
+          "fix": "Give CLOUDFLARE_LOGS_TOKEN D1 read if the line says it was refused. If the line says my.ouro.bot isn't keeping track, check that its latest version and migrations are live, then run it again in five minutes."
         },
         {
           "code": "log-unread",

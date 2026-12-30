@@ -1,8 +1,8 @@
-// What infra/connected.mjs says about who is using hosted Desk, from made-up log lines and counts of calls.
+// What infra/connected.mjs says about who is using hosted Desk, from made-up log lines and a made-up database.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,34 +14,22 @@ const exits = (container) => [container, "Container exited with 0"];
 const CHECK_CREW = "ef18de06084857f282d3ad1bad7fba47912f01cdb16ae0334a48ad3eaef0a75f";
 
 // `lines` are [container, text, hours ago], oldest first, and from just now without the last. Cloudflare gives those from the time asked for that hold the text, newest first, up to the limit.
-// `counts` are [desk, minutes ago, type], the calls Cloudflare counted to desks without containers. The check's own search is counted `after` that many reads, and never without one.
-function connected(t, lines, { counts = [], after = 0, broken, link = true } = {}) {
+// `ago` is how many seconds ago the Worker without containers noted a person and that it is keeping track. `broken` is what its database answers instead.
+function connected(t, lines, { ago = { watching: 60 }, broken } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "connected-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  mkdirSync(join(dir, ".ouro"));
-  if (link) writeFileSync(join(dir, ".ouro", "hosted-open-check.json"), JSON.stringify({ url: "https://made-up.example/mcp/key" }));
   const cloudflare = `const lines = ${JSON.stringify(lines)}.map(([id, message, hours = 0], at, { length }) => ({ timestamp: Date.now() - hours * 3_600_000 - length + at, $containers: { placementId: "the same for all", container: { id } }, $metadata: { trigger: "the same for all", message } })).reverse();
-const row = (name, minutes, type = "fetch") => ({ at: Date.now() - minutes * 60_000, name, type });
-const counts = ${JSON.stringify(counts)}.map((one) => row(...one));
-let searched, reads = 0;
-const wait = globalThis.setTimeout;
-globalThis.setTimeout = (done) => wait(done, 0);
 globalThis.fetch = async (url, { body }) => {
-  if (url.startsWith("https://made-up.example/")) { searched = row("crew-check", 0); throw new Error(url); }
-  const asked = JSON.parse(body);
-  if (url.endsWith("/graphql")) {
+  if (url.includes("/d1/database/")) {
     const broken = ${JSON.stringify(broken ?? null)};
-    if (broken) return Response.json(broken);
-    const from = Date.parse(/datetime_geq:"([^"]+)"/.exec(asked.query)[1]);
-    const all = [...counts, ...(searched && reads++ >= ${after} ? [searched] : [])].filter((one) => one.at >= from);
-    return Response.json({ data: { viewer: { accounts: [{ durableObjectsInvocationsAdaptiveGroups: all.map(({ at, name, type }) => ({ sum: { requests: 1 }, dimensions: { datetimeMinute: new Date(Math.floor(at / 60_000) * 60_000).toISOString(), name, type } })) }] } }, errors: null });
+    return broken ? Response.json(broken, { status: 400 }) : Response.json({ success: true, errors: [], result: [{ success: true, results: ${JSON.stringify(Object.entries(ago).map(([kind, seconds]) => ({ kind, ago: seconds })))} }] });
   }
-  const { limit, parameters, timeframe } = asked;
+  const { limit, parameters, timeframe } = JSON.parse(body);
   return Response.json({ success: true, result: { events: { events: lines.filter((line) => line.timestamp >= timeframe.from && line.$metadata.message.includes(parameters.filters[0].value)).slice(0, limit) } } });
 };`;
   writeFileSync(join(dir, "cloudflare.mjs"), cloudflare);
-  const { status, stdout, stderr } = spawnSync(process.execPath, ["--import", join(dir, "cloudflare.mjs"), SCRIPT], { encoding: "utf8", env: { ...process.env, HOME: dir } });
-  return { status, said: stdout.trim().split("\n").at(-1), all: stdout + stderr };
+  const { status, stdout } = spawnSync(process.execPath, ["--import", join(dir, "cloudflare.mjs"), SCRIPT], { encoding: "utf8" });
+  return { status, said: stdout.trim().split("\n").at(-1) };
 }
 
 test("the check's own calls and the made-up Crew are nobody", (t) => {
@@ -65,32 +53,20 @@ test("a log too long to read whole says nothing, since a person could be in the 
   assert.match(said, /^UNREAD log-unread: /);
 });
 
-test("someone on a desk without containers is somebody, and isn't named", (t) => {
-  const { status, all } = connected(t, [], { counts: [["crew-made-up", 3]] });
-  assert.equal(status, 75);
-  assert.doesNotMatch(all, /made-up/);
-});
-
-test("the made-up desk's calls, desks' own timers and calls from before are nobody", (t) => {
-  const { status, said } = connected(t, [], { counts: [["crew-check", 3], ["crew-made-up", 3, "alarm"], ["crew-made-up", 20]] });
-  assert.deepEqual({ status, said }, { status: 0, said: "nobody connected" });
-});
-
-test("counts that run behind are waited for", (t) => {
-  assert.equal(connected(t, [], { after: 6 }).status, 0);
+test("someone who used a desk without containers in the last 15 minutes is somebody, even when it has stopped keeping track", (t) => {
+  assert.equal(connected(t, [], { ago: { watching: 60, person: 14 * 60 } }).status, 75);
+  assert.equal(connected(t, [], { ago: { watching: 3_600, person: 60 } }).status, 75);
+  assert.equal(connected(t, [], { ago: { watching: 60, person: 16 * 60 } }).status, 0);
 });
 
 for (const [why, given] of [
-  ["never show the check's own search", { after: 100 }],
-  ["are refused", { broken: { data: null, errors: [{ message: "not authorized" }] } }],
-  ["name no account", { broken: { data: { viewer: { accounts: [] } }, errors: null } }],
-  ["are too many to read whole", { counts: Array.from({ length: 5_000 }, () => ["crew-check", 1]) }],
-  ["can't be proved current, with no link to the made-up desk here", { link: false }],
+  ["has stopped keeping track", { ago: { watching: 3_600, person: 7_200 } }],
+  ["never kept track", { ago: {} }],
+  ["has no such table yet", { broken: { success: false, errors: [{ message: "no such table: in_use" }], result: [] } }],
 ]) {
-  test(`counts that ${why} say nothing, whatever the log holds`, (t) => {
-    const { status, said, all } = connected(t, [call("hosted-desk-check")], given);
+  test(`a Worker without containers that ${why} says nothing, whatever the log holds`, (t) => {
+    const { status, said } = connected(t, [call("hosted-desk-check")], given);
     assert.equal(status, 78);
     assert.match(said, /^UNREAD calls-unread: /);
-    assert.doesNotMatch(all, /made-up\.example/);
   });
 }

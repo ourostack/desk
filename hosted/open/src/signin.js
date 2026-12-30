@@ -4,7 +4,7 @@ import { env as settings } from "cloudflare:workers";
 import { createIdTokenVerifier } from "../../src/auth/id-token.js";
 import { createRedirectPolicy } from "../../src/auth/redirects.js";
 import { failed, signedInFor } from "./account.js";
-import { code, count, finishedSignIn, fullToday, makeDesk, openAccount, placesOpen, sentToSignIn, whoIs } from "./accounts.js";
+import { code, count, finishedSignIn, fullToday, inUse, makeDesk, openAccount, placesOpen, sentToSignIn, whoIs } from "./accounts.js";
 import { use } from "./move.js";
 import { ACCOUNT, addToClaude, AGREE, ALWAYS_ALLOW, back as goBack, button, escapeHtml, form, go, named, ONE_CONNECTOR, show, startAgain } from "./html.js";
 
@@ -197,5 +197,7 @@ async function remember(env, account, headers) {
 export async function whoIsHere(request, env, seconds = HOUR) {
   const [, account, since, proof] = new RegExp(`(?:^|; )${COOKIE}=([\\w-]+)\\.(\\d+)\\.(\\w+)`).exec(request.headers.get("cookie") ?? "") ?? [];
   if (!account || Date.now() - since > seconds * 1000 || proof !== (await code(env, `page ${account}.${since}`))) return null;
-  return openAccount(env, { account, since: Number(since) });
+  const here = await openAccount(env, { account, since: Number(since) });
+  if (here) await inUse(env, request);
+  return here;
 }
