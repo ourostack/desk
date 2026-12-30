@@ -364,6 +364,26 @@ test("a second replacement isn't sent back to a drain whose handover was finishe
   assert.deepEqual(d.state().successor.handovers.map(({ session }) => session), [d.starts[1].predecessor])
 })
 
+test("a successor started by an earlier release, or whose predecessor left no checkpoint, can be replaced", async () => {
+  for (const earlierRelease of [true, false]) {
+    const d = await refusedDrain()
+    const [first] = (await d.poll(NOW + MINUTE)).wakes
+    d.ack(first, NOW + MINUTE)
+    if (earlierRelease) {
+      const { handovers, ...successor } = d.state().successor
+      writeFileSync(d.paths.state, JSON.stringify({ [REPO]: { ...d.state(), successor } }))
+    }
+    d.issues.push(issue(3))
+    const [later] = (await d.poll(NOW + 2 * MINUTE)).wakes
+    const second = d.next
+    d.session(second, { at: NOW - 20 * MINUTE })
+    d.next = randomUUID()
+    d.ack(later, NOW + 2 * MINUTE, OVER_CAP)
+    assert.equal((await d.poll(NOW + 3 * MINUTE)).wakes[0].session, d.next)
+    assert.deepEqual(d.state().successor.handovers, [{ session: second }])
+  }
+})
+
 test("a first wake that arrives after the issues changed still counts as the successor's first", async () => {
   const d = await refusedDrain()
   d.session(d.old, { at: NOW - 20 * MINUTE })
