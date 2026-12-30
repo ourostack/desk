@@ -1,0 +1,111 @@
+import { test } from "node:test"
+import { strict as assert } from "node:assert"
+import * as path from "node:path"
+import { promises as fs } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { track_update } from "../../../../../plugins/desk/mcp/src/tools/track.js"
+import { mkTempDeskRoot } from "./_helpers.js"
+
+const CARD = "---\ntitle: Synthetic task\nstatus: processing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\nKeep this work.\n"
+const TRACK = "---\ntitle: Synthetic track\n---\n\n# Track\n"
+const operations = {
+  task: { input: { track: "source", slug: "job", to_track: "other" }, from: "source/job", to: "other/job", run: task_update },
+  merge: { input: { track: "source", slug: "job", into_task: "keeper" }, from: "source/job", to: "source/keeper/_iterations/2026-01-01-job", run: task_update },
+  track: { input: { slug: "source", rename_to: "renamed" }, from: "source", to: "renamed", run: track_update },
+}
+
+function git(root, args) {
+  const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 30_000 })
+  assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`)
+  return result.stdout.trim()
+}
+
+async function fixture() {
+  const root = await mkTempDeskRoot()
+  const origin = path.join(root, "origin.git"), main = path.join(root, "main"), mine = path.join(root, "mine")
+  await fs.mkdir(main)
+  git(root, ["init", "-q", "--bare", "-b", "main", origin])
+  git(main, ["init", "-q", "-b", "main"])
+  git(main, ["config", "user.email", "test@example.com"])
+  git(main, ["config", "user.name", "Test"])
+  for (const folder of ["source/job", "source/keeper", "other"]) await fs.mkdir(path.join(main, folder), { recursive: true })
+  for (const folder of ["source/job", "source/keeper"]) await fs.writeFile(path.join(main, folder, "task.md"), CARD)
+  for (const folder of ["source", "other"]) await fs.writeFile(path.join(main, folder, "track.md"), TRACK)
+  await fs.writeFile(path.join(main, "source/job/notes.md"), "Original notes.\n")
+  git(main, ["add", "."])
+  git(main, ["commit", "-qm", "Synthetic desk"])
+  git(main, ["remote", "add", "origin", origin])
+  git(main, ["push", "-q", "-u", "origin", "main"])
+  git(main, ["remote", "set-head", "origin", "main"])
+  git(main, ["worktree", "add", "-q", "-b", "moving", mine, "origin/main"])
+  return { origin, main, mine }
+}
+
+async function change(main, kind, file) {
+  const target = path.join(main, file)
+  if (kind === "delete") await fs.unlink(target)
+  else {
+    await fs.mkdir(path.dirname(target), { recursive: true })
+    await fs.writeFile(target, "Already pushed by another session.\n")
+  }
+  git(main, ["add", "-A"])
+  git(main, ["commit", "-qm", `Another session: ${kind}`])
+}
+
+const publish = (f) => git(f.main, ["push", "-q", "origin", "main"])
+const invoke = (f, operation, spawnGit = spawnSync) => operation.run({
+  deskRoot: f.mine, input: operation.input, spawnGit,
+  schedulePush() { assert.fail("a published or refused move must not queue a push") },
+})
+
+for (const [name, operation] of Object.entries(operations)) {
+  for (const kind of ["edit", "add", "delete"]) for (const when of ["before", "during"]) {
+    test(`${name} move keeps a pushed ${kind} ${when} publication`, async () => {
+      const f = await fixture()
+      const file = `source/job/${kind === "add" ? "extra.md" : "notes.md"}`
+      await change(f.main, kind, file)
+      if (when === "before") publish(f)
+      let pushes = 0
+      const spawnGit = (command, args, options) => {
+        if (args.includes("push") && ++pushes === 1 && when === "during") publish(f)
+        return spawnSync(command, args, options)
+      }
+      const remote = git(f.main, ["rev-parse", "HEAD"])
+      const result = await invoke(f, operation, spawnGit)
+      assert.equal(git(f.origin, ["rev-parse", "main"]), remote, JSON.stringify(result))
+      assert.equal(result.commit?.status, "failed", JSON.stringify(result))
+      assert.match(result.commit.reason, new RegExp(file.replaceAll(".", "\\.")), JSON.stringify(result))
+      assert.match(JSON.stringify(result.commit.route_around), /staged move|staged files/u)
+      assert.equal(result.desk_push, undefined)
+      assert.equal(git(f.mine, ["ls-files", "--", operation.from]), "", "the local move stays staged, not undone")
+      assert.notEqual(git(f.mine, ["ls-files", "--", operation.to]), "")
+      assert.equal(pushes, when === "during" ? 1 : 0)
+    })
+  }
+
+  test(`${name} move publishes despite an unrelated push outside its folders`, async () => {
+    const f = await fixture()
+    await change(f.main, "add", "unrelated.md")
+    publish(f)
+    const result = await invoke(f, operation)
+    assert.equal(result.commit, undefined, JSON.stringify(result))
+    assert.equal(result.desk_push, "published")
+    assert.equal(git(f.origin, ["show", "main:unrelated.md"]), "Already pushed by another session.")
+    assert.equal(git(f.origin, ["show", `main:${operation.to}/${name === "track" ? "job/" : ""}notes.md`]), "Original notes.")
+    assert.equal(git(f.origin, ["ls-tree", "main", "--", operation.from]), "")
+  })
+
+  test(`${name} move preserves a file pushed only to its destination`, async () => {
+    const f = await fixture()
+    const file = `${operation.to}/remote-only.md`
+    await change(f.main, "add", file)
+    publish(f)
+    const remote = git(f.origin, ["rev-parse", "main"])
+    const result = await invoke(f, operation)
+    assert.equal(result.commit?.status, "failed", JSON.stringify(result))
+    assert.match(result.commit.reason, /remote-only\.md/u)
+    assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
+    assert.equal(git(f.origin, ["show", `main:${file}`]), "Already pushed by another session.")
+  })
+}
