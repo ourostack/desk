@@ -198,7 +198,7 @@ function deskResult(raw) {
 
 function state(sessionId) {
   return { retained: 0, calls: new Map(), target: null, status: null, session: sessionId, produced: [], observedConditions: [], wake: createWakeTracker(sessionId), unsupported: new Set(), unrecognized: false, unrecognizedCondition: false,
-    human: null, turn: 0, focusSeq: 0, interrupted: false, final: null, turnEnd: null, turnEndAttempted: false, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
+    human: null, turn: 0, focusSeq: 0, appliedFocusSeq: 0, closureSeq: 0, interrupted: false, final: null, turnEnd: null, turnEndAttempted: false, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
 }
 
 // Charge the projected text plus a fixed cost per entry, so neither huge values nor
@@ -301,7 +301,7 @@ function migrateCard(s, fromCard, toCard) {
 
 function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   if (!call || failed) return;
-  if ((call.kind === "task_focus" || call.kind === "task_create" && call.focus) && (call.turn !== s.turn || call.focusSeq !== s.focusSeq)) return;
+  if ((call.kind === "task_focus" || call.kind === "task_create" && call.focus) && call.turn !== s.turn) return;
   const raw = resultText(content);
   const observe = (id, source) => keepEvidence(s, s.observedConditions, { id, source, card: call.card });
   if (SHELL.has(call.name)) {
@@ -332,26 +332,25 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   if (!value && raw.length > MAX_RESULT) throw Object.assign(new SyntaxError("Check that the Desk tool returned a complete JSON object. Its result could not be read."), { code: "transcript_unreadable" });
   if (call.kind === "task_focus") {
     if (call.clear) {
-      if (value?.status === "cleared") { s.target = null; s.status = null; s.turnEnd = null; s.turnEndAttempted = false; clearPause(s); }
+      if (value?.status === "cleared" && call.focusSeq >= s.appliedFocusSeq) {
+        s.appliedFocusSeq = call.focusSeq;
+        s.target = null; s.status = null; s.turnEnd = null; s.turnEndAttempted = s.closureSeq > call.focusSeq; clearPause(s);
+      }
       return;
     }
     if (value?.status !== "focused") return;
     const resultCard = text(value.track) && text(value.slug) ? `${value.track}/${value.slug}` : null;
-    if (call.target) {
-      if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = call.declaresEnding; clearPause(s); }
-      s.target = call.target;
+    const target = call.target ?? call.card;
+    if (!target || (!call.target && resultCard !== target)) return;
+    if (call.focusSeq >= s.appliedFocusSeq) {
+      if (s.target !== target) { s.turnEnd = null; s.turnEndAttempted = s.closureSeq > call.focusSeq || call.declaresEnding; clearPause(s); }
+      s.appliedFocusSeq = call.focusSeq;
+      s.target = target;
       s.status = value.task_status ?? null;
       if (s.turnPause || (s.status === "paused" && !s.turnResume)) s.pausedCard = s.target;
-      if (hasOwn(value, "turn_end") && (resultCard === null || resultCard === call.target)) {
-        s.turnEndAttempted = true;
-        s.turnEnd = structuredEnding(value.turn_end);
-      }
-      return;
     }
-    if (!resultCard || call.card !== resultCard || s.target !== resultCard) return;
-    s.status = value.task_status ?? null;
-    if (s.status === "paused" && !s.turnResume) s.pausedCard = s.target;
-    if (hasOwn(value, "turn_end")) {
+    // A same-card refresh supersedes focus metadata, not the last declared ending.
+    if (target === s.target && call.focusSeq === s.closureSeq && hasOwn(value, "turn_end") && (resultCard === null || resultCard === target)) {
       s.turnEndAttempted = true;
       s.turnEnd = structuredEnding(value.turn_end);
     }
@@ -365,7 +364,9 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   }
   if (!call.target) return;
   if (call.kind === "task_create" && call.focus && value?.status === "created") {
-    if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = false; clearPause(s); }
+    if (call.focusSeq < s.appliedFocusSeq) return;
+    if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = s.closureSeq > call.focusSeq; clearPause(s); }
+    s.appliedFocusSeq = call.focusSeq;
     s.target = call.target; s.status = call.status ?? "drafting";
     if (s.turnPause || (s.status === "paused" && !s.turnResume)) s.pausedCard = s.target;
     return;
@@ -404,6 +405,7 @@ function started(s, id, call) {
   const seq = call.name === "save_session_automation" || call.name === "get_session_automation" ? nextWakeSeq(s.wake) : 0;
   if (call.kind === "task_focus" || call.kind === "task_create" && call.focus) s.focusSeq++;
   if (call.declaresEnding || call.kind === "task_focus" && call.clear) {
+    s.closureSeq = s.focusSeq;
     s.turnEndAttempted = true;
     s.turnEnd = null;
   }

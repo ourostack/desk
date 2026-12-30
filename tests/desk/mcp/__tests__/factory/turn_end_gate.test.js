@@ -710,6 +710,36 @@ for (const host of ["copilot", "claude"]) {
       }
     }
   }))
+  test(`${host}: a same-card refresh or failed focus preserves the last successful wait in either result order (#4358)`, () => scratch(async ctx => {
+    const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    for (const args of [{ turn_end }, { ...FOCUS, turn_end }]) {
+      for (const [later, failed, status] of [
+        [FOCUS_STEP, false, "processing"],
+        [["task_focus", FOCUS, focused("done")], false, "done"],
+        [["task_focus", OTHER, { error: "Synthetic card missing" }], true, "processing"],
+        [["task_create", { ...OTHER, focus: true }, { error: "Synthetic creation refused" }], true, "processing"],
+      ]) {
+        for (const reverse of [false, true]) {
+          const f = await fixture(ctx, host, {
+            steps: [FOCUS_STEP, ["task_focus", args, { ...focused(), turn_end }], later],
+            reply: "Release check recorded.",
+            edit(lines) {
+              if (failed) {
+                if (host === "copilot") lines.find(e => e.type === "tool.execution_complete" && e.data.toolCallId === "c2").data.success = false
+                else lines.find(e => e.message?.content?.[0]?.tool_use_id === "c2").message.content[0].is_error = true
+              }
+              if (reverse) resultAfter(host, "c1", "c2")(lines)
+            },
+          })
+          await checkTurnEnd(f)
+          const row = (await ledger(ctx)).at(-1)
+          assert.deepEqual(row.session_wait, { version: 1, state: "waiting", on: "release", next_check: future(2) })
+          assert.equal(row.card, `${FOCUS.track}/${FOCUS.slug}`)
+          assert.equal(row.card_status, status)
+        }
+      }
+    }
+  }))
 }
 // What the agent is shown beside its next prompt, from the command each host's manifest registers. DESK_AUTO_BOOT=0 leaves the session boot out of it,
 // and what Copilot's first prompt tells every session is taken off the front.
