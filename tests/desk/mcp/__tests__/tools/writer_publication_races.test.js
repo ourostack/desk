@@ -55,6 +55,30 @@ async function fixture() {
   return { origin, writer, mine, improvement, key: `andon:example/project#1` }
 }
 
+test("an improvement writer does not undo a published restore of the old card", async () => {
+  const { origin, writer, mine, improvement, key } = await fixture()
+  writeFileSync(path.join(mine, "branch-only.md"), "Unrelated work.\n")
+  git(mine, "add", "branch-only.md")
+  git(mine, "commit", "-qm", "branch work")
+  const seed = git(origin, "show", `main:${improvement}`)
+  const closed = await improvement_update({
+    deskRoot: mine, input: { key, state: "closed_unverified", close_reason: "wont_fix" }, schedulePush: noop,
+  })
+  assert.equal(closed.status, "updated", JSON.stringify(closed))
+  git(writer, "pull", "-q", "--ff-only")
+  writeFileSync(path.join(writer, improvement), `${seed}\n`)
+  git(writer, "commit", "-qam", "restore old card")
+  git(writer, "push", "-q", "origin", "main")
+  const before = git(origin, "show", `main:${improvement}`)
+  const reopened = await improvement_open({
+    deskRoot: mine,
+    input: { source: "andon", id: "example/project#1", evidence: ["job:0123456789abcdef0123456789abcdef"] },
+    schedulePush: noop,
+  })
+  assert.equal(reopened.commit, "commit_failed", JSON.stringify(reopened))
+  assert.equal(git(origin, "show", `main:${improvement}`), before)
+})
+
 for (const timing of ["before", "during"]) {
   for (const kind of ["acknowledgement", "improvement", "archive source", "archive destination", "track"]) {
     test(`${kind} keeps another writer's change ${timing} publication`, async () => {

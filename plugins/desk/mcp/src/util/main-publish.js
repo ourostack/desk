@@ -349,8 +349,7 @@ function fileInTheWay({ git, onto, files }) {
  * `staged`, when supplied, is what `stagedEntries` read for the caller: each of those changes must still be in the index.
  * A `track.md` or `log.md` that is newer on the default branch is published with both texts in it (`newer-text.js`), and
  * `merge_note` names it. With `asked`, `branch_note` names other files there that this branch's own commits left different.
- * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held: one that differs from
- * HEAD's and that Desk didn't publish from here (`tool-commits.js`).
+ * `keepNewer` names the cards among `relPaths` that are not published over a version this checkout never held.
  * With `asked`, every other saved file is kept the same way (`pushedMeanwhile`), and the answer names it and how to finish.
  * `logs`, when supplied, publishes task logs without the index: `logs.build(commit)` gives the entries to put on top of each fetched commit (a map of
  * path to `{ mode, sha }`), or null, and `logs.takeIn(commit)` is told what was published before the checkout follows it.
@@ -402,7 +401,9 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
   const lastChange = (commit, file) => git(["--literal-pathspecs", "log", "-1", "--format=%H", commit, "--", file]).stdout.trim()
   // Read before the first fetch: a merge in this checkout while the save runs doesn't put the merged text into what is being saved.
-  const others = asked && !worktreePublication() && !requireUnchanged ? staged.map((change) => change.path).filter((file) => !guarded.includes(file) && !NEWER_TEXT_FILE.test(file)) : []
+  const others = !worktreePublication() && !requireUnchanged
+    ? [...new Set([...guarded, ...(asked ? staged.map((change) => change.path) : [])])].filter((file) => !NEWER_TEXT_FILE.test(file))
+    : []
   const head = others.length > 0 ? probe(["rev-parse", "--verify", "HEAD"]).stdout.trim() : ""
   const merging = others.length > 0 ? mergingIn(gitDir) : []
   const headLines = others.length > 0 ? treeLines(spawnGit, top, head, full) : []
@@ -443,7 +444,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         const changed = previous.find(line => /\/(?:merged-)?task\.md$/u.test(line) && !knownCards.has(line))
         if (changed) return movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries })
       }
-      if (guarded.length > 0) {
+      if (guarded.length > 0 && (lane || requireUnchanged)) {
         const held = treeLines(spawnGit, top, "HEAD", guarded)
         const known = readToolCommits(top)
         const newer = guarded.filter((file) => {
