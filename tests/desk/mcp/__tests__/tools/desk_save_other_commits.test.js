@@ -45,7 +45,7 @@ function commitElsewhere(root, file, text) {
 const listsStaged = (args) => args.includes("--cached") && args.includes("--raw")
 // The same commit, made in this checkout by another session.
 const commitHere = (root, ...steps) => [...steps, ["commit", "-q", "-m", "theirs"]].every((args) => realSpawn("git", ["-C", root, ...args], { encoding: "utf8" }).status === 0)
-const readsIndex = (args) => args[2] === "ls-files" && args.includes("-s")
+const buildsCommit = (args) => args.includes("read-tree")
 
 // Real Git, with one commit made elsewhere right after the `nth` call that `when` picks.
 function raceAfter(when, nth, act) {
@@ -88,7 +88,7 @@ const CASES = {
 
 for (const [name, { file, paths, tidy, change }] of Object.entries(CASES)) {
   const input = { paths, message: "ours", ...(tidy ? { tidy } : {}) }
-  const readAt = tidy ? [readsIndex, 1] : [listsStaged, 2]
+  const readAt = tidy ? [buildsCommit, 1] : [listsStaged, 2]
 
   test(`${name} never undoes a commit that landed after the staged files were read`, async () => {
     const root = await makeDesk()
@@ -503,13 +503,17 @@ for (const [name, input] of [["`paths`", { paths: ["notes/a.md"] }], ["`files`",
   }
 }
 
-test("a tidy deletion still commits when another session here commits a similar file", async () => {
+for (const [moment, when] of Object.entries({
+  "before the staged files are read": [listsStaged, 1],
+  "while they are read": [listsStaged, 2],
+  "after they were read": [buildsCommit, 1],
+})) test(`a tidy deletion still commits when another session here commits a similar file ${moment}`, async () => {
   const text = "one\ntwo\nthree\nfour\nfive\nsix\n"
   const root = await deskHolding({ "notes/a.md": text, "notes/b.md": "base\n" })
   git(root, ["rm", "-q", "--cached", "notes/a.md"])
   await fs.rm(path.join(root, "notes/a.md"))
   let landed = false
-  const race = raceAfter(readsIndex, 1, () => {
+  const race = raceAfter(...when, () => {
     writeFileSync(path.join(root, "notes/c.md"), `${text}seven\n`)
     landed = ["add notes/c.md", "commit -q -m theirs -- notes/c.md"].every((args) => realSpawn("git", ["-C", root, ...args.split(" ")]).status === 0)
   })
