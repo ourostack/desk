@@ -1096,7 +1096,7 @@ test("#4057: the worker waits minutes for answers about history and finishes the
   assert.equal(status.last_pull ?? null, null)
 })
 
-for (const doubt of ["Git can't read what the repair saved", "Git can't compare the file Desk wrote", "somebody staged another version since"]) test(`#4384: after a failed repair and an upstream revert, a staged version stays when ${doubt}`, async () => {
+for (const doubt of ["Git can't read what the repair saved", "Git can't compare the file Desk wrote", "somebody staged another version since", "somebody staged another version since and Git can't compare the file again"]) test(`#4384: after a failed repair and an upstream revert, a staged version stays when ${doubt}`, async () => {
   const desk = await usual()
   repairable(desk)
   const target = git(desk, ["rev-parse", "origin/main"]).trim()
@@ -1118,6 +1118,10 @@ for (const doubt of ["Git can't read what the repair saved", "Git can't compare 
     // A backup made at another commit says nothing about this one.
     const elsewhere = git(desk, ["commit-tree", git(desk, ["write-tree"]).trim(), "-p", target, "-m", "saved at another commit"]).trim()
     git(desk, ["update-ref", "refs/desk/abandoned-index/0-elsewhere", elsewhere])
+  }
+  if (doubt.endsWith("again")) {
+    let compared = 0
+    spawnGit = intercept(args => args.includes("hash-object") && (compared += 1) > 1, () => ({ status: 128, stderr: "fatal: unreadable" }))
   }
   assert.deepEqual(catchUpBehind({ root: desk, spawnGit }), doubt.includes("compare") ? { state: "behind", reason: "moved" } : { state: "behind", reason: "local_changes", paths: ["notes/shared.md"] })
   assert.equal(git(desk, ["show", ":notes/shared.md"]), staged)

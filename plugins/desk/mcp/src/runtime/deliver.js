@@ -4111,8 +4111,9 @@ function leftByLostIndex(git, top, head, branch, indexAt, putBack) {
   for (const [, file, ctime, mtime] of debug.matchAll(/([^\0]*)\0 {2}ctime: (\d+):\d+\n {2}mtime: (\d+):\d+\n(?: {2}(?:dev|uid|size): .*\n)*/gu))
     if (ctime !== "0" && mtime !== "0") times.set(file, Number(ctime))
   // Without a log of the branch there is no move to compare with.
-  const log = lines(read(["log", "-g", "--max-count=1000", "--no-show-signature", "--date=unix", "--format=%T %gd %gs", `refs/heads/${branch}`]) ?? "")
-    .map(line => /^(?<tree>[0-9a-f]+) .*@\{(?<at>\d+)\} (?<why>.*)$/u.exec(line)?.groups)
+  const logged = read(["log", "-g", "--max-count=1000", "--no-show-signature", "--date=unix", "--format=%T %gd %gs", `refs/heads/${branch}`])
+  if (logged === null) return null
+  const log = lines(logged).map(line => /^(?<tree>[0-9a-f]+) .*@\{(?<at>\d+)\} (?<why>.*)$/u.exec(line)?.groups)
   const moves = log.flatMap((move, at) => move?.why === CAUGHT_UP && log[at + 1] ? [{ at: Number(move.at), trees: `${log[at + 1].tree} ${move.tree}`, changes: [] }] : [])
   if (!moves.length) return none
   const changes = read(["diff-tree", "--stdin", ...raw], `${moves.map(({ trees }) => trees).join("\n")}\n`)?.split("\0")
@@ -4240,8 +4241,15 @@ function finishLostIndex({ git, index, branch, head, target }) {
   if (clean.status !== 1) return git.slow ? moved : unverifiedIndex("Git could not compare what is staged with this commit")
   const indexAt = onDisk(index)?.mtimeMs
   if (!indexAt) return null
-  const here = () => git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() === branch && git(["rev-parse", "HEAD"]).stdout.trim() === head
-  if (!here()) return moved
+  const checkedOut = () => [["symbolic-ref", "--short", "-q", "HEAD"], ["rev-parse", "HEAD"]].map(args => {
+    const answer = git(args)
+    return answer.status === 0 ? answer.stdout.trim() : null
+  })
+  const here = () => checkedOut().join("\n") === `${branch}\n${head}`
+  const found = checkedOut()
+  if (found.includes(null)) return moved
+  // Another Desk has finished this update, or somebody has saved or switched. Whatever comes next looks at the checkout as it is now.
+  if (found.join("\n") !== `${branch}\n${head}`) return null
   const top = git(["rev-parse", "--show-toplevel"]).stdout.trimEnd()
   const first = path.isAbsolute(top) ? leftByLostIndex(git, top, head, branch, indexAt, filesPutBack(index, head)) : null
   if (!first) return stopped("Git could not compare what is staged with earlier updates")

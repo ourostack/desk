@@ -255,9 +255,9 @@ test("#3731: keeps the note of such a move until its index is finished", async t
     waits(answering("diff-index", { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }), "behind", "git_timed_out")
     assert.ok(!existsSync(`${index}.lock`))
   })
-  // Desk goes on as it would without the note, because these may not pass.
+  // Desk goes on as it would without the note, because these may not pass. Without diff-index it can't tell what is staged, so it doesn't call the desk current (#4384).
   for (const call of ["diff-index", "hash-object", "commit-tree", "update-index"]) await t.test(`${call} is refused`, () => {
-    waits(answering(call, { status: 128, stdout: "", stderr: "refused" }), "current", undefined)
+    waits(answering(call, { status: 128, stdout: "", stderr: "refused" }), ...(call === "diff-index" ? ["behind", "index_unverified"] : ["current", undefined]))
     assert.ok(!existsSync(`${index}.lock`))
   })
   await t.test("Git breaks off", () => {

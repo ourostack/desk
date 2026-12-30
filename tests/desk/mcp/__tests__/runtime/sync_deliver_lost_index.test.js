@@ -152,6 +152,17 @@ for (const [what, matches, answer] of [
   assert.equal(await read(desk, "changed.md"), "changed.md two\n")
 })
 
+test("#4384: when Git can't say whether a file after a missing one was written, the desk stays as it was and the next sync recovers it", { skip: noChangeTimes }, async () => {
+  const { desk } = await lostIndex({ written: ["changed.md"], removed: false })
+  const before = status(desk)
+  const spawnGit = (cmd, args, opts) => args.includes("hash-object") && opts.input === "changed.md\n" ? fail() : spawnSync(cmd, args, opts)
+  assert.equal(catchUpBehind({ root: desk, spawnGit }).reason, "index_unverified")
+  assert.deepEqual(status(desk), before)
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.deepEqual(status(desk), [])
+  assert.equal(await read(desk, "added.md"), "added\n")
+})
+
 const timedOut = () => ({ status: null, signal: "SIGTERM", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" })
 for (const [how, answer] of [["fails", () => ({ status: 128, stdout: "", stderr: "fatal: failed" })], ["never answers", timedOut]]) for (const written of [["added.md", "changed.md"], []]) test(`#4384: when any one Git call ${how} while a lost index is recovered (${written.length ? "some" : "none"} of its files written), nothing is lost and the next sync finishes`, { skip: noChangeTimes }, async () => {
   let desk = null
@@ -535,9 +546,10 @@ for (const [why, next, spawnGit] of [
   assert.equal(await read(desk, "one.md"), "added\n")
 })
 
-test("#4384: a file such an update added and somebody then deleted stays deleted when the old index is proven", { skip: noChangeTimes }, async () => {
+for (const proven of [true, false]) test(`#4384: a file such an update added and somebody then deleted stays deleted when the old index is ${proven ? "" : "not "}proven`, { skip: noChangeTimes }, async () => {
   const { desk } = await onlyAdded("one.md")
-  await fs.utimes(path.join(desk, ".git/index"), 1, 1)
+  const at = proven ? 1 : new Date()
+  await fs.utimes(path.join(desk, ".git/index"), at, at)
   await fs.unlink(path.join(desk, "one.md"))
   assert.equal(catchUpBehind({ root: desk }).state, "current")
   assert.deepEqual(status(desk), ["D  one.md"])
