@@ -539,7 +539,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       } catch (error) {
         return fail(relPaths, error.message, "the repository's publication policy cannot be read", `git -C ${root} show ${onto}:.desk/publication.json`, "nothing was published; repair the policy through a pull request")
       }
-      if (others.length > 0) rememberSent({ gitDir, files: others, wanted, onto, head, branch: checkout.branch, merging })
+      if (others.length > 0) rememberSent({ gitDir, files: others, wanted, previous, onto, head, branch: checkout.branch, merging })
       let target
       let publication
       if (policy !== null) {

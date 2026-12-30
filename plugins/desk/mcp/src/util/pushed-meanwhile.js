@@ -10,13 +10,16 @@ import * as path from "node:path"
 import { detailsAndPath, treeLines } from "./cas-commit.js"
 
 const FOLDER = "desk-published"
+// Only a save after an amend or a reset reads `mine`, and forgetting an older one can only refuse that save.
+const REMEMBERED = 500
 const recordPath = (gitDir, file) => path.join(gitDir, FOLDER, `${createHash("sha1").update(file).digest("hex")}.json`)
 
 export const lineOf = (lines, file) => [lines].flat().find((line) => String(line).endsWith(`\t${file}`))
 
 // Three notes for each file, in this worktree only: `published`, what Desk last published from here, `sent`, what it has tried to publish since, which
-// may have landed without an answer, and `offered`, what a refused save said to take in. `ours` lists every version Desk sent from here, each with its
-// branch: an amend can drop one from the branch's history.
+// may have landed without an answer, and `offered`, what a refused save said to take in. `mine` lists what Desk sent from here, newest first: each
+// version, its branch, the default branch's commit it went on top of (`onto`) and the version it replaced there (`over`). An amend or a reset can drop
+// one from the branch's history.
 function recordOf(gitDir, file) {
   try {
     return JSON.parse(readFileSync(recordPath(gitDir, file), "utf8"))
@@ -34,37 +37,45 @@ function writeRecords(gitDir, records) {
   }
 }
 
-/** Remembers, before a push, that the `wanted` version of `files` is about to go on top of `onto`. `merging` is what a merge under way brings into it. */
-export function rememberSent({ gitDir, files, wanted, onto, head, branch, merging }) {
+/** Remembers, before a push, that the `wanted` version of `files` is about to go on top of `onto`, whose files are `previous`. `merging` is what a merge under way brings into it. */
+export function rememberSent({ gitDir, files, wanted, previous, onto, head, branch, merging }) {
   writeRecords(gitDir, files.map((file) => {
     const [record, version] = [recordOf(gitDir, file), lineOf(wanted, file)]
     const sent = (record.sent ?? []).filter((note) => note.version !== version)
-    const ours = (record.ours ?? []).filter((each) => each.version !== version || each.branch !== branch)
-    return [file, { ...record, ours: [{ version, branch }, ...ours], sent: [{ version, commit: onto, head, branch, merging, local: false }, ...sent] }]
+    const mine = [{ version, branch, onto, over: lineOf(previous, file) }, ...(record.mine ?? [])].slice(0, REMEMBERED)
+    return [file, { ...record, mine, sent: [{ version, commit: onto, head, branch, merging, local: false }, ...sent] }]
   }))
 }
+
+// Whether `branch` is where `note` was made or carries on from it. A branch made at that commit keeps it in its reflog, also after an amend.
+const carriesOn = (git, note, branch) => note.branch === branch
+  || (note.local && git(["rev-list", "--walk-reflogs", `refs/heads/${branch}`]).stdout.split("\n").includes(note.head))
 
 /**
  * Remembers that `commit` on the default branch has the `wanted` version of `files`, published from here. The branch's own history can't be relied on
  * for that, even when it followed the publication, because an amend drops it: `local` is false when the commit on this branch failed, and then only `branch` tells whose version it is.
+ * `from` names the branches that `branch` carried on from.
  */
 export function rememberPublished({ gitDir, top, files, wanted, commit, branch, merging, spawnGit }) {
   const read = (at) => treeLines(spawnGit, top, at, files)
-  const [head, landed, held] = [spawnGit("git", ["-C", top, "rev-parse", "--verify", "HEAD"], { encoding: "utf8", windowsHide: true, timeout: 10_000 }).stdout?.trim(), read(commit), read("HEAD")]
+  const git = (args) => ({ stdout: spawnGit("git", ["-C", top, ...args], { encoding: "utf8", windowsHide: true, timeout: 10_000 }).stdout ?? "" })
+  const [head, landed, held] = [git(["rev-parse", "--verify", "HEAD"]).stdout.trim(), read(commit), read("HEAD")]
   if (!head || landed === null || held === null) return
   writeRecords(gitDir, files.filter((file) => lineOf(landed, file) === lineOf(wanted, file)).map((file) => {
     const version = lineOf(wanted, file)
-    return [file, { ours: recordOf(gitDir, file).ours, published: { version, commit, head, branch, merging, local: lineOf(held, file) === version } }]
+    const { mine, published: last } = recordOf(gitDir, file)
+    const from = last !== undefined && carriesOn(git, last, branch) ? [last.branch, ...(last.from ?? [])].filter((each) => each !== branch) : []
+    return [file, { mine, published: { version, commit, head, branch, from, merging, local: lineOf(held, file) === version } }]
   }))
 }
 
-// The versions a `git log -m --format=%x01%H %P%x02 --raw -z` names for each file, each with its commit and how many parents that has. A deletion is undefined.
+// The versions a `git log -m --format=%x01%H %P%x02 --raw -z` names for each file, each with its commit and that commit's parents. A deletion is undefined.
 function versionsIn(log) {
   const all = new Map()
   for (const part of log.split("\u0001").slice(1)) {
     const [commits, changes] = part.split("\u0002")
     const [commit, ...parents] = commits.trim().split(" ")
-    for (const [, mode, sha, file] of changes.matchAll(/:\d+ (\d+) \S+ (\S+) [A-Z]\0([^\0]+)/gu)) all.set(file, [...(all.get(file) ?? []), { commit, parents: parents.length, version: mode === "000000" ? undefined : `${mode} ${sha}\t${file}` }])
+    for (const [, mode, sha, file] of changes.matchAll(/:\d+ (\d+) \S+ (\S+) [A-Z]\0([^\0]+)/gu)) all.set(file, [...(all.get(file) ?? []), { commit, parents, version: mode === "000000" ? undefined : `${mode} ${sha}\t${file}` }])
   }
   return (file) => all.get(file) ?? []
 }
@@ -120,16 +131,13 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
       const newer = new Set(git(["rev-list", `${at}..${head}`]).stdout.split("\n"))
       return versions(file).filter(({ commit }) => newer.has(commit))
     }
-    // What the default branch's commits made of the file. A merge that has it as one of its parents did changed nothing.
-    const changedThere = (from, to) => {
-      const all = changesIn(from, to)(file)
-      return all.filter(({ commit, parents }) => parents < 2 || all.filter((each) => each.commit === commit).length === parents)
-    }
+    // What those commits made of the file. A merge that has it as one of its parents did changed nothing.
+    const changesOf = (all) => all.filter(({ commit, parents }) => parents.length < 2 || all.filter((each) => each.commit === commit).length === parents.length)
+    const changedThere = (from, to) => changesOf(changesIn(from, to)(file))
     const among = (made) => ({ version }) => made.some((each) => each.version === version)
-    // A deletion has no text to look for, so it counts as having stood before.
     const stoodBefore = (version, at) => {
-      if (version === undefined) return true
-      const before = git(["--literal-pathspecs", "log", "--full-history", "-m", "-1", "--format=%H", `--find-object=${version.split(/[ \t]/u)[1]}`, at, "--", file])
+      const which = version === undefined ? "--diff-filter=D" : `--find-object=${version.split(/[ \t]/u)[1]}`
+      const before = git(["--literal-pathspecs", "log", "--full-history", "-m", "-1", "--format=%H", which, at, "--", file])
       return before.status !== 0 || before.stdout.trim() !== ""
     }
     // A version this branch made before it merged somebody's change to the file lacks that change, so it can't stand for this branch any more.
@@ -139,17 +147,38 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
       return fork === base || lineOf(treeLines(spawnGit, top, fork, [file]), file) === lineOf(start, file)
         || (changedThere(fork, base).every(among(versions(file).filter((each) => has(each.commit, commit)))) && !stoodBefore(version, base))
     }
-    const { published, sent = [], offered, ours: sentFromHere = [] } = records.get(file)
-    const holdsTheirs = (note) => changedThere(base, note.commit).filter((there) => !among(sentFromHere.filter((each) => each.branch === branch))(there)).slice(0, 1).every(among(versions(file)))
-    // A note counts for the branch that made it, also after an amend or a rebase that kept a change to the file, and for a branch that grew from it.
+    const { published, sent = [], offered, mine: sentFromHere = [] } = records.get(file)
+    // Does this branch still hold the last thing somebody else had put on the default branch by `note.commit`? Goes back through what stood there:
+    // from each save this branch published to the version it replaced, until a version comes that none of them made.
+    const holdsTheirs = (note) => {
+      const there = changesIn(base, note.commit)(file)
+      const published = ({ onto: parent, version: sentVersion }) => there.some(({ parents, version: landed }) => landed === sentVersion && parents.length === 1 && parents[0] === parent)
+      const saves = sentFromHere.filter((each) => (each.branch === note.branch || note.from?.includes(each.branch)) && published(each))
+      let stood = note.version
+      let next = 0
+      while (next < saves.length && saves[next].version === stood) stood = saves[next++].over
+      if (next === saves.length && stood === lineOf(start, file)) return true
+      // The same text can also be this branch's own, from before. Then it took theirs in only if it has that text again after the save theirs replaced,
+      // or, once an amend dropped that save, more often than it published it.
+      const own = changesOf(versions(file)).map((each) => each.version)
+      const replaced = next < saves.length ? own.indexOf(saves[next].version) : -1
+      if (replaced !== -1) return own.slice(0, replaced).includes(stood)
+      return own.filter((each) => each === stood).length > saves.slice(next).filter((each) => each.version === stood).length
+    }
+    // A reset can put the branch back at `start` and still leave the note's text in the file: everything the note changed since `start` is in what is saved now.
+    const keepsText = (note) => {
+      const textOf = (line) => line === undefined ? [] : git(["cat-file", "blob", line.split(/[ \t]/u)[1]]).stdout.split("\n").filter(Boolean)
+      const [before, then, saved] = [lineOf(start, file), note.version, lineOf(wanted, file)].map(textOf)
+      return then.every((line) => before.includes(line) || saved.some((each) => each.includes(line))) && before.every((line) => then.includes(line) || !saved.includes(line))
+    }
+    // A note counts for the branch that made it, also after an amend, a rebase or a reset that kept a change to the file, and for a branch that grew from it.
     // After a reset, the branch may no longer hold the last thing others had pushed under that publication, and then the note says nothing about it.
     // One made during a merge counts only while that merge is under way or once it is finished: after an abort, the merged text is gone from here.
     const counts = (note) => note !== undefined && has(note.commit, onto) && note.merging.every((commit) => merging.includes(commit) || has(commit, head)) && (has(note.head, head)
       ? note.local || note.branch === branch
-      : note.branch === branch && lineOf(held, file) !== lineOf(start, file) && holdsTheirs(note))
-    const arrived = (note) => counts(note) ? changesIn(note.commit, onto)(file).find((each) => each.version === note.version) : undefined
-    const landed = sent.find(arrived)
-    const note = landed === undefined ? published : { ...landed, commit: arrived(landed).commit }
+      : carriesOn(git, note, branch) && (lineOf(held, file) !== lineOf(start, file) || keepsText(note)) && holdsTheirs(note))
+    const arrived = (note) => has(note.commit, onto) ? changesIn(note.commit, onto)(file).filter((each) => each.version === note.version).slice(0, 1).map(({ commit }) => ({ ...note, commit })) : []
+    const note = sent.flatMap(arrived).find(counts) ?? published
     let took = { commit: base, version: lineOf(start, file), made: versions(file) }
     const own = counts(note) && !has(note.commit, base)
     if (own) took = { ...note, made: madeSince(note.head) }
@@ -171,8 +200,8 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
     if (took.version === version) return false
     const ours = made.some((each) => each.version === version && current(each))
     if (version === lineOf(held, file)) return own && !ours
-    // A version from before `took` is somebody's undo.
-    return !ours || stoodBefore(version, took.commit)
+    // A version from before `took` is somebody's undo. A deletion has no text to tell whose it is, so it counts as one.
+    return !ours || version === undefined || stoodBefore(version, took.commit)
   })
   if (unread) return null
   writeRecords(gitDir, pushed.map((file) => [file, { ...records.get(file), offered: { version: now(file), commit: onto, head, branch, merging: [], local: true } }]))

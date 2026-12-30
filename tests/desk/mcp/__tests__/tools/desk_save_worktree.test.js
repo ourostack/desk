@@ -1475,6 +1475,161 @@ for (const between of [false, true]) test(`stacked pull requests of this branch 
   assert.equal(show("a.md"), between ? lines("one", "two").trim() : `${lines("one", "two", "three")}more`)
 })
 
+const published = async ({ write, save, show }, text) => {
+  await write("a.md", text)
+  const answer = await save(["a.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show("a.md"), text.trim())
+}
+const takeIn = (worktree) => {
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["merge", "-q", "-X", "theirs", "-m", "Merge", "origin/main"])
+}
+const amend = async ({ worktree, write }, text) => {
+  await write("a.md", text)
+  git(worktree, ["commit", "-qa", "--amend", "-m", "Amended"])
+}
+const kinds = [["a branch with a commit of its own", diverged], ["a branch that follows its saves", remoteFixture]]
+
+for (const [kind, start] of kinds) for (const how of ["a merge", "the steps of a refused save"]) for (const byHand of [false, true]) test(`on ${kind}, an undo it took in by ${how} stands after a reset to before that${byHand ? " and a commit" : ""}`, posix, async () => {
+  const fixture = await start({ "a.md": "a\n" })
+  const { root, worktree, write, show, save } = fixture
+  await published(fixture, "1\n")
+  await published(fixture, "1\nbad\n")
+  const bad = git(worktree, ["rev-parse", "HEAD"])
+  git(root, ["pull", "-q", "origin", "main"])
+  await push(root, (theirs) => theirs("a.md", "1\n"))
+  if (how === "a merge") takeIn(worktree)
+  else {
+    await write("a.md", "1\nbad\nmore\n")
+    follow(refused(await save(["a.md"]), "a.md"))
+  }
+  await published(fixture, "1\nok\n")
+  git(worktree, ["reset", "-q", "--hard", bad])
+  if (byHand) {
+    await write("a.md", "1\nbad\nb\n")
+    git(worktree, ["commit", "-qam", "By hand"])
+  }
+  await write("a.md", "1\nbad\nb\nc\n")
+  refused(await save(["a.md"]), "a.md")
+  assert.equal(show("a.md"), "1\nok")
+})
+
+for (const [kind, start] of kinds) test(`on ${kind}, a merge that undid its save stands after a reset to that save`, async () => {
+  const fixture = await start({ "a.md": "a\n" })
+  const { root, worktree, write, show, save } = fixture
+  git(root, ["branch", "behind"])
+  await published(fixture, "1\n")
+  const saved = git(worktree, ["rev-parse", "HEAD"])
+  git(root, ["pull", "-q", "origin", "main"])
+  git(root, ["switch", "-q", "behind"])
+  await fs.writeFile(path.join(root, "b.md"), "theirs\n")
+  git(root, ["add", "b.md"])
+  git(root, ["commit", "-qm", "Another session"])
+  git(root, ["merge", "-q", "-s", "ours", "-m", "Keep ours", "main"])
+  git(root, ["push", "-q", "origin", "HEAD:main"])
+  assert.equal(show("a.md"), "a")
+  takeIn(worktree)
+  await published(fixture, "a\nok\n")
+  git(worktree, ["reset", "-q", "--hard", saved])
+  await write("a.md", "1\nc\n")
+  refused(await save(["a.md"]), "a.md")
+  assert.equal(show("a.md"), "a\nok")
+})
+
+for (const [kind, start] of kinds) for (const undone of [false, true]) test(`on ${kind}, ${undone ? "a push that undoes a save stands" : "the next save goes through"} after \`git reset --soft\` undid the save's commit`, async () => {
+  const fixture = await start({ "a.md": "a\nkept\n" })
+  const { root, worktree, write, show, save } = fixture
+  await published(fixture, "1\nkept\n")
+  git(worktree, ["reset", "-q", "--soft", "HEAD~1"])
+  if (!undone) return published(fixture, "1\nkept\n2\n")
+  git(root, ["pull", "-q", "origin", "main"])
+  await push(root, (theirs) => theirs("a.md", "a\nkept\n"))
+  await write("a.md", "1\nkept\n2\n")
+  refused(await save(["a.md"]), "a.md")
+  assert.equal(show("a.md"), "a\nkept")
+})
+
+test("a save that deleted a file and was undone with `git reset --soft` doesn't stop a new file of that name", async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  await fs.rm(fixture.at("a.md"))
+  assert.equal((await fixture.save(["a.md"])).status, "committed")
+  git(fixture.worktree, ["reset", "-q", "--soft", "HEAD~1"])
+  await published(fixture, "new\n")
+})
+
+for (const [kind, start] of kinds) test(`from ${kind}, a new branch amends its save and goes on, and a push after that still stands`, async () => {
+  const fixture = await start({ "a.md": "a\n" })
+  const { root, worktree, write, show, save } = fixture
+  await published(fixture, "1\n")
+  for (const name of ["next", "last"]) {
+    git(worktree, ["switch", "-qc", name])
+    for (const text of ["2", "3"]) {
+      await amend(fixture, `${name} ${text} amended\n`)
+      await published(fixture, `${name} ${text}\n`)
+    }
+  }
+  await amend(fixture, "amended last\n")
+  git(root, ["pull", "-q", "origin", "main"])
+  await push(root, (theirs) => theirs("a.md", "1\n"))
+  await write("a.md", "4\n")
+  refused(await save(["a.md"]), "a.md")
+  assert.equal(show("a.md"), "1")
+})
+
+for (const back of [false, true]) test(`an edit, a deletion and a new file of one name whose pull requests land in order ${back ? "don't hide that somebody put the file back" : "don't stop a save"}`, async () => {
+  const { root, worktree, write, show, save } = await diverged({ "a.md": "a\n" })
+  await write("a.md", "edited\n")
+  git(worktree, ["commit", "-qam", "Edit"])
+  git(worktree, ["rm", "-q", "a.md"])
+  git(worktree, ["commit", "-qm", "Delete"])
+  await write("a.md", "new\n")
+  git(worktree, ["add", "a.md"])
+  git(worktree, ["commit", "-qm", "New"])
+  await push(root, (theirs) => theirs("a.md", "edited\n"))
+  git(worktree, ["fetch", "-q", "origin"])
+  spawnSync("git", ["-C", worktree, "merge", "-q", "-X", "ours", "-m", "Merge", "origin/main"])
+  await write("a.md", "new\n")
+  git(worktree, ["add", "a.md"])
+  git(worktree, ["commit", "-q", "--allow-empty", "-m", "Keep the new file"])
+  await push(root, () => fs.rm(path.join(root, "a.md")))
+  if (back) await push(root, (theirs) => theirs("a.md", "edited\n"))
+  await write("a.md", "new\nmore\n")
+  const answer = await save(["a.md"])
+  if (back) refused(answer, "a.md")
+  else assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show("a.md"), back ? "edited" : "new\nmore")
+})
+
+test("somebody's edit that their own merge dropped doesn't stop a save after an amend", async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { root } = fixture
+  git(root, ["branch", "behind"])
+  await push(root, (theirs) => theirs("b.md", "b\n"))
+  git(root, ["switch", "-q", "behind"])
+  await fs.writeFile(path.join(root, "a.md"), "dropped\n")
+  git(root, ["commit", "-qam", "An edit"])
+  git(root, ["merge", "-q", "--no-commit", "main"])
+  git(root, ["checkout", "main", "--", "a.md"])
+  git(root, ["commit", "-qm", "Merge without the edit"])
+  git(root, ["push", "-q", "origin", "HEAD:main"])
+  for (const text of ["1\n", "2\n", "3\n"]) {
+    await published(fixture, text)
+    await amend(fixture, `${text}amended\n`)
+  }
+})
+
+test("an amend after a save whose answer was cut off doesn't stop the next save", async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { worktree, write, show, save } = fixture
+  await write("a.md", "1\n")
+  git(worktree, ["commit", "-qam", "Mine"])
+  assert.notEqual((await save(["a.md"], { spawnGit: cutOffAnswer(true) })).status, "committed")
+  assert.equal(show("a.md"), "1")
+  await amend(fixture, "1 amended\n")
+  await published(fixture, "2\n")
+})
+
 test("a save that finds no history of what was pushed publishes nothing", async () => {
   const { root, write, show, save } = await diverged({ "a.md": "a\n" })
   await push(root, (theirs) => theirs("a.md", "theirs\n"))
