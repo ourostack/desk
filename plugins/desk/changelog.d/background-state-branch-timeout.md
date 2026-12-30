@@ -1,0 +1,1 @@
+**Desk now gives each Git command in a background desk update five minutes instead of 15 seconds.** On a busy computer, a slow command could be stopped before the desk was up to date. A command that hangs is still stopped, and a failure is recorded in `repairs.log`. Personal lessons, where someone may be waiting, keep the short limit.
