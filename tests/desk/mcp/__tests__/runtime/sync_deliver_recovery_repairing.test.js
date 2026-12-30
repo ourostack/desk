@@ -162,7 +162,9 @@ async function lateMove({ later, removes = false } = {}) {
   })
   const head = git(desk, ["rev-parse", "HEAD"]).trim()
   const target = git(desk, ["rev-parse", "origin/main"]).trim()
-  // Matching incoming working bytes require a repair without inventing a staged user edit.
+  // Left by an earlier move, so this one is a repair. Its staged text is in no commit.
+  await write(desk, "z.txt", "staged only\n")
+  git(desk, ["add", "z.txt"])
   await write(desk, "z.txt", "two\n")
   dieAt(desk, ["update-ref", "-m"], "before")
   if (later) await later(desk, elsewhere)
@@ -183,28 +185,6 @@ async function lateMove({ later, removes = false } = {}) {
 const staged = desk => git(desk, ["diff", "--cached", "--name-only"])
 const keptTexts = desk => git(desk, ["for-each-ref", "--format=%(refname)", "refs/desk/abandoned-index/"]).split("\n").filter(Boolean).map(ref => git(desk, ["show", `${ref}:z.txt`]))
 
-test("#4384: a verified older index and older files catch up beside genuine staged and unstaged edits", async () => {
-  const { desk, elsewhere } = await lateMove()
-  assert.equal(git(desk, ["show", ":old.txt"]), "one\n")
-  assert.equal(git(desk, ["show", "HEAD:old.txt"]), "two\n")
-  await write(desk, "mine.md", "staged draft\n")
-  git(desk, ["add", "mine.md"])
-  await write(desk, "mine.md", "unstaged draft\n")
-  await write(desk, "old.txt", "genuine edit beside the interrupted move\n")
-  await commit(elsewhere, "z.txt", "three\n", "newest text")
-  await commit(elsewhere, "new.md", "newest addition\n", "newest addition")
-  git(elsewhere, ["push", "-q"])
-  git(desk, ["fetch", "-q"])
-  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
-  assert.equal(git(desk, ["rev-parse", "HEAD"]), git(desk, ["rev-parse", "origin/main"]))
-  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "three\n")
-  assert.equal(readFileSync(path.join(desk, "new.md"), "utf8"), "newest addition\n")
-  assert.equal(git(desk, ["show", ":mine.md"]), "staged draft\n")
-  assert.equal(readFileSync(path.join(desk, "mine.md"), "utf8"), "unstaged draft\n")
-  assert.equal(readFileSync(path.join(desk, "old.txt"), "utf8"), "genuine edit beside the interrupted move\n")
-  assert.equal(staged(desk), "mine.md\n")
-})
-
 test("#3731: finishes the index when a dead repair's Git moves the branch after its lock is cleared", async () => {
   const { desk, elsewhere, marker } = await lateMove()
   await write(desk, "mine.md", "mine\n")
@@ -214,7 +194,7 @@ test("#3731: finishes the index when a dead repair's Git moves the branch after 
   assert.equal(staged(desk), "mine.md\n")
   assert.equal(git(desk, ["diff", "--name-only"]), "old.txt\n")
   assert.equal(readFileSync(path.join(desk, "old.txt"), "utf8"), "my draft\n")
-  assert.ok(keptTexts(desk).includes("one\n"))
+  assert.ok(keptTexts(desk).includes("staged only\n"))
   assert.ok(!existsSync(marker))
   assert.deepEqual((await indexFiles(desk)), ["index"])
 

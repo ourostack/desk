@@ -675,23 +675,23 @@ const stuck = checkout => localChanges(checkout) || gitTimedOut(checkout) || che
 
 export function staleCheckoutWarning({ root, env, recorded = readSyncStatus({ root, env }), counts }) {
   const checkout = recorded?.checkout
-  if (checkout?.reason === "index_unverified") return `${checkout.detail}. ${INDEX_RECOVERY}`
-  if (gitTimedOut(checkout)) {
-    const refs = readUpstreamRefs(root)
-    return refs && refs.head === refs.target ? null
-      : `Files read from this checkout are out of date. Desk has not updated it since ${checkout.since} because ${checkout.detail}. A background worker tries again with more time. If this stays, call desk_doctor.`
-  }
-  if (!localChanges(checkout)) return null
+  if (!stuck(checkout)) return null
+  const unverified = checkout.reason === "index_unverified"
+  // Files in the way are named from the first sync. This longer warning waits, because most are settled within the hour.
+  if (localChanges(checkout) && !(Date.now() - Date.parse(checkout.since) > 60 * 60_000)) return null
   const refs = readUpstreamRefs(root)
-  if (refs && refs.head === refs.target) return null
+  const level = refs && refs.head === refs.target
+  if (level && !unverified) return null
   const lag = counts === undefined ? aheadBehindCounts({ root, spawnGit: spawnSync }) : counts
-  if (lag?.behind === 0) return null
-  const behind = Number.isSafeInteger(lag?.behind) && lag.behind > 0
-    ? `${lag.behind} commit${lag.behind === 1 ? "" : "s"} behind`
-    : "behind by an unknown number of commits"
+  if (lag?.behind === 0 && !unverified) return null
+  const behind = lag?.behind === 0 ? "level with"
+    : Number.isSafeInteger(lag?.behind) && lag.behind > 0 ? `${lag.behind} commit${lag.behind === 1 ? "" : "s"} behind`
+      : "an unknown number of commits behind"
   const upstream = refs ? `${refs.remote}/${refs.merge.slice("refs/heads/".length)}` : "its upstream"
   const desk = `Desk ${path.basename(path.resolve(root))} is ${behind} the last fetched ${upstream}.`
   const since = Number.isFinite(Date.parse(checkout.since)) ? checkout.since : "an unknown time"
+  if (unverified) return `${desk} ${checkout.detail}. Desk has not updated it since ${since}. ${INDEX_RECOVERY}`
+  if (gitTimedOut(checkout)) return `${desk} Files read from this checkout are out of date. Desk has not updated it since ${since} because ${checkout.detail}. A background worker tries again with more time. If this stays, call desk_doctor.`
   const inspect = `Review them with git -C ${shellQuote(root)} status before syncing; keep intentional restorations and staged or unstaged edits.`
   const paths = Array.isArray(checkout.paths) ? checkout.paths : []
   if (!paths.length) return `${desk} Files read from this checkout are out of date. Git has refused to update it since ${since} without naming a file. Run git -C ${shellQuote(root)} status, and check for an index.lock that a stopped Git command left in the Git directory.`

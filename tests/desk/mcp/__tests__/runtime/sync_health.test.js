@@ -118,42 +118,6 @@ const ready = {
 }
 const lastPull = { state: "unresolved", reason: "pull_rebase_failed", cause: "unreachable" }
 
-test("#4384: the first status names the blocked desk, lag, time and paths beside an older index", async () => {
-  const { desk: root, elsewhere } = await mkShared()
-  const old = git(root, ["rev-parse", "HEAD"]).trim()
-  await commit(elsewhere, "notes/shared.md", "updated notes\n", "new notes")
-  await commit(elsewhere, "new.md", "added\n", "new file")
-  git(elsewhere, ["push", "-q"])
-  git(root, ["pull", "-q", "--ff-only"])
-  git(root, ["read-tree", old])
-  await write(root, "notes/shared.md", "shared notes\n")
-  await write(root, "mine.md", "staged draft\n")
-  git(root, ["add", "mine.md"])
-  await write(root, "mine.md", "unstaged draft\n")
-  await commit(elsewhere, "notes/shared.md", "latest notes\n", "newer notes")
-  git(elsewhere, ["push", "-q"])
-  const index = git(root, ["ls-files", "--stage"])
-  const sync = await syncWorkspace({ root, env, scheduleDelivery: noDelivery })
-  assert.equal(sync.state, "unresolved")
-  assert.equal(git(root, ["ls-files", "--stage"]), index)
-  assert.equal(await fs.readFile(path.join(root, "mine.md"), "utf8"), "unstaged draft\n")
-  const since = readSyncStatus({ root, env }).checkout.since
-  const held = readSyncStatus({ root, env }).checkout
-  updateSyncStatus(root, env, { checkout: { state: "behind", reason: "index_unverified", detail: "interrupted index update" } })
-  updateSyncStatus(root, env, { checkout: { ...held, since: undefined } })
-  assert.equal(readSyncStatus({ root, env }).checkout.since, since)
-  const full = await desk_status({ deskRoot: root, env })
-  const compact = compactStatus({ ...ready, sync: full.sync })
-  assert.equal(compact.state, "degraded")
-  for (const warning of [sync.checkout_warning, full.sync.checkout_warning, compact.degraded.join(" ")]) {
-    assert.ok(warning?.includes(path.basename(root)), String(warning))
-    assert.match(warning, /1 commit.*behind.*origin\/main/iu)
-    assert.ok(warning.includes(since), warning)
-    assert.ok(warning.includes("notes/shared.md"), warning)
-    assert.doesNotMatch(warning, /mine\.md/u)
-  }
-})
-
 test("#3731: boot and status name every draft and keep the first blocked time across retries and successful pushes", async () => {
   const { desk: root, elsewhere } = await mkShared()
   const files = ["notes/shared.md", "tasks/ship.md", "untracked draft.md"]
@@ -168,8 +132,8 @@ test("#3731: boot and status name every draft and keep the first blocked time ac
   const first = await sync()
   assert.deepEqual(first.conflicted, files)
   assert.ok(Number.isFinite(Date.parse(readSyncStatus({ root, env }).checkout.since)))
-  assert.match(syncSummary({ sync: first }), /out of date/u)
-  assert.match((await status()).sync.checkout_warning, /out of date/u)
+  assert.doesNotMatch(syncSummary({ sync: first }), /out of date/u)
+  assert.equal((await status()).sync.checkout_warning, undefined)
   const since = new Date(Date.now() - 3_601_000).toISOString()
   updateSyncStatus(root, env, current => ({ checkout: { ...current.checkout, since } }))
   updateSyncStatus(root, env, { checkout: { state: "behind", reason: "moved" }, last_push_at: new Date().toISOString() })

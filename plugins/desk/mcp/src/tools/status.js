@@ -49,8 +49,12 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     : {}
   const sloBreaches = recorded?.publication_slo_breaches > 0 ? { publication_slo_breaches: recorded.publication_slo_breaches } : {}
   const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
-  const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded, counts })
-  const stale = checkoutWarning ? { checkout: recorded.checkout, checkout_warning: checkoutWarning } : {}
+  // A file settled since the last sync is not in the way any more, so only the ones that still are get named.
+  const stuckOn = recorded?.checkout?.reason === "local_changes" && recorded.checkout.paths?.length > 0
+    ? await stillHeldBackAsync({ root: deskRoot, checkout: recorded.checkout, signal })
+    : recorded?.checkout
+  const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded: { ...recorded, checkout: stuckOn }, counts })
+  const stale = checkoutWarning ? { checkout: stuckOn, checkout_warning: checkoutWarning } : {}
   const oldCopies = recentOldCopies(recorded?.old_copies)
   const settled = oldCopies.length ? { old_copies: oldCopies } : {}
   const overdue = await overdueSaveAsync({ root: deskRoot, env, signal, blocked: recorded?.blocked ? recorded.reason : null })
@@ -90,7 +94,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       ...sloBreaches,
       ...settled,
       // Named from the first sync, not after the hour a stale checkout waits: settling only the block would leave it stuck.
-      ...(alsoHeldBackWords(recorded.checkout) ? { checkout: recorded.checkout } : {}),
+      ...(alsoHeldBackWords(stuckOn) ? { checkout: stuckOn } : {}),
       ...stale,
       ...lastPull,
       ...oldest,
