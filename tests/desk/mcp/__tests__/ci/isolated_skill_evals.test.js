@@ -26,8 +26,8 @@ test("hosted comparisons and chosen-case runs are marked Partial: and run from m
   // The Partial: prefix (that the main-health gate reads) stays at the front, and a run of chosen cases writes no receipt, so it is
   // marked too: a dispatch naming a case main doesn't have yet must not turn main red; the ref, subject, judge, effort and suites follow the workflow
   // name, so the runs list shows whose run it is and a run on the wrong model is noticed without opening it (ourostack/desk#4050).
-  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }}${{ inputs.second_ref != '' && format(' and {0}', inputs.second_ref) || '' }}, subject ${{ inputs.subject_model }}, judge ${{ inputs.judge_model }}, ${{ inputs.reasoning_effort }} effort (${{ inputs.suites }})")
-  assert.match(workflow["run-name"], /^\$\{\{ \(inputs\.suites_from == 'candidate' \|\| inputs\.plugins_from == 'candidate' \|\| inputs\.cases != ''\) && 'Partial: ' \|\| '' \}\}/u)
+  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '' || inputs.runner_commit != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }}${{ inputs.second_ref != '' && format(' and {0}', inputs.second_ref) || '' }}, subject ${{ inputs.subject_model }}, judge ${{ inputs.judge_model }}, ${{ inputs.reasoning_effort }} effort (${{ inputs.suites }})")
+  assert.match(workflow["run-name"], /^\$\{\{ \(inputs\.suites_from == 'candidate' \|\| inputs\.plugins_from == 'candidate' \|\| inputs\.cases != '' \|\| inputs\.runner_commit != ''\) && 'Partial: ' \|\| '' \}\}/u)
   assert.ok(workflow["run-name"].includes("${{ inputs.ref }}") && workflow["run-name"].includes("${{ inputs.suites }}"))
   assert.equal(job.if, "github.ref == 'refs/heads/main'")
   const [runner, wording] = job.steps.filter(({ uses }) => uses?.startsWith("actions/checkout@"))
@@ -419,8 +419,9 @@ test("a Linux preview without the login has to pass before the run asks for its 
   assert.equal(previewJob.environment, undefined)
   assert.doesNotMatch(JSON.stringify(previewJob), /secrets\./u)
   // Both steps read every shared input from the same place.
-  const { SUITES: previewed, ...shared } = previewStep.env
+  const { SUITES: previewed, RUNNER_COMMIT: runner, ...shared } = previewStep.env
   assert.equal(previewed, "${{ inputs.suites }}")
+  assert.equal(runner, "${{ steps.resolverunner.outputs.commit }}")
   for (const [name, value] of Object.entries(shared)) assert.equal(value, step.env[name], name)
 })
 
@@ -619,10 +620,14 @@ function pairedRun(main, prompts, env = {}) {
   }
   const log = path.join(main, "calls")
   const stub = `node() {
+    echo "Started: $1"
     shift
     args=()
     for a in "$@"; do if [ "$a" = --isolated ]; then args+=(--harness "$PWD/stand-in.cjs"); else args+=("$a"); fi; done
     command node "${path.join(root, "scripts/skill-evals.cjs")}" "\${args[@]}"
+    code=$?
+    ${env.RUNNER_COMMIT ? 'rm -f "$keep/.unread-verdict"' : ":"} # a runner from before #4367 leaves no such mark
+    return $code
   }`
   const result = stepResult(main, { stub, timeout: 120000, env: { STAND_IN_LOG: log, SECOND_REF: "other", SUITES_FROM: "candidate", PLUGINS_FROM: "candidate", CASE_TIMEOUT: "10", SUITE_TIMEOUT: "60", KEEPS_TRANSCRIPTS: "true", VERIFY_RECEIPTS: "false", ...env } })
   return {
@@ -711,3 +716,98 @@ for (const [lost, order, roles] of [["A", ["A"], ["subject"]], ["B", ["A", "B"],
     assert.doesNotMatch(shown + sealed.stdout + sealed.stderr, /PRIVATE-WORDS/u)
   })
 }
+
+// A runner from an earlier commit of main, and its own time limits (ourostack/desk#4431).
+const runnerCommit = "7".repeat(40)
+
+function plantRunner(main, folder, source = readFileSync(path.join(root, "scripts/skill-evals-run.cjs"), "utf8")) {
+  mkdirSync(path.join(main, folder, "scripts"), { recursive: true })
+  writeFileSync(path.join(main, folder, "scripts/skill-evals-run.cjs"), source)
+}
+
+test("a named runner is checked against main before anything is checked out, both jobs use that one commit, and main's own checkout does the rest", () => {
+  assert.equal(workflow.on.workflow_dispatch.inputs.runner_commit.default, "")
+  const names = previewJob.steps.map(({ name }) => name)
+  const resolve = previewJob.steps.find(({ id }) => id === "resolverunner")
+  assert.ok(names.indexOf(resolve.name) < names.indexOf("Check out the named runner"))
+  assert.ok(names.indexOf(resolve.name) < names.indexOf("Check out the wording under test"))
+  assert.equal(previewJob.outputs.runner_commit, "${{ steps.resolverunner.outputs.commit }}")
+  assert.equal(step.env.RUNNER_COMMIT, "${{ needs.preview.outputs.runner_commit }}")
+  for (const [steps, ref] of [[previewJob.steps, previewStep.env.RUNNER_COMMIT], [job.steps, step.env.RUNNER_COMMIT]]) {
+    const checkout = steps.find(({ name }) => name === "Check out the named runner")
+    assert.equal(checkout.if, "inputs.runner_commit != ''")
+    assert.deepEqual(checkout.with, { ref, path: "eval-runner", "persist-credentials": false })
+    assert.deepEqual(steps.filter((each) => each !== step && each !== previewStep && each.run?.includes("eval-runner")), [], "no other step runs its code")
+  }
+})
+
+test("the preview takes a runner commit only when it is on main, and hands on nothing otherwise", skipOffShell, t => {
+  const main = folder(t, "runner-resolve-")
+  const resolve = previewJob.steps.find(({ id }) => id === "resolverunner")
+  mkdirSync(path.join(main, "scripts"))
+  symlinkSync(path.join(root, "scripts/eval-ref.cjs"), path.join(main, "scripts/eval-ref.cjs"))
+  writeFileSync(path.join(main, "gh"), `#!/bin/sh\ncase "$2" in (*/compare/*) echo "$STANDING";; (*) echo ${runnerCommit};; esac\n`, { mode: 0o755 })
+  const output = path.join(main, "output")
+  for (const [RUNNER_COMMIT, STANDING, status] of [["7777777", "behind", 0], [runnerCommit, "identical", 0], [runnerCommit, "diverged", 1], [runnerCommit, "ahead", 1], ["main", "identical", 1]]) {
+    writeFileSync(output, "")
+    const result = spawnSync("bash", ["-e", "-c", resolve.run], { cwd: main, encoding: "utf8", env: { PATH: `${main}:${process.env.PATH}`, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "o/r", GITHUB_SHA: "f".repeat(40), RUNNER_COMMIT, STANDING } })
+    assert.equal(result.status, status, `${RUNNER_COMMIT} ${STANDING}: ${result.stdout}${result.stderr}`)
+    assert.equal(readFileSync(output, "utf8"), status === 0 ? `commit=${runnerCommit}\n` : "")
+    assert.match(result.stdout, status === 0 ? new RegExp(`Runner commit: ${runnerCommit}`, "u") : /::error title=Runner refused::/u)
+  }
+})
+
+test("a named runner and the runner's own limits change only the program, --no-receipt and --timeout-seconds", skipOffShell, t => {
+  const main = folder(t, "runner-arguments-")
+  plantRunner(main, "eval-runner")
+  plantRunner(main, ".")
+  const stub = `node() { : > "\${keep:-.}/.judged-pass"; command node -e 'console.log(JSON.stringify(process.argv.slice(1)))' "$@"; }`
+  const call = ({ stdout, stderr }) => {
+    const found = stdout.split("\n").filter((line) => line.startsWith("[")).map((line) => JSON.parse(line)).find((each) => each[1] === "run")
+    assert.ok(found, stdout + stderr)
+    const at = found.indexOf("--keep")
+    return at < 0 ? found : found.toSpliced(at, 2)
+  }
+  const plain = ["scripts/skill-evals.cjs", "run", file, "--isolated", "--subject-model", "subject", "--judge-model", "judge", "--reasoning-effort", "medium", "--concurrency", "1", "--timeout-seconds", "10", "--suite-timeout-seconds", "30"]
+  const unlimited = plain.filter((each) => !["--timeout-seconds", "10"].includes(each))
+  const named = (args) => ["eval-runner/scripts/skill-evals.cjs", ...args.slice(1)]
+  for (const [env, previewed, ran] of [
+    [{}, plain, plain],
+    [{ CASE_TIMEOUT: "runner" }, unlimited, unlimited],
+    [{ RUNNER_COMMIT: runnerCommit }, named(plain), [...named(plain), "--no-receipt"]],
+    [{ RUNNER_COMMIT: runnerCommit, CASE_TIMEOUT: "runner" }, named(unlimited), [...named(unlimited), "--no-receipt"]],
+  ]) {
+    assert.deepEqual(call(previewResult(main, { stub, ...env })), [...previewed, "--dry-run"])
+    const run = stepResult(main, { stub, env: { VERIFY_RECEIPTS: env.RUNNER_COMMIT ? "true" : "false", ...env } })
+    assert.equal(run.status, 0, run.stdout)
+    assert.deepEqual(call(run), ran)
+    assert.equal(run.stdout.includes(`Runner: ${runnerCommit}`), "RUNNER_COMMIT" in env)
+    assert.match(run.stdout, env.CASE_TIMEOUT ? /per-case limit the runner's own \(600s for the agent, 300s for the judge\), per-suite 30s\./u : /per-case limit 10s, per-suite 30s\./u)
+  }
+  assert.match(stepResult(main, { stub, env: { CASE_TIMEOUT: "runners" } }).stdout, /CASE_TIMEOUT must be a whole number/u)
+})
+
+test("the preview refuses a runner too old for this workflow to read", skipOffShell, t => {
+  const main = folder(t, "runner-old-")
+  plantRunner(main, "eval-runner", "// no such flag\n")
+  const result = previewResult(main, { stub: `node() { echo STARTED; }`, RUNNER_COMMIT: runnerCommit })
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /::error title=Runner too old::/u)
+  assert.doesNotMatch(result.stdout, /STARTED/u)
+})
+
+test("with an earlier runner two versions swap the lead, and a judge reply that can't be read stops both", skipOffShell, t => {
+  const env = { RUNNER_COMMIT: runnerCommit, ROUNDS: "2" }
+  const judged = pairedRun(folder(t, "runner-turns-"), { A: "Answer.", B: "Answer." }, env)
+  assert.equal(judged.status, 0, judged.shown)
+  assert.deepEqual(judged.rounds, ["1A", "1B", "2B", "2A"])
+  assert.equal(judged.stdout.match(/^Started: eval-runner\/scripts\/skill-evals\.cjs$/gmu)?.length, 4, judged.shown)
+  for (const [prompt, roles] of [["JUDGE-UNCLEAR", ["subject", "judge"]], ["NO-REPLY", ["subject"]]]) {
+    const lost = pairedRun(folder(t, "runner-stops-"), { A: prompt, B: "Answer." }, env)
+    assert.equal(lost.status, 1)
+    assert.deepEqual(lost.rounds, ["1A"], lost.shown)
+    assert.deepEqual(lost.roles, roles, "nothing is asked again")
+    assert.match(lost.stdout, /::error title=Stopped without a verdict::round 1/u)
+    assert.doesNotMatch(lost.shown, /PRIVATE-WORDS/u)
+  }
+})
