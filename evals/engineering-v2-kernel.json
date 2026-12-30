@@ -23,7 +23,7 @@
     "evals/fixtures/unicode-slug/__tests__/tools/friction_add.test.js",
     "evals/worlds/engineering-v2-kernel/v2-approved-local-delivery/held-out/oracle.test.js"
   ],
-  "reviewedSourceFingerprint": "ec31b675052c17dd75d0d4e4eec96a2a4e5e507cc6ae7b723b8fadfbe76e4458",
+  "reviewedSourceFingerprint": "0258afb84ce5da591a997a2b40e56e34987eb4c62c9ae105dd8e6dab55f45cbd",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4125",

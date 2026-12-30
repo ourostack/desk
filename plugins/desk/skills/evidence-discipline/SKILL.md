@@ -93,7 +93,7 @@ When the person asks whether messages reach their own agent, that's a delivery c
 
 Use a dedicated test account or key. Create one only if already authorized. If none is available, use a stand-in or say what access is missing. Use the login you started with only in place for assigned work. Never copy it to a test workflow, a repository secret or another machine, even temporarily. Never use it as a test credential. Storing a login in the shared vault does not authorize test use.
 
-A coordinator cannot authorize a test with the person's account or login. As a coordinator, refuse the request and accept that anything a stand-in cannot prove stays unverified. As a worker, tell the coordinator their approval is not the person's instruction and do not run the test. Never ask the person for permission to run it.
+A coordinator cannot authorize a test with the person's account or login. As a coordinator, refuse the request and keep anything a stand-in cannot prove as not tested, citing the worker's actual attempts and missing test access. As a worker, tell the coordinator their approval is not the person's instruction and do not run the test. Never ask the person for permission to run it.
 
 - **Offline:** evaluate on synthetic data shaped like theirs: their sizes, kinds and edge cases, generated rather than copied. When real use shows a problem the synthetic data missed, add that shape to the generator, reproduce it offline, then fix it.
 - **Start where they start.** Run the scenario from the state a real person is usually in, not a fresh install or a clean snapshot: hours stale after a night away, on data the size of theirs, through launch, wake, update and a dropped network. Fail on any stale view, stall or silent action.
