@@ -241,6 +241,75 @@ for (const [spelling, incoming, local] of [["case", "cache/x.md", "Cache/x.md"],
   assert.equal(readFileSync(path.join(desk, local), "utf8"), "in\n")
 })
 
+test("#4284: undoing a refused repair leaves an ignored file made where a deleted one goes back, and names it", async () => {
+  const other = await usual()
+  repairable(other)
+  await write(other, ".git/info/exclude", "/old.txt\n")
+  const refused = catchUpBehind({ root: other, spawnGit: intercept(branchUpdate, () => {
+    writeFileSync(path.join(other, "old.txt"), "personal\n", { flag: "wx" })
+    return busy
+  }) })
+  assert.deepEqual(refused, { state: "behind", reason: "local_changes", paths: ["old.txt"] })
+  assert.equal(readFileSync(path.join(other, "old.txt"), "utf8"), "personal\n")
+})
+
+test("#4284: when Git doesn't answer, a file that differs is still named or nothing is said to be safe", posix, async () => {
+  const odd = [" space.md", "two\nlines.md"]
+  const desk = await behind(() => {}, async root => {
+    for (const name of [...odd, "in.md", "out/away.md", "vendor/x", "mine.md"]) await write(root, name, "in\n")
+    symlinkSync("in.md", path.join(root, "link"))
+    git(root, ["add", "-A"])
+    git(root, ["update-index", "--add", "--cacheinfo", `160000,${git(root, ["rev-parse", "HEAD"]).trim()},module`])
+    git(root, ["commit", "-qm", "module"])
+    await write(root, "last.md", "in\n")
+    await fs.mkdir(path.join(root, "module"))
+  })
+  git(desk, ["sparse-checkout", "set", "--no-cone", "/*", "!/out/"])
+  await write(desk, ".git/info/exclude", "*\n")
+  for (const name of [...odd, "in.md", "vendor/x"]) await write(desk, name, "in\n")
+  await write(desk, "mine.md", "mine\n")
+  await write(desk, "out/away.md", "mine\n")
+  symlinkSync("in.md", path.join(desk, "link"))
+  await fs.mkdir(path.join(desk, "module"))
+  git(path.join(desk, "vendor"), ["init", "-q"])
+  const lost = failing => {
+    let call = 0
+    const named = lostToCheckout({ root: desk, from: "HEAD", to: "origin/main", spawnGit: (cmd, args, opts) => ++call === failing ? { status: 128, signal: null, stdout: "", stderr: "" } : spawnSync(cmd, args, opts) })
+    return { named, calls: call }
+  }
+  const { named, calls } = lost(0)
+  assert.deepEqual(named, ["mine.md"])
+  for (let failing = 1; failing <= calls; failing += 1) {
+    const answer = lost(failing).named
+    assert.ok(answer === null || answer.includes("mine.md"), `call ${failing}: ${JSON.stringify(answer)}`)
+  }
+})
+
+test("#4284: a file whose name is not UTF-8 is never written over", { skip: process.platform !== "linux" }, async () => {
+  const name = root => Buffer.concat([Buffer.from(`${root}/`), Buffer.from([0x66, 0xff])])
+  const desk = await behind(() => {}, root => writeFileSync(name(root), "in\n"))
+  await write(desk, ".git/info/exclude", "*\n")
+  writeFileSync(name(desk), "mine\n")
+  assert.deepEqual(lostToCheckout({ root: desk, from: "HEAD", to: "origin/main" }), ["a file whose name is not UTF-8"])
+  assert.equal(catchUpBehind({ root: desk }).state, "behind")
+  assert.equal(readFileSync(name(desk), "utf8"), "mine\n")
+})
+
+test("#4284: a link is compared in a repository that uses SHA-256 too", posix, async () => {
+  const root = await mkTempRoot("desk-deliver-sha256-")
+  git(root, ["init", "-q", "--object-format=sha256"])
+  const save = () => git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "x", "--allow-empty"])
+  save()
+  symlinkSync("there", path.join(root, "link"))
+  git(root, ["add", "link"])
+  save()
+  git(root, ["rm", "-q", "--cached", "link"])
+  assert.deepEqual(lostToCheckout({ root, from: "HEAD~1", to: "HEAD" }), [])
+  unlinkSync(path.join(root, "link"))
+  symlinkSync("elsewhere", path.join(root, "link"))
+  assert.deepEqual(lostToCheckout({ root, from: "HEAD~1", to: "HEAD" }), ["link"])
+})
+
 test("#4284: a repair stops at an ignored file and names it", async () => {
   const desk = await usual()
   repairable(desk)
@@ -258,6 +327,13 @@ function repairable(desk) {
   writeFileSync(path.join(desk, "notes", "shared.md"), "incoming\n")
 }
 
+const busy = { status: 1, signal: null, stdout: "", stderr: "branch busy" }
+// Ignored files that already hold what comes in.
+function beside(desk) {
+  writeFileSync(path.join(desk, ".git/info/exclude"), "/new.md\n")
+  writeFileSync(path.join(desk, "new.md"), "added\n")
+}
+
 // A move that stopped after staging a rename onto a path upstream now fills, and put its files back.
 function abandonRename(desk) {
   const [mode, sha] = git(desk, ["ls-files", "--stage", "old.txt"]).split(" ")
@@ -270,6 +346,9 @@ for (const [name, prepare, meanwhile] of [
   ["a repair", repairable, () => spawnSync],
   ["clearing an abandoned rename", abandonRename, () => spawnSync],
   ["an ordinary move that a save overtakes", () => {}, desk => during(has("read-tree"), () => save(desk))],
+  ["an update beside ignored files", beside, () => spawnSync],
+  ["undoing an update beside ignored files", beside, () => intercept(branchUpdate, () => busy)],
+  ["undoing a repair beside ignored files", desk => { beside(desk); repairable(desk) }, () => intercept(branchUpdate, () => busy)],
   ["a repair whose branch update landed unconfirmed, with a save on top", repairable, desk => during(branchUpdate, () => { save(desk); return timeout }, "after")],
 ]) test(`#3745: any one Git call failing during ${name} loses no work and leaves no lock behind`, async () => {
   const original = await usual()
@@ -309,7 +388,11 @@ for (const [name, prepare, meanwhile] of [
       isKept("notes/shared.md", "staged only\n")
     }
     if (prepare === abandonRename) isKept("new.md", "a file to move, long enough for Git to see a rename\n")
-    if (failing === 0 && !name.includes("save")) assert.equal(result.state, "caught_up", at)
+    if (name.includes("ignored")) assert.equal(readFileSync(path.join(desk, "new.md"), "utf8"), "added\n", at)
+    if (failing === 0 && name.includes("undoing")) {
+      assert.equal(result.state, "behind", at)
+      assert.equal(existsSync(path.join(desk, "old/moved.txt")), false, at)
+    } else if (failing === 0 && !name.includes("save")) assert.equal(result.state, "caught_up", at)
     if (failing === 0 && name === "an ordinary move that a save overtakes") {
       assert.equal(git(desk, ["log", "-1", "--format=%s"]), "a save that needs no index\n")
       assert.equal(git(desk, ["diff", "--cached", "--name-only"]), "keep.md\n")

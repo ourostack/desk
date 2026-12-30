@@ -458,6 +458,79 @@ test("#4284: an ignored file with the line endings Git would write doesn't hold 
   assert.equal(git(root, "status", "--porcelain"), "")
 })
 
+test("#4284: an ignored script holds a Crew checkout back only where Git records permissions", { skip: process.platform === "win32" }, async () => {
+  const { root, peer, env } = await crew()
+  save(peer, "run.sh", "Published")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  write(root, ".git/info/exclude", "/run.sh\n")
+  write(root, "run.sh", "Published")
+  fs.chmodSync(join(root, "run.sh"), 0o755)
+  assert.deepEqual(catchUpBehind({ root, env }).paths, ["run.sh"])
+  git(root, "config", "core.fileMode", "false")
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(fs.statSync(join(root, "run.sh")).mode & 0o777, 0o755)
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("#4284: ignored links and an empty folder in a Crew checkout's way are kept or named", { skip: process.platform === "win32" }, async () => {
+  const { root, peer, env } = await crew()
+  fs.symlinkSync("target", join(peer, "same"))
+  git(peer, "add", "same")
+  for (const name of ["folder", "file"]) save(peer, name, "Published")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  write(root, ".git/info/exclude", "/same\n/file\n")
+  fs.symlinkSync("target", join(root, "same"))
+  fs.symlinkSync("elsewhere", join(root, "file"))
+  fs.mkdirSync(join(root, "folder"))
+  assert.deepEqual(catchUpBehind({ root, env }).paths, ["file", "folder"])
+  assert.equal(fs.readlinkSync(join(root, "file")), "elsewhere")
+  fs.unlinkSync(join(root, "file"))
+  fs.rmdirSync(join(root, "folder"))
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(fs.readlinkSync(join(root, "same")), "target")
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("#4284: any one Git call failing while a Crew update is undone leaves an ignored file as it was", async () => {
+  const { root, peer, env } = await crew()
+  save(peer, ".gitattributes", "*.txt text eol=crlf\n")
+  save(peer, "note.txt", "Published\n")
+  save(peer, "folder", "Published")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  write(root, ".git/info/exclude", "/note.txt\n/folder/\n")
+  write(root, "note.txt", "Published\r\n")
+  const head = git(root, "rev-parse", "HEAD")
+  for (const inWay of [false, true]) {
+    if (inWay) write(root, "folder/own", "Mine")
+    let calls = Infinity
+    // Windows starts processes slowly, so it tries every sixth call.
+    for (let failing = 0; failing <= calls; failing += process.platform === "win32" ? 6 : 1) {
+      let call = 0
+      let failed = ""
+      const result = catchUpBehind({ root, env, spawnGit: (cmd, args, opts) => {
+        if (args.includes("update-ref")) return { status: 1, stderr: "branch busy" }
+        call += 1
+        if (call !== failing) return spawnSync(cmd, args, opts)
+        failed = args.slice(2).join(" ")
+        return { status: 128, signal: null, stdout: "", stderr: "fatal: this call failed" }
+      } })
+      if (failing === 0) calls = call
+      const at = `call ${failing}: ${failed} -> ${JSON.stringify(result)}`
+      assert.equal(readFileSync(join(root, "note.txt"), "utf8"), "Published\r\n", at)
+      if (inWay) assert.equal(readFileSync(join(root, "folder/own"), "utf8"), "Mine", at)
+      assert.equal(git(root, "rev-parse", "HEAD"), head, at)
+      // An undo that failed leaves what the update wrote, so start again from the same place.
+      git(root, "read-tree", head)
+      for (const name of [".gitattributes", ...(inWay ? [] : ["folder"])]) fs.rmSync(join(root, name), { force: true })
+      git(root, "checkout", "-q", "--", ".")
+    }
+    assert.ok(calls > 10)
+  }
+})
+
 test("rollback cannot discard a staged card and a later edit on the same card (#3254)", async () => {
   const { root, env } = await crew()
   const head = git(root, "rev-parse", "HEAD")

@@ -70,7 +70,7 @@ export function copyIndex(from, to, flags) {
 // what is on disk any more, and only its index may still need finishing.
 // `Written: <ms>` is a time by which Desk had stopped writing files here. A file changed since then is somebody's own, even where it
 // holds just what Desk wrote. An update takes it off before it writes, and `Kept: <inode>:<change time> <path>` remembers whose
-// file that was.
+// file that was. `Already: <path>` is a file that held just what an update brings in before the update started, so nothing undoes it.
 export const unfinishedFile = index => `${index}.desk-unfinished`
 
 export function readMove(index) {
@@ -91,20 +91,21 @@ export function readMove(index) {
     const [, id] = line.split(" ", 2)
     return [JSON.parse(line.slice(`Kept: ${id} `.length)), id]
   }))
+  const already = new Set(later.filter(line => line.startsWith("Already: ")).map(line => JSON.parse(line.slice("Already: ".length))))
   const settled = new Set(repairs.filter(({ landed }) => landed).flatMap(({ from, to }) => [from, to]))
-  return { file, text, branch, repairs, written, kept, targets: [first, ...later].filter(id => OBJECT_ID.test(id) && !settled.has(id)) }
+  return { file, text, branch, repairs, written, kept, already, targets: [first, ...later].filter(id => OBJECT_ID.test(id) && !settled.has(id)) }
 }
 
 /**
  * The text of a note. Its first line is always a commit. With no target left that is where a landed repair started: an older
  * version of Desk judges files on disk by that line, and the checkout holds this commit already.
  */
-export function moveText({ branch, targets, repairs, written, kept = new Map() }) {
+export function moveText({ branch, targets, repairs, written, kept = new Map(), already = new Set() }) {
   const ids = [...targets]
   const [first, ...later] = ids.length ? ids : [repairs[0].from]
   const lines = repairs.map(({ from, to, landed }) => `${landed ? "Landed" : "From"}: ${from} ${to}`)
   // They only matter while a target can still tell which files Desk wrote.
-  const files = ids.length ? [...(written ? [`Written: ${written}`] : []), ...[...kept].map(([file, id]) => `Kept: ${id} ${JSON.stringify(file)}`)] : []
+  const files = ids.length ? [...(written ? [`Written: ${written}`] : []), ...[...kept].map(([file, id]) => `Kept: ${id} ${JSON.stringify(file)}`), ...[...already].map(file => `Already: ${JSON.stringify(file)}`)] : []
   return [first, branch, ...later, ...new Set(lines), ...files, ""].join("\n")
 }
 
@@ -122,16 +123,19 @@ export function writeMove(file, text) {
 /** A time no file already written can be later than: file times are finer than this clock. */
 export const writtenBy = () => Date.now() + 1
 
-/** Puts `target` on the note. `written` is when Desk had stopped writing files; without it, it may write from now on. */
-export function recordUnfinished(index, { target, branch, from, written }) {
+/** Puts `target` on the note. `written` is when Desk had stopped writing files; without it, it may write from now on.
+ * `already` lists files that hold what `target` brings in before Desk writes any. */
+export function recordUnfinished(index, { target, branch, from, written, already = [] }) {
   const file = unfinishedFile(index)
   // A legacy note has only the first target, without a branch.
   const previous = readMove(index)
   const same = previous && (!previous.branch || previous.branch === branch) ? previous : { targets: [], repairs: [] }
   const targets = new Set(same.targets)
   const repairs = [...same.repairs, ...(from ? [{ from, to: target }] : [])]
+  // Trying a target again finds files Desk itself wrote the last time.
+  const there = new Set([...(same.already ?? []), ...(targets.has(target) ? [] : already)])
   targets.add(target)
-  const text = branch ? moveText({ branch, targets, repairs, written, kept: same.kept }) : `${target}\n`
+  const text = branch ? moveText({ branch, targets, repairs, written, kept: same.kept, already: there }) : `${target}\n`
   writeMove(file, text)
   return { file, text, previous }
 }
