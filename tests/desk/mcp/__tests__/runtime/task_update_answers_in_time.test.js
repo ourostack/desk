@@ -3,7 +3,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { mkdirSync, readFileSync, readdirSync } from "node:fs"
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
@@ -128,6 +128,27 @@ test("a move still waiting when the answer goes out does not happen later", asyn
   await earlier
   await call(session, "task_update", { note: "still here" })
   assert.equal(bullets(desk, "still here"), 1)
+})
+
+test("resending a call after its move landed leaves the log entry and move alone", async (t) => {
+  const { desk, session } = await seeded(t)
+  const stateDir = path.join(desk.state, "late-saves")
+  const first = await call(session, "task_update", { to_slug: "renamed", log: "move then hold" })
+  assert.equal(first.status, "updated", JSON.stringify(first))
+  mkdirSync(stateDir, { recursive: true })
+  writeFileSync(path.join(stateDir, "move-resend.json"), JSON.stringify({
+    at: Date.now(), copies: 0, count: 0, field: "log", text: "move then hold",
+    deskRoot: desk.root, person: null, owner: null,
+  }))
+  const again = await call(session, "task_update", {
+    track: TRACK,
+    slug: "renamed",
+    log: "move then hold",
+  })
+  assert.equal(again.status, "already_saved", JSON.stringify(again))
+  assert.deepEqual(again.already_saved, ["log"], JSON.stringify(again))
+  assert.equal(readFileSync(path.join(desk.root, TRACK, "renamed", "log.md"), "utf8").split("move then hold").length - 1, 1)
+  assert.match(readFileSync(path.join(desk.root, TRACK, "renamed", "task.md"), "utf8"), /title: Slow/u)
 })
 
 test("a slow step after the card: the answer says what was saved, and sending it again adds nothing twice", async (t) => {

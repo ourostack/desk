@@ -87,12 +87,37 @@ export function createSaveReceipt({ stateDir, now = Date.now }) {
         } catch {
           // No late call saved this text.
         }
+        if (!marker) {
+          try {
+            for (const name of readdirSync(stateDir)) {
+              try {
+                const candidate = JSON.parse(readFileSync(path.join(stateDir, name), "utf8"))
+                if (
+                  candidate.field === field &&
+                  candidate.text === input[field].trim() &&
+                  candidate.deskRoot === deskRoot &&
+                  JSON.stringify(candidate.person) === JSON.stringify(person) &&
+                  candidate.owner === (owner ?? null) &&
+                  now() - candidate.at <= MARKER_MS &&
+                  count > candidate.copies
+                ) {
+                  marker = candidate
+                  break
+                }
+              } catch {
+                // Ignore an incomplete or stale marker.
+              }
+            }
+          } catch {
+            // No late-save markers exist yet.
+          }
+        }
         if (marker && now() - marker.at <= MARKER_MS && count > marker.copies) {
           delete rest[field]
           saved.push(field)
           markers.add(file)
         } else {
-          pending.set(file, count)
+          pending.set(file, { count, field, text: input[field].trim(), deskRoot, person, owner: owner ?? null })
         }
       }
       if (saved.includes("log")) delete rest.child_session
@@ -111,8 +136,8 @@ export function createSaveReceipt({ stateDir, now = Date.now }) {
       try {
         mkdirSync(stateDir, { recursive: true })
         dropMarkersPastTheirDay()
-        for (const [file, count] of pending) {
-          writeFileSync(file, JSON.stringify({ at: now(), copies: count }))
+        for (const [file, pendingMarker] of pending) {
+          writeFileSync(file, JSON.stringify({ at: now(), copies: pendingMarker.count, ...pendingMarker }))
           markers.add(file)
         }
         pending.clear()
