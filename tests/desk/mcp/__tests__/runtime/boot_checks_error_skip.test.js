@@ -18,6 +18,7 @@ import path from "node:path"
 import { strict as assert } from "node:assert"
 
 import { main, runBootChecks } from "../../../../../plugins/desk/hooks/lib/boot-checks.cjs"
+import { setPushHold } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { removeTreeSync } from "../_remove_tree.js"
 // Every call gets its own throwaway HOME, so the filing throttle's stamp files never land under the process HOME and a rerun within the hour is never "already queued".
 const tempHomes = []
@@ -173,4 +174,17 @@ test("a failed spawned run prints its error under the script's own name, whichev
     process.exitCode = before
   }
   assert.match(written.join(""), /^boot-checks: usage: boot-checks\.cjs /u)
+})
+
+test("a session that holds Desk's pushes reports a failed check to nobody, and says so", async () => {
+  const env = { ...isolatedEnv(), COPILOT_AGENT_SESSION_ID: "held" }
+  setPushHold(env, true)
+  const line = await runBootChecks({
+    ...quiet,
+    env,
+    checks: [{ id: "probe", budgetMs: 50, run: async () => { throw new Error("probe blew up") } }],
+    launchRepair: async () => assert.fail("started the filer"),
+  })
+  assert.match(line, /file: not filed: this session holds Desk's pushes/u)
+  assert.doesNotMatch(line, /Filing this now/u)
 })

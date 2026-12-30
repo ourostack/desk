@@ -1,4 +1,4 @@
-// my.ouro.bot: a private desk for anyone, inside the Claude they already have.
+// my.ouro.bot: a private desk for anyone, inside the AI app they already have.
 import { env as settings, WorkerEntrypoint } from "cloudflare:workers";
 import { getOAuthApi, OAuthError, OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { forgetOld, openAccount } from "./accounts.js";

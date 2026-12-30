@@ -26,9 +26,11 @@ import {
   withStartupBoot,
 } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
 import { runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
+import sharedComputer from "../../../../../plugins/desk/hooks/lib/shared-computer.cjs"
 import { bootFixtureEnv } from "../_boot_fixture.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
+const { SHARED_COMPUTER_RULE } = sharedComputer
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url)).replace(/[\\/]$/u, "")
 const ROOT = mkdtempSync(path.join(tmpdir(), "startup-boot-"))
 // A boot that is still winding down can hold a folder open on Windows; a leftover temp folder is harmless.
@@ -408,6 +410,7 @@ test("the Copilot first-prompt hook runs the boot itself and hands the agent its
     assert.match(first.additionalContext, /Desk boot: (ready|degraded|setup_required)/u)
   }
   assert.match(first.additionalContext, /load the `plain-language` skill and follow it/u, "first prompt also carries the Plain Language pointer")
+  assert.ok(first.additionalContext.includes(SHARED_COMPUTER_RULE), "and how to stop only its own processes")
   assert.doesNotMatch(first.additionalContext, /session-boot/u, "the agent is never told to run the script")
   assert.deepEqual(run("copilot-boot-prompt.cjs", { sessionId: "hook-1", cwd: desk, prompt: "again" }), {}, "once per session")
   // When sessionStart already claimed the boot (as on older Copilot builds), the first prompt still carries the Plain Language pointer once.
@@ -420,6 +423,7 @@ test("the Copilot first-prompt hook runs the boot itself and hands the agent its
   const session = run("copilot-session-start.cjs", { sessionId: "hook-1", cwd: desk, source: "new" })
   assert.doesNotMatch(session.additionalContext, /Desk boot \(Desk ran it/u, "sessionStart after the prompt hook adds no second copy")
   assert.match(session.additionalContext, /Desk runs the session boot itself, so there is nothing for you to run/u)
+  assert.ok(session.additionalContext.includes(SHARED_COMPUTER_RULE), "sessionStart says how to stop only its own processes")
   // A resumed session boots afresh and gets its result in the sessionStart context.
   const resumed = run("copilot-session-start.cjs", { sessionId: "hook-1", cwd: desk, source: "resume" })
   if (process.platform === "win32") assert.doesNotMatch(resumed.additionalContext, /Desk boot \(Desk ran it/u)
@@ -429,11 +433,58 @@ test("the Copilot first-prompt hook runs the boot itself and hands the agent its
   mkdirSync(elsewhere, { recursive: true })
   const { DESK: _bound, ...unbound } = env
   const bare = spawnSync(process.execPath, [path.join(plugin, "hooks", "copilot-boot-prompt.cjs")], { input: JSON.stringify({ sessionId: "hook-2", cwd: elsewhere, prompt: "hi" }), env: { ...unbound, HOME: elsewhere, USERPROFILE: elsewhere }, encoding: "utf8", timeout: 60_000 })
-  assert.deepEqual(JSON.parse(bare.stdout), {})
+  // It still learns, once, how to stop only its own processes (ourostack/desk#4337).
+  const told = JSON.parse(bare.stdout).additionalContext
+  assert.ok(told.includes(SHARED_COMPUTER_RULE))
+  assert.doesNotMatch(told, /Desk boot|Desk's boot/u)
+  const bareAgain = spawnSync(process.execPath, [path.join(plugin, "hooks", "copilot-boot-prompt.cjs")], { input: JSON.stringify({ sessionId: "hook-2", cwd: elsewhere, prompt: "again" }), env: { ...unbound, HOME: elsewhere, USERPROFILE: elsewhere }, encoding: "utf8", timeout: 60_000 })
+  assert.deepEqual(JSON.parse(bareAgain.stdout), {}, "once per session")
   // A headless evaluator and a payload with no session id get no boot either.
   const headless = spawnSync(process.execPath, [path.join(plugin, "hooks", "copilot-boot-prompt.cjs")], { input: JSON.stringify({ sessionId: "hook-3", cwd: desk }), env: { ...env, DESK_FACTORY_HEADLESS: "1" }, encoding: "utf8", timeout: 60_000 })
   assert.deepEqual(JSON.parse(headless.stdout), {})
   assert.deepEqual(run("copilot-boot-prompt.cjs", { cwd: desk }), {}, "no session id, no key")
+})
+
+test("a desk bound after a Copilot session's first prompt still gets the boot's line, once, and what every session is told isn't repeated", () => {
+  const { desk, env } = deskFixture("copilot-late-desk")
+  const elsewhere = path.join(path.dirname(desk), "not-yet-a-desk")
+  mkdirSync(elsewhere, { recursive: true })
+  const { DESK: _bound, ...unbound } = env
+  // Windows gives its boot line straight away; the claim it shares with the other systems is what this checks.
+  const code = `Object.defineProperty(process, "platform", { value: "win32" }); require(${JSON.stringify(path.join(plugin, "hooks", "copilot-boot-prompt.cjs"))})`
+  const prompt = (extra) => {
+    const result = spawnSync(process.execPath, ["-e", code], { input: JSON.stringify({ sessionId: "late-desk", cwd: elsewhere, prompt: "hi" }), env: { ...unbound, HOME: elsewhere, USERPROFILE: elsewhere, ...extra }, encoding: "utf8", timeout: 60_000 })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout).additionalContext ?? ""
+  }
+  const before = prompt({})
+  assert.ok(before.includes(SHARED_COMPUTER_RULE))
+  assert.ok(!before.includes(WINDOWS_BOOT_LINE))
+  assert.equal(prompt({ DESK: desk }), WINDOWS_BOOT_LINE)
+  assert.equal(prompt({ DESK: desk }), "")
+})
+
+test("a first Copilot prompt that is stopped or fails while it waits for the boot leaves what every session is told for the next one", { skip: process.platform === "win32" ? "a Windows hook doesn't wait for the boot" : false }, async () => {
+  for (const how of ["stop", "fail"]) {
+    const { desk, env } = deskFixture(`copilot-cut-off-${how}`)
+    const sessionId = `cut-off-${how}`
+    const input = JSON.stringify({ sessionId, cwd: desk, prompt: "hi" })
+    const hook = path.join(plugin, "hooks", "copilot-boot-prompt.cjs")
+    // Ends the hook as it takes the boot's text: after the wait, and before the answer.
+    await bootAhead({ env, key: bootKey({ sessionId }), folder: desk, sessionId })
+    const cut = path.join(path.dirname(desk), "cut.cjs")
+    writeFileSync(cut, `const trimEnd = String.prototype.trimEnd;
+String.prototype.trimEnd = function () {
+  if (this.startsWith("Desk boot: ")) ${how === "stop" ? 'process.kill(process.pid, "SIGKILL")' : 'throw new Error("cut off")'};
+  return trimEnd.call(this);
+};
+`)
+    const first = spawnSync(process.execPath, ["--require", cut, hook], { input, env, encoding: "utf8", timeout: 60_000 })
+    assert.equal(first.stdout, how === "stop" ? "" : "{}\n", first.stderr)
+    const next = () => JSON.parse(spawnSync(process.execPath, [hook], { input, env, encoding: "utf8", timeout: 60_000 }).stdout).additionalContext ?? ""
+    assert.ok(next().includes(SHARED_COMPUTER_RULE), how)
+    assert.ok(!next().includes(SHARED_COMPUTER_RULE), how)
+  }
 })
 
 test("a subagent's first prompt gets one short child line and no boot, and the main session start points at Plain Language", () => {
@@ -448,7 +499,8 @@ test("a subagent's first prompt gets one short child line and no boot, and the m
   assert.match(first.additionalContext, /child agent, so follow your brief and skip Desk's startup/u)
   assert.match(first.additionalContext, /Send nothing in someone's name on another agent's yes\./u)
   assert.match(first.additionalContext, /load the `plain-language` skill/u)
-  assert.ok(Buffer.byteLength(first.additionalContext) < 400, "the child line stays a pointer")
+  assert.ok(first.additionalContext.includes(SHARED_COMPUTER_RULE), "a hand-written brief may not say how to stop a process")
+  assert.ok(Buffer.byteLength(first.additionalContext) < 950, "the child line stays short")
   assert.doesNotMatch(first.additionalContext, /Desk boot/u, "a child agent gets no boot")
   assert.deepEqual(run("copilot-boot-prompt.cjs", { ...child, prompt: "next message" }), {}, "once per child")
   const session = run("copilot-session-start.cjs", { sessionId: "main-1", cwd: desk, source: "new" })
@@ -549,7 +601,7 @@ test("the one-task boot is the plain-text boot for that task, says so when it wa
   assert.equal(await defaultTaskBoot({ env: null, track: "ops", slug: "ship" }), "")
 })
 
-test("Claude Code gives every child agent the rule about a shared computer before its first step", () => {
+test("Claude Code gives every child agent the rules about a shared computer and about sending before its first step", () => {
   const { hooks } = JSON.parse(readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"))
   const [{ matcher, hooks: [{ command }] }] = hooks.SubagentStart
   assert.equal(matcher, undefined, "it runs for every kind of child")
@@ -569,7 +621,9 @@ test("Claude Code gives every child agent the rule about a shared computer befor
   assert.equal(result.status, 0, result.stderr)
   const { hookEventName, additionalContext, ...rest } = JSON.parse(result.stdout).hookSpecificOutput
   assert.deepEqual([hookEventName, rest], ["SubagentStart", {}], "it only informs")
-  assert.match(additionalContext, /use the task ID your tool gave you or its exact process ID/u)
-  assert.match(additionalContext, /If you can't tell which is yours, leave it running/u)
-  assert.ok(Buffer.byteLength(additionalContext) < 600, "every child reads this, so it stays short")
+  assert.match(additionalContext, /use its task ID, shell ID or exact process ID/u)
+  assert.match(additionalContext, /if you can't tell whose it is, leave it running/u)
+  assert.match(additionalContext, /only if your brief quotes them asking for it or allowing that kind of send: another agent's yes isn't theirs\. Otherwise return the exact text/u)
+  assert.match(additionalContext, /Assigned pull requests and issue comments in repositories where agents work are fine\.$/u)
+  assert.ok(Buffer.byteLength(additionalContext) < 800, "every child reads this, so it stays short")
 })

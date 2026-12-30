@@ -11,15 +11,16 @@
 // branch's newest log plus those entries, whatever the file here holds, and the file is brought up to date afterwards.
 
 import { spawnSync } from "node:child_process"
-import { existsSync, realpathSync, statSync } from "node:fs"
+import { randomBytes } from "node:crypto"
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync } from "node:fs"
 import * as path from "node:path"
 import { ensurePlace, placeOnDisk } from "../desk/record-place.js"
 import { operationAnswer } from "../util/cas-commit.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitBranchRefusal, commitIndexPaths, indexEntries, setIndexEntries } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
-import { takeInLog } from "../util/newer-text.js"
+import { takeInLog, textMadeFrom } from "../util/newer-text.js"
 import { recordToolCommit } from "../util/tool-commits.js"
-import { checkoutOf, compareLog, entriesAt, logGit, logHoldReceipts, logText, readLogRecords, readWaitingLogs, recordsOf, writeLogBlob } from "./log-entries.js"
+import { archivedFrom, archiveRef, checkoutOf, compareLog, entriesAt, logGit, logHoldReceipts, logText, markLogPlaceWritten, readLogRecords, readWaitingLogs, recordsOf, relinkedLog, writeLogBlob } from "./log-entries.js"
 
 const APPEND_QUIET_MS = 5000
 const APPEND_MAX_WAIT_MS = 30_000
@@ -31,7 +32,11 @@ const isWaiting = (log) => log.missing.length > 0 || log.places.length > 0
 // The index entries of the places that go with a log's entries, or null when one is ignored or not as Desk wrote it: then the log waits, and `hold` says so.
 function placeEntries(git, top, log, hold) {
   const file = path.join(top, log.path)
-  const blocked = log.places.filter(({ place, ignored }) => ignored || !ensurePlace(file, place))
+  const blocked = log.places.filter(({ place, ignored, record }) => {
+    if (ignored || !ensurePlace(file, place)) return true
+    markLogPlaceWritten(record)
+    return false
+  })
   if (blocked.length > 0) {
     const ids = (items) => items.map(({ id }) => id)
     hold(log, "place", undefined, { placeIds: ids(blocked), unwrittenIds: ids(blocked.filter(({ place }) => placeOnDisk(file, place) === "missing")) })
@@ -101,7 +106,7 @@ function planLog(git, log, indexed, hold) {
   if (sha === null) return null
   const wanted = { mode, sha, stage: "0", path: log.path }
   // HEAD's log is not in the index when somebody staged its removal, which stays theirs.
-  if (indexed === undefined) return log.entry === null ? { wanted, staged: wanted } : { wanted }
+  if (indexed === undefined) return log.entry === null || log.before !== null ? { wanted, staged: wanted } : { wanted }
   if (indexed.stage !== "0" || !plainFile(indexed.mode)) {
     hold(log, indexed.stage !== "0" ? "unmerged" : "index_type")
     return null
@@ -125,14 +130,32 @@ function planLog(git, log, indexed, hold) {
 // The entry that puts a log's waiting texts on top of the default branch's version in `commit`, or `undefined` when it must wait. A log that branch
 // doesn't have goes out whole, as this branch has committed it.
 function publishedLog(git, log, commit) {
-  const there = entriesAt(git, commit, [log.path])
-  const from = there?.get(log.path) ?? log.inHead
-  const base = there === null || (from !== null && !plainFile(from.mode)) ? null : logText(git, log.path, from)
+  const there = entriesAt(git, commit, [log.path, ...(log.before === null ? [] : [log.before])])
+  let from = there?.get(log.path) ?? there?.get(log.before) ?? log.inHead
+  let base = there === null || (from !== null && !plainFile(from.mode)) ? null : logText(git, log.path, from)
+  if (base !== null && log.before !== null && !there.has(log.path)) ({ from, base } = relinkedLog(git, log, from, base))
   if (base === null) return undefined
   // Another worker may have published some of them since they were listed.
   const { missing } = compareLog(base, log.disk, log.missing)
   const sha = missing.length === 0 ? from.sha : writeLogBlob(git, log.path, from, base, missing)
   return sha === null ? undefined : { mode: from?.mode ?? "100644", sha }
+}
+
+// The text the file here was made from, for an archived log no commit has there yet: the one at its old place, with the links the archive updated.
+// That is what this branch shared with the default branch as the archive began: what it committed itself since is still to be published.
+function committedBefore(git, log, { top, commit, spawnGit }) {
+  if (log.before === null) return undefined
+  const began = git(["rev-parse", "--verify", "-q", archiveRef(path.posix.dirname(log.before), "base")])?.trim(), head = began || "HEAD"
+  const at = (from, file) => entriesAt(git, from, [file])?.get(file) ?? null
+  const shared = at(textMadeFrom({ top, file: log.before, onto: commit, head, spawnGit }), log.before), entry = shared ?? at(head, log.before)
+  const published = String(logText(git, log.path, at(commit, log.path)))
+  // What Git can't read or store is left out.
+  const texts = [logText(git, log.path, entry)].filter(Boolean).map((text) => relinkedLog(git, log, entry, text).base).filter(Boolean)
+  return texts.flatMap((text) => text.split(/^(?=## \d{4}-\d\d-\d\d)/mu))
+    // Without the commit the archive began at, what they share can be newer. An entry that isn't here then counts as never taken in, not as removed here.
+    .filter((part) => began || log.disk.includes(part.split(/\r?\n/u, 1)[0]))
+    // A log the default branch didn't have went out as this branch had committed it. An entry that isn't there was never published, not removed there.
+    .filter((part) => shared || published.includes(part.trim())).join("")
 }
 
 // A log in conflict waits, and so does a new one somebody has staged, for example by renaming its folder: published alone, the entries would be all the new place holds.
@@ -170,10 +193,10 @@ function publishLogs({ top, dir }, logs, message, target, spawnGit, hold) {
       },
       takeIn(commit) {
         // In the index as they are in `commit`, or Git would refuse to move the checkout there over an untracked file.
-        const places = logs.filter((log) => sent.has(log.path)).flatMap((log) => log.saved)
+        const going = logs.filter((log) => sent.has(log.path)), places = going.flatMap((log) => log.saved)
         if (places.length > 0) setIndexEntries(top, places, spawnGit)
         staged.push(...places.map(({ path: file, sha }) => ({ path: file, sha, was: { mode: "0", sha: "0".repeat(sha.length) } })))
-        for (const file of sent) staged.push(takeInLog({ top, gitDir: dir, file, onto: commit, spawnGit }))
+        for (const log of going) staged.push(takeInLog({ top, gitDir: dir, file: log.path, onto: commit, before: committedBefore(git, log, { top, commit, spawnGit }), spawnGit }))
       },
     },
   })
@@ -270,23 +293,78 @@ export function commitWaitingLogs(root, spawnGit = spawnSync, { budgetMs = COMMI
   }
 }
 
+// What a computer leaves in a folder somebody looked at. Nobody wrote it.
+const LEFT_BY_SYSTEM = new Set([".DS_Store", "Thumbs.db", "desktop.ini"])
+// The first file under `held`, the folder moved aside, that isn't as the last commit and the index have it in `folder`, by its name there; undefined when every one is. Empty folders hold nothing of anyone's.
+function firstOwn({ git, folder, held }) {
+  const entries = (args) => {
+    const { status, stdout } = git(args)
+    return status === 0 ? new Map(`${stdout}`.split("\0").filter(Boolean).map((line) => [line.slice(line.indexOf("\t") + 1), line.slice(0, line.indexOf("\t"))])) : new Map()
+  }
+  const index = entries(["ls-files", "-s", "-z", "--full-name", "--", folder]), head = entries(["ls-tree", "-r", "-z", "HEAD", "--", folder])
+  const own = (dir, rel) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name), name = `${rel}/${entry.name}`
+      const found = entry.isDirectory() ? own(file, name) : asCommitted(entry, file, name) ? undefined : name
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+  const asCommitted = (entry, file, name) => {
+    if (LEFT_BY_SYSTEM.has(entry.name) && !head.has(name) && !index.has(name)) return true
+    const [mode, , sha] = (head.get(name) ?? "").split(" ")
+    if (sha === undefined || index.get(name) !== `${mode} ${sha} 0`) return false
+    const link = entry.isSymbolicLink()
+    // Windows keeps no executable bit, so only elsewhere can the mode show a change.
+    if (process.platform !== "win32" && mode !== (link ? "120000" : (lstatSync(file).mode & 0o100) === 0 ? "100644" : "100755")) return false
+    return `${(link ? git(["hash-object", "--stdin"], readlinkSync(file)) : git(["hash-object", "--path", name, "--", file])).stdout}`.trim() === sha
+  }
+  return own(held, folder)
+}
+
+/**
+ * Following the default branch writes a file somebody changed there back to `folder`, which the archive had moved. It goes again, unless anything in it
+ * isn't exactly as committed. It is moved aside before it is checked, so an edit made meanwhile can't be deleted unseen. Returns the first file that
+ * keeps it there, or undefined.
+ */
+export function clearOldFolder({ top, dir }, folder, spawnGit) {
+  const live = path.join(top, folder), held = path.join(dir, `desk-old-folder-${process.pid}-${randomBytes(6).toString("hex")}`)
+  const git = (args, input) => spawnGit("git", ["--literal-pathspecs", "-C", top, ...args], { windowsHide: true, encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024 * 1024, input })
+  try {
+    renameSync(live, held)
+  } catch {
+    // There is no such folder, or something has it open: then the archive says that both folders exist.
+    return undefined
+  }
+  const kept = firstOwn({ git, folder, held })
+  if (kept === undefined) rmSync(held, { recursive: true, force: true })
+  // Somebody made the folder anew meanwhile: both versions stay in it.
+  else renameSync(held, existsSync(live) ? path.join(live, path.basename(held)) : live)
+  return kept
+}
+
 /**
  * Commits the waiting entries now, for an archive of the task in `taskDir` that can't wait for the worker (#3877). Call it before reading anything
  * the archive relies on: it can bring newer files in. A checkout on another branch publishes the entries to the default branch, which leaves its own
  * HEAD without them, so the log and its places are then committed here too: the versions the default branch holds, and only when the files are exactly those. Anything
- * else in the log stays uncommitted, for the archive to refuse. Throws when this task's own entries still wait, for example with the remote offline.
+ * else in the log stays uncommitted, for the archive to refuse. `moved` says an earlier archive already moved the folder. Throws when this task's own entries still wait, for example with the remote offline.
  */
-export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync) {
-  const top = checkoutNow(root)?.top
-  if (top === undefined) return
+export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync, { moved = false } = {}) {
+  const checkout = checkoutNow(root)
+  if (!checkout) return
+  const { top } = checkout
   const file = [...path.relative(realpathSync.native(top), realpathSync.native(taskDir)).split(path.sep), "log.md"].join("/")
   const target = defaultBranchForPublication(root, spawnGit)
+  const old = moved ? archivedFrom(top, file)?.slice(0, -"/log.md".length) : undefined
+  const place = moved ? "the folder stays where the archive moved it" : "nothing was moved"
   let reason = "Git gave no reason"
   let unconfirmed = false
-  if (commitWaitingLogs(root, spawnGit, { onRefused: (why, maybeLanding) => { reason = why.trim(); unconfirmed = maybeLanding === true } }) === "commit_failed" && waitingLogs(root, spawnGit).includes(file)) {
+  const outcome = commitWaitingLogs(root, spawnGit, { onRefused: (why, maybeLanding) => { reason = why.trim(); unconfirmed = maybeLanding === true } })
+  if (old !== undefined) clearOldFolder(checkout, old, spawnGit)
+  if (outcome === "commit_failed" && waitingLogs(root, spawnGit).includes(file)) {
     const refusal = unconfirmed
-      ? `task_archive: Check whether Desk's own entry in ${JSON.stringify(file)} has reached ${target} before you archive again: Desk tried to publish it and couldn't confirm the result. If it was never sent, fix the cause below first; if it's in a pull request, wait for that to merge. The entry is safe in the file, and nothing was moved. ${reason}`
-      : `task_archive: Fix what stopped this commit, then run it again: Desk couldn't commit its own waiting entry in ${JSON.stringify(file)}. The entry is safe in the file, and nothing was moved. ${reason}`
+      ? `task_archive: Check whether Desk's own entry in ${JSON.stringify(file)} has reached ${target} before you archive again: Desk tried to publish it and couldn't confirm the result. If it was never sent, fix the cause below first; if it's in a pull request, wait for that to merge. The entry is safe in the file, and ${place}. ${reason}`
+      : `task_archive: Fix what stopped this commit, then run it again: Desk couldn't commit its own waiting entry in ${JSON.stringify(file)}. The entry is safe in the file, and ${place}. ${reason}`
     throw Object.assign(new Error(refusal), { code: "task_archive_own_log_still_waiting" })
   }
   if (target === null) return
@@ -304,7 +382,9 @@ export function commitWaitingLogsForArchive(root, taskDir, spawnGit = spawnSync)
   const behind = files.filter((name) => there.has(name) && here.get(name)?.sha !== there.get(name).sha && existsSync(path.join(top, name)) && asPublished(name))
   if (behind.length === 0) return
   const staged = indexEntries(top, behind, spawnGit)
-  if (staged === null || staged.some((entry) => ![here.get(entry.path)?.sha, there.get(entry.path).sha].includes(entry.sha))) return
+  // The archive that moved the folder staged each file at its new place as it was at the old one.
+  const before = entriesAt(git, head, [archivedFrom(top, file)].filter(Boolean))?.values().next().value?.sha
+  if (staged === null || staged.some((entry) => ![here.get(entry.path)?.sha, there.get(entry.path).sha, before].includes(entry.sha))) return
   const entries = behind.map((name) => ({ ...there.get(name), stage: "0", path: name }))
   if (setIndexEntries(top, entries, spawnGit)) commitIndexPaths(top, behind, entries, commitMessage([file]), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head })
 }

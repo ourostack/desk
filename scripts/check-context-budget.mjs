@@ -69,12 +69,13 @@ export async function measure() {
   const usingDesk = (await fs.readFile(path.join(pluginRoot, "skills", "using-desk", "SKILL.md"), "utf8")).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n\s*/u, "").trimEnd()
   const { START } = await import(path.join(pluginRoot, "mcp", "src", "util", "startup-direction.js"))
   const { PLAIN_LANGUAGE_POINTER } = (await import("node:module")).createRequire(import.meta.url)(path.join(pluginRoot, "hooks", "lib", "child-agent.cjs"))
+  const { SHARED_COMPUTER_RULE } = (await import("node:module")).createRequire(import.meta.url)(path.join(pluginRoot, "hooks", "lib", "shared-computer.cjs"))
   const rfc = `Desk RFC: ${FIXED_PLUGIN}/docs/agentic-engineering-v3-rfc.md`
   const parts = {
     bootText: bytes(boot),
     usingDesk: bytes(usingDesk),
     startupDirection: bytes(`Desk startup: $DESK is ${FIXED_ROOT} (the project folder). ${START.split(pluginRoot).join(FIXED_PLUGIN)}`),
-    pointers: bytes(PLAIN_LANGUAGE_POINTER) + bytes(rfc),
+    pointers: bytes(PLAIN_LANGUAGE_POINTER) + bytes(SHARED_COMPUTER_RULE) + bytes(rfc),
   }
   parts.total = Object.values(parts).reduce((sum, value) => sum + value, 0)
   return { parts, boot }

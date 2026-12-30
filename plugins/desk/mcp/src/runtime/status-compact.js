@@ -138,6 +138,7 @@ function notesFor(payload) {
     const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
     const failed = sync.failed_at ? ` The last push failed${failedWhen(sync.failed_at)}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${failed}${blockingClause}`)
+    if (sync.reason === "hook_refused") notes.push(`This checkout's own pre-push hook refused it. To recover, ${sync.fix}.`)
     if (sync.reason === "replay_failed") {
       const attempt = sync.retry_state === "trying" ? "A recorded retry is still running."
         : sync.retry_state === "stopped" ? "The last recorded attempt stopped; other attempts may not be recorded."

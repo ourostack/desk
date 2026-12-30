@@ -272,15 +272,15 @@ test("work-orchestration keeps delegation context-bounded while permitting small
 test("work-orchestration's source contract names every required ready-set and review rule", () => {
   const requiredRules = [
     "all dependencies accepted",
-    "overlapping write sets",
+    "overlaps, contention",
     "exclusive resources",
     "missing conflict data",
     "stable table order",
-    "candidate branch",
+    "against its branch",
     "finding disposition",
-    "keeps correcting until the candidate is green",
+    "corrects until green or a concrete blocker",
     "affected re-review",
-    "same Superpowers implementation owner",
+    "same implementation owner",
   ]
   for (const rule of requiredRules) assert.ok(orchestration.includes(rule), rule)
 })
@@ -300,15 +300,15 @@ test("work-orchestration ships the exact eight-step ready-set algorithm verbatim
 })
 
 test("work-orchestration keeps correction and affected re-review with the implementation owner", () => {
-  assert.match(orchestration, /keeps correcting until the candidate is green/iu)
+  assert.match(orchestration, /same implementation owner corrects until green or a concrete blocker/iu)
   assert.match(orchestration, /affected re-review/iu)
-  assert.match(orchestration, /same Superpowers implementation owner/iu)
+  assert.match(orchestration, /Accept a candidate only after spec\/targeted proof and completed `superpowers:requesting-code-review` finding disposition against its branch, recording the reviewed head/u)
   assert.doesNotMatch(orchestration, excludedProviderPattern)
 })
 
 test("work-orchestration attributes concurrency relaxation to Desk's own policy, not an upstream Superpowers source change", () => {
-  assert.ok(orchestration.includes("Desk's own approved concurrency policy"), "must attribute the relaxation to Desk")
-  assert.ok(orchestration.includes("not an upstream source change"), "must disclaim an upstream Superpowers change")
+  assert.ok(orchestration.includes("This concurrency policy is Desk's"), "must attribute the relaxation to Desk")
+  assert.ok(orchestration.includes("not an upstream Superpowers change"), "must disclaim an upstream Superpowers change")
 })
 
 test("work-orchestration keeps one coherent task's implement/fix loop sequential while independent nodes may run concurrently", () => {

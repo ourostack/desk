@@ -1589,10 +1589,12 @@ test("native: Windows ACL protection distinguishes an existing foreign owner fro
       { path: target },
     )
     assert.equal(assigned.owner, "S-1-5-32-544")
+    const started = performance.now()
     await assert.rejects(
       () => protectWindowsPaths([{ path: target, kind: "directory", created: false }]),
-      /owned by another user/u,
+      error => error.code === "acl_foreign_owner" && /owned by another user/u.test(error.message),
     )
+    assert.ok(performance.now() - started >= 5000, "an unchanged group owner is refused after the bounded wait")
     assert.equal(nativeProbe(
       "ConvertTo-Json -Compress -InputObject (Get-Acl -LiteralPath $request.path).Sddl",
       { path: target },
@@ -1600,7 +1602,143 @@ test("native: Windows ACL protection distinguishes an existing foreign owner fro
     const result = await protectWindowsPaths([{ path: target, kind: "directory", created: true }])
     assert.equal(result[0].owner_reassigned, true)
     assert.notEqual(result[0].owner_sid, assigned.owner)
+    const foreign = nativeProbe(
+      "$tool=Join-Path $env:SystemRoot 'System32\\icacls.exe';" +
+        "$null=& $tool $request.path /setowner '*S-1-5-19';" +
+        "if ($LASTEXITCODE -ne 0) { throw 'could not assign the foreign test owner' };" +
+        "$a=Get-Acl -LiteralPath $request.path;" +
+        "ConvertTo-Json -Compress -InputObject ([pscustomobject]@{" +
+        "owner=$a.GetOwner([Security.Principal.SecurityIdentifier]).Value;sddl=$a.Sddl})",
+      { path: target },
+    )
+    assert.equal(foreign.owner, "S-1-5-19")
+    assert.notEqual(foreign.owner, result[0].owner_sid)
+    for (const created of [false, true]) {
+      await assert.rejects(
+        () => protectWindowsPaths([{ path: target, kind: "directory", created }], { memoize: false }),
+        error => error.code === "acl_foreign_owner",
+      )
+      assert.equal(nativeProbe(
+        "ConvertTo-Json -Compress -InputObject (Get-Acl -LiteralPath $request.path).Sddl",
+        { path: target },
+      ), foreign.sddl, "a genuinely foreign owner and its access list must not be changed")
+    }
   } finally {
+    await removeTree(base)
+  }
+})
+
+test("native: a second caller waits for the creator to hand a new folder to its user", {
+  skip: isWindows ? false : "requires a native Windows host",
+}, async t => {
+  const elevated = nativeProbe(
+    "$p=New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent());" +
+      "ConvertTo-Json -Compress -InputObject ($p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))",
+    {},
+  )
+  if (!elevated) {
+    t.skip("assigning the default Administrators owner requires an elevated token")
+    return
+  }
+  const base = await mkBase()
+  const release = path.join(base, "release")
+  const active = []
+  let providerFailure
+  async function waitFor(file) {
+    const deadline = performance.now() + 20000
+    while (performance.now() < deadline) {
+      if (providerFailure) throw providerFailure
+      try { return await fs.readFile(file, "utf8") } catch (error) {
+        if (error.code !== "ENOENT") throw error
+      }
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.fail("the native caller did not reach its ownership barrier")
+  }
+  function runner(role) {
+    return async ({ executable, args, payload, timeoutMs }) => {
+      const anchor = role === "creator" ? "$acl.SetOwner($self)" :
+        "$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])"
+      const program = Buffer.from(args.at(-1), "base64").toString("utf16le")
+      assert.equal(program.split(anchor).length, 2, "the native barrier must have exactly one insertion point")
+      const hook = role === "creator" ? `
+        [IO.File]::WriteAllText($request.barrier.ready, 'ready')
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        while (-not [IO.File]::Exists($request.barrier.release)) {
+          if ($wait.ElapsedMilliseconds -ge 20000) { throw 'creator barrier timed out' }
+          Start-Sleep -Milliseconds 25
+        }
+        ${anchor}` : `${anchor}
+        if (-not [IO.File]::Exists($request.barrier.ready)) {
+          [IO.File]::WriteAllText($request.barrier.ready, $owner.Value)
+        }`
+      const encoded = Buffer.from(program.replace(anchor, hook), "utf16le").toString("base64")
+      return new Promise((resolve, reject) => {
+        const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath"))
+        env.PSModulePath = path.join(path.dirname(executable), "Modules")
+        const child = spawnProcess(executable, [...args.slice(0, -1), encoded], {
+          env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+        })
+        let stdout = ""
+        let stderr = ""
+        const timer = setTimeout(() => {
+          child.kill()
+          reject(new Error("the native barrier provider timed out"))
+        }, timeoutMs)
+        child.stdout.on("data", chunk => { stdout += chunk })
+        child.stderr.on("data", chunk => { stderr += chunk })
+        child.on("error", error => { clearTimeout(timer); reject(error) })
+        child.on("close", code => { clearTimeout(timer); resolve({ code, stdout, stderr }) })
+        child.stdin.on("error", reject)
+        child.stdin.end(JSON.stringify({
+          ...JSON.parse(payload), barrier: { ready: path.join(base, role), release },
+        }) + "\n")
+      })
+    }
+  }
+  try {
+    const target = path.join(base, "state")
+    await fs.mkdir(target)
+    assert.equal(nativeProbe(
+      "$a=Get-Acl -LiteralPath $request.path;" +
+        "$a.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')));" +
+        "Set-Acl -LiteralPath $request.path -AclObject $a;" +
+        "ConvertTo-Json -Compress -InputObject " +
+        "(Get-Acl -LiteralPath $request.path).GetOwner([Security.Principal.SecurityIdentifier]).Value",
+      { path: target },
+    ), "S-1-5-32-544")
+    const start = created => {
+      const pending = protectWindowsPaths([{ path: target, kind: "directory", created }], {
+        runner: runner(created ? "creator" : "observer"), memoize: false,
+      }).then(value => ({ value }), error => { providerFailure = error; return { error } })
+      active.push(pending)
+      return pending
+    }
+    const creator = start(true)
+    await waitFor(path.join(base, "creator"))
+    const observer = start(false)
+    assert.equal(await waitFor(path.join(base, "observer")), "S-1-5-32-544",
+      "the observer must read the default group owner before the creator can change it")
+    await fs.writeFile(release, "")
+    const outcomes = await Promise.all([creator, observer])
+    for (const outcome of outcomes) assert.ifError(outcome.error)
+    assert.equal(outcomes[0].value[0].owner_reassigned, true)
+    assert.equal(outcomes[1].value[0].owner_reassigned, false, "the observer must never take ownership")
+    const self = outcomes[0].value[0].owner_sid
+    assert.equal(outcomes[1].value[0].owner_sid, self)
+    assert.deepEqual(nativeProbe(
+      "$a=Get-Acl -LiteralPath $request.path;" +
+        "$r=@($a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]));" +
+        "ConvertTo-Json -Compress -InputObject ([pscustomobject]@{" +
+        "owner=$a.GetOwner([Security.Principal.SecurityIdentifier]).Value;protected=$a.AreAccessRulesProtected;" +
+        "count=$r.Count;identity=$r[0].IdentityReference.Value;type=$r[0].AccessControlType.ToString();" +
+        "rights=$r[0].FileSystemRights.ToString();inheritance=$r[0].InheritanceFlags.ToString()})",
+      { path: target },
+    ), { owner: self, protected: true, count: 1, identity: self, type: "Allow",
+      rights: "FullControl", inheritance: "ContainerInherit, ObjectInherit" })
+  } finally {
+    await fs.writeFile(release, "")
+    await Promise.all(active)
     await removeTree(base)
   }
 })

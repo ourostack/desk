@@ -1,0 +1,1 @@
+`git-hygiene` now says that Desk's `Session:` and `Desk-Task:` commit trailers are expected on commits to any repository, public ones included, and on their own are never a reason to hold, amend or rewrite a commit. A session had held back finished work because it took them for private data.

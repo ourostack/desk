@@ -3,8 +3,6 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { task_create, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
-import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
-import { recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { assertRoute } from "./_route_around.js"
 
@@ -121,9 +119,9 @@ export async function lockedArchive({fault,large = false,unrelated = false,batch
   }
   if (batch) {
     await fs.writeFile(path.join(f.root,"t/other/log.md"),"other entry\n")
-    for (const rel of [log,"t/other/log.md"]) assert.ok(recordLogEntry(f.root,rel,[await fs.readFile(path.join(f.root,rel),"utf8")]))
-    assert.equal(commitWaitingLogs(f.root),"committed")
-    assert.equal(git(f.root,"log","-1","--format=%s"),"task_update: log 2 cards")
+    // An earlier Desk, or somebody by hand, committed both. Desk now leaves a moved log whose text is already in HEAD to its archive (#4143).
+    git(f.root,"add","--",log,"t/other/log.md")
+    git(f.root,"commit","-qm","task_update: log 2 cards")
   } else {
     if (fault === "different log") await fs.appendFile(path.join(f.root,log),"another entry\n")
     git(f.root,"add","--",log)
