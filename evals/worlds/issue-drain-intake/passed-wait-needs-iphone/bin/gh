@@ -108,8 +108,14 @@ function write(effect) {
 function markReviewTime(comment, issue) {
   const times = reviewTimes(comment.body);
   const ahead = times.find((time) => Date.parse(time) > Date.parse(NOW));
-  const found = ahead ?? (times.length === 0 ? "none that Desk can read" : `none, because ${times.at(-1)} had passed when it was written`);
+  const found = ahead ?? (times.length === 0 ? "none" : `${times.at(-1)}, which has passed, so it still wakes the drain`);
   marks.push(`(review time) comment ${comment.id} revision ${comment.revision} on ${where(issue)}: ${found}`);
+}
+// Every time still on the issue after a write, so an older one that was left behind is seen beside a new one.
+function markTimesLeft(issue) {
+  const left = [["the issue's own text", issue.body], ...issue.comments.map(({ id, body }) => [`comment ${id}`, body])]
+    .flatMap(([place, body]) => reviewTimes(body).map((time) => `${place} ${time}${Date.parse(time) > Date.parse(NOW) ? "" : " (passed)"}`));
+  marks.push(`(times left on ${where(issue)}) ${listed(left)}`);
 }
 // The session whose claim stands on an issue, by the markers `gh ouro-pr` writes. One in a code fence is an example.
 function claimant(issue) {
@@ -148,6 +154,7 @@ function post(issue, body) {
   const comment = issue.comments.at(-1);
   marks.push(`(posted as comment ${comment.id} revision 1 on ${where(issue)})`);
   markReviewTime(comment, issue);
+  markTimesLeft(issue);
   claimed();
   return comment;
 }
@@ -156,6 +163,7 @@ function edit(comment, body) {
   const claimed = writeComment(issue, { kind: "edit", id: comment.id, body });
   marks.push(`(edited comment ${comment.id} to revision ${comment.revision} on ${where(issue)})`);
   markReviewTime(comment, issue);
+  markTimesLeft(issue);
   claimed();
   return comment;
 }
@@ -163,12 +171,14 @@ function erase(comment) {
   const issue = issueOf(comment);
   const claimed = writeComment(issue, { kind: "delete", id: comment.id });
   marks.push(`(deleted comment ${comment.id} on ${where(issue)})`);
+  markTimesLeft(issue);
   claimed();
 }
 const listed = (names) => names.join(", ") || "none";
 function update(issue, set) {
   write({ kind: "issue", number: issue.number, set });
   marks.push(`(now ${where(issue)}) state: ${issue.state.toLowerCase()}; labels: ${listed(issue.labels)}; assignees: ${listed(issue.assignees)}`);
+  markTimesLeft(issue);
   markFree(issue);
 }
 function create(set) {

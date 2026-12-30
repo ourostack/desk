@@ -3727,7 +3727,7 @@ test("a stale first sighting never says new issue, and a passed time still calls
   assert.doesNotMatch(due.message, /open the pull request|Drain them/u)
   // housesitter#1649, 29 December: twice in three hours a drain with no machine free set a new time on work another Mac could have done.
   // It has to meet the question before it's told to set a new time, and may let go only of its own claim.
-  assert.match(due.message, /^New or changed.*If the claim on the issue is yours, first ask.*part of it could start now.*hand the issue on.*--as <your claim's name>.*A person's stop.*all stand until they are lifted, met or finished.*Any other wait is over if.*Keep a wait for something the issue does ask for that can still come.*write what you found/u)
+  assert.match(due.message, /^New or changed.*If the claim on the issue is yours, first ask.*part of it could start now.*hand the issue on.*--as <your claim's name>.*A person's stop.*all stand until they are lifted, met or finished.*Any other wait is over if.*can't come.*the issue doesn't ask for it and no unfinished work depends on it.*something else already shows.*remove its time and any Hold line that goes with it.*name the next step and who does it.*Never swap a finished wait.*Keep a wait that unfinished work depends on, and one for something the issue does ask for that can still come.*write what you found/u)
 })
 
 test("the checkpoint supersedes pending new work; an old receipt cannot remove a replacement or revive a release", async () => {

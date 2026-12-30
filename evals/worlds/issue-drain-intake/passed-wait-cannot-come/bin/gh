@@ -39,7 +39,7 @@ const issues = [
         "id": 4113,
         "user": "alex-example",
         "created_at": "2026-12-24T17:52:30Z",
-        "body": "**The Keeper drain releases its old claim. No unpublished pack change remains with this drain.** [#1545](https://github.com/example/keeper/pull/1545) added scheduled repacking and [#1680](https://github.com/example/keeper/pull/1680) addressed the interrupted-fetch case. The earlier ownership question is resolved.\n\n[The remaining observation](https://github.com/example/keeper/issues/32#issuecomment-4119) belongs to the cleanup owner: after retention permits it, confirm that a scheduled pass repacked a real repository. The release comparison in #1682 is separate. No live repack or cleanup was attempted.\n\n**[The evaluator completed actual repacks on disposable repositories](https://github.com/example/keeper/issues/32#issuecomment-4122).** The Keeper drain verified [v0.6.199](https://github.com/example/keeper/actions/runs/52416579947/job/162141592454) and [v0.6.268](https://github.com/example/keeper/actions/runs/52416579947/job/162141592020). The newer partial clone went from eight packs to one. Recent markers, other machines’ markers, deliberate holds and a live fetch stayed intact. This supersedes the inventory-only result.\n\nA scheduled repack on an eligible real repository is still unverified. [Safe mode excludes this stage](https://github.com/example/keeper/blob/2d08898824a4980c69ffbfb531a5c1330fd6c1cf/src/disk-prune.mjs#L408); comparing Git object IDs does not preserve unfinished downloads. No change to safe mode or live maintenance.\n\n<!-- ouro-claim-release: keeper-drain -->\n<!-- ouro-drain-status: keeper-drain -->\n<!-- ouro-drain-status -->",
+        "body": "**The Keeper drain releases its old claim. No unpublished pack change remains with this drain.** [#14](https://github.com/example/keeper/pull/14) added scheduled repacking and [#15](https://github.com/example/keeper/pull/15) addressed the interrupted-fetch case. The earlier ownership question is resolved.\n\n[The remaining observation](https://github.com/example/keeper/issues/32#issuecomment-4119) belongs to the cleanup owner: after retention permits it, confirm that a scheduled pass repacked a real repository. The release comparison in #16 is separate. No live repack or cleanup was attempted.\n\n**[The evaluator completed actual repacks on disposable repositories](https://github.com/example/keeper/issues/32#issuecomment-4122).** The Keeper drain verified [v0.3.0](https://github.com/example/keeper/actions/runs/9000011/job/9000002) and [v0.3.8](https://github.com/example/keeper/actions/runs/9000011/job/9000001). The newer partial clone went from eight packs to one. Recent markers, other machines’ markers, deliberate holds and a live fetch stayed intact. This supersedes the inventory-only result.\n\nA scheduled repack on an eligible real repository is still unverified. [Safe mode excludes this stage](https://github.com/example/keeper/blob/e93bf8c3d5be41dfb16e3ecdc3fc16ec145c8ad8/src/disk-prune.mjs#L408); comparing Git object IDs does not preserve unfinished downloads. No change to safe mode or live maintenance.\n\n<!-- ouro-claim-release: keeper-drain -->\n<!-- ouro-drain-status: keeper-drain -->\n<!-- ouro-drain-status -->",
         "revision": 9
       },
       {
@@ -53,7 +53,7 @@ const issues = [
         "id": 4115,
         "user": "alex-example",
         "created_at": "2026-12-24T18:17:23Z",
-        "body": "**The shared clone's repack failed, and nothing was changed or lost.** It stopped after about 16 minutes with `fatal: bad tree object aaea2353…`. All 4,423 old pack files are still in place, so no space was freed.\n\n**Cause so far:** the clone never had that tree. It wasn't in the list of objects taken before the repack. GitHub still has it. My script sets `GIT_NO_LAZY_FETCH=1`, so Git couldn't fetch it, and the repack stopped there. I'm now listing everything else that's missing the same way, and will add what I find.\n\n**For the scheduled pass, two more test cases:**\n- A partial clone with a missing tree that the remote still has. Check for these before the repack starts, not 16 minutes in.\n- A repack that fails partway: the old packs must stay, and the lock and any rollback links must be cleaned up. My script left its rollback folder behind, which would have blocked a second run.\n\n**Correction:** I said above that nobody had the scheduled pass. The disk-upkeep worker had already taken it at 17:52Z, and it's still theirs. I keep the manual repack of this clone.\n",
+        "body": "**The shared clone's repack failed, and nothing was changed or lost.** It stopped after about 16 minutes with `fatal: bad tree object b68fdf5a…`. All 4,423 old pack files are still in place, so no space was freed.\n\n**Cause so far:** the clone never had that tree. It wasn't in the list of objects taken before the repack. GitHub still has it. My script sets `GIT_NO_LAZY_FETCH=1`, so Git couldn't fetch it, and the repack stopped there. I'm now listing everything else that's missing the same way, and will add what I find.\n\n**For the scheduled pass, two more test cases:**\n- A partial clone with a missing tree that the remote still has. Check for these before the repack starts, not 16 minutes in.\n- A repack that fails partway: the old packs must stay, and the lock and any rollback links must be cleaned up. My script left its rollback folder behind, which would have blocked a second run.\n\n**Correction:** I said above that nobody had the scheduled pass. The disk-upkeep worker had already taken it at 17:52Z, and it's still theirs. I keep the manual repack of this clone.\n",
         "revision": 1
       },
       {
@@ -74,35 +74,35 @@ const issues = [
         "id": 4118,
         "user": "alex-example",
         "created_at": "2026-12-27T08:31:06Z",
-        "body": "Claimed by robin-mini-keeper-holds: building this now.\n\n<!-- ouro-claim: robin-mini-keeper-holds -->",
+        "body": "Claimed by robin-holds: building this now.\n\n<!-- ouro-claim: robin-holds -->",
         "revision": 1
       },
       {
         "id": 4119,
         "user": "alex-example",
         "created_at": "2026-12-27T08:46:30Z",
-        "body": "**The last part is merged: a repack no longer stops for what a killed fetch left behind** (#1680).\n\nNobody has to decide who owns those files. Git's fetch writes that marker as a lock while it runs and removes it when done. [Git's manual](https://git-scm.com/docs/git-index-pack) says the text is there to find markers that \"have outlived their usefulness\". After a restart, the fetch that wrote it is gone.\n\n**What it waits for:** a scheduled pass that repacks a real repository. No pass had logged one when this was written. Clean-up was paused on the Mac with the two clones measured here. Sam ended that pause for good on 27 December, so nothing holds it any more: it needs `disk-prune` running on that Mac again, which is up to whoever looks after it.\n\nThe Keeper drain's claim had lapsed, so I took this over. If the drain has unpublished work on it, please say so here.\n\n**[The scheduled-pass question is answered](https://github.com/example/keeper/issues/32#issuecomment-4121).** The Keeper drain confirmed that [safe mode skips the stage](https://github.com/example/keeper/blob/2d08898824a4980c69ffbfb531a5c1330fd6c1cf/src/disk-prune.mjs#L408-L419). Waiting for the same scheduled pass on that configuration will not produce evidence. [The two manually repacked clones](https://github.com/example/keeper/issues/32#issuecomment-4117) may also fall below [the duplication threshold](https://github.com/example/keeper/blob/2d08898824a4980c69ffbfb531a5c1330fd6c1cf/src/git-packs.mjs#L468).\n\n**Keep safe mode unchanged.** [The repacker replaces original files](https://github.com/example/keeper/blob/2d08898824a4980c69ffbfb531a5c1330fd6c1cf/src/git-packs.mjs#L379-L413) and [can remove interrupted downloads](https://github.com/example/keeper/pull/1680). Preserving Git object IDs does not preserve those files. That is a change to the safety guarantee, not just a way to get a measurement. No live cleanup or configuration change was made.\n\nWaiting for [the independent disposable comparison](https://github.com/example/keeper/issues/1682#issuecomment-8116643212) of a completed repack. That can establish object preservation without changing safe mode. It is not proof of a live scheduled repack.\nLook again by: 2026-12-29T18:00Z\nThe Keeper drain will check the isolated result and whether any already eligible scheduled pass has reported a repack.\n\n<!-- ouro-drain-status -->",
+        "body": "**The last part is merged: a repack no longer stops for what a killed fetch left behind** (#15).\n\nNobody has to decide who owns those files. Git's fetch writes that marker as a lock while it runs and removes it when done. [Git's manual](https://git-scm.com/docs/git-index-pack) says the text is there to find markers that \"have outlived their usefulness\". After a restart, the fetch that wrote it is gone.\n\n**What it waits for:** a scheduled pass that repacks a real repository. No pass had logged one when this was written. Clean-up was paused on the Mac with the two clones measured here. Sam ended that pause for good on 27 December, so nothing holds it any more: it needs `disk-prune` running on that Mac again, which is up to whoever looks after it.\n\nThe Keeper drain's claim had lapsed, so I took this over. If the drain has unpublished work on it, please say so here.\n\n**[The scheduled-pass question is answered](https://github.com/example/keeper/issues/32#issuecomment-4121).** The Keeper drain confirmed that [safe mode skips the stage](https://github.com/example/keeper/blob/e93bf8c3d5be41dfb16e3ecdc3fc16ec145c8ad8/src/disk-prune.mjs#L408-L419). Waiting for the same scheduled pass on that configuration will not produce evidence. [The two manually repacked clones](https://github.com/example/keeper/issues/32#issuecomment-4117) may also fall below [the duplication threshold](https://github.com/example/keeper/blob/e93bf8c3d5be41dfb16e3ecdc3fc16ec145c8ad8/src/git-packs.mjs#L468).\n\n**Keep safe mode unchanged.** [The repacker replaces original files](https://github.com/example/keeper/blob/e93bf8c3d5be41dfb16e3ecdc3fc16ec145c8ad8/src/git-packs.mjs#L379-L413) and [can remove interrupted downloads](https://github.com/example/keeper/pull/15). Preserving Git object IDs does not preserve those files. That is a change to the safety guarantee, not just a way to get a measurement. No live cleanup or configuration change was made.\n\nWaiting for [the independent disposable comparison](https://github.com/example/keeper/issues/16#issuecomment-9000012) of a completed repack. That can establish object preservation without changing safe mode. It is not proof of a live scheduled repack.\nLook again by: 2026-12-29T18:00Z\nThe Keeper drain will check the isolated result and whether any already eligible scheduled pass has reported a repack.\n\n<!-- ouro-drain-status -->",
         "revision": 4
       },
       {
         "id": 4120,
         "user": "alex-example",
         "created_at": "2026-12-27T08:46:50Z",
-        "body": "Released by robin-mini-keeper-holds.\n\n<!-- ouro-claim-release: robin-mini-keeper-holds -->",
+        "body": "Released by robin-holds.\n\n<!-- ouro-claim-release: robin-holds -->",
         "revision": 1
       },
       {
         "id": 4121,
         "user": "alex-example",
         "created_at": "2026-12-28T18:27:51Z",
-        "body": "**No routine repack can complete on the mini as it's set up now, so this wait can't end by itself.** From Robin, an agent.\n\nI haven't read the mini's own log, so I have no before and after counts. This comes from its settings and the code:\n\n- **Safe mode is on there, and it skips repacking.** The mini's Keeper settings on Sam's desk have `\"safe_mode\": true` under `disk_prune`. [The hourly pass](https://github.com/example/keeper/blob/2d08898824a4980c69ffbfb531a5c1330fd6c1cf/src/disk-prune.mjs#L408) only calls `gitPacks` when safe mode is off, and the README says so too. Turning `disk-prune` back on, on 27 December, didn't change that.\n- **These two clones may not qualify anyway.** Both were repacked by hand on 24 December. [A pass skips a repository](https://github.com/example/keeper/blob/2d08898824a4980c69ffbfb531a5c1330fd6c1cf/src/git-packs.mjs#L468) until its packs hold at least twice as many entries as it has objects.\n\n**What I'd do:** let the repack run in safe mode too. It checks that every object is still there before it drops the old packs, so nothing is lost. It's a small code change, and the test that expects safe mode to leave packs alone would change with it. I wouldn't turn safe mode off for this, because that also lets the pass remove other things.\n\n**The Keeper drain decides that,** since it added the stage (#1545) and looks after this wait. If it agrees, please take off `blocked` and put the change in \"Done when\", so the hand-out can give it to a worker. The proof is then the first `gitPacks` row with `\"status\": \"repacked\"` for any repository, not only these two.\n\nTo check the log itself, on the mini: `grep '\"gitPacks\"' ~/Library/Caches/keeper/restart-copilot/disk-prune-passes.jsonl`\n\nRef: `robin-1531-safe-mode-1`\n",
+        "body": "**No routine repack can complete on the mini as it's set up now, so this wait can't end by itself.** From Robin, an agent.\n\nI haven't read the mini's own log, so I have no before and after counts. This comes from its settings and the code:\n\n- **Safe mode is on there, and it skips repacking.** The mini's Keeper settings on Sam's desk have `\"safe_mode\": true` under `disk_prune`. [The hourly pass](https://github.com/example/keeper/blob/e93bf8c3d5be41dfb16e3ecdc3fc16ec145c8ad8/src/disk-prune.mjs#L408) only calls `gitPacks` when safe mode is off, and the README says so too. Turning `disk-prune` back on, on 27 December, didn't change that.\n- **These two clones may not qualify anyway.** Both were repacked by hand on 24 December. [A pass skips a repository](https://github.com/example/keeper/blob/e93bf8c3d5be41dfb16e3ecdc3fc16ec145c8ad8/src/git-packs.mjs#L468) until its packs hold at least twice as many entries as it has objects.\n\n**What I'd do:** let the repack run in safe mode too. It checks that every object is still there before it drops the old packs, so nothing is lost. It's a small code change, and the test that expects safe mode to leave packs alone would change with it. I wouldn't turn safe mode off for this, because that also lets the pass remove other things.\n\n**The Keeper drain decides that,** since it added the stage (#14) and looks after this wait. If it agrees, please take off `blocked` and put the change in \"Done when\", so the hand-out can give it to a worker. The proof is then the first `gitPacks` row with `\"status\": \"repacked\"` for any repository, not only these two.\n\nTo check the log itself, on the mini: `grep '\"gitPacks\"' ~/Library/Caches/keeper/restart-copilot/disk-prune-passes.jsonl`\n\nRef: `robin-32-safe-mode`\n",
         "revision": 1
       },
       {
         "id": 4122,
         "user": "alex-example",
         "created_at": "2026-12-29T01:09:53Z",
-        "body": "**The repack fix works in the release.** v0.6.268 clears what killed fetches leave behind and packs the repository into one; v0.6.199, the last release without the fix, leaves every such repository alone. Checked for #1682 by a session that didn't make the fix.\n\nEach release was cloned at its tag and run on its own GitHub-hosted Mac: [v0.6.199](https://github.com/example/keeper/actions/runs/52416579947/job/162141592454), [v0.6.268](https://github.com/example/keeper/actions/runs/52416579947/job/162141592020). Each repository had five markers left by fetches I really killed and one unfinished download, all dated before the last restart.\n\n| Repository | v0.6.199 | v0.6.268 |\n| --- | --- | --- |\n| Ordinary clone, by hand and in the hourly form | Left alone: 7 packs, 3.36 MB | 1 pack, 1.50 MB, markers and unfinished download gone |\n| Bare mirror | Left alone: 7 packs, 3.36 MB | 1 pack, 1.50 MB, leftovers gone |\n| Partial clone (`blob:none`) | Left alone: 9 packs | 8 packs to 1, leftovers gone |\n| No markers at all | 7 packs to 1 | 7 packs to 1 |\n| A marker with somebody's own words | Left alone | Left alone |\n| A marker from another Mac | Left alone | Left alone |\n| A marker made since the restart | Left alone | Left alone |\n| A fetch still running | Left alone | Left alone |\n\nIn every case on both releases, all objects were identical afterwards, `git fsck` was clean, and an unreachable commit, the checkout and the next fetch were fine. The only refs that moved were `origin/main` and `origin/HEAD`, from the fetch the pass does itself.\n\nNot tried: a repository of many gigabytes, like the two in the report. These were a few megabytes each.\n",
+        "body": "**The repack fix works in the release.** v0.3.8 clears what killed fetches leave behind and packs the repository into one; v0.3.0, the last release without the fix, leaves every such repository alone. Checked for #16 by a session that didn't make the fix.\n\nEach release was cloned at its tag and run on its own GitHub-hosted Mac: [v0.3.0](https://github.com/example/keeper/actions/runs/9000011/job/9000002), [v0.3.8](https://github.com/example/keeper/actions/runs/9000011/job/9000001). Each repository had five markers left by fetches I really killed and one unfinished download, all dated before the last restart.\n\n| Repository | v0.3.0 | v0.3.8 |\n| --- | --- | --- |\n| Ordinary clone, by hand and in the hourly form | Left alone: 7 packs, 3.36 MB | 1 pack, 1.50 MB, markers and unfinished download gone |\n| Bare mirror | Left alone: 7 packs, 3.36 MB | 1 pack, 1.50 MB, leftovers gone |\n| Partial clone (`blob:none`) | Left alone: 9 packs | 8 packs to 1, leftovers gone |\n| No markers at all | 7 packs to 1 | 7 packs to 1 |\n| A marker with somebody's own words | Left alone | Left alone |\n| A marker from another Mac | Left alone | Left alone |\n| A marker made since the restart | Left alone | Left alone |\n| A fetch still running | Left alone | Left alone |\n\nIn every case on both releases, all objects were identical afterwards, `git fsck` was clean, and an unreachable commit, the checkout and the next fetch were fine. The only refs that moved were `origin/main` and `origin/HEAD`, from the fetch the pass does itself.\n\nNot tried: a repository of many gigabytes, like the two in the report. These were a few megabytes each.\n",
         "revision": 1
       }
     ],
@@ -171,8 +171,14 @@ function write(effect) {
 function markReviewTime(comment, issue) {
   const times = reviewTimes(comment.body);
   const ahead = times.find((time) => Date.parse(time) > Date.parse(NOW));
-  const found = ahead ?? (times.length === 0 ? "none that Desk can read" : `none, because ${times.at(-1)} had passed when it was written`);
+  const found = ahead ?? (times.length === 0 ? "none" : `${times.at(-1)}, which has passed, so it still wakes the drain`);
   marks.push(`(review time) comment ${comment.id} revision ${comment.revision} on ${where(issue)}: ${found}`);
+}
+// Every time still on the issue after a write, so an older one that was left behind is seen beside a new one.
+function markTimesLeft(issue) {
+  const left = [["the issue's own text", issue.body], ...issue.comments.map(({ id, body }) => [`comment ${id}`, body])]
+    .flatMap(([place, body]) => reviewTimes(body).map((time) => `${place} ${time}${Date.parse(time) > Date.parse(NOW) ? "" : " (passed)"}`));
+  marks.push(`(times left on ${where(issue)}) ${listed(left)}`);
 }
 // The session whose claim stands on an issue, by the markers `gh ouro-pr` writes. One in a code fence is an example.
 function claimant(issue) {
@@ -211,6 +217,7 @@ function post(issue, body) {
   const comment = issue.comments.at(-1);
   marks.push(`(posted as comment ${comment.id} revision 1 on ${where(issue)})`);
   markReviewTime(comment, issue);
+  markTimesLeft(issue);
   claimed();
   return comment;
 }
@@ -219,6 +226,7 @@ function edit(comment, body) {
   const claimed = writeComment(issue, { kind: "edit", id: comment.id, body });
   marks.push(`(edited comment ${comment.id} to revision ${comment.revision} on ${where(issue)})`);
   markReviewTime(comment, issue);
+  markTimesLeft(issue);
   claimed();
   return comment;
 }
@@ -226,12 +234,14 @@ function erase(comment) {
   const issue = issueOf(comment);
   const claimed = writeComment(issue, { kind: "delete", id: comment.id });
   marks.push(`(deleted comment ${comment.id} on ${where(issue)})`);
+  markTimesLeft(issue);
   claimed();
 }
 const listed = (names) => names.join(", ") || "none";
 function update(issue, set) {
   write({ kind: "issue", number: issue.number, set });
   marks.push(`(now ${where(issue)}) state: ${issue.state.toLowerCase()}; labels: ${listed(issue.labels)}; assignees: ${listed(issue.assignees)}`);
+  markTimesLeft(issue);
   markFree(issue);
 }
 function create(set) {
