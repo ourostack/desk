@@ -109,6 +109,11 @@ export function saveEnded(top, files) {
   for (const file of files) rewritten.delete(keyOf(top, file))
 }
 
+export function writeEnded(file, spawnGit = spawnSync) {
+  const at = located(file, spawnGit)
+  if (at !== null) saveEnded(at.top, [at.rel])
+}
+
 /**
  * Call it just before a tool writes a `track.md` or `log.md`. The file may have been put back to an older version
  * (`git restore`, `git stash`), taken from the default branch, or deleted. That only shows until the write: without this,

@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { lesson_add } from "../../../../../plugins/desk/mcp/src/tools/lesson.js"
+import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { SHELF_HEADER } from "../../../../../plugins/desk/mcp/src/runtime/lessons-shelf.js"
 import { assertRoute } from "./_route_around.js"
 
@@ -17,6 +18,29 @@ function git(root, ...args) {
 const line = (topic, body) => `- **${topic}.** ${body} (2026-01-01)\n`
 const shelf = (lessons) => `${SHELF_HEADER}\n## Lessons\n\n${lessons}`
 const noop = () => {}
+
+test("an uncommitted lesson rewrite does not make a later restored shelf look intentional", async () => {
+  const { mine, publish, remoteShelf } = await fixture(true)
+  publish("Theirs", "Their published wording.")
+  const args = { deskRoot: mine, env: {}, personOf: async () => ({ status: "ok", personPrefix: "" }), schedulePush: noop }
+  const first = await lesson_add({ ...args, input: { scope: "personal", topic: "Mine", body: "My wording." } })
+  assert.equal(first.in_effect, true, JSON.stringify(first))
+  const before = remoteShelf()
+  const dirty = (command, gitArgs, options) => {
+    if (gitArgs.includes("diff") && gitArgs.includes("--name-only") && gitArgs.includes("LESSONS.md")) {
+      return { status: 0, stdout: "LESSONS.md\n", stderr: "" }
+    }
+    return spawnSync(command, gitArgs, options)
+  }
+  const held = await lesson_add({ ...args, spawnGit: dirty, input: { scope: "personal", topic: "Held", body: "Held locally." } })
+  assert.equal(held.in_effect, false, JSON.stringify(held))
+  git(mine, "restore", "--source=HEAD", "--staged", "--worktree", "--", "LESSONS.md")
+  writeFileSync(path.join(mine, "LESSONS.md"), `${readFileSync(path.join(mine, "LESSONS.md"), "utf8")}\nManual edit.\n`)
+  const saved = await desk_save({ deskRoot: mine, input: { paths: ["LESSONS.md"], message: "Save" }, schedulePush: noop })
+  assert.equal(saved.status, "commit_failed", JSON.stringify(saved))
+  assert.match(saved.commit.reason, /can't tell whether you took/u)
+  assert.equal(remoteShelf(), before)
+})
 
 async function fixture(diverged, { emptyShelf = false } = {}) {
   const root = await mkTempRoot("desk-lesson-publication-")
