@@ -1,0 +1,39 @@
+name: Probe 4374
+on:
+  push:
+    branches: [probe/4374-stopped-evals]
+permissions:
+  contents: read
+jobs:
+  focused:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci --prefix plugins/desk/mcp --ignore-scripts
+      - name: New code
+        run: node --test tests/desk/mcp/__tests__/scripts/skill_eval_scratch_cleanup.test.js
+      - name: The old script must fail the real-run test
+        run: |
+          git show origin/main:scripts/test-skill-evals.cjs > scripts/test-skill-evals.cjs
+          if node --test --test-name-pattern "real harness" tests/desk/mcp/__tests__/scripts/skill_eval_scratch_cleanup.test.js; then echo "old script passed"; exit 1; fi
+  harness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci --prefix plugins/desk/mcp --ignore-scripts
+      - run: node scripts/test-skill-evals.cjs
+      - name: Nothing left
+        if: always()
+        run: git status --porcelain; ls -d /tmp/skill-eval-* || true
