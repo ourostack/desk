@@ -851,12 +851,12 @@ function failedResult(result, error, extra = "") {
 const notConfirmed = (result, base, missing, what, next) => ({ ...result, state: "failed", stage: "verify", reason: `${base} does not hold ${missing.join(", ")}`, message: `Check what the team's ${base} branch holds, then run the same command again. Not confirmed: GitHub says the pull request ${result.pr} merged, but that branch does not have ${what}. ${next}` })
 
 // GitHub merged the pull request, and this clone could not fetch the default branch to read it back; Git's own words
-// go in `reason`, not in the message a person reads.
-const unconfirmedResult = (result, landed, state, done, next) => ({ ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `Update this copy of the workspace and check its status once the network is back. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. ${next}` })
+// go in `reason`, not in the message a person reads. `again` is how the run is picked up afterwards: an adoption's
+// reviewed commit is out of date by then. It is never `git pull`, which would skip the check for ignored files.
+const unconfirmedResult = (result, landed, state, done, next, again = "run the same command again") => ({ ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `Once the network is back, ${again} to update this clone. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. ${next}` })
 
 // GitHub merged the pull request, and updating this clone afterwards would have replaced a file Git has no copy of.
-// `again` is how the same change is picked up afterwards: an adoption's reviewed commit is out of date by then.
-const checkoutBlockedResult = (result, landed, state, done, next, again = "run the same command again") => ({ ...result, state, code: "checkout_blocked", confirmed: false, commit: landed.commit, reason: landed.checkoutBlocked, message: `Fix what stopped this clone from updating, then ${again}; don't run git pull before that: ${landed.checkoutBlocked}. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect, and only this clone is behind. ${next}` })
+const checkoutBlockedResult = (result, landed, state, done, next, again = "run the same command again") => ({ ...result, state, code: "checkout_blocked", confirmed: false, commit: landed.commit, reason: landed.checkoutBlocked, message: `Fix what stopped this clone from updating, then ${again}: ${landed.checkoutBlocked}. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect, and only this clone is behind. ${next}` })
 
 // A pull request left open, with GitHub's reason in plain words and the next step.
 function openResult(result, landed, base, lead) {
@@ -1249,8 +1249,8 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
         const deskReuse = adopting ? undefined : await openPullRequest(checkout.hub, status.origin, { account: result.account, base: checkout.base, branch: new RegExp(`^${escaped(deskPrefix)}[0-9a-z]+$`, "u"), identity, paths: files })
         const landedDesk = await landByPullRequest({ git, base: checkout.base, origin: status.origin, write: writeDesk, message: deskMessage, body: deskBody, prefix: deskPrefix, stamp: now(), hub: checkout.hub, wait, result, reuse: deskReuse, created })
         if (landedDesk.open !== undefined) return openResult(result, landedDesk, checkout.base, `Not joined yet: ${desk}/ is not in ${checkout.base} yet, and `)
-        if (landedDesk.unfetched !== undefined) return unconfirmedResult(result, landedDesk, "joined", "The desk is in", "Run join again to add the roster row.")
-        if (landedDesk.checkoutBlocked !== undefined) return { ...checkoutBlockedResult(result, landedDesk, "failed", "The desk is in", "That run adds the roster row.", again), stage: "checkout" }
+        if (landedDesk.unfetched !== undefined) return unconfirmedResult(result, landedDesk, "joined", "The desk is in", "The roster row is still to be added.", again)
+        if (landedDesk.checkoutBlocked !== undefined) return { ...checkoutBlockedResult(result, landedDesk, "failed", "The desk is in", "The roster row is still to be added.", again), stage: "checkout" }
         result.deskPr = result.pr
         delete result.pr
         delete result.reused
@@ -1302,7 +1302,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     }
     if (landed.open !== undefined) return openResult(result, landed, checkout.base, `Not joined yet: ${desk}/ is pushed, and `)
     const next = `A Desk session started in this clone writes to ${desk}/ while gh is signed in as ${identity}; Desk checks this before it reports the join as done. ${PLATFORM.about}${toolingNote}`
-    if (landed.unfetched !== undefined) return unconfirmedResult(result, landed, "joined", "Joined", next)
+    if (landed.unfetched !== undefined) return unconfirmedResult(result, landed, "joined", "Joined", next, again)
     if (landed.checkoutBlocked !== undefined) return checkoutBlockedResult(result, landed, "joined", "Joined", `Once this clone is up to date: ${next}`, again)
     if (adopting && (changedAdoption("HEAD") || reservationAt("HEAD") !== null || adoptionOwnershipProblem(git, desk, identity) !== null)) return { ...result, state: "failed", stage: "verify", reason: "the adopted desk, template, registry reservations or pending claims changed during the roster merge", message: "Keep onboarding open and review the current contents and authority before continuing: the registry row merged, but the adopted desk, template, registry reservations or pending claims changed during the merge." }
     // Read back: the default branch must now hold this identity's row under this alias, and the whole desk.

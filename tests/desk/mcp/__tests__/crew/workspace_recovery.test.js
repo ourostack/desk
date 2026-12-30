@@ -52,7 +52,7 @@ test("a local start whose origin GitHub created with a README is not reported as
   assert.equal((await startWorkspace({ repo: local, spawnGit: repo.spawnGit, gh: fakeGh(repo.bare).gh, wait: noWait, now: NOW, apply: true })).state, "already_crew")
 })
 
-test("GitHub merged the start but the fetch after it failed: published, with a note to pull; the rerun has nothing to do", async () => {
+test("GitHub merged the start but the fetch after it failed: published, told to run it again; the rerun has nothing to do", async () => {
   const repo = await teamRepo(CIT_SHAPED)
   let failNext = false
   const flaky = (cmd, args, options) => {
@@ -71,14 +71,14 @@ test("GitHub merged the start but the fetch after it failed: published, with a n
   const first = await startWorkspace({ repo: repo.clone, spawnGit: flaky, gh, wait: noWait, now: NOW, apply: true, tooling: TOOLING })
   assert.equal(first.state, "published", first.message)
   assert.equal(first.confirmed, false)
-  assert.match(first.message, /^Update this copy of the workspace and check its status once the network is back\. Started: GitHub merged the pull request https:\/\/github\.com\/acme\/team\/pull\/12, so the change is in effect\. This computer could not download it afterwards to double-check, probably a brief network problem\. Teammates join it with crew:join-crew\.$/u)
+  assert.match(first.message, /^Once the network is back, run the same command again to update this clone\. Started: GitHub merged the pull request https:\/\/github\.com\/acme\/team\/pull\/12, so the change is in effect\. This computer could not download it afterwards to double-check, probably a brief network problem\. Teammates join it with crew:join-crew\.$/u)
   assert.equal(first.reason, "fatal: unable to access: Could not resolve host")
   assert.ok(mainFiles(repo.bare).includes("_meta/crew.json"))
   const again = await startWorkspace({ repo: repo.clone, spawnGit: repo.spawnGit, gh: fakeGh(repo.bare).gh, wait: noWait, now: LATER, apply: true, tooling: TOOLING })
   assert.equal(again.state, "already_crew", again.message)
 })
 
-test("GitHub merged the roster row but the fetch after it failed: joined, with a note to pull", async () => {
+test("GitHub merged the roster row but the fetch after it failed: joined, told to run it again", async () => {
   const repo = await teamRepo(CIT_SHAPED)
   assert.equal((await startWorkspace({ repo: repo.clone, spawnGit: repo.spawnGit, gh: fakeGh(repo.bare).gh, wait: noWait, now: NOW, apply: true, tooling: TOOLING })).state, "published")
   let failNext = false
@@ -98,7 +98,7 @@ test("GitHub merged the roster row but the fetch after it failed: joined, with a
   const result = await joinWorkspace({ repo: repo.clone, spawnGit: flaky, gh, identity: "fay_example", alias: "fay", wait: noWait, now: NOW, apply: true })
   assert.equal(result.state, "joined", result.message)
   assert.equal(result.confirmed, false)
-  assert.match(result.message, /^Update this copy of the workspace and check its status once the network is back\. Joined: GitHub merged the pull request https:\/\/github\.com\/acme\/team\/pull\/12, so the change is in effect\. This computer could not download it afterwards to double-check, probably a brief network problem\. A Desk session started in this clone writes to desks\/fay\/ while gh is signed in as fay_example; Desk checks this before it reports the join as done\./u)
+  assert.match(result.message, /^Once the network is back, run the same command again to update this clone\. Joined: GitHub merged the pull request https:\/\/github\.com\/acme\/team\/pull\/12, so the change is in effect\. This computer could not download it afterwards to double-check, probably a brief network problem\. A Desk session started in this clone writes to desks\/fay\/ while gh is signed in as fay_example; Desk checks this before it reports the join as done\./u)
   assert.doesNotMatch(result.message, /fatal|git pull/u)
   assert.match(onMain(repo.bare, "_meta/desks.md"), /\| fay \| fay_example \|/u)
 })

@@ -87,7 +87,7 @@ for (const place of ["prepare", "merged", "merged desk", "push retry", "rebuild"
         if (place === "merged desk") {
           assert.equal(result.state, "failed")
           assert.match(result.message, /GitHub merged/u)
-          assert.match(result.message, /adds the roster row/u)
+          assert.match(result.message, /roster row is still to be added/u)
         }
         assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), before)
         assert.equal(git(repo.clone, ["branch", "--format=%(refname:short)"]), "main")
