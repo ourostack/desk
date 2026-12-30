@@ -159,7 +159,15 @@ test("a dropped connection to the desk is made again, and says nothing about the
 });
 
 test("a desk that can't be reached from a machine that reaches GitHub is down", async (t) => {
-  const { said, code } = await cutOff(t, awake, { mcp: (response) => response.destroy(), env: { DESK_CHECK_SILENT_MS: "1" } });
+  const { said, code, calls } = await cutOff(t, awake, { mcp: (response) => response.destroy(), env: { DESK_CHECK_SILENT_MS: "1" } });
   assert.match(said, /^DOWN desk-not-working: .*could not connect to the desk/);
+  assert.equal(code, 1);
+  assert.ok(!calls.includes("GET /mcp"), "it gives up at once instead of waiting as long again to ask whether the desk was busy");
+});
+
+test("a desk that dies halfway through its answers is down, without asking for 15 minutes", { timeout: 90_000 }, async (t) => {
+  const mcp = (response) => response.writeHead(200, { "content-type": "application/json", "content-length": 100 }).write("{", () => response.destroy());
+  const { said, code } = await cutOff(t, awake, { mcp });
+  assert.match(said, /^DOWN desk-not-working: .*the desk's answer broke off/);
   assert.equal(code, 1);
 });

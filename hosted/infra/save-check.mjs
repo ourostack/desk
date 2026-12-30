@@ -76,22 +76,34 @@ async function github(path, body) {
 const step = (name, work) => work.catch((error) => {
   throw Object.assign(new Error(`${name}: ${error.message}`), { busy: error.busy, silent: error.silent, unreached: error.unreached });
 });
-// One call to the desk, answered within `withinMs`. Cloudflare answers for a desk that fails, so a connection that can't be made or that drops is
-// this machine's, and the call is made again for SILENT_MS.
-async function ask(url, withinMs, options) {
+// One call to the desk, answered within `withinMs`. Cloudflare answers for a desk that fails, so a connection that can't be made, or that drops
+// before any answer, is this machine's, and the call is made again for SILENT_MS, unless `once`. An answer that breaks off can be a desk that
+// died, so that is asked again only once.
+async function ask(url, withinMs, { once, ...options }) {
+  let brokeOff = false;
   for (const since = Date.now(); ; await pause(5_000)) {
+    let answer;
     try {
-      const answer = await fetch(url, { ...options, headers: { "user-agent": AGENT, ...options.headers }, signal: AbortSignal.timeout(withinMs) });
-      if (answer.headers.get("x-desk-error-code") === "busy") throw Object.assign(new Error("the desks people use need the room"), { busy: true });
-      return { ok: answer.ok, status: answer.status, headers: answer.headers, text: await answer.text() };
+      answer = await fetch(url, { ...options, headers: { "user-agent": AGENT, ...options.headers }, signal: AbortSignal.timeout(withinMs) });
     } catch (error) {
-      if (!(error instanceof TypeError)) throw error;
+      if (once || !(error instanceof TypeError)) throw error;
       const reason = error.cause?.code ?? error.message;
       if (Date.now() - since > SILENT_MS) {
         const online = await fetch("https://api.github.com/", { headers: { "user-agent": AGENT }, signal: AbortSignal.timeout(30_000) }).then(() => true, () => false);
         throw Object.assign(new Error(`this machine could not connect to the desk (${reason})${online ? "" : ", nor to GitHub"}`), online ? { unreached: true } : { silent: true });
       }
       console.error(`no connection to the desk (${reason}), asking again`);
+      continue;
+    }
+    if (answer.headers.get("x-desk-error-code") === "busy") throw Object.assign(new Error("the desks people use need the room"), { busy: true });
+    try {
+      return { ok: answer.ok, status: answer.status, headers: answer.headers, text: await answer.text() };
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      const reason = error.cause?.code ?? error.message;
+      if (once || brokeOff) throw new Error(`the desk's answer broke off (${reason})`);
+      brokeOff = true;
+      console.error(`the desk's answer broke off (${reason}), asking once more`);
     }
   }
 }
@@ -177,8 +189,8 @@ async function save(card, opening) {
   const id = randomUUID();
   const busy = card === CARD ? pushMeanwhile(id).catch(() => {}) : undefined;
   const [call, ...others] = await opening;
-  // One section per machine and hour, so the card stays small and two runs don't write over each other.
-  const heading = `${hostname()} ${new Date().getUTCHours()}h`;
+  // At most 50 sections for each machine, so the card stays small, and two runs at once rarely write over each other.
+  const heading = `${hostname()} ${process.pid % 50}`;
   await Promise.all([
     step("save", call("task_update", { ...CARD_INPUT, replace_section: { heading, markdown: id } })),
     ...others.map((other) => step("search from another connection", other("desk_search", { query: "save" }))),
@@ -223,15 +235,16 @@ async function behind() {
 const check = async () => {
   // Names this run, so each made-up desk stops for the last one to finish, and leaves its room to the desks people use.
   const route = { "x-desk-check": randomUUID() };
-  const finished = async (url) => {
-    const answer = await ask(url, 30_000, { method: "DELETE", headers: route });
+  const finished = async (url, once) => {
+    const answer = await ask(url, 30_000, { method: "DELETE", headers: route, once });
     if (answer.status !== 204) throw new Error(`the made-up desk keeps its container: HTTP ${answer.status} when told the check has finished`);
   };
   const using = async (url, work) => {
     await work.catch(async (error) => {
-      // A desk people use that needs the room can cut an answer short; only the next call hears that it was busy.
-      const reason = error.busy ? error : await ask(url, 10_000, { headers: { ...route, ...ifQuiet } }).then(() => error, (next) => (next.busy ? next : error));
-      await finished(url).catch(() => {});
+      // A desk people use that needs the room can cut an answer short; only the next call hears that it was busy. After SILENT_MS without a
+      // connection there is nobody to ask, and deploy.sh is waiting to go back.
+      const reason = error.busy || error.silent || error.unreached ? error : await ask(url, 10_000, { headers: { ...route, ...ifQuiet }, once: true }).then(() => error, (next) => (next.busy ? next : error));
+      await finished(url, true).catch(() => {});
       throw reason;
     });
     await finished(url);

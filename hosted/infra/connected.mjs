@@ -7,6 +7,8 @@
 
 // What the log holds from the last `minutes`, desk contents never included.
 const LIMIT = 2_000;
+// A Crew's container can stay up for days. The log goes back a week.
+const WEEK = 7 * 24 * 60;
 // The container of the Crew that save-check.mjs uses. A container keeps its id from one start to the next.
 const CHECK_CREW = "ef18de06084857f282d3ad1bad7fba47912f01cdb16ae0334a48ad3eaef0a75f";
 const read = async (needle, minutes) => {
@@ -22,7 +24,7 @@ const read = async (needle, minutes) => {
   return j.result.events.events.map((e) => ({ at: e.timestamp, container: e.$containers?.container?.id, text: e.$metadata?.message ?? "" }));
 };
 try {
-  const [calls, ...crews] = await Promise.all([read("request POST /mcp", 15), ...["listening on 8080 for", "Container exited"].map((n) => read(n, 720))]);
+  const [calls, ...crews] = await Promise.all([read("request POST /mcp", 15), ...["listening on 8080 for", "Container exited"].map((n) => read(n, WEEK))]);
   const people = calls.filter((c) => c.text.includes("POST /mcp 20") && !c.text.includes('ua="hosted-desk-check"'));
   const up = new Set();
   for (const e of crews.flat().sort((a, b) => a.at - b.at)) {
