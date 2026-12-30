@@ -3,6 +3,7 @@ import "../_isolated_env.mjs"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn as nodeSpawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
@@ -26,11 +27,14 @@ import {
   withStartupBoot,
 } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
 import { runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
+import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import sharedComputer from "../../../../../plugins/desk/hooks/lib/shared-computer.cjs"
+import turnEndNote from "../../../../../plugins/desk/hooks/lib/turn-end-note.cjs"
 import { bootFixtureEnv } from "../_boot_fixture.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const { SHARED_COMPUTER_RULE } = sharedComputer
+const { setNote } = turnEndNote
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url)).replace(/[\\/]$/u, "")
 const ROOT = mkdtempSync(path.join(tmpdir(), "startup-boot-"))
 // A boot that is still winding down can hold a folder open on Windows; a leftover temp folder is harmless.
@@ -487,43 +491,99 @@ String.prototype.trimEnd = function () {
   }
 })
 
-test("a Copilot prompt hook stopped after it has answered, but before it has ended, gives it all again with the next prompt", () => {
-  const { desk, env } = deskFixture("copilot-unread-answer")
-  const hook = path.join(plugin, "hooks", "copilot-boot-prompt.cjs")
-  // Copilot throws away the answer of a hook that is still running at its limit. This stops the hook as soon as its answer is out.
-  const cut = path.join(path.dirname(desk), "unread.cjs")
-  writeFileSync(cut, `const write = process.stdout.write.bind(process.stdout);
+// Copilot reads a hook's answer only once the hook has ended, and throws it away when it stops the hook at its limit.
+const STOPPED = {
+  "as its answer goes out": `const write = process.stdout.write.bind(process.stdout);
 process.stdout.write = (...args) => { write(...args); process.kill(process.pid, "SIGKILL"); };
+`,
+  "after its answer, just before it ends": `process.on("exit", () => process.kill(process.pid, "SIGKILL"));
+`,
+  "with nobody left to read it": `process.stdout.write = () => { process.stdout.destroy(Object.assign(new Error("write EPIPE"), { code: "EPIPE" })); };
+`,
+}
+const promptHook = path.join(plugin, "hooks", "copilot-boot-prompt.cjs")
+const promptRun = (input, env, ...args) => spawnSync(process.execPath, [...args, promptHook], { input: JSON.stringify(input), env, encoding: "utf8", timeout: 60_000 })
+const promptGave = (result) => JSON.parse(result.stdout).additionalContext ?? ""
+const times = (text, part) => text.split(part).length - 1
+
+for (const [when, script] of Object.entries(STOPPED)) {
+  test(`a Copilot prompt hook stopped ${when} leaves everything it gave once for the next prompt`, () => {
+    const { desk, env } = deskFixture("copilot-unread")
+    const cut = path.join(path.dirname(desk), "cut.cjs")
+    writeFileSync(cut, script)
+    const elsewhere = path.join(path.dirname(desk), "no-desk-here")
+    mkdirSync(elsewhere, { recursive: true })
+    const { DESK: _bound, ...unbound } = env
+    const away = { ...unbound, HOME: elsewhere, USERPROFILE: elsewhere }
+    setNote(away, "unread", "about the last turn")
+    for (const [input, wanted] of [
+      [{ sessionId: "unread", cwd: elsewhere, prompt: "hi" }, [SHARED_COMPUTER_RULE, "about the last turn"]],
+      [{ sessionId: "unread-child", agentId: "unread-child", parentAgentId: "p", cwd: elsewhere, prompt: "hi" }, [SHARED_COMPUTER_RULE]],
+    ]) {
+      assert.notEqual(promptRun(input, away, "--require", cut).status, 0, `${input.sessionId}: the hook was stopped`)
+      const next = promptGave(promptRun(input, away))
+      for (const part of wanted) assert.equal(times(next, part), 1, `${input.sessionId}: ${part}`)
+      assert.equal(promptGave(promptRun(input, away)), "", `${input.sessionId}: and only once`)
+    }
+  })
+
+  test(`a Copilot prompt hook stopped ${when} leaves the boot's result and its lines for the next prompt`, async () => {
+    const { desk, env } = deskFixture("copilot-unread-boot")
+    const cut = path.join(path.dirname(desk), "cut.cjs")
+    writeFileSync(cut, script)
+    const sessionId = "unread-boot"
+    const windows = process.platform === "win32"
+    if (!windows) await bootAhead({ env, key: bootKey({ sessionId }), folder: desk, sessionId })
+    const input = { sessionId, cwd: desk, prompt: "hi" }
+    assert.notEqual(promptRun(input, env, "--require", cut).status, 0)
+    assert.equal(times(promptGave(promptRun(input, env)), windows ? WINDOWS_BOOT_LINE : "Desk boot (session start"), 1)
+    assert.equal(promptGave(promptRun(input, env)), "", "and only once")
+  })
+}
+
+test("two Copilot prompt hooks that overlap, or a hook and a Desk reply, give each thing once between them", { skip: process.platform === "win32" ? "a Windows hook doesn't hand over the boot" : false }, async () => {
+  const { desk, env } = deskFixture("copilot-overlap")
+  const sessionId = "overlap"
+  await bootAhead({ env, key: bootKey({ sessionId }), folder: desk, sessionId })
+  setNote(env, sessionId, "about the last turn")
+  // Holds the hook open once its answer is out, until its input file is gone.
+  const open = path.join(path.dirname(desk), "open")
+  const hold = path.join(path.dirname(desk), "hold.cjs")
+  writeFileSync(open, "")
+  writeFileSync(hold, `const fs = require("node:fs");
+const wait = setInterval(() => { if (!fs.existsSync(${JSON.stringify(open)})) clearInterval(wait); }, 20);
 `)
-  const elsewhere = path.join(path.dirname(desk), "no-desk-here")
-  mkdirSync(elsewhere, { recursive: true })
-  const { DESK: _bound, ...unbound } = env
-  const away = { ...unbound, HOME: elsewhere, USERPROFILE: elsewhere }
-  const run = (input, runEnv, ...args) => spawnSync(process.execPath, [...args, hook], { input: JSON.stringify(input), env: runEnv, encoding: "utf8", timeout: 60_000 })
-  const given = (result) => JSON.parse(result.stdout).additionalContext ?? ""
-  for (const [who, input] of [
-    ["session", { sessionId: "unread", cwd: elsewhere, prompt: "hi" }],
-    ["child", { sessionId: "unread-child", agentId: "unread-child", parentAgentId: "p", cwd: elsewhere, prompt: "hi" }],
-  ]) {
-    assert.notEqual(run(input, away, "--require", cut).status, 0, `${who}: the hook was stopped`)
-    assert.ok(given(run(input, away)).includes(SHARED_COMPUTER_RULE), `${who}: told with the next prompt`)
-    assert.equal(given(run(input, away)), "", `${who}: and only once`)
-  }
+  const input = { sessionId, cwd: desk, prompt: "hi" }
+  const first = nodeSpawn(process.execPath, ["--require", hold, promptHook], { env, stdio: ["pipe", "pipe", "inherit"] })
+  const ended = once(first, "close")
+  let said = ""
+  const answered = new Promise((resolve) => first.stdout.on("data", (chunk) => { said += chunk; if (said.endsWith("\n")) resolve() }))
+  first.stdin.end(JSON.stringify(input))
+  await answered
+  assert.equal(promptGave(promptRun(input, env)), "", "a second prompt while the first hook is still running")
+  const paths = bootPaths({ stateDir: resolveDeskStateDir({ env }), key: bootKey({ sessionId }) })
+  assert.equal(claimDelivery(paths), false, "a Desk reply while the first hook is still running")
+  rmSync(open)
+  await ended
+  for (const part of [SHARED_COMPUTER_RULE, "Desk boot (session start", "about the last turn"]) assert.equal(times(JSON.parse(said).additionalContext, part), 1, part)
+  assert.equal(promptGave(promptRun(input, env)), "")
 })
 
-test("a Copilot prompt hook stopped after it has answered leaves the boot's result for the next prompt too", { skip: process.platform === "win32" ? "a Windows hook doesn't hand over the boot" : false }, async () => {
-  const { desk, env } = deskFixture("copilot-unread-boot")
-  const hook = path.join(plugin, "hooks", "copilot-boot-prompt.cjs")
-  const cut = path.join(path.dirname(desk), "unread.cjs")
-  writeFileSync(cut, `const write = process.stdout.write.bind(process.stdout);
-process.stdout.write = (...args) => { write(...args); process.kill(process.pid, "SIGKILL"); };
-`)
-  const sessionId = "unread-boot"
+test("what can't be recorded as given isn't given with every Copilot prompt", { skip: process.platform === "win32" ? "a Windows hook doesn't hand over the boot" : false }, async () => {
+  const { desk, env } = deskFixture("copilot-unrecorded")
+  const sessionId = "unrecorded"
   await bootAhead({ env, key: bootKey({ sessionId }), folder: desk, sessionId })
-  const run = (...args) => spawnSync(process.execPath, [...args, hook], { input: JSON.stringify({ sessionId, cwd: desk, prompt: "hi" }), env, encoding: "utf8", timeout: 60_000 })
-  assert.equal(run("--require", cut).signal, "SIGKILL")
-  assert.match(JSON.parse(run().stdout).additionalContext, /^Desk boot \(session start/u)
-  assert.deepEqual(JSON.parse(run().stdout), {}, "and only once")
+  setNote(env, sessionId, "about the last turn")
+  // A full disk: a claim's file can be made, but nothing can be written in it. The folder itself still looks writable.
+  const full = path.join(path.dirname(desk), "full.cjs")
+  writeFileSync(full, `const fs = require("node:fs");
+const write = fs.writeFileSync;
+fs.writeFileSync = (file, content, ...rest) => { if (/^\\d+-\\d+$/u.test(content)) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }); return write(file, content, ...rest); };
+`)
+  const input = { sessionId, cwd: desk, prompt: "hi" }
+  for (let i = 0; i < 2; i += 1) assert.equal(promptGave(promptRun(input, env, "--require", full)), "")
+  const next = promptGave(promptRun(input, env))
+  for (const part of [SHARED_COMPUTER_RULE, "Desk boot (session start", "about the last turn"]) assert.equal(times(next, part), 1, part)
 })
 
 test("a subagent's first prompt gets one short child line and no boot, and the main session start points at Plain Language", () => {

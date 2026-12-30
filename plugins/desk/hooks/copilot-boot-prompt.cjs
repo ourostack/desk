@@ -14,14 +14,15 @@ if (require("./lib/current-release.cjs").delegate(__filename)) return;
 // The wait ends this long after the hook's process started, so a slow Node start shortens the wait instead of overrunning the limit.
 const WAIT_UNTIL_MS = 8000;
 
-// Copilot reads the answer only once this process has ended, and throws it away when it stops the hook at its limit. So what is given
-// once per session is recorded as given on the way out: a hook stopped before then leaves it all for the next prompt.
-function answer(sessionId, context = null, given = []) {
+// Everything given once is held while this hook runs and counts as given only when it has ended well (lib/given-once.cjs), so a hook
+// that Copilot stops at its limit leaves it all for the next prompt.
+const HOLD = { hold: true };
+
+function answer(sessionId, context = null) {
   let note = null;
-  try { note = require("./lib/turn-end-note.cjs").takeNote(process.env, sessionId); } catch { /* A note is never worth a failed prompt. */ }
+  try { note = require("./lib/turn-end-note.cjs").takeNote(process.env, sessionId, HOLD); } catch { /* A note is never worth a failed prompt. */ }
   const parts = [context, note].filter(Boolean);
   process.stdout.write(parts.length === 0 ? "{}\n" : `${JSON.stringify({ additionalContext: parts.join("\n\n") })}\n`);
-  process.once("exit", () => { for (const record of given) record(); });
 }
 
 let input = "";
@@ -41,36 +42,27 @@ process.stdin.on("end", async () => {
     // A subagent's brief is its instruction: it gets one short line, once, and no boot of its own.
     const { PLAIN_LANGUAGE_POINTER, CHILD_AGENT_LINE, isChildAgentInput } = require("./lib/child-agent.cjs");
     if (isChildAgentInput(payload)) {
-      const { canBootDirect: canTell, markBootDirected: markTold } = await import("../mcp/src/runtime/copilot-session.js");
-      const child = { sessionId, env: process.env };
-      const tell = canTell(child);
-      process.stdout.write(tell ? `${JSON.stringify({ additionalContext: CHILD_AGENT_LINE })}\n` : "{}\n");
-      if (tell) process.once("exit", () => markTold(child));
+      const { markBootDirected: tellOnce } = await import("../mcp/src/runtime/copilot-session.js");
+      process.stdout.write(tellOnce({ sessionId, env: process.env, ...HOLD }) ? `${JSON.stringify({ additionalContext: CHILD_AGENT_LINE })}\n` : "{}\n");
       return;
     }
     const { SHARED_COMPUTER_RULE } = require("./lib/shared-computer.cjs");
     const boot = await import("../mcp/src/runtime/startup-boot.js");
     const { copilotBootRoot } = await import("../mcp/src/util/startup-direction.js");
-    const { canBootDirect, markBootDirected } = await import("../mcp/src/runtime/copilot-session.js");
+    const { markBootDirected } = await import("../mcp/src/runtime/copilot-session.js");
     // Given once, on the first prompt, with or without a desk: Copilot weighs sessionStart lightly, and older builds emit no instruction
     // update from it even when it already claimed the boot. Its claim is apart from the boot's, for a desk bound after the first prompt.
-    const given = [];
-    const once = (what) => {
-      const claim = { sessionId, what, env: process.env };
-      if (!canBootDirect(claim)) return false;
-      given.push(() => markBootDirected(claim));
-      return true;
-    };
+    const once = (what) => markBootDirected({ sessionId, what, env: process.env, ...HOLD });
     const everySession = () => once("lines") ? `${PLAIN_LANGUAGE_POINTER}\n\n${SHARED_COMPUTER_RULE}` : "";
     const sessionFolder = typeof cwd === "string" && cwd.length > 0 ? cwd : process.cwd();
     const key = boot.bootKey({ sessionId });
     if (key === null || !boot.autoBootEnabled(process.env) || copilotBootRoot({ env: process.env, sessionFolder }) === null) {
-      answer(sessionId, everySession(), given);
+      answer(sessionId, everySession());
       return;
     }
     if (process.platform === "win32") {
       // A hook that starts the boot holds the host's pipe open for as long as the boot runs; the Desk server starts it instead.
-      answer(sessionId, [once("boot") ? boot.WINDOWS_BOOT_LINE : "", everySession()].filter(Boolean).join("\n\n"), given);
+      answer(sessionId, [once("boot") ? boot.WINDOWS_BOOT_LINE : "", everySession()].filter(Boolean).join("\n\n"));
       return;
     }
     const { paths } = boot.startBoot({ key, folder: sessionFolder, sessionId, env: process.env });
@@ -79,16 +71,16 @@ process.stdin.on("end", async () => {
     if (paths !== null && !boot.wasDelivered(paths)) {
       const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, WAIT_UNTIL_MS - performance.now()) });
       if (result.boot !== null) {
-        parts.push(boot.bootContext({ boot: result.boot }).text);
-        given.push(() => boot.claimDelivery(paths));
+        if (boot.claimDelivery(paths, HOLD)) parts.push(boot.bootContext({ boot: result.boot }).text);
       } else if (result.reason === "running") {
         pending = true;
       }
     }
     const first = once("boot");
     if (pending && first) parts.push(boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }));
-    answer(sessionId, [...parts, everySession()].filter(Boolean).join("\n\n"), given);
+    answer(sessionId, [...parts, everySession()].filter(Boolean).join("\n\n"));
   } catch {
+    try { require("./lib/given-once.cjs").letGo(); } catch { /* It is offered again only if this hook ends badly. */ }
     process.stdout.write("{}\n");
   }
 });

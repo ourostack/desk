@@ -10,9 +10,10 @@
 
 import { createHash } from "node:crypto"
 import { promises as fsPromises } from "node:fs"
-import { accessSync, closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
+import givenOnce from "../../../hooks/lib/given-once.cjs"
 import { resolveDeskStateDir } from "./last-start.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
@@ -141,37 +142,17 @@ export function watchCopilotSessionRecord({ env, stateDir = resolveDeskStateDir(
 }
 
 /**
- * True while `markBootDirected` would still succeed, without claiming anything. The hook asks this before it answers and claims as it ends, so
- * an answer the host never read isn't recorded as given. A claim that couldn't be made is false, so nothing repeats with every prompt. Never throws.
- */
-export function canBootDirect({ sessionId, what = "boot", env = process.env, stateDir = resolveDeskStateDir({ env }) } = {}) {
-  if (!hasText(sessionId)) return false
-  try {
-    assertNotRealStateUnderTest(stateDir)
-    const file = copilotBootClaimFile(stateDir, sessionId, what)
-    if (existsSync(file)) return false
-    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-    accessSync(path.dirname(file), constants.W_OK)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
  * The first-prompt hook's half: true exactly once per session id and `what` (until `recordCopilotSession` clears the claim for a resume), whether or not the `sessionStart` hook has recorded the session yet.
  * It must not wait for the record: Copilot fires `userPromptSubmitted` for a new session's first prompt before it fires `sessionStart` (Copilot CLI 1.0.89, `-p` and interactive), so a pointer that required the record was never delivered with the first prompt, which is the one that matters.
  * The claim is its own file created with an exclusive create: two prompts racing, or this hook racing the record write, cannot both win and cannot drop each other's fields.
+ * With `hold`, a claim whose hook was stopped before it ended is free again (hooks/lib/given-once.cjs).
  * A file it cannot create claims nothing, so a failure never repeats the direction. Never throws.
  */
-export function markBootDirected({ sessionId, what = "boot", env = process.env, stateDir = resolveDeskStateDir({ env }) } = {}) {
+export function markBootDirected({ sessionId, what = "boot", hold = false, env = process.env, stateDir = resolveDeskStateDir({ env }) } = {}) {
   if (!hasText(sessionId)) return false
   try {
     assertNotRealStateUnderTest(stateDir)
-    const file = copilotBootClaimFile(stateDir, sessionId, what)
-    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
-    closeSync(openSync(file, "wx", 0o600))
-    return true
+    return givenOnce.claimTelling(copilotBootClaimFile(stateDir, sessionId, what), { hold })
   } catch {
     return false
   }
