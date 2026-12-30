@@ -1,0 +1,1 @@
+On Windows, Desk processes starting together now allow a newly created state folder's owner to settle before refusing it. A caller that did not create the folder waits up to five seconds for its creator to finish handing ownership to the current user; it never takes ownership itself. Folders left owned by the Administrators group or another user are still refused.
