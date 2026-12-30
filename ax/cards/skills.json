@@ -796,7 +796,7 @@
       "when": "Loaded at every session start as the shared rules for go, delivery receipts, authority, citing sources and durable records",
       "effect": "read",
       "errors": [
-        { "code": "no-go-yet", "means": "New work has no explicit go: a request to start, permission over a target or an unanswerable surface is not go.", "fix": "Send the outcome, assumptions, recommended decisions and checks, ending \"Say go and I'll start on <outcome>.\", and stop before editing files." },
+        { "code": "no-go-yet", "means": "New work has no explicit go: a request to start, permission over a target or an unanswerable surface is not go.", "fix": "Send all five parts of the proposal: outcome, assumptions, recommended decisions, completion checks and, last, \"Say go and I'll start on <outcome>.\" Then stop before editing files." },
         { "code": "human-only-decision", "means": "After go, the next step needs a blocker cleared, the person's voice, their decision, money, a user-only credential, an irreversible act or unclear authority.", "fix": "Return to the human for that item only and keep owning the rest." },
         { "code": "write-forbidden", "means": "The human said not to write, which overrides every capture habit.", "fix": "Leave the desk and files unchanged and answer in chat." },
         { "code": "tooling-blocks", "means": "A tool or instruction gets in the way, or instructions conflict.", "fix": "Work around it with ordinary tools, stopping at any safeguard or denial, and file it with friction_add." },

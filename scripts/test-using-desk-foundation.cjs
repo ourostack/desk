@@ -392,7 +392,7 @@ function main() {
   // The Alignment section keeps its protocol and gates; the how-to-ask rules it used to repeat live in interaction-style §6
   // (pressure-tested 2026-11-12).
   assertSectionConcepts(section(skill, "Alignment"), [
-    /Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
+    /Before go on new work, state five parts together: outcome, assumptions, recommended decisions, completion checks and, last, "Say go and I'll start on <outcome>\."; get explicit go/u,
     // An agent pitched a change to an app from its card alone, and the app already did part of it.
     /find and open it or its code, on the desk or not: notes don't show what each user meets today/u,
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60

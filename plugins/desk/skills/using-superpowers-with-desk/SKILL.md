@@ -9,7 +9,7 @@ description: Use for any new or resumed engineering work, before invoking brains
 
 Desk owns work identity, authority, durable state and the agreed delivery endpoint. Superpowers owns engineering discovery, planning, implementation and verification. This adapter is the only seam between them: it reads what Desk already recorded, selects one provider entry, and hands over explicit existing paths. It is not a second lifecycle, contract, store or scheduler.
 
-At `start`, resolve the canonical task through `desk:start-task` before selecting a provider. Search live and archived work for the same outcome first; create a new task only when none matches. For an unapproved new outcome, record the actual four-part `intake_proposal` and present all returned `alignment_packet` contents together before asking for agreement. Existing go remains valid. If a raw provider was already loaded, apply this intake and handoff before its next reply without invoking that same skill again.
+At `start`, resolve the canonical task through `desk:start-task` before selecting a provider. Search live and archived work for the same outcome first; create a new task only when none matches. For an unapproved new outcome, record the actual `intake_proposal` and present the five-part proposal together, whether or not a card was saved: its outcome, assumptions, recommended decisions and completion checks verbatim, then `Say go and I'll start on <outcome>.` as the fifth part. Existing go remains valid. If a raw provider was already loaded, apply this intake and handoff before its next reply without invoking that same skill again.
 
 ## Native intake context
 
@@ -54,7 +54,7 @@ Superpowers' `writing-plans` is a skill that writes a plan file. It is not the h
 
 Prior approval remains valid; do not reopen it unless scope changes or something agreed at go must be undone.
 
-Carry Desk's next-reply contract into the selected provider. Before go, its understanding note includes **Outcome, Assumptions, Recommended decisions and Done means** together: resolve routine defaults yourself, propose usable output, documentation and verification as applicable, and ask only remaining human judgments in one normal-chat batch. The provider's one-question-at-a-time and multiple-choice defaults must not turn this into a format-only menu or question form. If a raw provider was loaded first, apply this handoff before its next reply; loading it did not replace Desk's agreement.
+Carry Desk's next-reply contract into the selected provider. Before go, its understanding note includes **Outcome, Assumptions, Recommended decisions, Done means** and the line `Say go and I'll start on <outcome>.` together, in that order: resolve routine defaults yourself, propose usable output, documentation and verification as applicable, and ask only remaining human judgments in one normal-chat batch. The provider's one-question-at-a-time and multiple-choice defaults must not turn this into a format-only menu or question form. If a raw provider was loaded first, apply this handoff before its next reply; loading it did not replace Desk's agreement.
 
 At `material-redesign`, carry `work-orchestration`'s evidence disclosure into the **first reply after the requirement**: name the earlier checks it invalidates, or accurately say no affected checks have passed yet. A failing test run is not passing evidence and is not "no tests ran." Keep the same task and existing go; do not reopen approval for a scoped amendment.
 

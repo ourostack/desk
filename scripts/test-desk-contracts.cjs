@@ -42,7 +42,7 @@ function subsection(file, heading) {
 // Work orchestration, the Superpowers seam and the task lifecycle.
 contract("alignment presents the completion checks before asking for go", () => {
   const foundation = text("plugins/desk/skills/using-desk/SKILL.md");
-  assert.match(foundation, /Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go/iu);
+  assert.match(foundation, /Before go on new work, state five parts together: outcome, assumptions, recommended decisions, completion checks and, last, "Say go and I'll start on <outcome>\."; get explicit go/iu);
 });
 contract("delivery has a literal three-line response contract", () => {
   const foundation = text("plugins/desk/skills/using-desk/SKILL.md");
@@ -1781,7 +1781,7 @@ contract("every general operator rule is stated in the skill that owns its topic
     ["pr-feedback-on-own-pr", /Treat every review item[\s\S]+as a claim to test[\s\S]+A dismissal needs evidence at least as strong as an acceptance[\s\S]+bound the set, check every member[\s\S]+a thread is resolved only when the evidence supports its outcome/u, "Each review item is a hypothesis"],
     ["content-routing", /## Discoverability vs\. mutability — thin front-door skills over a paired context repo\n\n[\s\S]+\*\*Discoverability\*\*[\s\S]+\*\*Mutability\*\*[\s\S]+_shared\/[\s\S]+_meta\/[\s\S]+checked: YYYY-MM-DD[\s\S]+\*\*Self-heal on contact \(no calendar review cadence\)\.\*\*/u],
     ["work-orchestration", /\*\*Cross-session feedback requires an ownership ACK; misrouted recipients forward instead of dropping\.\*\*[\s\S]+ownership ACK[\s\S]+`taken`[\s\S]+`wrong owner`[\s\S]+Never treat queue acceptance[\s\S]+forward/u, "Choosing and briefing agents"],
-    ["start-task", /Settled choices need no invented question, though unapproved new work still requires explicit go: a request to "get this started" or permission over a target repository is not go, and no production or test implementation starts before go[\s\S]+end the final reply itself with `Say go and I'll start on <outcome>\.` after the completion checks/u, "Path A — operator-described"],
+    ["start-task", /Settled choices need no invented question, though unapproved new work still requires explicit go: a request to "get this started" or permission over a target repository is not go, and no production or test implementation starts before go[\s\S]+the final reply itself presents ALL five parts verbatim together/u, "Path A — operator-described"],
   ];
   const failures = [];
   if (/Near a usage limit, run fewer children/u.test(text(skill("work-orchestration")))) {

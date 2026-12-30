@@ -36,7 +36,7 @@ test("a known root skill success receives bounded source-owned intake context, n
     assert.deepEqual(invoke(cwd, env, { ...good, toolArgs, toolCallId }), result)
     assert.ok(Buffer.byteLength(result.additionalContext) < 10000)
     for (const text of ["task", "Outcome", "Assumptions", "Recommended decisions", "Done means",
-      "before", "existing", "go", "normal chat", "using-superpowers-with-desk", "end with `Say go and I'll start on <outcome>.`, then stop"])
+      "before", "existing", "go", "normal chat", "using-superpowers-with-desk", "then `Say go and I'll start on <outcome>.` as the fifth part"])
       assert.ok(result.additionalContext.includes(text), text)
     assert.doesNotMatch(result.additionalContext, /run the boot|session-boot|task_signoff|accepted|permissionDecision|host forbids asking/u)
     assert.equal(JSON.stringify(good), JSON.stringify(input(cwd)), "input and tool result stay untouched")
