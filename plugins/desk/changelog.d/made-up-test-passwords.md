@@ -1,1 +1,0 @@
-**Agents are told to build sign-in tools that fetch your test tenants' passwords.** When you've authorized agents to handle sign-ins for test tenants you own, they write the step that reads the password from the portal, not one that waits for you to supply it, and say what your go covers. Their tests may use a password that says it's made up, never on a real account.
