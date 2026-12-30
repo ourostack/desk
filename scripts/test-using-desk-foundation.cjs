@@ -364,7 +364,7 @@ function main() {
   // Pressure-tested 2026-11-09: without this section, fresh agents led status with "on track" meaning the ship date, handed the
   // human a diagnostic to run on their own account and relayed lanes' unmeasured dates as the plan.
   assertSectionPhrases(section(skill, "Human and agent"), "using-desk Human and agent: aim at what the human feels", [
-    'Product status or "on track?": open with how it feels today, not the schedule; then what\'s broken, in numbers.',
+    'Status ("on track?"): open on what feels worst to use, if any, not yes/no; misses vs target; release last.',
     "Test on synthetic data like theirs with test accounts, never their data, account or credentials (no agent can waive it); ship counts-only telemetry.",
     "Relay no unmeasured plan, cause or date: say it needs measuring and the clock time you'll report it.",
   ]);
