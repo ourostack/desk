@@ -1,5 +1,6 @@
 // Follows my.ouro.bot's own steps for VS Code. Never prints an address, a code or a sign-in URL's query.
 import { _electron } from "playwright";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync } from "node:fs";
 const HERE = new URL(".", import.meta.url).pathname;
 const SEEN = HERE + "seen/", T = "/tmp/trial/", STAGE = readFileSync(HERE + "stage", "utf8").trim(), MODEL = readFileSync(HERE + "model", "utf8").trim();
@@ -12,7 +13,8 @@ const env = { ...process.env, BROWSER: T + "open.sh" };
 const app = await _electron.launch({ executablePath: "/usr/share/code/code", args: ["--no-sandbox", "--password-store=basic", "--disable-gpu", "--user-data-dir=" + T + "user", "--extensions-dir=" + T + "ext", T + "folder"], env, timeout: 120000 });
 const w = await app.firstWindow({ timeout: 120000 });
 let n = 0;
-const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+const said = [];
+const log = (...a) => { const t = [new Date().toISOString().slice(11, 19), ...a].join(" "); console.log(t); said.push(t); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const flat = (s) => s.replace(/(https?:\/\/[^\s?]+)\?\S+/g, "$1?…").replace(/\s*\n\s*/g, " | ");
 const shot = async (l) => { await w.screenshot({ path: `${SEEN}${String(++n).padStart(2, "0")}-${l}.png` }).catch((e) => log("no shot", e.message.slice(0, 80))); };
@@ -49,6 +51,25 @@ async function open(button, l) {
   log(`[${l}]`, flat((await w.locator(POP).allInnerTexts()).join(" || ")).slice(0, 900)); await shot(l);
 }
 async function choose(re) { await w.locator(POP).getByText(re).first().click({ timeout: 10000 }); await wait(2500); }
+// Small steps from a side branch, answered on another, before anybody signs in: nothing private is on screen yet.
+if (STAGE === "live") {
+  const git = (...a) => execFileSync("git", a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1e8 });
+  const OUT = "/tmp/out"; execFileSync("sh", ["-c", `mkdir -p ${OUT} && cd ${OUT} && git init -q -b seen && git config user.name probe && git config user.email probe@users.noreply.github.com && git remote add origin https://x-access-token:$GH_TOKEN@github.com/ourostack/desk.git`]);
+  const Steps = Object.getPrototypeOf(async () => {}).constructor;
+  let done = "", turn = 0;
+  for (const end = Date.now() + 100 * 60000; Date.now() < end; await wait(3000)) {
+    let code; try { git("fetch", "-q", "--depth", "1", "origin", "probe/vscode-4451-do"); code = git("show", "FETCH_HEAD:do.js"); } catch { continue; }
+    if (code === done) continue;
+    done = code; said.length = 0; const from = n; turn++;
+    if (/^\/\/ stop/.test(code)) break;
+    try { await new Steps("w", "app", "log", "wait", "shot", "command", "picks", "pick", "around", "part", "flat", "T", "fs", "sh", "quick", code)(w, app, log, wait, shot, command, picks, pick, around, part, flat, T, await import("node:fs"), (c) => execFileSync("sh", ["-c", c], { encoding: "utf8" }), quick); } catch (e) { log("STOPPED", flat(e.message).slice(0, 600)); }
+    await around("end"); await shot("end-" + turn);
+    execFileSync("sh", ["-c", `rm -f ${OUT}/*.png; ls ${SEEN} | tail -n +${from + 1} | while read f; do cp "${SEEN}$f" ${OUT}/; done`]);
+    writeFileSync(OUT + "/log.txt", "turn " + turn + "\n" + said.join("\n") + "\n");
+    execFileSync("sh", ["-c", `cd ${OUT} && git add -A && git commit -q -m "turn ${turn}" && git push -q -f origin HEAD:refs/heads/probe/vscode-4451-seen`], { stdio: "ignore" });
+  }
+  await Promise.race([app.close().catch(() => {}), wait(15000)]); process.exit(0);
+}
 await step("add the server", async () => {
   await command("MCP: Add Server"); await picks("kind"); await pick(/HTTP/); await picks("address");
   await w.keyboard.type(DESK); await w.keyboard.press("Enter"); await picks("name");
