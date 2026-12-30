@@ -31,7 +31,7 @@ function sentencesOf(body) {
   let path = [], headings = 0, lead = null, nested = null, open = null
   const close = () => {
     if (open === null) return
-    const { indent, step: own = false, day, text } = open
+    const { indent, inner, step: own = false, day, text } = open
     const by = open.led && (indent !== undefined || lead?.listed === false) ? (nested ?? lead) : null
     const step = own || by?.step === true
     const parts = text.split(/(?<=[.;!?])\s+/u).map((part) => ({ text: part, path, headings, lead: by?.text ?? "", step, day, entry: text }))
@@ -41,8 +41,8 @@ function sentencesOf(body) {
     if (indent === undefined) [lead, nested] = [next, null]
     else {
       nested = next ?? nested
-      // Where its first item starts, so what is indented further is still inside the list.
-      if (lead?.listed === false) lead.listed = indent
+      // Where its first item's words start: what is indented as far is still inside the list.
+      if (lead?.listed === false) lead.listed = inner
     }
     open = null
   }
@@ -52,7 +52,7 @@ function sentencesOf(body) {
     const [, fence] = line === "" ? (/^(\s*)(?:`{3}|~{3})/u.exec(raw[index]) ?? []) : []
     if (fence !== undefined) {
       close()
-      if (lead !== null && (lead.listed === false || fence.length <= lead.listed)) [lead, nested] = [null, null]
+      if (lead !== null && (lead.listed === false || fence.length < lead.listed)) [lead, nested] = [null, null]
     }
     const [, marks, name] = /^(#{1,6})\s+(.*)$/u.exec(line) ?? []
     const [, space, words] = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/u.exec(line) ?? []
@@ -66,7 +66,7 @@ function sentencesOf(body) {
     } else if (words !== undefined) {
       close()
       if (nested !== null && space.length <= nested.indent) nested = null
-      open = { led: true, indent: space.length, text: words, day: /^\**(\d{4}-\d\d-\d\d)\b/u.exec(words)?.[1] }
+      open = { led: true, indent: space.length, inner: line.length - words.length, text: words, day: /^\**(\d{4}-\d\d-\d\d)\b/u.exec(words)?.[1] }
     } else if (line.trim() === "") close()
     else {
       const starts = LABEL_LINE.test(line) || line.startsWith("|")

@@ -72,7 +72,7 @@ test("the next step's waits, the blocker, the pause reason and a blocked step's 
   const fenced = (indent) => `${indent}\`\`\`\n${indent}check #77\n${indent}\`\`\``
   assert.deepEqual(waited(`## Notes\n\n**Next step:** Wait for these:\n- #12\n${fenced("  ")}\n- #15\n\nRead #20.`), ["acme/widgets#12", "acme/widgets#15"], "a code block inside an item leaves the list going")
   assert.deepEqual(waited(`## Notes\n\n**Next step:** Wait for these:\n- the valve\n  - #12\n${fenced("  ")}\n- #15`), ["acme/widgets#12", "acme/widgets#15"], "so does one after a list inside an item")
-  assert.deepEqual(waited(`## Notes\n\n**Next step:** Wait for these:\n- #12\n\n${fenced("")}\n\n- Read #20.`), ["acme/widgets#12"], "a code block outside the list ends it")
+  for (const [item, indent] of [["-", ""], ["-", " "], ["1.", "  "]]) assert.deepEqual(waited(`## Notes\n\n**Next step:** Wait for these:\n${item} #12\n\n${fenced(indent)}\n\n- Read #20.`), ["acme/widgets#12"], `a code block outside the list ends it: ${item}, ${indent.length} spaces`)
   assert.deepEqual(waited(`## Outcome\n\nOut of scope:\n- #12\n\n${fenced("")}\n\n- Deliver #15.`), ["acme/widgets#15"])
   assert.deepEqual(waited("**Blocker:** The valve in #18.\n\n**Next step:** Test it."), ["acme/widgets#18"])
   assert.deepEqual(waited("Seal it.", { pause: "Needs acme/pumps#17." }), ["acme/pumps#17"])
