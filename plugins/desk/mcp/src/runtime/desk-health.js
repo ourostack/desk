@@ -120,9 +120,9 @@ export function deskHealthCheck({ env = process.env, root }) {
 // The detached fast-forward.
 // ---------------------------------------------------------------------------
 
-// Answers Git gives by failing: HEAD is detached, a setting is unset, or the branch has no upstream.
+// Answers Git gives by failing: HEAD is detached, a setting is unset, the branch has no commits, or it has no upstream.
 function expectedNo([command, ...args], exitCode) {
-  if (command === "symbolic-ref" || command === "config") return exitCode === 1
+  if (["symbolic-ref", "config", "show-ref"].includes(command)) return exitCode === 1
   return command === "rev-parse" && args.includes("@{upstream}") && exitCode === 128
 }
 
@@ -134,10 +134,9 @@ async function inspect(git, toplevel, gitDir, branch, logFailure) {
   if (OPERATION_MARKERS.some((marker) => existsSync(path.join(gitDir, marker))) || existsSync(path.join(gitDir, "index.lock"))) return { skip: "operation_in_progress" }
   const sha = await git({ cwd: toplevel, args: ["rev-parse", "--verify", "--quiet", "HEAD"], deferFailure: true })
   if (!sha.ok || sha.stdout === "") {
-    if (!sha.timedOut && sha.exitCode === 1) {
-      const ref = await git({ cwd: toplevel, args: ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], deferFailure: true })
-      if (!ref.ok && !ref.timedOut && ref.exitCode === 1) return { sha: "" }
-      if (!ref.ok) logFailure(`background state-branch update: git show-ref ${ref.timedOut ? "timed out" : "failed"}`)
+    if (sha.exitCode === 1) {
+      const ref = await git({ cwd: toplevel, args: ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`] })
+      if (ref.exitCode === 1) return { sha: "" }
     }
     logFailure(`background state-branch update: git rev-parse ${sha.timedOut ? "timed out" : "failed"}`)
     return { skip: "head_unavailable" }
