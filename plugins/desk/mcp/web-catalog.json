@@ -4,7 +4,6 @@
     {
       "name": "browser_context",
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
-      "_meta": { "ouro.bot/needs-family": true },
       "description": "Use when you need a headless browser: open or close one for this agent. Local agents act as the person's Copilot using the person's own browser identity: \"fresh\" is empty; \"mine\" copies active Edge/Chrome session cookies (saved passwords excluded). On Windows EBUSY locks, mine skips Cookies with COOKIES_LOCKED so work SSO can carry; if a site asks to sign in, use the harness's live browser extension instead of a separate agent profile (an Autopilot's job). A failed open grants no OS-control permission. Close when done.",
       "inputSchema": {
         "type": "object",
@@ -20,7 +19,6 @@
     {
       "name": "browser_command",
       "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false },
-      "_meta": { "ouro.bot/needs-family": true },
       "description": "Use when you drive an owned browser context: run one command with `args`, a list of literal strings that no shell parses. Start with [\"goto\",\"https://example.com\"] or [\"snapshot\"], then act on current refs; on AUTH_SNAPSHOT_INVALIDATED snapshot again. Every reply says where the tab is and whether the action navigated or changed the page. eval and run-code return what the script returns, unredacted. browser_context opens and closes the browser; in fresh, the CLI's own open and close run too.",
       "inputSchema": {
         "type": "object",
