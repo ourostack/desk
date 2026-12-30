@@ -103,6 +103,7 @@ import { otherSessions } from "./other-sessions.js"
 import { readMachineDesks } from "../desk/machine-desks.js"
 import { readDesks } from "../desk/read-desks.js"
 import { unpushedWork } from "../desk/unpushed-work.js"
+import { deliveredWaits, landedIssues, waitedLinks } from "../desk/delivered-waits.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { applyPublicationMode } from "./publication-mode.js"
 import { renameWithRetry } from "../util/rename-retry.js"
@@ -659,11 +660,17 @@ function openCardBodies(cards) {
   return cards.filter((card) => !TERMINAL_STATUSES.has(card.data.status)).flatMap((card) => {
     // Whole, because a later note that says not to push is at the end.
     try {
-      return [{ name: `${redactName(card.track)}/${redactName(card.slug)}`, slug: card.slug, body: readFileSync(card.file, "utf8") }]
+      return [{ name: `${redactName(card.track)}/${redactName(card.slug)}`, slug: card.slug, card, body: readFileSync(card.file, "utf8") }]
     } catch {
       return []
     }
   })
+}
+
+// The open cards as desk/delivered-waits.js reads them: their text without its frontmatter, and their times as numbers, 0 for one that can't be read.
+function waitingCards(cards) {
+  const time = (value) => Date.parse(value instanceof Date ? value.toISOString() : value) || 0
+  return openCardBodies(cards).map(({ body, card }) => ({ card: cardLocation(card), created: time(card.data.created), updated: time(card.data.updated), body: body.replace(/^---\r?\n[\s\S]*?\n---\r?\n/u, ""), repos: card.data.repos }))
 }
 
 /**
@@ -1293,6 +1300,7 @@ function emptyResult({ status, degraded, pending, instructions = [], root, host 
     push_accounts: [],
     repo_states: [],
     open_prs: [],
+    delivered_waits: null,
     task: null,
     stale_desk: null,
     plugin_update: null,
@@ -1532,6 +1540,7 @@ export async function bootOnce({
   localOnlyFn = recordLocalOnlyOnCards,
   stateBranchFn = resolveStartupStateBranch,
   prFn = openPullRequests,
+  landedFn = landedIssues,
   lastSyncFn = lastSyncedAt,
   cardGuardFn = installCardGuard,
   agentsFn = readAgentsMd,
@@ -1647,6 +1656,8 @@ export async function bootOnce({
   // Called now (a promise executor runs at once), not in a later microtask: the card guard below blocks the event loop
   // for a moment, and the search must already be under way.
   const prsStarted = earlyStores.length === 0 ? null : new Promise((resolve) => resolve(prFn({ stores: earlyStores, runner: ghAuth }))).catch((error) => ({ error }))
+  const waitedOn = waitingCards(earlyCards).flatMap(({ body, repos }) => waitedLinks(body, repos))
+  const landedStarted = waitedOn.length === 0 ? null : new Promise((resolve) => resolve(landedFn({ links: waitedOn, runner: ghAuth }))).catch((error) => ({ error }))
   const pushRunner = withAmbientToken(gh, env)
   const pushFor = (selected) => resolvePushAccounts({ root: root.path, cards: selected, runner: pushRunner, now, deadlineMs: Math.max(deadline - now(), 0), spawnGit, homeDir })
   const earlyNamed = taskQuery === null ? [] : namedCards(resolveTaskQuery(taskQuery, earlyCards, root.path), earlyCards)
@@ -1847,6 +1858,17 @@ export async function bootOnce({
     degraded.push(`open_prs: ${error.message}`)
   }
 
+  // The cards are read again after the sync, so one that another session has since brought up to date is left out.
+  let delivered = null
+  try {
+    const found = landedStarted === null ? { landed: new Map(), pending: [] } : await landedStarted
+    if (found.error) throw found.error
+    delivered = deliveredWaits(waitingCards(own), found.landed)
+    pending.push(...found.pending)
+  } catch (error) {
+    degraded.push(`delivered_waits: ${error.message}`)
+  }
+
   const task = taskQuery === null ? null : namedTaskResult(taskQuery, cards, { root, host, homeDir })
 
   const staleFinding = await staleDesk
@@ -1885,6 +1907,7 @@ export async function bootOnce({
     push_accounts: pushAccounts,
     repo_states: repoStateList,
     open_prs: openPrs,
+    delivered_waits: delivered,
     task,
     stale_desk: staleFinding,
     plugin_update: pluginUpdate,

@@ -18,6 +18,7 @@ import { unsignedLines } from "../desk/unsigned-deliveries.js"
 import { memberSourceLabel } from "../desk/crew-member.js"
 import { machineDesksLine } from "../desk/machine-desks.js"
 import { unpushedLines } from "../desk/unpushed-work.js"
+import { deliveredLines } from "../desk/delivered-waits.js"
 
 // The AGENTS.md reader lives in its own dependency-free module so the hosted front door can use it too.
 export { AGENTS_MD_CAP_BYTES, readAgentsMd } from "./agents-md.js"
@@ -491,6 +492,7 @@ export function formatBootText(result) {
   if (result.task_only === true) middle.push(...routeSection(result.push_accounts))
   else taskSection(result, middle)
   if (result.task_only !== true) middle.push(...holdLines(result))
+  middle.push(...deliveredLines(result.delivered_waits, result.task?.status === "resolved" ? result.task.task.card : null))
   middle.push(...cleanupLines(result))
   middle.push(...unpushedLines(result.unpushed_commits ?? []))
   middle.push(...unsignedLines(result.unsigned_deliveries))

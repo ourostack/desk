@@ -111,7 +111,7 @@ function sectionText(lines, start) {
 // `## Blocker`, `## Blockers` (a list) or `## Waiting on` section, or as a `**Blocker:**` / `Waiting on:` line, which may
 // sit in a list item or a blockquote (task-lifecycle: the transition to `blocked` writes a "Blocker" / "Waiting on" line with
 // the specific reason). "None" and "n/a" mean no blocker. Fenced code is skipped.
-function blockerOf(content) {
+export function blockerOf(content) {
   const lines = withoutFences(content).split(/\r?\n/u)
   for (let index = 0; index < lines.length; index += 1) {
     const line = bare(lines[index])
@@ -169,7 +169,7 @@ function holdLineOf(content, truncated) {
 
 // The card's `## Steps` table as a compact summary (steps.js), or nothing when it has none, has no rows or is left as prose.
 // The table sits right after `## Outcome`, so it is inside the bounded read of a card that is long below it.
-function stepsOf(content, truncated) {
+export function stepsOf(content, truncated) {
   const { rows } = readSteps(content, { truncated })
   if (rows === undefined || rows.length === 0) return {}
   const summary = summarizeSteps(rows)
