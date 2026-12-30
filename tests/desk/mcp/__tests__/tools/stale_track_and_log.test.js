@@ -9,6 +9,7 @@ import { moveTaskWith, renameTrackWith } from "../../../../../plugins/desk/mcp/s
 import { track_create, track_update } from "../../../../../plugins/desk/mcp/src/tools/track.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { otherTextState, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
+import { joinTexts } from "../../../../../plugins/desk/mcp/src/util/newer-text.js"
 import { assertRoute } from "./_route_around.js"
 import { git, push, TRACK, LOG, TABLE, HEADER, entry, fixture, updateTrack, log, count, clean, FENCE, behind, refusing, saveFile } from "./_stale_checkouts.js"
 
@@ -1719,16 +1720,32 @@ for (const whole of [true, false]) for (const at of [2, 3, 4, 5]) test(`new entr
   assert.match(answer.merge_note, /track\/result\/log\.md/u)
 })
 
-test("a save repeated after a refused push has each entry of two joined logs once", async () => {
+for (const [what, start] of [["", HEADER], [" that only have a title", "# Log: track/outcome\n"]]) test(`a save repeated after a refused push has each entry of two joined logs${what} once`, async () => {
   const { mine, theirs, main } = await fixture({ log: null })
-  await theirs(OTHER, () => HEADER.replace("outcome", "result") + entry(1, "Their first entry"))
+  await theirs(OTHER, () => start.replace("outcome", "result") + entry(1, "Their first entry"))
   git(mine, "pull", "-q", "--ff-only", "origin", "main")
-  await theirs(LOG, () => HEADER + entry(3, "Their outcome entry"))
+  await theirs(LOG, () => start + entry(3, "Their outcome entry"))
   taskMoves(mine)
   assert.equal((await saveFolder(mine, ["track"], { spawnGit: refusing })).status, "commit_failed")
   const answer = await saveFolder(mine, ["track"])
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   kept(main, mine, OTHER, ["Their first entry", "Their outcome entry"])
+})
+
+for (const line of ["", "Append-only.\n\n"]) test(`joining a log again into one that has it changes nothing${line ? "" : " when they only have titles"}, whichever has grown`, async () => {
+  const { mine } = await fixture({ log: null })
+  const join = (base, main, own) => joinTexts({ name: "log.md", base, main, mine: own, top: mine, gitDir: path.dirname(mine), spawnGit: spawnSync }).text
+  const one = `# Log: track/one\n\n${line}## 2026-01-01 00:00\n\nfirst\n`, two = `# Log: track/two\n\n${line}## 2026-01-02 00:00\n\nsecond\n`, late = "\n## 2026-01-03 00:00\n\nlate\n"
+  const joined = join(null, one, two)
+  const once = (text, ...parts) => { for (const part of ["# Log: track/one", "# Log: track/two", "\nfirst\n", "\nsecond\n", ...parts]) assert.equal(`${text}`.split(part).length, 2, `${part}\n${text}`) }
+  once(joined)
+  for (const same of [two, one, joined]) assert.equal(join(null, joined, same), joined)
+  for (const [base, main, own] of [[null, joined, two + late], [null, joined, one + late], [null, one + late, joined], [null, two + late, joined], [one, one + late, joined]]) once(join(base, main, own), "\nlate\n")
+  // Words added under an entry stay there, whatever follows on either side.
+  const under = join(one, one + late, `${one}more on it\n\n${two}`)
+  once(under, "\nlate\n", "first\nmore on it\n")
+  // A line of main's that only starts with the same words isn't that line.
+  assert.deepEqual(join(one, `${one}checked again\n`, `${one}checked\n`).match(/^checked.*$/gmu).sort(), ["checked", "checked again"])
 })
 
 test("a save publishes nothing when Git can't say whether main has the log where a task moves", async () => {
