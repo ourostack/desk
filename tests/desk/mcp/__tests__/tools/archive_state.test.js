@@ -232,15 +232,21 @@ test("a competing log stage between the final archive and source reads is never 
   const { callTool } = await import("../../../../../plugins/desk/mcp/src/server.js")
   const rendered = await callTool({deskRoot:f.root,name:"task_archive",input:{track:"t",slug:"mode-proof"}})
   assert.equal(git(f.root,"diff","HEAD","--",`${destination}/log.md`),"")
-  for (const answer of [result,JSON.parse(rendered.content[0].text)]) {
+  // The next call names the file that differs, and says to archive again once that is settled.
+  const again = JSON.parse(rendered.content[0].text)
+  for (const said of [again.next,again.next_action,again.publication.reason]) assert.match(said,/resolve the difference in "[^"]*log\.md"/u)
+  assert.equal(again.route_around.steps.at(-1).tool,"task_archive")
+  for (const answer of [result,again]) {
     assert.equal(answer.status,"archive_pending")
-    assert.match(answer.next,/Git output/u)
+    if (answer === result) assert.match(answer.next,/Git output/u)
     assert.doesNotMatch(answer.next,/JSON/u)
     const route = answer.route_around
     assertRoute(route)
-    assert.equal(route.held,true)
-    assert.match(route.steps[1].step,/stop.*change nothing/iu)
-    assert.ok(route.steps.every(step => !step.tool))
+    if (answer === result) {
+      assert.equal(route.held,true)
+      assert.match(route.steps[1].step,/stop.*change nothing/iu)
+      assert.ok(route.steps.every(step => !step.tool))
+    }
     const reads = route.steps.flatMap(argvsOf)
     const output = reads.map(([cmd,...args]) => {
       assert.equal(cmd,"git")
