@@ -173,6 +173,55 @@ test("start on a local repository with no origin: committed, and the push is lef
   assert.equal((await crewStatus({ repo: dir })).state, "crew")
 })
 
+test("start refuses an ignored root AGENTS.md before writing, on the plan and on repeated applies", async () => {
+  for (const name of ["AGENTS.md", "Agents.md"]) {
+    const dir = await mkTempRoot("crew-start-ignored-")
+    spawnSync("git", ["init", "-q", "-b", "main", dir])
+    git(dir, ["config", "user.email", "m@example.com"])
+    git(dir, ["config", "user.name", "M"])
+    await fs.writeFile(path.join(dir, ".gitignore"), `/${name}\n`)
+    git(dir, ["add", ".gitignore"])
+    git(dir, ["commit", "-qm", "initial"])
+    const original = Buffer.from([0x50, 0x00, 0xff, 0x0d, 0x0a])
+    await fs.writeFile(path.join(dir, name), original)
+    const before = await fs.readdir(dir)
+    const head = git(dir, ["rev-parse", "HEAD"])
+    for (const apply of [false, true, true]) {
+      const result = await startWorkspace({ repo: dir, apply, now: NOW })
+      assert.equal(result.state, "refused", result.message)
+      assert.ok(result.message.includes(`${name} is ignored by Git`), result.message)
+      assert.match(result.message, /Change the ignore rules.*Nothing was written/u)
+      assert.deepEqual(await fs.readFile(path.join(dir, name)), original)
+      assert.deepEqual(await fs.readdir(dir), before)
+      assert.equal(git(dir, ["status", "--porcelain"]), "")
+      assert.equal(git(dir, ["rev-parse", "HEAD"]), head)
+    }
+  }
+})
+
+test("start respects Git's tracked and absent root AGENTS.md ignore state", async () => {
+  const dir = await mkTempRoot("crew-start-tracked-ignored-")
+  spawnSync("git", ["init", "-q", "-b", "main", dir])
+  git(dir, ["config", "user.email", "m@example.com"])
+  git(dir, ["config", "user.name", "M"])
+  await fs.writeFile(path.join(dir, ".gitignore"), "/AGENTS.md\n")
+  await fs.writeFile(path.join(dir, "AGENTS.md"), "Shared instructions\n")
+  git(dir, ["add", ".gitignore"])
+  git(dir, ["add", "-f", "AGENTS.md"])
+  git(dir, ["commit", "-qm", "initial"])
+  const result = await startWorkspace({ repo: dir, apply: true, now: NOW })
+  assert.equal(result.state, "committed", result.message)
+  assert.match(await fs.readFile(path.join(dir, "AGENTS.md"), "utf8"), /^Shared instructions\n\n## Crew workspace\n/u)
+
+  const absent = await mkTempRoot("crew-start-absent-ignored-")
+  spawnSync("git", ["init", "-q", "-b", "main", absent])
+  await fs.writeFile(path.join(absent, ".gitignore"), "/AGENTS.md\n")
+  const refused = await startWorkspace({ repo: absent, apply: true, now: NOW })
+  assert.equal(refused.state, "refused", refused.message)
+  assert.match(refused.message, /AGENTS\.md is ignored by Git/u)
+  await assert.rejects(fs.access(path.join(absent, "AGENTS.md")), { code: "ENOENT" })
+})
+
 test("start refuses what it cannot honor before writing anything, and never overwrites a file", async () => {
   const repo = await teamRepo({ ...CIT_SHAPED, "_shared/decisions/README.md": "Existing decisions index\n", "_shared/landscape/notes.md": "Existing facts\n", "_shared/meetings/README.md": "Existing meetings index\n" })
   const cases = [
