@@ -10,6 +10,7 @@ import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { runAdmissionJob } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { standingAuthorityLine } from "../../../../../plugins/desk/mcp/src/runtime/standing-authority.js"
+import { sessionClosed } from "./_session_closed.js"
 import { statusObservedSince } from "./_status_observation.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -75,7 +76,7 @@ async function launch(options) {
       while (handle.admission.running && Date.now() < settleBy) await handle.admission.idle({ waitMs: settleBy - Date.now() })
       assert.equal(handle.admission.running, false, "fixture admission must settle before the session closes")
       toServer.end()
-      await handle.closed
+      await sessionClosed(handle)
     },
   }
 }
