@@ -28,7 +28,7 @@ import { isLiveCardPath } from "../desk/card-commit-guard.js"
 import { commitHashAnswer, headSha } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
 import { parseMarkdownText } from "../util/fm.js"
-import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, stagedSince, changedBetween, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, indexEntries, headOf, emptyTree, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, stagedSince, changedBetween, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, headOf, emptyTree, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
 import { beforeWrite } from "../util/newer-text.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
@@ -789,11 +789,14 @@ function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
   const tidied = new Set(staged.map((change) => change.path))
   const ours = new Set([...unstaged, ...(before ?? []).map((change) => change.path)])
   const replaced = replacedNote((read.against === undefined ? [] : stagedEntries(deskRoot, rels, spawnGit, read.against) ?? []).map((change) => change.path)
-    .filter((file) => !tidied.has(file) && (changes.length === 0 || begun !== base || ours.has(file))))
+    .filter((file) => changes.length === 0 || (!tidied.has(file) && (begun !== base || ours.has(file)))))
   if (changes.length === 0) return { status: "nothing_to_commit", replaced }
   const own = rels.filter((rel) => tidied.has(rel))
-  const entries = indexEntries(deskRoot, own, spawnGit)
-  if (entries === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not read the index") }
+  // As first read: read again now, the index can already hold another session's version.
+  const entries = staged.filter((change) => change.entry !== "").map((change) => {
+    const [mode, sha] = change.entry.split(" ")
+    return { mode, sha, stage: "0", path: change.path }
+  })
   if (entries.filter((entry) => isLiveCardPath(entry.path)).some((entry) => entry.mode !== "100644" && entry.mode !== "100755")) {
     throw Object.assign(new Error("desk_save: Unstage and restore the card, then pass only the moved cards: a task card in `paths` is not a regular file (a link, for example); unstage and restore it, then pass only the moved cards"), { code: "desk_save_a_task_card_in_paths" })
   }
