@@ -1011,6 +1011,45 @@ test("waiting logs: an edited heading doesn't hide a stuck place", async () => {
   assert.match((await notices(root))[0]?.reason, /waiting because somebody changed the file beside it/u)
 })
 
+for (const branch of ["mine", "other"]) {
+  test(`waiting logs: a committed change of heading doesn't lose a stuck place (${branch})`, async () => {
+    const { [branch]: root } = await fixture({ log: null })
+    const place = path.join(root, path.dirname(LOG), PLACE.name)
+    queue(root, LOG, [logHeader("track", "outcome"), entry(2, "First")], { place: PLACE, occurrence: 1 })
+    const file = path.join(root, LOG)
+    const commit = (message) => {
+      git(root, "add", LOG)
+      git(root, "commit", "-qm", message)
+      git(root, "push", "-qf", "origin", "HEAD:main")
+    }
+    commit("By hand")
+    writeFileSync(place, "somebody's draft")
+    assert.equal(commitPendingLogs({ root }), "stage_failed")
+    writeFileSync(file, readFileSync(file, "utf8").replace(/^# Log: .*/u, "# Our log"))
+    commit("Our heading")
+    assert.equal(commitPendingLogs({ root }), "stage_failed")
+    assert.match((await notices(root))[0]?.reason, /is already committed, but .*somebody changed/u)
+    await fs.rm(place)
+    assert.equal(commitPendingLogs({ root }), "committed")
+    assert.equal(readFileSync(place, "utf8"), PLACE.text)
+    assert.deepEqual(await notices(root), [])
+  })
+
+  test(`waiting logs: a heading edited before the first commit doesn't leave the entry's place behind (${branch})`, async () => {
+    const { [branch]: root } = await fixture({ log: null })
+    const shown = path.posix.join(path.posix.dirname(LOG), PLACE.name)
+    queue(root, LOG, [logHeader("track", "outcome"), entry(2, "First")], { place: PLACE, occurrence: 1 })
+    const file = path.join(root, LOG)
+    writeFileSync(file, readFileSync(file, "utf8").replace(/^# Log: .*/u, "# Our log"))
+    assert.equal(commitPendingLogs({ root }), "committed")
+    git(root, "fetch", "-q", "origin")
+    const commits = git(root, "log", "--all", "--format=%H", "--", shown).trim().split("\n").filter(Boolean)
+    assert.equal(commits.length, 1, "the place went out")
+    assert.match(git(root, "show", `${commits[0]}:${LOG}`), /First/u, "in the entry's own commit")
+    assert.match(readFileSync(file, "utf8"), /^\n?# Our log\n[^#]*## 2026-[^#]*First\n$/u, "their heading stays, above the entry")
+  })
+}
+
 test("waiting logs: an entry taken out of the log again needs no place", async () => {
   const { other: root } = await fixture()
   const before = readFileSync(path.join(root, LOG), "utf8")

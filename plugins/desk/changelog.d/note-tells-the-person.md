@@ -1,1 +1,0 @@
-The notes about a browser started with another `HOME` on a Mac, from the shell hook, desk-web and the `visual-proof` skill, now ask an agent that uses one to tell the person first that a "Keychain Not Found" dialog may open and not to press Return. The skill also says to go ahead when the person asked for another `HOME`: agents read it as a ban, and 7 of 8 took no picture.

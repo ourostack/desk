@@ -1,1 +1,0 @@
-Before sending a person a message, agents now [check it sentence by sentence](./skills/preflight-actions/SKILL.md): a sentence that needs nothing from them is cut, and one that rests on a list, report, stop or finding says who made it and what it would do. Agents kept mentioning lists and reports the person had never heard of.
