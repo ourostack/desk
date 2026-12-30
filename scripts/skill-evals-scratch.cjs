@@ -41,14 +41,14 @@ function contains(directory, target) {
 
 /** Everything in a scratch folder but its owner record. */
 function contents(directory) {
-  return fs.existsSync(directory) ? fs.readdirSync(directory).filter((name) => name !== marker).map((name) => path.join(directory, name)) : [];
+  return fs.readdirSync(directory).filter((name) => name !== marker).map((name) => path.join(directory, name));
 }
 
 // The owner record goes last, so a removal stopped partway leaves a folder the next run still recognises. Deleting the record and then
 // the empty folder can be stopped between the two, so by then the folder has a name that says it only needs an rmdir.
 function removeMarked(directory, options) {
   const emptied = `${directory}${removing}`;
-  if (fs.existsSync(emptied)) return fs.rmSync(emptied, options);
+  if (!fs.existsSync(directory) && fs.existsSync(emptied)) return fs.rmSync(emptied, options);
   if (!fs.existsSync(path.join(directory, marker))) return fs.rmSync(directory, options);
   for (const entry of contents(directory)) fs.rmSync(entry, options);
   fs.renameSync(directory, emptied);
