@@ -973,7 +973,8 @@ test("fastGitAnswer defers index, tree, hash-object, diff, and untracked edge ca
       const oneFile = existsSync(path.join(root, "t/card/TASK.md"))
       put(path.join(root, "t/card/TASK.md"), "upper\n")
       const others = ["ls-files", "--others", "-z", "--", "t/card"]
-      assert.equal(fastGitAnswer(root, others), oneFile ? run(root, others) : null)
+      if (oneFile) assert.equal(fastGitAnswer(root, others)?.stdout, run(root, others))
+      else assert.equal(fastGitAnswer(root, others), null)
       rmSync(path.join(root, "t/card/TASK.md"))
       if (oneFile) run(root, ["checkout", "-q", "--", "t/card/task.md"])
 
