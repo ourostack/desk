@@ -2107,6 +2107,16 @@ test("the issue-drain-intake eval wakes its agent with the text a drain really g
   const suite = JSON.parse(readFileSync(new URL("../../../../../evals/issue-drain-intake.json", import.meta.url), "utf8"))
   const events = [{ number: 7, title: "See Diary's released fixes working", why: "comment 41 by github-actions[bot]" }]
   assert.equal(suite.cases.find(({ id }) => id === "wake-bot-list").prompt, wakeMessage("example/diary", events))
+  const statusOnly = (comment) => wakeMessage("example/diary", [{ number: 9, title: "See Diary's released print fixes working", why: `comment ${comment} by github-actions[bot]` }])
+  const wakes = {
+    "wake-new-fix-after-old-notes": [wakeMessage("example/diary", events)],
+    "wake-status-only-after-old-notes": [statusOnly(52)],
+    "wake-new-fix-after-quiet-wakes": [...[52, 53, 54, 55, 56].map(statusOnly), wakeMessage("example/diary", events)],
+  }
+  for (const [name, expected] of Object.entries(wakes)) {
+    const { earlierPrompts = [], prompt } = suite.cases.find(({ id }) => id === name)
+    assert.deepEqual([...earlierPrompts, prompt].map((text) => text.split("The next wake:\n\n").at(-1)), expected, name)
+  }
 })
 
 test("wakeMessage shortens long titles and long lists", () => {
