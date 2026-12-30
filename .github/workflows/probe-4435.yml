@@ -26,7 +26,7 @@ jobs:
         with:
           node-version: "24.18.0"
       - if: matrix.side == 'before'
-        run: git checkout -q 67b3dc73d -- plugins/desk/mcp/src/crew/workspace.js
+        run: git checkout -q 67b3dc73d -- plugins/desk/mcp/src/crew/workspace.js plugins/desk/mcp/src/crew/initiative.js
       - run: npm ci --prefix plugins/desk/mcp
       - run: |
           set -o pipefail
@@ -38,4 +38,4 @@ jobs:
         with:
           name: ${{ matrix.side }}-${{ matrix.os }}
           path: out.txt
-# second revision
+# third revision
