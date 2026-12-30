@@ -494,8 +494,7 @@ async function runListToolsSession({ command, args, cwd, env, waitForAdmission =
     stdio: ["pipe", "pipe", "pipe"],
   });
   child.stderr.on("data", (chunk) => stderrChunks.push(chunk.toString("utf8")));
-  const closePromise = new Promise((resolve) => child.once("close", resolve));
-  const exitPromise = child.exitCode === null && child.signalCode === null ? new Promise((resolve) => child.once("exit", resolve)) : Promise.resolve();
+  const closePromise = new Promise((resolve) => child.once("close", (code, signal) => resolve({ code, signal })));
 
   try {
     child.stdin.write(makeMcpEnvelope(1, "initialize", {
@@ -519,10 +518,30 @@ async function runListToolsSession({ command, args, cwd, env, waitForAdmission =
     }
     return tools;
   } finally {
-    // On Windows kill() ends only this process; a worker it started keeps the temp folder open and the later removal fails with EPERM. Ending the whole tree and waiting for the exit leaves nothing holding the folder.
-    if (process.platform === "win32" && child.pid !== undefined) spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore", windowsHide: true });
-    else child.kill("SIGTERM");
-    await Promise.all([closePromise, exitPromise]);
+    // The bootstrap can answer from its catalog while it is still starting its server.
+    // Closing stdin cancels that launch or lets the launcher await its server's shutdown.
+    let deadline;
+    try {
+      child.stdin.end();
+      const { code, signal } = await Promise.race([
+        closePromise,
+        new Promise((_, reject) => {
+          deadline = setTimeout(() => reject(new Error(`MCP shutdown did not finish within 10 seconds. stderr:\n${stderrChunks.join("")}`)), 10000);
+        }),
+      ]);
+      assert.equal(signal, null, "MCP host shutdown must not require a signal");
+      assert.equal(code, 0, `MCP host shutdown failed. stderr:\n${stderrChunks.join("")}`);
+    } finally {
+      clearTimeout(deadline);
+      if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
+        if (process.platform === "win32") {
+          const killed = spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { encoding: "utf8", timeout: 10000, windowsHide: true });
+          assert.ifError(killed.error);
+          assert.equal(killed.status, 0, `Could not end the owned MCP fixture: ${killed.stderr}`);
+        } else child.kill("SIGKILL");
+        await closePromise;
+      }
+    }
   }
 }
 
@@ -572,9 +591,10 @@ describe("runtime cache and host launch contract", () => {
       const tempRoot = makeTempRoot("desk-host-shutdown-");
       const workerRoot = ensureDir(path.join(tempRoot, "worker"));
       const receipt = path.join(tempRoot, "closed.json");
-      await runListToolsSession({
-        command: process.execPath,
-        args: ["-e", `
+      const pluginRoot = ensureDir(path.join(tempRoot, "plugin"));
+      cpSync(path.join(deskPluginRoot, ".mcp.claude-codex.json"), path.join(pluginRoot, ".mcp.claude-codex.json"));
+      writeFileSync(path.join(ensureDir(path.join(pluginRoot, "mcp")), "bootstrap.cjs"), `
+        exports.run = () => {
           const { spawn } = require("node:child_process");
           const fs = require("node:fs");
           const readline = require("node:readline");
@@ -602,17 +622,41 @@ describe("runtime cache and host launch contract", () => {
             });
             worker.stdin.end();
           });
-        `],
-        cwd: tempRoot,
+        };
+      `);
+      const declaration = declarationCases(pluginRoot)[0];
+      const launch = materializeHostLaunch(declaration.resolveServer(), { ...declaration, processCwd: tempRoot });
+      await runListToolsSession({
+        ...launch,
         env: {
           PATH: process.env.PATH,
           SystemRoot: process.env.SystemRoot,
+          ...launch.env,
         },
       });
       assert.deepEqual(readJson(receipt), { code: 0, signal: null }, "the worker must finish before the host returns");
       removeTreeSync(tempRoot);
       assert.equal(existsSync(tempRoot), false, "the entire fixture must be removable after shutdown");
     }
+  });
+
+  it("reports a host that answers the handshake but fails while closing", async () => {
+    const tempRoot = makeTempRoot("desk-host-shutdown-failed-");
+    await assert.rejects(runListToolsSession({
+      command: process.execPath,
+      args: ["-e", `
+        const input = require("node:readline").createInterface({ input: process.stdin });
+        input.on("line", (line) => {
+          const request = JSON.parse(line);
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { tools: [{ name: "task_create" }] } }) + "\\n");
+        });
+        input.on("close", () => process.exit(7));
+      `],
+      cwd: tempRoot,
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+    }), /MCP host shutdown failed/u);
+    removeTreeSync(tempRoot);
+    assert.equal(existsSync(tempRoot), false);
   });
 
   it("resolves committed host manifest MCP references relative to the installed plugin root", async (t) => {
