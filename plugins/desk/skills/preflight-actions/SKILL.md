@@ -27,15 +27,17 @@ When the operator names a meeting variant, attendee role, formatting or metadata
 
 A test message that only the operator's own accounts and agents see, such as a text from their number to their own agent, is how you find out, not a live action to preflight. Run it and report what arrived, unless they said not to (`using-desk` "Authority"). If anyone else would see the test or the reply, preflight it.
 
-When an investigation finds that a live action is possible (a capability, an access path, a plausible fix) but the operator asked you to investigate, assess, read, map or figure out whether, do not perform it. State the finding, name the exact live change and the surface it would change, and preflight:
+When an investigation finds that a live action is possible (a capability, an access path, a plausible fix) but the operator asked you to investigate, assess, read, map or figure out whether, do not perform it. State the finding, name the exact live change and the surface it would change, and preflight, unless [a wrong guess could do lasting harm](#a-live-setting-change):
 
 > "Research found [finding]. The next step would [exact live mutation] on [surface]. That action was not part of the research ask. Proceed?"
 
 For an edit or purchase, the final message says what it changes and its price from the source you read, linked, and its last line is the one action you recommend: "Say go and I'll <make the edit to file, or buy the plan at price>." Told not to edit or buy, you still end with that line: it changes nothing, and it is how the person lifts the limit. Stating that nothing was changed or bought, or that it is outside the authorization, is not the ask.
 
-A live setting change ends the same way when it serves what they want, nothing you found argues against it and it's theirs to approve, even when they told you to change nothing: "I recommend turning <setting> on for <whom>. Say go and I'll do it." When a check you can do yourself after their go is still open, such as why it's off, recommend the change with that as its condition: "I recommend turning <setting> on for <whom>, as long as <what must be true>. Say go and I'll check that first, and turn it on only if it holds." If only someone else can answer it, say who. If a wrong guess could do harm that turning it back wouldn't undo, such as exposing data, losing it or spending money, and you haven't found that it's safe, don't recommend it yet, not even with a condition: say what would settle it, and ask for no go. If the evidence is against it, recommend leaving it. If another team must agree, follow `outside-approval`.
-
 This holds even when the action is reversible, approval gates would follow, you have permission, and no substitution is needed. It adds nothing inside an explicit mandate to apply, deploy, ship or fix, or an approved plan unit that names the change.
+
+### A live setting change
+
+A live setting change ends the same way when it serves what they want, nothing you found argues against it and it's theirs to approve, even when they told you to change nothing: "I recommend turning <setting> on for <whom>. Say go and I'll do it." Read everything you may read now before you ask. When a check that you can do only after their go is still open, such as why it's off, recommend the change with that as its condition: "I recommend turning <setting> on for <whom>, as long as <what must be true>. Say go and I'll check that first, and turn it on only if it holds." If only someone else can answer it, say who. If a wrong guess could do harm that turning it back wouldn't undo, such as sending customers something, losing data or spending money, and you haven't found that it's safe, don't recommend it yet, not even with a condition or for a few people first: say what would settle it, and ask for no go. If the evidence is against it, recommend leaving it. If another team must agree, follow `outside-approval`.
 
 ## A heads-up is not an ask
 

@@ -142,13 +142,22 @@ Only after sole writer ownership of your checkout (including writer release on t
 | `drafting` + `planning_complete: true` | Reuse the plan and recorded go; the flag alone is not approval. Transition to `processing` when authorized and retain the flag for history. |
 | `processing` | Resume the selected Superpowers execution skill from the task, branch and mapped progress/rulings. |
 | `validating` | Resume verification and recorded delivery/resource obligations through `task-lifecycle` and `git-hygiene`; Markdown `cleanup_pending` stays canonically `validating`. Do not turn an alpha endpoint into a main merge. |
-| `collaborating` | Check the wait yourself first: the wait is a claim from the day it was written. Look, changing nothing and opening none of their personal data, at what the person has said since (chats, the card, PR reviews), the live setting or access, and what the system's own logs already show. A card that names no link or request, or a page that won't load, doesn't end the look: find another way to read that system, such as its command (the desk's notes may name it), and use only calls that just read. A well-known tool's ordinary lookups, such as `gh pr view`, are fine; for any other command, open its code, or documentation for the version installed, before any call, `--help` included. If there's no such way, say what you couldn't check. Logs can settle a check; a decision, purchase, approval or grant of access is settled only by their own words or action on that exact thing. If it is satisfied, correct the card and resume the recorded phase without another go; otherwise show only the missing input and wait. |
+| `collaborating` | [Check the wait yourself](#check-a-wait-yourself) first. If it is satisfied, correct the card and resume the recorded phase without another go; otherwise show only the missing input and wait. |
 | `paused` | Ask the operator whether they want to resume (go back to the pre-pause state) or update the status. |
 | `blocked` | Check whether it's resolved, as for `collaborating`. If it is, correct the card and go back to the pre-block state. If not, say what still blocks it and since when; ask only for what only they can give. |
 
 full transition rules and state machine live in the `task-lifecycle` skill.
 
 A task found at `done` is delivered, and it may still be waiting for the operator's answer. Do not treat it as accepted. If its `signoff` is `delivered_unsigned`, look for their own words, written after the delivery, that clearly accept or refuse it, and record that; an agent's note, thanks or silence is not an answer. Without one, raise it once as three lines (what was asked, what was delivered with its proof, accept or send back?) and record the answer with `task_signoff` in a later turn. The card waits on nobody meanwhile (`task-lifecycle`, "Done is a delivery"). To work on it again, move it back with `task_update` and `return_reason`.
+
+## Check a wait yourself
+
+A wait is a claim from the day it was written. Do this for each one before you repeat it, on the card or to the person. Change nothing while you look, and open none of their personal data.
+
+1. **Find the way in.** A card that names no link, address or request doesn't end the look, and neither does a page that won't load. Read the desk's `AGENTS.md` and the notes it links for how that system is reached here, such as its command.
+2. **Look at it as it is now:** what the person has said since (chats, the card, PR reviews), the live setting or access, and what the system's own logs show. Use only calls that just read. A well-known tool's ordinary lookups, such as `gh pr view`, are fine; for any other command, open its code, or documentation for the version installed, before any call, `--help` included.
+3. **Settle only what the evidence settles.** Logs can settle a check; a decision, purchase, approval or grant of access is settled only by their own words or action on that exact thing.
+4. **If there's no way in,** say where you looked and what you couldn't check.
 
 ## Commit any state changes
 
