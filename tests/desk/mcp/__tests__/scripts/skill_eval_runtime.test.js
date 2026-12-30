@@ -10,6 +10,7 @@ import { NO_POSIX_MODES } from "../_platform.js"
 const require = createRequire(import.meta.url)
 const childProcess = require("node:child_process")
 const account = require("../../../../../scripts/copilot-account.cjs")
+const busy = require("../../../../../scripts/skill-evals-busy.cjs")
 let runCommand, active
 
 // Keep the runner in the instrumented test process. Only the external Copilot commands run as stand-ins.
@@ -375,17 +376,23 @@ test("an unlisted miss retains every verdict, including the listed case that pas
   assert.throws(() => verifyReceipt(file, root), /result receipt needs schemaVersion/u)
 })
 
-test("the suite deadline still applies if work runs out of time before cloning a case", async t => {
-  const lines = []
-  t.mock.method(console, "log", line => lines.push(line))
-  const { run, trace } = exercise(t, "ready", "darwin")
-  await new Promise(resolve => setImmediate(resolve))
-  const expired = Date.now() + 31000
-  t.mock.method(Date, "now", () => expired)
-  await assert.rejects(run, /suite\(s\) failed: fixture\.[\s\S]*case one: fixture ran out of its 30 s/u)
-  assert.match(lines.join("\n"), /^\[\d+:\d+\] UNFINISHED fixture: 2 case\(s\) did not finish$/mu)
-  assert.equal(trace.subjects.length + trace.judges, 0)
-})
+for (const [computer, numbers, expected] of [
+  ["ordinary", null, /suite\(s\) failed: fixture\.[\s\S]*case one: fixture ran out of its 30 s/u],
+  ["busy", "load 72 over 1 minute and 72 over 5, on 3 processors; memory pressure normal", /suite\(s\) didn't finish on a busy computer: fixture\.[\s\S]*case one: fixture ran out of its 30 s while this computer was busy \(load 72 over 1 minute and 72 over 5, on 3 processors; memory pressure normal\), so the case didn't run/u],
+]) {
+  test(`the suite deadline still applies if work runs out of time before cloning a case (${computer} computer)`, async t => {
+    const lines = []
+    t.mock.method(console, "log", line => lines.push(line))
+    t.mock.method(busy, "busyNumbers", () => numbers)
+    const { run, trace } = exercise(t, "ready", "darwin")
+    await new Promise(resolve => setImmediate(resolve))
+    const expired = Date.now() + 31000
+    t.mock.method(Date, "now", () => expired)
+    await assert.rejects(run, expected)
+    assert.match(lines.join("\n"), /^\[\d+:\d+\] UNFINISHED fixture: 2 case\(s\) did not finish$/mu)
+    assert.equal(trace.subjects.length + trace.judges, 0)
+  })
+}
 
 test("a permanently busy nested file has one bounded cleanup budget and cannot fail a judged suite", async t => {
   const { run, trace } = exercise(t, "ready", "darwin")
