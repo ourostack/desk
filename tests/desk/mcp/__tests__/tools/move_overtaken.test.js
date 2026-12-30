@@ -540,8 +540,14 @@ test("a citation record somebody staged a change to is left out of the move and 
 test("a line committed between Desk's reads of HEAD and the index is kept", async () => {
   const { root, files } = await desk()
   const atHead = (args) => args.includes("rev-parse") && args.includes("HEAD")
-  // The other session commits as soon as Desk has read HEAD or the index, whichever comes first.
-  const spawnGit = racing((args) => atHead(args) || (subcommand(args) === "ls-files" && args.includes("-s")), () => commitLine(root, "from/job/log.md"), { after: true })
+  // The other session commits in this same checkout, so the index agrees with HEAD again, as soon as Desk has read either of them.
+  const commitHere = () => {
+    appendFileSync(path.join(root, "from/job/log.md"), "\nTHEIRS\n")
+    git(root, ["add", "from/job/log.md"])
+    git(root, ["commit", "-qm", "Theirs"])
+    files["from/job/log.md"] = readFileSync(path.join(root, "from/job/log.md"), "utf8")
+  }
+  const spawnGit = racing((args) => atHead(args) || (subcommand(args) === "ls-files" && args.includes("-s")), commitHere, { after: true })
   await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), REFUSED)
   assert.match(committed(root, "from/job/log.md"), /THEIRS/u)
   assertNothingMoved(root, files)
@@ -623,8 +629,8 @@ for (const [how, inGit, onDisk] of [["in case", "Big", "big"], ["in how an accen
 
 test("two folders whose names differ only in case stay two after a rename, on a disk that keeps them apart", async (t) => {
   const { root } = await desk()
+  if (existsSync(path.join(root, "from/Keeper"))) return t.skip("this disk treats the two names as one")
   mkdirSync(path.join(root, "from/Keeper"))
-  if (existsSync(path.join(root, "from/Keeper/task.md"))) return t.skip("this disk treats the two names as one")
   writeFileSync(path.join(root, "from/Keeper/task.md"), card("Other"))
   const result = await OPERATIONS["a track rename"].run(root, spawnSync, { allow_dirty: true })
   assert.equal(result.commit, undefined)
