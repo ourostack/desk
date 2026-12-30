@@ -22,8 +22,8 @@ const GRAPH_APP = "00000003-0000-0000-c000-000000000000";
 const RIGHTS = ["CustomAuthenticationExtension.ReadWrite.All", "EventListener.ReadWrite.All", "Application.Read.All"];
 const RECEIVE = "CustomAuthenticationExtension.Receive.Payload";
 
-// Node gives each address 250 ms to connect, which a slow connection can miss every time.
-setDefaultAutoSelectFamilyAttemptTimeout(2_500);
+// Node gives each address 250 ms to connect, which a slow connection can miss every time. A time given to Node on the command line or in NODE_OPTIONS stays.
+if (!/network.family.autoselection.attempt.timeout/.test([...process.execArgv, process.env.NODE_OPTIONS].join(" "))) setDefaultAutoSelectFamilyAttemptTimeout(5_000);
 
 // Whether a request failed before it had a connection to go out on. Several addresses may have been tried, and then all of them must have.
 const unconnected = ({ errors, code, syscall, message }) =>
@@ -45,13 +45,16 @@ async function send(url, options) {
   }
 }
 
-// Something made a moment ago can be missing for a while, so a call that uses it is tried again. A POST that failed on Microsoft's side may have worked, so it isn't.
+// Microsoft turned the request down, so it did nothing. After a redirect or a failure on Microsoft's side, it may have worked.
+const refused = ({ status }) => status >= 400 && status < 500;
+
+// Something made a moment ago can be missing for a while, so a call that uses it is tried again. A POST is only when it was turned down.
 async function call(token, method, path, body, tries = 1) {
   for (;;) {
     const response = await send(`${GRAPH}/${path}`, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: body && JSON.stringify(body) });
     const text = await response.text();
     if (response.ok) return text ? JSON.parse(text) : null;
-    if (--tries <= 0 || (method === "POST" && response.status >= 500)) throw new Error(`${method} ${path}: ${response.status} ${text.slice(0, 500)}`);
+    if (--tries <= 0 || (method === "POST" && !refused(response))) throw new Error(`${method} ${path}: ${response.status} ${text.slice(0, 500)}`);
     await wait(12_000);
   }
 }
@@ -97,7 +100,9 @@ async function asAdmin(work) {
     const { secretText } = await call(az, "POST", `v1.0/applications/${app.id}/addPassword`, { passwordCredential: { displayName: "one hour", endDateTime: new Date(Date.now() + 3_600_000).toISOString() } }, 5);
     const body = new URLSearchParams({ client_id: app.appId, client_secret: secretText, scope: `${GRAPH}/.default`, grant_type: "client_credentials" });
     for (let tries = 25; tries; tries -= 1) {
-      const { access_token: token } = await (await send(`https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`, { method: "POST", body })).json();
+      const response = await send(`https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`, { method: "POST", body });
+      if (!response.ok && !refused(response)) throw new Error(`POST oauth2/v2.0/token: ${response.status}`);
+      const { access_token: token } = await response.json();
       const { roles = [] } = token ? JSON.parse(Buffer.from(token.split(".")[1], "base64url")) : {};
       if (RIGHTS.every((name) => roles.includes(name))) return await work(token);
       await wait(12_000);

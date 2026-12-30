@@ -4,7 +4,7 @@
 // RECORD is the file that gets what was tried, what arrived and what is left in the tenant.
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { createServer as createPlain } from "node:net";
+import { createServer as createPlain, getDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { syncBuiltinESMExports } from "node:module";
 import timers from "node:timers/promises";
 
@@ -19,6 +19,10 @@ if (process.env.STARTED !== "no") tenant.applications.push({ id: "question", app
 if (process.env.STARTED === "on") {
   tenant.customAuthenticationExtensions.push({ id: "old-extension", displayName: QUESTION });
   tenant.authenticationEventListeners.push({ id: "old-listener", handler: { customExtension: { id: "old-extension" } } });
+}
+if (process.env.STARTED === "left") {
+  tenant.applications.push({ id: "left", appId: "left-app", displayName: `${QUESTION} setup` });
+  tenant.servicePrincipals.push({ id: "left-principal", appId: "left-app", displayName: `${QUESTION} setup` });
 }
 process.on("exit", () => writeFileSync(process.env.RECORD, JSON.stringify({ ...record, tenant })));
 
@@ -74,6 +78,7 @@ const microsoft = createServer(async (request, response) => {
   const how = request.headers["x-how"];
   record.arrived.push(`${request.method} ${pathname}`);
   if (how === "refused by Microsoft") return response.writeHead(503).end("{}");
+  if (how === "turned down") return response.writeHead(404).end("{}");
   if (how === "moved") return response.writeHead(307, { location: closed }).end();
   const said = pathname === "/newcomer" ? null : answer(request.method, pathname, searchParams, body);
   if (how === "lost after it arrived") return request.socket.destroy();
@@ -115,6 +120,7 @@ globalThis.fetch = async (url, options = {}) => {
   const method = options.method ?? "GET";
   const asked = `${method} ${decodeURIComponent(pathname + search)}`;
   record.tried.push(asked);
+  record.eachAddress = getDefaultAutoSelectFamilyAttemptTimeout();
   let how;
   for (const rule of plan) {
     const [verb, ...part] = rule.on.split(" ");

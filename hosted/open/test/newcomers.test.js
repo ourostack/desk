@@ -16,10 +16,10 @@ writeFileSync(join(home, "az"), "#!/bin/sh\necho made-up\n");
 chmodSync(join(home, "az"), 0o755);
 
 let runs = 0;
-function run(command, plan = [], started = { app: "no", off: "on" }[command] ?? "made") {
+function run(command, plan = [], { started = { app: "no", off: "on" }[command] ?? "made", node = [], options = "" } = {}) {
   const RECORD = join(home, `${(runs += 1)}.json`);
-  const env = { PATH: `${home}:${process.env.PATH}`, HOME: home, TENANT: "made-up", CLIENT: "desk-app", SERVICE: "https://desk.example", PLAN: JSON.stringify(plan), STARTED: started, RECORD };
-  return new Promise((done) => execFile(process.execPath, ["--import", MICROSOFT, SCRIPT, command], { env, timeout: 60_000 }, (error, said, more) => {
+  const env = { PATH: `${home}:${process.env.PATH}`, HOME: home, TENANT: "made-up", CLIENT: "desk-app", SERVICE: "https://desk.example", PLAN: JSON.stringify(plan), STARTED: started, NODE_OPTIONS: options, RECORD };
+  return new Promise((done) => execFile(process.execPath, [...node, "--import", MICROSOFT, SCRIPT, command], { env, timeout: 60_000 }, (error, said, more) => {
     const { tenant, ...record } = JSON.parse(readFileSync(RECORD, "utf8"));
     const helpers = [...tenant.applications, ...tenant.servicePrincipals, ...tenant.gone].filter(({ displayName }) => displayName === HELPER);
     done({ code: error?.code ?? 0, said, more, tenant, helpers, ...record });
@@ -63,8 +63,6 @@ const POSTS = ["/v1.0/applications", "/v1.0/servicePrincipals", "/appRoleAssignm
 test("a POST that arrived, or may have, is never sent twice", async () => {
   for (const post of POSTS) {
     for (const how of ["lost after it arrived", "moved", "read timed out", "one address got further", "answer timed out", "reset", "no reason"]) {
-      // The others try an answer that isn't a success again, as they do for something Microsoft doesn't list yet.
-      if (how === "moved" && !["/v1.0/applications", "/newcomer"].includes(post)) continue;
       const result = await run("on", [{ on: `POST ${post}`, how }]);
       const same = result.tried.filter((one) => one.startsWith("POST ") && one.includes(post));
       assert.notEqual(result.code, 0, `${post}, ${how}`);
@@ -75,12 +73,37 @@ test("a POST that arrived, or may have, is never sent twice", async () => {
 });
 
 test("a POST that Microsoft had and failed is never sent twice", async () => {
-  for (const post of POSTS.filter((one) => !/token|newcomer/.test(one))) {
+  for (const post of POSTS) {
     const result = await run("on", [{ on: `POST ${post}`, how: "refused by Microsoft" }]);
     assert.equal(result.code, 1, post);
     assert.equal(result.arrived.filter((one) => one.startsWith("POST ") && one.includes(post)).length, 1, post);
     assert.deepEqual(result.helpers, [], `${post}: the setup app is gone`);
   }
+});
+
+test("a POST that Microsoft turned down, because something new isn't listed yet, is tried again", async () => {
+  for (const post of ["/v1.0/servicePrincipals", "/appRoleAssignments", "/addPassword", "/oauth2/v2.0/token", "/customAuthenticationExtensions", "/authenticationEventListeners"]) worked("on", await run("on", [{ on: `POST ${post}`, how: "turned down", times: 2 }]));
+});
+
+test("each address gets longer to connect than Node gives it, or the time the person gave", async () => {
+  assert.equal((await run("on")).eachAddress, 5_000);
+  for (const time of [400, 9_000]) {
+    const flag = `--network-family-autoselection-attempt-timeout=${time}`;
+    assert.equal((await run("on", [], { node: [flag] })).eachAddress, time);
+    assert.equal((await run("on", [], { options: flag })).eachAddress, time);
+  }
+});
+
+test("a setup app an earlier run left goes when the clean-up works, and stays when nothing connects", async () => {
+  worked("on", await run("on", [], { started: "left" }));
+  const unreached = await run("on", [{ on: "* ", how: "port closed", times: 1e9 }], { started: "left" });
+  assert.equal(unreached.code, 1);
+  assert.match(unreached.more, /no-connection: /);
+  assert.equal(unreached.helpers.length, 2);
+  const kept = await run("on", [{ on: "DELETE ", how: "port closed", times: 1e9 }], { started: "left" });
+  assert.equal(kept.code, 1);
+  assert.match(kept.more, /setup-app-left: /);
+  assert.equal(kept.helpers.length, 2);
 });
 
 test("with no connection at all it stops, says why, and says if the setup app is left", async () => {
