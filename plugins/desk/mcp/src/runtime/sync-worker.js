@@ -301,10 +301,10 @@ export async function aheadBehindCountsAsync({ root, signal }) {
   return result.status === 0 ? parseAheadBehind(result.stdout) : null
 }
 
-/** The recorded checkout with only the files that are still uncommitted, or `null` when none is: the record is from the last sync, and a file may have been settled since. */
+// The record is from the last sync, and a file may have been settled since.
 function* stillHeldBack(checkout) {
   if (!heldBackFiles(checkout)) return checkout
-  const status = yield ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", ...checkout.paths.map((file) => `:(top,literal)${file}`)]
+  const status = yield ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--", ...checkout.paths.map((file) => `:(top,literal)${file}`)]
   const top = status === null ? null : yield ["rev-parse", "--show-toplevel"]
   if (top === null) return checkout
   // Git writes a file that is only missing, so that one holds nothing back.
@@ -726,7 +726,7 @@ export function staleCheckoutWarning({ root, env, recorded = readSyncStatus({ ro
   const since = Number.isFinite(Date.parse(checkout.since)) ? checkout.since : "an unknown time"
   if (unverified) return `${desk} ${checkout.detail}. Desk has not updated it since ${since}. ${INDEX_RECOVERY}`
   if (gitTimedOut(checkout)) return `${desk} Files read from this checkout are out of date. Desk has not updated it since ${since} because ${checkout.detail}. A background worker tries again with more time. If this stays, call desk_doctor.`
-  const inspect = `Review them with git -C ${shellQuote(root)} status before syncing; keep intentional restorations and staged or unstaged edits.`
+  const inspect = `Review them with git -C ${shellQuote(root)} status --ignored before syncing; keep intentional restorations and staged or unstaged edits.`
   const paths = Array.isArray(checkout.paths) ? checkout.paths : []
   if (!paths.length) return `${desk} Files read from this checkout are out of date. Git has refused to update it since ${since} without naming a file. Run git -C ${shellQuote(root)} status, and check for an index.lock that a stopped Git command left in the Git directory.`
   const blocking = `: ${paths.join(", ")}`

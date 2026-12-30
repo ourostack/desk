@@ -131,8 +131,8 @@ function syncFailure({ cause, root, remote, reason, paths, checkout }) {
       fix: null,
     },
     local_changes: {
-      probably: "files the remote also changed are modified or untracked in this checkout, so it was left where it was instead of overwriting them",
-      look: `run ${git("status")} to see them`,
+      probably: "files the remote also changed are modified, untracked or ignored in this checkout, so it was left where it was instead of overwriting them",
+      look: `run ${git("status", "--ignored")} to see them`,
       keepWorking: `nothing of yours was touched, and the next sync catches the checkout up once those files are committed or moved; ${bug}; ${delivery}`,
       fix: null,
     },

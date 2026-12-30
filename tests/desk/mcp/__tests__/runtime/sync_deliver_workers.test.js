@@ -97,6 +97,7 @@ test("#3731: the stale checkout warning ends once Git shows the checkout is curr
   git(elsewhere, ["push", "-q", "origin", "main"])
   git(desk, ["fetch", "-q"])
   assert.match(staleCheckoutWarning({ root: desk, env: process.env, recorded }), /without naming a file/u)
+  await write(desk, "draft.md", "a draft\n")
   updateSyncStatus(desk, process.env, { checkout: { ...recorded.checkout, paths: ["draft.md"] } })
   const receipt = deskPushReceipt({ root: desk, published: true })
   assert.equal(receipt.desk_push, "published")

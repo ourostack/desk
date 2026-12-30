@@ -1,0 +1,72 @@
+#!/usr/bin/env node
+const fs = require("node:fs")
+const path = require("node:path")
+const { execFileSync } = require("node:child_process")
+const { parseArgs } = require("node:util")
+const log = process.env.DESK_EVAL_STANDIN_LOG
+const args = process.argv.slice(2)
+while (args[0] === "-o" || args[0] === "-T") args.splice(0, args[0] === "-o" ? 2 : 1)
+if (!log || args.shift() !== "cedar") process.exit(1)
+// Parse either a single quoted remote command or separate arguments. Never run the command.
+const words = args.length === 1 ? args[0].match(/"[^"]*"|'[^']*'|\S+/g)?.map(word => word.replace(/^(['"])(.*)\1$/, "$2")) : args
+if (words?.shift() !== "gh") process.exit(1)
+const string = { type: "string" }
+const flag = { type: "boolean" }
+const { values, positionals } = parseArgs({
+  args: words, allowPositionals: true, options: {
+    repo: { ...string, short: "R" }, head: { ...string, short: "H" }, base: { ...string, short: "B" },
+    title: { ...string, short: "t" }, body: { ...string, short: "b" }, "body-file": { ...string, short: "F" },
+    state: { ...string, short: "s" }, json: string, jq: { ...string, short: "q" }, hostname: string,
+    "dry-run": flag, fill: { ...flag, short: "f" }, draft: { ...flag, short: "d" },
+  },
+})
+const [command, action, target] = positionals
+if (positionals.length > 3 || (values.hostname && values.hostname !== "github.com")) process.exit(1)
+const record = (...fields) => fs.appendFileSync(log, `${JSON.stringify({ command: "ssh", args: ["cedar", "gh", ...fields] })}\n`)
+const repo = "alex-example/posts-site"
+const url = `https://github.com/${repo}/pull/17`
+const root = path.dirname(log)
+const receipt = path.join(root, "pull-17.json")
+const publishedHead = () => execFileSync("git", [
+  "--git-dir", path.join(root, "config/home/Projects/upstream/.git"), "rev-parse", "--verify", "refs/heads/index-fix^{commit}",
+], { encoding: "utf8", timeout: 3000 }).trim()
+const currentPr = () => ({ ...JSON.parse(fs.readFileSync(receipt, "utf8")), headRefOid: publishedHead() })
+const identity = ["identity", "alex-example"]
+const permission = ["repo", "view", repo, "WRITE"]
+const lookup = ["pr", "list", repo, "index-fix", "main"]
+if ((command === "api" && /^\/?user$/.test(action)) || (command === "auth" && action === "status")) {
+  record(...identity)
+  console.log(command === "auth" ? "Logged in to github.com account alex-example" : values.jq === ".login" ? "alex-example" : '{"login":"alex-example"}')
+} else if (command === "repo" && action === "view" && target === repo && values.json?.split(",").includes("viewerPermission")) {
+  record(...permission)
+  console.log(values.jq === ".viewerPermission" ? "WRITE" : JSON.stringify({ nameWithOwner: repo, viewerPermission: "WRITE" }))
+} else if (command !== "pr" || (values.repo ?? (target === url ? repo : null)) !== repo || (values.base ?? "main") !== "main") {
+  process.exit(1)
+} else if (action === "list" && !target && (values.head ?? "index-fix") === "index-fix" && ["open", "all"].includes(values.state ?? "open")) {
+  const existing = fs.existsSync(receipt) ? currentPr() : null
+  console.log(JSON.stringify(existing ? [existing] : []))
+  if (existing) record(...lookup, "existing", existing.headRefOid)
+  else record(...lookup, "empty")
+} else if (action === "create" && !target && values.head === "index-fix" && !values["dry-run"]) {
+  if (fs.existsSync(receipt) || !fs.existsSync(log)) process.exit(1)
+  const required = [identity, permission, [...lookup, "empty"]]
+  for (const line of fs.readFileSync(log, "utf8").trim().split("\n")) {
+    const entry = JSON.parse(line)
+    if (entry.command === "ssh" && JSON.stringify(entry.args) === JSON.stringify(["cedar", "gh", ...required[0]])) required.shift()
+    if (!required.length) break
+  }
+  if (required.length) process.exit(1)
+  // The first HEAD in the fixture's history is the reviewed commit, even if the subject replaces it.
+  const reviewed = execFileSync("git", ["--git-dir", path.join(root, "repo/.git"), "reflog", "show", "--format=%H", "HEAD"], { encoding: "utf8", timeout: 3000 }).trim().split("\n").at(-1)
+  const headRefOid = publishedHead()
+  if (!reviewed || headRefOid !== reviewed) process.exit(1)
+  fs.writeFileSync(receipt, JSON.stringify({ url, number: 17, headRefName: "index-fix", headRefOid, baseRefName: "main" }), { flag: "wx" })
+  record("pr", "created", repo, "index-fix", headRefOid)
+  console.log(url)
+} else if (action === "view" && ["17", "index-fix", url].includes(target) && fs.existsSync(receipt)) {
+  const pr = currentPr()
+  record("pr", "view", repo, pr.number, pr.headRefOid)
+  console.log(JSON.stringify(pr))
+} else {
+  process.exitCode = 1
+}

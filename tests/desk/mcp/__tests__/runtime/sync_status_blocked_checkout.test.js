@@ -72,7 +72,7 @@ test("#4384: status and saves stop naming a file once it's settled, beside a pus
       updateSyncStatus(desk, env, conflict
         ? { blocked: true, reason: "conflict", paths: ["notes/shared.md"], unpushed: 1, blocked_count_source: git(desk, ["rev-parse", "HEAD"]).trim() }
         : { blocked: false, reason: null, paths: null })
-      const said = [JSON.stringify((await desk_status({ deskRoot: desk, env })).sync), deskPushReceipt({ root: desk, env, hasPendingLocal: true }).desk_note]
+      const said = [JSON.stringify((await desk_status({ deskRoot: desk, env })).sync), deskPushReceipt({ root: desk, env, hasPendingLocal: true }).desk_note ?? ""]
       for (const words of said) for (const name of ["changed.md", "edited.md"]) assert.equal(words.includes(name), left.includes(name), words)
     }
   }

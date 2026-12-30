@@ -108,7 +108,7 @@ function gitIn(cwd, spawnGit) {
     const env = { ...(args[0] === "status" ? readOnlyEnv() : process.env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }
     if (network && link.token !== undefined) env.GH_TOKEN = link.token
     const result = spawnGit("git", [...(network ? link.config : []), "-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env })
-    return { ok: result.status === 0, stdout: String(result.stdout ?? "").trim(), stderr: String(result.stderr ?? "").trim() }
+    return { ok: result.status === 0, code: result.status, stdout: String(result.stdout ?? "").trim(), stderr: String(result.stderr ?? "").trim() }
   }
   run.must = (args, stage, why = "", options) => {
     const result = run(args, options)
@@ -404,6 +404,14 @@ function rootName(top, name) {
 
 // Whether a file Crew would add is already there: a top-level one in any case.
 const present = (top, rel) => (rel.includes("/") ? exists(top, rel) : rootName(top, rel) !== null)
+
+function rootAgentsProblem(top, git) {
+  const agents = rootName(top, "AGENTS.md") ?? "AGENTS.md"
+  const ignored = git(["check-ignore", "--quiet", "--", agents])
+  if (ignored.ok) return `${agents} is ignored by Git, so Crew cannot share its section. Change the ignore rules to allow it, move any personal file out of the way, then run start again`
+  if (ignored.code !== 1) return `Could not check whether ${agents} is ignored by Git (${firstLine(ignored.stderr) || "git check-ignore failed"}); fix that and run start again`
+  return null
+}
 
 // Writes `files` and adds to `created` each folder it had to make, outermost first, so a failure can remove them.
 function writeFiles(top, files, created) {
@@ -920,6 +928,8 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   }
   const conflicts = [...Object.keys(files), ROSTER].filter((rel) => present(top, rel)).sort()
   if (conflicts.length > 0) return refuse(`Move ${conflicts.join(", ")} out of the way and run start again: it already exists, and starting a crew never overwrites a file`)
+  const agentsProblem = rootAgentsProblem(top, git)
+  if (agentsProblem !== null) return refuse(agentsProblem)
 
   // Where the team's plugin is: the tooling repository must hold what is declared; a monorepo's plugin must be there.
   let plugin = parsed.tooling
@@ -954,6 +964,8 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     // appends to an AGENTS.md a teammate added rather than replacing it.
     const appeared = [...Object.keys(files), ROSTER].filter((rel) => present(top, rel))
     if (appeared.length > 0) throw new Failed("rebuild", `${appeared.join(", ")} appeared on the default branch meanwhile, and starting a crew never overwrites a file`)
+    const problem = rootAgentsProblem(top, git)
+    if (problem !== null) throw new Failed("rebuild", problem)
     const agents = rootName(top, "AGENTS.md")
     const current = agents === null ? startAgents() : readFileSync(path.join(top, agents), "utf8")
     const eol = eolOf(current)

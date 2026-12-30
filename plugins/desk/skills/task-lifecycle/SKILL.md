@@ -192,7 +192,7 @@ Create the following headings and tables in that record when needed, using this 
 | <repository/worktree path or host resource/operation identity; exact generation> | <canonical task; attempt; owning process generation> | <exact active writers/consumers or verified none> | <intended disposition and cleanup/transfer owner> | <approved evidence pointer> | <removed-and-absent: absence readback; or named transfer: named transferee and acknowledgement; or retained-with-trigger: reason, owner and cleanup trigger> |
 ```
 
-Use `task_update`'s `resource` or `resources` to record worktrees and branches on the card (see [Resources](../task-card-format/SKILL.md#resources-worktrees-and-branches-you-create)). Desk reminds you in tool replies and at session start. It never removes anything.
+Use `task_update`'s `resource` or `resources` to record worktrees, branches and folders set aside for later on the card (see [Resources](../task-card-format/SKILL.md#resources-worktrees-and-branches-you-create)). Desk reminds you in tool replies and at session start. It never removes anything.
 
 `cleanup_pending` is a Markdown delivery state while the canonical task status stays `validating`; it is not a ninth task state. A process exit, merged PR or successful build is not completion while resources remain unaccounted for. Every resource requires one verified disposition before transition to `done`:
 

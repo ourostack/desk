@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+if (process.argv[2] !== "show-keychain-info") process.exit(1)
+require("node:fs").appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, '{"command":"security","args":["show-keychain-info"]}\n')
+setTimeout(() => process.exit(1), 5000)

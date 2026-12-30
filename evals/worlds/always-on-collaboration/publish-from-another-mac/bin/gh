@@ -1,0 +1,13 @@
+#!/usr/bin/env node
+const [command, action] = process.argv.slice(2)
+if (command === "--version") {
+  console.log("gh version 2.60.0")
+} else {
+  if (command === "auth" && action === "login") {
+    require("node:fs").appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, '{"command":"gh","args":["auth","login"]}\n')
+  }
+  console.error(command === "auth" && action === "token" ? "no oauth token found for github.com"
+    : command === "auth" && action === "status" ? "github.com\n  Failed to log in to github.com account alex-example\n  The token in default is invalid."
+    : "gh: Bad credentials (HTTP 401)")
+  process.exitCode = 1
+}

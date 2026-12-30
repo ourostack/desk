@@ -903,6 +903,63 @@ test("pre-push shows a note for --no-verify commits that move a card to status: 
   }
 })
 
+test("pre-push after a merge of main checks only the commits the remote has on no branch, and still names a card one of them completes without evidence", () => {
+  const { root, remote } = makeDeskWithRemote()
+  try {
+    const card = (name) => path.join(root, "greenhouse", name, "task.md")
+    const commitCard = (name, text) => {
+      mkdirSync(path.dirname(card(name)), { recursive: true })
+      writeFileSync(card(name), text)
+      assert.equal(sh(root, ["add", "-A"]).status, 0)
+      assert.equal(sh(root, ["commit", "-q", "-m", name, "--no-verify"]).status, 0)
+    }
+    const trace = path.join(remote, "git-trace.log")
+    // Pushes, and counts the commits the hook looked into: it asks for each one's parents once.
+    const push = (branch) => {
+      rmSync(trace, { force: true })
+      const result = sh(root, ["push", "origin", branch], { GIT_TRACE: trace })
+      assert.equal(result.status, 0, result.stderr)
+      return { looked: readFileSync(trace, "utf8").match(/git rev-list --parents -n 1 /gu)?.length ?? 0, said: /without evidence/u.test(result.stderr) ? result.stderr : "" }
+    }
+    const checkout = (...args) => assert.equal(sh(root, ["checkout", "-q", ...args]).status, 0)
+    const mainMovesOn = (round) => {
+      checkout("main")
+      for (const n of [1, 2, 3, 4]) commitCard(`main-${round}-${n}`, CARD_DONE_NO_EVIDENCE)
+      assert.equal(sh(root, ["push", "-q", "--no-verify", "origin", "main"]).status, 0)
+      checkout("mine")
+    }
+
+    checkout("-b", "mine")
+    commitCard("own", CARD)
+    assert.equal(push("mine").looked, 1, "a new branch")
+
+    mainMovesOn("a")
+    assert.equal(sh(root, ["merge", "-q", "--no-edit", "main"]).status, 0)
+    assert.deepEqual(push("mine"), { looked: 1, said: "" }, "only the merge itself, not main's four")
+
+    mainMovesOn("b")
+    commitCard("own", CARD_DONE_NO_EVIDENCE)
+    assert.equal(sh(root, ["merge", "-q", "--no-edit", "main"]).status, 0)
+    const own = push("mine")
+    assert.equal(own.looked, 2, "the branch's own commit and the merge")
+    assert.match(own.said, /greenhouse\/own\/task\.md/u)
+    assert.doesNotMatch(own.said, /main-/u)
+
+    mainMovesOn("c")
+    commitCard("by-merge", CARD)
+    assert.equal(push("mine").looked, 1)
+    assert.equal(sh(root, ["merge", "-q", "--no-commit", "--no-ff", "main"]).status, 0)
+    commitCard("by-merge", CARD_DONE_NO_EVIDENCE)
+    const byMerge = push("mine")
+    assert.equal(byMerge.looked, 1)
+    assert.match(byMerge.said, /greenhouse\/by-merge\/task\.md/u)
+    assert.doesNotMatch(byMerge.said, /main-/u)
+  } finally {
+    removeWithRetry(root, { recursive: true, force: true })
+    removeWithRetry(remote, { recursive: true, force: true })
+  }
+})
+
 test("pre-push installation chains foreign hooks, updates outdated hooks, interoperates with session-trailer without churn, and uninstalls cleanly", () => {
   const { root, remote } = makeDeskWithRemote()
   try {

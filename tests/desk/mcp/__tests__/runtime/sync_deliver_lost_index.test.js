@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert"
 import { existsSync, promises as fs, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
+import { removeTree } from "../_remove_tree.js"
 import { commit, git, mkShared, write } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
@@ -282,7 +283,7 @@ test("#4425: session start and a save name the desk, how far behind it is, since
 
 const upstream = async (desk, elsewhere, files, message = "next") => {
   for (const [name, body] of Object.entries(files)) {
-    if (body === null) await fs.rm(path.join(elsewhere, name), { recursive: true })
+    if (body === null) await removeTree(path.join(elsewhere, name))
     else await write(elsewhere, name, body)
   }
   git(elsewhere, ["add", "-A"])
@@ -398,10 +399,10 @@ for (const toFolder of [true, false]) test(`#4384: a lost update that turned a $
   await upstream(desk, elsewhere, { ...Object.fromEntries(from.map(name => [name, "before\n"])), "changed.md": "one\n" })
   git(desk, ["pull", "-q", "--ff-only"])
   await nextSecond()
-  await fs.rm(path.join(elsewhere, "shape"), { recursive: true })
+  await removeTree(path.join(elsewhere, "shape"))
   await upstream(desk, elsewhere, { ...Object.fromEntries(to.map(name => [name, "after\n"])), "changed.md": "two\n" })
   loseIndex(desk)
-  await fs.rm(path.join(desk, "shape"), { recursive: true })
+  await removeTree(path.join(desk, "shape"))
   for (const name of to) await write(desk, name, "after\n")
   git(desk, ["add", "-A", "--", "shape"])
   if (toFolder) git(desk, ["update-index", "--force-remove", "shape/other.md"])
@@ -447,4 +448,22 @@ test("#4384: Windows refuses a lost index it can't prove and names the files", {
   assert.deepEqual([result.state, result.reason], ["behind", "index_unverified"])
   assert.match(result.detail, /changed\.md/u)
   assert.deepEqual(status(desk), before)
+})
+
+test("#4384: an ignored file where a lost update still has to write stays, and is named until it's moved", { skip: noChangeTimes }, async () => {
+  const { desk } = await lostIndex({ written: [], removed: false, extra: ["shape"] })
+  await write(desk, ".git/info/exclude", "*.private\n")
+  await write(desk, "shape/notes.private", "only here\n")
+  const before = status(desk)
+  for (const attempt of ["first", "next"]) {
+    const result = catchUpBehind({ root: desk })
+    assert.deepEqual([result.state, result.reason], ["behind", "index_unverified"], attempt)
+    assert.match(result.detail, /files Git has no copy of are in the way: shape\/notes\.private/u)
+    assert.equal(await read(desk, "shape/notes.private"), "only here\n")
+    assert.deepEqual(status(desk), before)
+  }
+  await fs.rename(path.join(desk, "shape"), path.join(desk, "mine.private"))
+  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  assert.equal(await read(desk, "shape"), "added\n")
+  assert.deepEqual(status(desk), [])
 })
