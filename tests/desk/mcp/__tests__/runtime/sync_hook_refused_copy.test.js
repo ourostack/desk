@@ -32,6 +32,9 @@ test("a hook finds every kind of untracked file where the checkout has it, and D
   const files = ["node_modules/one/two/deep.js", "mixed/mine.txt", "mixed/sub/inner.txt", "tasks/loose.txt", ".own/.gitignore"]
   if (process.platform !== "win32") {
     rmSync(path.join(desk, "linked"))
+    git(desk, ["rm", "-q", "--cached", "--", "linked"])
+    put("linked/tracked.txt", "tracked\n")
+    git(desk, ["add", "linked/tracked.txt"])
     put("linked/below.txt", "below\n")
     files.push("linked/below.txt")
     writeFileSync(`${desk}-outside.txt`, "outside\n")

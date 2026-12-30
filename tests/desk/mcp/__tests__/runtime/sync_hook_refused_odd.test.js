@@ -59,6 +59,7 @@ test("a folder that is private here and has files on the remote doesn't hold goo
         await upstreamMoves(elsewhere, "out/in/remote.md")
         git(desk, ["pull", "-q", "--ff-only", "origin", "main"])
         rmSync(path.join(desk, "out", "in", "remote.md"))
+        git(desk, ["rm", "-q", "--cached", "--", "out/in/remote.md"])
         put(desk, "out/mine.txt", "mine\n", 0o644)
         put(desk, "out/in/mine.txt", "mine\n", 0o644)
         locked = path.join(desk, "out", "in")
