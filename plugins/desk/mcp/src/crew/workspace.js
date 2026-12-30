@@ -664,11 +664,11 @@ function remoteBranch(git, name) {
   return seen.stdout.split(/\s/u)[0]
 }
 
-// A branch name `prefix<stamp>` that no branch on origin has yet, counting the stamp up from `stamp`.
+// A branch name `prefix<stamp>` that no local or origin branch has yet, counting the stamp up from `stamp`.
 function freeBranch(git, prefix, stamp) {
   for (let next = stamp; ; next += 1) {
     const name = `${prefix}${next.toString(36)}`
-    if (remoteBranch(git, name) === "") return name
+    if (!git(["show-ref", "--verify", "--quiet", `refs/heads/${name}`]).ok && remoteBranch(git, name) === "") return name
   }
 }
 
@@ -753,9 +753,9 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
   let paths = []
   let pushed = false
   const unpush = () => git(["push", "--quiet", git.remote, "--delete", name], { network: true })
-  const back = () => {
+  const back = (keep = false) => {
     git.must(["switch", "--quiet", base], "branch")
-    git(["branch", "-D", name])
+    if (!keep) git(["branch", "-D", name])
   }
   // The pull request has nothing left to do: close it and its branch.
   const abandon = async (why) => {
@@ -840,7 +840,7 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
       } else if (state.mergeable === "UNKNOWN") await wait(2000)
       else break
     }
-    back()
+    back(state.state === "MERGED")
     if (state.state !== "MERGED") {
       result.branch = name
       return { open: state.mergeStateStatus ?? "unknown", refusal }
@@ -849,10 +849,11 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
     const commit = state.mergeCommit?.oid ?? null
     // GitHub merged it: a fetch that fails now leaves the change in effect, unconfirmed by this clone.
     const fetched = git(["fetch", "--quiet", git.remote, `+refs/heads/${base}:refs/remotes/origin/${base}`], { network: true })
-    if (!fetched.ok) return { commit, unfetched: firstLine(fetched.stderr) }
+    if (!fetched.ok) return { commit, unfetched: firstLine(fetched.stderr), savedBranch: name }
     const problem = checkoutProblem(git, "HEAD", `origin/${base}`)
-    if (problem !== null) return { commit, checkoutBlocked: problem }
+    if (problem !== null) return { commit, checkoutBlocked: problem, savedBranch: name }
     git.must(["merge", "--quiet", "--ff-only", `origin/${base}`], "fetch")
+    git(["branch", "-D", name])
     return { commit: commit ?? git(["rev-parse", "HEAD"]).stdout, ours }
   } catch (error) {
     if (error?.keepHead) throw error
@@ -874,8 +875,8 @@ const notConfirmed = (result, base, missing, what, next) => ({ ...result, state:
 
 // GitHub merged the pull request, and this clone could not fetch the default branch to read it back; Git's own words
 // go in `reason`, not in the message a person reads.
-const unconfirmedResult = (result, landed, state, done, next) => ({ ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `Update this copy of the workspace and check its status once the network is back. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. ${next}` })
-const checkoutBlockedResult = (result, landed, state, done, next) => ({ ...result, state, code: "checkout_blocked", confirmed: false, commit: landed.commit, reason: landed.checkoutBlocked, message: `Resolve what stopped the checkout, then run the same command again: ${landed.checkoutBlocked}. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect, but this clone was not updated. ${next}` })
+const unconfirmedResult = (result, landed, state, done, next) => ({ ...result, state, confirmed: false, commit: landed.commit, branch: landed.savedBranch, reason: landed.unfetched, message: `Update this copy of the workspace and check its status once the network is back. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. The local commit remains on ${landed.savedBranch}. ${next}` })
+const checkoutBlockedResult = (result, landed, state, done, next) => ({ ...result, state, code: "checkout_blocked", confirmed: false, commit: landed.commit, branch: landed.savedBranch, reason: landed.checkoutBlocked, message: `Resolve what stopped the checkout, then run the same command again: ${landed.checkoutBlocked}. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect, but this clone was not updated. The local commit remains on ${landed.savedBranch}. ${next}` })
 
 // A pull request left open, with GitHub's reason in plain words and the next step.
 function openResult(result, landed, base, lead) {

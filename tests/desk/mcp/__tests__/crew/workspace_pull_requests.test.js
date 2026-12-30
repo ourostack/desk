@@ -109,6 +109,16 @@ test("a branch name someone already took is never pushed over: the run picks the
   const created = creates(fake)[0]
   assert.equal(created[created.indexOf("--head") + 1], `crew/join-bob-${(NOW() + 1).toString(36)}`)
   assert.equal(headOf(repo, taken), before)
+  const local = memberClone(repo, "dana")
+  const localTaken = `crew/join-dana-${NOW().toString(36)}`
+  git(local.clone, ["branch", localTaken])
+  const localBefore = git(local.clone, ["rev-parse", localTaken])
+  const localFake = fakeGh(repo.bare)
+  const joined = await joinWorkspace({ repo: local.clone, spawnGit: repo.spawnGit, gh: localFake.gh, identity: "dana_example", alias: "dana", wait: noWait, now: NOW, apply: true })
+  assert.equal(joined.state, "joined", joined.message)
+  const localCreated = creates(localFake)[0]
+  assert.equal(localCreated[localCreated.indexOf("--head") + 1], `crew/join-dana-${(NOW() + 1).toString(36)}`)
+  assert.equal(git(local.clone, ["rev-parse", localTaken]), localBefore)
   // A run that cannot ask GitHub which branch names are taken stops before it pushes anything.
   const offline = (cmd, args, options) => (args.includes("--heads") ? { status: 128, stdout: "", stderr: "fatal: unable to access" } : repo.spawnGit(cmd, args, options))
   const stopped = await joinWorkspace({ repo: memberClone(repo, "carol").clone, spawnGit: offline, gh: fakeGh(repo.bare).gh, identity: "carol_example", alias: "carol", wait: noWait, now: NOW, apply: true })
@@ -408,16 +418,20 @@ test("a desk pull request GitHub merged but whose fetch afterwards failed report
     return repo.spawnGit(cmd, args, options)
   }
   const fake = fakeGh(repo.bare)
+  const bob = memberClone(repo, "bob")
+  let localCommit
   const gh = async (args, options) => {
+    if (args[0] === "pr" && args[1] === "merge") localCommit = git(bob.clone, ["rev-parse", "HEAD"])
     const answer = await fake.gh(args, options)
     if (args[0] === "pr" && args[1] === "merge" && answer.code === 0) failNext = true
     return answer
   }
-  const bob = memberClone(repo, "bob")
   const result = await joinWorkspace({ repo: bob.clone, spawnGit: flaky, gh, identity: "bob_example", alias: "bob", wait: noWait, now: NOW, apply: true })
   assert.equal(result.state, "joined")
   assert.equal(result.confirmed, false)
   assert.match(result.message, /The desk is in: GitHub merged/u)
+  assert.ok(result.message.includes(result.branch))
+  assert.equal(git(bob.clone, ["rev-parse", `refs/heads/${result.branch}`]), localCommit)
   assert.ok(mainFiles(repo.bare).includes("desks/bob/AGENTS.md"))
 })
 

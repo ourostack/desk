@@ -36,6 +36,7 @@ for (const place of ["prepare", "merged", "merged desk", "push retry", "rebuild"
       }
       const other = await secondClone(repo)
       ignored(repo, same ? incoming : "personal\n")
+      const before = git(repo.clone, ["rev-parse", "HEAD"])
       const fake = fakeGh(repo.bare)
       let raced = false
       let commit
@@ -48,6 +49,9 @@ for (const place of ["prepare", "merged", "merged desk", "push retry", "rebuild"
         return repo.spawnGit(cmd, args, options)
       }
       const gh = async (args, options) => {
+        if (["merged", "merged desk"].includes(place) && args[0] === "pr" && args[1] === "merge" && !raced) {
+          commit = git(repo.clone, ["rev-parse", "HEAD"])
+        }
         if (place === "rebuild" && args[0] === "pr" && args[1] === "merge" && !raced) {
           raced = true
           commit = git(repo.clone, ["rev-parse", "HEAD"])
@@ -92,17 +96,25 @@ for (const place of ["prepare", "merged", "merged desk", "push retry", "rebuild"
           assert.match(result.message, /GitHub merged/u)
           assert.match(result.message, /add the roster row/u)
         }
+        if (["merged", "merged desk"].includes(place)) {
+          assert.ok(commit, "the pull request commit was captured")
+          assert.equal(git(repo.clone, ["rev-parse", `refs/heads/${result.branch}`]), commit)
+          assert.ok(result.message.includes(result.branch))
+        }
         if (commit) {
           const reachable = spawnSync("git", ["-C", repo.clone, "branch", "--contains", commit], { encoding: "utf8" })
           assert.match(reachable.stdout, /\S/u, "the local commit remains on a branch")
         }
+        assert.match(git(repo.clone, ["branch", "--contains", before]), /\S/u)
         const saved = path.join(repo.base, "saved-note.txt")
         renameSync(path.join(repo.clone, file), saved)
         const again = await run()
         assert.ok(["published", "joined", "already_crew"].includes(again.state), again.message)
         assert.equal(readFileSync(path.join(repo.clone, file), "utf8"), incoming)
         assert.equal(readFileSync(saved, "utf8"), "personal\n")
-        if (commit) assert.match(git(repo.clone, ["branch", "--contains", commit]), /crew\/saved-/u)
+        if (commit) assert.match(git(repo.clone, ["branch", "--contains", commit]), /crew\//u)
+        if (["merged", "merged desk"].includes(place)) assert.equal(git(repo.clone, ["rev-parse", `refs/heads/${result.branch}`]), commit)
+        assert.match(git(repo.clone, ["branch", "--contains", before]), /\S/u)
       }
     })
   }

@@ -106,16 +106,22 @@ for (const same of [false, true]) {
     const file = path.join(fixture.desk, ".state", "note")
     writeFile(file, same ? "incoming\n" : "personal\n")
     const inspection = await inspectStateBranch({ root: fixture.desk, branch: "main" })
+    const target = git(fixture.desk, "rev-parse", "main")
+    const before = git(fixture.desk, "rev-parse", "HEAD")
     const result = await repairStateBranch({ inspection })
     if (same) assert.equal(result.repaired, true)
     else {
       assert.equal(result.repaired, false)
       assert.match(result.message, /\.state\/note/u)
       assert.equal(readFileSync(file, "utf8"), "personal\n")
+      assert.equal(git(fixture.desk, "rev-parse", "HEAD"), before)
+      assert.equal(git(fixture.desk, "rev-parse", "main"), target)
       const saved = path.join(fixture.root, "saved-note")
       renameSync(file, saved)
       assert.equal((await repairStateBranch({ inspection })).repaired, true)
       assert.equal(readFileSync(saved, "utf8"), "personal\n")
+      assert.equal(git(fixture.desk, "rev-parse", "main"), target)
+      assert.equal(git(fixture.desk, "rev-parse", "origin/feature"), before)
     }
   })
 }
