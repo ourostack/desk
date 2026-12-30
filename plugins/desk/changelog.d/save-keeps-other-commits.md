@@ -1,0 +1,1 @@
+`desk_save` no longer undoes a line another session commits to the same file while the save is running, whether the save edits, moves, deletes or tidies files. It commits nothing and says which file changed, so the agent can take that change in and save again.
