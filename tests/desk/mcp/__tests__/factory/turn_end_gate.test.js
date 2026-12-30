@@ -1159,6 +1159,7 @@ for (const host of ["copilot", "claude"]) {
       assert.match(r.note, /`expires:` must be a real ISO time with its timezone/u)
     }
     for (const expires of ["2026-02-31", "2020-01-01", "soon"]) assert.equal((await run(expires)).status, "unverified", expires)
+    for (const expires of ["2026-03-001", "2026-02-99"]) assert.equal((await run(expires)).row.session_wait.state, "unknown", expires)
   }))
 
   test(`${host}: a wait with an unusable next check is told so, on an open or a closed card (#4358)`, () => scratch(async ctx => {
@@ -1221,6 +1222,25 @@ test("copilot: an error doesn't hide a turn that gave its final reply (#4358)", 
     await checkTurnEnd(f)
     const rows = (await ledger(ctx).catch(() => [])).slice(before)
     assert.deepEqual(rows.map(r => r.session_wait.state), state ? [state] : [], where)
+  }
+}))
+test("copilot: only a message that directly follows an error takes back its turn's wait (#4358)", () => scratch(async ctx => {
+  const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+  const wait = ["task_focus", { ...FOCUS, turn_end }, { ...focused("done"), turn_end }], quick = ["bash", { command: "true" }, "ok"]
+  for (const message of [{}, { source: "system" }, { source: "schedule-1", interactionId: undefined }]) {
+    for (const [why, tools, at, state] of [["wait, error, work", [wait, quick], 3, "waiting"], ["error, work, wait", [quick, wait], 1, "waiting"], ["wait, error", [wait], 3, "clear"]]) {
+      const f = await fixture(ctx, "copilot", { steps: [["task_focus", FOCUS, focused("done")], ["task_focus", { clear: true }, { status: "cleared" }]], reply: "Cleared.", edit(lines) {
+        const start = lines.length
+        appendTurn(lines, "copilot", ctx, { id: "error", prompt: "Next.", tools, reply: "" })
+        lines.pop()
+        lines.splice(start + at, 0, { type: "session.error", timestamp: END, data: {} })
+        const from = lines.length
+        appendTurn(lines, "copilot", ctx, { id: "after", prompt: "Carry on.", reply: "Finished." })
+        Object.assign(lines[from].data, message)
+      } })
+      await checkTurnEnd(f)
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, state, `${JSON.stringify(message)}, ${why}`)
+    }
   }
 }))
 test("claude: only a message that directly follows a cut-off command takes back its turn's wait (#4358)", () => scratch(async ctx => {

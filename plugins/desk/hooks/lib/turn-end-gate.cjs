@@ -291,11 +291,15 @@ function standing(s) {
   return now;
 }
 
-// A reply shows that the turn went on after whatever may have cut it off.
-function answered(s) {
-  s.answered = true;
+// Anything new from the agent shows that the turn went on after the error or cut-off command that might have ended it.
+function wentOn(s) {
   if (s.cut) s.interrupted = false;
   s.cut = null;
+}
+
+function answered(s) {
+  s.answered = true;
+  wentOn(s);
 }
 
 function finalReply(s, reply, at) {
@@ -582,8 +586,9 @@ function copilot(s, e, payload, eventTime) {
     s.background = !text(d.interactionId) || d.interactionId !== s.human;
   }
   if (e.type === "abort" || e.type === "session.shutdown" && !text(s.final) && !s.answered) interrupt(s);
-  // Copilot often carries on after an error, so only the next message, without a reply first, shows that the turn ended there.
+  // Copilot often carries on after an error, so only the next message, with nothing new from the agent first, shows that the turn ended there.
   if (e.type === "session.error" && !s.answered && !s.interrupted) { s.interrupted = true; s.cut = "error"; }
+  if (e.type === "tool.execution_start" || e.type === "assistant.message") wentOn(s);
   if (e.type === "tool.execution_start") started(s, d.toolCallId, callOf(d.toolName, d.arguments), eventTime);
   if (e.type === "tool.execution_complete") {
     toolDone(s, takeCall(s, d.toolCallId), d.success === false || d.result?.isError === true, d.result?.content, eventTime, d.success === true);
@@ -617,7 +622,7 @@ function claude(s, e, payload, eventTime) {
   // One assistant message can be written as several lines, so another line of the message that ran the command isn't new.
   if (e.toolUseResult?.interrupted) s.cut = "tool";
   if (e.type === "assistant") {
-    if (s.cut && (!text(e.message?.id) || e.message.id !== s.assistant)) s.cut = null;
+    if (s.cut && (!text(e.message?.id) || e.message.id !== s.assistant)) wentOn(s);
     s.assistant = e.message?.id ?? null;
   }
   if (e.message?.stop_reason === "refusal") interrupt(s);
