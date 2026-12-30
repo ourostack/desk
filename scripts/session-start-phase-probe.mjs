@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
-import { spawn, execFileSync } from "node:child_process"
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { spawn, spawnSync } from "node:child_process"
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync, writeSync } from "node:fs"
 import { createHash } from "node:crypto"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -8,6 +8,7 @@ import { setTimeout as wait } from "node:timers/promises"
 
 const source = fileURLToPath(import.meta.url)
 const plugin = fileURLToPath(new URL("../plugins/desk/", import.meta.url))
+const input = '{"session_id":"synthetic-phase-probe","source":"startup"}'
 const phaseFor = (command, args) => {
   if (command === "mkdir") return "state-directory"
   if (command === "cat") return "input-copy"
@@ -32,15 +33,11 @@ async function fixture(command, args) {
   if (command === "sleep") {
     await wait(Number(args[0]) * 1000)
   } else if (command === "cat") {
-    await new Promise((resolve, reject) => {
-      process.stdin.on("error", reject)
-      process.stdout.on("error", reject)
-      process.stdout.on("finish", resolve)
-      process.stdin.pipe(process.stdout)
-    })
+    for await (const chunk of process.stdin) writeSync(1, chunk)
   } else if (command === "node") {
-    const inputBytes = readFileSync(0).length
-    event({ event: "input", phase, inputBytes })
+    const bytes = readFileSync(0)
+    assert.ok(bytes.length <= 256, "synthetic input bound exceeded")
+    event({ event: "input", phase, inputBytes: bytes.length, inputHex: bytes.toString("hex"), inputMatches: bytes.equals(Buffer.from(input)) })
     await wait(Number(process.env.PROBE_NODE_WAIT))
     process.stdout.write(`${JSON.stringify({
       hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "Synthetic startup answer. Call desk_status." },
@@ -62,6 +59,40 @@ function readEvents(file) {
   const lines = readFileSync(file, "utf8").trim().split("\n").filter(Boolean)
   assert.ok(lines.length <= 128, "phase event bound exceeded")
   return lines.map(line => JSON.parse(line))
+}
+
+function processes(pids) {
+  const result = spawnSync("/bin/ps", ["-p", pids.join(","), "-o", "pid=,ppid=,stat="], { encoding: "utf8", timeout: 5000 })
+  if (result.error || ![0, 1].includes(result.status)) {
+    return pids.map(pid => ({ pid, state: "unknown", lookupCode: result.error?.code ?? result.status }))
+  }
+  const found = new Map(result.stdout.trim().split("\n").filter(Boolean).map(line => {
+    const [pid, parentPid, status] = line.trim().split(/\s+/u)
+    return [Number(pid), { pid: Number(pid), parentPid: Number(parentPid), state: status.startsWith("Z") ? "zombie" : "running" }]
+  }))
+  return pids.map(pid => found.get(pid) ?? { pid, state: "absent" })
+}
+
+function stopOwnedShell(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return "already-exited"
+  const [identity] = processes([child.pid])
+  if (identity.state === "absent" || identity.state === "zombie") return "already-exited"
+  if (identity.state === "unknown") return "lookup-failed"
+  if (identity.parentPid !== process.pid) return "identity-mismatch"
+  return child.kill("SIGTERM") ? "terminated-owned-shell" : "exit-raced-termination"
+}
+
+async function checkExitedShell() {
+  const child = spawn(process.execPath, ["-e", 'require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 250)"], { stdio: ["ignore", 1, 2] }).unref()'], { stdio: ["ignore", "pipe", "pipe"], timeout: 2000 })
+  const closed = new Promise((resolve, reject) => {
+    child.once("error", reject)
+    child.once("close", resolve)
+  })
+  await new Promise(resolve => child.once("exit", resolve))
+  const outcome = stopOwnedShell(child)
+  assert.equal(await closed, 0)
+  assert.equal(outcome, "already-exited", "watchdog must not look up or stop an exited shell with inherited pipes")
+  return { pid: child.pid, deadlineMs: 2000, outcome, closeObserved: true }
 }
 
 function inventory(root) {
@@ -127,13 +158,11 @@ async function measure(root, shell, phase, delayMs) {
       resolve()
     })
   })
-  child.stdin.write('{"session_id":"synthetic-phase-probe","source":"startup"}')
+  child.stdin.write(input)
   if (!openInput) child.stdin.end()
   const deadline = setTimeout(() => {
     child.stdin.end()
-    // Verify the exact owned shell still belongs to this process before stopping it.
-    const parent = execFileSync("/bin/ps", ["-p", String(child.pid), "-o", "ppid="], { encoding: "utf8" }).trim()
-    if (parent === String(process.pid)) child.kill("SIGTERM")
+    row.watchdog = stopOwnedShell(child)
   }, row.shellDeadlineMs)
   try {
     await closed
@@ -144,17 +173,24 @@ async function measure(root, shell, phase, delayMs) {
   let events
   while (true) {
     events = readEvents(eventsFile)
-    const active = events.filter(item => item.event === "start" && !events.some(end => end.event === "end" && end.pid === item.pid))
+    const started = events.filter(item => item.event === "start").map(item => item.pid)
+    const states = processes(started)
+    const active = states.filter(item => item.state === "running" || item.state === "unknown")
     if (active.length === 0 || elapsed() >= 50_000) {
+      row.processExitObservations = states
       row.cleanupPendingPids = active.map(item => item.pid)
+      row.exitedWithoutEndMarkerPids = states.filter(item => item.state !== "running" && !events.some(end => end.event === "end" && end.pid === item.pid)).map(item => item.pid)
       break
     }
-    await wait(100)
+    await wait(1000)
   }
   const context = row.stdoutBytes <= 8192 && stdout ? JSON.parse(stdout).hookSpecificOutput.additionalContext : ""
   row.answer = context.startsWith("Synthetic startup") ? "stand-in" : context.includes("Call desk_status") ? "shell-fallback" : "missing"
   row.sharedComputerGuidance = context.includes("Other agents may be working on this computer.")
   row.overBudget = row.closeMs >= row.hostLimitMs
+  row.nodeInputMatches = events.find(item => item.event === "input")?.inputMatches ?? null
+  row.usableAnswer = row.answer === "shell-fallback" ? row.sharedComputerGuidance : row.answer === "stand-in" && row.nodeInputMatches === true
+  row.verdict = !row.usableAnswer || row.nodeInputMatches !== true ? "input-or-answer-lost" : row.overBudget ? "over-budget" : "handoff-observed"
   row.events = events
   row.resources = inventory(dir)
   return row
@@ -180,6 +216,8 @@ async function main() {
   }
   const save = () => writeFileSync(output, `${JSON.stringify(report, null, 2)}\n`)
   save()
+  report.watchdogControl = await checkExitedShell()
+  save()
   for (const shell of ["sh", "bash"]) {
     for (const phase of ["state-directory", "answer-file", "input-copy", "input-timer", "handoff-timer"]) {
       for (const delayMs of [0, phase === "handoff-timer" ? 14_000 : 22_000]) {
@@ -188,9 +226,14 @@ async function main() {
           report.cases.push(row)
           assert.equal(row.code, 0, "hook shell must exit successfully")
           assert.equal(row.cleanupPendingPids.length, 0, "fixture processes must finish")
+          assert.equal(row.exitedWithoutEndMarkerPids.length, 0, "fixture must record completion before exit")
           assert.notEqual(row.answer, "missing", "the host must receive guidance")
           assert.ok(row.events.some(item => item.event === "start" && item.phase === phase), "the selected phase must run")
-          if (delayMs === 0) assert.equal(row.overBudget, false, "undelayed control exceeded the host limit")
+          if (delayMs === 0) {
+            assert.equal(row.overBudget, false, "undelayed control exceeded the host limit")
+            assert.equal(row.nodeInputMatches, true, "undelayed control lost the synthetic event")
+            assert.equal(row.usableAnswer, true, "undelayed control lost its usable answer")
+          }
           if (row.answer === "shell-fallback") assert.equal(row.sharedComputerGuidance, true, "fallback lost shared-computer guidance")
         } catch (error) {
           report.failures.push({ shell, phase, delayMs, message: error.message })

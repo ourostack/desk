@@ -29,10 +29,25 @@ jobs:
         run: node scripts/session-start-phase-probe.mjs "$PHASE_OUTPUT"
       - name: Keep bounded phase evidence
         if: always()
+        id: evidence
+        continue-on-error: true
         timeout-minutes: 2
         uses: actions/upload-artifact@v4
         with:
           name: startup-phases-${{ matrix.os }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/resume-quiet-drain-claims-1a106f3d-step-3989-attempt-3-${{ github.run_id }}-${{ github.run_attempt }}/startup-phases.json
+          path: |
+            ${{ runner.temp }}/resume-quiet-drain-claims-1a106f3d-step-3989-attempt-3-${{ github.run_id }}-${{ github.run_attempt }}/startup-phases.json
+            ${{ runner.temp }}/resume-quiet-drain-claims-1a106f3d-step-3989-attempt-3-${{ github.run_id }}-${{ github.run_attempt }}/**/events.jsonl
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retry phase evidence upload
+        if: always() && steps.evidence.outcome == 'failure'
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-phases-${{ matrix.os }}-attempt-${{ github.run_attempt }}-retry
+          path: |
+            ${{ runner.temp }}/resume-quiet-drain-claims-1a106f3d-step-3989-attempt-3-${{ github.run_id }}-${{ github.run_attempt }}/startup-phases.json
+            ${{ runner.temp }}/resume-quiet-drain-claims-1a106f3d-step-3989-attempt-3-${{ github.run_id }}-${{ github.run_attempt }}/**/events.jsonl
           if-no-files-found: error
           retention-days: 7
