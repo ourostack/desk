@@ -949,8 +949,9 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   const conflicts = [...Object.keys(files), ROSTER].filter((rel) => present(top, rel)).sort()
   if (conflicts.length > 0) return refuse(`Move ${conflicts.join(", ")} out of the way and run start again: it already exists, and starting a crew never overwrites a file`)
   const wanted = () => [rootName(top, "AGENTS.md") ?? "AGENTS.md", ROSTER, ...Object.keys(files)]
-  const previewProblem = apply ? null : previewIgnoredProblem(git, hasOrigin, wanted())
-  if (previewProblem !== null) return refuse(previewProblem)
+  // An apply with an origin checks after its fetch, which may bring newer ignore rules.
+  const early = apply && hasOrigin ? null : previewIgnoredProblem(git, hasOrigin, wanted())
+  if (early !== null) return refuse(early)
 
   // Where the team's plugin is: the tooling repository must hold what is declared; a monorepo's plugin must be there.
   let plugin = parsed.tooling
@@ -1010,7 +1011,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     if (checkout.refused) return refuse(checkout.refused)
     // Brought up to date, the clone may show the workspace is already on GitHub (a start whose answer was lost).
     if (committedCrew(top, git) !== null) return alreadyCrew(action, top)
-    const ignored = ignoredProblem(git, wanted())
+    const ignored = hasOrigin ? ignoredProblem(git, wanted()) : null
     if (ignored !== null) return refuse(ignored)
     if (checkout.mode === "local" || checkout.mode === "first") {
       // No pull request is possible: commit here, and push to an empty repository. A failure takes the commit back.
