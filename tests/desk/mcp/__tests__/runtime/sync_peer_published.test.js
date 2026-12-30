@@ -41,7 +41,10 @@ async function world({ crew = false, squashed = false } = {}) {
     git(elsewhere, ["pull", "-q", "--ff-only"])
   }
   if (squashed) {
-    for (const text of ["draft", "reviewed"]) await commit(desk, "tasks/earlier.md", `${text}\n`, `earlier ${text}`)
+    for (const text of ["draft", "reviewed"]) {
+      await commit(desk, "tasks/earlier.md", `${text}\n`, `earlier ${text}`)
+      recordToolCommit(desk, process.env, git(desk, ["rev-parse", "HEAD"]).trim())
+    }
     const head = git(desk, ["rev-parse", "HEAD"]).trim()
     git(elsewhere, ["fetch", "-q", desk, "main"])
     git(elsewhere, ["merge", "-q", "--squash", "FETCH_HEAD"])
@@ -85,13 +88,13 @@ exec '${real}' "$@"
   const startFirst = async (t) => {
     // Piped output keeps the worker in this process. With no output it hands itself to a shell that waits its turn (push-order.js).
     const child = spawn(process.execPath, args, { env: env("first"), detached: true, stdio: ["ignore", "pipe", "pipe"] })
-    child.stdout.resume()
-    child.stderr.resume()
+    let said = ""
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { said += chunk })
     const exited = new Promise((resolve) => child.on("exit", resolve))
     // The held step ends on its own if the test never opens the gate.
     t.after(() => writeFileSync(go, ""))
     for (let waited = 0; !existsSync(held); waited += 1) {
-      assert.ok(waited < 1200 && child.exitCode === null, "the first worker reaches its third replay step")
+      assert.ok(waited < 1200 && child.exitCode === null, `the first worker reaches its third replay step: ${said}`)
       await sleep(50)
     }
     return { child, exited, release: () => { writeFileSync(go, ""); return exited } }
@@ -146,7 +149,7 @@ echo . >> '${dir}/peer-received'
 [ "$(wc -l < '${dir}/peer-received')" -le ${accepted} ]
 `, { mode: 0o755 })
   }
-  return { ...shared, run, runRefusedPeer, startFirst, counts, mark, unpublished, exactlyOnce, nextRunIsQuiet, refusePeerAfter, publishSome }
+  return { ...shared, pending, run, runRefusedPeer, startFirst, counts, mark, unpublished, exactlyOnce, nextRunIsQuiet, refusePeerAfter, publishSome }
 }
 
 const report = (t, w) => {
@@ -179,7 +182,6 @@ for (const [name, kind] of KINDS) {
     w.mark()
     const status = await first.release()
     report(t, w)
-    t.diagnostic(`first exited ${status}`)
     assert.equal(status, 0)
     const { after } = w.counts("first")
     assert.ok(after.steps >= SAVES - HELD_STEP && after.pushes > 0, JSON.stringify(after))
@@ -200,9 +202,16 @@ for (const [name, kind] of KINDS) {
     w.mark()
     const status = await first.release()
     report(t, w)
-    assert.equal(status, 0)
     const { after } = w.counts("first")
     assert.ok(after.steps >= SAVES - 16 && after.pushes > 0, JSON.stringify(after))
+    if (kind.crew && !kind.squashed) {
+      // With no receipt for an earlier publication, a crew desk asks for a review rather than guess which saves landed. It keeps them all.
+      assert.equal(status, 1)
+      assert.deepEqual(w.unpublished(), subjects.slice(16))
+      assert.equal(git(w.desk, ["rev-parse", "HEAD"]).trim(), w.pending)
+      return
+    }
+    assert.equal(status, 0)
     w.exactlyOnce()
     w.nextRunIsQuiet()
   })
