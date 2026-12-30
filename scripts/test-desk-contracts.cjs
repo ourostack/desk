@@ -887,6 +887,7 @@ contract("evidence-discipline owns the citation procedure and the estimate rule"
     /"Unverified" is never a resting state:[^\n]+only for a check that is already running[^\n]+say when the answer lands/u,
     /A check that has not started is not running/u,
     /Don't present guesses as findings[^\n]+accessible primary check first[^\n]+report the actual blocker/u,
+    /A repair still running does not show what it leaves unfixed[^\n]+Read its completed result before adding checking machinery for an alleged residual gap[^\n]+regression tests, required checks and independently justified harm mitigation need not wait/u,
     /Inference stays allowed[^\n]+facts you have cited[^\n]+not a stand-in for an accessible primary check/u,
     /own actions[\s\S]+link to the artifact[\s\S]+before it has happened/iu,
     /estimate cites the historical data behind it or carries no number/iu,
