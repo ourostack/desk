@@ -44,9 +44,9 @@ quiet() {
   exit 1
 }
 
-# check <version>: exit 75 says the desks people use had all the room, which proves nothing either way, so it asks again.
+# check <save-check.mjs> <version>: exit 75 says the desks people use had all the room, which proves nothing either way, so it asks again.
 check() {
-  until node hosted/infra/save-check.mjs --real --version "$1"; do
+  until node "$1" --real --version "$2"; do
     checked=$?
     [ $checked = 75 ] || return $checked
     sleep 60
@@ -87,8 +87,10 @@ put_back() {
     return
   fi
   for _ in $(seq 60); do [ "$(live https://desk.ouro.bot/)" = "$before" ] && break; sleep 5; done
-  # This also replaces the containers that started on the bad version. A slow machine must not make a working version look down.
-  if DESK_CHECK_CALL_MS=180000 check "$before"; then
+  # The restored version's own check also replaces the containers that started on the bad one. A slow machine must not make a working version
+  # look down, so it gets 3 minutes a call; a version from before that setting is checked with this commit's check.
+  git show "$before:hosted/infra/save-check.mjs" > "$build/save-check.mjs" && grep -q DESK_CHECK_CALL_MS "$build/save-check.mjs" || cp hosted/infra/save-check.mjs "$build/"
+  if DESK_CHECK_CALL_MS=180000 check "$build/save-check.mjs" "$before"; then
     echo "rolled-back: $version did not pass, so desk.ouro.bot runs $before again, which can save" >&2
   elif [ "$checked" = 78 ]; then
     echo "rolled-back-unchecked: $version did not pass, and desk.ouro.bot runs $before again, but whether that can save is not known: see UNREAD above" >&2
@@ -128,7 +130,7 @@ before=$(live https://desk.ouro.bot/)
 shipping=1
 ship "$config/wrangler.hooks.jsonc" https://hooks.ouro.bot/healthz
 ship "$config/wrangler.jsonc" https://desk.ouro.bot/ https://crew.ouro.bot/
-check "$version" || exit 1
+check hosted/infra/save-check.mjs "$version" || exit 1
 shipping=
 # The version is live and checked, so a record GitHub refuses doesn't fail the deploy.
 bash hosted/infra/record-live.sh hosted-desk "Hosted Desk" "$version" || echo "not-recorded: run hosted/infra/record-live.sh hosted-desk 'Hosted Desk' $version" >&2

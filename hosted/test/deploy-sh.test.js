@@ -32,7 +32,7 @@ runs=$(cat "$STATE/$worker"); case "$url" in *crew*) [ "$FAIL" = address ] && ru
 printf 'x-desk-version: %s\\r\\n' "$runs"`,
   node: `case "$*" in
   *src/main.js*) echo > "$STATE/started";;
-  *save-check.mjs*"--version old"*) echo "checked old" >> "$STATE/log"; case "$FAIL" in both) exit 1;; silent) exit 78;; esac;;
+  *save-check.mjs*"--version old"*) echo "checked old, $DESK_CHECK_CALL_MS ms a call" >> "$STATE/log"; case "$FAIL" in both) exit 1;; silent) exit 78;; esac;;
   *connected.mjs*) echo asked >> "$STATE/log"; case "$FAIL" in connected) exit 75;; leaves) [ "$(grep -c asked "$STATE/log")" -ge 3 ] || exit 75;; esac;;
   *save-check.mjs*) echo "checked new" >> "$STATE/log"; case "$FAIL" in check|both|stuck) exit 1;; silent) exit 78;; busy) [ "$(grep -c "checked new" "$STATE/log")" = 3 ] || exit 75;; esac;;
 esac`,
@@ -70,12 +70,12 @@ test("a check that finds no room is asked again, and proves nothing until it ans
 for (const [fail, says, log] of [
   ["gateway", "gateway-did-not-start", []],
   ["upload hooks", "nothing-went-live", []],
-  ["upload desk", "rolled-back:", ["restored hooks", "checked old"]],
-  ["deploy desk", "rolled-back:", ["restored hooks", "checked old"]],
-  ["address", "rolled-back:", ["restored desk", "restored hooks", "checked old"]],
-  ["check", "rolled-back:", ["checked new", "restored desk", "restored hooks", "checked old"]],
-  ["silent", "rolled-back-unchecked:", ["checked new", "restored desk", "restored hooks", "checked old"]],
-  ["both", "rolled-back-and-down:", ["checked new", "restored desk", "restored hooks", "checked old"]],
+  ["upload desk", "rolled-back:", ["restored hooks", "checked old, 180000 ms a call"]],
+  ["deploy desk", "rolled-back:", ["restored hooks", "checked old, 180000 ms a call"]],
+  ["address", "rolled-back:", ["restored desk", "restored hooks", "checked old, 180000 ms a call"]],
+  ["check", "rolled-back:", ["checked new", "restored desk", "restored hooks", "checked old, 180000 ms a call"]],
+  ["silent", "rolled-back-unchecked:", ["checked new", "restored desk", "restored hooks", "checked old, 180000 ms a call"]],
+  ["both", "rolled-back-and-down:", ["checked new", "restored desk", "restored hooks", "checked old, 180000 ms a call"]],
 ]) {
   test(`when it fails at "${fail}", both Workers run what they ran before`, (t) => {
     const result = deploy(t, fail);

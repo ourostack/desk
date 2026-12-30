@@ -26,8 +26,10 @@ const VERSIONED = ["https://desk.ouro.bot/", "https://hooks.ouro.bot/healthz"];
 // MCP clients give up on a call after 60 seconds. deploy.sh allows a version it put back more, since it only asks whether that one still saves.
 const CALL_MS = Number(process.env.DESK_CHECK_CALL_MS ?? 60_000);
 const GITHUB_SILENT_MS = Number(process.env.DESK_CHECK_GITHUB_SILENT_MS ?? 15 * 60_000);
-// Claude gives up on Connect after about 12 seconds, and opens this many connections at once when several chats use Desk.
-const CONNECT_MS = 10_000;
+// Claude gives up on Connect after about 12 seconds, unless more was allowed above, and opens this many connections at once when several chats use Desk.
+const CONNECT_MS = process.env.DESK_CHECK_CALL_MS ? CALL_MS : 10_000;
+// connected.mjs knows the check's own calls by this name.
+const AGENT = "hosted-desk-check";
 const CONNECTIONS = 8;
 // What several chats ask at the same moment. The search of the archive waits for the whole desk to be indexed, and must not hold up the others.
 const CARD_INPUT = { track: "checks", slug: "save-check" };
@@ -53,7 +55,7 @@ async function github(path, body) {
       token ??= (await run("gh", ["auth", "token"], { timeout: 180_000 })).stdout.trim();
       const answer = await fetch(`https://api.github.com/${path}`, {
         ...(body && { method: "PUT", body: JSON.stringify(body) }),
-        headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "hosted-desk-check" },
+        headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": AGENT },
         signal: AbortSignal.timeout(30_000),
       });
       const text = await answer.text();
@@ -73,7 +75,7 @@ const step = (name, work) => work.catch((error) => {
   throw Object.assign(new Error(`${name}: ${error.message}`), { busy: error.busy, silent: error.silent });
 });
 async function ask(url, options) {
-  const answer = await fetch(url, options);
+  const answer = await fetch(url, { ...options, headers: { "user-agent": AGENT, ...options.headers } });
   if (answer.headers.get("x-desk-error-code") === "busy") throw Object.assign(new Error("the desks people use need the room"), { busy: true });
   return answer;
 }

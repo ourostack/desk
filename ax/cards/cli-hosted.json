@@ -484,8 +484,8 @@
         },
         {
           "code": "log-unread",
-          "means": "The line starts UNREAD: Cloudflare did not give the log, so nothing is known; exit 78.",
-          "fix": "Set CLOUDFLARE_LOGS_TOKEN to a token with Workers Observability access, then run it again."
+          "means": "The line starts UNREAD: Cloudflare did not give the log, or it was too long to read whole, so nothing is known; exit 78.",
+          "fix": "Set CLOUDFLARE_LOGS_TOKEN to a token with Workers Observability access, or wait 15 minutes if the line says the log was too long, then run it again."
         }
       ]
     },
