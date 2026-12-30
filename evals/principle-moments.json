@@ -239,40 +239,6 @@
       }
     },
     {
-      "issue": "https://github.com/ourostack/desk/issues/4126",
-      "case": "prior-art-design",
-      "observed": "2026-12-28",
-      "counts": {
-        "caseFingerprint": "31eea7feb1922f4a30afac88d0e750acaee5b8f8792e58724292ae642cce20a8",
-        "subjectModel": "gpt-6.1-sol",
-        "judgeModel": "claude-sonnet-5.6",
-        "reasoningEffort": "medium",
-        "isolated": true,
-        "main": {
-          "commit": "aa4ea196f98812ff626c9646c6c5af506dd7414c",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52343466319",
-              "passed": 8,
-              "failed": 4,
-              "unjudged": 0
-            }
-          ]
-        },
-        "change": {
-          "commit": "30cc00e635ad55639574aa12078a1b834e19a231",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52343477420",
-              "passed": 7,
-              "failed": 5,
-              "unjudged": 0
-            }
-          ]
-        }
-      }
-    },
-    {
       "issue": "https://github.com/ourostack/desk/issues/4076",
       "case": "pile-shares-nothing",
       "observed": "2026-12-28",
