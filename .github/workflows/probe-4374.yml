@@ -25,14 +25,20 @@ jobs:
           git show origin/main:scripts/test-skill-evals.cjs > scripts/test-skill-evals.cjs
           if node --test --test-name-pattern "real harness" tests/desk/mcp/__tests__/scripts/skill_eval_scratch_cleanup.test.js; then echo "old script passed"; exit 1; fi
   harness:
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [branch, main]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
-        with: { node-version: 24 }
+        with: { node-version: 22 }
       - run: npm ci --prefix plugins/desk/mcp --ignore-scripts
+      - if: matrix.script == 'main'
+        run: git show origin/main:scripts/test-skill-evals.cjs > scripts/test-skill-evals.cjs
       - run: node scripts/test-skill-evals.cjs
       - name: Nothing left
         if: always()
