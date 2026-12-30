@@ -144,6 +144,84 @@ for (const kind of ["task", "track"]) {
     assert.match(await fs.readFile(f.kept, "utf8"), /other work during move/u)
   })
 
+  test(`${kind} rename keeps an edit made to the linked card while the folder moves, and leaves it uncommitted`, async () => {
+    const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+    let injected = false
+    const spawnGit = (cmd, args, options) => {
+      const result = spawnSync(cmd, args, options)
+      if (!injected && args.includes("mv") && result.status === 0) {
+        appendFileSync(f.kept, "\nother work during move\n")
+        injected = true
+      }
+      return result
+    }
+    const result = await run(f.root, {}, spawnGit)
+    assert.equal(injected, true)
+    assert.equal(result.commit?.status, "failed")
+    assert.equal(result.commit.route_around.held, true)
+    const text = await fs.readFile(f.kept, "utf8")
+    assert.match(text, /other work during move/u)
+    assert.match(text, kind === "task" ? /^slug: work$/mu : /^track: v$/mu)
+    const committed = spawnSync("git", ["show", "HEAD:shared.md"], { cwd: f.root, encoding: "utf8" })
+    assert.doesNotMatch(committed.stdout, /other work during move/u)
+  })
+
+  test(`${kind} rename does not commit a linked card somebody stages just before the commit`, async () => {
+    const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+    let injected = false
+    const spawnGit = (cmd, args, options) => {
+      // The first look at the whole move in the index: Desk has staged the card and let go of Git's lock.
+      if (!injected && args.includes("ls-files") && args.includes("-s") && args.includes("shared.md") && args.length > args.indexOf("--") + 2) {
+        const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: f.root, input: "other staged work\n", encoding: "utf8" })
+        const staged = spawnSync("git", ["update-index", "--cacheinfo", `100644,${blob.stdout.trim()},shared.md`], { cwd: f.root, encoding: "utf8" })
+        assert.equal(staged.status, 0, staged.stderr)
+        injected = true
+      }
+      return spawnSync(cmd, args, options)
+    }
+    const result = await run(f.root, {}, spawnGit)
+    assert.equal(injected, true)
+    assert.equal(result.commit?.status, "failed")
+    assert.match(result.commit.reason, /linked card changed/u)
+    assert.equal(spawnSync("git", ["show", ":shared.md"], { cwd: f.root, encoding: "utf8" }).stdout, "other staged work\n")
+    assert.notEqual(spawnSync("git", ["show", "HEAD:shared.md"], { cwd: f.root, encoding: "utf8" }).stdout, "other staged work\n")
+  })
+
+  for (const [what, fails] of [
+    ["find its index", (args) => args.includes("--git-path") && args.includes("index")],
+    ["stage the linked card", (args) => args.includes("add") && args.includes("shared.md")],
+  ]) {
+    test(`${kind} rename says what to do when Git can't ${what}`, async () => {
+      const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+      const spawnGit = (cmd, args, options) => fails(args) ? { status: 128, stdout: "", stderr: "fatal: no" } : spawnSync(cmd, args, options)
+      const result = await run(f.root, {}, spawnGit)
+      assert.equal(result.commit?.status, "failed")
+      assert.equal(result.commit.route_around.held, true)
+      assert.equal(await exists(path.join(f.root, ".git", "index.lock")), false)
+      assert.deepEqual((await fs.readdir(path.join(f.root, ".git"))).filter((name) => name.startsWith("index.")), [])
+    })
+  }
+
+  test(`${kind} rename in a worktree publishes the linked card with the move`, async () => {
+    const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+    const git = (...args) => {
+      const result = spawnSync("git", args, { cwd: f.root, encoding: "utf8" })
+      assert.equal(result.status, 0, result.stderr)
+      return result.stdout
+    }
+    const origin = path.join(await mkTempDeskRoot(), "origin.git")
+    git("init", "-q", "--bare", "-b", "main", origin)
+    git("branch", "-M", "main")
+    git("remote", "add", "origin", origin)
+    git("push", "-q", "-u", "origin", "main")
+    git("remote", "set-head", "origin", "main")
+    git("switch", "-q", "-c", "feature")
+    const result = await run(f.root)
+    assert.equal(result.commit, undefined)
+    git("fetch", "-q", "origin")
+    assert.equal(git("show", "origin/main:shared.md"), await fs.readFile(f.kept, "utf8"))
+  })
+
   test(`${kind} rename preserves a different linked-card version staged during the move`, async () => {
     const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
     let injected = false
@@ -167,6 +245,16 @@ for (const kind of ["task", "track"]) {
     assert.notEqual(committed.stdout, staged.stdout)
   })
 }
+
+test("task rename commits a linked card that has no frontmatter yet", async () => {
+  const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+  await fs.writeFile(f.kept, "only a body\n")
+  commitAll(f.root)
+  const result = await moveTaskWith(task_update, { deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, schedulePush: () => {} })
+  assert.equal(result.commit, undefined)
+  assert.equal(gitStatus(f.root), "")
+  assert.match(spawnSync("git", ["show", "HEAD:shared.md"], { cwd: f.root, encoding: "utf8" }).stdout, /^slug: work$[^]*only a body/mu)
+})
 
 test("task rename commits a linked target inside the moved folder", async () => {
   const f = await linkedCard({ git: true, kept: "t/job/card.md", link: () => "card.md" })

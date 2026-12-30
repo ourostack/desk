@@ -350,19 +350,21 @@ async function linkedCardForMove({ file, root, tool, moved, destination, spawnGi
   }
   const realMoved = await fs.realpath(moved)
   const after = inside(realMoved, target) ? path.join(await prospectiveArchiveDir(destination), path.relative(realMoved, target)) : target
-  if (!inside(realRoot, after) || !usablePath(relPath(realRoot, after))) throw unusable()
   return { target: after, file: path.join(root, path.relative(realRoot, after)), text, entry: entries[0] }
 }
 
-async function patchLinkedCard(file, linked, fields, tool) {
-  if (linked === null) return patchMarkdownFrontmatter(file, fields)
-  const fail = () => Object.assign(new Error(`${tool}: Leave the files as they are and inspect Git status before saving: the move happened but was not committed because the linked card changed during the move.`), { code: "move_linked_card_changed" })
-  if (await fs.realpath(file) !== linked.target || await readCardTextForUpdate(file) !== linked.text) throw fail()
-  const parsed = parseMarkdownText(linked.text, file)
-  const expected = patchFrontmatterFields(linked.text, fields) ?? serializeMarkdown({ ...parsed.data, ...fields }, parsed.content)
+// Works out what the card should say now from the text read before the move, so an edit somebody made since then
+// is kept in the file but never taken for this move's own: staging compares the file with `linked.text`.
+async function patchLinkedCard(file, linked, fields) {
   await patchMarkdownFrontmatter(file, fields)
-  if (await readCardTextForUpdate(file) !== expected) throw fail()
-  linked.text = expected
+  if (linked === null) return
+  const patched = patchFrontmatterFields(linked.text, fields)
+  if (patched !== null) {
+    linked.text = patched
+    return
+  }
+  const { data, content } = parseMarkdownText(linked.text, file)
+  linked.text = serializeMarkdown({ ...data, ...fields }, content)
 }
 
 // ── Git plumbing ─────────────────────────────────────────────────────────
@@ -456,7 +458,7 @@ function stageWrites({ root, files, spawnGit }) {
 function stageLinkedCards({ root, linkedCards, spawnGit }) {
   if (linkedCards.length === 0) return true
   const found = spawnGit("git", ["-C", root, "rev-parse", "--git-path", "index"], { encoding: "utf8", windowsHide: true, timeout: 30_000 })
-  if (found.status !== 0 || !found.stdout.trim()) return false
+  if (found.status !== 0) return false
   const index = path.resolve(root, found.stdout.trim())
   const lock = `${index}.lock`
   const temp = `${index}.desk-${process.pid}-${randomBytes(8).toString("hex")}`
@@ -483,6 +485,7 @@ function stageLinkedCards({ root, linkedCards, spawnGit }) {
         { input: linked.text, encoding: "utf8", windowsHide: true, timeout: 30_000 })
       const entry = entries?.find((item) => item.path === rel)
       if (hash.status !== 0 || !entry || entry.stage !== "0" || entry.sha !== hash.stdout.trim()) return false
+      linked.staged = entry.sha
     }
     ftruncateSync(fd, 0)
     writeFileSync(fd, readFileSync(temp))
@@ -512,7 +515,7 @@ function stageLinkedCards({ root, linkedCards, spawnGit }) {
  * `track.md` tables). A non-Git desk has no publication result. A failure
  * carries `commit`; only a successful Git write reports `published`.
  */
-function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot, unarchive, cardBase, linkedCards = [] }) {
+function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot, unarchive, cardBase, linkedCards }) {
   if (!isGitRepository(root, spawnGit)) return {}
   const folders = movedDirs.map((p) => relPath(root, p))
   const relPaths = [...new Set([...folders, ...writtenFiles.map((p) => relPath(root, p))])]
@@ -523,22 +526,16 @@ function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot
   }
   const target = defaultBranchForPublication(root, spawnGit)
   const entries = target === null || linkedCards.length > 0 ? indexEntries(root, relPaths, spawnGit) : null
+  let expectedEntries
   if (linkedCards.length > 0) {
-    const prefix = repositoryPrefix(root, spawnGit)
-    for (const linked of linkedCards) {
-      const rel = relPath(root, linked.file)
-      const hash = spawnGit("git", ["-C", root, "hash-object", `--path=${rel}`, "--stdin"],
-        { input: linked.text, encoding: "utf8", windowsHide: true, timeout: 30_000 })
-      const entry = entries?.find((item) => item.path === rel)
-      if (prefix === null || hash.status !== 0 || !entry || entry.stage !== "0" || entry.sha !== hash.stdout.trim()) {
-        return notCommitted("The linked card changed while the move was being saved")
-      }
+    if (linkedCards.some(({ file, staged }) => entries?.find((item) => item.path === relPath(root, file))?.sha !== staged)) {
+      return notCommitted("The linked card changed while the move was being saved")
     }
+    const prefix = repositoryPrefix(root, spawnGit)
+    expectedEntries = entries.map((entry) => `${entry.mode} ${entry.sha}\t${prefix}${entry.path}`).sort()
   }
   // A checkout on another branch (a worktree) publishes to the remote's default branch, as every other card write does; a commit on the worktree's own branch is never published (#1843).
   if (target !== null) {
-    const prefix = linkedCards.length > 0 ? repositoryPrefix(root, spawnGit) : null
-    const expectedEntries = prefix === null || entries === null ? undefined : entries.map((entry) => `${entry.mode} ${entry.sha}\t${prefix}${entry.path}`).sort()
     const published = publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit,
       requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase, expectedEntries })
     if (!published.ok) return { commit: commitFailure({ root, paths: relPaths, message, committed: published, deskRoot }) }
@@ -1158,7 +1155,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     lane?.moveCapture(srcFile, destFile, () => mergedText, source)
     lane?.moveCapture(path.join(srcDir, "log.md"), path.join(destDir, "log.md"))
     await fs.writeFile(destFile, mergedText, "utf8")
-  } else await patchLinkedCard(destFile, linked, patchFields, "task_update")
+  } else await patchLinkedCard(destFile, linked, patchFields)
 
   const updatedFiles = [relPath(deskRoot, destFile)]
   const touched = new Set([destFile])
@@ -1363,7 +1360,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     // Patch only `track:`/`updated:` in place: every other byte of each
     // card — quoting, date formats, block scalars, key order — survives.
     const linked = linkedCards.get(path.relative(destDir, file)) ?? (linkedTargets.size ? linkedTargets.get(await fs.realpath(file)) : null) ?? null
-    await patchLinkedCard(file, linked, { track: to, updated: nowIso() }, "track_update")
+    await patchLinkedCard(file, linked, { track: to, updated: nowIso() })
     updatedFiles.push(relPath(deskRoot, file))
   }
   const writtenFiles = [...taskFiles, ...[...linkedTargets.values()].map(({ file }) => file)]
