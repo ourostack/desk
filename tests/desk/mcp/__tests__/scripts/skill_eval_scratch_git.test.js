@@ -209,7 +209,7 @@ test("isolated kept attempts retain only paired hook metadata, even when the sub
   assert.deepEqual(incomplete.pluginCopyIds, result.pluginCopyIds)
 })
 
-test("an isolated kept attempt holds Desk's own boot result or says there is none, and the public log never carries it", { skip: process.platform === "win32" }, async t => {
+test("an isolated kept attempt holds Desk's own boot result or says there is none, and the attempt's log lines never carry it", { skip: process.platform === "win32" }, async t => {
   const { bootPaths, bootKey } = await import("../../../../../plugins/desk/mcp/src/runtime/startup-boot.js")
   const { context, testCase, events, workspace, keep, file, state, sessionId } = await hookFixture(t)
   writeFileSync(file, events.map(line => JSON.stringify(line)).join("\n") + "\n")
@@ -241,7 +241,7 @@ test("an isolated kept attempt holds Desk's own boot result or says there is non
   const attempt = retainAttempt(context, testCase, new Date(), { code: 0, stdout: "", stderr: "" }, workspace, null)
   emitHostedTrace(context, testCase, "attempt 1", attempt, "", null, { hashes: new Set(), names: [], hasRepo: true })
   assert.ok(logged.length > 0)
-  assert.doesNotMatch(logged.join("\n"), /Desk boot|Other work/u, "the public log never carries the boot text")
+  assert.doesNotMatch(logged.join("\n"), /Desk boot|Other work/u, "the attempt's log lines never carry the boot text")
   const holding = readdirSync(path.join(keep, attempt + ".raw")).filter(name => /Other work/u.test(readFileSync(path.join(keep, attempt + ".raw", name), "utf8")))
   assert.deepEqual(holding, ["boot.json"])
   truncateSync(own.text, 256 * 1024 + 1)
@@ -253,6 +253,11 @@ test("an isolated kept attempt holds Desk's own boot result or says there is non
   assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" }, "a link could lead anywhere")
   mkdirSync(path.join(state, "33333333-3333-4333-8333-333333333333"))
   assert.deepEqual(kept(), { status: "unknown", reason: "multiple_state_entries" })
+  renameSync(state, `${state}-before`)
+  mkdirSync(state)
+  assert.deepEqual(kept(), { status: "unknown", reason: "missing" }, "no session to look for")
+  mkdirSync(path.join(state, "not-a-session"))
+  assert.deepEqual(kept(), { status: "unknown", reason: "foreign" })
   isolation.confined.mock.mockImplementation(() => { throw new Error("no walls") })
   const unread = retainAttempt(context, testCase, new Date(), { code: 0, stdout: "", stderr: "" }, workspace, null)
   assert.deepEqual(JSON.parse(readFileSync(path.join(keep, unread + ".raw", "boot.json"), "utf8")), { status: "unknown", reason: "unreadable" }, "a reader that can't run is not a missing boot")
