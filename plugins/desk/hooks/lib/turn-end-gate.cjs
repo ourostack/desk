@@ -471,6 +471,7 @@ function started(s, id, call, at) {
   const seq = call.name === "save_session_automation" || call.name === "get_session_automation" ? nextWakeSeq(s.wake) : 0;
   if (call.kind === "task_focus" || call.kind === "task_create" && call.focus) s.focusSeq++;
   if (call.declaresEnding || call.kind === "task_focus" && call.clear) {
+    s.final = null;
     s.closureSeq = s.focusSeq;
     s.turnEndAttempted = true;
     s.turnEnd = null;

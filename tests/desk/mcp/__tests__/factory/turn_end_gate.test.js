@@ -1405,12 +1405,13 @@ for (const host of ["copilot", "claude"]) {
 
 test("copilot: a completed wait survives normal shutdown, but interrupted declarations do not", () => scratch(async ctx => {
   const turn_end = { kind: "waiting", on: "release installation", expires: future(2), blocks: "consumer acknowledgement" }
-  for (const interruption of [null, "abort", "session.error", "unfinished"]) {
+  for (const interruption of [null, "abort", "session.error", "unfinished", "unfinished-after-commentary"]) {
     const f = await fixture(ctx, "copilot", {
       steps: [["task_focus", { ...FOCUS, turn_end }, { ...focused("done"), turn_end }]],
       reply: "Waiting for installation.",
       edit(lines) {
-        if (interruption === "unfinished") lines.pop()
+        if (interruption === "unfinished-after-commentary") lines.splice(2, 0, lines.pop())
+        else if (interruption === "unfinished") lines.pop()
         else if (interruption) lines.push({ type: interruption, timestamp: END, data: {} })
         lines.push(
           { type: "session.shutdown", timestamp: END, data: {} },
