@@ -439,6 +439,26 @@ test("#4284: undoing a refused update keeps an ignored file that already held th
   assert.equal(readFileSync(join(root, "kept"), "utf8"), "Published")
 })
 
+test("#4284: an ignored file with the line endings Git would write doesn't hold a Crew checkout back", async () => {
+  const { root, peer, env } = await crew()
+  write(peer, ".gitattributes", "*.txt text eol=crlf\n")
+  git(peer, "add", "--", ".gitattributes")
+  save(peer, "note.txt", "Published\n")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  write(root, ".git/info/exclude", "/note.txt\n")
+  write(root, "note.txt", "Mine\r\n")
+  assert.deepEqual(catchUpBehind({ root, env }).paths, ["note.txt"])
+  assert.equal(readFileSync(join(root, "note.txt"), "utf8"), "Mine\r\n")
+  write(root, "note.txt", "Published\r\n")
+  const spawnGit = (cmd, args, opts) => args.includes("update-ref") ? { status: 1, stderr: "branch busy" } : spawnSync(cmd, args, opts)
+  assert.equal(catchUpBehind({ root, env, spawnGit }).state, "behind")
+  assert.equal(readFileSync(join(root, "note.txt"), "utf8"), "Published\r\n", "undoing the update leaves it")
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(readFileSync(join(root, "note.txt"), "utf8"), "Published\r\n")
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
 test("rollback cannot discard a staged card and a later edit on the same card (#3254)", async () => {
   const { root, env } = await crew()
   const head = git(root, "rev-parse", "HEAD")

@@ -1771,12 +1771,13 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
 
 // Only tracked paths being replaced may make way, including through a case alias. A file nobody saved stays: `kept`
 // when it already is the incoming one, `inWay` when it is not.
-function crewObstacles(top, incoming, deleted, run) {
+function crewObstacles(top, incoming, deleted, run, written) {
+  const unsure = []
   const blocked = new Set()
   const kept = new Set()
   const inWay = new Set()
-  const already = (absolute, stat, { mode, sha }) => holdsBlob(absolute, stat, mode, sha) &&
-    (process.platform === "win32" || !stat.isFile() || Boolean(stat.mode & 0o100) === (mode === "100755"))
+  const permitted = (stat, { mode }) => process.platform === "win32" || !stat.isFile() || Boolean(stat.mode & 0o100) === (mode === "100755")
+  const already = (absolute, stat, entry) => holdsBlob(absolute, stat, entry.mode, entry.sha) && permitted(stat, entry)
   for (const [file, entry] of incoming) {
     let name = ""
     for (const part of file.split("/")) {
@@ -1807,13 +1808,21 @@ function crewObstacles(top, incoming, deleted, run) {
           break
         }
       } else if (!deleted.has(old)) {
-        if (old === file && already(absolute, stat, entry)) kept.add(file)
+        // Where the disk takes two spellings for one file, an unsaved one can be the incoming one under another name.
+        const itself = name === file && (old === file || run(["--literal-pathspecs", "ls-files", "--others", "-z", "--", old]).stdout !== "")
+        if (itself && already(absolute, stat, entry)) kept.add(file)
+        else if (itself && entry.mode.startsWith("100") && permitted(stat, entry)) unsure.push({ name: file, old, stat, ...entry })
         else inWay.add(old)
         break
       }
       blocked.add(file)
       break
     }
+  }
+  const holds = written(unsure)
+  for (const found of unsure) {
+    if (holds.has(found)) kept.add(found.name)
+    else inWay.add(found.old)
   }
   return { blocked, kept, inWay: [...inWay].sort() }
 }
@@ -1909,7 +1918,10 @@ function crewCheckout(git, local, ref, recovering) {
         const changes = crewPathChanges(run([...diff, "-R", "--raw", "--no-abbrev", "-z", to, "--"]))
         if (!changes) return false
         const { names, entries, deleted, incoming } = changes
-        const obstacles = crewObstacles(top, incoming, deleted, run)
+        const obstacles = crewObstacles(top, incoming, deleted, run, files => alreadyWritten((args, input) => {
+          const read = git(["-C", top, ...args], CHECKOUT_TIMEOUT_MS, { ...local, GIT_LFS_SKIP_SMUDGE: "0", GIT_INDEX_FILE: proposal }, input, true)
+          return ok(read) ? Buffer.from(read.stdout) : null
+        }, top, to, files))
         if (!obstacles) return false
         checkout.inWay = obstacles.inWay
         if (obstacles.inWay.length) return false
@@ -3498,14 +3510,15 @@ function alreadyWritten(ask, top, target, files) {
 
 // Git counts an ignored file as one it may replace, so `read-tree -u`, `merge` and `reset` write over it, or clear the
 // folder it is in, without a word (#4284). Ask this just before any of them. `lost` names the files Git has no copy of
-// where the move writes, and `same` those that already are what it would write there. Null when Git did not answer.
+// where the move writes, `mode` those of them that differ only in their permission, and `same` the incoming paths that already
+// are on disk what it would write there. Null when Git did not answer.
 function untrackedInWay(git, from, to, env = {}) {
   const ask = (args, input) => {
     const read = git(args, CHECKOUT_TIMEOUT_MS, env, input, true)
     return read.status === 0 && !read.error && !read.signal ? Buffer.from(read.stdout) : null
   }
   const written = ask(["diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--diff-filter=AMT", "-z", from, to])
-  if (!written?.length) return written && { lost: [], same: [] }
+  if (!written?.length) return written && { lost: [], mode: [], same: [] }
   const layout = git(["rev-parse", "--show-toplevel"], CHECKOUT_TIMEOUT_MS, env)
   const top = layout.stdout.trimEnd()
   if (layout.status !== 0 || layout.error || !path.isAbsolute(top)) return null
@@ -3542,6 +3555,7 @@ function untrackedInWay(git, from, to, env = {}) {
       break
     }
   }
+  if (!inWay.length) return { lost: [], mode: [], same: [] }
   const outside = outsideSparse(ask, top, inWay.map(({ incoming }) => incoming), "latin1")
   inWay = inWay.filter(({ incoming }) => !outside.has(incoming))
   // Git cannot be asked about a name that is not UTF-8.
@@ -3562,15 +3576,19 @@ function untrackedInWay(git, from, to, env = {}) {
   const others = list("--others", named)
   const tracked = others && list("--cached", [...new Set(inWay.filter(({ nested }) => nested).map(({ disk }) => disk))])
   if (!tracked) return null
-  const untracked = inWay.filter(({ disk, nested }) => others.has(disk) || (nested && !tracked.has(disk)))
-  const modes = process.platform !== "win32" && ask(["config", "--type=bool", "core.fileMode"])?.toString().trim() !== "false"
-  const candidates = untracked.filter(({ name, disk, last, mode, stat }) => last && name === disk && mode.startsWith("100") && stat.isFile() &&
-    (!modes || Boolean(stat.mode & 0o100) === (mode === "100755")))
-  const holds = alreadyWritten(ask, top, to, candidates)
-  const same = new Set(untracked.filter(found => holds.has(found) || (found.last && found.name === found.disk && found.stat.isSymbolicLink() &&
-    holdsBlob(path.join(top, found.name), found.stat, found.mode, found.sha))).map(({ disk }) => disk))
-  for (const name of [...others, ...untracked.map(({ disk }) => disk)]) if (!same.has(name)) lost.add(name)
-  return { lost: [...lost].sort(), same: [...same].sort() }
+  // macOS can keep a name's accents apart from their letters, and Git lists it with them joined.
+  const spelling = name => process.platform === "darwin" ? name.normalize("NFC") : name
+  const listed = new Set([...others].map(spelling))
+  const untracked = inWay.filter(({ disk, nested }) => listed.has(spelling(disk)) || (nested && !tracked.has(disk)))
+  const modes = untracked.length > 0 && process.platform !== "win32" && ask(["config", "--type=bool", "core.fileMode"])?.toString().trim() !== "false"
+  const files = untracked.filter(({ last, mode, stat }) => last && mode.startsWith("100") && stat.isFile())
+  const holds = alreadyWritten(ask, top, to, files)
+  const wrongMode = files.filter(found => holds.has(found) && modes && Boolean(found.stat.mode & 0o100) !== (found.mode === "100755"))
+  for (const found of wrongMode) holds.delete(found)
+  for (const found of untracked) if (found.last && found.stat.isSymbolicLink() && holdsBlob(path.join(top, found.name), found.stat, found.mode, found.sha)) holds.add(found)
+  const same = new Set([...holds].map(({ disk }) => spelling(disk)))
+  for (const name of [...others, ...untracked.map(({ disk }) => disk)]) if (!same.has(spelling(name))) lost.add(spelling(name))
+  return { lost: [...lost].sort(), mode: wrongMode.map(({ disk }) => spelling(disk)), same: [...holds].map(({ name }) => name).sort(), top }
 }
 
 /** The files at `root` that moving its checkout from `from` to `to` would destroy, ignored ones included; null when Git did not answer. `env` is what the command that moves it adds. */
@@ -3668,8 +3686,9 @@ function oldCopies(git, top, head, target, files) {
 // read-tree names only its first refusal. Look at both sides of the index: a staged
 // edit can differ from HEAD even when the working file has been put back, and a
 // path already staged at the target needs no checkout, even with a newer draft.
-// `held` adds files Git does not list, because they are in another repository.
-function checkoutObstacles(git, head, target, earlier = [], held = []) {
+// `inWay` is what untrackedInWay said about this move.
+function checkoutObstacles(git, head, target, earlier = [], inWay = {}) {
+  const { mode: wrongMode = [], same = [] } = inWay
   const layout = git(["rev-parse", "--show-toplevel"])
   const top = layout.stdout.trimEnd()
   if (layout.status !== 0 || layout.error || !path.isAbsolute(top)) return null
@@ -3684,7 +3703,6 @@ function checkoutObstacles(git, head, target, earlier = [], held = []) {
   const different = cached(target)
   const work = paths(["ls-files", "--modified", "--others", "-z"])
   if (!incoming || !staged || !different || !work) return null
-  for (const file of held) work.add(file)
   const undone = new Set()
   for (const version of earlier) {
     // A revert has no HEAD-to-target diff. If the interrupted move installed
@@ -3715,6 +3733,11 @@ function checkoutObstacles(git, head, target, earlier = [], held = []) {
   const changed = [...touched].filter(file => incomingPaths.has(file))
   const finished = finishedPaths(git, top, changed, incoming)
   if (!finished) return null
+  const ignoredAmong = files => files.length ? paths(["--literal-pathspecs", "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ...files]) : new Set()
+  const ignoredMode = ignoredAmong(wrongMode)
+  if (!ignoredMode) return null
+  // Taking one of these as finished would leave the checkout with a changed permission nobody asked for.
+  for (const file of ignoredMode) finished.delete(file)
   const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
   const resumed = []
   for (const { entries, note } of earlier) {
@@ -3738,7 +3761,7 @@ function checkoutObstacles(git, head, target, earlier = [], held = []) {
   }
   const older = oldCopies(git, top, head, target, changed.filter(file => !finished.has(file) && !staged.has(file)))
   // An ignored file is somebody's own, whatever version it matches.
-  const ignored = older.length ? paths(["--literal-pathspecs", "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ...older.map(([file]) => file)]) : new Set()
+  const ignored = ignoredAmong(older.map(([file]) => file))
   if (!ignored) return null
   for (const [file, entry] of older) {
     if (ignored.has(file)) continue
@@ -3746,7 +3769,7 @@ function checkoutObstacles(git, head, target, earlier = [], held = []) {
     matches.push({ file, ...entry })
     finished.add(file)
   }
-  const drafts = new Set([...touched].filter(file => !finished.has(file)))
+  const drafts = new Set([...touched].filter(file => !finished.has(file) && (staged.has(file) || !same.includes(file))))
   const blocked = new Set()
   // A deletion staged on both sides is absent from incomingPaths. Git still
   // protects untracked files there, including those inside a replacement folder.
@@ -3762,7 +3785,7 @@ function checkoutObstacles(git, head, target, earlier = [], held = []) {
     else if (drafts.has(file)) blocked.add(file)
   }
   const pathsInWay = [...blocked].sort()
-  return { blocked: pathsInWay, matches, staged: pathsInWay.some(file => staged.has(file)), earlier, resumed, top }
+  return { blocked: pathsInWay, matches, staged: pathsInWay.some(file => staged.has(file)), earlier, inWay, resumed, top }
 }
 
 // A skipped save keeps the checkout behind by itself. Name any uncommitted file that would still hold it back once that save
@@ -4021,6 +4044,16 @@ function treeBeforeMove(git, file, snapshot, head, tip) {
   }
 }
 
+// Takes the files in `same` back out of the index, so that undoing the move leaves them alone. Answers with the tree the index then holds.
+function withoutKept(git, onIndex, index, target, { same, top }) {
+  if (!same.length) return target
+  const topGit = (args, ...rest) => git(["-C", top, ...args], ...rest)
+  const tree = buildTreeWithOverrides({ topGit, gitDir: path.dirname(index), baseCommit: target, overrides: same.map(file => ({ path: file, entry: null })) })
+  if (!tree.ok) return null
+  const dropped = onIndex(["-C", top, "update-index", "-z", "--index-info"], undefined, {}, same.map(file => `0 ${"0".repeat(target.length)}\t${file}\0`).join(""))
+  return dropped.status === 0 && !dropped.error && !dropped.signal ? tree.tree : null
+}
+
 // A Git that was killed leaves its own lock beside the index it was writing, and that would refuse every later Git call on it.
 function removeScratchIndex(file) {
   for (const left of [`${file}.lock`, file]) removeWithRetry(left, { force: true })
@@ -4052,7 +4085,7 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
     if (!stillAtHead()) return { state: "behind", reason: "moved" }
     if (obstacles?.blocked.length) {
       if (!clearAbandonedMoves(run, head, new Set(obstacles.blocked))) return refusedCheckout(obstacles)
-      const remaining = checkoutObstacles(run, head, target, obstacles.earlier)
+      const remaining = checkoutObstacles(run, head, target, obstacles.earlier, obstacles.inWay)
       if (!remaining || remaining.blocked.length) return refusedCheckout(remaining ?? obstacles)
       obstacles = remaining
     }
@@ -4199,11 +4232,10 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
   const level = head === target
   if (now === target && ((level && !earlier.length) || alreadyInstalled(git, upstream, target))) return currentCheckout(git, index)
   if (now !== head || !onBranch()) return changed
-  const refused = (run, result, remaining = checkoutObstacles(run, head, target)) => {
+  const refused = (run, result, remaining = checkoutObstacles(run, head, target, [], result)) => {
     if (alreadyInstalled(git, upstream, target)) return { state: "current" }
     if (result.lost?.length && !remaining?.blocked.length) return { state: "behind", reason: "local_changes", paths: result.lost }
     if (remaining?.blocked.length || remaining?.matches.length) return refusedCheckout(remaining)
-    if (result.same?.length) return changed
     // Git refused these files, but never said whether they hold an edit or only what an interrupted move wrote.
     if (!remaining && git.slow) return { state: "behind", reason: "moved" }
     const named = [...result.stderr.matchAll(/^(?:error: )?Entry '(.+)' (?:not uptodate|would be overwritten)/gmu)].map((match) => match[1])
@@ -4257,14 +4289,12 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     }
     const inWay = untrackedInWay(run, base, target, smudge)
     if (!inWay) return settled(changed)
-    // An ordinary move takes an identical file over, and undoing it would delete it. A repair leaves the person's in place.
-    if (ordinary && (inWay.lost.length || inWay.same.length)) return settled({ refusal: { stderr: "", ...inWay } })
-    if (inWay.lost.length) return settled(refused(run, { stderr: "", ...inWay }))
+    if (inWay.lost.length) return settled(ordinary ? { refusal: { stderr: "", ...inWay } } : refused(run, { stderr: "", ...inWay }))
     // Git checks every file before it writes any, so a refusal leaves them all alone. Any other failure, such as a full disk or a
     // folder it cannot write in, can come after some were written.
     const move = run(["read-tree", "-m", "-u", base, target], CHECKOUT_TIMEOUT_MS, smudge)
     if (move.error || move.signal) return ordinary ? uncertain("Git did not confirm the checkout update") : unfinishedRepair()
-    if (move.status !== 0) return settled(ordinary ? { refusal: move } : refused(run, move), !/not uptodate|would be overwritten/u.test(move.stderr))
+    if (move.status !== 0) return settled(ordinary ? { refusal: { ...inWay, ...move } } : refused(run, { ...inWay, ...move }), !/not uptodate|would be overwritten/u.test(move.stderr))
     // An ordinary move keeps Git's usual ordering: the index is visible to
     // other workers before the branch compare-and-swap.
     if (ordinary) {
@@ -4290,10 +4320,12 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     const landed = !ordinary && tip !== head && git(["merge-base", "--is-ancestor", target, tip], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status !== 1
     const rollback = rollbackTree(tip)
     const onIndex = ordinary ? git : run
+    // A file that was already there before the update stays when the update is undone.
+    const before = rollback ? withoutKept(git, onIndex, index, target, inWay) : null
     // An ignored file made since the update can be where a deleted one goes back.
-    const since = rollback ? untrackedInWay(onIndex, target, rollback, smudge)?.lost : null
+    const since = before ? untrackedInWay(onIndex, before, rollback, smudge)?.lost : null
     const back = since?.length === 0 &&
-      onIndex(["read-tree", "-m", "-u", target, rollback], CHECKOUT_TIMEOUT_MS, smudge)
+      onIndex(["read-tree", "-m", "-u", before, rollback], CHECKOUT_TIMEOUT_MS, smudge)
     if (!back || back.status !== 0 || back.error || back.signal) {
       if (ordinary || landed) return uncertain(since?.length ? `The update could not be undone because of ${since.join(", ")}`
         : "Git did not finish restoring the checkout after the branch update")
@@ -4322,7 +4354,7 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
   // Another worker can finish the same move while this one waits for the lock.
   if (first.reason === "moved" && alreadyInstalled(git, upstream, target)) return { state: "current" }
   if (!first.refusal) return first
-  const obstacles = checkoutObstacles(git, head, target, earlier, first.refusal.same)
+  const obstacles = checkoutObstacles(git, head, target, earlier, first.refusal)
   if (!obstacles?.blocked.length && !obstacles?.matches.length) return refused(git, first.refusal, obstacles)
   return attempt(obstacles)
 }
