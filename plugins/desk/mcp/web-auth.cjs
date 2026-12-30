@@ -1059,7 +1059,7 @@ function blankNavigationHint(lastGoto) {
 }
 
 // How to get through a sign-in page with the sign-in the person already has, and where that ends.
-var CHOOSE_ACCOUNT = "Click the way in the person uses here (for work, the work or school account), then the account the page shows as theirs or signed in, and read the page again. That is not a new sign-in: it uses the one they already have, as they would by clicking it themselves. Stop and tell the person this copy is signed out here if a page asks for an email address, a password, a code, an approval on a phone, a passkey, consent or a new account, if you can't tell which account is theirs, or if the same page comes back after one try. Type nothing on it.";
+var CHOOSE_ACCOUNT = "Click the way in the person uses here (for work, the work or school account), then the account the page shows as theirs or signed in, and read the page again. That is not a new sign-in: it uses the one they already have, as they would by clicking it themselves. Stop and tell the person this copy is signed out here if the only way on is to type an email address, or if a page asks for a password, a code, an approval on a phone, a passkey, consent or a new account, if you can't tell which account is theirs, or if the same page comes back after one try. Type nothing on it.";
 
 function signInReport(cookiesLocked, asksForSecret) {
   if (cookiesLocked) {
