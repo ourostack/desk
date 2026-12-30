@@ -526,6 +526,8 @@ function createIdleProxy(options) {
       launchBinding = message.binding;
     } else if (message.op === "starting") {
       g.starting = message.waiting === true;
+      // The timer may be set for the longer time, so set it again.
+      armIdle(options.idleMs);
     } else if (message.op === "stalled") {
       g.stalled = true;
       replaceStalled(g);
