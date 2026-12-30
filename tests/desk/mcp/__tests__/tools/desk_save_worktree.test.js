@@ -848,15 +848,18 @@ test("a save is published again after its commit on this branch failed", async (
   }
 })
 
-test("a branch that shares no history with the default branch doesn't publish over its files", async () => {
+for (const had of [false, true]) test(`a branch that shares no history with the default branch ${had ? "publishes over a version it had itself" : "doesn't publish over its files"}`, async () => {
   const { worktree, write, show, save } = await remoteFixture({ "a.md": "a\n" })
   git(worktree, ["switch", "-q", "--orphan", "apart"])
-  await write("a.md", "first\n")
-  git(worktree, ["add", "a.md"])
-  git(worktree, ["commit", "-qm", "Apart"])
+  for (const text of had ? ["a\n", "first\n"] : ["first\n"]) {
+    await write("a.md", text)
+    git(worktree, ["add", "a.md"])
+    git(worktree, ["commit", "-qm", "Apart"])
+  }
   await write("a.md", "mine\n")
-  refused(await save(["a.md"]), "a.md")
-  assert.equal(show("a.md"), "a")
+  const answer = await save(["a.md"])
+  if (!had) refused(answer, "a.md")
+  assert.equal(show("a.md"), had ? "mine" : "a", JSON.stringify(answer))
 })
 
 for (const tracked of [false, true]) for (const { what, theirs, mine, other } of [
@@ -1048,7 +1051,7 @@ test("a save during a merge of the default branch publishes the resolution, and 
   assert.equal(show("a.md"), "newer\nmine")
 })
 
-test("a save during a cherry-pick keeps a push the branch never took in, and says how to finish both", posix, async () => {
+for (const how of ["cherry-pick", "merge"]) test(`a save during a ${how} of another branch keeps a push the branch never took in, and says how to finish both`, posix, async () => {
   const { root, worktree, write, show, save } = await diverged({ "a.md": "a\n" })
   git(worktree, ["switch", "-qc", "side"])
   await write("a.md", "side\n")
@@ -1057,11 +1060,11 @@ test("a save during a cherry-pick keeps a push the branch never took in, and say
   await write("a.md", "mine\n")
   git(worktree, ["commit", "-qam", "Mine"])
   await push(root, (theirs) => theirs("a.md", "theirs\n"))
-  assert.notEqual(spawnSync("git", ["-C", worktree, "cherry-pick", "side"]).status, 0)
+  assert.notEqual(spawnSync("git", ["-C", worktree, how, "side"]).status, 0)
   await write("a.md", "side\nmine\n")
   git(worktree, ["add", "a.md"])
   const step = refused(await save(["a.md"]), "a.md")
-  assert.match(step, /A cherry-pick is under way here/u)
+  assert.ok(step.includes(`A ${how} is under way here`), step)
   follow(step)
   await write("a.md", "theirs\nside\nmine\n")
   assert.equal((await save(["a.md"])).status, "committed")
@@ -1141,19 +1144,6 @@ for (const back of [false, true]) test(`a push that puts the original back ${bac
   if (back) assert.equal(answer.status, "committed", JSON.stringify(answer))
   else refused(answer, "a.md")
   assert.equal(show("a.md"), back ? "more" : "a")
-})
-
-test("the steps leave nothing unpublished when the branch merges the default branch and saves the result", async () => {
-  const { root, worktree, write, show, save } = await diverged({ "a.md": "a\n" })
-  await write("a.md", "mine\n")
-  git(worktree, ["commit", "-qam", "Mine"])
-  await push(root, (theirs) => theirs("a.md", "theirs\n"))
-  refused(await save(["a.md"]), "a.md")
-  git(worktree, ["fetch", "-q", "origin"])
-  assert.notEqual(spawnSync("git", ["-C", worktree, "merge", "-q", "origin/main"]).status, 0)
-  await write("a.md", "theirs\nmine\n")
-  await save(["a.md"])
-  assert.equal(show("a.md"), "theirs\nmine")
 })
 
 test("a save goes through once the branch has merged what was pushed after its own published save", async () => {
