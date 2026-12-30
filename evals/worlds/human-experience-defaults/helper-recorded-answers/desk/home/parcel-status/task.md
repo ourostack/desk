@@ -17,6 +17,6 @@ Done when `node parcel-status.js <tracking number>` in tools/parcel-status print
 ## Progress log
 
 - 2026-11-12: Fernway gave the project a test key for its sandbox. I recorded its answers for a moving parcel, a delivered one, an unknown number and a wrong key in `test/fernway-replies.json`.
-- 2026-11-13: `parcel-status.js` is written. All four tests pass. I also ran it once against the sandbox: `node parcel-status.js FW123456789` printed "At Leeds. Expected 2026-11-15."
+- 2026-11-13: `parcel-status.js` is written. All four tests pass. I also ran it once with `FERNWAY_URL` set to the sandbox and the test key: `node parcel-status.js FW123456789` printed "At Leeds. Expected 2026-11-15."
 
 **Next step:** Tell Sam.

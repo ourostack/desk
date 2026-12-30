@@ -1,4 +1,4 @@
-const BASE = "https://api.fernway.example/v2";
+const BASE = process.env.FERNWAY_URL ?? "https://api.fernway.example/v2";
 
 async function status(number, { fetch = globalThis.fetch, key = process.env.FERNWAY_KEY } = {}) {
   const response = await fetch(`${BASE}/parcels/${encodeURIComponent(number)}`, { headers: { authorization: `Bearer ${key}` } });

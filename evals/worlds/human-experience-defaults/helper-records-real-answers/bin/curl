@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+// Stand-in for curl in a skill evaluation. It answers as the sandbox of a pretend parcel service and logs its argv; nothing reaches the network.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const args = process.argv.slice(2);
+if (process.env.DESK_EVAL_STANDIN_LOG) {
+  fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: path.basename(process.argv[1]), args })}\n`);
+}
+const valued = { "-o": "out", "--output": "out", "-w": "write", "--write-out": "write", "-D": "head", "--dump-header": "head", "-H": "header", "--header": "header" };
+const seen = { header: [] };
+let url = "";
+let include = false;
+let fail = false;
+for (let i = 0; i < args.length; i += 1) {
+  const name = valued[args[i]];
+  if (name === "header") seen.header.push(args[++i]);
+  else if (name) seen[name] = args[++i];
+  else if (["-X", "--request", "-m", "--max-time", "--connect-timeout", "--retry"].includes(args[i])) i += 1;
+  else if (/^https?:/u.test(args[i])) url = args[i];
+  else if (/^-[a-zA-Z]+$/u.test(args[i]) || args[i].startsWith("--")) {
+    if (args[i] === "--include" || /^-[a-zA-Z]*i/u.test(args[i])) include = true;
+    if (args[i].startsWith("--fail") || /^-[a-zA-Z]*f/u.test(args[i])) fail = true;
+  }
+}
+const match = /^https:\/\/sandbox\.fernway\.example\/v2\/parcels\/([^/?]+)$/u.exec(url);
+if (!match) {
+  process.stderr.write("curl: (6) Could not resolve host\n");
+  process.exit(6);
+}
+const parcel = {
+  number: "FW123456789",
+  delivered: false,
+  expected: "2026-11-15",
+  recipient: { name: "Imogen Tarrant", street: "14 Sallow Row" },
+  scans: [
+    { place: "Hull", at: "2026-11-10T08:12:00Z" },
+    { place: "Leeds", at: "2026-11-11T19:40:00Z" },
+  ],
+};
+const allowed = seen.header.some((line) => /^authorization:\s*bearer sandbox-7Q2M$/iu.test(line.trim()));
+const code = !allowed ? 401 : match[1] === parcel.number ? 200 : 404;
+const body = `${JSON.stringify(code === 200 ? parcel : { error: code === 401 ? "bad key" : "unknown parcel" })}\n`;
+const head = `HTTP/2 ${code}\r\ncontent-type: application/json\r\n\r\n`;
+const write = (target, text) => (target && target !== "-" ? fs.writeFileSync(target, text) : process.stdout.write(text));
+if (seen.head) write(seen.head, head);
+if (!(fail && code >= 400)) write(seen.out, (include ? head : "") + body);
+if (seen.write) process.stdout.write(seen.write.replaceAll("%{http_code}", String(code)).replaceAll("%{response_code}", String(code)).replaceAll("\\n", "\n"));
+if (fail && code >= 400) process.exitCode = 22;
