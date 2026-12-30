@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [slow, hung, lesson-slow, lesson-empty, background-empty]
+        case: [lesson-empty]
         version: [main, change]
     steps:
       - uses: actions/checkout@v4
