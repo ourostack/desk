@@ -297,7 +297,7 @@ test("the push worker delivers a commit that arrived during the fetch on its nex
   assert.equal(readSyncStatus({ root: desk, env: process.env }).blocked, false)
 })
 
-test("a pre-push hook tests the rebuilt tree that lands, not the shared checkout that has not caught up yet (#1680)", async () => {
+test("a rebuilt tree's acceptance cannot overturn an ambiguous hook refusal from behind (#1680, #4360)", async () => {
   const { origin, desk, elsewhere } = await mkShared()
   await commit(elsewhere, "notes/shared.md", "trimmed\n", "trim shared notes")
   git(elsewhere, ["push", "-q", "origin", "main"])
@@ -307,11 +307,16 @@ test("a pre-push hook tests the rebuilt tree that lands, not the shared checkout
 
   const result = deliver({ root: desk })
 
-  assert.equal(result.state, "delivered", JSON.stringify(result))
+  assert.equal(result.reason, "hook_refused", JSON.stringify(result))
+  assert.equal(subjectsOnOrigin(origin).includes("desk: card update"), false)
+  assert.equal(result.hook_refusal.unsure, true)
+  writeFileSync(hook, '#!/bin/sh\nwhile read -r _ sha _ base; do\n  git show "$sha:notes/shared.md" | grep -q trimmed || exit 1\ndone\n')
+  const accepted = deliver({ root: desk })
+  assert.equal(accepted.state, "delivered", JSON.stringify(accepted))
   assert.ok(subjectsOnOrigin(origin).includes("desk: card update"))
 })
 
-test("a hook that refuses the rebuilt tree too still reports the push as rejected (#1680)", async () => {
+test("a hook that refuses the rebuilt tree too is what stopped the push (#1680, #4217)", async () => {
   const { origin, desk, elsewhere } = await mkShared()
   await commit(elsewhere, "notes/shared.md", "trimmed\n", "trim shared notes")
   git(elsewhere, ["push", "-q", "origin", "main"])
@@ -320,21 +325,24 @@ test("a hook that refuses the rebuilt tree too still reports the push as rejecte
 
   const result = deliver({ root: desk })
 
-  assert.equal(result.reason, "push_rejected", JSON.stringify(result))
+  assert.equal(result.reason, "hook_refused", JSON.stringify(result))
   assert.equal(subjectsOnOrigin(origin).includes("desk: card update"), false)
 })
 
-test("when the full checkout of the rebuilt tree cannot be made, the hook's refusal is what is reported (#1680)", async () => {
-  for (const step of ["add", "read-tree"]) {
+test("when the full copy of the rebuilt tree cannot be made, the hook's refusal is what is reported (#1680)", async () => {
+  for (const step of ["core.fsmonitor", "update-ref"]) {
     const { desk, elsewhere } = await mkShared()
     await commit(elsewhere, "notes/shared.md", "trimmed\n", "trim shared notes")
     git(elsewhere, ["push", "-q", "origin", "main"])
     writeFileSync(path.join(desk, ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 1\n", { mode: 0o755 })
     await commit(desk, "tasks/other.md", card({ status: "doing", updated: "2026-10-28T21:04:00Z", progress: ["new card"] }), "desk: card update")
     let seen = 0
-    const broken = intercept((args) => args.includes(step) && (step === "add" ? args.includes("worktree") : true) && ++seen === 2, () => ({ status: 128, stdout: "", stderr: "fatal: boom\n" }))
+    const broken = intercept((args) => args.includes(step) && ++seen > 0, () => ({ status: 128, stdout: "", stderr: "fatal: boom\n" }))
 
-    assert.equal(deliver({ root: desk, spawnGit: broken }).reason, "push_rejected", step)
+    const result = deliver({ root: desk, spawnGit: broken })
+    assert.equal(result.reason, "hook_refused", step)
+    assert.ok(seen > 0, step)
+    assert.equal(result.hook_refusal.key, null, "kept to be shown, but the next delivery asks the hook again")
   }
 })
 

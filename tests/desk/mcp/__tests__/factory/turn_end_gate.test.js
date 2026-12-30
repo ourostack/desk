@@ -5,7 +5,9 @@ import os from "node:os"
 import path from "node:path"
 import { spawn, spawnSync, execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { checkTurnEnd, classifyPauseIntent, endingOf, headlessCheck, judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
+import childAgent from "../../../../../plugins/desk/hooks/lib/child-agent.cjs"
+import sharedComputer from "../../../../../plugins/desk/hooks/lib/shared-computer.cjs"
+import { checkTurnEnd, classifyPauseIntent, endingOf, errorDetail, headlessCheck, judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { findings } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 import { endingsDir, readEndings } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
 import { EXACT, sameFile } from "../../../../../plugins/desk/mcp/src/util/file-identity.js"
@@ -171,6 +173,24 @@ for (const host of ["copilot", "claude"]) {
     await fs.appendFile(f.payload.transcriptPath ?? f.payload.transcript_path, "{half a line\n")
     assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "transcript_unreadable", card: "desk-plugin/keep-moving" })
     assert.deepEqual((await ledger(ctx)).map(e => [e.card, e.ending]), [["desk-plugin/keep-moving", { kind: "unverified", why: "Desk could not judge this ending (transcript_unreadable)" }]])
+    assert.match((await ledger(ctx))[0].detail, /^line \d+ \(byte \d+\) is not JSON \(SyntaxError\)$/u)
+  }))
+  test(`${host}: the ledger says why a transcript was unreadable, and never quotes it`, () => scratch(async ctx => {
+    const f = await fixture(ctx, host, { reply: "More soon." })
+    const log = f.payload.transcriptPath ?? f.payload.transcript_path
+    const original = await fs.readFile(log)
+    const lines = original.toString("utf8").split("\n").filter(Boolean).length
+    await fs.appendFile(log, "null\n")
+    assert.equal((await checkTurnEnd(f)).diagnostic, "transcript_unreadable")
+    await fs.writeFile(log, Buffer.concat([original, Buffer.from([0xff, 0x0a])]))
+    assert.equal((await checkTurnEnd(f)).diagnostic, "transcript_unreadable")
+    await fs.writeFile(log, Buffer.concat([original, Buffer.from('{"secret":"do-not-quote"')]))
+    assert.equal((await checkTurnEnd(f)).diagnostic, "transcript_unreadable")
+    const details = (await ledger(ctx)).map(e => e.detail)
+    assert.match(details[0], new RegExp(`^line ${lines + 1} \\(byte ${original.length}\\) broke the gate \\(TypeError at (?:[\\w$.]+ \\()?turn-end-gate\\.cjs:\\d+:\\d+\\)?\\)$`, "u"))
+    assert.equal(details[1], `line ${lines + 1} (byte ${original.length}) is not UTF-8`)
+    assert.equal(details[2], `line ${lines + 1} (byte ${original.length}) is not JSON (SyntaxError); it is the last line and has no line ending`)
+    assert.ok(details.every(d => !d.includes("do-not-quote") && !d.includes(ctx.base)))
   }))
   test(`${host}: an ending Desk can't judge before it finds a card is in the ledger with no card, and its reader doesn't count it`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "More soon." })
@@ -497,7 +517,8 @@ async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = 
     if (keepOpen) child.stdin.write(stdin); else child.stdin.end(stdin)
   })
 }
-// What the agent is shown beside its next prompt, from the command each host's manifest registers. DESK_AUTO_BOOT=0 leaves the session boot out of it.
+// What the agent is shown beside its next prompt, from the command each host's manifest registers. DESK_AUTO_BOOT=0 leaves the session boot out of it,
+// and what Copilot's first prompt tells every session is taken off the front.
 async function promptNote(host, ctx) {
   const m = host === "copilot" ? (await manifest("copilot-hooks.json")).hooks.userPromptSubmitted[0].bash : (await manifest("hooks.json")).hooks.UserPromptSubmit[0].hooks[0].command
   const command = m.replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
@@ -506,7 +527,9 @@ async function promptNote(host, ctx) {
   assert.equal(r.status, 0, r.stderr)
   if (r.stdout.trim() === "" || r.stdout.trim() === "{}") return null
   const out = JSON.parse(r.stdout)
-  return host === "copilot" ? out.additionalContext : out.hookSpecificOutput.additionalContext
+  if (host !== "copilot") return out.hookSpecificOutput.additionalContext
+  const everySession = `${childAgent.PLAIN_LANGUAGE_POINTER}\n\n${sharedComputer.SHARED_COMPUTER_RULE}`
+  return out.additionalContext === everySession ? null : out.additionalContext.replace(`${everySession}\n\n`, "")
 }
 const stateFiles = async ctx => (await fs.readdir(path.join(ctx.env.XDG_STATE_HOME), { recursive: true }).catch(() => [])).filter(x => x.endsWith(".jsonl") || x.endsWith(".json") || x.endsWith(".lock"))
 
@@ -575,6 +598,13 @@ test("replacing the transcript during a read invalidates even a complete ending"
   assert.equal((await ledger(ctx))[0].ending.kind, "unverified")
   assert.deepEqual(await checkTurnEnd(f), { status: "complete" })
 }))
+
+test("a reason names where the gate broke without any of its install path", () => {
+  const broke = stack => errorDetail(Object.assign(new TypeError("x"), { stack }), "line 2 (byte 10)", true)
+  assert.equal(broke("TypeError: x\n    at claude (/Users/Jane Doe/Library/Application Support/p/turn-end-gate.cjs:661:20)"), "line 2 (byte 10) broke the gate (TypeError at claude (turn-end-gate.cjs:661:20))")
+  assert.equal(broke("TypeError: x\n    at C:\\Users\\jane doe\\.copilot\\turn-end-gate.cjs:300:5"), "line 2 (byte 10) broke the gate (TypeError at turn-end-gate.cjs:300:5)")
+  assert.equal(broke("TypeError: x\n    at elsewhere (/a b/other.cjs:1:1)"), "line 2 (byte 10) broke the gate (TypeError)")
+})
 
 // Claude Code writes its own lines while the Stop hook runs, so the check often starts with the file still growing, sometimes inside a line.
 for (const [when, tail, rest] of [["after whole lines", "", '{"type":"data-flow-records"}\n'], ["inside a line", '{"type":"data-flow', '-records"}\n'], ["inside a character", Buffer.from('{"note":"\u00e9').subarray(0, -1), Buffer.concat([Buffer.from([0xa9]), Buffer.from('"}\n')])]]) {

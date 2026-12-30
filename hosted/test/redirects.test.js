@@ -85,8 +85,12 @@ test("loopback is refused over https, with user info, or by another name", () =>
 test("ChatGPT's per-connector callback is allowed with exactly one plain segment", () => {
   const policy = createRedirectPolicy(undefined);
   assert.equal(policy.allows("https://chatgpt.com/connector/oauth/abc_DEF-123"), true);
+  assert.equal(policy.allows("https://chatgpt.com/connector_platform_oauth_redirect"), true);
   for (const uri of [
     "https://chatgpt.com/connector/oauth/a/b",
+    "https://chatgpt.com/connector_platform_oauth_redirect/a",
+    "https://chatgpt.com/connector_platform_oauth_redirect?x=1",
+    "https://chatgpt.com.evil.example/connector_platform_oauth_redirect",
     "https://chatgpt.com/connector/oauth/",
     "https://chatgpt.com/connector/oauth",
     "https://chatgpt.com/connector/oauth/a?x=1",

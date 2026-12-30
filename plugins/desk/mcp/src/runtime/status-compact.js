@@ -138,6 +138,7 @@ function notesFor(payload) {
     const blockingClause = blocking.length > 0 ? ` Blocking: ${formatBlockingSummary(blocking, { includeReason: true })}.` : ""
     const failed = sync.failed_at ? ` The last push failed${failedWhen(sync.failed_at)}.` : ""
     notes.push(`${label}${sync.reason ? ` (${sync.reason})` : ""}${sync.unpushed > 0 ? `: ${sync.unpushed} local commit(s) are only on this machine, so do not call them pushed` : ""}.${failed}${blockingClause}`)
+    if (sync.reason === "hook_refused") notes.push(`This checkout's own pre-push hook refused it. To recover, ${sync.fix}.`)
     if (sync.reason === "replay_failed") {
       const attempt = sync.retry_state === "trying" ? "A recorded retry is still running."
         : sync.retry_state === "stopped" ? "The last recorded attempt stopped; other attempts may not be recorded."
@@ -230,7 +231,7 @@ export function compactStatus(payload) {
   const syncSummary = index ? `${index.detail}.` : stale ? "This checkout is out of date." : "Desk works, but the last sync failed."
   const git = `git -C ${shellQuote(payload.root?.path ?? "<desk>")}`
   const slowGit = payload.sync?.checkout?.reason === "git_timed_out"
-  const syncFix = index?.fix ?? (stale && slowGit ? "Call desk_doctor, which says whether this desk's Git upkeep has stopped and how to restart it. A background worker keeps trying meanwhile." : stale || payload.sync?.last_pull?.cause === "local_changes" ? `Review local edits with ${git} status. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`)
+  const syncFix = index?.fix ?? (stale && slowGit ? "Call desk_doctor, which says whether this desk's Git upkeep has stopped and how to restart it. A background worker keeps trying meanwhile." : stale || payload.sync?.last_pull?.cause === "local_changes" ? `Review local edits with ${git} status --ignored. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`)
   const sync = syncLine(payload.sync)
   const compact = {
     state,

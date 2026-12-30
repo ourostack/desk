@@ -8,6 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
 import { runAdmissionJob } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { mkTempRoot } from "../_temp_roots.js"
+import { sessionClosed } from "./_session_closed.js"
 
 /** An MCP transport over a pair of streams: the client writes to `toServer` and reads `fromServer`. */
 export class StreamTransport {
@@ -105,7 +106,7 @@ export async function startInProcess(options = {}, { connect = true } = {}) {
     async close() {
       await client.close()
       if (!input.writableEnded) input.end()
-      await handle.closed
+      await sessionClosed(handle)
     },
   }
 }

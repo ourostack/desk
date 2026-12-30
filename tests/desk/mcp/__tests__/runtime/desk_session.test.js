@@ -10,6 +10,7 @@ import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runt
 import { createDeskSession, createFocusHolder, requirementMet, toolRequirement, watchGitHead } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { runGit } from "../../../../../plugins/desk/mcp/src/runtime/state-branch.js"
 import { lastStartRootKey } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
+import { pushesHeld } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { isolatedEnv } from "../launch/_mcp_handshake.js"
 import { makeGitDesk, git as fixtureGit, writeActivation, writeFile } from "./_admission_fixtures.js"
@@ -1527,14 +1528,15 @@ test("refusals while admitting explain that Desk is still admitting", async (t) 
   assert.match(refused.fix, /not dispatched or saved/u)
 })
 
-test("under the idle proxy a refusal and desk_status ask for a new server only once the start has passed this server's own limit (#4199)", async (t) => {
+test("under the idle proxy a refusal and desk_status ask for this server to be kept, and for a new one only once the start has passed its own limit (#4199)", async (t) => {
   const loading = Promise.withResolvers()
   let asked = 0
+  const kept = []
   const { session } = await makeSession(t, {
     loadRuntime: () => loading.promise,
     timers: { setTimeout: setImmediate, clearTimeout: clearImmediate },
     disposeAdmissionWaitMs: 0,
-    replaceStalled: { afterMs: 120_000, ask: () => { asked += 1 } },
+    replaceStalled: { afterMs: 120_000, ask: () => { asked += 1 }, keep: (waiting) => { kept.push(waiting) } },
   })
   t.after(() => loading.resolve({ runtimeServer: fakeRuntime(), runtimeStatus: {} }))
   void session.start()
@@ -1542,12 +1544,91 @@ test("under the idle proxy a refusal and desk_status ask for a new server only o
   const startedAgo = (ms) => { session.context.phase.since = new Date(Date.now() - ms).toISOString() }
   startedAgo(90_000)
   for (const name of ["task_update", "desk_status"]) assert.match(payload(await session.callTool({ name, input: harbor })).fix, /retry it then/u)
-  assert.equal(asked, 0)
+  assert.deepEqual({ asked, kept }, { asked: 0, kept: [true, true] })
   startedAgo(121_000)
   for (const [count, name] of [[1, "task_update"], [2, "desk_status"]]) {
     assert.match(payload(await session.callTool({ name, input: harbor })).summary, /Desk is restarting itself now/u)
-    assert.equal(asked, count)
+    assert.deepEqual({ asked, kept }, { asked: count, kept: [true, true] })
   }
+})
+
+// A session whose start waits for `finish()`, and what it told the idle proxy to do.
+async function heldSession(t, loadRuntime) {
+  const kept = []
+  const loading = Promise.withResolvers()
+  const finish = () => loading.resolve({ runtimeServer: fakeRuntime(), runtimeStatus: {} })
+  const { session } = await makeSession(t, {
+    loadRuntime: loadRuntime ?? (() => loading.promise),
+    timers: { setTimeout: setImmediate, clearTimeout: clearImmediate },
+    disposeAdmissionWaitMs: 0,
+    replaceStalled: { afterMs: 120_000, ask() {}, keep: (waiting) => { kept.push(waiting) } },
+  })
+  t.after(finish)
+  void session.start()
+  await waitUntil(() => session.context.phase?.name === "loading_runtime")
+  return { session, kept, finish, ready: () => waitUntil(() => session.admission.snapshot().state === "ready" && session.context.phase === null) }
+}
+
+test("under the idle proxy a server is kept until the refused tool is called again, whatever else is called meanwhile (#4199)", async (t) => {
+  const { session, kept, finish, ready } = await heldSession(t)
+  await session.callTool({ name: "task_update", input: harbor })
+  assert.equal(kept.at(-1), true)
+  finish()
+  await ready()
+  for (const name of ["desk_skill", "desk_status", "desk_search"]) await session.callTool({ name, input: { query: "harbor" } })
+  assert.equal(kept.includes(false), false, "the refused write has not been sent again yet")
+  for (let i = 0; i < 2; i += 1) await session.callTool({ name: "task_update", input: harbor })
+  assert.deepEqual(kept.filter((waiting) => !waiting), [false], "the hold ends once")
+  assert.equal(kept.at(-1), false)
+})
+
+test("under the idle proxy desk_status keeps a server only until its start ends (#4199)", async (t) => {
+  const { session, kept, finish, ready } = await heldSession(t)
+  await session.callTool({ name: "desk_status", input: {} })
+  assert.deepEqual(kept, [true])
+  finish()
+  await ready()
+  assert.deepEqual(kept, [true, false])
+})
+
+test("under the idle proxy a call refused while a failed start is tried again keeps the server, unless that try is stuck (#4199)", async (t) => {
+  const again = Promise.withResolvers()
+  let attempts = 0
+  const { session, kept } = await heldSession(t, () => {
+    attempts += 1
+    return attempts === 1 ? { outcome: { state: "degraded", code: "fixture_failure" } } : again.promise
+  })
+  t.after(() => again.resolve({ runtimeServer: fakeRuntime(), runtimeStatus: {} }))
+  await waitUntil(() => attempts === 2 && session.context.phase?.name === "loading_runtime")
+  const call = async () => payload(await session.callTool({ name: "task_update", input: harbor })).code
+  assert.equal(await call(), "admitting")
+  assert.deepEqual(kept, [true])
+  session.context.phase.since = new Date(Date.now() - 121_000).toISOString()
+  assert.equal(await call(), "admitting")
+  assert.deepEqual(kept, [true, false])
+})
+
+test("under the idle proxy a call the host gave up on before the start began keeps the server too (#4199)", async (t) => {
+  const kept = []
+  const { session } = await makeSession(t, { replaceStalled: { afterMs: 120_000, ask() {}, keep: (waiting) => { kept.push(waiting) } } })
+  const abort = new AbortController()
+  abort.abort()
+  assert.equal(payload(await session.callTool({ name: "task_update", input: harbor, signal: abort.signal })).code, "cancelled")
+  await session.start()
+  assert.deepEqual(kept, [true])
+  await session.callTool({ name: "task_update", input: harbor })
+  assert.deepEqual(kept, [true, false])
+})
+
+test("under the idle proxy a call the host gave up on during the start keeps the server too (#4199)", async (t) => {
+  const { session, kept, finish, ready } = await heldSession(t)
+  const abort = new AbortController()
+  abort.abort()
+  assert.equal(payload(await session.callTool({ name: "task_update", input: harbor, signal: abort.signal })).code, "cancelled")
+  assert.deepEqual(kept, [true])
+  finish()
+  await ready()
+  assert.deepEqual(kept, [true])
 })
 
 test("a forty-minute startup refusal names the step, and reconnecting writes the entry exactly once", async (t) => {
@@ -1998,7 +2079,8 @@ test("a branch change during a long search is checked at once, and another desk 
 
 test("a call whose wait budget is spent refuses as admitting instead of rejoining", async (t) => {
   const runtime = fakeRuntime()
-  const { session } = await makeSession(t, { runtime, focusWaitMs: 0 })
+  const kept = []
+  const { session } = await makeSession(t, { runtime, focusWaitMs: 0, replaceStalled: { afterMs: 120_000, ask() {}, keep: (waiting) => { kept.push(waiting) } } })
   await session.admission.refresh()
   const refresh = session.admission.refresh
   let gates = 0
@@ -2013,6 +2095,7 @@ test("a call whose wait budget is spent refuses as admitting instead of rejoinin
   assert.equal(gates, 1, "no rejoin once the budget is spent")
   assert.match(payload(refused).summary, /open but busy/u, "a desk that has opened doesn't say it is opening")
   assert.match(payload(refused).fix, /same task_focus call again/u)
+  assert.deepEqual(kept, [true], "the idle proxy keeps this server for the retry")
   assert.deepEqual(runtime.calls, [])
   await session.admission.idle()
 })
@@ -3621,4 +3704,82 @@ test("a task_focus declared before authority settles keeps its focus once the sa
   allowAuth = true
   await second.session.admission.refresh()
   assert.deepEqual(second.session.focusSnapshot(), { declared: false, unknownPrior: true }, "never relabels a pre-authority focus when admitted person differs")
+})
+
+test("desk_doctor holds a session's pushes while Desk is still starting, desk_status says so, and ending the hold pushes what waited", async (t) => {
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("desk-hold-"), COPILOT_AGENT_SESSION_ID: "held" }
+  const pushed = []
+  const { session, root } = await makeSession(t, { env, schedulePush: (options) => { pushed.push(options.root); return "pending" } })
+  const call = async (name, input) => JSON.parse((await session.callTool({ name, input })).content[0].text)
+  assert.equal((await call("desk_doctor", { hold_pushes: true })).pushes, "held")
+  await session.start()
+  assert.match((await call("desk_status", {})).pushes, /This session holds Desk's pushes/u)
+  assert.deepEqual(pushed, [])
+  assert.match((await call("desk_doctor", { hold_pushes: false })).note, /started pushing/u)
+  assert.deepEqual(pushed, [root])
+  assert.equal((await call("desk_status", {})).pushes, undefined)
+})
+
+test("a hold that ends on a feature branch says how to find the saves Desk won't push", async (t) => {
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("desk-hold-branch-"), COPILOT_AGENT_SESSION_ID: "held" }
+  const { session } = await makeSession(t, { env, schedulePush: () => "skipped" })
+  await session.start()
+  const call = async (hold) => JSON.parse((await session.callTool({ name: "desk_doctor", input: { hold_pushes: hold } })).content[0].text)
+  await call(true)
+  // The branch may have no upstream, so the command names none.
+  assert.match((await call(false)).note, /Desk won't push commits made there.*`git log HEAD --not --remotes`/u)
+})
+
+test("a hold in a session started without pushing is kept too, for the hooks and the filer that can't see the launcher's choice", async (t) => {
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("desk-hold-launched-"), COPILOT_AGENT_SESSION_ID: "launched", DESK_PUBLICATION: "deferred" }
+  const { session } = await makeSession(t, { env })
+  const hold = async (from) => JSON.parse((await from.callTool({ name: "desk_doctor", input: { hold_pushes: true } })).content[0].text).note
+  assert.match(await hold(session), /Desk files no problem reports either/u)
+  const { DESK_PUBLICATION: _, ...hookEnv } = env
+  assert.equal(pushesHeld(hookEnv), true)
+  // With no session to keep it under, the reply says what the launcher's choice doesn't cover.
+  const unkeyed = await makeSession(t, { env: { ...env, COPILOT_AGENT_SESSION_ID: "", CLAUDE_PROJECT_DIR: "" } })
+  assert.match(await hold(unkeyed.session), /can still file a problem report/u)
+})
+
+test("in a linked worktree a hold says writes are refused meanwhile, and ending it says Desk won't push what was committed there", async (t) => {
+  const base = await mkTempRoot("desk-hold-worktree-")
+  const primary = path.join(base, "primary"), linked = path.join(base, "linked")
+  mkdirSync(primary)
+  fixtureGit(primary, "init")
+  fixtureGit(primary, "commit", "--allow-empty", "-m", "first")
+  fixtureGit(primary, "worktree", "add", linked)
+  const env = { ...process.env, XDG_STATE_HOME: path.join(base, "holds"), COPILOT_AGENT_SESSION_ID: "", CLAUDE_PROJECT_DIR: linked }
+  const { session } = await makeSession(t, { env, resolveInputs: async () => {
+    const found = inputs({ root: linked })
+    return { ...found, root: { ...found.root, worktree: { primary } } }
+  } })
+  await session.start()
+  const call = async (name, input) => JSON.parse((await session.callTool({ name, input })).content[0].text)
+  assert.match((await call("desk_doctor", { hold_pushes: true })).note, /^Claude sessions in this folder hold Desk's pushes: Desk refuses writes in this linked worktree/u)
+  assert.match((await call("desk_status", {})).pushes, /Desk refuses writes in this linked worktree meanwhile/u)
+  assert.match((await call("desk_doctor", { hold_pushes: false })).note, /Desk won't push commits made there/u)
+})
+
+test("ending a hold claims no push when nothing was held, or when Desk has no folder to push yet", async (t) => {
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("desk-hold-early-"), COPILOT_AGENT_SESSION_ID: "early" }
+  const { session } = await makeSession(t, { env, schedulePush: () => assert.fail("started a push") })
+  const call = async (hold) => JSON.parse((await session.callTool({ name: "desk_doctor", input: { hold_pushes: hold } })).content[0].text)
+  assert.match((await call(false)).note, /Nothing was held/u)
+  await call(true)
+  assert.match((await call(false)).note, /Desk started no push/u)
+})
+
+test("desk_doctor refuses a hold it can't keep and an end to the launcher's deferral", async (t) => {
+  const XDG_STATE_HOME = await mkTempRoot("desk-hold-refused-")
+  for (const [extra, hold, code] of [
+    [{ COPILOT_AGENT_SESSION_ID: "", CLAUDE_PROJECT_DIR: "" }, true, "no_session_to_hold"],
+    [{ COPILOT_AGENT_SESSION_ID: "launched", DESK_PUBLICATION: "deferred" }, false, "launcher_deferred"],
+    [{ COPILOT_AGENT_SESSION_ID: "hosted", DESK_HOSTED: "1" }, true, "hosted_pushes"],
+  ]) {
+    const { session } = await makeSession(t, { env: { ...process.env, XDG_STATE_HOME, ...extra } })
+    const reply = await session.callTool({ name: "desk_doctor", input: { hold_pushes: hold } })
+    assert.equal(reply.isError, true)
+    assert.equal(JSON.parse(reply.content[0].text).code, code)
+  }
 })

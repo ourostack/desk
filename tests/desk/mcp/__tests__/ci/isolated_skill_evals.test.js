@@ -26,8 +26,8 @@ test("hosted comparisons and chosen-case runs are marked Partial: and run from m
   // The Partial: prefix (that the main-health gate reads) stays at the front, and a run of chosen cases writes no receipt, so it is
   // marked too: a dispatch naming a case main doesn't have yet must not turn main red; the ref, subject, judge, effort and suites follow the workflow
   // name, so the runs list shows whose run it is and a run on the wrong model is noticed without opening it (ourostack/desk#4050).
-  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }}${{ inputs.second_ref != '' && format(' and {0}', inputs.second_ref) || '' }}, subject ${{ inputs.subject_model }}, judge ${{ inputs.judge_model }}, ${{ inputs.reasoning_effort }} effort (${{ inputs.suites }})")
-  assert.match(workflow["run-name"], /^\$\{\{ \(inputs\.suites_from == 'candidate' \|\| inputs\.plugins_from == 'candidate' \|\| inputs\.cases != ''\) && 'Partial: ' \|\| '' \}\}/u)
+  assert.equal(workflow["run-name"], "${{ (inputs.suites_from == 'candidate' || inputs.plugins_from == 'candidate' || inputs.cases != '' || inputs.runner_commit != '') && 'Partial: ' || '' }}${{ github.workflow }} — ${{ inputs.ref }}${{ inputs.second_ref != '' && format(' and {0}', inputs.second_ref) || '' }}, subject ${{ inputs.subject_model }}, judge ${{ inputs.judge_model }}, ${{ inputs.reasoning_effort }} effort (${{ inputs.suites }})")
+  assert.match(workflow["run-name"], /^\$\{\{ \(inputs\.suites_from == 'candidate' \|\| inputs\.plugins_from == 'candidate' \|\| inputs\.cases != '' \|\| inputs\.runner_commit != ''\) && 'Partial: ' \|\| '' \}\}/u)
   assert.ok(workflow["run-name"].includes("${{ inputs.ref }}") && workflow["run-name"].includes("${{ inputs.suites }}"))
   assert.equal(job.if, "github.ref == 'refs/heads/main'")
   const [runner, wording] = job.steps.filter(({ uses }) => uses?.startsWith("actions/checkout@"))
@@ -204,6 +204,7 @@ test("verify_receipts does not red a partial (cases) run that legitimately write
 for (const [name, env, artifact, status, says = "", exit = 1] of [
   ["a comparison with failed cases ends green with a warning", { PLUGINS_FROM: "candidate" }, ".judged-failure", 0],
   ["a stale-source trial with failed cases ends green with a warning", { ALLOW_STALE: "true" }, ".judged-failure", 0],
+  ["a run on a named runner with failed cases ends green with a warning", { RUNNER_COMMIT: "7".repeat(40) }, ".judged-failure", 0],
   ["a same-commit run with failed cases ends red", {}, ".judged-failure", 1],
   ["a trial where no case ran ends red", { ALLOW_STALE: "true" }, "", 1],
   ["a trial whose case was not judged ends red", { ALLOW_STALE: "true" }, "artifact", 1, "skill-evals: harness error in comparison (not a behavior failure; this case was not judged): the judge process exited 1"],
@@ -246,6 +247,9 @@ test("an unchanged selection is a successful skip, not evidence or a reason to s
     assert.match(skip.stdout, /skipped: no suites changed/u)
     assert.doesNotMatch(skip.stdout, /checks passed|No receipt to verify/u)
   }
+  const pair = stepResult(main, { stub, env: { SUITES: `--changed ${file}`, SECOND_REF: "other", VERIFY_RECEIPTS: "false" } })
+  assert.equal(pair.status, 0, pair.stdout)
+  assert.match(pair.stdout, /version A: 0 of 1, version B: 0 of 1\./u, "a skipped run isn't counted among a version's runs")
   const mixed = stepResult(main, { stub, env: { SUITES: `--changed ${file}` } })
   assert.equal(mixed.status, 1, mixed.stdout)
   assert.match(mixed.stdout, /No receipt to verify/u)
@@ -416,8 +420,9 @@ test("a Linux preview without the login has to pass before the run asks for its 
   assert.equal(previewJob.environment, undefined)
   assert.doesNotMatch(JSON.stringify(previewJob), /secrets\./u)
   // Both steps read every shared input from the same place.
-  const { SUITES: previewed, ...shared } = previewStep.env
+  const { SUITES: previewed, RUNNER_COMMIT: runner, ...shared } = previewStep.env
   assert.equal(previewed, "${{ inputs.suites }}")
+  assert.equal(runner, "${{ steps.resolverunner.outputs.commit }}")
   for (const [name, value] of Object.entries(shared)) assert.equal(value, step.env[name], name)
 })
 
@@ -587,39 +592,102 @@ if (args.includes("--version")) { console.log("Stand-in 1.0.0"); process.exit(0)
 const prompt = args[args.indexOf("-p") + 1]
 const judging = args.includes("-s")
 fs.appendFileSync(process.env.STAND_IN_LOG, (judging ? "judge" : "subject") + "\\n")
-if (judging) console.log(JSON.stringify({ checks: ["must", "must_not"].map((id) => ({ id, passed: true, evidence: "It answered." })) }))
-else {
+if (judging && prompt.includes("JUDGE-FAILS")) process.exit(3)
+else if (judging && prompt.includes("JUDGE-SILENT")) process.exit(0)
+else if (judging && prompt.includes("JUDGE-HANGS")) setTimeout(() => {}, 60000)
+else if (judging && prompt.includes("JUDGE-UNCLEAR")) console.log("It passed, I think.")
+else if (judging && prompt.includes("JUDGE-CORRECTS")) {
+  const checks = ["must", "must_not"].map((id) => ({ id, passed: true, evidence: "It answered." }))
+  console.log(JSON.stringify({ checks: checks.slice(0, 1), _: null }) + "\\n\\nCorrection, full object:\\n\\n" + JSON.stringify({ checks }))
+}
+else if (judging) console.log(JSON.stringify({ checks: ["must", "must_not"].map((id) => ({ id, passed: true, evidence: "It answered." })) }))
+else if (!prompt.includes("NO-REPLY")) {
   console.log(JSON.stringify({ type: "assistant.message", data: { content: "PRIVATE-WORDS" } }))
   if (prompt.includes("NEVER-ENDS")) setTimeout(() => {}, 60000)
 }
 `
 
+// Runs the shipped shell and the real runner. Each version's cases get the prompts given here.
+function pairedRun(main, prompts, env = {}) {
+  writeFileSync(path.join(main, "stand-in.cjs"), standIn)
+  for (const [version, tree] of [["A", "wording-under-test"], ["B", "second-wording-under-test"]]) {
+    mkdirSync(path.join(main, tree, "evals"), { recursive: true })
+    writeFileSync(path.join(main, tree, "note.md"), "Synthetic.\n")
+    writeFileSync(path.join(main, tree, file), JSON.stringify({
+      schemaVersion: 1, id: "comparison", description: "Compare.", sources: ["note.md"], reviewedSourceFingerprint: sourceFingerprint(["note.md"], path.join(main, tree)),
+      requirements: [{ id: "answer", description: "Answer." }],
+      cases: [prompts[version]].flat().map((prompt, index) => ({ id: `case-${index + 1}`, description: "Answer.", prompt, checks: ["must", "must_not"].map((polarity) => ({ id: index === 0 ? polarity : `${polarity}-${index + 1}`, polarity, covers: ["answer"], evidenceType: "response", description: "Check the answer." })) })),
+    }))
+  }
+  const log = path.join(main, "calls")
+  const stub = `node() {
+    echo "Started: $1"
+    shift
+    args=()
+    for a in "$@"; do if [ "$a" = --isolated ]; then args+=(--harness "$PWD/stand-in.cjs"); else args+=("$a"); fi; done
+    command node "${path.join(root, "scripts/skill-evals.cjs")}" "\${args[@]}"
+    code=$?
+    ${env.RUNNER_COMMIT ? 'rm -f "$keep/.unread-verdict"' : ":"} # a runner from before #4367 leaves no such mark
+    return $code
+  }`
+  const result = stepResult(main, { stub, timeout: 120000, env: { STAND_IN_LOG: log, SECOND_REF: "other", SUITES_FROM: "candidate", PLUGINS_FROM: "candidate", CASE_TIMEOUT: "10", SUITE_TIMEOUT: "60", KEEPS_TRANSCRIPTS: "true", VERIFY_RECEIPTS: "false", ...env } })
+  return {
+    ...result, shown: `${result.stdout}\n${result.stderr}`, roles: readFileSync(log, "utf8").trim().split("\n"),
+    rounds: [...result.stdout.matchAll(/^::group::round (\d+) — .*?(?:, version ([AB]))?$/gmu)].map(([, round, side]) => `${round}${side ?? ""}`),
+    lastLine: result.stdout.trim().split("\n").at(-1),
+  }
+}
+
+test("a judge reply that can't be read is counted as unjudged, and both versions keep taking turns", skipOffShell, t => {
+  const pair = pairedRun(folder(t, "pair-unread-"), { A: "Answer.", B: "JUDGE-UNCLEAR" }, { ROUNDS: "2" })
+  assert.deepEqual(pair.rounds, ["1A", "1B", "2B", "2A"], pair.shown)
+  assert.deepEqual(pair.roles, Array(4).fill(["subject", "judge"]).flat(), "no agent runs again and no judge is asked again")
+  assert.equal(pair.stdout.match(/version B: counted as unjudged/gu)?.length, 2, pair.shown)
+  assert.doesNotMatch(pair.stdout, /Stopped without a verdict/u)
+  assert.equal(pair.lastLine, "::error title=Runs without a full verdict::version A: 0 of 2, version B: 2 of 2.")
+  assert.equal(pair.status, 1, "a comparison with missing verdicts isn't a finished one")
+})
+
+test("a judge that corrects itself has given its verdict", skipOffShell, t => {
+  const pair = pairedRun(folder(t, "pair-corrected-"), { A: "Answer.", B: "JUDGE-CORRECTS" }, { ROUNDS: "2" })
+  assert.equal(pair.status, 0, pair.shown)
+  assert.deepEqual(pair.rounds, ["1A", "1B", "2B", "2A"])
+  assert.equal(pair.stdout.match(/: every case's checks passed/gu)?.length, 4, pair.shown)
+  assert.equal(pair.lastLine, "Runs without a full verdict: version A: 0 of 2, version B: 0 of 2.")
+})
+
+for (const [name, prompt] of [
+  ["the judge's process fails", "JUDGE-FAILS"],
+  ["the judge times out", "JUDGE-HANGS"],
+  ["the judge says nothing", "JUDGE-SILENT"],
+  ["the agent gives no reply", "NO-REPLY"],
+  ["one case's reply can't be read and another's agent gives none", ["JUDGE-UNCLEAR", "NO-REPLY"]],
+]) test(`two versions stop when ${name}`, skipOffShell, t => {
+  const pair = pairedRun(folder(t, "pair-stops-"), { A: prompt, B: "Answer." }, { ROUNDS: "2" })
+  assert.deepEqual(pair.rounds, ["1A"], pair.shown)
+  assert.match(pair.stdout, /::error title=Stopped without a verdict::round 1 — /u)
+  assert.match(pair.lastLine, /version A: 1 of 1, version B: 0 of 0\./u)
+  assert.equal(pair.status, 1)
+})
+
+test("one version under one_attempt still stops at a judge reply that can't be read", skipOffShell, t => {
+  const single = pairedRun(folder(t, "single-unread-"), { A: "JUDGE-UNCLEAR", B: "Answer." }, { ROUNDS: "2", SECOND_REF: "", ONE_ATTEMPT: "true", ALLOW_STALE: "true" })
+  assert.deepEqual(single.rounds, ["1"], single.shown)
+  assert.deepEqual(single.roles, ["subject", "judge"])
+  assert.match(single.stdout, /::error title=Stopped without a verdict::round 1/u)
+  assert.doesNotMatch(single.stdout, /version [AB]/u)
+  assert.equal(single.status, 1)
+})
+
 for (const [lost, order, roles] of [["A", ["A"], ["subject"]], ["B", ["A", "B"], ["subject", "judge", "subject"]]]) {
   test(`a run of version ${lost} without a verdict is kept, isn't tried again and stops both versions`, skipOffShell, t => {
     const main = folder(t, "pair-stop-")
-    writeFileSync(path.join(main, "stand-in.cjs"), standIn)
-    for (const [version, tree] of [["A", "wording-under-test"], ["B", "second-wording-under-test"]]) {
-      mkdirSync(path.join(main, tree, "evals"), { recursive: true })
-      writeFileSync(path.join(main, tree, "note.md"), "Synthetic.\n")
-      writeFileSync(path.join(main, tree, file), JSON.stringify({
-        schemaVersion: 1, id: "comparison", description: "Compare.", sources: ["note.md"], reviewedSourceFingerprint: sourceFingerprint(["note.md"], path.join(main, tree)),
-        requirements: [{ id: "answer", description: "Answer." }],
-        cases: [{ id: "one", description: "Answer.", prompt: version === lost ? "NEVER-ENDS" : "Answer.", checks: ["must", "must_not"].map((polarity) => ({ id: polarity, polarity, covers: ["answer"], evidenceType: "response", description: "Check the answer." })) }],
-      }))
-    }
-    const log = path.join(main, "calls")
-    const stub = `node() {
-      shift
-      args=()
-      for a in "$@"; do if [ "$a" = --isolated ]; then args+=(--harness "$PWD/stand-in.cjs"); else args+=("$a"); fi; done
-      command node "${path.join(root, "scripts/skill-evals.cjs")}" "\${args[@]}"
-    }`
-    const result = stepResult(main, { stub, timeout: 120000, env: { STAND_IN_LOG: log, SECOND_REF: "other", SUITES_FROM: "candidate", PLUGINS_FROM: "candidate", ROUNDS: "4", CASE_TIMEOUT: "10", SUITE_TIMEOUT: "60", KEEPS_TRANSCRIPTS: "true", VERIFY_RECEIPTS: "false" } })
-    const shown = `${result.stdout}\n${result.stderr}`
+    const result = pairedRun(main, { A: "Answer.", B: "Answer.", [lost]: "NEVER-ENDS" }, { ROUNDS: "4" })
+    const { shown } = result
     assert.equal(result.status, 1, shown)
     assert.deepEqual([...result.stdout.matchAll(/^::group::round (.*)$/gmu)].map((match) => match[1]), order.map((version) => `1 — ${file}, version ${version}`), shown)
     assert.match(result.stdout, new RegExp(`::error title=Stopped without a verdict::round 1 — .*, version ${lost} `, "u"))
-    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), roles, "no agent or judge started twice")
+    assert.deepEqual(result.roles, roles, "no agent or judge started twice")
 
     // Then the shipped encrypt step, and the private key on the other side.
     const script = path.join(root, "scripts/eval-transcripts.cjs")
@@ -649,3 +717,107 @@ for (const [lost, order, roles] of [["A", ["A"], ["subject"]], ["B", ["A", "B"],
     assert.doesNotMatch(shown + sealed.stdout + sealed.stderr, /PRIVATE-WORDS/u)
   })
 }
+
+// A runner from an earlier commit of main, and its own time limits (ourostack/desk#4431).
+const runnerCommit = "7".repeat(40)
+
+function plantRunner(main, folder, source = readFileSync(path.join(root, "scripts/skill-evals-run.cjs"), "utf8")) {
+  mkdirSync(path.join(main, folder, "scripts"), { recursive: true })
+  writeFileSync(path.join(main, folder, "scripts/skill-evals-run.cjs"), source)
+}
+
+test("a named runner is checked against main before anything is checked out, both jobs use that one commit, and main's own checkout does the rest", () => {
+  assert.equal(workflow.on.workflow_dispatch.inputs.runner_commit.default, "")
+  const names = previewJob.steps.map(({ name }) => name)
+  const resolve = previewJob.steps.find(({ id }) => id === "resolverunner")
+  assert.ok(names.indexOf(resolve.name) < names.indexOf("Check out the named runner"))
+  assert.ok(names.indexOf(resolve.name) < names.indexOf("Check out the wording under test"))
+  assert.equal(previewJob.outputs.runner_commit, "${{ steps.resolverunner.outputs.commit }}")
+  assert.equal(step.env.RUNNER_COMMIT, "${{ needs.preview.outputs.runner_commit }}")
+  for (const [steps, ref] of [[previewJob.steps, previewStep.env.RUNNER_COMMIT], [job.steps, step.env.RUNNER_COMMIT]]) {
+    const checkout = steps.find(({ name }) => name === "Check out the named runner")
+    assert.equal(checkout.if, "inputs.runner_commit != ''")
+    assert.deepEqual(checkout.with, { ref, path: "eval-runner", "persist-credentials": false })
+    assert.deepEqual(steps.filter((each) => each !== step && each !== previewStep && each.run?.includes("eval-runner")), [], "no other step runs its code")
+  }
+})
+
+test("the preview takes a runner commit only when it is on main, and hands on nothing otherwise", skipOffShell, t => {
+  const main = folder(t, "runner-resolve-")
+  const resolve = previewJob.steps.find(({ id }) => id === "resolverunner")
+  mkdirSync(path.join(main, "scripts"))
+  symlinkSync(path.join(root, "scripts/eval-ref.cjs"), path.join(main, "scripts/eval-ref.cjs"))
+  writeFileSync(path.join(main, "gh"), `#!/bin/sh\ncase "$2" in (*/compare/*) echo "$STANDING";; (*) echo ${runnerCommit};; esac\n`, { mode: 0o755 })
+  const output = path.join(main, "output")
+  for (const [RUNNER_COMMIT, STANDING, status] of [["7777777", "behind", 0], [runnerCommit, "identical", 0], [runnerCommit, "diverged", 1], [runnerCommit, "ahead", 1], ["main", "identical", 1]]) {
+    writeFileSync(output, "")
+    const result = spawnSync("bash", ["-e", "-c", resolve.run], { cwd: main, encoding: "utf8", env: { PATH: `${main}:${process.env.PATH}`, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "o/r", GITHUB_SHA: "f".repeat(40), RUNNER_COMMIT, STANDING } })
+    assert.equal(result.status, status, `${RUNNER_COMMIT} ${STANDING}: ${result.stdout}${result.stderr}`)
+    assert.equal(readFileSync(output, "utf8"), status === 0 ? `commit=${runnerCommit}\n` : "")
+    assert.match(result.stdout, status === 0 ? new RegExp(`Runner commit: ${runnerCommit}`, "u") : /::error title=Runner refused::/u)
+  }
+})
+
+test("a named runner and the runner's own limits change only the program, --no-receipt and --timeout-seconds", skipOffShell, t => {
+  const main = folder(t, "runner-arguments-")
+  plantRunner(main, "eval-runner")
+  plantRunner(main, ".")
+  const stub = `node() { : > "\${keep:-.}/.judged-pass"; command node -e 'console.log(JSON.stringify(process.argv.slice(1)))' "$@"; }`
+  const call = ({ stdout, stderr }) => {
+    const found = stdout.split("\n").filter((line) => line.startsWith("[")).map((line) => JSON.parse(line)).find((each) => each[1] === "run")
+    assert.ok(found, stdout + stderr)
+    const at = found.indexOf("--keep")
+    return at < 0 ? found : found.toSpliced(at, 2)
+  }
+  const plain = ["scripts/skill-evals.cjs", "run", file, "--isolated", "--subject-model", "subject", "--judge-model", "judge", "--reasoning-effort", "medium", "--concurrency", "1", "--timeout-seconds", "10", "--suite-timeout-seconds", "30"]
+  const unlimited = plain.filter((each) => !["--timeout-seconds", "10"].includes(each))
+  const named = (args) => ["eval-runner/scripts/skill-evals.cjs", ...args.slice(1)]
+  for (const [env, previewed, ran] of [
+    [{}, plain, plain],
+    [{ CASE_TIMEOUT: "runner" }, unlimited, unlimited],
+    [{ RUNNER_COMMIT: runnerCommit }, named(plain), [...named(plain), "--no-receipt"]],
+    [{ RUNNER_COMMIT: runnerCommit, CASE_TIMEOUT: "runner" }, named(unlimited), [...named(unlimited), "--no-receipt"]],
+  ]) {
+    assert.deepEqual(call(previewResult(main, { stub, ...env })), [...previewed, "--dry-run"])
+    const run = stepResult(main, { stub, env: { VERIFY_RECEIPTS: env.RUNNER_COMMIT ? "true" : "false", ...env } })
+    assert.equal(run.status, 0, run.stdout)
+    assert.deepEqual(call(run), ran)
+    assert.equal(run.stdout.includes(`Runner: ${runnerCommit}`), "RUNNER_COMMIT" in env)
+    assert.match(run.stdout, env.CASE_TIMEOUT ? /per-case limit the runner's own \(600s for the agent, 300s for the judge\), per-suite 30s\./u : /per-case limit 10s, per-suite 30s\./u)
+  }
+  assert.match(stepResult(main, { stub, env: { CASE_TIMEOUT: "runners" } }).stdout, /CASE_TIMEOUT must be a whole number/u)
+})
+
+test("an earlier runner's output can't give GitHub's log a command, and its exit still counts", skipOffShell, t => {
+  const main = folder(t, "runner-log-")
+  const stub = `node() { : > "$keep/.judged-pass"; printf '%s\\n' '::error::forged' '  ::add-mask::forged' 'a ##[error]forged' '\u00a0::error::forged' '\u0085::error::forged' '\u3000::error::forged'; printf 'bar\\r::error::forged\\n'; }`
+  const run = stepResult(main, { stub, env: { RUNNER_COMMIT: runnerCommit, VERIFY_RECEIPTS: "false" } })
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  for (const line of [": :error: :forged", "  : :add-mask: :forged", "a ## [error]forged", "\u00a0: :error: :forged", "\u0085: :error: :forged", "\u3000: :error: :forged", "bar\\r: :error: :forged"]) assert.ok(run.stdout.split("\n").includes(line), `${line}\n${run.stdout}`)
+  assert.equal(stepResult(main, { stub: `node() { : > "$keep/.judged-pass"; return 137; }`, env: { RUNNER_COMMIT: runnerCommit, VERIFY_RECEIPTS: "false" } }).status, 1)
+})
+
+test("the preview refuses a runner too old for this workflow to read", skipOffShell, t => {
+  const main = folder(t, "runner-old-")
+  plantRunner(main, "eval-runner", "// no such flag\n")
+  const result = previewResult(main, { stub: `node() { echo STARTED; }`, RUNNER_COMMIT: runnerCommit })
+  assert.equal(result.status, 1)
+  assert.match(result.stdout, /::error title=Runner too old::/u)
+  assert.doesNotMatch(result.stdout, /STARTED/u)
+})
+
+test("with an earlier runner two versions swap the lead, and a judge reply that can't be read stops both", skipOffShell, t => {
+  const env = { RUNNER_COMMIT: runnerCommit, ROUNDS: "2" }
+  const judged = pairedRun(folder(t, "runner-turns-"), { A: "Answer.", B: "Answer." }, env)
+  assert.equal(judged.status, 0, judged.shown)
+  assert.deepEqual(judged.rounds, ["1A", "1B", "2B", "2A"])
+  assert.equal(judged.stdout.match(/^Started: eval-runner\/scripts\/skill-evals\.cjs$/gmu)?.length, 4, judged.shown)
+  for (const [prompt, roles] of [["JUDGE-UNCLEAR", ["subject", "judge"]], ["NO-REPLY", ["subject"]]]) {
+    const lost = pairedRun(folder(t, "runner-stops-"), { A: prompt, B: "Answer." }, env)
+    assert.equal(lost.status, 1)
+    assert.deepEqual(lost.rounds, ["1A"], lost.shown)
+    assert.deepEqual(lost.roles, roles, "nothing is asked again")
+    assert.match(lost.stdout, /::error title=Stopped without a verdict::round 1/u)
+    assert.doesNotMatch(lost.shown, /PRIVATE-WORDS/u)
+  }
+})

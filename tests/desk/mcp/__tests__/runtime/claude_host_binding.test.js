@@ -7,6 +7,7 @@ import * as path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 // A session that has just closed can still hold a fixture file for a moment on Windows, and the synchronous removal does not retry that refusal.
 import { removeTree, removeTreeSync } from "../_remove_tree.js"
+import { sessionClosed } from "./_session_closed.js"
 
 const repoRoot = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)))
 const mcpRoot = path.join(repoRoot, "plugins", "desk", "mcp")
@@ -523,7 +524,7 @@ test("#2682: a different host project keeps the binding and reports cwd_mismatch
     }),
     setupDiagnostic: () => ({ status: "setup_required", mode: "setup", summary: "no desk" }),
   })
-  t.after(async () => { await session.dispose() })
+  t.after(() => sessionClosed({ session }))
   await session.admission.refresh({ force: true })
   assert.ok(logs.some((line) => line.includes("warning:") && line.includes("different Git worktree")), JSON.stringify(logs))
 

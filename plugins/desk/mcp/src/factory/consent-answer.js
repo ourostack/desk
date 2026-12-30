@@ -6,13 +6,17 @@
 //
 // Only an undecided store takes an answer: a recorded yes or no is the operator's decision and an agent never overwrites it.
 
-import { chooseAccount, ghRunner } from "./flush.js"
+import { chooseAccount, ghRunner, tokenRefusalEvidence } from "./flush.js"
 import { setConsent } from "./outbox.js"
 import { factoryStatus } from "../tools/factory-context.js"
 
 const FACTORY_CONSENT_ANSWERS = Object.freeze(["yes", "no"])
 
-const NO_ACCOUNT_FIX = (store) => `Do not record it. Tell the operator in one line that no signed-in GitHub account can open pull requests on ${store}, giving each account's reason from \`accounts\`, and that signing in a personal account with \`gh auth login\` lets a later session ask.`
+function accountFix(store, { result, accounts = [] }) {
+  if (result === "signed_out") return "gh reports no signed-in account. Use `gh auth login` for an authorized account before retrying."
+  if (result === "no_account_can_deliver") return `No checked account can open pull requests on ${store}. See each account's reason in \`accounts\`.`
+  return `${tokenRefusalEvidence(accounts)}Access to ${store} is unknown (${result}). Check the GitHub CLI on this machine before retrying.`
+}
 
 /**
  * Records the answer and returns a JSON-ready result: `{ status: "recorded", store, ... }`, `{ status: "not_recorded", ... }` for a yes with no account that
@@ -27,7 +31,7 @@ export async function answerFactoryConsent({ env, deskRoot, answer, runner = und
   if (consent !== "undecided") return { status: "refused", code: "factory_already_decided", store, consent, fix: "This store's decision is already recorded. Do not ask the operator again." }
   if (answer === "no") return recorded(store, await setConsent(env, { store, contribute: false }))
   const found = await chooseAccount({ store, runner: runner ?? ghRunner({ env }) })
-  if (found.result !== "account_found") return { status: "not_recorded", store, result: found.result, ...(Array.isArray(found.accounts) ? { accounts: found.accounts } : {}), fix: NO_ACCOUNT_FIX(store) }
+  if (found.result !== "account_found") return { status: "not_recorded", store, ...found, fix: accountFix(store, found) }
   return recorded(store, await setConsent(env, { store, contribute: true, account: found.account }), found.account)
 }
 

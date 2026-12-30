@@ -413,6 +413,19 @@ test("#4056: a rewritten card whose move is only on this branch is saved after t
   assert.equal(git(f.root,"status","--porcelain"),"")
 }))
 
+test("#4143: a rewritten card is never published over one somebody changed on the default branch after the move got there",() => landedLate(async f => {
+  await onBranch(f,"HEAD")
+  const other = path.join(await mkTempDeskRoot(),"other")
+  git(f.root,"clone","-q",path.resolve(f.root,git(f.root,"remote","get-url","origin").trim()),other)
+  git(other,"config","user.name","Other"); git(other,"config","user.email","other@example.invalid")
+  appendFileSync(path.join(other,destination,"task.md"),"Theirs\n")
+  git(other,"commit","-qam","theirs"); git(other,"push","-q")
+  const waiting = await retry(f)
+  assert.equal(waiting.status,"archive_pending")
+  assertRoute(waiting.route_around)
+  assert.match(git(other,"ls-remote","origin","main"),new RegExp(`^${git(other,"rev-parse","HEAD").trim()}`,"u"))
+}))
+
 // A linked worktree with its own pull request, where the moved folder is committed but isn't on the default branch.
 const lane = { from:"track/existing",to:"track/_archive/existing" }
 async function movedInWorktree(t) {
@@ -544,7 +557,7 @@ test(`#4056: a done card that isn't UTF-8 and says why it has no report is archi
 }))
 
 // The card's text once, in the encoding its author used, and once saved as UTF-8.
-const latinCard = Buffer.from("---\nschema_version: 1\ntitle: Proof\nstatus: processing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\ncaf\u00e9\n","latin1")
+const latinCard = Buffer.from("---\nschema_version: 1\ntitle: Proof\nstatus: processing\ncreated: '2026-01-01T09:00:00Z'\nupdated: '2026-01-01T09:00:00Z'\n---\n\ncaf\u00e9\n","latin1")
 const utf8Card = Buffer.from(latinCard.toString("latin1"),"utf8")
 async function movedLatinCard() {
   const f = await taskWithLog()
@@ -845,6 +858,60 @@ test("#4056: the text of a card linked to a file outside its folder stays out of
   assert.equal(await fs.readlink(path.join(f.destination,"task.md")),shared)
   assert.match(git(f.root,"show","HEAD:t/shared.md"),/^status: processing$/mu)
   assert.match(readFileSync(shared,"utf8"),/^status: cancelled$/mu)
+})
+
+test("#4143: a card somebody committed on its own after the archive wrote it, and Desk then changed back, is finished",() => reasoned(async ({f,extra,A,B,says}) => {
+  B()
+  await archiveWhileLocked(f,extra)
+  git(f.root,"add","--",`${destination}/task.md`)
+  git(f.root,"commit","-qm","the card alone","--",`${destination}/task.md`)
+  A()
+  await archiveWhileLocked(f,extra)
+  assert.equal(says(),"desk_not_private")
+  await assertFinished(f,extra)
+}))
+
+// The card is `t/shared.md`, beside the task's folder, with one link into the task and one that has nothing to do with it.
+async function cardOutsideItsFolder(change = text => text, file = f => path.join(f.root,"t/shared.md")) {
+  const f = await unfinishedTask(text => change(`${text}\n[Log](mode-proof/log.md)\n[Plan](../plan.md)\n`)), shared = file(f)
+  await fs.rename(path.join(f.source,"task.md"),shared)
+  await fs.symlink(shared,path.join(f.source,"task.md"))
+  git(f.root,"add","-A")
+  git(f.root,"commit","-qm","linked card")
+  return {f,shared}
+}
+const linksOf = file => readFileSync(file,"utf8").match(/^\[(?:Log|Plan)\].*$/gmu)
+const fromItsPlace = ["[Log](_archive/mode-proof/log.md)","[Plan](../plan.md)"]
+
+for (const status of ["processing","done"])
+test(`#4193: the first call archives a ${status} task whose card links to a file outside its folder, and works that file's links out from where it is`,async () => {
+  const {f,shared} = await cardOutsideItsFolder(text => text.replace(/^status: processing$/mu,`status: ${status}`))
+  const result = await retry(f,status === "done" ? {input:{track:"t",slug:"mode-proof"}} : cancelled)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.deepEqual(linksOf(shared),fromItsPlace)
+  assert.deepEqual(result.links.rewritten.filter(file => file === "t/shared.md"),["t/shared.md"])
+  assert.equal(result.links.not_rewritten_count,0)
+  assert.equal(await fs.readlink(path.join(f.destination,"task.md")),shared)
+  assert.equal(git(f.root,"show","--format=","--name-only","HEAD","--","t/shared.md"),"")
+})
+
+test("#4193: a retry of an archive that stopped after it wrote that file leaves its links as they are",async () => {
+  const {f,shared} = await cardOutsideItsFolder()
+  const track = path.join(f.root,trackCard)
+  let edited = false
+  const search = {noteChange(file) {
+    if (edited || file !== `${destination}/task.md`) return
+    edited = true
+    writeFileSync(track,rows("processing","validating"))
+  }}
+  await assert.rejects(retry(f,{...cancelled,search}),{code:"task_archive_the_track_changed_after_preflight"})
+  const text = readFileSync(shared,"utf8")
+  assert.deepEqual(linksOf(shared),fromItsPlace)
+  git(f.root,"commit","-qm","peer row","--",trackCard)
+  const result = await retry(f)
+  assert.equal(result.status,"archived",result.publication?.reason)
+  assert.equal(readFileSync(shared,"utf8"),text)
+  assert.equal(git(f.root,"show","--format=","--name-only","HEAD","--","t/shared.md"),"")
 })
 
 // Another writer saves the card just before the archive writes it, so that write isn't made, and then takes the edit back.
