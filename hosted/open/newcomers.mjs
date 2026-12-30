@@ -30,12 +30,12 @@ const unconnected = ({ errors, code, syscall, message }) =>
   errors?.length ? errors.every(unconnected) : code === "UND_ERR_CONNECT_TIMEOUT" || syscall === "connect" || syscall === "getaddrinfo" || (code === "ECONNRESET" && /before secure TLS connection was established/.test(message));
 
 // A request that never got connected did nothing, so even a POST is sent again. After any other failure it may have arrived, so it isn't.
-// A redirect is an answer too: following one could lose the connection after the first address had the request.
+// A POST stops at a redirect, because the first address has had it. Anything else can follow one, and does no harm twice.
 async function send(url, options) {
   const { host } = new URL(url);
   for (let tries = 6; ; await wait(5_000)) {
     try {
-      return await fetch(url, { ...options, redirect: "manual" });
+      return await fetch(url, { ...options, redirect: options.method === "POST" ? "manual" : "follow" });
     } catch (error) {
       if (!unconnected(error.cause ?? {})) throw error;
       const why = error.cause.code ?? error.cause.message;

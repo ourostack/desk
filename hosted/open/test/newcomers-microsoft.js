@@ -75,10 +75,11 @@ const microsoft = createServer(async (request, response) => {
   let body = "";
   for await (const part of request) body += part;
   const { pathname, searchParams } = new URL(request.url, "http://microsoft");
-  const how = request.headers["x-how"];
+  const how = searchParams.has("moved") ? undefined : request.headers["x-how"];
   record.arrived.push(`${request.method} ${pathname}`);
   if (how === "refused by Microsoft") return response.writeHead(503).end("{}");
   if (how === "turned down") return response.writeHead(404).end("{}");
+  if (how === "moved nearby") return response.writeHead(307, { location: `${request.url}${request.url.includes("?") ? "&" : "?"}moved` }).end();
   if (how === "moved") return response.writeHead(307, { location: closed }).end();
   const said = pathname === "/newcomer" ? null : answer(request.method, pathname, searchParams, body);
   if (how === "lost after it arrived") return request.socket.destroy();

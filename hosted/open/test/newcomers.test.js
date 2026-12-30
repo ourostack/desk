@@ -62,11 +62,12 @@ for (const [what, on] of [["a GET", "GET /v1.0/applications"], ["a POST", "POST 
 const POSTS = ["/v1.0/applications", "/v1.0/servicePrincipals", "/appRoleAssignments", "/addPassword", "/oauth2/v2.0/token", "/newcomer", "/customAuthenticationExtensions", "/authenticationEventListeners"];
 test("a POST that arrived, or may have, is never sent twice", async () => {
   for (const post of POSTS) {
-    for (const how of ["lost after it arrived", "moved", "read timed out", "one address got further", "answer timed out", "reset", "no reason"]) {
+    for (const how of ["lost after it arrived", "moved", "moved nearby", "read timed out", "one address got further", "answer timed out", "reset", "no reason"]) {
       const result = await run("on", [{ on: `POST ${post}`, how }]);
       const same = result.tried.filter((one) => one.startsWith("POST ") && one.includes(post));
       assert.notEqual(result.code, 0, `${post}, ${how}`);
       assert.equal(same.length, 1, `${post}, ${how}`);
+      assert.ok(result.arrived.filter((one) => one.startsWith("POST ") && one.includes(post)).length <= 1, `${post}, ${how}`);
       assert.deepEqual(result.helpers, [], `${post}, ${how}: the setup app is gone`);
     }
   }
@@ -83,6 +84,13 @@ test("a POST that Microsoft had and failed is never sent twice", async () => {
 
 test("a POST that Microsoft turned down, because something new isn't listed yet, is tried again", async () => {
   for (const post of ["/v1.0/servicePrincipals", "/appRoleAssignments", "/addPassword", "/oauth2/v2.0/token", "/customAuthenticationExtensions", "/authenticationEventListeners"]) worked("on", await run("on", [{ on: `POST ${post}`, how: "turned down", times: 2 }]));
+});
+
+test("a redirect is followed for anything but a POST, the clean-up included", async () => {
+  worked("on", await run("on", [{ on: "GET /v1.0/servicePrincipals?$filter=displayName", how: "moved nearby", times: 1e9 }]));
+  for (const method of ["GET", "PATCH", "DELETE"]) for (const command of ["app", "on", "off"]) worked(command, await run(command, [{ on: `${method} `, how: "moved nearby", times: 1e9 }]));
+  // The address it moved to can't be reached the first time.
+  for (const method of ["GET", "PATCH", "DELETE"]) worked("on", await run("on", [{ on: `${method} `, how: "moved" }]));
 });
 
 test("each address gets longer to connect than Node gives it, or the time the person gave", async () => {
