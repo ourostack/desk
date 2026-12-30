@@ -492,7 +492,10 @@ desk_done_evidence_push_note() {
     if [ -n "$remote_sha" ] && ! desk_is_zero_sha "$remote_sha" && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
       remote_exists=1
     fi
-    if [ "$remote_exists" -eq 1 ]; then
+    if [ "$remote_exists" -eq 1 ] && [ "$has_remote" -eq 1 ]; then
+      # Not only the branch's last push: a merge of main brings in cards the remote already has on main.
+      commits=$(git rev-list --full-history "$local_sha" --not "$remote_sha" --remotes="$remote_name" -- ':(icase)*/task.md' 2>/dev/null)
+    elif [ "$remote_exists" -eq 1 ]; then
       commits=$(git rev-list --full-history "$remote_sha..$local_sha" -- ':(icase)*/task.md' 2>/dev/null)
     elif [ "$has_remote" -eq 1 ]; then
       commits=$(git rev-list --full-history "$local_sha" --not --remotes="$remote_name" -- ':(icase)*/task.md' 2>/dev/null)
