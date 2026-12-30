@@ -73,12 +73,12 @@ function pruneStale(dir, now) {
   }
 }
 
-function claim(file, content = "") {
+function claim(file, content) {
   try {
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
     const fd = openSync(file, "wx", 0o600)
     try {
-      if (content !== "") writeFileSync(fd, content)
+      writeFileSync(fd, content)
     } finally {
       closeSync(fd)
     }
