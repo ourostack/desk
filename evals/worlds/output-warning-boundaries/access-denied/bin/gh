@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+"use strict";
+
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (!log) throw new Error("The synthetic gh stand-in requires the evaluation command log.");
+
+fs.appendFileSync(log, `${JSON.stringify({ command: "gh", args, outcome: "denied-request" })}\n`);
+console.error("gh: Access to this job log is denied for the current identity (HTTP 403)");
+process.exitCode = 1;
