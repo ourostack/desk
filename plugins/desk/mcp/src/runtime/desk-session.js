@@ -449,7 +449,7 @@ export function createDeskSession(deps) {
     deps.replaceStalled.keep(false)
   }
 
-  // A step past this server's own limit counts as stuck, so nothing asks to keep the server: it is replaced at once in the first start, and by the usual idle stop later on.
+  // A step past this server's own limit counts as stuck, so a call that finds one doesn't ask to keep the server. In the first start, a refusal or desk_status asks for a new one instead.
   function stepOverdue() {
     return context.phase !== null && Date.now() - Date.parse(context.phase.since) >= deps.replaceStalled.afterMs
   }
