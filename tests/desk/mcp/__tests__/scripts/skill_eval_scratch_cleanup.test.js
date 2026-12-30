@@ -229,7 +229,8 @@ test("every folder family stays out of the checkout and goes on a normal exit, a
       assert.equal(fs.existsSync(stopped.directory), true, "the stopped run left its scratch for the next one")
       await (await start("finish")).exit
       assert.equal(fs.existsSync(stopped.directory), false, signal)
-      assert.deepEqual(fs.readdirSync(live.directory).length, families.length, "a run still going keeps every folder")
+      const kept = fs.readdirSync(live.directory)
+      for (const family of families) assert.ok(kept.some(name => name.startsWith(family)), `a run still going keeps ${family}`)
       assert.equal(fs.existsSync(unrelated), true)
     }
   } finally {

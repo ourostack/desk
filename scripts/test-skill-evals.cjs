@@ -1763,10 +1763,18 @@ if (!judging) {
       const entries = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
       const rawOf = (dir, name) => path.join(dir, name);
       const read = (file) => fs.readFileSync(file, "utf8");
-      const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+      const fixtureGit = (dir, ...args) => {
+        const result = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" });
+        assert.equal(result.status, 0, result.stderr);
+        return result.stdout.trim();
+      };
 
       {
         const { dir, suite, run, calls } = runFixture(secondCase);
+        fixtureGit(dir, "init", "-q");
+        fixtureGit(dir, "add", "-A");
+        fixtureGit(dir, "commit", "-q", "-m", "Fixture");
+        const head = fixtureGit(dir, "rev-parse", "HEAD");
         const keep = path.join(dir, "kept-raw");
         const preview = run(["fixture", ...fake, "--case", "case-2", "--dry-run", "--subject-model", "sub", "--judge-model", "jud", "--keep", keep], { FAKE_MODE: "tripwire" });
         assert.equal(preview.status, 0, preview.stderr);
