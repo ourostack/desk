@@ -81,6 +81,21 @@ async function fixture(ctx, host, { steps = [["task_focus", FOCUS, focused()]], 
   return { host, payload, env: isolatedEnv(ctx, envExtra), now: () => NOW }
 }
 const ledger = async ctx => (await fs.readFile(path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills/desk/turn-ends", `${ID}.jsonl`), "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map(JSON.parse)
+function consumeSessionWait(raw, session) {
+  const unknown = { version: 1, state: "unknown" }
+  if (!raw.endsWith("\n")) return unknown
+  let rows
+  try { rows = raw.trimEnd().split("\n").map(JSON.parse) } catch { return unknown }
+  if (rows.some(e => e.session !== session || !Number.isFinite(Date.parse(e.turn_ended_at ?? e.at)))) return unknown
+  const time = e => Date.parse(e.turn_ended_at ?? e.at)
+  const newest = Math.max(...rows.map(time))
+  const latest = rows.filter(e => time(e) === newest)
+  const wait = latest[0]?.session_wait
+  if (wait?.version !== 1 || !["waiting", "clear", "unknown"].includes(wait.state)) return unknown
+  if (latest.some(e => JSON.stringify(e.session_wait) !== JSON.stringify(wait))) return unknown
+  if (wait.state === "waiting" && (!wait.on || !/Z$/.test(wait.next_check) || !Number.isFinite(Date.parse(wait.next_check)))) return unknown
+  return wait
+}
 // Shape of a real save_session_automation result, from the Copilot app's historical store (session e4656c50, call toolu_0172v8fa5rQ6ubR3fVBm2Ubg,
 // 2026-11-27T11:10:44Z; the clear at 12:01:16Z returned only { sessionId }). Prompt text is redacted. It has no enabled or status field. The shape is
 // observed in that store, not in today's hook transcript.
@@ -486,12 +501,14 @@ hook.main = (argv, stdin, io) => main(argv, stdin, io, 60000);
 after(() => removeTree(path.dirname(PATIENT)))
 async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = false, realDeadline = false, registered = false, nodeOptions = "" } = {}) {
   const m = host === "copilot" ? (await manifest("copilot-hooks.json")).hooks.agentStop[0] : (await manifest("hooks.json")).hooks.Stop[0].hooks[0]
-  const command = registered ? (host === "copilot" ? m.bash : m.command).replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN) : `node "${PLUGIN}/hooks/turn-end.cjs" ${host}`
+  const registeredCommand = host === "copilot" ? (process.platform === "win32" ? m.powershell : m.bash) : m.command
+  const command = registered ? registeredCommand.replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN) : `node "${PLUGIN}/hooks/turn-end.cjs" ${host}`
   const started = Date.now()
   return new Promise(resolve => {
     const env = { ...f.env, CLAUDE_CONFIG_DIR: undefined }
     if (!realDeadline) env.NODE_OPTIONS = `--require=${JSON.stringify(PATIENT)} ${nodeOptions}`.trim()
-    const child = spawn(command, { shell: true, env, stdio: ["pipe", "pipe", "pipe"] })
+    const shell = registered && host === "claude" && process.platform === "win32" ? path.join(process.env.ProgramFiles, "Git", "bin", "bash.exe") : true
+    const child = spawn(command, { shell, env, stdio: ["pipe", "pipe", "pipe"] })
     let stdout = "", stderr = ""
     child.stdout.on("data", c => { stdout += c }); child.stderr.on("data", c => { stderr += c })
     child.on("close", code => resolve({ code, stdout, stderr, ms: Date.now() - started, timeout: m.timeout ?? m.timeoutSec }))
@@ -505,10 +522,24 @@ for (const host of ["copilot", "claude"]) {
     const next = new Date(Date.now() + 3600_000).toISOString()
     const first = { kind: "waiting", on: "synthetic release", expires: next, blocks: "verify installation" }
     const second = { ...first, on: "synthetic consumer acknowledgement", expires: new Date(Date.now() + 7200_000).toISOString() }
+    const fileFor = session => path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills", "desk", "turn-ends", `${session}.jsonl`)
     const current = async session => {
-      const file = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills", "desk", "turn-ends", `${session}.jsonl`)
-      const lines = (await fs.readFile(file, "utf8")).trimEnd().split("\n")
-      return JSON.parse(lines.at(-1)).session_wait
+      return consumeSessionWait(await fs.readFile(fileFor(session), "utf8"), session)
+    }
+    const invoke = async (f, sessionId) => {
+      const count = (await fs.readFile(fileFor(sessionId), "utf8").catch(() => "")).split("\n").length
+      const started = Date.now()
+      if (host === "copilot") f.payload.timestamp = started
+      assert.equal((await runHook(host, f, { registered: true })).code, 0)
+      const note = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills", "desk", "turn-end-notes", `${sessionId}.json`)
+      const deadline = Date.now() + 30_000
+      while (Date.now() < deadline) {
+        const raw = await fs.readFile(fileFor(sessionId), "utf8").catch(() => "")
+        const after = await fs.readFile(note, "utf8").then(JSON.parse, () => ({ after: 0 }))
+        if (raw.split("\n").length > count && after.after >= started) return
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+      assert.fail("the registered stop hook did not finish its session receipt")
     }
     const waiting = async (turn_end, sessionId = ID) => {
       const f = await fixture(ctx, host, {
@@ -516,7 +547,7 @@ for (const host of ["copilot", "claude"]) {
         steps: [FOCUS_STEP, ["task_focus", { turn_end }, { ...focused(), turn_end }]],
         reply: "The next check is recorded.",
       })
-      assert.equal((await runHook(host, f)).code, 0)
+      await invoke(f, sessionId)
     }
     await waiting(first, otherId)
     const other = await current(otherId)
@@ -532,10 +563,17 @@ for (const host of ["copilot", "claude"]) {
       steps: [FOCUS_STEP, ["task_focus", { clear: true }, { status: "cleared" }]],
       reply: "All synthetic work is finished.",
     })
-    assert.equal((await runHook(host, completed)).code, 0)
+    await invoke(completed, ID)
     assert.deepEqual(await current(ID), { version: 1, state: "clear" })
     assert.deepEqual(await current(otherId), other)
     assert.equal(await fs.readFile(otherFile, "utf8"), otherBytes)
+    const raw = await fs.readFile(fileFor(ID), "utf8")
+    const rows = raw.trimEnd().split("\n").map(JSON.parse)
+    assert.equal(new Set(rows.map(e => e.turn_ended_at)).size, rows.length)
+    assert.deepEqual(consumeSessionWait(rows.toReversed().map(e => JSON.stringify(e)).join("\n") + "\n", ID), { version: 1, state: "clear" })
+    const tied = { ...rows[0], turn_ended_at: rows.at(-1).turn_ended_at }
+    assert.equal(consumeSessionWait([rows.at(-1), tied].map(e => JSON.stringify(e)).join("\n") + "\n", ID).state, "unknown")
+    assert.equal(consumeSessionWait(raw + "{", ID).state, "unknown")
   }))
   test(`${host}: uncertain intent never clears a wait, and a completed card may still declare a release wait (#4358)`, () => scratch(async ctx => {
     const declared = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
@@ -558,6 +596,84 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await ledger(ctx)).at(-1).session_wait.state, "unknown")
     await checkTurnEnd(await fixture(ctx, host, { steps: [closed], reply: "Installation checked; finished." }))
     assert.equal((await ledger(ctx)).at(-1).session_wait.state, "clear")
+  }))
+  test(`${host}: rejected or truncated declarations without focus remain unknown, while a confirmed clear still clears (#4358)`, () => scratch(async ctx => {
+    const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    for (const result of [{ error: "no focused task" }, '{"status":"focused"']) {
+      const f = await fixture(ctx, host, {
+        steps: [["task_focus", { turn_end }, result]],
+        reply: "I will check later.",
+      })
+      await checkTurnEnd(f)
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, "unknown")
+    }
+    const rejected = await fixture(ctx, host, {
+      steps: [["task_focus", { turn_end }, { error: "no focused task" }]],
+      reply: "I will check later.",
+      edit(lines) {
+        if (host === "copilot") lines.find(e => e.type === "tool.execution_complete").data.success = false
+        else lines.find(e => e.message?.content?.[0]?.type === "tool_result").message.content[0].is_error = true
+      },
+    })
+    await checkTurnEnd(rejected)
+    assert.equal((await ledger(ctx)).at(-1).session_wait.state, "unknown")
+    await checkTurnEnd(await fixture(ctx, host, {
+      steps: [["task_focus", { clear: true }, { status: "cleared" }]],
+      reply: "Finished.",
+    }))
+    assert.equal((await ledger(ctx)).at(-1).session_wait.state, "clear")
+  }))
+  test(`${host}: closed-card legacy closures are verified before clearing, and optional wakes never request a repair (#4358)`, () => scratch(async ctx => {
+    const closed = ["task_focus", FOCUS, focused("done")]
+    for (const reply of [
+      "Ending: blocked; on: Unverified Person; resume: Confirm the decision",
+      "Ending: done; shipped: aaaaaaa",
+    ]) {
+      await checkTurnEnd(await fixture(ctx, host, { steps: [closed], reply }))
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, "unknown")
+    }
+    await checkTurnEnd(await fixture(ctx, host, { steps: [closed, CREATE], reply: done(PR) }))
+    assert.equal((await ledger(ctx)).at(-1).session_wait.state, "clear")
+    const declared = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    for (const turn_end of [declared, { ...declared, condition: PR }]) {
+      const r = await checkTurnEnd(await fixture(ctx, host, {
+        steps: [FOCUS_STEP, ["task_focus", { turn_end }, { ...focused(), turn_end }]],
+        reply: "Wait recorded.",
+      }))
+      assert.equal(r.note, undefined)
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, "waiting")
+      assert.equal((await ledger(ctx)).at(-1).ending.kind, "unverified")
+    }
+    const invented = { ...declared, wake: "invented-wake" }
+    const r = await checkTurnEnd(await fixture(ctx, host, {
+      steps: [FOCUS_STEP, ["task_focus", { turn_end: invented }, { ...focused(), turn_end: invented }]],
+      reply: "Wait recorded.",
+    }))
+    assert.match(r.note, /no schedule, automation or watch/u)
+  }))
+  test(`${host}: only the current turn's newest declaration can replace a wait, in either order (#4358)`, () => scratch(async ctx => {
+    const waiting = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    const clear = { kind: "no_ready_work", checked: "synthetic release queue" }
+    const close = turn_end => ["task_focus", { turn_end }, { ...focused(), turn_end }]
+    for (const [old, current, expected] of [[clear, waiting, "waiting"], [waiting, clear, "clear"]]) {
+      const f = await fixture(ctx, host, {
+        steps: [FOCUS_STEP, close(old)],
+        reply: "Earlier turn ended.",
+        edit(lines) {
+          appendTurn(lines, host, ctx, { id: "new-turn", prompt: "Check again.", tools: [close(current)], reply: "Current turn ended." })
+          resultAfter(host, "c1", "new-turn_c0")(lines)
+        },
+      })
+      await checkTurnEnd(f)
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, expected)
+      const sameTurn = await fixture(ctx, host, {
+        steps: [FOCUS_STEP, close(old), close(current)],
+        reply: "Current turn ended.",
+        edit: resultAfter(host, "c1", "c2"),
+      })
+      await checkTurnEnd(sameTurn)
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, expected)
+    }
   }))
 }
 // What the agent is shown beside its next prompt, from the command each host's manifest registers. DESK_AUTO_BOOT=0 leaves the session boot out of it,
@@ -1773,7 +1889,7 @@ for (const host of ["copilot", "claude"]) {
     const pauseOnlyHook = await runHook(host, t1PauseOnly)
     assert.deepEqual([pauseOnlyHook.code, pauseOnlyHook.stdout, pauseOnlyHook.stderr], [0, "", ""])
     assert.equal((await checkTurnEnd(t1PauseOnly)).status, "paused")
-    assert.deepEqual((await ledger(ctx)).map(e => e.session_wait), [{ version: 1, state: "unknown", why: "paused_without_wait" }])
+    assert.deepEqual((await ledger(ctx)).map(e => e.session_wait), Array.from({ length: 2 }, () => ({ version: 1, state: "unknown", why: "paused_without_wait" })))
     assert.deepEqual(readEndings(endingsDir(ctx.env)), [])
 
     // Turn 1b: explicit pause WITH a successful blocked closure records the blocked ending with no note.

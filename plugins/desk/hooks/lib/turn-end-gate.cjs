@@ -198,7 +198,7 @@ function deskResult(raw) {
 
 function state(sessionId) {
   return { retained: 0, calls: new Map(), target: null, status: null, session: sessionId, produced: [], observedConditions: [], wake: createWakeTracker(sessionId), unsupported: new Set(), unrecognized: false, unrecognizedCondition: false,
-    human: null, interrupted: false, final: null, turnEnd: null, turnEndAttempted: false, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
+    human: null, turn: 0, closure: 0, interrupted: false, final: null, turnEnd: null, turnEndAttempted: false, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
 }
 
 // Charge the projected text plus a fixed cost per entry, so neither huge values nor
@@ -231,6 +231,7 @@ function captureBlockedPause(s) {
 
 function onHumanTurn(s, content, human) {
   captureBlockedPause(s);
+  s.turn++;
   s.human = human;
   s.interrupted = false;
   s.final = null;
@@ -244,6 +245,7 @@ function onHumanTurn(s, content, human) {
 }
 
 function onAutomatedTurn(s, human) {
+  s.turn++;
   s.priorBlockedClosure = null;
   s.turnEnd = null;
   s.turnEndAttempted = false;
@@ -299,6 +301,7 @@ function migrateCard(s, fromCard, toCard) {
 
 function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   if (!call || failed) return;
+  if (call.kind === "task_focus" && (call.turn !== s.turn || ((call.declaresEnding || call.clear) && call.closure !== s.closure))) return;
   const raw = resultText(content);
   const observe = (id, source) => keepEvidence(s, s.observedConditions, { id, source, card: call.card });
   if (SHELL.has(call.name)) {
@@ -328,11 +331,14 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   const value = deskResult(raw);
   if (!value && raw.length > MAX_RESULT) throw Object.assign(new SyntaxError("Check that the Desk tool returned a complete JSON object. Its result could not be read."), { code: "transcript_unreadable" });
   if (call.kind === "task_focus") {
-    if (call.clear) { s.target = null; s.status = null; s.turnEnd = null; s.turnEndAttempted = false; clearPause(s); return; }
+    if (call.clear) {
+      if (value?.status === "cleared") { s.target = null; s.status = null; s.turnEnd = null; s.turnEndAttempted = false; clearPause(s); }
+      return;
+    }
     if (value?.status !== "focused") return;
     const resultCard = text(value.track) && text(value.slug) ? `${value.track}/${value.slug}` : null;
     if (call.target) {
-      if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = false; clearPause(s); }
+      if (s.target !== call.target) { s.turnEnd = null; s.turnEndAttempted = call.declaresEnding; clearPause(s); }
       s.target = call.target;
       s.status = value.task_status ?? null;
       if (s.turnPause || (s.status === "paused" && !s.turnResume)) s.pausedCard = s.target;
@@ -388,7 +394,7 @@ function callOf(name, args) {
   const moveTo = match[1] === "task_update" && target && plain(args) && (text(args.to_track) || text(args.to_slug) || text(args.into_task))
     ? `${text(args.to_track) ? args.to_track : args.track}/${text(args.into_task) ? args.into_task : text(args.to_slug) ? args.to_slug : args.slug}` : null;
   const renameTrack = match[1] === "track_update" && plain(args) && text(args.slug) && text(args.rename_to) ? { from: args.slug, to: args.rename_to } : null;
-  return { kind: match[1], target, name, status: args?.status ?? args?.frontmatter?.status, focus: args?.focus === true, moveTo, merge: moveTo !== null && text(args.into_task), renameTrack };
+  return { kind: match[1], target, name, status: args?.status ?? args?.frontmatter?.status, focus: args?.focus === true, declaresEnding: match[1] === "task_focus" && plain(args) && hasOwn(args, "turn_end"), moveTo, merge: moveTo !== null && text(args.into_task), renameTrack };
 }
 
 // A call belongs to the card focused when it was invoked, so a result that lands after focus moved is never credited to the new card.
@@ -396,7 +402,12 @@ function started(s, id, call) {
   takeCall(s, id);
   if (!call) return;
   const seq = call.name === "save_session_automation" || call.name === "get_session_automation" ? nextWakeSeq(s.wake) : 0;
-  const pending = { ...call, card: s.target, seq };
+  if (call.declaresEnding || call.kind === "task_focus" && call.clear) {
+    s.closure++;
+    s.turnEndAttempted = true;
+    s.turnEnd = null;
+  }
+  const pending = { ...call, card: s.target, seq, turn: s.turn, closure: s.closure };
   const cost = reserve(s, JSON.stringify([id, pending]).length);
   s.calls.set(id, { call: pending, cost });
 }
@@ -660,8 +671,9 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
   entry.session_wait = s.turnEndAttempted && !ending
     ? { version: 1, state: "unknown", why: "invalid_wait_declaration" }
     : sessionWait(ending, at);
-  if (!s.target || CLOSED.has(s.status)) {
-    const res = record(env, { ...entry, session_wait: ending?.kind === "waiting" || s.turnEndAttempted ? entry.session_wait : { version: 1, state: "clear" } });
+  const noOpenJob = !s.target || CLOSED.has(s.status);
+  if (noOpenJob && !ending && !s.turnEndAttempted) {
+    const res = record(env, { ...entry, session_wait: { version: 1, state: "clear" } });
     return res.ok ? { status: "no_open_job" } : { ...failure(res.code), ...(s.target ? { card: s.target } : {}) };
   }
   let resolvedPeople = null;
@@ -675,6 +687,10 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
   };
   const verdict = judge(ending, evidence, at, true);
   if (!verdict.ok && entry.session_wait.state === "clear") entry.session_wait = { version: 1, state: "unknown", why: "unverified_turn_end" };
+  if (noOpenJob) {
+    const res = record(env, entry);
+    return res.ok ? { status: "no_open_job" } : { ...failure(res.code), ...(s.target ? { card: s.target } : {}) };
+  }
   if (!verdict.ok && ending?.kind === "waiting" && s.unsupported.size) verdict.why += `; ${[...s.unsupported].join(", ")} registered something this gate cannot confirm (only save_session_automation is supported), so it counts as unverified`;
   if (!verdict.ok && ending?.kind === "waiting" && s.unrecognizedCondition && hasOwn(ending.fields, "condition")) verdict.why += "; a shell command here mentioned gh pr, gh run, gh issue or gh ouro-pr but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
   if (!verdict.ok && ending?.kind === "done" && s.unrecognized) verdict.why += "; a shell command here mentioned gh pr create, gh ouro-pr or git commit but was not a single simple command (no &&, ;, pipes, substitutions, redirection or wrappers), so its output counts as unverified";
@@ -692,7 +708,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
     return res.ok ? { status: "paused" } : { ...failure(res.code), card: s.target };
   }
   const res = record(env, { ...entry, ending: { kind: "unverified", why: verdict.why } });
-  if (res.ok && entry.session_wait.state === "waiting" && !ending.fields.wake && !hasOwn(ending.fields, "condition")) return { status: "unverified" };
+  if (res.ok && entry.session_wait.state === "waiting" && !ending.fields.wake) return { status: "unverified" };
   return { status: "unverified", ...(res.ok ? {} : { diagnostic: res.code }), note:
     `Record where your open card stands, unless the new message settles it. Your last turn ended with ${s.target} open: ${verdict.why}. Answer the new message first. Then carry on with the card's ready work, or call task_focus with a turn_end object ("done", "waiting", "blocked" or "no_ready_work"). Keep this note out of your reply.` };
 }
