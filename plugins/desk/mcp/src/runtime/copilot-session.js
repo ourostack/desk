@@ -31,16 +31,21 @@ export function copilotSessionFile(stateDir, sessionId) {
 
 // Never throws: the record is already written, and a claim that cannot be cleared only means no second pointer.
 function clearBootClaim(stateDir, sessionId) {
-  try {
-    rmSync(copilotBootClaimFile(stateDir, sessionId), { force: true })
-  } catch {
-    // Left in place.
+  for (const what of ["boot", "lines"]) {
+    try {
+      rmSync(copilotBootClaimFile(stateDir, sessionId, what), { force: true })
+    } catch {
+      // Left in place.
+    }
   }
 }
 
-/** The first-prompt claim file for a session: its own file, created exclusively, so it never shares a write with the record. */
-export function copilotBootClaimFile(stateDir, sessionId) {
-  return copilotSessionFile(stateDir, sessionId).replace(/\.json$/u, ".boot")
+/**
+ * A first-prompt claim file for a session: its own file, created exclusively, so it never shares a write with the record.
+ * `what` is "boot" for the boot's line, or "lines" for what every session is told: a desk bound after the first prompt still gets the boot's line.
+ */
+export function copilotBootClaimFile(stateDir, sessionId, what = "boot") {
+  return copilotSessionFile(stateDir, sessionId).replace(/\.json$/u, `.${what}`)
 }
 
 // A file may vanish between the listing and the check (another session's hook pruning it): each one is judged on its own.
@@ -136,16 +141,16 @@ export function watchCopilotSessionRecord({ env, stateDir = resolveDeskStateDir(
 }
 
 /**
- * The first-prompt hook's half: true exactly once per session id (until `recordCopilotSession` clears the claim for a resume), whether or not the `sessionStart` hook has recorded the session yet.
+ * The first-prompt hook's half: true exactly once per session id and `what` (until `recordCopilotSession` clears the claim for a resume), whether or not the `sessionStart` hook has recorded the session yet.
  * It must not wait for the record: Copilot fires `userPromptSubmitted` for a new session's first prompt before it fires `sessionStart` (Copilot CLI 1.0.89, `-p` and interactive), so a pointer that required the record was never delivered with the first prompt, which is the one that matters.
  * The claim is its own file created with an exclusive create: two prompts racing, or this hook racing the record write, cannot both win and cannot drop each other's fields.
  * A file it cannot create claims nothing, so a failure never repeats the direction. Never throws.
  */
-export function markBootDirected({ sessionId, env = process.env, stateDir = resolveDeskStateDir({ env }) } = {}) {
+export function markBootDirected({ sessionId, what = "boot", env = process.env, stateDir = resolveDeskStateDir({ env }) } = {}) {
   if (!hasText(sessionId)) return false
   try {
     assertNotRealStateUnderTest(stateDir)
-    const file = copilotBootClaimFile(stateDir, sessionId)
+    const file = copilotBootClaimFile(stateDir, sessionId, what)
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
     closeSync(openSync(file, "wx", 0o600))
     return true

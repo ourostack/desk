@@ -5,9 +5,9 @@ import { strict as assert } from "node:assert"
 import { readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { hookOn, work, upstreamMoves, bad, good, REFUSE_BAD, staysUntilRebuilt } from "./_hook_refused.js"
+import { hookOn, work, status, upstreamMoves, bad, good, REFUSE_BAD, staysUntilRebuilt } from "./_hook_refused.js"
 
-test("an edit to a file Git was told not to look at does not hold back saves that are fine without it", async () => {
+test("unwatched edits can be isolated only without a different history explaining the refusal", async () => {
   for (const flag of ["--skip-worktree", "--assume-unchanged"]) for (const behind of [true, false]) for (const save of [good, bad]) {
     const { origin, desk, elsewhere } = await mkShared()
     if (behind) await upstreamMoves(elsewhere, "notes/remote.md")
@@ -17,7 +17,8 @@ test("an edit to a file Git was told not to look at does not hold back saves tha
     await save(desk)
     await work(desk)
     const which = `${flag}, ${behind ? "behind" : "not behind"}, ${save.name}`
-    assert.equal(subjectsOnOrigin(origin).includes("mine"), save === good, which)
+    assert.equal(subjectsOnOrigin(origin).includes("mine"), save === good && !behind, which)
+    if (behind || save === bad) assert.equal(status(desk).reason, "hook_refused", which)
     assert.equal(readFileSync(path.join(desk, "notes", "shared.md"), "utf8"), "half-written\n", which)
     assert.match(git(desk, ["ls-files", "-v", "notes/shared.md"]), flag === "--skip-worktree" ? /^S/u : /^h/u, which)
   }

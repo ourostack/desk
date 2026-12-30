@@ -7,7 +7,7 @@ import * as path from "node:path"
 import { commit, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
 import { hookOn, work, status, upstreamMoves, good, toolIn, BEHIND, bad, REFUSE_BAD } from "./_hook_refused.js"
 
-test("an untracked tool decides about the saves whatever else the hook asks for, and in whatever order", async () => {
+test("a behind refusal stays ambiguous even when a copied untracked tool accepts, in either order", async () => {
   const TOOL = "if [ -x .tools/check ]; then .tools/check || exit 1; fi"
   for (const body of [`${TOOL}\n${BEHIND}\nexit 0`, `${BEHIND}\n${TOOL}\nexit 0`]) {
     for (const accepts of [true, false]) {
@@ -17,8 +17,8 @@ test("an untracked tool decides about the saves whatever else the hook asks for,
       toolIn(desk, accepts ? "exit 0" : "exit 1")
       await hookOn(desk, body)
       await work(desk)
-      assert.equal(subjectsOnOrigin(origin).includes("mine"), accepts, body)
-      if (!accepts) assert.equal(status(desk).reason, "hook_refused", body)
+      assert.equal(subjectsOnOrigin(origin).includes("mine"), false, body)
+      assert.equal(status(desk).reason, "hook_refused", body)
     }
   }
 })
@@ -51,7 +51,7 @@ exit 1
 
 test("what a hook prints does not decide whether it is asked about the saves as they would land", async () => {
   for (const words of ["Connection timed out", "CONFLICT: diverged", "[rejected] x"]) {
-    for (const [behind, save, lands] of [[true, good, true], [false, good, true], [false, bad, false]]) {
+    for (const [behind, save, lands] of [[true, good, false], [false, good, true], [false, bad, false]]) {
       const { origin, desk, elsewhere } = await mkShared()
       if (behind) await upstreamMoves(elsewhere, "notes/remote.md")
       else writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")

@@ -5,6 +5,8 @@ import os from "node:os"
 import path from "node:path"
 import { spawn, spawnSync, execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
+import childAgent from "../../../../../plugins/desk/hooks/lib/child-agent.cjs"
+import sharedComputer from "../../../../../plugins/desk/hooks/lib/shared-computer.cjs"
 import { checkTurnEnd, classifyPauseIntent, endingOf, headlessCheck, judge } from "../../../../../plugins/desk/hooks/lib/turn-end-gate.cjs"
 import { findings } from "../../../../../plugins/desk/mcp/src/runtime/keepers.js"
 import { endingsDir, readEndings } from "../../../../../plugins/desk/mcp/src/runtime/outcomes.js"
@@ -497,7 +499,8 @@ async function runHook(host, f, { stdin = JSON.stringify(f.payload), keepOpen = 
     if (keepOpen) child.stdin.write(stdin); else child.stdin.end(stdin)
   })
 }
-// What the agent is shown beside its next prompt, from the command each host's manifest registers. DESK_AUTO_BOOT=0 leaves the session boot out of it.
+// What the agent is shown beside its next prompt, from the command each host's manifest registers. DESK_AUTO_BOOT=0 leaves the session boot out of it,
+// and what Copilot's first prompt tells every session is taken off the front.
 async function promptNote(host, ctx) {
   const m = host === "copilot" ? (await manifest("copilot-hooks.json")).hooks.userPromptSubmitted[0].bash : (await manifest("hooks.json")).hooks.UserPromptSubmit[0].hooks[0].command
   const command = m.replaceAll("${PLUGIN_ROOT}", PLUGIN).replaceAll("${CLAUDE_PLUGIN_ROOT}", PLUGIN)
@@ -506,7 +509,9 @@ async function promptNote(host, ctx) {
   assert.equal(r.status, 0, r.stderr)
   if (r.stdout.trim() === "" || r.stdout.trim() === "{}") return null
   const out = JSON.parse(r.stdout)
-  return host === "copilot" ? out.additionalContext : out.hookSpecificOutput.additionalContext
+  if (host !== "copilot") return out.hookSpecificOutput.additionalContext
+  const everySession = `${childAgent.PLAIN_LANGUAGE_POINTER}\n\n${sharedComputer.SHARED_COMPUTER_RULE}`
+  return out.additionalContext === everySession ? null : out.additionalContext.replace(`${everySession}\n\n`, "")
 }
 const stateFiles = async ctx => (await fs.readdir(path.join(ctx.env.XDG_STATE_HOME), { recursive: true }).catch(() => [])).filter(x => x.endsWith(".jsonl") || x.endsWith(".json") || x.endsWith(".lock"))
 
