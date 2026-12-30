@@ -81,6 +81,53 @@ test("a worktree list that hangs is stopped after five minutes and removes nothi
   await fs.stat(w.directory)
 })
 
+for (const command of ["ls-files", "status"]) {
+  test(`a ${command} safety check taking 60 seconds still removes a finished worktree`, async (t) => {
+    const f = await fixture()
+    const w = await worktree(f)
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    let checks = 0
+    const runGit = async (cwd, args, options) => {
+      if (args[0] === command) {
+        checks++
+        const completed = await new Promise((resolve) => {
+          setTimeout(() => resolve((options?.timeoutMs ?? TIDY_GIT_TIMEOUT_MS) >= 60_000), Math.min(options?.timeoutMs ?? TIDY_GIT_TIMEOUT_MS, 60_000))
+          setImmediate(() => t.mock.timers.tick(60_000))
+        })
+        if (!completed) return { ok: false }
+      }
+      return tidy.tidyGit(cwd, args, options)
+    }
+    const result = await tidy.repairWorkspace({ deskRoot: f.desk, git: runGit })
+    assert.deepEqual(result.removed.map((item) => item.path), [w.directory], JSON.stringify(result))
+    assert.equal(checks, 2)
+    await assert.rejects(fs.stat(w.directory), { code: "ENOENT" })
+  })
+
+  test(`a hanging ${command} safety check is stopped and keeps the worktree`, async (t) => {
+    const f = await fixture()
+    const w = await worktree(f)
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    let stopped = false
+    const runGit = (cwd, args, options) => {
+      if (args[0] !== command) return tidy.tidyGit(cwd, args, options)
+      return new Promise((resolve) => {
+        setTimeout(() => { stopped = true; resolve({ ok: false }) }, options?.timeoutMs ?? TIDY_GIT_TIMEOUT_MS)
+        setImmediate(() => {
+          t.mock.timers.tick(5 * 60_000 - 1)
+          assert.equal(stopped, false)
+          t.mock.timers.tick(1)
+        })
+      })
+    }
+    const result = await tidy.repairWorkspace({ deskRoot: f.desk, git: runGit })
+    assert.equal(stopped, true)
+    assert.deepEqual(result.removed, [])
+    assert.match(result.left.find((entry) => entry.path === w.directory)?.reason ?? "", /Git inspection failed/u)
+    await fs.stat(w.directory)
+  })
+}
+
 const refusals = [
   ["tracked changes", async (f, w) => fs.writeFile(path.join(w.directory, "tracked"), "dirty")],
   ["untracked files", async (f, w) => fs.writeFile(path.join(w.directory, "untracked"), "keep")],
