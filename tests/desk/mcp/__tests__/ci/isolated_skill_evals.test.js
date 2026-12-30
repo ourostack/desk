@@ -246,6 +246,9 @@ test("an unchanged selection is a successful skip, not evidence or a reason to s
     assert.match(skip.stdout, /skipped: no suites changed/u)
     assert.doesNotMatch(skip.stdout, /checks passed|No receipt to verify/u)
   }
+  const pair = stepResult(main, { stub, env: { SUITES: `--changed ${file}`, SECOND_REF: "other", VERIFY_RECEIPTS: "false" } })
+  assert.equal(pair.status, 0, pair.stdout)
+  assert.match(pair.stdout, /version A: 0 of 1, version B: 0 of 1\./u, "a skipped run isn't counted among a version's runs")
   const mixed = stepResult(main, { stub, env: { SUITES: `--changed ${file}` } })
   assert.equal(mixed.status, 1, mixed.stdout)
   assert.match(mixed.stdout, /No receipt to verify/u)

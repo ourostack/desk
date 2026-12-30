@@ -1823,8 +1823,9 @@ function onlyRepeats(verdict, complete) {
 // A judge may close its JSON too early and then give it in full. That unfinished start is no second verdict unless a ruling differs (#4353).
 function parseVerdict(text, testCase) {
   const { objects, parseError } = jsonObjects(text);
-  const verdicts = objects.filter((object) => Object.hasOwn(object, "checks"));
-  if (verdicts.length === 0) {
+  // A ruling written on its own, or left behind by a verdict that never closed, still has to agree with the complete one.
+  const verdicts = objects.flatMap((object) => Object.hasOwn(object, "checks") ? [object] : Object.hasOwn(object, "id") && Object.hasOwn(object, "passed") ? [{ checks: [object] }] : []);
+  if (!objects.some((object) => Object.hasOwn(object, "checks"))) {
     if (parseError !== null) throw Object.assign(harnessError(`the judge's JSON did not parse: ${parseError.message}`), { forJudge: "the judge's JSON did not parse" });
     throw harnessError("the judge did not return a JSON object with its checks");
   }

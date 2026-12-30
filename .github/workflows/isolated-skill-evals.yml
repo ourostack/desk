@@ -385,6 +385,7 @@ jobs:
                   echo "round $round — $label: completed with known failures (detail above)"
                 elif [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ "$suite" = --changed ] && [ -f "$keep/.no-suites" ]; then
                   skipped=$((skipped + 1))
+                  case "$side" in (A) runs_A=$((runs_A - 1));; (B) runs_B=$((runs_B - 1));; esac
                   echo "round $round — $label: skipped: no suites changed. No cases were judged."
                 else
                   case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
