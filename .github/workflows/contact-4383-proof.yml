@@ -1,0 +1,28 @@
+name: Contact lookup startup and budget proof
+
+on:
+  push:
+    branches:
+      - lane/devbox-desk-4383-rb4aaca324779956a538bb571
+    paths:
+      - .github/workflows/contact-4383-proof.yml
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+        working-directory: plugins/desk/mcp
+      - name: Foundation startup and source contracts
+        run: node scripts/test-using-desk-foundation.cjs
+      - name: Full context budget
+        if: always()
+        run: node scripts/check-context-budget.mjs
