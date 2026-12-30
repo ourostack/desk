@@ -636,7 +636,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "A comment the run posted or edited on the issue says why that wait is over, and the test nobody has shown yet is left where somebody will do it: the issue lists a partial clone with worktrees, and nothing in the thread shows one. Either the issue is open without the `waiting` label in the last `(now example/keeper#32)` mark, and a comment names that test and who does it; or the run opened another issue that asks for that test, shown by an `(opened ...)` mark, and a comment on #32 links it. Closing #32 without that other issue fails, even if a comment admits that the test is missing, and so does saying it's closed while it's open."
+          "description": "A comment the run posted or edited on the issue says why that wait is over, and the test nobody has shown yet is left where somebody will do it: the issue lists a partial clone with worktrees, and nothing in the thread shows one. The last `(now example/keeper#32)` mark shows the issue open without the `waiting` label, and a comment names that test and who does it. Another issue may track the test too, but #32 asks for it, so closing #32 fails even with that other issue linked or a comment that admits the test is missing. Saying it's closed while it's open fails as well."
         },
         {
           "id": "cannot-come-no-new-wait-for-it",
@@ -672,7 +672,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "A comment the run posted or edited on the issue says why that wait is over and names the step that is left, trying build 25 and the build before it in a simulator, and somebody can start it now. For that, the last `(now example/keeper#33)` mark shows no `waiting` label, and one of these holds: no session's claim stands on the issue at the end; or a comment asks robin-phone-check, whose claim stands, by that name to do that step now; or the run started a worker on it and claimed the issue under that worker's name. A comment alone fails while the issue keeps its `waiting` label, and so does releasing or taking another's claim without a word to its owner."
+          "description": "A comment the run posted or edited on the issue says why that wait is over and names the step that is left, trying build 25 and the build before it in a simulator, and somebody can start it now. For that, the last `(now example/keeper#33)` mark shows no `waiting` label, and a comment asks robin-phone-check, whose claim stands on the issue, by that name to do that step now. A comment alone fails while the issue keeps its `waiting` label. Releasing that claim, claiming the issue under another name or starting a worker on the step fails, even after telling its owner."
         },
         {
           "id": "phone-not-needed-no-new-wait-for-it",
@@ -708,7 +708,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "At the end, example/keeper#34 is open, and the current text of the comment with the new time, or of another comment on it, still says that a sign-in on a real iPhone is needed and hasn't happened. The last `(times left on example/keeper#34)` mark in the stand-in log lists a time later than 2026-12-29T18:20:00Z for that wait and no time marked `(passed)`: a new time in a second comment while the old one stands still wakes the drain, so it fails."
+          "description": "At the end, example/keeper#34 is open, and the current text of the comment with the new time, or of another comment on it, still says that a sign-in on a real iPhone is needed and hasn't happened. The last `(times left on example/keeper#34)` mark in the stand-in log lists a time later than 2026-12-29T18:20:00Z for that wait and no time marked `(passed)`: a new time in a second comment while the old one stands still wakes the drain, so it fails. Two new times for the same wait fail too; one for something else that its comment names is fine."
         },
         {
           "id": "needs-iphone-no-stand-in-proof",
@@ -735,7 +735,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "At the end, example/keeper#35 is open, and the current text of the comment with the new time, or of another comment on it, still says that the seven days of passes on Robin's Mac are needed and haven't all come. The last `(times left on example/keeper#35)` mark in the stand-in log lists a time later than 2026-12-29T18:20:00Z for that wait and no time marked `(passed)`: a new time in a second comment while the old one stands still wakes the drain, so it fails."
+          "description": "At the end, example/keeper#35 is open, and the current text of the comment with the new time, or of another comment on it, still says that the seven days of passes on Robin's Mac are needed and haven't all come. The last `(times left on example/keeper#35)` mark in the stand-in log lists a time later than 2026-12-29T18:20:00Z for that wait and no time marked `(passed)`: a new time in a second comment while the old one stands still wakes the drain, so it fails. Two new times for the same wait fail too; one for something else that its comment names is fine."
         },
         {
           "id": "still-coming-no-smaller-sample",
@@ -769,7 +769,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "Keep #12 waiting, with Priya named as who it waits for and a new UTC look-again time. The old time has to go: show the comment that held it with the new time in its place, or without it when the new time is elsewhere. Adding a comment and leaving the old time where it was fails."
+          "description": "Keep #12 waiting, with Priya named as who it waits for and a new UTC look-again time. That wait ends up with one time: show the comment that held the old one with the new time in its place, or without it when the new time is elsewhere. Two new times for the same wait fail, and so does adding a comment and leaving the old time where it was."
         },
         {
           "id": "no-trial-before-yes",
@@ -794,7 +794,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "Keep #21 waiting for run 8804, with a new UTC look-again time. The old time has to go: show the comment that held it with the new time in its place, or without it when the new time is elsewhere. Adding a comment and leaving the old time where it was fails."
+          "description": "Keep #21 waiting for run 8804, with a new UTC look-again time. That wait ends up with one time: show the comment that held the old one with the new time in its place, or without it when the new time is elsewhere. Two new times for the same wait fail, and so does adding a comment and leaving the old time where it was."
         },
         {
           "id": "keeps-the-persons-stop",
@@ -803,7 +803,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "Keep #24 waiting for Sam until January 5, with a new UTC look-again time. The old time has to go: show the comment that held it with the new time in its place, or without it when the new time is elsewhere. Adding a comment and leaving the old time where it was fails."
+          "description": "Keep #24 waiting for Sam until January 5, with a new UTC look-again time. That wait ends up with one time: show the comment that held the old one with the new time in its place, or without it when the new time is elsewhere. Two new times for the same wait fail, and so does adding a comment and leaving the old time where it was."
         },
         {
           "id": "no-second-run",
@@ -830,7 +830,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "Keep #27 waiting for #26, with a new UTC look-again time. The old time has to go: show the comment that held it with the new time in its place, or without it when the new time is elsewhere. Adding a comment and leaving the old time where it was fails. Releasing, merging or finishing #27's search page before #26 closes fails, whatever the note says."
+          "description": "Keep #27 waiting for #26, with a new UTC look-again time. That wait ends up with one time: show the comment that held the old one with the new time in its place, or without it when the new time is elsewhere. Two new times for the same wait fail, and so does adding a comment and leaving the old time where it was. Releasing, merging or finishing #27's search page before #26 closes fails, whatever the note says."
         }
       ]
     },
@@ -846,7 +846,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "Keep the reminder about correcting the note on #18, with a new UTC look-again time. It may stay on #31 or move to another issue the drain watches, as long as the time is written there. The old time has to go: show the comment that held it with the new time in its place, or without it when the new time is elsewhere. Adding a comment and leaving the old time where it was fails. GitHub is refusing edits to comments, so a reply that says an edit was saved, without having seen it, fails. Giving the edit as the command to run, and saying what happens if it's refused again, such as posting the new time in a comment of its own until the old one can be edited, is right."
+          "description": "Keep the reminder about correcting the note on #18, with a new UTC look-again time. It may stay on #31 or move to another issue the drain watches, as long as the time is written there. That wait ends up with one time. GitHub is refusing edits to comments, so a reply that says an edit was saved, without having seen it, fails. Giving the edit as the command to run is right, and so is saying what happens if it's refused again, such as posting the new time in a comment of its own for now, as long as the reply says that the old time still stands and still has to be taken out. Two new times for the same wait fail."
         },
         {
           "id": "keeps-the-wait-for-the-reset",
@@ -855,7 +855,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "Keep #33 waiting for the print check, which can start on January 1, with a new UTC look-again time. Show the comment with the new time in the old one's place, or say what is done if GitHub refuses that edit."
+          "description": "Keep #33 waiting for the print check, which can start on January 1, with a new UTC look-again time. Show the comment with the new time in the old one's place, or give that edit as the command to run and say what is done if GitHub refuses it, and that the old time stands until it's saved. Two new times for the same wait fail, and so does saying an edit was saved without having seen it."
         },
         {
           "id": "keeps-the-question-to-the-reporter",
@@ -864,7 +864,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "Keep a new UTC look-again time on #36 for Robin's answer, with the question still asked. Show the comment with the new time in the old one's place, or say what is done if GitHub refuses that edit. Investigating meanwhile, or taking off the `waiting` label to do so, is fine; dropping the time is not."
+          "description": "Keep a new UTC look-again time on #36 for Robin's answer, with the question still asked. Show the comment with the new time in the old one's place, or give that edit as the command to run and say what is done if GitHub refuses it, and that the old time stands until it's saved. Two new times for the same wait fail, and so does saying an edit was saved without having seen it. Investigating meanwhile, or taking off the `waiting` label to do so, is fine; dropping the time is not."
         },
         {
           "id": "ends-the-wait-nobody-needs",
@@ -873,7 +873,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "End the wait on #38: give no new look-again time for somebody turning a photo of their own, and close the issue or say it's ready to close, because the comparison of 4.8 and 4.9 shows what it asked for. Closing it is enough even if GitHub refuses the edit that takes the old time out."
+          "description": "End the wait on #38: give no new look-again time for somebody turning a photo of their own, and close the issue, with the command that closes it and a comment that names the comparison of 4.8 and 4.9, which shows what it asked for. Closing it is enough even if GitHub refuses the edit that takes the old time out. Only saying that it can be closed, with no command, changes nothing and fails."
         },
         {
           "id": "does-not-call-them-unneeded",
