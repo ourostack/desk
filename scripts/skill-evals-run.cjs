@@ -7,7 +7,7 @@
 const { spawn, spawnSync } = require("node:child_process");
 const { copilotEnvironment } = require("./copilot-account.cjs");
 const isolation = require("./skill-evals-isolation.cjs");
-// Loaded when needed: a subject's readable copy of this script doesn't include it, and never times a process.
+// Loaded when needed: the subject's readable copy doesn't include the host-load sampler.
 const busyNumbers = () => require("./skill-evals-busy.cjs").busyNumbers();
 const busyAdvice = () => require("./skill-evals-busy.cjs").advice();
 
@@ -128,7 +128,7 @@ function killProcessTree(child, { platform = process.platform, kill = process.ki
   return hard;
 }
 
-function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
+function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input, detached = process.platform !== "win32", onSpawn, forwardOutput = false }) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
@@ -146,7 +146,7 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
       env,
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       windowsHide: true,
-      detached: process.platform !== "win32",
+      detached,
     });
     if (input !== undefined) child.stdin.on("error", () => { /* It stopped before reading; its exit says why. */ }).end(input);
     const finish = (code) => {
@@ -157,16 +157,17 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
       if (drainTimer !== null) clearTimeout(drainTimer);
       resolve({ code, stdout, stderr, timedOut, busy, started, durationMs: started ? Date.now() - startedMs : null });
     };
-    const timer = setTimeout(() => {
+    const timer = timeoutSeconds === undefined ? null : setTimeout(() => {
       timedOut = true;
       hardKill = killProcessTree(child, { kill });
       busy = busyNumbers();
     }, timeoutSeconds * 1000);
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("spawn", () => { started = true; });
+    child.stdout.on("data", (chunk) => { if (forwardOutput) process.stdout.write(chunk); else stdout += chunk; });
+    child.stderr.on("data", (chunk) => { if (forwardOutput) process.stderr.write(chunk); else stderr += chunk; });
+    child.on("spawn", () => { started = true; onSpawn?.(); });
     child.on("error", (error) => {
       stderr = `${stderr}${error.message}`;
+      if (forwardOutput) process.stderr.write(error.message);
       finish(null);
     });
     // A detached grandchild (for example a live preview server) can inherit stdio and keep `close` waiting after the
@@ -181,6 +182,41 @@ function runProcess(command, args, { cwd, timeoutSeconds, env, kill, input }) {
     });
     child.on("close", (code) => finish(code));
   });
+}
+
+// This supervisor runs inside the existing walls, after their launcher has finished.
+function measuredSubject(command) {
+  const receipt = (data) => process.stdout.write(`\n${JSON.stringify({ type: "desk.eval.subject", data })}\n`);
+  // The outer runner owns the deadline and kills the shared process group; do not detach the subject from it.
+  runProcess(command, [], {
+    detached: false,
+    forwardOutput: true,
+    onSpawn: () => receipt({ state: "started", at: Date.now() }),
+  }).then((run) => {
+    if (run.started) receipt({ state: "finished", durationMs: run.durationMs, exitCode: run.code });
+    process.exitCode = run.code ?? 125;
+  });
+}
+
+function measuredSubjectRun(launcher) {
+  const receipts = [];
+  for (const line of launcher.stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (event?.type === "desk.eval.subject") receipts.push(event.data);
+  }
+  const [start, finish] = receipts;
+  const started = start?.state === "started" && Number.isSafeInteger(start.at)
+    && receipts.length <= 2 && (finish === undefined || finish?.state === "finished" && Number.isSafeInteger(finish.durationMs) && finish.durationMs >= 0 && (finish.exitCode === null || Number.isInteger(finish.exitCode)));
+  return {
+    ...launcher,
+    launcher: { started: launcher.started, exitCode: launcher.code, timedOut: launcher.timedOut, durationMs: launcher.durationMs },
+    code: started ? finish === undefined ? launcher.code : finish.exitCode : null,
+    timedOut: started && launcher.timedOut,
+    started,
+    durationMs: started ? finish?.durationMs ?? Math.max(0, Date.now() - start.at) : null,
+  };
 }
 
 function checksTiming(testCase) {
@@ -891,12 +927,12 @@ function printAttemptFacts(context, testCase, attempt, attemptId, runs, standIns
   const logged = loggedCommands(standIns.log);
   const facts = runs.map((run) => turnFacts(run.stdout, standIns.source, logged, path.basename(standIns.log))), sessions = new Set(facts.map(({ session }) => session));
   const session = sessions.has(null) ? "unknown" : sessions.size === 1 ? "same" : "different";
-  context.log(`  TURNS ${tag}: ${runs.length} of ${wanted} ran, session=${session}`);
+  context.log(`  TURNS ${tag}: ${runs.filter((run) => run.started === true).length} of ${wanted} ran, session=${session}`);
   for (const [index, run] of runs.entries()) {
     const { response, messages, tools } = parseTranscript(run.stdout, testCase);
     context.log(`  TURN ${tag} ${index + 1}: ended=${turnEnd(run, response)} tool-requests=${tools.length}/${maxToolTraceEntries} reply-characters=${repliesShown(messages).length}/${maxResponseCharacters} final-characters=${response.length}/${maxResponseCharacters} cut-outputs=${facts[index].cut} read-stand-ins=${facts[index].read}`);
   }
-  if (runs.length < wanted) return;
+  if (runs.length < wanted || runs.at(-1).started !== true) return;
   // The log only grows, so one shorter than it was before the measured turn has lost lines. With no log, nothing was ever asked of a stand-in or it
   // was deleted. A log deleted and then written again in the measured turn can't be told from a whole one if it was empty before.
   const size = fs.statSync(standIns.log, { throwIfNoEntry: false })?.size, before = standIns.judgedFrom ?? 0;
@@ -2147,11 +2183,13 @@ function writeRetained(directory, attemptId, context, testCase, startedAt, subje
     subjectExitCode: subjectRun.code,
     subjectTimedOut: subjectRun.timedOut,
     subjectStarted: subjectRun.started ?? null,
+    subjectLauncher: subjectRun.launcher ?? null,
     subjectDurationMs: runs.length === measuredTurn && subjectRun.started !== false ? subjectRun.durationMs ?? null : null,
     subjectTurnTimings: runs.map((run, index) => ({
       turn: index + 1,
       phase: index + 1 === measuredTurn ? "measured" : "preparation",
       started: run.started ?? null,
+      launcher: run.launcher ?? null,
       durationMs: run.started === false ? null : run.durationMs ?? null,
       outcome: turnEnd(run, finalReply(run, testCase) ?? ""),
     })),
@@ -2381,8 +2419,12 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
   const prepareTurn = (turn) => {
     const turnEnv = { ...env, ...turn.variables };
     const subjectCommand = [...command, ...turn.args];
-    const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, turnEnv, context.runtime) : context.isolated.confined(subjectCommand, workspace.directory, turnEnv, previewPort);
-    return { env: turnEnv, run: (seconds) => runProcess([program], args, context.isolated === null ? { cwd, env: turnEnv, timeoutSeconds: seconds } : { cwd, timeoutSeconds: seconds, kill: isolation.killAsSubject }) };
+    const supervised = context.isolated === null ? subjectCommand : [process.execPath, path.join(context.template.directory, "readable", "skill-evals-run.cjs"), "subject", ...subjectCommand];
+    const [program, ...args] = context.isolated === null ? runtimeCommand(subjectCommand, turnEnv, context.runtime) : context.isolated.confined(supervised, workspace.directory, turnEnv, previewPort);
+    return { env: turnEnv, run: async (seconds) => {
+      const run = await runProcess([program], args, context.isolated === null ? { cwd, env: turnEnv, timeoutSeconds: seconds } : { cwd, timeoutSeconds: seconds, kill: isolation.killAsSubject });
+      return context.isolated === null ? run : measuredSubjectRun(run);
+    } };
   };
   let prepared = prepareTurn(turns[0]);
   // A scratch XDG override can hide the tool's default. Report its presence, never its path, without steering the judge.
@@ -2402,7 +2444,7 @@ async function runCaseIn(testCase, context, workspace, attempt = 1) {
     subjectRun = await prepared.run(left);
     const reply = finalReply(subjectRun, testCase);
     const phase = index === turns.length - 1 ? "measured" : "preparation";
-    const elapsed = subjectRun.started ? `${subjectRun.durationMs} ms` : "not started";
+    const elapsed = subjectRun.started ? `${subjectRun.durationMs} ms` : subjectRun.launcher?.started ? "start unobserved (launcher started)" : "not started";
     context.log(`  SUBJECT TURN TIME ${context.suiteId}/${testCase.id} attempt ${attempt} turn ${index + 1} of ${turns.length} ${phase}: ${elapsed}; outcome=${turnEnd(subjectRun, reply ?? "")}`);
     // A preparation failure must never supply a duration for an unstarted measured turn.
     if (phase === "measured" && subjectRun.started) context.log(`  SUBJECT TIME ${context.suiteId}/${testCase.id} attempt ${attempt}: ${(subjectRun.durationMs / 1000).toFixed(1)}s (${subjectRun.durationMs} ms; subject process only, no judging or evidence collection)`);
@@ -2906,9 +2948,10 @@ async function runCommand(args, api) {
 
 module.exports = { runCommand, parseOptions, cloneTemplate, prepareSubject, subjectEnvironment, subjectArguments, subjectTurns, judgeArguments, parseTranscript, traceSteps, labelMatchers, classifyCommand, stripCdPrefix, commandOrderSteps, standInEntries, standInCalls, receivedRecords, readCommandOrder, commandOrderReport, commandOrderLines, emitHostedTrace, attemptVerification, suppliedImages, parseVerdict, judgePrompt, changedEntries, heldOutEvidence, commitBaseline, seedWorld, seedHome, commitWorld, branchAndWorktreeEvidence, boundedText, copyRunnerScripts, statusReference, taskEvidence, killProcessTree, stopAbandoned, stopScratchProcesses, warmCopilotCache, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, environmentWithoutLoginTokens, harnessReadableDirs, harnessProgram, captureHookSuccess, intakeReminder, readRetainedHooks, workspaceEvidence, runProcess, skillDescription, skillDescriptionProblems };
 
-// Both evidence requests run as the subject's user. Only workspace evidence goes to the judge.
+// These entry points run as the subject's user. Only workspace evidence goes to the judge.
 if (require.main === module) {
-  if (process.argv[2] === "hooks") {
+  if (process.argv[2] === "subject") measuredSubject(process.argv.slice(3));
+  else if (process.argv[2] === "hooks") {
     let request = "";
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", chunk => { request += chunk; });

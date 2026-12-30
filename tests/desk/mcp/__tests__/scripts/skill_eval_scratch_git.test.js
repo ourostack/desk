@@ -510,7 +510,7 @@ test("a failed subject still retains a bounded unknown when its isolated reader 
   context.command = ["/usr/bin/false"]
   context.deadline = Date.now() + 10000
   context.isolated.environment = () => ({})
-  context.isolated.confined = () => context.command
+  context.isolated.confined = (command) => command
   isolation.confined.mock.mockImplementationOnce(() => ["/usr/bin/false"])
   await assert.rejects(runCaseIn({ id: "failed" }, context, workspace), /subject process exited 1/u)
   const report = JSON.parse(readFileSync(path.join(keep, readdirSync(keep)[0], "hooks.json"), "utf8"))
@@ -728,6 +728,65 @@ test("suppliedImages hashes every seeded image under the desk and repository, sk
   assert.equal(deskOnly.hasRepo, false)
 })
 
+test("only an observed subject launch counts or supplies a duration, including a real exit 125", { skip: process.platform === "win32" }, async t => {
+  for (const kind of ["missing-launcher", "failed-launcher", "missing-subject", "started-subject"]) {
+    const { context, workspace, keep } = await hookFixture(t)
+    const started = kind === "started-subject"
+    context.command = kind === "missing-subject" ? ["/no-such-eval-subject"] : ["/bin/sh", "-c", "exit 125"]
+    context.options.printReplies = true
+    context.deadline = Date.now() + 10000
+    context.isolated.environment = () => ({})
+    context.isolated.confined = (command) => kind === "missing-launcher" ? ["/no-such-eval-launcher"] : kind === "failed-launcher" ? ["/bin/sh", "-c", "exit 125"] : command
+    context.isolated.evidence = () => ""
+    const lines = []
+    context.log = (line) => lines.push(line)
+    await assert.rejects(runCaseIn({ id: kind }, context, workspace), started ? /subject process exited 125/u : /subject process could not start/u)
+    const raw = readdirSync(keep).find((name) => name.endsWith(".raw"))
+    const metadata = JSON.parse(readFileSync(path.join(keep, raw, "run.json"), "utf8"))
+    assert.equal(metadata.subjectStarted, started, kind)
+    assert.equal(metadata.subjectExitCode, started ? 125 : null, kind)
+    assert.equal(metadata.subjectLauncher.started, kind !== "missing-launcher", kind)
+    assert.equal(metadata.subjectLauncher.exitCode, kind === "missing-launcher" ? null : 125, kind)
+    assert.match(lines.find((line) => line.startsWith("  TURNS ")), new RegExp(`: ${started ? 1 : 0} of 1 ran,`, "u"))
+    if (started) {
+      assert.ok(Number.isInteger(metadata.subjectDurationMs) && metadata.subjectDurationMs >= 0)
+      assert.match(lines.find((line) => line.startsWith("  SUBJECT TURN TIME ")), new RegExp(`measured: ${metadata.subjectDurationMs} ms; outcome=exit-125$`, "u"))
+      assert.ok(lines.some((line) => line.startsWith("  SUBJECT TIME ")))
+    } else {
+      assert.equal(metadata.subjectDurationMs, null)
+      assert.ok(!lines.some((line) => line.startsWith("  SUBJECT TIME ")))
+      assert.match(lines.find((line) => line.startsWith("  SUBJECT TURN TIME ")), /(?:not started|start unobserved \(launcher started\)); outcome=launch-failed$/u)
+    }
+    assert.deepEqual(metadata.subjectTurnTimings, [{ turn: 1, phase: "measured", started, launcher: metadata.subjectLauncher, durationMs: metadata.subjectDurationMs, outcome: started ? "exit-125" : "launch-failed" }])
+  }
+})
+
+test("an isolated subject timeout retains its observed start and elapsed time without a completion receipt", { skip: process.platform === "win32" }, async t => {
+  const { context, workspace, keep } = await hookFixture(t)
+  context.command = ["/bin/sh", "-c", "sleep 20"]
+  context.options.timeoutSeconds = 2
+  context.options.printReplies = true
+  context.deadline = Date.now() + 10000
+  context.isolated.environment = () => ({})
+  context.isolated.confined = (command) => command
+  context.isolated.evidence = () => ""
+  t.mock.method(isolation, "killAsSubject", require("../../../../../scripts/skill-evals-run.cjs").killProcessTree)
+  const lines = []
+  context.log = (line) => lines.push(line)
+  await assert.rejects(runCaseIn({ id: "timeout" }, context, workspace))
+  const raw = readdirSync(keep).find((name) => name.endsWith(".raw"))
+  const metadata = JSON.parse(readFileSync(path.join(keep, raw, "run.json"), "utf8"))
+  assert.equal(metadata.subjectStarted, true)
+  assert.equal(metadata.subjectTimedOut, true)
+  assert.equal(metadata.subjectLauncher.timedOut, true)
+  assert.ok(Number.isInteger(metadata.subjectDurationMs) && metadata.subjectDurationMs >= 0)
+  assert.equal(metadata.subjectTurnTimings[0].durationMs, metadata.subjectDurationMs)
+  assert.equal(metadata.subjectTurnTimings[0].outcome, "timed-out")
+  assert.match(lines.find((line) => line.startsWith("  TURNS ")), /: 1 of 1 ran,/u)
+  assert.match(lines.find((line) => line.startsWith("  SUBJECT TURN TIME ")), new RegExp(`measured: ${metadata.subjectDurationMs} ms; outcome=timed-out$`, "u"))
+  assert.ok(lines.some((line) => line.startsWith("  SUBJECT TIME ")))
+})
+
 test("an isolated attempt is traced and verified, tagged with its attempt id, before it is judged", { skip: process.platform === "win32" }, async t => {
   const { context, workspace } = await hookFixture(t)
   // A subject that exits 0 with an empty transcript: the attempt's evidence is gathered and its trace and verify lines are emitted, then
@@ -737,7 +796,7 @@ test("an isolated attempt is traced and verified, tagged with its attempt id, be
   context.command = ["/usr/bin/true"]
   context.deadline = Date.now() + 10000
   context.isolated.environment = () => ({})
-  context.isolated.confined = () => context.command
+  context.isolated.confined = (command) => command
   const none = "Uncommitted or untracked changes:\n(none)\nCommits made after the baseline:\n(none)\nChanged files against the baseline (committed and uncommitted):\n(none)"
   context.isolated.evidence = () => `### desk\n${none}\n\n### repository\n${none}`
   const lines = []
@@ -759,7 +818,7 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
     context.command = ["/usr/bin/false"]
     context.deadline = Date.now() + 10000
     context.isolated.environment = () => ({})
-    context.isolated.confined = () => context.command
+    context.isolated.confined = (command) => command
     context.isolated.evidence = () => { if (readable) return "what it did"; throw new Error("private detail") }
     const lines = []
     context.log = (line) => lines.push(line)
@@ -788,7 +847,7 @@ test("a crashed isolated attempt and one whose evidence gathering throws are bot
     context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"done\\"}}"']
     context.deadline = Date.now() + 10000
     context.isolated.environment = () => ({})
-    context.isolated.confined = () => context.command
+    context.isolated.confined = (command) => command
     context.isolated.evidence = () => { throw new Error("could not gather the workspace evidence: private detail") }
     const lines = []
     context.log = (line) => lines.push(line)
@@ -809,7 +868,7 @@ test("with --print-replies the reader's whole reply reaches the log before the j
   context.command = ["/bin/sh", "-c", 'printf "%s\\n" "{\\"type\\":\\"assistant.message\\",\\"data\\":{\\"content\\":\\"the four things: ...\\",\\"toolRequests\\":[{\\"name\\":\\"desk-task_update\\",\\"arguments\\":{\\"right\\":\\"on the hall Pi\\"}},{\\"name\\":\\"view\\",\\"arguments\\":{\\"path\\":\\"notes.md\\"}}]}}"']
   context.deadline = Date.now() + 10000
   context.isolated.environment = () => ({})
-  context.isolated.confined = () => context.command
+  context.isolated.confined = (command) => command
   context.isolated.evidence = () => { throw new Error("could not gather the workspace evidence: private detail") }
   const lines = []
   context.log = (line) => lines.push(line)
@@ -829,7 +888,7 @@ test("a card edit nobody could read is a harness error that quotes the edit, and
   context.deadline = Date.now() + 10000
   context.isolated.environment = () => ({})
   let runs = 0
-  context.isolated.confined = () => { runs += 1; return context.command }
+  context.isolated.confined = (command) => { runs += 1; return command }
   context.isolated.evidence = () => 'Task facts:\n{"before":{},"reference":{},"after":null,"quotedLinesUnchanged":true,"unread":true}'
   context.log = () => {}
   await assert.rejects(runCaseIn({ id: "reply", checks: [{ id: "ok", evidenceType: "file" }] }, context, workspace), (error) => {

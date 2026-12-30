@@ -1805,7 +1805,7 @@ if (!judging) {
         ].map(line).join(""), "retained stdout equals the emitted string exactly");
         assert.equal(stderr, "synthetic stderr\n\n");
         const meta = JSON.parse(read(path.join(rawDir, "run.json")));
-        assert.deepEqual(Object.keys(meta).sort(), ["attemptId", "caseId", "completedAt", "judgeModel", "reasoningEffort", "runnerFingerprint", "runtimeRevision", "sourceHead", "startedAt", "stderrSha256", "stdoutSha256", "subjectDurationMs", "subjectExitCode", "subjectModel", "subjectStarted", "subjectTimedOut", "subjectTurnTimings", "suiteFingerprint", "suiteId", "workingTreeDirty"]);
+        assert.deepEqual(Object.keys(meta).sort(), ["attemptId", "caseId", "completedAt", "judgeModel", "reasoningEffort", "runnerFingerprint", "runtimeRevision", "sourceHead", "startedAt", "stderrSha256", "stdoutSha256", "subjectDurationMs", "subjectExitCode", "subjectLauncher", "subjectModel", "subjectStarted", "subjectTimedOut", "subjectTurnTimings", "suiteFingerprint", "suiteId", "workingTreeDirty"]);
         assert.equal(meta.stdoutSha256, sha(stdout));
         assert.equal(meta.stderrSha256, sha(stderr));
         assert.equal(meta.attemptId, base);
@@ -1819,7 +1819,7 @@ if (!judging) {
         assert.equal(meta.subjectTimedOut, false);
         assert.equal(meta.subjectStarted, true);
         assert.ok(Number.isInteger(meta.subjectDurationMs) && meta.subjectDurationMs >= 0);
-        assert.deepEqual(meta.subjectTurnTimings, [{ turn: 1, phase: "measured", started: true, durationMs: meta.subjectDurationMs, outcome: "ok" }]);
+        assert.deepEqual(meta.subjectTurnTimings, [{ turn: 1, phase: "measured", started: true, launcher: null, durationMs: meta.subjectDurationMs, outcome: "ok" }]);
         assert.equal(meta.sourceHead, head, "the full actual source head");
         assert.equal(typeof meta.workingTreeDirty, "boolean");
         assert.equal(meta.runnerFingerprint, sha(fs.readFileSync(path.join(root, "scripts", "skill-evals-run.cjs"), "utf8")));
@@ -2055,10 +2055,10 @@ if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (nam
       assert.doesNotMatch(missing.stdout, /SUBJECT TIME /u, "a missing executable never supplies a subject duration");
       assert.match(missing.stdout, /SUBJECT TURN TIME .* measured: not started; outcome=launch-failed/u);
       const missingRaw = fs.readdirSync(missingKeep).find((name) => name.endsWith(".raw"));
-      const missingMeta = JSON.parse(read(path.join(missingKeep, missingRaw, "run.json")));
+      const missingMeta = JSON.parse(fs.readFileSync(path.join(missingKeep, missingRaw, "run.json"), "utf8"));
       assert.equal(missingMeta.subjectStarted, false);
       assert.equal(missingMeta.subjectDurationMs, null);
-      assert.deepEqual(missingMeta.subjectTurnTimings, [{ turn: 1, phase: "measured", started: false, durationMs: null, outcome: "launch-failed" }]);
+      assert.deepEqual(missingMeta.subjectTurnTimings, [{ turn: 1, phase: "measured", started: false, launcher: null, durationMs: null, outcome: "launch-failed" }]);
       const noCopilot = run(["fixture"], { PATH: path.join(dir, "empty-path") });
       assert.equal(noCopilot.status, 1);
       assert.match(noCopilot.stderr, /could not run `copilot --version`/u);

@@ -365,7 +365,7 @@ else {
     assert.equal(metadata.subjectDurationMs, null, "the measured turn never started");
     assert.equal(metadata.subjectTurnTimings.length, 1);
     const [timing] = metadata.subjectTurnTimings;
-    assert.deepEqual({ ...timing, durationMs: 0 }, { turn: 1, phase: "preparation", started: true, durationMs: 0, outcome: "exit-3" });
+    assert.deepEqual({ ...timing, durationMs: 0 }, { turn: 1, phase: "preparation", started: true, launcher: null, durationMs: 0, outcome: "exit-3" });
     assert.ok(Number.isInteger(timing.durationMs) && timing.durationMs >= 0, "retain the process that actually ran");
   }
   fs.writeFileSync(file, JSON.stringify(withEarlier(["first wake"], { prompt: "stop here" })));
@@ -412,12 +412,14 @@ async function isolatedTurnsKeepTheirOwnEnvironment() {
   const { runCaseIn, workspaceEvidence } = require("./skill-evals-run.cjs");
   const inputRoot = fs.realpathSync(tmp("3809-isolated-"));
   const ws = scratchDesk(), file = path.join(inputRoot, "environment.sh"), ran = path.join(inputRoot, "ran.txt");
+  fs.mkdirSync(path.join(ws.directory, "readable"));
+  require("./skill-evals-run.cjs").copyRunnerScripts(path.join(ws.directory, "readable"));
   const reply = JSON.stringify({ type: "assistant.message", data: { content: "Finished." } });
   const isolated = {
     pluginDirs: [], environment: () => ({ PATH: process.env.PATH }), evidence: workspaceEvidence,
     confined(command, directory, env) {
       fs.writeFileSync(file, `export DESK_EVAL_TURN='${env.DESK_EVAL_TURN}'\n`);
-      return ["/bin/sh", "-c", `. "$0"; echo "$DESK_EVAL_TURN" >> "$1"; printf '%s\\n' "$2"`, file, ran, reply];
+      return [...command.slice(0, 3), "/bin/sh", "-c", `. "$0"; echo "$DESK_EVAL_TURN" >> "$1"; printf '%s\\n' "$2"`, file, ran, reply];
     },
   };
   const checks = [{ id: "answered", evidence: "seen", passed: true }];
