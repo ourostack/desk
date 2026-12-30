@@ -2658,7 +2658,14 @@ test("the wakes, the skill and the guide agree on other claims, private reasons 
   assert.ok(guide.includes(theirs), "the guide says what the wakes say about another agent's claim")
   assert.match(skill, /Once a successor can retrieve the work, never keep one for[^\n]*a person's hold/u)
   for (const text of [guide, wakeMessage(DRAIN.repo, [{ ...due, why: "carry on", lookAgain: undefined, carryOn: {} }], owner.claimAs)]) {
-    assert.match(text, /Until a successor can retrieve it, keep the claim, with the hold's lines on the claim itself/u)
+    assert.match(text, /Until a successor can retrieve it, keep the claim, with a `Waiting for` line and that time on the next, both in the claim comment itself/u)
+  }
+  assert.match(skill, /Once a successor can retrieve the work, release your claim, even if you hope[^\n]*until they can, keep it with a `Waiting for` line/u)
+  const lapse = OTHERS_CLAIM.slice(OTHERS_CLAIM.indexOf("A claim with an `ouro-claim` marker"), OTHERS_CLAIM.indexOf(" After that you may"))
+  assert.match(lapse, /two hours after the latest[^\n]*`ouro-pickup` marker doesn't lapse with time[^\n]*after a day without activity/u)
+  assert.ok(skill.includes(lapse), "the skill and the wakes give one answer on when a claim lapses")
+  for (const text of [guide, wakeMessage(DRAIN.repo, [{ ...ended, endedHolds: ["h7:build"] }], owner.claimAs)]) {
+    assert.match(text, /If the only copy of the work is still with you or its worker, or a model provider refused the work[^\n]*write a new `Waiting for` line and `Look again by:` time on your claim before you take the ended ones out/u)
   }
   for (const text of [guide, REVIEW_ACTION]) assert.match(text, /write what you found in your own comment, but never a private reason/u)
   assert.match(skill, /Keep a claim only for[^\n]*while the only copy can't be saved elsewhere, with \[`Blocked:` or `Waiting for` and a `Look again by:` time\]/u)
@@ -2759,7 +2766,8 @@ test("a wake with only quiet claims has the drain check each one, and release wh
     "If nobody is, start one for the step that is left, and run the same command without `--renew` as it starts. If that says someone else has the issue, leave it to them.",
     "If you will not start one now, hand it on: push only if authorized, verify that a successor can retrieve the work, write the step that is left and its commit URL on the claim, then run `gh ouro-pr release <issue link> --as <the claim's name>`. If the change is ready, put the commit on its own line as `Ready for review: <commit URL>`, in place of any transfer line, so the next claim finds it.",
     "Others cannot fetch a transfer only you hold, so do not release that claim until its commit is pushed.",
-    "If a person put the work on hold or asked to wait, or a rule stops everyone, push only if authorized, verify that a successor can retrieve the work, note the hold and its `Look again by:` time on the issue, then release the claim. Offer the held work to nobody.",
+    "If a person put the work on hold or asked to wait, or a rule stops everyone, push only if authorized, verify that a successor can retrieve the work, note the hold and its `Look again by:` time on the issue, then release the claim. Until a successor can retrieve it, keep the claim, with a `Waiting for` line and that time on the next, both in the claim comment itself, or it lapses after two hours and the work looks free.",
+    "Offer the held work to nobody.",
     "If only another machine can do what is left, ask on the issue for a worker that can, and hand it on the same way.",
     "Keep a claim that waits for something you follow up yourself, such as an answer you asked for, with the two lines below in the claim comment itself. Without both it lapses after two hours and the work looks free.",
   ]) assert.ok(message.includes(said), said)
