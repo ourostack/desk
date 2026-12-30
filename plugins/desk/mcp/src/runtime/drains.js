@@ -17,7 +17,7 @@ import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-
 import { aliasFailures, CARRY, carriable, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, statusNames } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
-import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
+import { hasReview, HOLD_ACTION, HOLD_RENEW, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
 import { alertDestination, refusedBeforeDelivery, sameSession } from "./keepers.js"
 import { drainsHome, readStates, savePolled, updateStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -325,7 +325,7 @@ export function wakeMessage(repo, events, claimAs) {
   const more = extra ? `, and ${extra} more` : ""
   const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. ${CARRY_ACTION}` : ""
   const work = ordinary.some(event => !reviewReason(event.why))
-  const action = [work && DRAIN_ACTION, ordinary.some(event => event.endedHolds) && HOLD_ACTION,
+  const action = [work && DRAIN_ACTION, ordinary.some(event => event.endedHolds) && `${HOLD_RENEW} ${HOLD_ACTION}`,
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_HAND_ON} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
   const handoff = claimAs && work

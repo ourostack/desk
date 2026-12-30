@@ -3,6 +3,8 @@ import { withoutFences } from "../desk/card-text.js"
 export const REVIEW = "look-again time passed"
 const HOLD_REVIEW = "hold ended"
 export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private. Remove only the time and Hold lines for the part that ended. Keep every other wait and carry on only if authorized."
+// Only for a drain, like REVIEW_HAND_ON.
+export const HOLD_RENEW = "If the claim on the issue is yours and its work may go on, run `gh ouro-pr claim <issue link> --as <your claim's name> --renew` as its worker starts, before you remove any line: once the wait is out, only a renewal keeps the claim. If it refuses, read why: someone else has the issue, or it was released. While another part still waits, leave its time and the `Blocked:` or `Waiting for` line."
 export const REVIEW_ONLY = "A passed time is a reminder to check."
 export const REVIEW_ACTION = "On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found in your own comment and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ. Edit the line where it stands, even in another agent's note, and change nothing there but that wait. A second time elsewhere leaves the first one waking you."
 // Only for a drain, which holds its claims with `gh ouro-pr`. A shared pickup has its own markers.
@@ -20,9 +22,6 @@ const validTime = text => {
   const at = Date.parse(text)
   return Number.isFinite(at) && new Date(at).toISOString() === text.replace("Z", ":00.000Z")
 }
-
-// The times a text gives, as `gh ouro-pr` reads them on a claim.
-export const waitTimes = text => [...text.matchAll(/^ {0,3}Look again by:[ \t]*(\S+)\s*$/gmu)].map(match => match[1]).filter(validTime).map(time => Date.parse(time))
 
 // A marker is live until it is removed. A later comment does not cancel a different hold.
 export function issueWaits(issue, comments, login, previous) {

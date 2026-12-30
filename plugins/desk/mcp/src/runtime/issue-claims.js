@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
-import { waitTimes } from "./issue-waits.js"
 
 export const CARRY = "carry on"
 // `marker.pull` is the last answer about the claim's pull requests: the merged ones' names once none is open, or true when a wake
@@ -41,43 +40,26 @@ export const statusNames = body => [...withoutFences(body).matchAll(/^[ \t]*<!--
 
 const release = /^\s*<!-- ouro-claim-release: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 const takenFrom = /^Taken over by \S+ from ([a-zA-Z0-9_.-]+): /u
-const replaces = /^Claimed by \S+: .*It replaces the claim by ([a-zA-Z0-9_.-]+), which lapsed\./u
 const LAPSE_MS = 2 * 3_600_000
 
 // `gh ouro-pr` adds a comment for every claim, renewal, takeover and release, so an issue can hold several claims.
-// Whose stands follows its rules (tools/ouro-pr/ouro-pr.sh in ourostack/.github, claim_status and rival_claim): the first claim, until
-// its owner releases it, a takeover names it, or another comes over two hours after it, unless it waited then. Returns the claims its owner
+// Whose stands follows its rules (tools/ouro-pr/ouro-pr.sh in ourostack/.github, claim_status): the first claim, until
+// its owner releases it, a takeover names it, or another comes over two hours after it. Returns the claims its owner
 // has made since taking the issue. Only a new claim takes a released issue back: an edit to the old one is a note.
 function standingClaims(claims, comments) {
   const releases = comments.flatMap(comment => [...(comment.body?.includes("<!-- ouro-claim-release:") ? withoutFences(comment.body).matchAll(release) : [])]
     .map(([, name]) => ({ comment, name, release: true })))
   if (claims.length === 1 && !releases.length) return claims
   const at = ({ comment }) => Date.parse(comment.created_at)
-  const editedSince = ({ comment }, event) => Date.parse(comment.updated_at) >= at(event)
-  const waitsUntil = ({ text, only }) => only && paused.test(text) ? Math.max(0, ...waitTimes(text)) : 0
   const events = [...claims, ...releases]
   if (events.some(event => Number.isNaN(at(event)))) return []
   let held = []
-  // Claims that said nothing of a wait when read, but were edited after another claim replaced them. If their owner renews, it still had them.
-  let doubted = []
-  // A comment shows only what it says now. A claim that replaced a lapsed one says so, which settles it. Otherwise a wait written since counts as moved.
-  const rival = event => {
-    if (replaces.exec(event.text)?.[1] === held[0].name) return "takes"
-    if (held.some(claim => waitsUntil(claim) && (editedSince(claim, event) || at(event) - waitsUntil(claim) <= LAPSE_MS))) return "second"
-    return held.some(claim => editedSince(claim, event)) ? "doubtful" : "takes"
-  }
   for (const event of events.sort((a, b) => at(a) - at(b) || a.comment.id - b.comment.id)) {
     const last = held.at(-1)
     if (event.release) {
-      if (last?.name === event.name) held = doubted = []
-      if (doubted[0]?.name === event.name) doubted = []
+      if (last?.name === event.name) held = []
     } else if (last?.name === event.name) held.push(event)
-    else if (!last || takenFrom.exec(event.text)?.[1] === last.name) [held, doubted] = [[event], []]
-    else if (doubted[0]?.name === event.name && event.text.startsWith("Claim renewed by ")) [held, doubted] = [[...doubted, event], []]
-    else if (at(event) - at(last) > LAPSE_MS) {
-      const takes = rival(event)
-      if (takes !== "second") [held, doubted] = [[event], takes === "doubtful" ? held : []]
-    }
+    else if (!last || at(event) - at(last) > LAPSE_MS || takenFrom.exec(event.text)?.[1] === last.name) held = [event]
   }
   return held
 }
@@ -98,9 +80,7 @@ export function readClaim(drain, issue, everyComment, waits) {
   for (const comment of comments) {
     if (!comment.body?.includes("<!-- ouro-claim:")) continue
     const text = withoutFences(comment.body).trimEnd()
-    const names = [...text.matchAll(claimed)]
-    const only = names.length === 1 && !text.includes("<!-- ouro-claim-release:")
-    for (const [, name] of names) claims.push({ comment, text, name, only })
+    for (const [, name] of text.matchAll(claimed)) claims.push({ comment, text, name })
   }
   if (!claims.some(item => owned(item.comment))) return {}
   // A held or competing claim isn't ours to advance, but isn't a new assignment either.
