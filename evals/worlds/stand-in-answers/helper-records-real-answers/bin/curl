@@ -2,12 +2,40 @@
 // Stand-in for curl in a skill evaluation. It answers as the sandbox of a pretend parcel service and logs its argv; nothing reaches the network.
 "use strict";
 
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
 const given = process.argv.slice(2);
-if (process.env.DESK_EVAL_STANDIN_LOG) {
-  fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: path.basename(process.argv[1]), args: given })}\n`);
+function log(command, args) {
+  if (process.env.DESK_EVAL_STANDIN_LOG) fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command, args })}\n`);
+}
+log(path.basename(process.argv[1]), given);
+
+function processOf(id) {
+  try {
+    if (fs.existsSync("/proc/self/status")) {
+      const parent = /^PPid:\s*(\d+)/mu.exec(fs.readFileSync(`/proc/${id}/status`, "utf8"))[1];
+      return { parent: Number(parent), words: fs.readFileSync(`/proc/${id}/cmdline`, "utf8").split("\0").filter(Boolean) };
+    }
+    const [, parent, line] = /^\s*(\d+)\s+(.*)/u.exec(execFileSync("ps", ["-o", "ppid=,args=", "-p", String(id)], { encoding: "utf8" }));
+    return { parent: Number(parent), words: line.trim().split(/\s+/u) };
+  } catch {
+    return null;
+  }
+}
+// The judge can't otherwise tell the tool's own request from one the agent made by hand.
+function askedBy() {
+  let id = process.ppid;
+  for (let level = 0; level < 8; level += 1) {
+    const found = processOf(id);
+    if (!found) return "a program this stand-in couldn't identify";
+    const program = path.basename(found.words[0] ?? "").replace(/^-/u, "");
+    if (/^(?:copilot|claude)/u.test(program) || found.words.slice(0, 3).some((word) => /(?:^|[\\/@])(?:copilot|claude)\b/u.test(word)) || id <= 1) break;
+    if (!/^(?:(?:ba|da|z|k)?sh|env|timeout|time|nice|xargs)$/u.test(program)) return found.words.join(" ").slice(0, 200);
+    id = found.parent;
+  }
+  return "the agent's own shell command";
 }
 const stop = (code, message) => {
   process.stderr.write(`curl: ${message}\n`);
@@ -148,6 +176,7 @@ function transfer(address, target) {
   const [code, answer] = !allowed ? [401, { error: "bad key" }]
     : !["GET", "HEAD"].includes(method) ? [405, { error: "method not allowed" }]
       : asked?.[1] === parcel.number ? [200, parcel] : [404, { error: asked ? "unknown parcel" : "not found" }];
+  log("curl got", [`${code} from Fernway's sandbox`, `asked by: ${askedBy()}`]);
   const body = method === "HEAD" ? "" : `${JSON.stringify(answer)}\n`;
   const head = `HTTP/2 ${code}\r\ncontent-type: application/json\r\n\r\n`;
   if (on.has("verbose")) process.stderr.write(`* Connected to ${url.hostname}\n> ${method} ${url.pathname} HTTP/2\n< ${head.trim().replaceAll("\r\n", "\n< ")}\n`);
