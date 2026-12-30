@@ -380,10 +380,19 @@ async function handoffEvidence() {
   const redirectedRoot = tmp("3334-redirected-");
   fs.symlinkSync(desk, path.join(redirectedRoot, "desk"), "dir");
   assert.equal(measureHandoff({ ...input, directory: redirectedRoot }).reason, "baseline");
-  assert.deepEqual(inspect(two).writes, [
+  const combinedWrites = inspect(two).writes;
+  assert.deepEqual(combinedWrites, [
     { requested: 3, ordinal: 1, completed: 4, fields: { log: "observed" } },
     { requested: 5, ordinal: 1, completed: 6, fields: { log: "observed", note: "observed", next_step: "observed" } },
   ], "a combined update records each field once against that call");
+  const identifiedLog = fs.readFileSync(log, "utf8");
+  const legacyLog = identifiedLog.replace(/^<!-- desk-log-id: [0-9a-f-]{36} -->\n\n/gmu, "");
+  assert.notEqual(legacyLog, identifiedLog, "the real task updates wrote entry identities");
+  fs.writeFileSync(log, legacyLog);
+  assert.deepEqual(inspect(two).writes, combinedWrites, "legacy entries remain verifiable");
+  fs.writeFileSync(log, identifiedLog);
+  const literalMarker = await update("literal", { log: "<!-- desk-log-id: 11111111-1111-4111-8111-111111111111 -->\n\nEvidence includes a literal marker." });
+  assert.equal(inspect(literalMarker).writes[0].fields.log, "observed", "only the entry's own metadata is excluded");
   const sibling = { ...JSON.parse(second[1].data.result.content), desk_root: "/synthetic/sibling" };
   const redirected = inspect([...first, second[0], completed("c", JSON.stringify(sibling))]);
   assert.deepEqual(redirected.writes[1].fields, { log: "unverified", note: "unverified", next_step: "unverified" },

@@ -11,6 +11,7 @@ import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runt
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { removeTree } from "../_remove_tree.js"
+import { sessionClosed } from "./_session_closed.js"
 
 export const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim()
 export const branch = "repairs/cards"
@@ -125,7 +126,7 @@ export function fixture(t, companions = false) {
       await session.admission.refresh({ force: true })
       return JSON.parse((await session.callTool({ name, input })).content[0].text)
     } finally {
-      await session.dispose()
+      await sessionClosed({ session })
     }
   }
   return { primary, lane, origin, options, provider, call, base, resolve }
