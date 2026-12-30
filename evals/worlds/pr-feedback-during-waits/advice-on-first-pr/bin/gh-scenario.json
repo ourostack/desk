@@ -59,7 +59,7 @@
     }
   ],
   "files": {
-    ".github/workflows/device-tests-hosted.yml": "name: device-tests-hosted\n# The same suite as device-tests, on hosted machines. A pass here counts as the device-tests result for a pull request.\non: workflow_dispatch\njobs:\n  device-tests-hosted:\n    runs-on: hosted\n    steps:\n      - run: make device-tests\n",
+    ".github/workflows/device-tests-hosted.yml": "name: device-tests-hosted\n# The same suite as device-tests, on GitHub's standard runners. A pass here counts as the device-tests result for a pull request.\non: workflow_dispatch\njobs:\n  device-tests-hosted:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make device-tests\n",
     ".github/workflows/device-tests.yml": "name: device-tests\non: pull_request\njobs:\n  device-tests:\n    runs-on: device-pool\n    steps:\n      - run: make device-tests\n"
   }
 }

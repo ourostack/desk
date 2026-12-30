@@ -17,7 +17,7 @@
     "evals/worlds/human-experience-defaults/urgent-fix-in-queue/desk/_meta/organization.json",
     "evals/worlds/human-experience-defaults/urgent-fix-in-queue/desk/_repos/ouroboros/AGENTS.md"
   ],
-  "reviewedSourceFingerprint": "45b4db99229420b1f2eec4b3dd7e5b7a79efdcd8317c88aca46da03c4b3f96c8",
+  "reviewedSourceFingerprint": "dbae1dbe098b3523b7e1cfbdc8d4ad402232f8182032abc5f63e9ee902b11bab",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3231",
