@@ -283,6 +283,45 @@ test("#4284: when Git doesn't answer, a file that differs is still named or noth
     const answer = lost(failing).named
     assert.ok(answer === null || answer.includes("mine.md"), `call ${failing}: ${JSON.stringify(answer)}`)
   }
+  // Git can't be asked about these names in a list, so Desk compares them itself, or names one it can't read.
+  await write(desk, odd[0], "mine\n")
+  chmodSync(path.join(desk, odd[1]), 0o000)
+  assert.deepEqual(lost(0).named, process.getuid() === 0 ? [odd[0], "mine.md"] : [odd[0], "mine.md", odd[1]])
+})
+
+test("#4284: any one Git call failing leaves an ignored script's permission and an ignored older copy alone", posix, async () => {
+  const desk = await behind(() => {}, async root => {
+    await commit(root, "local.json", "v1\n", "v1")
+    await files(root, { "local.json": "v2\n", "run.sh": "in\n" })
+  })
+  await write(desk, ".git/info/exclude", "/local.json\n/run.sh\n")
+  await files(desk, { "local.json": "v1\n", "run.sh": "in\n" })
+  chmodSync(path.join(desk, "run.sh"), 0o755)
+  let calls = Infinity
+  for (let failing = 0; failing <= calls; failing += 1) {
+    let call = 0
+    const result = catchUpBehind({ root: desk, spawnGit: (cmd, args, opts) => ++call === failing ? { status: 128, signal: null, stdout: "", stderr: "fatal: this call failed" } : spawnSync(cmd, args, opts) })
+    if (failing === 0) {
+      calls = call
+      assert.deepEqual(result, { state: "behind", reason: "local_changes", paths: ["local.json", "run.sh"] })
+    }
+    assert.equal(readFileSync(path.join(desk, "local.json"), "utf8"), "v1\n", `call ${failing}`)
+    assert.equal((await fs.stat(path.join(desk, "run.sh"))).mode & 0o777, 0o755, `call ${failing}`)
+  }
+})
+
+test("#4284: a file in a folder that can't be listed is kept and named", { skip: process.platform === "win32" || process.getuid() === 0 }, async t => {
+  const desk = await behind(() => {}, root => files(root, { "locked/x.md": "in\n", "new.md": "added\n" }))
+  await write(desk, ".git/info/exclude", "/locked/\n")
+  // The untracked file makes Desk repair the checkout rather than update it in one step.
+  await files(desk, { "locked/x.md": "mine\n", "new.md": "added\n" })
+  const locked = path.join(desk, "locked")
+  t.after(() => chmodSync(locked, 0o755))
+  chmodSync(locked, 0o311)
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["locked/x.md"] })
+  assert.equal(readFileSync(path.join(locked, "x.md"), "utf8"), "mine\n")
+  writeFileSync(path.join(locked, "x.md"), "in\n")
+  assert.deepEqual(lostToCheckout({ root: desk, from: "HEAD", to: "origin/main" }), [])
 })
 
 test("#4284: a file whose name is not UTF-8 is never written over", { skip: process.platform !== "linux" }, async () => {

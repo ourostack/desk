@@ -477,6 +477,7 @@ test("#4284: ignored links and an empty folder in a Crew checkout's way are kept
   const { root, peer, env } = await crew()
   fs.symlinkSync("target", join(peer, "same"))
   git(peer, "add", "same")
+  git(peer, "commit", "-qm", "Save link", "--", "same")
   for (const name of ["folder", "file"]) save(peer, name, "Published")
   git(peer, "push", "-q")
   git(root, "fetch", "-q")
