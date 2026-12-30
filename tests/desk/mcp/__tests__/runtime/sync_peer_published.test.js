@@ -14,6 +14,8 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { mkTempRoot } from "../_temp_roots.js"
 import { SYNC_PUSH_SCRIPT } from "./_admission_isolation_helpers.js"
 import { bare, commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
+import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
+import { updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
 const WORKER = pathToFileURL(path.join(path.dirname(SYNC_PUSH_SCRIPT), "..", "src", "runtime", "sync-worker.js")).href
 const SAVES = 20
@@ -22,7 +24,10 @@ const HELD_STEP = 3
 const skip = process.platform === "win32" && "the recording `git` is a shell script"
 const subjects = Array.from({ length: SAVES }, (_, i) => `save ${String(i + 1).padStart(2, "0")}`)
 
-async function world({ crew = false } = {}) {
+// A crew desk replays all its saves at once and follows what was published. After a squash merge, Git also lists the merged saves as unpublished for good.
+const KINDS = [["a desk", {}], ["a crew desk", { crew: true }], ["a crew desk with squash-merged saves", { crew: true, squashed: true }]]
+
+async function world({ crew = false, squashed = false } = {}) {
   const shared = await mkShared()
   const { origin, desk, elsewhere } = shared
   const dir = await mkTempRoot("desk-peer-published-")
@@ -35,9 +40,21 @@ async function world({ crew = false } = {}) {
     git(desk, ["push", "-q", "origin", "HEAD:main"])
     git(elsewhere, ["pull", "-q", "--ff-only"])
   }
+  if (squashed) {
+    for (const text of ["draft", "reviewed"]) await commit(desk, "tasks/earlier.md", `${text}\n`, `earlier ${text}`)
+    const head = git(desk, ["rev-parse", "HEAD"]).trim()
+    git(elsewhere, ["fetch", "-q", desk, "main"])
+    git(elsewhere, ["merge", "-q", "--squash", "FETCH_HEAD"])
+    git(elsewhere, ["commit", "-q", "-m", "earlier saves (#1)"])
+    const merge = git(elsewhere, ["rev-parse", "HEAD"]).trim()
+    updateSyncStatus(desk, process.env, { publication: { head, source_head: head, base: "main", merge } })
+  }
   await commit(elsewhere, "notes/remote.md", "elsewhere\n", "elsewhere")
   git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
-  for (const [i, subject] of subjects.entries()) await commit(desk, `tasks/m${i}.md`, `${subject}\n`, subject)
+  for (const [i, subject] of subjects.entries()) {
+    await commit(desk, `tasks/m${i}.md`, `${subject}\n`, subject)
+    recordToolCommit(desk, process.env, git(desk, ["rev-parse", "HEAD"]).trim())
+  }
   const real = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
   mkdirSync(path.join(dir, "bin"))
   writeFileSync(path.join(dir, "bin", "git"), `#!/bin/sh
@@ -100,7 +117,14 @@ exec '${real}' "$@"
   const unpublished = () => {
     git(elsewhere, ["fetch", "-q", desk, "main"])
     git(elsewhere, ["fetch", "-q", "origin"])
-    return git(elsewhere, ["log", "--right-only", "--cherry-pick", "--no-merges", "--format=%s", `origin/main...${pending}`]).split("\n").filter(Boolean).sort()
+    return git(elsewhere, ["log", "--right-only", "--cherry-pick", "--no-merges", "--format=%s", `origin/main...${pending}`]).split("\n").filter((subject) => subject.startsWith("save ")).sort()
+  }
+  // Another clone publishes the first `count` saves, and the desk fetches them.
+  const publishSome = (count) => {
+    git(elsewhere, ["fetch", "-q", desk, "main"])
+    git(elsewhere, ["cherry-pick", `${pending}~${SAVES}..${pending}~${SAVES - count}`])
+    git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
+    git(desk, ["fetch", "-q"])
   }
   const exactlyOnce = () => {
     assert.deepEqual(subjectsOnOrigin(origin).filter((subject) => subject.startsWith("save ")).sort(), subjects)
@@ -122,73 +146,78 @@ echo . >> '${dir}/peer-received'
 [ "$(wc -l < '${dir}/peer-received')" -le ${accepted} ]
 `, { mode: 0o755 })
   }
-  return { ...shared, run, runRefusedPeer, startFirst, counts, mark, unpublished, exactlyOnce, nextRunIsQuiet, refusePeerAfter }
+  return { ...shared, run, runRefusedPeer, startFirst, counts, mark, unpublished, exactlyOnce, nextRunIsQuiet, refusePeerAfter, publishSome }
 }
 
 const report = (t, w) => {
   for (const role of ["first", "peer", "next"]) t.diagnostic(`${role}: ${JSON.stringify(w.counts(role))}`)
 }
 
-// A crew desk replays all its saves at once and follows what was published, so it is counted on its own.
-for (const [name, crew] of [["a desk", false], ["a crew desk", true]]) {
+for (const [name, kind] of KINDS) {
   test(`after another worker publishes every waiting save on ${name}, the first one replays and pushes nothing more`, { skip }, async (t) => {
-    const w = await world({ crew })
+    const w = await world(kind)
     const first = await w.startFirst(t)
     assert.equal(w.run("peer").status, 0)
     assert.deepEqual(w.unpublished(), [], "the remote holds exactly the waiting saves")
     w.mark()
     assert.equal(await first.release(), 0)
+    report(t, w)
     // The third step was already running when the peer published.
     assert.deepEqual(w.counts("first"), { before: { steps: HELD_STEP, pushes: 0 }, after: { steps: 0, pushes: 0 } })
     assert.ok(w.counts("peer").before.pushes > 0)
     w.exactlyOnce()
     w.nextRunIsQuiet()
+  })
+
+  test(`a peer whose push fails on ${name} has published nothing, so the first worker goes on`, { skip }, async (t) => {
+    const w = await world(kind)
+    w.refusePeerAfter(0)
+    const first = await w.startFirst(t)
+    assert.notEqual(w.runRefusedPeer().status, 0)
+    assert.ok(w.counts("peer").before.pushes > 0, "the peer tried")
+    assert.deepEqual(w.unpublished(), subjects)
+    w.mark()
+    const status = await first.release()
     report(t, w)
+    t.diagnostic(`first exited ${status}`)
+    assert.equal(status, 0)
+    const { after } = w.counts("first")
+    assert.ok(after.steps >= SAVES - HELD_STEP && after.pushes > 0, JSON.stringify(after))
+    w.exactlyOnce()
+    w.nextRunIsQuiet()
+  })
+
+  test(`a peer that publishes only some saves on ${name} is not taken to have finished`, { skip }, async (t) => {
+    const w = await world(kind)
+    const first = await w.startFirst(t)
+    if (kind.crew) w.publishSome(16)
+    else {
+      // The remote takes the peer's first batch of 16 and nothing after it. A crew desk sends everything in one push.
+      w.refusePeerAfter(1)
+      assert.notEqual(w.runRefusedPeer().status, 0)
+    }
+    assert.deepEqual(w.unpublished(), subjects.slice(16))
+    w.mark()
+    const status = await first.release()
+    report(t, w)
+    assert.equal(status, 0)
+    const { after } = w.counts("first")
+    assert.ok(after.steps >= SAVES - 16 && after.pushes > 0, JSON.stringify(after))
+    w.exactlyOnce()
+    w.nextRunIsQuiet()
+  })
+
+  test(`saves left on ${name} by a worker that was killed mid-replay are published once by the next one`, { skip }, async (t) => {
+    const w = await world(kind)
+    const first = await w.startFirst(t)
+    process.kill(-first.child.pid, "SIGKILL")
+    await first.exited
+    assert.deepEqual(w.unpublished(), subjects)
+    w.mark()
+    assert.equal(w.run("peer").status, 0)
+    report(t, w)
+    assert.deepEqual(w.unpublished(), [])
+    w.exactlyOnce()
+    w.nextRunIsQuiet()
   })
 }
-
-test("a peer whose push fails has published nothing, so the first worker finishes the job", { skip }, async (t) => {
-  const w = await world()
-  w.refusePeerAfter(0)
-  const first = await w.startFirst(t)
-  assert.notEqual(w.runRefusedPeer().status, 0)
-  assert.ok(w.counts("peer").before.pushes > 0, "the peer tried")
-  assert.deepEqual(w.unpublished(), subjects)
-  w.mark()
-  assert.equal(await first.release(), 0)
-  const { after } = w.counts("first")
-  assert.ok(after.steps >= SAVES - HELD_STEP && after.pushes > 0, JSON.stringify(after))
-  w.exactlyOnce()
-  w.nextRunIsQuiet()
-  report(t, w)
-})
-
-test("a peer that publishes only some saves is not taken to have finished", { skip }, async (t) => {
-  const w = await world()
-  w.refusePeerAfter(1)
-  const first = await w.startFirst(t)
-  assert.notEqual(w.runRefusedPeer().status, 0)
-  // The remote took the peer's first batch of 16 and nothing after it.
-  assert.deepEqual(w.unpublished(), subjects.slice(16))
-  w.mark()
-  assert.equal(await first.release(), 0)
-  const { after } = w.counts("first")
-  assert.ok(after.steps >= SAVES - 16 && after.pushes > 0, JSON.stringify(after))
-  w.exactlyOnce()
-  w.nextRunIsQuiet()
-  report(t, w)
-})
-
-test("saves left by a worker that was killed mid-replay are published once by the next one", { skip }, async (t) => {
-  const w = await world()
-  const first = await w.startFirst(t)
-  process.kill(-first.child.pid, "SIGKILL")
-  await first.exited
-  assert.deepEqual(w.unpublished(), subjects)
-  w.mark()
-  assert.equal(w.run("peer").status, 0)
-  assert.deepEqual(w.unpublished(), [])
-  w.exactlyOnce()
-  w.nextRunIsQuiet()
-  report(t, w)
-})
