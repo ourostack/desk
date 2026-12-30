@@ -17,7 +17,7 @@ import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-
 import { aliasFailures, CARRY, carriable, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimText, DRAIN_STATUS_MARKER, includeClaims, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, statusNames } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
-import { hasReview, HOLD_ACTION, HOLD_RENEW, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, remainingReview, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
+import { hasReview, HOLD_ACTION, HOLD_RENEW, holdText, OTHERS_CLAIM, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, remainingReview, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
 import { alertDestination, refusedBeforeDelivery, sameSession } from "./keepers.js"
 import { drainsHome, readStates, savePolled, updateStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -291,13 +291,14 @@ const CARRY_ACTION = [
   "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
   "Check that a worker or reviewer is on each claim now. This wake does not mean one is, and is no reason on its own to claim again.",
   "If the only copy of the work is with its worker, save it somewhere else before anything else.",
-  "If a model provider refused a request on content grounds, that comes first: start no worker on the refused work and offer it to nobody. Keep the refusal off the issue. Say there only what is done, what else is left, and which part isn't being worked on and isn't free to take. Keep the claim until someone has taken over, and privately ask the agent that coordinates the work again. Never take a refusal to a person: if no agent coordinates the work, record it privately.",
+  "If a model provider refused a request on content grounds, that comes first: start no worker on the refused work and offer it to nobody. Keep the refusal off the issue. Say there only what is done, what else is left, and which part isn't being worked on and isn't free to take. Keep the claim until someone has taken over, with `Waiting for its coordinator to hand it on. It isn't free to take.` and `Look again by: YYYY-MM-DDTHH:MMZ` on the next line in the claim comment itself, or it lapses after two hours and the work looks free. Privately ask the agent that coordinates the work again. Never take a refusal to a person: if no agent coordinates the work, record it privately.",
   "If somebody is on it, do not start another writer.",
   RENEW_CLAIM,
   "Run it without `--renew` only if nobody has the issue and the work should go on. Editing the claim does not renew it.",
   "If nobody is, start one for the step that is left, and run the same command without `--renew` as it starts. If that says someone else has the issue, leave it to them.",
   "If you will not start one now, hand it on: push only if authorized, verify that a successor can retrieve the work, write the step that is left and its commit URL on the claim, then run `gh ouro-pr release <issue link> --as <the claim's name>`. If the change is ready, put the commit on its own line as `Ready for review: <commit URL>`, in place of any transfer line, so the next claim finds it.",
   "Others cannot fetch a transfer only you hold, so do not release that claim until its commit is pushed.",
+  "While nobody works on it, keep it with the same two lines, saying it waits until the only copy is saved.",
   "If a person put the work on hold or asked to wait, or a rule stops everyone, push only if authorized, verify that a successor can retrieve the work, note the hold and its `Look again by:` time on the issue, then release the claim. Offer the held work to nobody.",
   "If only another machine can do what is left, ask on the issue for a worker that can, and hand it on the same way.",
   "Keep a claim that waits for something you follow up yourself, such as an answer you asked for, with the two lines below in the claim comment itself. Without both it lapses after two hours and the work looks free.",
@@ -335,14 +336,14 @@ export function wakeMessage(repo, events, claimAs) {
   const more = extra ? `, and ${extra} more` : ""
   const describeClaim = event => claimText(repo, event, span, reason(event))
   const first = claims.length ? `Carry on first: ${claims.map(describeClaim).join(", ")}. ${CARRY_ACTION}` : ""
-  const checkHold = "A due time or hold notice is a reminder to check, not permission. Keep the source private. If you confirm the hold ended, remove only its time and Hold line, then carry on with what is authorized. Otherwise keep the hold and reschedule any due reminder in place."
+  const checkHold = "A due time or hold notice is a reminder to check, not permission. Keep the source private. If you confirm the hold ended and the claim is yours, renew it with `--renew` as its authorized worker or reviewer starts, before you remove any line, or it lapses. Then remove only that hold's time and Hold line, and its `Blocked:` or `Waiting for` line, unless that line also covers something that still waits, and carry on with what is authorized. Change nothing in a standing claim under another name: ask its owner. Otherwise keep the hold and reschedule any due reminder in place."
   const limited = local.length ? [
     `Local reviews: ${local.map(describeClaim).join(", ")}. Check the current instructions, owner and reviewer even after a claim lapses.`,
     local.some(hasReview) && checkHold,
     "Keep the claim while a review is active. If review finishes first, replace the local-only line with `Do not publish.` until the hold ends. If the hold ends first, keep the local-only line through follow-up. Renew only if the authorized review is still active.",
     claims.length ? "Use only the `--renew` command above." : RENEW_CLAIM,
     "If nobody continues ready work, or only a hold is left, verify that an authorized successor can retrieve the saved work, record the next step, then release only your own claim. Offer the held work to nobody.",
-    "Keep the claim if you or the reviewer hold the only copy, you cannot verify the transfer, or a model provider refused the work on content grounds. Do not push or open a pull request until you confirm that any publication hold ended and the review is over. Do not reclaim a released issue before then.",
+    "Keep the claim if you or the reviewer hold the only copy, you cannot verify the transfer, or a model provider refused the work on content grounds. A claim you keep with no worker on it needs a `Blocked:` or `Waiting for` line and `Look again by: YYYY-MM-DDTHH:MMZ` on the next, both in the claim comment itself, or it lapses after two hours and the work looks free. Give no private reason: write `Waiting for its coordinator to hand it on. It isn't free to take.` Do not push or open a pull request until you confirm that any publication hold ended and the review is over. Do not reclaim a released issue before then.",
   ].filter(Boolean).join(" ") : ""
   const waits = restricted.length ? [
     `Local waits: ${restricted.map(e => e.carryOn ? describeClaim(e) : describe(e, ` ${oneLine(e.title)}`)).join(", ")}.`,
@@ -353,7 +354,8 @@ export function wakeMessage(repo, events, claimAs) {
   ].filter(Boolean).join(" ") : ""
   const work = ordinary.some(event => !reviewReason(event.why))
   const action = [work && DRAIN_ACTION, ordinary.some(event => event.endedHolds) && `${HOLD_RENEW} ${HOLD_ACTION}`,
-    ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_HAND_ON} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
+    ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_HAND_ON} ${REVIEW_ACTION}`,
+    ordinary.some(hasReview) && OTHERS_CLAIM].filter(Boolean).join(" ")
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
   const handoff = claimAs && work
     ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>". If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as ${claimAs}, unless it waits for something you follow up yourself or a model provider refused the work on content grounds: then keep it with a \`Blocked:\` or \`Waiting for\` line and \`Look again by: YYYY-MM-DDTHH:MMZ\` on the next, or it lapses after two hours.`

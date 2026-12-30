@@ -754,6 +754,7 @@ test("only the winner retries an unanswered look-again pickup after the runner s
   assert.deepEqual(again?.lookAgain, ["2026-12-01T01:01Z"])
   assert.notEqual(again.pickupId, first.pickupId)
   assert.match(again.message, /link what shows it.*remove its time.*what you found.*new .*Look again by:/iu)
+  assert.match(again.message, /Change nothing in a standing claim under another name.*ask its owner/u)
   assert.deepEqual(await w.ack(first.pickupId), stale)
   assert.deepEqual((await w.poll(282, receipts)).pickups, [again])
   assert.deepEqual((await w.poll(282, peer)).pickups, [])

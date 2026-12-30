@@ -5,7 +5,7 @@ import { foldPath } from "./native-path.js"
 import { readStates, savePolled, updateStates } from "./poll-state.js"
 import { journalGitFailure, openPinnedJournal, validateJournalBinding } from "./relay-journal.js"
 import { validSnapshot } from "./issue-snapshot.js"
-import { HOLD_ACTION, holdText, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewReason, validHoldKey, validTimes, validWaits } from "./issue-waits.js"
+import { HOLD_ACTION, holdText, OTHERS_CLAIM, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewReason, validHoldKey, validTimes, validWaits } from "./issue-waits.js"
 
 const SCHEMA = "desk.issue-pickup/1"
 const cardOf = repo => `issue-pickup:github.com/${repo.toLowerCase()}`
@@ -297,7 +297,7 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
     const body = attempt.receipt?.body ?? {
       claimMarker: marker(token, "claim"), answerMarker: marker(token, "answer"),
       code: "drains_pickup_unconfirmed",
-      message: `Read ${issue} and check who is working on it.${existing}${hold}${review} Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
+      message: `Read ${issue} and check who is working on it.${existing}${hold}${review}${hold || review ? ` ${OTHERS_CLAIM}` : ""} Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
     }
     if (!offered) {
       const next = { ...attempt, offered: true }
