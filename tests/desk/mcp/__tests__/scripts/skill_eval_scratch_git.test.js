@@ -770,7 +770,7 @@ test("an isolated subject timeout retains its observed start and elapsed time wi
   context.isolated.environment = () => ({})
   context.isolated.confined = (command) => command
   context.isolated.evidence = () => ""
-  t.mock.method(isolation, "killAsSubject", require("../../../../../scripts/skill-evals-run.cjs").killProcessTree)
+  t.mock.method(isolation, "killAsSubject", process.kill)
   const lines = []
   context.log = (line) => lines.push(line)
   await assert.rejects(runCaseIn({ id: "timeout" }, context, workspace))
@@ -780,6 +780,7 @@ test("an isolated subject timeout retains its observed start and elapsed time wi
   assert.equal(metadata.subjectTimedOut, true)
   assert.equal(metadata.subjectLauncher.timedOut, true)
   assert.ok(Number.isInteger(metadata.subjectDurationMs) && metadata.subjectDurationMs >= 0)
+  assert.ok(metadata.subjectDurationMs < 10000, "the timeout must stop its own process group before the fixture deadline")
   assert.equal(metadata.subjectTurnTimings[0].durationMs, metadata.subjectDurationMs)
   assert.equal(metadata.subjectTurnTimings[0].outcome, "timed-out")
   assert.match(lines.find((line) => line.startsWith("  TURNS ")), /: 1 of 1 ran,/u)
