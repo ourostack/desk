@@ -4,7 +4,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, promises, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { moveTask, moveTaskWith, renameTrack } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { mkTempDeskRoot } from "./_helpers.js"
@@ -130,7 +130,7 @@ for (const [name, { from, run }] of Object.entries(OPERATIONS)) {
   test(`${name} is refused, with nothing moved, when somebody edits the card it would rewrite`, async () => {
     const { root, files } = await desk()
     const spawnGit = racing(checked, () => appendFileSync(path.join(root, from, "task.md"), "\nDRAFT\n"))
-    await assert.rejects(run(root, spawnGit), REFUSED)
+    await assert.rejects(run(root, spawnGit), (error) => REFUSED.message.test(error.message) && error.code === REFUSED.code && error.message.includes(`somebody changed ${from}/task.md`))
     assertNothingMoved(root, files, { [`${from}/task.md`]: `${files[`${from}/task.md`]}\nDRAFT\n` })
   })
 }
@@ -194,7 +194,95 @@ test("a merge that comes with an update can be sent again after a line was commi
   assert.equal(existsSync(path.join(root, "from/job/task.md")), true)
 })
 
-test("a move from a worktree on another branch is refused when somebody commits a line there after its check", async () => {
+// Another session writes in a file Desk is about to rewrite, after Desk read it.
+const rereads = (to, root) => (args) => args.includes("--modified") && existsSync(path.join(root, to))
+for (const [name, where, original] of [["a track rename", "renamed/keeper/task.md", "from/keeper/task.md"], ["a task move", "to/track.md", "to/track.md"]]) {
+  test(`${name} keeps a draft that lands in ${original} just before Desk would write it, and is refused`, async () => {
+    const { root, files } = await desk()
+    const { to, run } = OPERATIONS[name]
+    const spawnGit = racing(rereads(to, root), () => appendFileSync(path.join(root, where), "\nDRAFT\n"), { after: true })
+    await assert.rejects(run(root, spawnGit), (error) => REFUSED.message.test(error.message) && error.message.includes(`somebody changed ${original} during this move`))
+    assertNothingMoved(root, files, { [original]: `${files[original]}\nDRAFT\n` })
+    assert.equal(git(root, ["status", "--porcelain"]), `M ${original}`)
+  })
+}
+
+test("a track rename with allow_dirty takes along a draft that lands in a card just before Desk writes it", async (t) => {
+  const { root } = await desk()
+  const read = promises.readFile
+  const keeper = path.join(root, "renamed/keeper/task.md")
+  let raced = false
+  t.mock.method(promises, "readFile", async (file, ...rest) => {
+    const text = await read.call(promises, file, ...rest)
+    if (file === keeper && !raced) {
+      raced = true
+      appendFileSync(keeper, "\nDRAFT\n")
+    }
+    return text
+  })
+  const result = await OPERATIONS["a track rename"].run(root, spawnSync, { allow_dirty: true })
+  assert.ok(raced)
+  assert.equal(result.commit, undefined)
+  assert.match(readFileSync(keeper, "utf8"), /^track: renamed$[\s\S]*DRAFT/mu)
+  assert.match(committed(root, "renamed/keeper/task.md"), /DRAFT/u)
+})
+
+test("a citation somebody changes just before Desk repoints it is left alone and named", async () => {
+  const { root, files } = await desk()
+  const record = "_shared/record.json"
+  const spawnGit = racing((args) => args.includes("--others") && args.includes(record), () => appendFileSync(path.join(root, record), "\n"), { after: true })
+  const result = await OPERATIONS["a task move"].run(root, spawnGit)
+  assert.deepEqual(result.citations_not_repointed, [{ file: record, reason: "somebody changed it during this move" }])
+  assert.equal(readFileSync(path.join(root, record), "utf8"), `${files[record]}\n`)
+})
+
+for (const [name, { from, to, run }] of Object.entries(OPERATIONS)) test(`${name} to a folder Git still holds files in is refused, and those files stay`, async () => {
+  const { root } = await desk()
+  mkdirSync(path.join(root, to, "media"), { recursive: true })
+  writeFileSync(path.join(root, to, "media/shot.png"), "png\n")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "A picture"])
+  // As a sparse checkout leaves it: in Git, not on disk.
+  git(root, ["update-index", "--skip-worktree", `${to}/media/shot.png`])
+  rmSync(path.join(root, to.split("/")[0] === "renamed" ? "renamed" : to), { recursive: true })
+  await assert.rejects(run(root, spawnSync), /Choose another name.*Git holds files that aren't on disk/u)
+  assert.equal(committed(root, `${to}/media/shot.png`), "png")
+  assert.ok(existsSync(path.join(root, from, "task.md")))
+})
+
+const failing = (args) => args.includes("--modified") || (subcommand(args) === "ls-files" && args.includes("-s"))
+test("a move is refused, with nothing moved, when Git can't say what it holds", async () => {
+  const { root, files } = await desk()
+  const spawnGit = (command, args, options) => failing(args) && args.at(-1) === "from/job" ? { status: 128, stdout: "", stderr: "boom" } : spawnSync(command, args, options)
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), { code: REFUSED.code, message: /Git call failed.*Nothing was moved/u })
+  assertNothingMoved(root, files)
+})
+
+for (const stuck of [false, true]) test(`a move whose second look fails blames nobody${stuck ? ", and says where the folder is when Git won't put it back" : ", and nothing is moved"}`, async () => {
+  const { root, files } = await desk()
+  const spawnGit = (command, args, options) => rereads("to/moved", root)(args) || (stuck && subcommand(args) === "mv" && args.at(-1) === "from/job")
+    ? { status: 128, stdout: "", stderr: "boom" } : spawnSync(command, args, options)
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), (error) => error.code === REFUSED.code && /can't tell whether somebody changed a card/u.test(error.message) &&
+    (stuck ? /to\/moved.*Nothing was committed/u : /Run the move again.*Nothing was moved/u).test(error.message))
+  if (!stuck) assertNothingMoved(root, files)
+})
+
+test("a move Git won't put back after another commit keeps Desk's edits with it, and somebody's new text", async () => {
+  const { root } = await desk()
+  const race = racing(checked, () => commitLine(root, "from/job/log.md"))
+  const spawnGit = (command, args, options) => {
+    if (subcommand(args) !== "mv" || args.at(-1) !== "from/job") return race(command, args, options)
+    appendFileSync(path.join(root, "to/track.md"), "\nDRAFT\n")
+    return { status: 1, stdout: "", stderr: "boom" }
+  }
+  const result = await OPERATIONS["a task move"].run(root, spawnGit)
+  assert.equal(result.status, "commit_unknown")
+  assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /^track: to$/mu)
+  assert.match(readFileSync(path.join(root, "to/track.md"), "utf8"), /DRAFT/u)
+  assert.match(committed(root, "from/job/log.md"), /THEIRS/u)
+})
+
+async function worktreeDesk() {
   const { root, files } = await desk()
   const origin = `${root}-origin.git`
   spawnSync("git", ["init", "-q", "--bare", "-b", "main", origin])
@@ -203,8 +291,23 @@ test("a move from a worktree on another branch is refused when somebody commits 
   git(root, ["remote", "set-head", "origin", "main"])
   const worktree = `${root}-feature`
   git(root, ["worktree", "add", "-q", "-b", "feature", worktree, "origin/main"])
-  const published = git(origin, ["rev-parse", "main"])
+  return { worktree, files, origin, published: git(origin, ["rev-parse", "main"]) }
+}
+
+test("a move from a worktree on another branch is refused when somebody commits a line there after its check", async () => {
+  const { worktree, files, origin, published } = await worktreeDesk()
   await assert.rejects(OPERATIONS["a task move"].run(worktree, racing(checked, () => commitLine(worktree, "from/job/log.md"))), REFUSED)
   assertNothingMoved(worktree, files)
+  assert.equal(git(origin, ["rev-parse", "main"]), published)
+})
+
+test("a move from a worktree on another branch is refused when somebody stages a draft there after its check", async () => {
+  const { worktree, files, origin, published } = await worktreeDesk()
+  const spawnGit = racing(checked, () => {
+    appendFileSync(path.join(worktree, "to/moved/log.md"), "\nDRAFT\n")
+    git(worktree, ["add", "to/moved/log.md"])
+  }, { after: true })
+  await assert.rejects(OPERATIONS["a task move"].run(worktree, spawnGit), REFUSED)
+  assertNothingMoved(worktree, files, { "from/job/log.md": `${LOG}\nDRAFT\n` })
   assert.equal(git(origin, ["rev-parse", "main"]), published)
 })
