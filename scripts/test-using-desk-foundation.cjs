@@ -515,7 +515,7 @@ function main() {
     "inline link to its primary source and the why behind any number",
     "labeled inference",
     "unverifiable with what was tried",
-    "try before labeling",
+    "check first",
     "`evidence-discipline`",
   ]);
 
