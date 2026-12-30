@@ -305,11 +305,11 @@ export function indexEntries(root, relPaths, spawnGit) {
 }
 
 /**
- * Sets the index to exactly `entries` (`[{ mode, sha, path }]`, paths from the checkout's top, which `root` must be) at their paths, never reading the files there.
+ * Sets the index to exactly `entries` (`[{ mode, sha, path }]`, with a `stage` above 0 for a file in conflict, paths from the checkout's top, which `root` must be) at their paths, never reading the files there.
  * A refusal for the index lock changed nothing, so it is tried again within the usual wait. True when Git took them.
  */
 export function setIndexEntries(root, entries, spawnGit) {
-  const input = entries.map(({ mode, sha, path: file }) => `${mode} ${sha}\t${file}\0`).join("")
+  const input = entries.map(({ mode, sha, stage, path: file }) => `${mode} ${sha}${stage > 0 ? ` ${stage}` : ""}\t${file}\0`).join("")
   const deadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)
   for (;;) {
     const result = run(spawnGit, root, ["update-index", "-z", "--index-info"], { input })
