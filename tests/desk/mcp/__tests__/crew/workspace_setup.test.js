@@ -6,6 +6,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { promises as fs } from "node:fs"
+import { writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -220,6 +221,49 @@ test("start respects Git's tracked and absent root AGENTS.md ignore state", asyn
   assert.equal(refused.state, "refused", refused.message)
   assert.match(refused.message, /AGENTS\.md is ignored by Git/u)
   await assert.rejects(fs.access(path.join(absent, "AGENTS.md")), { code: "ENOENT" })
+})
+
+test("start refuses when Git cannot check whether AGENTS.md is ignored", async () => {
+  const dir = await mkTempRoot("crew-start-ignore-error-")
+  spawnSync("git", ["init", "-q", "-b", "main", dir])
+  for (const [stderr, expected] of [["fatal: cannot read ignore rules\n", "fatal: cannot read ignore rules"], ["", "git check-ignore failed"]]) {
+    const spawnGit = (cmd, args, options) => args.includes("check-ignore")
+      ? { status: 2, stdout: "", stderr }
+      : spawnSync(cmd, args, options)
+    const result = await startWorkspace({ repo: dir, apply: true, spawnGit, now: NOW })
+    assert.equal(result.state, "refused")
+    assert.ok(result.message.includes(`Could not check whether AGENTS.md is ignored by Git (${expected})`), result.message)
+    assert.deepEqual(await fs.readdir(dir), [".git"])
+  }
+})
+
+test("start rechecks for an ignored AGENTS.md immediately before writing", async () => {
+  const dir = await mkTempRoot("crew-start-ignore-appeared-")
+  spawnSync("git", ["init", "-q", "-b", "main", dir])
+  git(dir, ["config", "user.email", "m@example.com"])
+  git(dir, ["config", "user.name", "M"])
+  await fs.writeFile(path.join(dir, "README.md"), "# Team\n")
+  git(dir, ["add", "README.md"])
+  git(dir, ["commit", "-qm", "initial"])
+  const original = Buffer.from("Personal instructions\n")
+  let checks = 0
+  const spawnGit = (cmd, args, options) => {
+    if (args.includes("check-ignore") && ++checks === 2) {
+      writeFileSync(path.join(dir, ".git", "info", "exclude"), "/AGENTS.md\n")
+      writeFileSync(path.join(dir, "AGENTS.md"), original)
+    }
+    return spawnSync(cmd, args, options)
+  }
+  const head = git(dir, ["rev-parse", "HEAD"])
+  const result = await startWorkspace({ repo: dir, apply: true, spawnGit, now: NOW })
+  assert.equal(checks, 2)
+  assert.equal(result.state, "failed")
+  assert.equal(result.stage, "rebuild")
+  assert.match(result.reason, /AGENTS\.md is ignored by Git/u)
+  assert.deepEqual(await fs.readFile(path.join(dir, "AGENTS.md")), original)
+  assert.deepEqual((await fs.readdir(dir)).sort(), [".git", "AGENTS.md", "README.md"])
+  assert.equal(git(dir, ["rev-parse", "HEAD"]), head)
+  assert.equal(git(dir, ["status", "--porcelain"]), "")
 })
 
 test("start refuses what it cannot honor before writing anything, and never overwrites a file", async () => {
