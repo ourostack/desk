@@ -1,0 +1,38 @@
+name: Session-start phase measurements
+on:
+  push:
+    branches: [lane/desk-3989-phases-da31fca9]
+    paths:
+      - .github/workflows/session-start-phases.yml
+      - scripts/session-start-phase-probe.mjs
+permissions:
+  contents: read
+jobs:
+  phases:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Measure disposable startup phases
+        timeout-minutes: 12
+        env:
+          PHASE_OUTPUT: ${{ runner.temp }}/resume-quiet-drain-claims-1a106f3d-step-3989-attempt-3-${{ github.run_id }}-${{ github.run_attempt }}
+        run: node scripts/session-start-phase-probe.mjs "$PHASE_OUTPUT"
+      - name: Keep bounded phase evidence
+        if: always()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-phases-${{ matrix.os }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/resume-quiet-drain-claims-1a106f3d-step-3989-attempt-3-${{ github.run_id }}-${{ github.run_attempt }}/startup-phases.json
+          if-no-files-found: error
+          retention-days: 7
