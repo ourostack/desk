@@ -558,7 +558,10 @@ function errorDetail(error, where, parsed = false) {
   if (!parsed && error instanceof SyntaxError) return `${where} is not JSON (${error.name})`;
   if (!parsed && error instanceof TypeError && error.code === "ERR_ENCODING_INVALID_ENCODED_DATA") return `${where} is not UTF-8`;
   const frame = String(error?.stack ?? "").split("\n").find(line => line.includes("turn-end-gate.cjs"));
-  const at = frame ? ` at ${frame.trim().replace(/^at\s+/u, "").replace(/\(?[^()\s]*turn-end-gate\.cjs:/u, "(turn-end-gate.cjs:")}` : "";
+  // Built from parts, so no piece of the install path (which may hold spaces and a user name) gets through.
+  const place = frame?.match(/turn-end-gate\.cjs:\d+:\d+/u)?.[0];
+  const fn = frame?.trim().match(/^at ([\w$.]+) \(/u)?.[1];
+  const at = place ? ` at ${fn ? `${fn} (${place})` : place}` : "";
   return `${where} broke the gate (${error?.name ?? "error"}${at})`;
 }
 
@@ -753,4 +756,4 @@ function cli(argv) {
   return r.code;
 }
 if (require.main === module) process.exitCode = cli(process.argv.slice(2));
-module.exports = { checkTurnEnd, classifyPauseIntent, endingOf, judge, headlessCheck, record };
+module.exports = { checkTurnEnd, classifyPauseIntent, endingOf, errorDetail, judge, headlessCheck, record };
