@@ -6,6 +6,7 @@ const { removeWithRetry } = require("../plugins/desk/mcp/src/util/remove-retry.j
 const { readProcessStartSync } = require("../plugins/desk/mcp/src/readiness/process-start.js");
 
 const marker = ".skill-eval-runner.json";
+const removing = ".removing";
 
 const knownStart = /^(?:linux:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:\d+|darwin:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z)$/u;
 
@@ -38,6 +39,33 @@ function contains(directory, target) {
   return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
 }
 
+/** Everything in a scratch folder but its owner record. */
+function contents(directory) {
+  return fs.readdirSync(directory).filter((name) => name !== marker).map((name) => path.join(directory, name));
+}
+
+// The owner record goes last, so a removal stopped partway leaves a folder the next run still recognises. Deleting the record and then
+// the empty folder can be stopped between the two, so by then the folder has a name that says it only needs an rmdir.
+function removeMarked(directory, options) {
+  const emptied = `${directory}${removing}`;
+  if (!fs.existsSync(directory) && fs.existsSync(emptied)) return fs.rmSync(emptied, options);
+  if (!fs.existsSync(path.join(directory, marker))) return fs.rmSync(directory, options);
+  for (const entry of contents(directory)) fs.rmSync(entry, options);
+  fs.renameSync(directory, emptied);
+  fs.unlinkSync(path.join(emptied, marker));
+  fs.rmdirSync(emptied);
+}
+
+function removeEmptied(directory) {
+  if (!directory.endsWith(removing)) return false;
+  try {
+    fs.rmdirSync(directory);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Only complete, owned records are eligible. An unreadable identity or a permission refusal is not evidence of death.
 async function removeAbandoned(root, { stop, removeIsolated, keep = null, startOf = processStart, kill = process.kill } = {}) {
   let entries;
@@ -45,6 +73,7 @@ async function removeAbandoned(root, { stop, removeIsolated, keep = null, startO
   for (const entry of entries) {
     if (!entry.isDirectory() || !entry.name.startsWith("skill-eval-")) continue;
     const directory = path.join(root, entry.name);
+    if (removeEmptied(directory)) continue;
     try {
       const folder = fs.lstatSync(directory);
       const file = fs.lstatSync(path.join(directory, marker));
@@ -89,7 +118,7 @@ function suiteScratch(root) {
       fs.rmSync(child, options);
       deferred.delete(child);
     }
-    fs.rmSync(directory, options);
+    removeMarked(directory, options);
   }
   function removeSuite() {
     // One retry budget for the entire suite, not a fresh budget at every level of a recursive fs.rm.
@@ -103,4 +132,4 @@ function suiteScratch(root) {
   return { removeCase, removeSuite };
 }
 
-module.exports = { markScratch, removeAbandoned, suiteScratch };
+module.exports = { contents, markScratch, removeAbandoned, removeMarked, suiteScratch };
