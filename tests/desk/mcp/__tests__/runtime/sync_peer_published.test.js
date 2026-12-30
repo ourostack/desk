@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url"
 import { setTimeout as sleep } from "node:timers/promises"
 import { mkTempRoot } from "../_temp_roots.js"
 import { SYNC_PUSH_SCRIPT } from "./_admission_isolation_helpers.js"
-import { bare, commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
+import { bare, commit, git, mkShared, requireLinear, subjectsOnOrigin } from "./_sync_delivery.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 
@@ -30,7 +30,8 @@ const KINDS = [["a desk", {}], ["a crew desk", { crew: true }], ["a crew desk wi
 const both = (top, bottom) => `${top}\n${"\nunchanged\n".repeat(5)}\n${bottom}\n`
 
 // With `merged`, one more waiting save edits a file the remote has also changed, so what is published has a different patch.
-async function world({ crew = false, squashed = false, merged = false } = {}) {
+// The first worker is held inside its third replay step, or with `heldAt: "fetch"` in the fetch that opens its delivery.
+async function world({ crew = false, squashed = false, merged = false, linear = false, heldAt = "cherry-pick" } = {}) {
   const shared = await mkShared()
   const { origin, desk, elsewhere } = shared
   const dir = await mkTempRoot("desk-peer-published-")
@@ -38,8 +39,8 @@ async function world({ crew = false, squashed = false, merged = false } = {}) {
   const held = path.join(dir, "held")
   const go = path.join(dir, "go")
   writeFileSync(log, "")
-  if (crew) {
-    await commit(desk, "_meta/crew.json", "{}\n", "crew desk")
+  if (crew || merged) {
+    if (crew) await commit(desk, "_meta/crew.json", "{}\n", "crew desk")
     if (merged) await commit(desk, "tasks/both.md", both("top", "bottom"), "a file both sides edit")
     git(desk, ["push", "-q", "origin", "HEAD:main"])
     git(elsewhere, ["pull", "-q", "--ff-only"])
@@ -67,13 +68,14 @@ async function world({ crew = false, squashed = false, merged = false } = {}) {
     await commit(desk, "tasks/both.md", both("top", "bottom from the desk"), "our edit")
     recordToolCommit(desk, process.env, git(desk, ["rev-parse", "HEAD"]).trim())
   }
+  if (linear) requireLinear(origin)
   const real = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
   mkdirSync(path.join(dir, "bin"))
   writeFileSync(path.join(dir, "bin", "git"), `#!/bin/sh
 if [ -n "$DESK_ROLE" ]; then
   printf '%s %s \\n' "$DESK_ROLE" "$*" >> '${log}'
-  case "$DESK_ROLE: $* " in first:*" cherry-pick "*)
-    if [ "$(grep -c '^first .* cherry-pick ' '${log}')" -eq ${HELD_STEP} ]; then
+  case "$DESK_ROLE: $* " in first:*" ${heldAt} "*)
+    if [ "$(grep -c '^first .* ${heldAt} ' '${log}')" -eq ${heldAt === "fetch" ? 1 : HELD_STEP} ]; then
       : > '${held}'
       while [ ! -e '${go}' ]; do sleep 0.05; done
     fi ;;
@@ -93,7 +95,7 @@ exec '${real}' "$@"
     process.exitCode = await runSyncPushCli({ argv: ${JSON.stringify(args.slice(1))}, runWorker: (options) => runPushWorker({ ...options, retryDelaysMs: [] }) })
   `])
 
-  // The first worker, stopped inside its third replay step.
+  // The first worker, stopped at the held command.
   const startFirst = async (t) => {
     // Piped output keeps the worker in this process. With no output it hands itself to a shell that waits its turn (push-order.js).
     const child = spawn(process.execPath, args, { env: env("first"), detached: true, stdio: ["ignore", "pipe", "pipe"] })
@@ -103,7 +105,7 @@ exec '${real}' "$@"
     // The held step ends on its own if the test never opens the gate.
     t.after(() => writeFileSync(go, ""))
     for (let waited = 0; !existsSync(held); waited += 1) {
-      assert.ok(waited < 1200 && child.exitCode === null, `the first worker reaches its third replay step: ${said}`)
+      assert.ok(waited < 1200 && child.exitCode === null, `the first worker reaches its held ${heldAt}: ${said}`)
       await sleep(50)
     }
     return { child, exited, said: () => said, release: () => { writeFileSync(go, ""); return exited } }
@@ -132,9 +134,10 @@ exec '${real}' "$@"
     git(elsewhere, ["fetch", "-q", "origin"])
     return git(elsewhere, ["log", "--right-only", "--cherry-pick", "--no-merges", "--format=%s", `origin/main...${pending}`]).split("\n").filter((subject) => subject.startsWith("save ")).sort()
   }
-  // Another clone publishes the first `count` saves, and the desk fetches them.
+  // Another clone publishes the first `count` saves, and the desk fetches them. Its own committer keeps its copies from being the very
+  // commits the first worker builds, which happens when both are made in the same second.
   const publishSome = (count) => {
-    git(elsewhere, ["cherry-pick", `${pending}~${SAVES}..${pending}~${SAVES - count}`])
+    git(elsewhere, ["-c", "user.name=Elsewhere", "cherry-pick", `${pending}~${SAVES}..${pending}~${SAVES - count}`])
     git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
     git(desk, ["fetch", "-q"])
   }
@@ -249,31 +252,52 @@ for (const [name, kind] of KINDS) {
   })
 }
 
-for (const dirty of [false, true]) {
-  test(`a save merged with a remote edit counts as published too, ${dirty ? "with an uncommitted edit in the checkout" : "in a clean checkout"}`, { skip }, async (t) => {
-    const w = await world({ crew: true, squashed: true, merged: true })
+const RECEIPT = { crew: true, squashed: true }
+for (const [name, kind, { dirty = false, later = false } = {}] of [
+  ["a save merged with a remote edit", { ...RECEIPT, merged: true }],
+  ["a save merged with a remote edit, under an uncommitted edit", { ...RECEIPT, merged: true }, { dirty: true }],
+  ["everything and a newer save", RECEIPT, { later: true }],
+  ["everything and a newer save, under an uncommitted edit", RECEIPT, { dirty: true, later: true }],
+  ["a merged save and a newer one, under an uncommitted edit", { ...RECEIPT, merged: true }, { dirty: true, later: true }],
+  ["a merged save on a crew desk whose remote refuses merge commits", { crew: true, merged: true, linear: true }],
+  ["a merged save on a desk whose remote refuses merge commits", { merged: true, linear: true }],
+]) {
+  test(`the first worker stops once another has published ${name}`, { skip }, async (t) => {
+    const w = await world(kind)
     const first = await w.startFirst(t)
+    if (later) {
+      await commit(w.desk, "tasks/later.md", "later\n", "later save")
+      recordToolCommit(w.desk, process.env, git(w.desk, ["rev-parse", "HEAD"]).trim())
+    }
     const draft = path.join(w.desk, "tasks/earlier.md")
     if (dirty) writeFileSync(draft, "somebody is still writing\n")
     const peer = w.run("peer").status
+    const once = (subject) => assert.equal(subjectsOnOrigin(w.origin).filter((line) => line === subject).length, 1, subject)
     const published = () => {
       w.exactlyOnce()
-      assert.equal(bare(w.origin, ["show", "main:tasks/both.md"]), both("top from elsewhere", "bottom from the desk"))
-      assert.equal(subjectsOnOrigin(w.origin).filter((subject) => subject === "our edit").length, 1)
+      if (later) once("later save")
+      if (kind.merged) {
+        once("our edit")
+        assert.equal(bare(w.origin, ["show", "main:tasks/both.md"]), both("top from elsewhere", "bottom from the desk"))
+      }
     }
     published()
+    const { blocked, reason, checkout } = readSyncStatus({ root: w.desk, env: process.env })
     w.mark()
     const status = await first.release()
     report(t, w)
     assert.deepEqual(w.counts("first"), { before: { steps: HELD_STEP, pushes: 0 }, after: { steps: 0, pushes: 0 } }, first.said())
-    assert.equal(status, peer, first.said())
     published()
+    // It ends as the other worker did, which on a crew desk with no receipt can be a request to review the merged save.
+    assert.equal(status, peer, first.said())
     const recorded = readSyncStatus({ root: w.desk, env: process.env })
-    assert.notEqual(recorded.blocked, true, JSON.stringify(recorded))
+    assert.deepEqual({ blocked: recorded.blocked, reason: recorded.reason }, { blocked, reason })
+    if (kind.squashed || !kind.crew) assert.notEqual(blocked, true, reason)
     if (dirty) {
       assert.equal(readFileSync(draft, "utf8"), "somebody is still writing\n")
+      assert.equal(checkout.reason, "local_changes")
       assert.equal(recorded.checkout.reason, "local_changes")
-    } else w.nextRunIsQuiet()
+    } else if (!blocked) w.nextRunIsQuiet()
   })
 }
 
@@ -281,8 +305,8 @@ for (const [how, leave] of [
   ["switches to another branch", async (desk) => { git(desk, ["switch", "-q", "-c", "other"]); await commit(desk, "notes/other.md", "other\n", "other work") }],
   ["detaches HEAD", (desk) => git(desk, ["checkout", "-q", "--detach", "HEAD~1"])],
 ]) {
-  test(`saves that need a review are still reported when somebody ${how} during the replay`, { skip }, async (t) => {
-    const w = await world({ crew: true })
+  test(`saves that need a review are still reported when somebody ${how} during the delivery`, { skip }, async (t) => {
+    const w = await world({ crew: true, heldAt: "fetch" })
     const first = await w.startFirst(t)
     w.publishSome(16)
     const tip = bare(w.origin, ["rev-parse", "main"])
