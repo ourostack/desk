@@ -5,7 +5,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { lstatSync, mkdirSync, mkdtempSync, promises as fs, symlinkSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
@@ -129,6 +129,29 @@ test("an interrupted adoption is finished by a rerun against a fresh preview", a
   assert.equal(second.resumed, true)
   assert.equal(bareGit(repo.bare, ["rev-parse", "main~1"]), before, "the rerun adds only the roster row")
   assert.equal(readCrewRoster(repo.clone).filter((row) => row.alias === "newbie").length, 1)
+})
+
+test("an adoption whose clone an ignored file keeps behind is finished against a fresh preview, as its message says", async () => {
+  const repo = await withDesk()
+  const note = path.join(repo.clone, "private", "note.txt")
+  writeFileSync(path.join(repo.clone, ".git", "info", "exclude"), "private/\n")
+  writeIn(repo.clone, "private/note.txt", "personal\n")
+  const fake = ghFor(repo)
+  const gh = async (args, options) => {
+    const answer = await fake.gh(args, options)
+    if (args[0] === "pr" && args[1] === "merge" && answer.code === 0) teammateSync(repo, (dir) => writeIn(dir, "private/note.txt", "incoming\n"))
+    return answer
+  }
+  const blocked = await joinWorkspace(join(repo, { adoptExisting: git(repo.clone, ["rev-parse", "HEAD"]), apply: true, gh }))
+  assert.equal(blocked.state, "joined", blocked.message)
+  assert.equal(blocked.code, "checkout_blocked")
+  assert.match(blocked.message, /then review a fresh adoption preview and confirm --adopt-existing again/u)
+  assert.equal(readFileSync(note, "utf8"), "personal\n")
+
+  renameSync(note, path.join(repo.base, "saved-note.txt"))
+  const again = await joinWorkspace(join(repo, { adoptExisting: (await previewOf(repo)).revision, apply: true }))
+  assert.equal(again.state, "member", again.message)
+  assert.equal(readFileSync(note, "utf8"), "incoming\n")
 })
 
 test("a returning member is recognized even during adoption, and a row landing from another machine mid-run leaves the desk unused", async () => {

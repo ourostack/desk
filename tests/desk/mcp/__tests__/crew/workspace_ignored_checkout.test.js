@@ -87,7 +87,7 @@ for (const place of ["prepare", "merged", "merged desk", "push retry", "rebuild"
         if (place === "merged desk") {
           assert.equal(result.state, "failed")
           assert.match(result.message, /GitHub merged/u)
-          assert.match(result.message, /add the roster row/u)
+          assert.match(result.message, /adds the roster row/u)
         }
         assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), before)
         assert.equal(git(repo.clone, ["branch", "--format=%(refname:short)"]), "main")
@@ -113,4 +113,16 @@ test("a checkout that cannot be checked stops before moving", async () => {
   const result = await startWorkspace({ repo: repo.clone, spawnGit, gh: fakeGh(repo.bare).gh, wait: noWait, now, apply: true, tooling })
   assert.match(result.message, /could not check/u)
   assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), before)
+})
+
+test("a clone with no commit yet keeps an ignored file its first update would replace", async () => {
+  const repo = await teamRepo(CIT_SHAPED)
+  await pushFromElsewhere(repo, { [file]: incoming })
+  const clone = path.join(repo.base, "unborn")
+  git(repo.base, ["init", "-q", "-b", "main", clone])
+  git(clone, ["remote", "add", "origin", git(repo.clone, ["config", "--get", "remote.origin.url"])])
+  ignored({ clone }, "personal\n")
+  const result = await startWorkspace({ repo: clone, spawnGit: repo.spawnGit, gh: fakeGh(repo.bare).gh, wait: noWait, now, apply: true, tooling })
+  assert.match(result.message, /private\/note\.txt/u)
+  assert.equal(readFileSync(path.join(clone, file), "utf8"), "personal\n")
 })
