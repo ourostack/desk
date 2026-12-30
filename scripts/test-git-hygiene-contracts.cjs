@@ -155,7 +155,7 @@ function main() {
     "If those lines are the person's own, make the change they asked for and keep the rest of their edit",
     "If they're another agent's, leave them, finish everything else and message that agent now",
     "If you can't tell whose they are, leave them, finish everything else and ask the person in your reply",
-    "In both cases, tell the person about the clash in that reply, even if you found a way around those lines: what the change there is for, what your job needs instead, and what that leaves undone or undecided",
+    "In both cases, tell the person about the clash in that reply, even if you found a way around those lines: what the change there does, what your job needs instead, and what is left undone or undecided on either side",
     "If a rebase, merge or other Git operation is unfinished there,** leave the folder alone until it ends",
     "Work in a side copy meanwhile and message whoever is running it now",
     "work in the folder and leave the operation open for them",
