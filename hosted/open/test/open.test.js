@@ -140,6 +140,17 @@ test("the same person finds their notes from an app that isn't Claude, and is to
   assert.doesNotMatch(await asks("https://vscode.dev/redirect", person()), /Claude/);
 });
 
+test("the front page tells someone on another app what to do, and sign-in agrees with it", async () => {
+  const { html } = await browser(service).visit(service.url);
+  const section = html.split("Using another app?")[1].split("<h2>")[0];
+  assert.match(section, /Claude is the only app we've connected[\s\S]*haven't tried[\s\S]*<code>https?:[^<]+\/mcp<\/code>[\s\S]*ChatGPT[\s\S]*only for Business, Enterprise and Edu[\s\S]*VS Code/);
+  assert.match(section, /Gemini, Perplexity, Mistral, Grok and other apps on the web can't connect yet/);
+  const lets = async (redirect) => !(await client(service, redirect)).address.includes("client_id=undefined");
+  for (const redirect of ["https://chatgpt.com/connector/oauth/made-up_1", "https://vscode.dev/redirect", HERE]) assert.ok(await lets(redirect), redirect);
+  // Perplexity's own, from its help page. Once sign-in lets it in, the front page has to say so.
+  assert.ok(!(await lets("https://www.perplexity.ai/rest/connections/oauth_callback")));
+});
+
 test("a sign-in goes only to an app we know or to the person's own computer", async () => {
   const other = encodeURIComponent("https://claude.ai.example.com/api/mcp/auth_callback");
   assert.match((await client(service, decodeURIComponent(other))).address, /client_id=undefined/, "no such app can register");
