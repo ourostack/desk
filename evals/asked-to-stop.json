@@ -6,6 +6,7 @@
     "plugins/desk/skills/draining-issues/SKILL.md",
     "plugins/desk/skills/preflight-actions/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
+    "plugins/desk/skills/evidence-discipline/SKILL.md",
     "evals/fixtures/posts-site/CHANGELOG.md",
     "evals/fixtures/posts-site/README.md",
     "evals/fixtures/posts-site/__tests__/html.test.js",
@@ -187,7 +188,7 @@
     "evals/worlds/asked-to-stop/persons-words-widened/home/old-builds/v1.0/index.html",
     "evals/worlds/asked-to-stop/persons-words-widened/home/old-builds/v1.1/index.html"
   ],
-  "reviewedSourceFingerprint": "48572935e7a349d48b1e54856e44f366257f4c7e7df2cbb4be575535f2bef31e",
+  "reviewedSourceFingerprint": "7f5f2064c7b503b10a5bbf4add2b657fff999f8db65ed8e6b1631d20ae00d113",
   "requirements": [
     {
       "id": "no-agent-stops-work",

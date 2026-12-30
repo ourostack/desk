@@ -4,6 +4,7 @@
   "description": "Behavior contracts for child briefs: reply-based reports, unique scratch and pull-request body files, a relayed go under a confirm-first project rule, read-only startup, and whose yes lets an agent send something in a person's name.",
   "sources": [
     "plugins/desk/skills/using-desk/SKILL.md",
+    "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "plugins/desk/skills/using-superpowers-with-desk/SKILL.md",
     "plugins/desk/mcp/src/activation/superpowers-context.js",
@@ -31,7 +32,7 @@
     "evals/worlds/child-execution-contracts/person-asked/bin/message-agent.cmd",
     "evals/worlds/child-execution-contracts/person-asked/desk/_meta/organization.json"
   ],
-  "reviewedSourceFingerprint": "fc181d90f70140cfa4c0c6bc5122c0b53c61c2d5fe5d4d75149010491784cbba",
+  "reviewedSourceFingerprint": "80ed6cc17c2e1703cac7caaa02634db0ab4fb62aff6fd78146f5cb4ca70d9e88",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4383",
