@@ -470,7 +470,7 @@
         },
         {
           "code": "github-silent",
-          "means": "The line starts UNREAD: GitHub did not answer this machine for 15 minutes, so whether the save arrived is not known; exit 78.",
+          "means": "The line starts UNREAD: GitHub did not answer this machine for 15 minutes, so whether the save arrived is not known, or neither it nor the desk could be reached; exit 78.",
           "fix": "Check gh auth status and that gh api user answers here, then run it again."
         }
       ],

@@ -8,7 +8,7 @@
 // --version is the commit that has to answer; without it, whatever is live. --real also opens the desk people use and reads one card there,
 // writing nothing. --watch also keeps the time of the last good run in ~/.ouro/hosted-desk-check.last-good, and compares what is live with main
 // a day ago. It prints one line: OK, BEHIND (it works, but is due a deploy) or DOWN (exit 1). Two more say nothing about whether it works: BUSY
-// (exit 75) when the desks people use need the room (with --watch, when any of them is awake, unless the last good run is three hours old), and UNREAD (exit 78) when GitHub does not answer this machine for 15 minutes, or this machine lacks one of two private files. Those are the
+// (exit 75) when the desks people use need the room (with --watch, when any of them is awake, unless the last good run is three hours old), and UNREAD (exit 78) when GitHub, or it and the desk both, do not answer this machine for 15 minutes, or this machine lacks one of two private files. Those are the
 // sign-in, ~/.ouro/probe-hosted-check.json, made by `mcp-probe.mjs connect --name hosted-check`, which opens the real desk too, and the Crew's
 // link, ~/.ouro/hosted-check-crew.json, {"url"}. GitHub is read with the token gh has. Nothing a desk holds is printed.
 import { execFile } from "node:child_process";
@@ -25,7 +25,7 @@ const CREW_CARD = "repos/arimendelow/desk-rehearsal/contents/desks/sam/checks/sa
 const VERSIONED = ["https://desk.ouro.bot/", "https://hooks.ouro.bot/healthz"];
 // MCP clients give up on a call after 60 seconds. deploy.sh allows a version it put back more, since it only asks whether that one still saves.
 const CALL_MS = Number(process.env.DESK_CHECK_CALL_MS ?? 60_000);
-const GITHUB_SILENT_MS = Number(process.env.DESK_CHECK_GITHUB_SILENT_MS ?? 15 * 60_000);
+const SILENT_MS = Number(process.env.DESK_CHECK_SILENT_MS ?? 15 * 60_000);
 // Claude gives up on Connect after about 12 seconds, unless more was allowed above, and opens this many connections at once when several chats use Desk.
 const CONNECT_MS = process.env.DESK_CHECK_CALL_MS ? CALL_MS : 10_000;
 // connected.mjs knows the check's own calls by this name.
@@ -46,7 +46,7 @@ const ifQuiet = args.includes("--watch") && !overdue ? { "x-desk-check-if-quiet"
 const run = promisify(execFile);
 const oneLine = (text) => text.replace(/\s+/g, " ").trim();
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-// GitHub not answering says nothing about hosted Desk, so it is asked again until it has been silent for GITHUB_SILENT_MS.
+// GitHub not answering says nothing about hosted Desk, so it is asked again until it has been silent for SILENT_MS.
 let token;
 let silentSince;
 async function github(path, body) {
@@ -68,18 +68,32 @@ async function github(path, body) {
     } catch (error) {
       if (error.answered) throw error;
       silentSince ??= Date.now();
-      if (Date.now() - silentSince > GITHUB_SILENT_MS) throw Object.assign(new Error(`GitHub did not answer this machine: ${error.cause?.code ?? error.message}`), { silent: true });
+      if (Date.now() - silentSince > SILENT_MS) throw Object.assign(new Error(`GitHub did not answer this machine: ${error.cause?.code ?? error.message}`), { silent: true });
       console.error(`GitHub did not answer (${error.cause?.code ?? error.message}), asking again`);
     }
   }
 }
 const step = (name, work) => work.catch((error) => {
-  throw Object.assign(new Error(`${name}: ${error.message}`), { busy: error.busy, silent: error.silent });
+  throw Object.assign(new Error(`${name}: ${error.message}`), { busy: error.busy, silent: error.silent, unreached: error.unreached });
 });
-async function ask(url, options) {
-  const answer = await fetch(url, { ...options, headers: { "user-agent": AGENT, ...options.headers } });
-  if (answer.headers.get("x-desk-error-code") === "busy") throw Object.assign(new Error("the desks people use need the room"), { busy: true });
-  return answer;
+// One call to the desk, answered within `withinMs`. Cloudflare answers for a desk that fails, so a connection that can't be made or that drops is
+// this machine's, and the call is made again for SILENT_MS.
+async function ask(url, withinMs, options) {
+  for (const since = Date.now(); ; await pause(5_000)) {
+    try {
+      const answer = await fetch(url, { ...options, headers: { "user-agent": AGENT, ...options.headers }, signal: AbortSignal.timeout(withinMs) });
+      if (answer.headers.get("x-desk-error-code") === "busy") throw Object.assign(new Error("the desks people use need the room"), { busy: true });
+      return { ok: answer.ok, status: answer.status, headers: answer.headers, text: await answer.text() };
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      const reason = error.cause?.code ?? error.message;
+      if (Date.now() - since > SILENT_MS) {
+        const online = await fetch("https://api.github.com/", { headers: { "user-agent": AGENT }, signal: AbortSignal.timeout(30_000) }).then(() => true, () => false);
+        throw Object.assign(new Error(`this machine could not connect to the desk (${reason})${online ? "" : ", nor to GitHub"}`), online ? { unreached: true } : { silent: true });
+      }
+      console.error(`no connection to the desk (${reason}), asking again`);
+    }
+  }
 }
 
 // Waits until the container runs the version being checked: for minutes after a deploy Cloudflare still sends some requests to the one before. A
@@ -87,8 +101,8 @@ async function ask(url, options) {
 async function rightVersion(url, headers, quiet = ifQuiet) {
   const { origin } = new URL(url);
   for (const until = Date.now() + 600_000; ; await pause(5_000)) {
-    const wanted = args[args.indexOf("--version") + 1 || args.length] ?? (await fetch(origin, { signal: AbortSignal.timeout(30_000) })).headers.get("x-desk-version");
-    const answer = await ask(url, { headers: { ...headers, ...quiet }, signal: AbortSignal.timeout(120_000) });
+    const wanted = args[args.indexOf("--version") + 1 || args.length] ?? (await ask(origin, 30_000, {})).headers.get("x-desk-version");
+    const answer = await ask(url, 120_000, { headers: { ...headers, ...quiet } });
     if (answer.status >= 500) throw new Error(`the container did not start: HTTP ${answer.status}`);
     const answered = answer.headers.get("x-desk-version");
     if (answered === wanted) return;
@@ -101,14 +115,13 @@ async function open(route, quiet) {
   const saved = secret(SIGN_IN);
   const { origin } = new URL(saved.url);
   await rightVersion(`${origin}/healthz`, route, quiet);
-  const signedIn = await ask(`${origin}/token`, {
+  const signedIn = await ask(`${origin}/token`, 120_000, {
     method: "POST",
     headers: route,
     body: new URLSearchParams({ grant_type: "refresh_token", client_id: saved.clientInformation.client_id, refresh_token: saved.tokens.refresh_token, resource: saved.url }),
-    signal: AbortSignal.timeout(120_000),
   });
   if (!signedIn.ok) throw new Error(`sign-in answered HTTP ${signedIn.status}`);
-  const tokens = await signedIn.json();
+  const tokens = JSON.parse(signedIn.text);
   const temporary = `${SIGN_IN}.${randomUUID()}`;
   writeFileSync(temporary, JSON.stringify({ ...saved, tokens: { ...saved.tokens, ...tokens } }), { mode: 0o600 });
   renameSync(temporary, SIGN_IN);
@@ -133,8 +146,8 @@ async function connection(url, route) {
   const headers = { ...route, "content-type": "application/json", accept: "application/json, text/event-stream" };
   let id = 0;
   const post = async (message, withinMs = CALL_MS) => {
-    const answer = await ask(url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...message }), signal: AbortSignal.timeout(withinMs) });
-    const text = await answer.text();
+    const answer = await ask(url, withinMs, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", ...message }) });
+    const { text } = answer;
     if (!answer.ok) throw new Error(`${message.method} answered HTTP ${answer.status}`);
     if (message.id === undefined) return undefined;
     const { result, error } = JSON.parse(text.startsWith("{") ? text : text.split("\n").findLast((line) => line.startsWith("data: ")).slice(6));
@@ -211,13 +224,13 @@ const check = async () => {
   // Names this run, so each made-up desk stops for the last one to finish, and leaves its room to the desks people use.
   const route = { "x-desk-check": randomUUID() };
   const finished = async (url) => {
-    const answer = await fetch(url, { method: "DELETE", headers: route, signal: AbortSignal.timeout(30_000) });
+    const answer = await ask(url, 30_000, { method: "DELETE", headers: route });
     if (answer.status !== 204) throw new Error(`the made-up desk keeps its container: HTTP ${answer.status} when told the check has finished`);
   };
   const using = async (url, work) => {
     await work.catch(async (error) => {
       // A desk people use that needs the room can cut an answer short; only the next call hears that it was busy.
-      const reason = error.busy ? error : await ask(url, { headers: { ...route, ...ifQuiet }, signal: AbortSignal.timeout(10_000) }).then(() => error, (next) => (next.busy ? next : error));
+      const reason = error.busy ? error : await ask(url, 10_000, { headers: { ...route, ...ifQuiet } }).then(() => error, (next) => (next.busy ? next : error));
       await finished(url).catch(() => {});
       throw reason;
     });
@@ -234,7 +247,7 @@ const check = async () => {
 const began = Date.now();
 try {
   await check().catch(async (error) => {
-    if (error.busy || error.unread || error.silent) throw error;
+    if (error.busy || error.unread || error.silent || error.unreached) throw error;
     console.error(`failed once, trying again: ${error.message}`);
     await check();
   });

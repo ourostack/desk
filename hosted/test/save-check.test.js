@@ -17,6 +17,7 @@ let left = ${silent};
 const real = globalThis.fetch;
 globalThis.fetch = async (url, options) => {
   if (!String(url).startsWith("https://api.github.com/")) return real(url, options);
+  if (String(url) === "https://api.github.com/") return new Response("{}");
   if (options.headers.authorization !== "Bearer made-up") return new Response("{}", { status: 401 });
   if (left-- > 0) throw new TypeError("fetch failed");
   return Response.json({ sha: "s", content: readFileSync(${JSON.stringify(saved)}, "base64") });
@@ -40,7 +41,8 @@ async function cutOff(t, after, { health = awake, mcp = awake, args = [], lastGo
   const saved = join(home, "saved");
   writeFileSync(saved, "");
   writeFileSync(join(home, "github.mjs"), github(saved, silent));
-  const answer = mcp === works ? works(saved) : mcp;
+  const working = works(saved);
+  const answer = mcp === works ? working : (response, message) => mcp(response, message, working);
   const calls = [];
   const agents = new Set();
   const server = createServer((request, response) => {
@@ -121,7 +123,7 @@ test("GitHub not answering for a while, or refusing a token that was just replac
 });
 
 test("GitHub not answering at all says nothing about hosted Desk", async (t) => {
-  const { said, code, calls } = await cutOff(t, awake, { mcp: works, silent: Infinity, env: { DESK_CHECK_GITHUB_SILENT_MS: "1" } });
+  const { said, code, calls } = await cutOff(t, awake, { mcp: works, silent: Infinity, env: { DESK_CHECK_SILENT_MS: "1" } });
   assert.match(said, /^UNREAD github-silent: .*GitHub did not answer this machine/);
   assert.equal(code, 78);
   assert.equal(calls.filter((call) => call === "POST /token").length, 1);
@@ -141,4 +143,23 @@ test("a version put back gets longer to connect too, and the desk knows the chec
   const { said, agents } = await cutOff(t, awake, { mcp, env: { DESK_CHECK_CALL_MS: "30000" } });
   assert.match(said, /^DOWN desk-not-working: .*HTTP 503/, "it got past the slow connection to the call that fails");
   assert.deepEqual([...agents], ["hosted-desk-check"]);
+});
+
+test("a dropped connection to the desk is made again, and says nothing about the desk", { timeout: 60_000 }, async (t) => {
+  const dropped = new Set();
+  const mcp = (response, message, answer) => {
+    if (dropped.has(message.method)) return answer(response, message);
+    dropped.add(message.method);
+    response.destroy();
+  };
+  const { said, code, calls } = await cutOff(t, awake, { mcp });
+  assert.match(said, /^OK hosted Desk signed in, saved/);
+  assert.equal(code, 0);
+  assert.equal(calls.filter((call) => call === "POST /token").length, 1, "it makes the call again, not the whole check");
+});
+
+test("a desk that can't be reached from a machine that reaches GitHub is down", async (t) => {
+  const { said, code } = await cutOff(t, awake, { mcp: (response) => response.destroy(), env: { DESK_CHECK_SILENT_MS: "1" } });
+  assert.match(said, /^DOWN desk-not-working: .*could not connect to the desk/);
+  assert.equal(code, 1);
 });
