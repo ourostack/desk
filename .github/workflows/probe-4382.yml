@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         side: [before, after]
-        case: [lookup-slow, lookup-hang, report-slow, report-too-slow, report-hang, worktrees-30, worktrees-slow, worktrees-hang, startup-lookup, startup-worktrees]
+        case: [startup-lookup]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

@@ -48,8 +48,9 @@ if (which.startsWith("lookup")) {
   if (hang) { check(r.seconds >= 295 && r.seconds <= 330, "a lookup that hangs is stopped at five minutes"); check(saved === null, "it finds nobody") }
   else check(saved === "alice", "a lookup that takes 20 seconds finds the member")
 } else if (which === "startup-lookup") {
-  const root = path.join(tmp, "desk"); fs.mkdirSync(root)
-  const r = await go([path.join(plugin, "mcp/scripts/tidy-status.js"), "--detect", "--root", root], { PROBE_SECONDS: "3600" })
+  const root = path.join(tmp, "desk"); fs.mkdirSync(path.join(root, "_meta"), { recursive: true })
+  fs.writeFileSync(path.join(root, "_meta/desks.md"), "# Desks\n\n| alias | identity | path |\n|---|---|---|\n| ann | alice | desks/ann |\n| bob | bob | desks/bob |\n")
+  const r = await go([path.join(plugin, "mcp/scripts/tidy-status.js"), "--detect"], { PROBE_SECONDS: "3600", DESK: root })
   await new Promise((resolve) => setTimeout(resolve, 5000))
   Object.assign(facts, { milliseconds: r.ms, exit: r.code, ghCalls: calls().length, output: clean(r.out) })
   check(calls().length > 0, "the background lookup was started"); check(r.ms < 5000, "session start's own check doesn't wait for a hung lookup")
