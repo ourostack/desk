@@ -174,9 +174,17 @@ async function measure(root, shell, phase, delayMs) {
   while (true) {
     events = readEvents(eventsFile)
     const started = events.filter(item => item.event === "start").map(item => item.pid)
-    const states = processes(started)
-    const active = states.filter(item => item.state === "running" || item.state === "unknown")
+    let states = processes(started)
+    let active = states.filter(item => item.state === "running" || item.state === "unknown")
     if (active.length === 0 || elapsed() >= 50_000) {
+      // An exit observed by ps can follow an append made after the first snapshot.
+      const finalEvents = readEvents(eventsFile)
+      if (finalEvents.length !== events.length) {
+        if (elapsed() < 50_000) continue
+        states = processes(finalEvents.filter(item => item.event === "start").map(item => item.pid))
+        active = states.filter(item => item.state === "running" || item.state === "unknown")
+      }
+      events = finalEvents
       row.processExitObservations = states
       row.cleanupPendingPids = active.map(item => item.pid)
       row.exitedWithoutEndMarkerPids = states.filter(item => item.state !== "running" && !events.some(end => end.event === "end" && end.pid === item.pid)).map(item => item.pid)
