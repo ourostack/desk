@@ -3,11 +3,12 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
+import { assertActionable } from "./_guard_text.js"
 import { decide as decideBash } from "../../../../../plugins/desk/hooks/lib/git-guard.cjs"
 import { decide as decideTool } from "../../../../../plugins/desk/hooks/lib/lane-model.cjs"
 import { ackWake, drainsHome, pollDrains, readDrainStates, recoverDrainTarget, successorKickoff } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
@@ -49,7 +50,7 @@ async function refusedDrain({ readSetup = () => setup } = {}) {
     env, paths, old, issues, session, starts, next: randomUUID(), outcome: null,
     checkpoint: path.join(drainsHome({ env }), "replaced", old, "acme--widgets.md"),
     state: () => readDrainStates(paths.state)[REPO],
-    start: (input) => { starts.push(input); return d.outcome ?? session(d.next) },
+    start: (input) => { starts.push(input); return d.outcome ?? (readSetup() ? session(d.next) : { ok: false, error: "no verified setup" }) },
     recover: (at) => recoverDrainTarget({ paths, repo: REPO, now: at, env, readSetup, start: d.start }),
     poll: (at) => pollDrains({ paths, env, now: at, connect: async () => api, ackCommand: [], recover: (input) => recoverDrainTarget({ ...input, readSetup, start: d.start }) }),
     ack: (wake, at, error) => ackWake({ paths, repo: REPO, wake: wake.id, error, now: at }),
@@ -79,18 +80,21 @@ test("a running drain is told, stopped from handing out work and saves its check
   const waiting = await d.poll(NOW + MINUTE)
   assert.deepEqual(d.starts, [])
   assert.deepEqual(waiting.wakes, [])
-  assert.match(waiting.status.join("\n"), /waiting until 2026-11-13T06:11:00\.000Z for session .* to save its checkpoint; it hasn't yet seen the notice/u)
+  assert.match(waiting.status.join("\n"), /waiting since 2026-11-13T06:01:00\.000Z for session .* to save its checkpoint or stop working; it hasn't yet seen the notice/u)
 
   const told = bash(d, "ls")
   assert.equal(told.permissionDecision, "deny")
   assert.ok(told.permissionDecisionReason.includes(d.checkpoint))
   assert.match(told.permissionDecisionReason, /Stop handing out work for acme\/widgets.*Leave your claims, workers and reviewers as they are.*did not run/su)
   assert.deepEqual(bash(d, "ls"), {}, "the same call sent again runs")
-  for (const command of ["shepherd create --name x", "gh ouro-pr claim https://github.com/acme/widgets/issues/2"]) {
+  for (const command of ["shepherd create --name x", "shepherd --json create --name y", "shepherd send worker-1 'Take #2'", "gh ouro-pr claim https://github.com/acme/widgets/issues/2"]) {
     assert.equal(bash(d, command).permissionDecision, "deny", command)
     assert.notEqual(bash(d, command).permissionDecision, "deny", `${command}, sent again`)
   }
-  assert.equal(tool(d, "create_session", { prompt: "Take #2" }).permissionDecision, "deny")
+  const held = tool(d, "create_session", { prompt: "Take #2" })
+  assert.equal(held.permissionDecision, "deny")
+  assertActionable(assert, held.permissionDecisionReason)
+  assertActionable(assert, told.permissionDecisionReason)
   assert.equal(tool(d, "task", { prompt: "Take #3" }).permissionDecision, "deny")
   assert.match((await d.poll(NOW + 2 * MINUTE)).status.join("\n"), /; it has seen the notice/u)
 
@@ -115,47 +119,106 @@ test("a drain that isn't running, or has been quiet, delays nothing but still fi
   }
 })
 
-test("the wait ends after ten minutes, and poll, status and each wake say the old drain is still working", async () => {
+test("however long it takes, a working drain hands over first, and a stopped call it repeats makes its checkpoint out of date", async () => {
   const d = await refusedDrain()
-  d.session(d.old)
+  const working = (at) => d.session(d.old, { at })
+  working(NOW)
   await d.poll(NOW + MINUTE)
-  d.session(d.old, { at: NOW + 10 * MINUTE })
-  await d.poll(NOW + 10 * MINUTE)
-  assert.equal(d.starts.length, 0)
-  d.session(d.old, { at: NOW + 11 * MINUTE })
-  const out = await d.poll(NOW + 11 * MINUTE)
-  assert.equal(d.starts.length, 1)
-  assert.equal(d.starts[0].checkpoint, undefined)
-  const warning = new RegExp(`the replaced session ${d.old} is still working and has saved no checkpoint\\. It hasn't seen the notice`, "u")
-  assert.match(out.wakes[0].message, warning)
-  assert.match(out.status.join("\n"), warning)
-  assert.match(out.errors.find((error) => error.code === "drains_replaced_session_working").error, warning)
-  d.ack(out.wakes[0], NOW + 11 * MINUTE)
+  bash(d, "ls")
+  working(NOW + 60 * MINUTE)
+  const long = await d.poll(NOW + 60 * MINUTE)
+  assert.deepEqual([d.starts.length, long.wakes.length], [0, 0])
+  const warning = new RegExp(`the replaced session ${d.old} is still working and has saved no checkpoint$`, "u")
+  assert.match(long.status.join("\n"), /still working and has saved no checkpoint/u)
+  assert.match(long.errors.find((error) => error.code === "drains_replaced_session_working").error.slice(0, -1), warning)
+  assert.deepEqual(bash(d, "pwd"), {})
+  utimesSync(d.checkpoint.replace(/md$/u, "told"), NOW / 1000, NOW / 1000)
+  assert.equal(decideBash(call(d, "bash", { command: "pwd" }), { phase: "pre", env: d.env }).permissionDecision, "deny", "it is told again")
 
   writeFileSync(d.checkpoint, "Open claims: #1\n")
-  d.issues.push(issue(3))
-  const late = await d.poll(NOW + 12 * MINUTE)
-  assert.ok(late.wakes[0].message.includes(`saved its checkpoint after you started: ${d.checkpoint}`))
-  assert.ok(!late.errors.some((error) => error.code === "drains_replaced_session_working"))
-  d.ack(late.wakes[0], NOW + 12 * MINUTE)
-  d.issues.push(issue(4))
-  assert.doesNotMatch((await d.poll(NOW + 13 * MINUTE)).wakes[0].message, /checkpoint/u, "said once it was delivered, not again")
+  utimesSync(d.checkpoint, NOW / 1000, NOW / 1000)
+  tool(d, "create_session", { prompt: "Take #2" })
+  tool(d, "create_session", { prompt: "Take #2" })
+  working(NOW + 61 * MINUTE)
+  const repeated = await d.poll(NOW + 61 * MINUTE)
+  assert.deepEqual([d.starts.length, repeated.wakes.length], [0, 0])
+  assert.match(repeated.status.join("\n"), /handed out work at .*, after it was told to stop/u)
+  assert.match(tool(d, "task", { prompt: "x" }).permissionDecisionReason, /bring your checkpoint up to date/u)
+
+  writeFileSync(d.checkpoint, "Open claims: #1, #2\n")
+  const out = await d.poll(NOW + 62 * MINUTE)
+  assert.equal(d.starts.length, 1)
+  assert.equal(out.wakes[0].session, d.next)
+  assert.ok(!out.errors.some((error) => error.code === "drains_replaced_session_working"))
 })
 
-test("a restart keeps the first deadline, and a retried start keeps its key's kickoff even if a checkpoint arrives meanwhile", async () => {
+test("a drain that starts working again before its successor's first wake hands over first, even after a failed start", async () => {
+  const d = await refusedDrain()
+  d.outcome = { ok: false, error: "the app is not running" }
+  await d.poll(NOW + MINUTE)
+  d.session(d.old, { at: NOW + 5 * MINUTE })
+  d.outcome = null
+  assert.deepEqual((await d.poll(NOW + 5 * MINUTE)).wakes, [], "its successor is started but given nothing yet")
+  assert.equal(d.starts[1].key, d.starts[0].key)
+  assert.equal(d.starts[1].checkpoint, undefined)
+
+  writeFileSync(d.checkpoint, "Open claims: #1\n")
+  const [handover, wake] = (await d.poll(NOW + 6 * MINUTE)).wakes
+  assert.ok(handover.message.includes(d.checkpoint))
+  assert.equal(handover.events, undefined)
+  assert.ok(wake.message.includes(d.checkpoint), "the order they arrive in doesn't matter")
+  d.ack(wake, NOW + 6 * MINUTE)
+  assert.equal((await d.poll(NOW + 7 * MINUTE)).wakes[0].id, handover.id, "only its own delivery settles it")
+})
+
+test("a checkpoint saved after the successor's first wake reaches it once, with no issue news, and is retried if it isn't delivered", async () => {
+  const d = await refusedDrain()
+  const [first] = (await d.poll(NOW + MINUTE)).wakes
+  d.ack(first, NOW + MINUTE)
+  writeFileSync(d.checkpoint, "Open claims: #1\n")
+  const [late, ...rest] = (await d.poll(NOW + 2 * MINUTE)).wakes
+  assert.deepEqual([late.session, late.repo, rest], [d.next, REPO, []])
+  assert.ok(late.done.includes(late.id))
+  d.ack(late, NOW + 2 * MINUTE, "the app is not running")
+  assert.deepEqual((await d.poll(NOW + 3 * MINUTE)).wakes, [])
+  const [again] = (await d.poll(NOW + 180 * MINUTE)).wakes
+  assert.equal(again.id, late.id)
+  d.ack(again, NOW + 180 * MINUTE)
+  assert.deepEqual((await d.poll(NOW + 181 * MINUTE)).wakes, [])
+})
+
+test("work handed out after the successor started is reported, also once the config names the successor", async () => {
+  const d = await refusedDrain()
+  d.session(d.old)
+  d.recover(NOW)
+  writeFileSync(d.checkpoint, "Open claims: #1\n")
+  utimesSync(d.checkpoint, NOW / 1000, NOW / 1000)
+  const [first] = (await d.poll(NOW + MINUTE)).wakes
+  d.ack(first, NOW + MINUTE)
+  bash(d, "ls")
+  assert.deepEqual((await d.poll(NOW + 2 * MINUTE)).errors, [], "finishing up raises no alarm")
+  bash(d, "shepherd create --name x")
+  bash(d, "shepherd create --name x")
+  d.issues.push(issue(3))
+  const reported = await d.poll(NOW + 3 * MINUTE)
+  assert.match(reported.wakes[0].message, /Before you hand out work, check each issue's latest claim: .* handed out work at/u)
+  writeFileSync(d.paths.config, JSON.stringify({ drains: [{ repo: REPO, session: d.next, account: "maintainer" }] }))
+  assert.equal((await d.poll(NOW + 4 * MINUTE)).errors[0].code, "drains_replaced_session_working")
+})
+
+test("a restart keeps the wait's start, and a retried start keeps its key's kickoff even if a checkpoint arrives meanwhile", async () => {
   const d = await refusedDrain()
   d.session(d.old)
   d.recover(NOW)
   d.recover(NOW + 5 * MINUTE)
   assert.equal(d.state().handoff.at, new Date(NOW).toISOString())
   d.outcome = { ok: false, error: "the app is not running" }
-  d.recover(NOW + 10 * MINUTE)
-  mkdirSync(path.dirname(d.checkpoint), { recursive: true })
+  d.recover(NOW + 20 * MINUTE)
   writeFileSync(d.checkpoint, "Open claims: #1\n")
-  d.recover(NOW + 11 * MINUTE)
+  d.recover(NOW + 21 * MINUTE)
   assert.equal(d.starts[1].key, d.starts[0].key)
   assert.equal(d.starts[1].checkpoint, undefined)
-  d.recover(NOW + 41 * MINUTE)
+  d.recover(NOW + 51 * MINUTE)
   assert.notEqual(d.starts[2].key, d.starts[0].key)
   assert.equal(d.starts[2].checkpoint, d.checkpoint)
 })
@@ -172,12 +235,43 @@ test("a wake the old drain took just before its notice goes to the new one too, 
   assert.ok(wake.message.includes(`${d.old} may already have seen some of these`), wake.message)
 })
 
-test("a running drain is not stopped when no successor could start", async () => {
-  const d = await refusedDrain({ readSetup: () => null })
+test("a drain that changes just as its wait is saved is not told, and is looked at again at the next poll", async () => {
+  const d = await refusedDrain()
   d.session(d.old)
-  assert.equal(d.recover(NOW).ok, false)
-  assert.equal(d.state().handoff, undefined)
+  const now = { valueOf: () => { writeFileSync(d.paths.state, JSON.stringify({ [REPO]: { ...d.state(), openCount: 9 } })); return NOW } }
+  assert.match(d.recover(now).reason, /another process changed this drain/u)
   assert.deepEqual(bash(d, "ls"), {})
+  assert.match(d.recover(NOW).reason, /waiting since/u)
+})
+
+test("a drain is not told to stop when no successor could start, whether it is working or not", async () => {
+  for (const state of [{}, { at: NOW - 20 * MINUTE }, { live: false }]) {
+    const d = await refusedDrain({ readSetup: () => null })
+    d.session(d.old, state)
+    assert.equal(d.recover(NOW).ok, false)
+    assert.equal(d.state().handoff, undefined)
+    assert.deepEqual(bash(d, "ls"), {})
+  }
+})
+
+test("a poll that was reading another repository while the drain was replaced leaves the notice alone", async () => {
+  const d = await refusedDrain()
+  const refused = readFileSync(d.paths.state, "utf8")
+  const { targetGone, ...fine } = d.state()
+  writeFileSync(d.paths.state, JSON.stringify({ [REPO]: fine }))
+  writeFileSync(d.paths.config, JSON.stringify({ drains: [
+    { repo: REPO, session: d.old, account: "maintainer" }, { repo: "acme/other", session: randomUUID(), account: "someone" },
+  ] }))
+  let replaced = false
+  await pollDrains({ paths: d.paths, env: d.env, now: NOW + MINUTE, ackCommand: [], connect: async (account) => {
+    if (account === "someone") {
+      writeFileSync(d.paths.state, refused)
+      replaced = d.recover(NOW + MINUTE).ok
+    }
+    throw new Error("offline")
+  } })
+  assert.ok(replaced)
+  assert.equal(bash(d, "ls").permissionDecision, "deny")
 })
 
 test("its helpers, other sessions and claims it only renews are left alone", async () => {
@@ -185,7 +279,10 @@ test("its helpers, other sessions and claims it only renews are left alone", asy
   d.session(d.old)
   d.recover(NOW)
   assert.deepEqual(bash(d, "ls", { agentId: "helper" }), {})
+  writeFileSync(d.checkpoint, "Open claims: #1\n")
+  utimesSync(d.checkpoint, NOW / 1000, NOW / 1000)
   assert.deepEqual(tool(d, "task", { prompt: "x" }, { agentId: "helper" }), {})
+  assert.match(d.recover(NOW).reason, /waiting since/u, "what a helper hands out still counts")
   assert.deepEqual(bash(d, "ls", { sessionId: randomUUID() }), {})
   assert.equal(bash(d, "ls").permissionDecision, "deny")
   assert.notEqual(bash(d, "gh ouro-pr claim https://github.com/acme/widgets/issues/1 --renew").permissionDecision, "deny")
