@@ -37,7 +37,7 @@ Before asking, giving steps or saying "unverified", try every route (page option
 
 ## Claims
 
-Quick stable facts need no link. Other facts, drafts too, cite opened supporting primary sources and numbers' why or say inference/unverified (`evidence-discipline`). Designs name limits' concrete harms.
+Quick stable facts need no link. All links need opened support. Other facts, drafts too: primary sources, numbers' why or inference/unverified (`evidence-discipline`). Designs name limits' concrete harms.
 
 ## Own the stack
 

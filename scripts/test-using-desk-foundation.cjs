@@ -513,8 +513,9 @@ function main() {
 
   assertSectionPhrases(section(skill, "Claims"), "using-desk Claims", [
     "Quick stable facts need no link",
-    "Other facts, drafts too,",
-    "opened supporting primary sources and numbers' why",
+    "All links need opened support",
+    "Other facts, drafts too:",
+    "primary sources, numbers' why",
     "inference/unverified",
     "`evidence-discipline`",
   ]);

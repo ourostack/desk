@@ -874,7 +874,10 @@ contract("evidence-discipline owns the citation procedure and the estimate rule"
   const skill = text("plugins/desk/skills/evidence-discipline/SKILL.md");
   const section = skill.split("## Cite every factual claim\n", 2)[1].split("\n## ", 1)[0];
   for (const pattern of [
-    /inline link to its primary source/iu,
+    /quick answer about an ordinary stable fact can omit a link/iu,
+    /other factual claims[\s\S]+including drafts[\s\S]+inline primary evidence or are labeled inference or unverified/iu,
+    /every citation points to the source actually opened and supports the claim/iu,
+    /does not cover consequential claims, changing facts, claims about a product's behavior, recommendations or reports of your actions/iu,
     /`file:line`[\s\S]+pull request[\s\S]+commit[\s\S]+CI run[\s\S]+issue[\s\S]+documentation URL[\s\S]+command with its output/iu,
     /Markdown file MUST have its inline links/u,
     /share a link/iu,
