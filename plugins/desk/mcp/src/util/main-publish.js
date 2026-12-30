@@ -254,11 +254,11 @@ function branchOnlyNote({ git, onto, defaultBranch, specs, saved, own }) {
   if (own === null || apart.status !== 0) return { branch_note: `Compare these paths with git diff ${REMOTE}/${defaultBranch}: this branch may have committed other changes there that this save left out. A Git command failed or was cut off while Desk looked for them.` }
   const files = rawChanges(apart.stdout).filter(({ file, change }) => own.has(change) && !saved.includes(file)).map(({ file }) => file)
   if (files.length === 0) return {}
-  const names = files.length > SHOWN_FILES ? `${files.slice(0, SHOWN_FILES).join(", ")} and ${files.length - SHOWN_FILES} more` : files.join(", ")
-  return { branch_note: `This save left out changes this branch had already committed with Git, in ${names}. ${defaultBranch} differs there: it may lack them, have them in another version or have taken them out. Compare with git diff ${REMOTE}/${defaultBranch} before you publish any of them.` }
+  return { branch_note: `This save left out changes this branch had already committed with Git, in ${namesOf(files)}. ${defaultBranch} differs there: it may lack them, have them in another version or have taken them out. Compare with git diff ${REMOTE}/${defaultBranch} before you publish any of them.` }
 }
 
 const SHOWN_FILES = 10
+const namesOf = (files) => files.length > SHOWN_FILES ? `${files.slice(0, SHOWN_FILES).join(", ")} and ${files.length - SHOWN_FILES} more` : files.join(", ")
 const SHOWN = 400
 const shown = (text) => {
   const readable = Buffer.from(text, "latin1").toString("utf8").trim()
@@ -294,56 +294,73 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
 
 const lineOf = (lines, file) => [lines].flat().find((line) => String(line).endsWith(`\t${file}`))
 
-// The files among `files`, and those `onto` has below one of them, whose version there this checkout never took in: publishing would drop somebody's push.
-// Null when Git gave no answer. A version counts as taken in when it is the one at `head`, the one being saved, the one staged before the save began (how
-// the steps in `pushedAnswer` finish), the one this branch left from, one this branch has committed since, or one Desk published from here.
-function pushedMeanwhile({ git, spawnGit, top, head, held, onto, previous, wanted, files, full, before, lastChange }) {
-  if (held === null) return null
-  const below = previous.map((line) => detailsAndPath(line)[1]).filter((file) => !full.includes(file))
-  const staged = new Map(before.map(({ path: file, entry }) => [file, entry === "" ? undefined : `${entry}\t${file}`]))
-  const now = (file) => lineOf(previous, file)
-  const apart = [...files, ...below].filter((file) => now(file) !== lineOf(held, file) && now(file) !== lineOf(wanted, file) && !(staged.has(file) && staged.get(file) === now(file)))
-  if (apart.length === 0) return []
-  const base = git(["merge-base", head, onto])
-  if (base.status !== 0 && base.status !== 1) return null
-  const left = base.status === 1 ? [] : treeLines(spawnGit, top, base.stdout.trim(), apart)
-  if (left === null) return null
-  const moved = apart.filter((file) => now(file) !== lineOf(left, file))
-  if (moved.length === 0) return []
-  const log = git(["--literal-pathspecs", "log", "--raw", "--no-abbrev", "--no-renames", "--format=", "-z", `${onto}..${head}`, "--", ...moved])
-  if (log.status !== 0) return null
-  const committed = new Set(rawChanges(log.stdout).map(({ change }) => change))
-  const known = readToolCommits(top)
-  const blob = (file) => now(file)?.split("\t")[0].split(" ")[1] ?? "0".repeat(onto.length)
-  return moved.filter((file) => !committed.has(`${blob(file)} ${file}`) && !known.has(lastChange(onto, file)))
+// Every version of each file that a `git log --raw -m -z` names, newest first, as `treeLines` writes it. A deletion is undefined.
+function versionsIn(log) {
+  const all = new Map()
+  for (const [, mode, sha, file] of log.matchAll(/:\d+ (\d+) \S+ (\S+) [A-Z]\0([^\0]+)/gu)) all.set(file, [...(all.get(file) ?? []), mode === "000000" ? undefined : `${mode} ${sha}\t${file}`])
+  return (file) => all.get(file) ?? []
 }
 
-const namesOf = (files) => files.length > SHOWN_FILES ? `${files.slice(0, SHOWN_FILES).join(", ")} and ${files.length - SHOWN_FILES} more` : files.join(", ")
+// The files among `files`, and those `onto` has below one of them, whose version there this branch never took in: publishing would drop somebody's push.
+// Null when Git gave no answer. Matching text alone proves nothing, because a push can put an older version back. A version counts as taken in when HEAD or the
+// save has it, when it was staged before the save began (a published save whose local commit failed), when the branch has every commit that changed the file
+// there, or when this branch made it after it last took in the default branch, and made nothing newer that was already there.
+function pushedMeanwhile({ git, head, held, onto, previous, wanted, files, full, before }) {
+  if (held === null) return null
+  const below = previous.map((line) => detailsAndPath(line)[1]).filter((file) => !full.includes(file))
+  const staged = new Set(before.map(({ path: file, entry }) => `${entry}\t${file}`))
+  const now = (file) => lineOf(previous, file)
+  const apart = [...files, ...below].filter((file) => now(file) !== lineOf(held, file) && now(file) !== lineOf(wanted, file) && !staged.has(now(file) ?? `\t${file}`))
+  if (apart.length === 0) return []
+  const base = git(["merge-base", head, onto])
+  if (base.status === 1) return apart
+  // `--sparse` keeps a merge that left the file as this branch had it: the merge is what brought that version past the base.
+  const log = (...range) => git(["--literal-pathspecs", "log", "--topo-order", "--full-history", "-m", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--format=", "-z", ...range, "--", ...apart])
+  const answers = base.status === 0 ? [log(`${head}..${onto}`), log("--sparse", "--ancestry-path", `${base.stdout.trim()}..${head}`)] : [base]
+  if (answers.some((answer) => answer.status !== 0)) return null
+  const [theirs, mine] = answers.map((answer) => versionsIn(answer.stdout))
+  return apart.filter((file) => {
+    const made = mine(file)
+    const at = made.indexOf(now(file))
+    return theirs(file).length > 0 && (at === -1 || theirs(file).some((version) => made.slice(0, at).includes(version)))
+  })
+}
+
 const pathspecs = (files) => files.map((file) => argument(literalPath(file))).join(" ")
 
-function pushedAnswer({ top, relPaths, remoteRef, branch, files, wanted }) {
+// The commit is what lasts: a staged version is gone as soon as anything stages the file again, and a commit belongs to the branch that took it in.
+const takeIn = ({ top, branch, files, below = false }) =>
+  `run git -C ${argument(top)} restore --source=${branch} --staged --worktree -- ${pathspecs(files)} and then git -C ${argument(top)} commit -m ${argument(`Take in ${branch}`)} -- ${pathspecs(below ? files.map((file) => `${file}/`) : files)}`
+
+function pushedAnswer({ top, relPaths, remoteRef, branch, files }) {
   const [it, them] = files.length === 1 ? ["the file", "it"] : ["these files", "them"]
-  const deletes = files.some((file) => lineOf(wanted, file) === undefined)
-  const again = `Copy what you need from ${it}, run git -C ${argument(top)} restore --source=${branch} --staged --worktree -- ${pathspecs(files)} to get ${branch}'s version, make your change again on top of ${them} and call desk_save again${deletes ? ". Delete with rm, not git rm, so Desk can see which version you deleted" : ""}`
+  const again = `Copy what you need from ${it}, ${takeIn({ top, branch, files })}, make your change again on top of ${them} and call desk_save again`
   return {
-    ...fail(relPaths, `${branch} has a change to ${namesOf(files)} that this branch doesn't, and this save would have undone it`,
-      "another session changed or removed it after this branch last took in the default branch", `git -C ${argument(top)} diff ${remoteRef} -- ${pathspecs(files)}`, `nothing was published. ${again}`),
-    newer: { top, files, remoteRef, again, summary: `Another session changed ${it} on the default branch first. Take that change in, then make yours again on top of it.` },
+    ...fail(relPaths, `${branch} has a version of ${namesOf(files)} that this branch hasn't taken in, so this save could have undone somebody's change`,
+      "another session, or a save from another branch in this folder, changed or removed it", `git -C ${argument(top)} diff ${remoteRef} -- ${pathspecs(files)}`, `nothing was published. ${again}`),
+    newer: { top, files, remoteRef, again, summary: `The default branch has a version of ${it} that this branch hasn't taken in. Take ${them} in, then make your change again on top.` },
   }
 }
 
 // `place` is a file on one side and a folder on the other, and `files` are what the default branch has there.
 function placeAnswer({ top, relPaths, remoteRef, branch, place, files, wanted }) {
-  const folder = files[0] !== place
-  const gone = folder && lineOf(wanted, place) === undefined
-  const again = gone
-    ? `Leave ${place} out of \`paths\`: that file is already gone from ${branch}`
-    : `Move your ${folder ? "file" : "folder"} ${place} to another name with mv, run git -C ${argument(top)} restore --source=${branch} --staged --worktree -- ${pathspecs([place])}, and call desk_save with the new name`
+  const below = files[0] !== place
+  const take = takeIn({ top, branch, files: [place], below })
+  const again = below && lineOf(wanted, place) === undefined
+    ? `Your ${place} is already gone from ${branch}, so ${take}, and leave ${place} out of \`paths\` when you save the rest`
+    : `Move your ${below ? "file" : "folder"} ${place} to another name with mv, ${take}, and call desk_save with only the new name`
   return {
-    ...fail(relPaths, `${branch} has ${folder ? `a folder named ${place}, with ${namesOf(files)} in it` : `a file named ${place}, where this save needs a folder`}, and this save would have removed it`,
+    ...fail(relPaths, `${branch} has ${below ? `a folder named ${place}, with ${namesOf(files)} in it` : `a file named ${place}, where this save needs a folder`}, and this save would have removed it`,
       `another session used the name ${place} after this branch last took in the default branch`, `git -C ${argument(top)} ls-tree -r ${remoteRef} -- ${argument(place)}`, `nothing was published. ${again}`),
-    newer: { top, files, remoteRef, again, summary: `The default branch uses the name ${place} for ${folder ? "a folder" : "a file"}. Keep what is there.` },
+    newer: { top, files, remoteRef, again, summary: `The default branch uses the name ${place} for ${below ? "a folder" : "a file"}. Keep what is there.` },
   }
+}
+
+// The file `onto` has at a folder that one of `files` needs.
+function fileInTheWay({ git, onto, files }) {
+  const folders = files.flatMap((file) => file.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/")))
+  if (folders.length === 0) return undefined
+  return git(["ls-tree", "-z", "--full-tree", onto, "--", ...new Set(folders)]).stdout.split("\0").find((line) => line.includes(" blob "))?.split("\t")[1]
 }
 
 /**
@@ -456,11 +473,13 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       }
       if (others.length > 0) {
         const branch = `${REMOTE}/${defaultBranch}`
-        const files = pushedMeanwhile({ git, spawnGit, top, head, held: headLines, onto, previous, wanted: savedLines, files: others, full, before: asked.before, lastChange })
-        if (files === null) return fail(relPaths, `Desk could not compare these files with ${branch}`, "a Git call failed or was cut off", `git -C ${root} diff ${remoteRef}`, "nothing was published; retry the write")
+        const files = pushedMeanwhile({ git, head, held: headLines, onto, previous, wanted: savedLines, files: others, full, before: asked.before })
+        if (files === null) return fail(relPaths, `Git gave no history of these files to compare with ${branch}`, "a Git call failed or was cut off", `git -C ${root} diff ${remoteRef}`, "nothing was published; retry the write")
         const place = full.find((name) => files.some((file) => file.startsWith(`${name}/`)))
         if (place !== undefined) return placeAnswer({ top, relPaths, remoteRef, branch, place, files: files.filter((file) => file.startsWith(`${place}/`)), wanted: savedLines })
-        if (files.length > 0) return pushedAnswer({ top, relPaths, remoteRef, branch, files, wanted: savedLines })
+        const inTheWay = fileInTheWay({ git, onto, files })
+        if (inTheWay !== undefined) return placeAnswer({ top, relPaths, remoteRef, branch, place: inTheWay, files: [inTheWay], wanted: savedLines })
+        if (files.length > 0) return pushedAnswer({ top, relPaths, remoteRef, branch, files })
       }
       // A bound worktree's pull request and an unchanged-only save have already checked the paths against the default branch.
       if (logs) {
@@ -569,13 +588,6 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       git(["update-ref", remoteRef, target])
       logs?.takeIn(target)
       const answer = publishedAnswer(git, target, localCapture(), commit)
-      if (!logs) {
-        const written = changed.stdout.split("\0").filter(Boolean)
-        const there = target === commit ? [] : treeLines(spawnGit, top, target, written)
-        const kept = written.find((file) => lineOf(there, file) === lineOf(wanted, file))
-        if (target === commit) recordToolCommit(top, process.env, commit)
-        else if (kept !== undefined) recordToolCommit(top, process.env, lastChange(target, kept))
-      }
       // The branch may stay behind what it just published, so the next save from here must know that version as its own.
       const own = logs ? [] : [...new Set([...guarded, ...[...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file))])]
       const landed = own.length > 0 ? treeLines(spawnGit, top, target, own) : []
