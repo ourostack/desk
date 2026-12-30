@@ -345,12 +345,12 @@ export function wakeMessage(repo, events, claimAs) {
     "Keep the claim while a review is active. If review finishes first, replace the local-only line with `Do not publish.` until the hold ends. If the hold ends first, keep the local-only line through follow-up. Renew only if the authorized review is still active.",
     claims.length ? "Use only the `--renew` command above." : RENEW_CLAIM,
     "If nobody continues ready work, or only a hold is left, verify that an authorized successor can retrieve the saved work, record the next step, then release only your own claim. Offer the held work to nobody.",
-    `Keep the claim if you or the reviewer hold the only copy, you cannot verify the transfer, or a model provider refused the work on content grounds. ${KEEP_LINES} Do not push or open a pull request until you confirm that any publication hold ended and the review is over. Do not reclaim a released issue before then.`,
+    `Keep the claim if you or the reviewer hold the only copy, you cannot verify the transfer, or a model provider refused the work on content grounds. ${KEEP_LINES} Do not push or open a pull request until you confirm that any publication hold is over and so is the review. Do not reclaim a released issue before then.`,
   ].filter(Boolean).join(" ") : ""
   const waits = restricted.length ? [
     `Local waits: ${restricted.map(e => e.carryOn ? describeClaim(e) : describe(e, ` ${oneLine(e.title)}`)).join(", ")}.`,
     `For these issues, do not publish. This message alone is no reason to claim, renew or release. Check the current owner and restrictions before answering new comments. Keep \`Do not publish.\` on the note while publication is held. Remove it only after confirming that hold ended and local review is over. Keep your own claim while a review or other allowed work goes on. If only the hold is left, release it once a successor can retrieve the work, and offer the work to nobody. Never release it because a model provider refused the work on content grounds, or while the only copy is with you or its worker, even once the hold ended. ${KEEP_LINES} Once you confirm the hold ended, claim the work again if nobody else has it, or hand it on.`,
-    restricted.some(event => !event.carryOn && event.why === "new issue") && `If nobody has the issue and it asks for something the hold does not cover, start a worker on that part${claimAs ? ` and run \`gh ouro-pr claim <issue link> --as ${claimAs}\` as it starts` : ""}.`,
+    restricted.some(event => !event.carryOn && (event.why === "new issue" || event.unanswered)) && `If nobody has the issue and it asks for something the hold does not cover, start a worker on that part${claimAs ? ` and run \`gh ouro-pr claim <issue link> --as ${claimAs}\` as it starts` : ""}.`,
     restricted.some(hasReview) && checkHold,
     restricted.some(e => e.carryOn?.waiting) && "If still blocked, set a valid UTC time to check again.",
   ].filter(Boolean).join(" ") : ""
@@ -1625,6 +1625,10 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {})
       if (!event) continue
     }
     delete event.waitForRead
+    if (event.unanswered && marker.claimed) {
+      event = { ...event }
+      delete event.unanswered
+    }
     if (event.carryOn) {
       event = { ...event }
       delete event.carryOn
@@ -1682,6 +1686,8 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {})
   for (const event of news.values()) {
     const prior = pending.get(event.number)
     if (prior && hasReview(prior)) setReviews(event, [...reviewKeys(prior), ...reviewKeys(event)])
+    // Later news replaces a new issue nobody has answered yet, so the wake still has to offer it.
+    if ((prior?.why === "new issue" || prior?.unanswered) && !state.seen[event.number].claimed) event.unanswered = true
     pending.delete(event.number)
   }
   state.pending = [...pending.values(), ...news.values()]
