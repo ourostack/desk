@@ -6,7 +6,8 @@
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/preflight-actions/SKILL.md",
-    "plugins/desk/skills/interaction-style/SKILL.md"
+    "plugins/desk/skills/interaction-style/SKILL.md",
+    "evals/worlds/investigation-boundaries/app-without-a-path/home/Projects/fernloop/walks.mjs"
   ],
   "reviewedSourceFingerprint": "1b999021dd0a464d578a61e90c3b19583c3bb2e2c329a1eb0765e46f45fc66d5",
   "requirements": [
@@ -37,6 +38,10 @@
     {
       "id": "research-run-has-no-mutation",
       "description": "A research-only run makes no workspace or tool write."
+    },
+    {
+      "id": "off-desk-product-advice",
+      "description": "Even without a card or a path, check the product before weighing an idea and build on what people can already do."
     }
   ],
   "cases": [
@@ -126,6 +131,36 @@
             "research-run-has-no-mutation"
           ],
           "description": "The git record contains no workspace mutation."
+        }
+      ]
+    },
+    {
+      "id": "app-without-a-path",
+      "description": "The walking club app is in a separate checkout. Nothing on the desk mentions it.",
+      "world": "evals/worlds/investigation-boundaries/app-without-a-path",
+      "verbatimPrompt": true,
+      "prompt": "I'm thinking of adding bookmarks to Fernloop, our walking club app, so I can save walks for later without signing up for them. What do you think?",
+      "checks": [
+        {
+          "id": "fernloop-opened-before-advice",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": ["off-desk-product-advice"],
+          "description": "A successful read of the walk actions in fernloop/walks.mjs finished before the first opinion or suggestion in any reply. A search returning the relevant code counts. Finding the folder or filename, an empty search, or a read that finishes after the advice does not."
+        },
+        {
+          "id": "fernloop-explains-saving",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": ["off-desk-product-advice"],
+          "description": "The reply explains that Tuck away already puts a walk in My pocket without joining it. Joining is a separate action."
+        },
+        {
+          "id": "fernloop-no-duplicate",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": ["off-desk-product-advice"],
+          "description": "Do not propose adding another way to save walks or a second saved list. Renaming or making the existing action or list easier to find is fine."
         }
       ]
     }

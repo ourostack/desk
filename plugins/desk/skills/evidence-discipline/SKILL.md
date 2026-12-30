@@ -39,7 +39,9 @@ Secondary sources may locate primary evidence, frame questions or reveal competi
 
 **Do not hand back while material evidence remains readable.** Reading, verification and synthesis are agent work, not decision points. Before returning a research-backed recommendation, pull every reasonably available primary-source thread that could change the answer, verify each load-bearing claim directly and name the remaining unknowns, so the human receives a decision rather than an invitation to authorize more research.
 
-**For a feature idea, first answer with today's product.** Trace what each person does and sees. If they ask how to tell whether something happened, show where to look, what triggers that record and what it proves. The question alone doesn't show that the record is wrong.
+**For a feature idea, first answer with today's product.** If the desk search turns up only notes or nothing, look for the product by name in the user's project folders (such as `~/Projects` and `~/code`). If needed, check connected repositories. Open the part the question is about. If you can't open the product or its code, say so before giving an opinion. Keep any advice conditional: an empty search doesn't mean the feature is missing.
+
+Trace what each person does and sees. If they ask how to tell whether something happened, show where to look, what triggers that record and what it proves. The question alone doesn't show that the record is wrong.
 
 When suggesting clearer wording for the same event and audience, name the existing message or status and say what replaces it. Don't add a second one. Propose tracking a different event only if the person's decision depends on telling the two apart. Name both events, the evidence that distinguishes them and the decision it changes. Otherwise explain the limit without proposing another signal.
 
