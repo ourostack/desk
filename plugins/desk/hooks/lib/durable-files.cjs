@@ -9,7 +9,7 @@
 // publication on main. A write to the agent's own notes asks whether the lesson is for every agent.
 // Fail-open: any problem leaves the call as it was.
 
-const { existsSync } = require("node:fs");
+const { existsSync, readFileSync, statSync } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -28,6 +28,9 @@ const PATCH_TOOL = /(?:^|[^a-z_])apply_patch$/iu;
 const PATCH_FILE_HEADER = /^\*\*\* (?:Add File|Update File|Move to):\s*(.+?)\s*$/gmu;
 const WIN_DRIVE = /^[A-Za-z]:[\\/]/u;
 const MAX_STDIN = 262144;
+// Scripts an agent edits are a few KB. This keeps the hook from reading a bundle or a data file: slugger-mini-ouroboros-3926 chose
+// it on 2026-12-30 as a safe round number, not from a measurement.
+const MAX_SCRIPT_BYTES = 1024 * 1024;
 
 const BUILTIN_SCRATCH_TABLES = new Set(["todos", "todo_deps"]);
 
@@ -546,33 +549,76 @@ function formatAllow(host, additionalContext) {
   return { permissionDecision: "allow", additionalContext };
 }
 
+/** The script an edit is about to change, or undefined when it can't be read here. */
+function scriptOnDisk(file, cwd) {
+  try {
+    if (!/\.(?:[cm]?[jt]s|py)$/u.test(file)) return;
+    const full = path.resolve(cwd, file);
+    const stat = statSync(full);
+    if (stat.isFile() && stat.size <= MAX_SCRIPT_BYTES) return readFileSync(full, "utf8").replace(/\r\n/gu, "\n").replace(/[^\n]$/u, "$&\n");
+  } catch {
+    // The file is new, gone or private: the edit's own text is all there is.
+  }
+}
+
+/** `text` after one hunk, or undefined when the hunk's old lines aren't in it as written. */
+function applyHunk(text, header, lines) {
+  if (lines.at(-1) === "") lines = lines.slice(0, -1);
+  const side = (other) => lines.filter((line) => !line.startsWith(other)).map((line) => `${line.slice(1)}\n`).join("");
+  const [before, after] = [side("+"), side("-")];
+  const hint = header.replace(/^@@\s*/u, "");
+  const from = hint ? Math.max(0, text.indexOf(hint)) : 0;
+  const at = before ? `\n${text}`.indexOf(`\n${before}`, from) : -1;
+  return at < 0 ? undefined : text.slice(0, at) + after + text.slice(at + before.length);
+}
+
 // The write may be the last time the host supplies the script's source. A later `node file` gives us only a path.
-function captureNote(toolName, args, home) {
+// An edit often shows only the lines it changes, so read the file it names to see whether they belong to a browser's launch.
+function captureNote(toolName, args, home, cwd) {
   const check = (file, source, before) => {
     if (typeof source !== "string" || !source.includes("HOME") || !source.includes("launch")) return;
     // A hunk entirely inside a doc comment may omit its opening delimiter.
     if (source.split("\n").every((line) => /^\s*(?:\*|$)/u.test(line))) return;
     return require("./git-guard.cjs").browserScriptNote(file, source, home, { before });
   };
+  const mentions = (text) => typeof text === "string" && /HOME|launch/u.test(text);
   if (PATCH_TOOL.test(toolName)) {
     const patch = args.patch ?? args.input;
-    if (typeof patch !== "string" || !patch.includes("HOME") || !patch.includes("launch")) return;
+    if (!mentions(patch)) return;
     let file;
+    let text;
     for (const chunk of patch.split(/^(?=\*\*\* |@@)/mu)) {
       const [header, ...lines] = chunk.split(/\r?\n/u);
+      if (header.startsWith("*** ")) {
+        const updated = header.match(/^\*\*\* Update File: (.+)$/u)?.[1];
+        if (updated) text = scriptOnDisk(updated, cwd);
+        else if (!header.startsWith("*** Move to: ")) text = undefined;
+      }
       if (header.startsWith("*** ")) file = header.match(/^\*\*\* (?:Add File|Update File|Move to): (.+)$/u)?.[1];
       if (!file || !lines.some((line) => line.startsWith("+"))) continue;
       const side = (prefix) => lines.filter((line) => line.startsWith(prefix) || line.startsWith(" ")).map((line) => line.slice(1)).join("\n");
-      const note = check(file, side("+"), side("-"));
+      const next = text === undefined ? undefined : applyHunk(text, header, lines);
+      const note = check(file, side("+"), side("-")) ?? (mentions(side("+")) ? check(file, next, text) : undefined);
+      if (note) return note;
+      text = next ?? text;
+    }
+  } else if (/^(?:create|Write)$/u.test(toolName)) {
+    return check(args.path ?? args.file_path, args.file_text ?? args.content);
+  } else if (/^(?:edit|Edit|MultiEdit)$/u.test(toolName)) {
+    const file = args.path ?? args.file_path;
+    const edits = (toolName !== "MultiEdit" ? [args] : Array.isArray(args.edits) ? args.edits : []).map((edit) => ({
+      before: edit?.old_str ?? edit?.old_string, after: edit?.new_str ?? edit?.new_string, all: edit?.replace_all === true,
+    }));
+    for (const { before, after } of edits) {
+      const note = check(file, after, before);
       if (note) return note;
     }
-  } else if (toolName === "MultiEdit" && Array.isArray(args.edits)) {
-    for (const edit of args.edits) {
-      const note = check(args.file_path, edit?.new_string, edit?.old_string);
-      if (note) return note;
-    }
-  } else if (/^(?:create|edit|Write|Edit)$/u.test(toolName)) {
-    return check(args.path ?? args.file_path, args.file_text ?? args.content ?? args.new_str ?? args.new_string, args.old_str ?? args.old_string);
+    if (typeof file !== "string" || !edits.some(({ after }) => mentions(after))) return;
+    const original = scriptOnDisk(file, cwd);
+    if (original === undefined) return;
+    const edited = edits.reduce((text, { before, after, all }) =>
+      !before || typeof after !== "string" ? text : all ? text.replaceAll(before, () => after) : text.replace(before, () => after), original);
+    return check(file, edited, original);
   }
 }
 
@@ -613,7 +659,7 @@ async function decide(payload, options = {}) {
     if (files.length) notes.push(fileNoteFor(files, await folderFor(), { host, sensitive }));
     if (asks) notes.push(EVERY_AGENT);
     if ((options.platform ?? process.platform) === "darwin") {
-      const capture = captureNote(toolName, args, homeDir);
+      const capture = captureNote(toolName, args, homeDir, cwd);
       if (capture) notes.push(capture);
     }
     if (!notes.length) return {};

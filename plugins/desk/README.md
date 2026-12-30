@@ -192,9 +192,21 @@ Boot records which unsigned deliveries it listed per host session, so a resumed 
 
 Give a temporary `HOME` only to the app under test. Keep the browser's normal `HOME` and use a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account. Never test against, change or reset a person's Keychain.
 
-On macOS, Desk [warns when an edit](hooks/lib/durable-files.cjs) in Claude Code or Copilot CLI gives a Playwright browser a different `HOME`. The note leaves edit permissions alone. The [Bash guard](hooks/lib/git-guard.cjs) also warns when `cat` writes such a script from a heredoc. Both checks look for direct launch calls in the supplied text. They never open a script file. A call like `node capture.mjs` on its own gives Desk no source to check.
+On macOS, Desk [warns when an edit](hooks/lib/durable-files.cjs) in Claude Code or Copilot CLI gives a Playwright or Puppeteer browser a different `HOME`. The note leaves edit permissions alone. The [Bash guard](hooks/lib/git-guard.cjs) also warns when `cat` writes such a script from a heredoc. An edit may show only the line it changes, so for an edit Desk also reads the JavaScript, TypeScript or Python file being edited, if it is 1 MB or smaller, to see which launch the line belongs to. It never runs a script and it opens no other.
 
-If the same Bash call immediately runs the script with Node or Python and Desk can match the literal source and filename, the first try returns the note before anything runs. The same command sent again runs. This also applies to inline Playwright launches with a `HOME` override and direct inline Python calls to the Security framework's `SecItem` lookup, add, update and delete functions, even without a `HOME` override.
+Desk warns when it can see one of these in the script:
+
+- `HOME` in an `env` object written inside the launch call: `launch` or `launchPersistentContext` on `chromium`, `firefox` or `webkit`, or `launch` on `puppeteer` or `require("puppeteer")`.
+- `process.env.HOME = …` or `os.environ["HOME"] = …` on a line above a launch. It stays quiet if the script puts the first `HOME` back before the launch, or gives it to the browser in `env`.
+
+Desk can't see these, so keep the browser's normal `HOME` yourself:
+
+- A command that only names the script, such as `node capture.mjs`, or that changes it another way, such as `sed -i`.
+- Launch options, or an `env`, built first and passed by name or returned by a function, including Python's `dict(os.environ, HOME=…)`.
+- `HOME` changed another way, such as `Object.assign(process.env, …)`, in another file, or further down the script than the launch.
+- A browser under another name, such as `import pptr from "puppeteer"`.
+
+If the same Bash call immediately runs the script with Node or Python and Desk can match the literal source and filename, the first try returns the note before anything runs. The same command sent again runs. This also applies to inline Playwright and Puppeteer launches with a `HOME` override and direct inline Python calls to the Security framework's `SecItem` lookup, add, update and delete functions, even without a `HOME` override.
 
 Even `plugin check`, `plugin list` and `plugin cache info` can start a sign-in helper. Mock the helper or run the test in a disposable Mac test account. If the same Bash call changes `HOME` for one of these commands, including with `export`, the pre-tool hook emits one [Copilot CLI progress message](https://docs.github.com/en/copilot/reference/hooks-configuration#progress-messages) or [Claude Code warning](https://code.claude.com/docs/en/hooks#json-output). It doesn't inspect `Library/Keychains`, change permissions or pause the command. A host that hides these messages can run the command without a visible warning.
 

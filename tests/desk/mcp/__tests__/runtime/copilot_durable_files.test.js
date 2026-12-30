@@ -117,6 +117,88 @@ test("Mac edits warn for a new risky launch beside or in place of an existing on
   }
 })
 
+/** What each host's edit tools say on a Mac about changing `before` to `after` in a file that holds `source`. */
+async function editNotes(source, before, after, { file = "capture.mjs", patch } = {}) {
+  const cwd = await mkTempRoot("capture-edit-")
+  writeFileSync(path.join(cwd, file), source)
+  const lines = (text, mark) => text.split("\n").map((line) => `${mark}${line}`).join("\n")
+  const notes = {}
+  for (const [name, payload] of Object.entries({
+    Edit: { cwd, tool_name: "Edit", tool_input: { file_path: path.join(cwd, file), old_string: before, new_string: after } },
+    MultiEdit: { cwd, tool_name: "MultiEdit", tool_input: { file_path: path.join(cwd, file), edits: [{ old_string: before, new_string: after }] } },
+    edit: { cwd, toolName: "edit", toolArgs: { path: file, old_str: before, new_str: after } },
+    apply_patch: { cwd, toolName: "apply_patch", toolArgs: `*** Begin Patch\n*** Update File: ${file}\n${patch ?? `@@\n${lines(before, "-")}\n${lines(after, "+")}`}\n*** End Patch` },
+  })) {
+    const out = await decide(payload, { platform: "darwin", homeDir: "/fixture/home" })
+    assert.equal((payload.tool_name ? out.hookSpecificOutput : out)?.permissionDecision, undefined, name)
+    assert.deepEqual(await decide(payload, { platform: "linux" }), {}, name)
+    notes[name] = (payload.tool_name ? out.hookSpecificOutput : out)?.additionalContext ?? ""
+  }
+  assert.equal(readFileSync(path.join(cwd, file), "utf8"), source, "the hook leaves the file alone")
+  return notes
+}
+
+const capture = (options, top = "") => `import { chromium } from "playwright"
+import { spawn } from "node:child_process"
+const home = "./proof/home"
+const quoted = /["']/u
+${top}
+spawn("./app", [], {
+  env: { ...process.env, PORT: "0" },
+})
+const browser = await chromium.launch({
+${options}
+})
+`
+
+test("a one-line Mac edit warns when the file shows it gives a browser another HOME", async () => {
+  for (const [source, before, after, options] of [
+    [capture("  env: { ...process.env },"), "  env: { ...process.env },", "  env: { ...process.env, HOME: home },"],
+    [capture("  headless: true,"), "  headless: true,", "  headless: true,\n  env: { HOME: home },"],
+    [capture("  headless: true,").replaceAll("\n", "\r\n"), "  headless: true,", "  env: { HOME: home },"],
+    [capture("  headless: true,", "// start"), "// start", "process.env.HOME = home"],
+    [capture("  headless: true,", "process.env.HOME = home").replace(/const browser[\s\S]*/u, "// capture"), "// capture", "const browser = await chromium.launch()"],
+    ["import os\nbrowser = p.chromium.launch(\n    env={**os.environ},\n)", "    env={**os.environ},", `    env={**os.environ, "HOME": home},`, { file: "capture.py" }],
+    [capture("  headless: true,"), "  headless: true,", "  env: { HOME: home },", { patch: "@@ const browser = await chromium.launch({\n-  headless: true,\n+  env: { HOME: home },\n })" }],
+  ]) {
+    for (const [tool, note] of Object.entries(await editNotes(source, before, after, options))) {
+      assert.match(note, /Leave HOME as it is.*temporary HOME only to the app/u, `${tool}: ${after}`)
+      assert.doesNotMatch(note, /proof|PORT/u)
+    }
+  }
+})
+
+test("a one-line Mac edit stays quiet when the HOME is the app's, the browser's own or already there", async () => {
+  const risky = capture("  env: { ...process.env, HOME: home },\n  headless: true,")
+  for (const [source, before, after, options] of [
+    [capture("  headless: true,"), `  env: { ...process.env, PORT: "0" },`, "  env: { ...process.env, HOME: home },"],
+    [capture("  env: { ...process.env },"), "  env: { ...process.env },", "  env: { ...process.env, HOME: process.env.HOME },"],
+    [capture("  headless: true,", "// end"), "// end", "// HOME stays as it is for the launch below"],
+    [risky, `const quoted = /["']/u`, `const appHome = home // HOME for the launch`],
+    [risky, "  env: { ...process.env, HOME: home },", "  env: { ...process.env, HOME: process.env.HOME },"],
+    [capture("  headless: true,"), "a line that isn't there", "  env: { HOME: home },"],
+  ]) {
+    assert.deepEqual(await editNotes(source, before, after, options), { Edit: "", MultiEdit: "", edit: "", apply_patch: "" }, after)
+  }
+})
+
+test("a Mac edit follows every change of one call, and leaves a folder, a large file and a broken call alone", async () => {
+  const cwd = await mkTempRoot("capture-edit-")
+  writeFileSync(path.join(cwd, "capture.mjs"), capture("  headless: true,"))
+  writeFileSync(path.join(cwd, "large.mjs"), capture("  headless: true,") + " ".repeat(1024 * 1024))
+  mkdirSync(path.join(cwd, "folder.mjs"))
+  const ask = (tool_name, file, input) => decide({ cwd, tool_name, tool_input: { file_path: file, ...input } }, { platform: "darwin", homeDir: "/fixture/home" })
+  const note = (out) => out.hookSpecificOutput?.additionalContext ?? ""
+  const add = { old_string: "  headless: true,", new_string: "  env: appOptions," }
+  const name = { old_string: "appOptions", new_string: "{ HOME: home }" }
+  assert.match(note(await ask("MultiEdit", "capture.mjs", { edits: [add, name] })), /Leave HOME as it is/u)
+  assert.match(note(await ask("Edit", "capture.mjs", { old_string: "true", new_string: "true, env: { HOME: home }", replace_all: true })), /Leave HOME as it is/u)
+  for (const file of ["large.mjs", "folder.mjs", "gone.mjs"]) assert.deepEqual(await ask("MultiEdit", file, { edits: [add, name] }), {}, file)
+  assert.deepEqual(await ask("MultiEdit", "capture.mjs", { edits: "HOME launch" }), {})
+  const moved = `*** Begin Patch\n*** Update File: capture.mjs\n*** Move to: proof.mjs\n@@\n const quoted = /["']/u\n+// first\n@@\n-  headless: true,\n+  env: { HOME: home },\n*** End Patch`
+  assert.match((await decide({ cwd, toolName: "apply_patch", toolArgs: moved }, { platform: "darwin" })).additionalContext, /Leave HOME as it is/u)
+})
+
 test("Mac edit advice stays quiet on comment-only replacements and inherited Python HOME", async () => {
   const script = `chromium.launch({env: {HOME: scratch}})`
   const edit = { old_string: script, new_string: `// new comment\n${script}` }
