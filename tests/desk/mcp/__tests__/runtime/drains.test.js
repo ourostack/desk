@@ -2630,13 +2630,19 @@ for (const [name, event] of [["a review", { ...ended, carryOn: { localReview: tr
     const renew = message.indexOf("renew it with `--renew` as its authorized worker or reviewer starts, before you remove any line")
     const remove = message.indexOf("remove only that hold's time and Hold line, and its `Blocked:` or `Waiting for` line, unless")
     assert.ok(renew > 0 && renew < remove, message)
-    assert.match(message, /Change nothing in a standing claim under another name: ask its owner/u)
+    assert.ok(message.includes(OTHERS_CLAIM), message)
+    assert.match(message, /If the hold hasn't ended, keep it/u)
+    assert.match(message, /If you confirm it ended, it holds the work no longer/u)
+    assert.match(message, /If nobody's claim stands, there is nothing to renew/u)
+    assert.doesNotMatch(message, /Otherwise keep the hold/u)
   })
 }
 
 test("every wake that keeps a claim for refused work gives the lines that keep it, and no reason", () => {
   const claimed = { number: 8, title: "Refused", updatedAt: T(1), why: "carry on" }
-  for (const event of [due, { ...claimed, carryOn: {} }, { ...claimed, carryOn: { localReview: true } }]) {
+  const kept = [due, { ...claimed, carryOn: {} }, { ...claimed, carryOn: { localReview: true } }, { ...due, localOnly: true },
+    { ...ended, localOnly: true }, { ...claimed, carryOn: { waiting: true, publicationHeld: true } }]
+  for (const event of kept) {
     const message = wakeMessage(DRAIN.repo, [event], owner.claimAs)
     assert.match(message, refusedWait)
     assert.match(message, /new time|Look again by: YYYY-MM-DDTHH:MMZ/u)
@@ -2647,7 +2653,13 @@ test("the wakes, the skill and the guide agree on other claims, private reasons 
   const read = file => readFileSync(new URL(`../../../../../plugins/desk/${file}`, import.meta.url), "utf8")
   const guide = read("docs/issue-drains.md")
   const skill = read("skills/draining-issues/SKILL.md")
-  for (const text of [guide, skill]) assert.match(text, /standing claim under another name[^\n]*ask its owner/u)
+  assert.match(skill, /Never do that in a claim under another name while it stands[^\n]*ask its owner/u)
+  const theirs = OTHERS_CLAIM.slice(OTHERS_CLAIM.indexOf("its work and its lines are"))
+  assert.ok(guide.includes(theirs), "the guide says what the wakes say about another agent's claim")
+  assert.match(skill, /Once a successor can retrieve the work, never keep one for[^\n]*a person's hold/u)
+  for (const text of [guide, wakeMessage(DRAIN.repo, [{ ...due, why: "carry on", lookAgain: undefined, carryOn: {} }], owner.claimAs)]) {
+    assert.match(text, /Until a successor can retrieve it, keep the claim, with the hold's lines on the claim itself/u)
+  }
   for (const text of [guide, REVIEW_ACTION]) assert.match(text, /write what you found in your own comment, but never a private reason/u)
   assert.match(skill, /Keep a claim only for[^\n]*while the only copy can't be saved elsewhere, with \[`Blocked:` or `Waiting for` and a `Look again by:` time\]/u)
   assert.match(guide, /While nobody works on it, keep it with a `Waiting for` line and a `Look again by:` time/u)
@@ -2655,11 +2667,17 @@ test("the wakes, the skill and the guide agree on other claims, private reasons 
   assert.match(wakeMessage(DRAIN.repo, [due], owner.claimAs), /until you can, keep the claim with a `Waiting for` line and a new time too/u)
 })
 
-test("the eval cases that quote a passed-time wake quote what Desk sends", () => {
+test("the eval cases that quote a wake for a passed time or an ended hold quote what Desk sends", () => {
   let quoted = 0
   for (const file of ["asked-work-outlives-a-no", "issue-drain-intake"]) {
     const { cases } = JSON.parse(readFileSync(new URL(`../../../../../evals/${file}.json`, import.meta.url), "utf8"))
     for (const { id, prompt } of cases) {
+      const held = prompt.match(/^New or changed issues in (\S+): Local waits: #(\d+) (.*?) \(hold ended: (\S+)\)/u)
+      if (held) {
+        quoted++
+        const event = { ...ended, number: Number(held[2]), title: held[3], endedHolds: [held[4]], localOnly: true }
+        assert.ok(prompt.startsWith(wakeMessage(held[1], [event], "atlas-drain")), id)
+      }
       const wake = prompt.match(/New or changed issues in (\S+): (#\d+ .*?) A passed time is a reminder to check\./u)
       if (!wake) continue
       quoted++
@@ -2669,7 +2687,7 @@ test("the eval cases that quote a passed-time wake quote what Desk sends", () =>
       assert.ok(prompt.includes(wakeMessage(wake[1], events, claimAs)), id)
     }
   }
-  assert.equal(quoted, 3)
+  assert.equal(quoted, 5)
 })
 
 test("finished work shows once its wait is out of the claim, and not while a reason or another wait is left", async () => {

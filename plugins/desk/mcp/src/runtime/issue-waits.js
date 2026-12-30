@@ -30,8 +30,8 @@ function legacyPublicationWait(before, after) {
 }
 
 const HOLD_REVIEW = "hold ended"
-// The lines of a wait decide how long the claim they stand in is live, so nobody but its owner may change them there.
-export const OTHERS_CLAIM = "Change nothing in a standing claim under another name, because those lines decide how long it stands: ask its owner. Once it has lapsed, two hours after its time, you may take out an ended or passed wait, but put any new time in your own comment, or that claim comes back."
+// The lines of a wait decide how long the claim they stand in is live, so nobody but its owner may change them there. Lapsed means what `gh ouro-pr status` says.
+export const OTHERS_CLAIM = "While a claim under another name stands, its work and its lines are its owner's, even if the wait is over: ask them, start no worker on it, and change nothing in it, because those lines decide how long it stands. It lapses two hours after the latest of the claim, a renewal, a push to its pull request and its `Look again by:` times. After that you may take out an ended or passed wait, but put any new time in your own comment, or that claim comes back."
 export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private. Remove only the time and Hold lines for the part that ended, and its `Blocked:` or `Waiting for` line, unless that line also covers something that still waits. Keep every other wait and carry on only if authorized."
 // Only for a drain, like REVIEW_HAND_ON.
 export const HOLD_RENEW = "If the claim on the issue is yours and its work may go on, run `gh ouro-pr claim <issue link> --as <your claim's name> --renew` as its worker starts, before you remove any line: once the wait is out, only a renewal keeps the claim. If it refuses, read why: someone else has the issue, or it was released. While another part still waits, leave its time and the `Blocked:` or `Waiting for` line."
