@@ -100,7 +100,7 @@ test("#3731: the stale checkout warning ends once Git shows the checkout is curr
   updateSyncStatus(desk, process.env, { checkout: { ...recorded.checkout, paths: ["draft.md"] } })
   const receipt = deskPushReceipt({ root: desk, published: true })
   assert.equal(receipt.desk_push, "published")
-  assert.match(receipt.desk_note, /^Files read from this checkout are out of date\..*draft\.md/u)
+  assert.match(receipt.desk_note, /^Desk \S+ is 1 commit behind the last fetched origin\/main\. Files read from this checkout are out of date\..*draft\.md/u)
 })
 
 // ---------------------------------------------------------------------------

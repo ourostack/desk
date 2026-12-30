@@ -12,6 +12,7 @@ import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runt
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { readSyncStatus, runSyncPushCli, syncStatusPath } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
+import { sessionClosed } from "./_session_closed.js"
 import { removeTree } from "../_remove_tree.js"
 import { recordedPublication } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { assertRoute } from "../tools/_route_around.js"
@@ -129,7 +130,7 @@ function fixture(t, companions = false) {
       await session.admission.refresh({ force: true })
       return JSON.parse((await session.callTool({ name, input })).content[0].text)
     } finally {
-      await session.dispose()
+      await sessionClosed({ session })
     }
   }
   return { primary, lane, origin, options, provider, call, base, resolve }
@@ -168,7 +169,7 @@ async function wireUpdate({ cwd, env, homeDir }, lane, update) {
     return await call("task_update", update)
   } finally {
     input.end()
-    await handle.closed
+    await sessionClosed(handle)
   }
 }
 

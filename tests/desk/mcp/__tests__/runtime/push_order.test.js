@@ -79,6 +79,22 @@ test("a worker waits for one that an older Desk version started, and leaves its 
   assert.deepEqual(lines(), [`start ${older.pid}`, `end ${older.pid}`, `start ${waiting.pid}`, `end ${waiting.pid}`])
 })
 
+// On a busy Linux machine `ps` can stop early and still report success (#4347).
+for (const [what, cut] of [["empty", ":"], ["cut short", 'sed "/sync-push.js/,\\$d"']]) {
+  test(`a worker looks again when the process list is ${what}, and waits for the push it then finds`, posix, async () => {
+    const { root, script, start, lines } = await standIn("desk-push-order-short-", 6000)
+    const pushing = start()
+    await until(() => lines().length === 1, 30_000, "the first push")
+    const bin = path.join(path.dirname(script), "bin")
+    mkdirSync(bin)
+    writeFileSync(path.join(bin, "ps"), `#!/bin/sh\nPATH=/usr/bin:/bin\nif mkdir "$0.used" 2>/dev/null; then ps "$@" | ${cut}; else exec ps "$@"; fi\n`, { mode: 0o755 })
+    const [command, args] = pushInTurn({ root, env: process.env, branch: "main", debounceMs: 0, script })
+    const next = spawn(command, args, { detached: true, stdio: "ignore", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } })
+    await Promise.all([pushing.ended, new Promise((resolve) => next.once("exit", resolve))])
+    assert.deepEqual(lines(), [`start ${pushing.pid}`, `end ${pushing.pid}`, `start ${next.pid}`, `end ${next.pid}`])
+  })
+}
+
 test("a save isn't left to a waiting worker that is suspended", posix, async () => {
   const { root, start, lines } = await standIn("desk-push-order-stop-", 5000)
   const pushing = start()
