@@ -19,21 +19,28 @@ const line = (topic, body) => `- **${topic}.** ${body} (2026-01-01)\n`
 const shelf = (lessons) => `${SHELF_HEADER}\n## Lessons\n\n${lessons}`
 const noop = () => {}
 
-test("an uncommitted lesson rewrite does not make a later restored shelf look intentional", async () => {
+for (const failure of ["dirty", "stage"]) test(`a lesson rewrite left by ${failure} does not make a later restored shelf look intentional`, async () => {
   const { mine, publish, remoteShelf } = await fixture(true)
   publish("Theirs", "Their published wording.")
   const args = { deskRoot: mine, env: {}, personOf: async () => ({ status: "ok", personPrefix: "" }), schedulePush: noop }
   const first = await lesson_add({ ...args, input: { scope: "personal", topic: "Mine", body: "My wording." } })
   assert.equal(first.in_effect, true, JSON.stringify(first))
   const before = remoteShelf()
-  const dirty = (command, gitArgs, options) => {
-    if (gitArgs.includes("diff") && gitArgs.includes("--name-only") && gitArgs.includes("LESSONS.md")) {
-      return { status: 0, stdout: "LESSONS.md\n", stderr: "" }
+  let checked = false
+  const failing = (command, gitArgs, options) => {
+    if (gitArgs.includes("status") && gitArgs.includes("--porcelain") && gitArgs.includes("LESSONS.md")) {
+      if (failure === "dirty") return { status: 0, stdout: " M LESSONS.md\0", stderr: "" }
+      if (!checked) {
+        checked = true
+        return { status: 0, stdout: "", stderr: "" }
+      }
     }
+    if (failure === "stage" && gitArgs.includes("add")) return { status: 1, stdout: "", stderr: "stage failed" }
     return spawnSync(command, gitArgs, options)
   }
-  const held = await lesson_add({ ...args, spawnGit: dirty, input: { scope: "personal", topic: "Held", body: "Held locally." } })
+  const held = await lesson_add({ ...args, spawnGit: failing, input: { scope: "personal", topic: "Held", body: "Held locally." } })
   assert.equal(held.in_effect, false, JSON.stringify(held))
+  if (failure === "stage") assert.match(held.commit?.reason ?? "", /stage failed/u, JSON.stringify(held))
   git(mine, "restore", "--source=HEAD", "--staged", "--worktree", "--", "LESSONS.md")
   writeFileSync(path.join(mine, "LESSONS.md"), `${readFileSync(path.join(mine, "LESSONS.md"), "utf8")}\nManual edit.\n`)
   const saved = await desk_save({ deskRoot: mine, input: { paths: ["LESSONS.md"], message: "Save" }, schedulePush: noop })
