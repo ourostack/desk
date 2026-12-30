@@ -59,7 +59,7 @@
     "evals/worlds/principle-moments/where-are-we-open-talk/desk/bakery/track.md",
     "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "d10b6407ee7334259b57b56b2a3ef0277d8194ded9f4afb57050baf44545392c",
+  "reviewedSourceFingerprint": "39faabc45ea0f67b948c2708c9ee25e731532b27a265fa631302747f33c686a4",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3818",
