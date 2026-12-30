@@ -2660,9 +2660,10 @@ test("the wakes, the skill and the guide agree on other claims, private reasons 
   for (const text of [guide, wakeMessage(DRAIN.repo, [{ ...due, why: "carry on", lookAgain: undefined, carryOn: {} }], owner.claimAs)]) {
     assert.match(text, /Until a successor can retrieve it, keep the claim, with a `Waiting for` line and that time on the next, both in the claim comment itself/u)
   }
-  assert.match(skill, /Once a successor can retrieve the work, release your claim, even if you hope[^\n]*until they can, keep it with a `Waiting for` line/u)
+  assert.match(skill, /Once a successor can retrieve the work, release your claim, even if you hope[^\n]*it reserves nothing\. Until they can, keep your claim, with a `Waiting for` line/u)
+  assert.match(skill, /If they end it early, the work can go on that same turn[^\n]*an only copy or work a model provider refused stays claimed/u)
   const lapse = OTHERS_CLAIM.slice(OTHERS_CLAIM.indexOf("A claim with an `ouro-claim` marker"), OTHERS_CLAIM.indexOf(" After that you may"))
-  assert.match(lapse, /two hours after the latest[^\n]*`ouro-pickup` marker doesn't lapse with time[^\n]*after a day without activity/u)
+  assert.match(lapse, /two hours after the latest[^\n]*Any other, one with an `ouro-pickup` marker too, lapses[^\n]*after a day without activity/u)
   assert.ok(skill.includes(lapse), "the skill and the wakes give one answer on when a claim lapses")
   for (const text of [guide, wakeMessage(DRAIN.repo, [{ ...ended, endedHolds: ["h7:build"] }], owner.claimAs)]) {
     assert.match(text, /If the only copy of the work is still with you or its worker, or a model provider refused the work[^\n]*write a new `Waiting for` line and `Look again by:` time on your claim before you take the ended ones out/u)

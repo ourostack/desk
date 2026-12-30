@@ -292,7 +292,7 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
       event.lookAgain ? ` Also review the passed look-again time. ${REVIEW_ACTION}` : ""
     const hold = event.endedHolds ? ` Check what changed (${holdText(event)}). ${HOLD_ACTION}` : ""
     const existing = event.priorClaim
-      ? ` Check with the existing owner at https://github.com/${repo}/issues/${key}#issuecomment-${event.priorClaim}. Do not start another writer.`
+      ? ` Check with the existing owner at https://github.com/${repo}/issues/${key}#issuecomment-${event.priorClaim}. Do not start another writer while that claim stands.`
       : ""
     const body = attempt.receipt?.body ?? {
       claimMarker: marker(token, "claim"), answerMarker: marker(token, "answer"),
