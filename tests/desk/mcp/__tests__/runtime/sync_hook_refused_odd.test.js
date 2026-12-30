@@ -3,21 +3,24 @@
 import { mock, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import fs, { appendFileSync, chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from "node:fs"
+import fs, { appendFileSync, chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import * as path from "node:path"
 import { removeTreeSync } from "../_remove_tree.js"
 import { commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { BEHIND, good, hookOn, put, upstreamMoves, work } from "./_hook_refused.js"
+import { BEHIND, good, hookOn, put, upstreamMoves, unsavedRemote, work } from "./_hook_refused.js"
 
 const windows = process.platform === "win32"
 
-// The checkout is behind and `prepare` puts something in it. The hook accepts the save as it would land when `body` holds there too.
+// An unsaved deletion makes the checkout refuse; the same history in both copies isolates that edit.
 async function lands({ label, prepare, body = "", options }) {
   const made = await mkShared()
   const { origin, desk, elsewhere } = made
   await upstreamMoves(elsewhere, "notes/remote.md")
+  git(desk, ["pull", "-q", "--ff-only", "origin", "main"])
   await prepare(desk, elsewhere)
+  git(desk, ["pull", "-q", "--ff-only", "origin", "main"])
+  rmSync(path.join(desk, "notes", "remote.md"))
   await good(desk)
   await hookOn(desk, `${BEHIND}\n${body}`)
   await work(desk, options?.(desk))
@@ -96,14 +99,14 @@ test("a Git folder kept under a name Git uses itself is copied, not shared", asy
 
 test("settings the desk includes can name its own folder without holding good saves", async () => {
   const { origin, desk, elsewhere } = await mkShared()
-  await upstreamMoves(elsewhere, "notes/remote.md")
+  await unsavedRemote(desk, elsewhere, "notes/remote.md")
   writeFileSync(path.join(desk, ".git", "more"), `[core]\n\tworktree = ${realpathSync(desk).replaceAll("\\", "/")}\n`)
   appendFileSync(path.join(desk, ".git", "config"), "[include]\n\tpath = more\n")
   await good(desk)
   await hookOn(desk, BEHIND)
   await work(desk)
   assert.ok(subjectsOnOrigin(origin).includes("mine"))
-  assert.equal(git(desk, ["status", "--porcelain"]), "")
+  assert.equal(git(desk, ["status", "--porcelain"]), " D notes/remote.md\n")
 })
 
 test("where files can't have a second name, one too large to copy and what follows it are linked", { skip: windows }, async () => {

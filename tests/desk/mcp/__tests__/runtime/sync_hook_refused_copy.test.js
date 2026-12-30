@@ -3,16 +3,15 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { mkTempRoot } from "../_temp_roots.js"
 import { commit, git, mkDiverged, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
-import { hookOn, counting, work, status, upstreamMoves, BEHIND, bad, good, REFUSE_BAD, put } from "./_hook_refused.js"
+import { hookOn, counting, work, status, upstreamMoves, unsavedRemote, BEHIND, bad, good, REFUSE_BAD, put } from "./_hook_refused.js"
 import { deliveryPaths } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 
 test("a hook finds every kind of untracked file where the checkout has it, and Desk removes none of them", async () => {
   const { origin, desk, elsewhere } = await mkShared()
-  await upstreamMoves(elsewhere, "mixed/remote.md")
   await upstreamMoves(elsewhere, "clash.md")
   if (process.platform !== "win32") {
     symlinkSync("notes", path.join(elsewhere, "linked"))
@@ -20,6 +19,7 @@ test("a hook finds every kind of untracked file where the checkout has it, and D
     git(elsewhere, ["commit", "-q", "-m", "a link"])
     git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
   }
+  await unsavedRemote(desk, elsewhere, "mixed/remote.md")
   await commit(desk, "tasks/mine.md", "mine\n", "mine")
   const put = (name, text) => { mkdirSync(path.dirname(path.join(desk, name)), { recursive: true }); writeFileSync(path.join(desk, name), text) }
   writeFileSync(path.join(desk, ".git", "info", "exclude"), "node_modules/\nclash.md\n")
@@ -31,6 +31,7 @@ test("a hook finds every kind of untracked file where the checkout has it, and D
   put(".own/.gitignore", "*\n")
   const files = ["node_modules/one/two/deep.js", "mixed/mine.txt", "mixed/sub/inner.txt", "tasks/loose.txt", ".own/.gitignore"]
   if (process.platform !== "win32") {
+    rmSync(path.join(desk, "linked"))
     put("linked/below.txt", "below\n")
     files.push("linked/below.txt")
     writeFileSync(`${desk}-outside.txt`, "outside\n")
@@ -113,7 +114,7 @@ test("a hook that depends on the branch, the upstream or the Git folder still ho
 test("a desk whose settings name its own folder is copied, never written to", async () => {
   for (const where of ["--local", "--worktree"]) {
     const { origin, desk, elsewhere } = await mkShared()
-    await upstreamMoves(elsewhere, "notes/remote.md")
+    await unsavedRemote(desk, elsewhere, "notes/remote.md")
     await hookOn(desk, BEHIND)
     git(desk, ["config", "extensions.worktreeConfig", "true"])
     git(desk, ["config", where, "core.worktree", desk])
@@ -132,7 +133,7 @@ test("a file Desk can't read or name twice neither holds good saves nor hides a 
     ["a pipe", (desk) => spawnSync("mkfifo", [path.join(desk, "pipe")])],
   ]) {
     const { origin, desk, elsewhere } = await mkShared()
-    await upstreamMoves(elsewhere, "notes/remote.md")
+    await unsavedRemote(desk, elsewhere, "notes/remote.md")
     await hookOn(desk, BEHIND)
     await good(desk)
     prepare(desk)
@@ -155,7 +156,7 @@ const read = (name) => { try { return fs.readFileSync(path.join(top, name), "utf
 process.exit(read("notes/shared.md").includes("half-written") || read("tasks/mine.md").includes("BAD") || !read(process.argv[2]) ? 1 : 0)\n`
   for (const [behind, save, lands] of [[true, good, true], [false, good, true], [true, bad, false]]) {
     const { origin, desk, elsewhere } = await mkShared()
-    if (behind) await upstreamMoves(elsewhere, "notes/remote.md")
+    if (behind) await unsavedRemote(desk, elsewhere, "notes/remote.md")
     else writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
     put(desk, "node_modules/chk/index.js", tool)
     writeFileSync(path.join(desk, ".git", "info", "exclude"), "node_modules/\n")
