@@ -1031,7 +1031,13 @@ test("a commit is refused, blaming nobody, when Git can't say what an older or a
     const entries = indexEntries(root, ["a.txt"], spawnSync)
     git(root, ["commit", "-q", "--allow-empty", "-m", "elsewhere"])
     const now = headOf632(root)
-    const spawn = (command, args, options) => args.includes("ls-tree") && args.includes(unread === "older" ? head : now) ? { status: 128, stdout: "", stderr: "boom" } : spawnSync(command, args, options)
+    // The older commit is read first to see what there is to commit, so only its read after the newer one's fails.
+    let compared = false
+    const spawn = (command, args, options) => {
+      const reads = (commit) => args.includes("ls-tree") && args.includes(commit)
+      compared ||= reads(now)
+      return compared && reads(unread === "older" ? head : now) ? { status: 128, stdout: "", stderr: "boom" } : spawnSync(command, args, options)
+    }
     const result = commitIndexPaths(root, ["a.txt"], entries, "save", spawn, undefined, { head })
     assert.deepEqual([result.ok, result.overtaken], [false, "unread"], unread)
     assert.match(result.stderr, /Git could not say whether/u)
