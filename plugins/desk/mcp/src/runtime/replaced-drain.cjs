@@ -20,7 +20,10 @@ const SHELL = /(?:^|[^a-z_])(?:bash|powershell)$/iu;
 const SHEPHERD = String.raw`\bshepherd(?:\.mjs)?["']?(?:\s+--?[\w-]+(?:[= ][^\s-]\S*)?)*\s+`;
 const SHELL_MESSAGES = new RegExp(`${SHEPHERD}send\\b`, "iu");
 const SHELL_STARTS = new RegExp(String.raw`${SHEPHERD}create\b|\bouro-pr["']?\s+claim\b(?!s)(?![^;&|\n]*\s--renew\b)`, "iu");
-const ISSUE = /#\d|\/(?:issues|pull)\/\d/u;
+/** An issue or pull request named without its repository. */
+const ISSUE = /#\d|\b(?:issues?|prs?|pull requests?)[\s:]+\d|\bgh-\d/iu;
+const NAME = String.raw`[\w-]+/[\w.-]*\w`;
+const PROJECT = new RegExp(String.raw`--project[= ]["']?(${NAME})`, "giu");
 
 const folder = (home, session) => (SAFE_ID.test(session) ? path.join(home, "replaced", session) : null);
 const base = (home, session, repo) => {
@@ -54,7 +57,7 @@ const hasNotice = (home, session, repo) => Boolean(folder(home, session)) && fs.
 function withdrawNotice(home, session, repo, current) {
   if (!hasNotice(home, session, repo) || !current()) return;
   const file = base(home, session, repo);
-  for (const end of [".json", ".told", ".handed", ".helped", ".md"]) fs.rmSync(`${file}${end}`, { force: true });
+  for (const end of [".json", ".told", ".handed", ".helped", ".held", ".md"]) fs.rmSync(`${file}${end}`, { force: true, recursive: true });
 }
 
 const modified = (file) => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs;
@@ -122,7 +125,7 @@ function noticeText(home, session, { repo }) {
     "Start no session or helper and claim nothing there. Leave your claims, workers and reviewers as they are, because your successor takes them over. " +
     (saved?.current ? `Your checkpoint is saved in ${file}. Your successor works from it, so add anything it misses, then end your turn.`
       : `Now ${saved ? "bring your checkpoint up to date" : "write your checkpoint"}, all at once, in ${file}: open claims, reviews due and when, each worker you started and its job, pull requests you watch, and promises not yet kept. Then end your turn. ` +
-        "Your successor hands out nothing while you are still working without it.");
+        "Until it is saved, issues can wait or be worked on twice.");
 }
 
 /** Creates `file` once: "first", then "seen", or "unknown" when it can't be written. */
@@ -135,15 +138,31 @@ function mark(file) {
   }
 }
 
-/** Whether a call hands out work in `repo`. A message counts when it names an issue or pull request, and a call that names only other repositories doesn't. */
+const strings = (value) => (typeof value === "string" ? [value] : Object.values(value ?? {}).flatMap(strings));
+const repoNames = (matches) => [...matches].map((match) => match.slice(1).find(Boolean).toLowerCase().replace(/\.git$/u, ""));
+
+/**
+ * Whether a call hands out work in `repo`. An issue or pull request named without a repository is this one's, unless the call starts a session
+ * in another project. A message counts only when it names one. Links to files, and other repositories it only mentions, decide nothing.
+ */
 function handsOut(tool, args, repo) {
-  const text = JSON.stringify(args ?? null);
   const command = SHELL.test(tool) ? String(args?.command) : "";
-  if (!STARTS.test(tool) && !SHELL_STARTS.test(command) && !((MESSAGES.test(tool) || SHELL_MESSAGES.test(command)) && ISSUE.test(text))) return false;
-  const owner = repo.split("/")[0].replaceAll(".", "\\.");
-  const named = [...text.matchAll(new RegExp(String.raw`github\.com/([\w-]+/[\w.-]*\w)|--project[= ]["'\\]*([\w-]+/[\w.-]*\w)|([\w-]+/[\w.-]*\w)#\d|(?<![\w/.-])(${owner}/[\w.-]*\w)`, "giu"))]
-    .map((match) => match.slice(1).find(Boolean).toLowerCase());
-  return !named.length || named.includes(repo.toLowerCase());
+  const starts = STARTS.test(tool) || SHELL_STARTS.test(command);
+  if (!starts && !MESSAGES.test(tool) && !SHELL_MESSAGES.test(command)) return false;
+  const own = repo.toLowerCase();
+  const text = strings(args).join("\n");
+  const sameOwner = `${own.split("/")[0]}/[\\w.-]*\\w`;
+  const work = new RegExp(String.raw`github\.com/(${NAME})/(?:issues|pull)/\d+|(?<![\w/.-])(${NAME})#\d+|#?\d+ (?:in|of|for|from|on) (?:the )?(?:https://github\.com/(${NAME})|(${sameOwner}))`, "giu");
+  const worked = repoNames(text.matchAll(work));
+  if (worked.includes(own)) return true;
+  const rest = text.replace(work, " ");
+  const project = [args?.project, args?.repo, args?.repository].filter((name) => new RegExp(`^${NAME}$`, "u").test(name)).map((name) => name.toLowerCase());
+  const projects = [...project, ...repoNames(command.matchAll(PROJECT))];
+  if (projects.length && !projects.includes(own)) return false;
+  if (ISSUE.test(rest.replace(/https?:\/\/\S+/gu, " "))) return true;
+  if (!starts) return false;
+  const named = repoNames(rest.replace(/https?:\/\/\S+\/(?:blob|tree|raw)\/\S+/gu, " ").matchAll(new RegExp(String.raw`github\.com/(${NAME})|(?<![\w/.-])(${sameOwner})`, "giu")));
+  return named.includes(own) || (!named.length && !worked.length);
 }
 
 /** Marks the session told: "first" also when it was told a while ago and still owes its checkpoint. */
@@ -183,8 +202,12 @@ function replacedNote(payload, { home, now = Date.now() }) {
     const shown = notices.filter((notice, index) => told[index] !== "seen" || handing.includes(notice));
     let hold = told.includes("first");
     if (handing.length) {
-      const call = mark(path.join(dir, `${createHash("sha256").update(JSON.stringify([tool, args])).digest("hex")}.held`));
-      hold ||= call === "first";
+      const call = createHash("sha256").update(JSON.stringify([tool, args])).digest("hex");
+      for (const notice of handing) {
+        const held = `${base(home, session, notice.repo)}.held`;
+        fs.mkdirSync(held, { recursive: true, mode: 0o700 });
+        if (mark(path.join(held, call)) === "first") hold = true;
+      }
       if (!hold) record(".handed");
     }
     if (!shown.length) return null;
