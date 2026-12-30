@@ -1441,6 +1441,88 @@ for (const [what, fail] of [
   });
 }
 
+const restPost = (args, path) => args[0] === "rest" && args[2] === "post" && args[4].endsWith(path);
+for (const [what, makes, reads, behind] of [
+  ["the consent", (args) => restPost(args, "oauth2PermissionGrants"), (args) => args[0] === "rest" && args[2] === "get" && args[4].includes("oauth2PermissionGrants?"), () => JSON.stringify({ value: [] })],
+  ["an app's roles", (args) => restPost(args, "appRoleAssignments"), (args) => args[0] === "rest" && args[2] === "get" && args[4].endsWith("appRoleAssignments"), () => JSON.stringify({ value: [] })],
+  ["the workflow's credential", (args) => isCall(args, "ad app federated-credential create"), (args) => isCall(args, "ad app federated-credential list"), () => ""],
+  ["the gateway's secret", (args) => isCall(args, "ad app credential reset") && args.includes("desk-gateway-test"), (args) => isCall(args, "ad app list"), (stdout) => JSON.stringify(JSON.parse(stdout || "[]").map((app) => ({ ...app, passwords: 0 })))],
+]) {
+  test(`a list that is behind doesn't make the run send ${what} again`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    const sent = [];
+    let stale = false;
+    let staleReads = 0;
+    const runner = async (cmd, args, options) => {
+      const answer = await context.fake.runner(cmd, args, options);
+      if (cmd !== "az") return answer;
+      if (makes(args)) {
+        sent.push(JSON.stringify([args, options?.input]));
+        stale = true;
+      } else if (stale && reads(args)) {
+        stale = false;
+        staleReads += 1;
+        return { ...answer, stdout: behind(answer.stdout) };
+      }
+      return answer;
+    };
+    await context.go({}, { runner });
+    assert.ok(staleReads > 0);
+    assert.ok(sent.length > 0);
+    assert.equal(new Set(sent).size, sent.length);
+    assert.match(context.logs.at(-1), /everything is in place/);
+  });
+}
+
+test("a list that is behind doesn't make the run add the Apple provider again", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let posts = 0;
+  let stale = false;
+  const fetch = async (url, options) => {
+    const answer = await context.fake.fetch(url, options);
+    if (!url.endsWith("/v1.0/identity/identityProviders")) return answer;
+    if (options.method === "POST") {
+      posts += 1;
+      stale = true;
+    } else if (stale) {
+      stale = false;
+      return new Response(JSON.stringify({ value: [] }));
+    }
+    return answer;
+  };
+  await context.go({}, { fetch });
+  assert.equal(posts, 1);
+  assert.equal(stale, false);
+});
+
+for (const failure of ['ERROR: Service Unavailable({"error":{"code":"Request_ResourceNotFound"}})', 'ERROR: Gateway Time-out({"m":"NotFound"})']) {
+  test(`a role grant through az that may have worked isn't sent again: ${failure}`, async (t) => {
+    const context = setup(t);
+    let posts = 0;
+    const runner = async (cmd, args, options) => {
+      if (cmd !== "az" || !restPost(args, "appRoleAssignments")) return context.fake.runner(cmd, args, options);
+      posts += 1;
+      throw Object.assign(new Error(`az rest failed: ${failure}`), { stderr: failure });
+    };
+    await assert.rejects(context.go({}, { runner }), /graph\.microsoft\.com.*may or may not have been made\. Check before/);
+    assert.equal(posts, 1);
+  });
+}
+
+test("adding a role to an app waits until Graph knows the app, as before", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let refusals = 2;
+  const runner = async (cmd, args, options) => {
+    if (cmd === "az" && isCall(args, "ad app permission add") && args.some((arg) => /=Role$/.test(arg)) && refusals-- > 0) {
+      const stderr = "ERROR: Resource 'app' does not exist or one of its queried reference-property objects are not present.";
+      throw Object.assign(new Error(`az ad app permission failed: ${stderr}`), { stderr });
+    }
+    return context.fake.runner(cmd, args, options);
+  };
+  await context.go({}, { runner });
+  assert.ok(refusals < 0);
+});
+
 for (const [what, list] of [["the gateway app", "includeApplications"], ["Apple", "identityProviders"]]) {
   test(`a user flow list that is behind doesn't make the run link ${what} again`, async (t) => {
     const cloud = withAppleKeyInVault(emptyCloud());

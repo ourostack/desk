@@ -96,7 +96,7 @@ export const ALERT_PHRASES = {
     "resent-live": "the next key slot is revoked or missing; re-sent the live slot on {date}, and the renewal date is unchanged",
     "renewed-unrecorded": "sent the other key slot on {date}, but the renewal date could not be recorded",
     refused: "Graph refused the update; the renewal date is unchanged",
-    unreached: "Microsoft couldn't be reached, so no key was sent; the renewal date is unchanged",
+    unreached: "Microsoft couldn't be reached or didn't sign the check in, so Apple's key and the renewal date are unchanged",
     unclear: "the update failed partway, so Apple's key may or may not have changed; the renewal date is unchanged",
     "no-usable-slot": "neither key slot is usable; nothing was sent",
     "unverified-key": "a key slot doesn't match its recorded Key ID or import fingerprint; nothing was sent",
@@ -367,8 +367,8 @@ async function renewApple(ctx) {
     try {
       await graphPatch(ctx, `identity/identityProviders/${providerId}`, JSON.stringify(body));
     } catch (error) {
-      if (error?.code === "no-connection") {
-        ctx.log(`apple-renewal: slot ${send} wasn't sent. ${error.message}`);
+      if (error?.unsent || error?.code === "no-connection") {
+        ctx.log(`apple-renewal: the update to slot ${send} wasn't made. ${error.message}`);
         return result("apple-renewal", "unreached");
       }
       // The message could be Graph's own words, so it isn't shown.

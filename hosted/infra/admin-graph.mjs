@@ -86,22 +86,25 @@ function unconnected(error) {
 // Microsoft turned the request down, so it did nothing. After a redirect or a failure on Microsoft's side, it may have worked.
 const refused = ({ status }) => status >= 400 && status < 500;
 const LOST = "connection-lost";
-// How `az rest` reports a failure on Graph's side, and a connection that failed at a point it doesn't show.
-const AZ_UNSURE = /ERROR: (Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\(|ConnectionPool\(|Connection aborted|Connection reset|timed out/i;
+// How `az rest` starts its message when Graph turned a request down, or az had no sign-in to send it with. The body
+// follows in parentheses, if there was one. Whatever else it says, the request may have worked.
+const AZ_REFUSED = /^ERROR: (?:AADSTS\d|Please run 'az login'|(?:Bad Request|Unauthorized|Payment Required|Forbidden|Not Found|Method Not Allowed|Not Acceptable|Conflict|Gone|Length Required|Precondition Failed|Payload Too Large|Request Entity Too Large|Unsupported Media Type|Unprocessable Entity|Locked|Too Many Requests) *(?:\(|$))/im;
 
 // Whether a call may have worked although it failed, so it can't be sent again. `error` is a GraphError or az's failure;
 // anything else shows nothing about what Graph did.
 export function mayHaveWorked(error) {
-  if (error?.status) return !refused(error);
-  if (error instanceof GraphError) return error.code === LOST;
-  return error?.stderr === undefined || AZ_UNSURE.test(String(error.stderr));
+  if (error?.unsent) return false;
+  if (error instanceof GraphError) return error.status ? !refused(error) : error.code === LOST;
+  return !AZ_REFUSED.test(String(error?.stderr ?? ""));
 }
+
+export const MAY_HAVE_WORKED = "The change may or may not have been made. Check before running this again.";
 
 // Without the failure's own text, which other checks could take for Graph's answer.
 function lost(url, method) {
   const { host } = new URL(url);
   const change = method !== "GET" && !url.startsWith(LOGIN);
-  return new GraphError(change ? `The connection to ${host} failed partway through a ${method}, so the change may or may not have been made. Check before running this again.` : `The connection to ${host} failed before it answered. Run this again.`, { code: LOST });
+  return new GraphError(change ? `The connection to ${host} failed partway through a ${method}. ${MAY_HAVE_WORKED}` : `The connection to ${host} failed before it answered. Run this again.`, { code: LOST });
 }
 
 export function createAdminGraph({ tenantId, appId, secret, fetch: request, sleep, fresh = () => false, freshSecret = fresh, freshRoles = fresh, tries = 20, waitMs = 15_000, now = Date.now }) {
@@ -132,7 +135,7 @@ export function createAdminGraph({ tenantId, appId, secret, fetch: request, slee
     if (!response.ok || !answer.access_token) {
       // Entra's error description names the app and the request, never the secret.
       const code = answer.error ?? `HTTP ${response.status}`;
-      throw new GraphError(`The ${ADMIN_APP_NAME} app could not sign in to tenant ${tenantId}: ${code}: ${String(answer.error_description ?? "").split("\n")[0].slice(0, 200)}`, { status: response.status, code });
+      throw new GraphError(`The ${ADMIN_APP_NAME} app could not sign in to tenant ${tenantId} at ${new URL(LOGIN).host}: ${code}: ${String(answer.error_description ?? "").split("\n")[0].slice(0, 200)}`, { status: response.status, code });
     }
     return answer.access_token;
   }
@@ -170,13 +173,26 @@ export function createAdminGraph({ tenantId, appId, secret, fetch: request, slee
   // A failure names the method, the path and Graph's error code and message, never the request body.
   async function call(method, url, body) {
     const path = new URL(url).pathname.replace(/^\/v1\.0\//, "");
+    const verb = method.toUpperCase();
+    const change = verb !== "GET";
     let refreshed401 = false;
     for (let attempt = 0, refresh = false; ; attempt += 1) {
-      const response = await fetch(url, { method: method.toUpperCase(), headers: { Authorization: `Bearer ${await token({ refresh })}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body }) });
-      const text = await response.text().catch(() => {
-        throw lost(url, method.toUpperCase());
+      // Without a token this call isn't sent, and one sent before it was refused.
+      const bearer = await token({ refresh }).catch((error) => {
+        throw Object.assign(error, { unsent: true });
       });
-      if (response.ok) return text.trim() ? JSON.parse(text) : null;
+      const response = await fetch(url, { method: verb, headers: { Authorization: `Bearer ${bearer}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body }) });
+      const text = await response.text().catch(() => {
+        throw lost(url, verb);
+      });
+      if (response.ok) {
+        if (!text.trim()) return null;
+        try {
+          return JSON.parse(text);
+        } catch {
+          throw new GraphError(`${new URL(url).host} answered a ${verb} of ${path} with something that isn't JSON. ${change ? MAY_HAVE_WORKED : "Run this again."}`, { code: LOST });
+        }
+      }
       // An expired or revoked token: fetch a new one and try once more.
       if (response.status === 401 && !refreshed401) {
         refreshed401 = true;
@@ -195,7 +211,8 @@ export function createAdminGraph({ tenantId, appId, secret, fetch: request, slee
       } catch {
         error = {};
       }
-      throw new GraphError(`graph ${method.toUpperCase()} ${path} failed: HTTP ${response.status} ${error.code ?? ""}: ${String(error.message ?? "").split("\n")[0].slice(0, 300)}`, { status: response.status, code: error.code });
+      const unsure = change && !refused(response) ? ` (${new URL(url).host}). ${MAY_HAVE_WORKED}` : "";
+      throw new GraphError(`graph ${verb} ${path} failed: HTTP ${response.status} ${error.code ?? ""}: ${String(error.message ?? "").split("\n")[0].slice(0, 300)}${unsure}`, { status: response.status, code: error.code });
     }
   }
 

@@ -135,3 +135,21 @@ test("only wholly unconnected address failures are retried", async () => {
     assert.equal(attempts, 2);
   }
 });
+
+for (const [what, status, body] of [["a failure on Graph's side", 503, JSON.stringify({ error: { code: "x", message: "y" } })], ["an answer nobody can read", 201, "The application id app is invalid"]]) {
+  test(`${what} to a change names the host and says to check before running again`, async () => {
+    let attempts = 0;
+    const graph = graphClient(async (url) => {
+      if (url.includes("/token")) return token();
+      attempts += 1;
+      return new Response(body, { status });
+    });
+    await assert.rejects(graph.call("POST", graphUrl, "{}"), (error) => /graph\.microsoft\.com/.test(error.message) && /may or may not have been made\. Check before/.test(error.message) && !/application id/.test(error.message));
+    assert.equal(attempts, 1);
+  });
+}
+
+test("a confirmed refusal of a change keeps Graph's reason and doesn't say it may have worked", async () => {
+  const graph = graphClient(async (url) => (url.includes("/token") ? token() : new Response(JSON.stringify({ error: { code: "BadRequest", message: "no such scope" } }), { status: 400 })));
+  await assert.rejects(graph.call("POST", graphUrl, "{}"), (error) => /no such scope/.test(error.message) && !/may or may not/.test(error.message));
+});

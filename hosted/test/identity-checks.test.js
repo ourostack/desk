@@ -360,9 +360,8 @@ test("a refused renewal with no safe detail keeps the plain status line", async 
   // Nothing beyond the status, and an answer too long to read past its first 16 KiB.
   assert.deepEqual(await refusal(t, "ERROR: Bad Request()"), plain);
   assert.deepEqual(await refusal(t, `ERROR: Bad Request(${"x".repeat(20000)} keyId "code":"Request_BadRequest" is required)`), plain);
-  // A prose answer, and an error whose stderr isn't text.
+  // A prose answer.
   assert.deepEqual(await refusal(t, "ERROR: Bad Request(The service is busy.)"), plain);
-  assert.deepEqual(await refusal(t, 12345), ["apple-renewal: Graph did not accept the PATCH of slot b."]);
 });
 
 test("alerts when the Entra client secret ends within 30 days", async (t) => {
@@ -926,8 +925,25 @@ for (const [what, tries, code, fail] of [
   });
 }
 
+test("a renewal Graph turned down, whose new sign-in then fails, names the sign-in host and isn't unclear", async (t) => {
+  const { go, cloud, fake, logs } = setup(t, { cloud: localCloud() });
+  let turnedDown = false;
+  const fetch = async (url, options) => {
+    if (options.method === "PATCH") {
+      turnedDown = true;
+      return new Response("{}", { status: 401 });
+    }
+    return turnedDown && url.includes("/token") ? new Response("", { status: 503 }) : fake.fetch(url, options);
+  };
+  const run = await go({ renewApple: true, adminApp: true, fetch, sleep: async () => {} });
+  assert.equal(run.results.find(({ check }) => check === "apple-renewal").code, "unreached");
+  assert.match(logs.join("\n"), /login\.microsoftonline\.com/);
+  assert.doesNotMatch(logs.join("\n"), /may or may not/);
+  assert.deepEqual(cloud.sets, []);
+});
+
 test("a renewal through az that gets no clear answer isn't called a refusal", async (t) => {
-  for (const failure of ["ERROR: Service Unavailable({})", "ERROR: HTTPSConnectionPool(host='graph.microsoft.com', port=443): Read timed out."]) {
+  for (const failure of ["ERROR: Service Unavailable({})", "ERROR: Service Unavailable", "ERROR: Gateway Timeout", 12345, "ERROR: HTTPSConnectionPool(host='graph.microsoft.com', port=443): Read timed out."]) {
     const { go, cloud, logs } = setup(t);
     cloud.patchFailure = failure;
     const run = await go({ renewApple: true });
