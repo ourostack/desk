@@ -8,6 +8,7 @@
 // az may not write Microsoft's event settings, so `on` and `off` make their own admin app and delete it at the end. Any of them is safe to run again.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { setTimeout as wait } from "node:timers/promises";
 
 const vars = Object.fromEntries([...readFileSync(new URL("wrangler.jsonc", import.meta.url), "utf8").matchAll(/"(ENTRA_TENANT|ENTRA_CLIENT|PUBLIC_URL)": "([^"]+)"/g)].map(([, name, value]) => [name, value]));
@@ -21,10 +22,33 @@ const GRAPH_APP = "00000003-0000-0000-c000-000000000000";
 const RIGHTS = ["CustomAuthenticationExtension.ReadWrite.All", "EventListener.ReadWrite.All", "Application.Read.All"];
 const RECEIVE = "CustomAuthenticationExtension.Receive.Payload";
 
+// Node gives each address 250 ms to connect, which a slow connection can miss every time.
+setDefaultAutoSelectFamilyAttemptTimeout(2_500);
+
+// Whether a request failed before it had a connection to go out on. Several addresses may have been tried, and then all of them must have.
+const unconnected = ({ errors, code, syscall, message }) =>
+  errors?.length ? errors.every(unconnected) : code === "UND_ERR_CONNECT_TIMEOUT" || syscall === "connect" || syscall === "getaddrinfo" || (code === "ECONNRESET" && /before secure TLS connection was established/.test(message));
+
+// A request that never got connected did nothing, so even a POST is sent again. After any other failure it may have arrived, so it isn't.
+// A redirect is an answer too: following one could lose the connection after the first address had the request.
+async function send(url, options) {
+  const { host } = new URL(url);
+  for (let tries = 6; ; await wait(5_000)) {
+    try {
+      return await fetch(url, { ...options, redirect: "manual" });
+    } catch (error) {
+      if (!unconnected(error.cause ?? {})) throw error;
+      const why = error.cause.code ?? error.cause.message;
+      if (--tries <= 0) throw failure("no-connection", `${host} couldn't be reached (${why}). Check this machine's connection, then run this again.`);
+      if (tries === 5) console.error(`Couldn't connect to ${host} (${why}). Trying again for a while.`);
+    }
+  }
+}
+
 // Something made a moment ago can be missing for a while, so a call that uses it is tried again. A POST that failed on Microsoft's side may have worked, so it isn't.
 async function call(token, method, path, body, tries = 1) {
   for (;;) {
-    const response = await fetch(`${GRAPH}/${path}`, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: body && JSON.stringify(body) });
+    const response = await send(`${GRAPH}/${path}`, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: body && JSON.stringify(body) });
     const text = await response.text();
     if (response.ok) return text ? JSON.parse(text) : null;
     if (--tries <= 0 || (method === "POST" && response.status >= 500)) throw new Error(`${method} ${path}: ${response.status} ${text.slice(0, 500)}`);
@@ -73,7 +97,7 @@ async function asAdmin(work) {
     const { secretText } = await call(az, "POST", `v1.0/applications/${app.id}/addPassword`, { passwordCredential: { displayName: "one hour", endDateTime: new Date(Date.now() + 3_600_000).toISOString() } }, 5);
     const body = new URLSearchParams({ client_id: app.appId, client_secret: secretText, scope: `${GRAPH}/.default`, grant_type: "client_credentials" });
     for (let tries = 25; tries; tries -= 1) {
-      const { access_token: token } = await (await fetch(`https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`, { method: "POST", body })).json();
+      const { access_token: token } = await (await send(`https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`, { method: "POST", body })).json();
       const { roles = [] } = token ? JSON.parse(Buffer.from(token.split(".")[1], "base64url")) : {};
       if (RIGHTS.every((name) => roles.includes(name))) return await work(token);
       await wait(12_000);
@@ -101,7 +125,7 @@ async function on(token) {
   const { appId } = (await named("applications", NAME)) ?? {};
   if (!appId) throw failure("no-app", "Run `node newcomers.mjs app` first, set ENTRA_NEWCOMERS and deploy.");
   // Until the service there expects this app, Microsoft would turn every newcomer away.
-  const answer = await fetch(`${SERVICE}/newcomer`, { method: "POST" });
+  const answer = await send(`${SERVICE}/newcomer`, { method: "POST" });
   const expects = /resource="([^"]*)"/.exec(answer.headers.get("www-authenticate") ?? "")?.[1];
   if (answer.status !== 401 || expects !== appId) throw failure("not-deployed", `${SERVICE}/newcomer answered ${answer.status} and expects ${expects ?? "no app"}, not ${appId}. Set ENTRA_NEWCOMERS to that and deploy.`);
   const resourceId = `api://${host}/${appId}`;

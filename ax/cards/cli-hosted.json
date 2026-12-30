@@ -217,6 +217,11 @@
           "fix": "Run the same command again; it is safe to repeat."
         },
         {
+          "code": "no-connection",
+          "means": "The host the message names couldn't be reached after 6 tries, so the command stopped there. If setup-app-left isn't printed too, the temporary setup app is gone.",
+          "fix": "Check this machine's connection, then run the same command again; it is safe to repeat."
+        },
+        {
           "code": "setup-app-left",
           "means": "The temporary setup app may still be in the tenant, and it can change sign-in events.",
           "fix": "Run the same command again, which deletes it, or delete the app the message names in Entra."
