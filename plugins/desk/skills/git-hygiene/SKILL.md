@@ -131,6 +131,8 @@ The discipline:
    ```
    The worktree isolates the work: parallel units never collide in the working tree, and the canonical clone's resting state is never perturbed.
 
+   It doesn't isolate history: a clone and all its worktrees share one. **Never pass `--depth` to `git fetch` or `git pull` in a clone or worktree you share:** it cuts the history of every one of them, so `git log`, `git merge-base` and `git blame` go wrong for other sessions too. Fetch the branch without it. If `git rev-parse --is-shallow-repository` says `true` where it shouldn't, `git fetch --unshallow origin` brings back the history `origin` has, and a plain fetch doesn't. It changes the shared clone, so run it only where that clone is yours to repair, then check that the answer is `false`. `git clone --depth 1` into a throwaway folder of its own is fine.
+
    If the host app doesn't list the repository, register the clone already on this machine (the Copilot app's `add_repository`) and carry on: being given the work authorizes it.
 3. **Clean up after yourself only at the recorded endpoint.** For an authorized merge, confirm the source-system PR state and actual merged source first; for GitHub, `gh pr view <id> --json state --jq .state` must return `MERGED`. This is necessary, not sufficient: apply every exact-owned cleanup gate above before `git worktree remove <path>` or deleting the specific branch. Do not chain removal unconditionally after merge or let a merge command's automatic branch deletion bypass these gates. Reconcile the canonical clone through the recorded repository policy afterward. An alpha or PR-only endpoint instead preserves or transfers the exact refs/worktree with a named owner and trigger. The end state has zero unaccounted-for resources, not zero deliberately retained branches. If merge failed or ownership/absence is uncertain, preserve the work and keep cleanup pending.
 
@@ -262,6 +264,10 @@ If the operator lists a commit address for the repository's owner, set the repos
 Do not store secrets, credentials or private tokens in the desk.
 
 Never put a credential where it can be seen: not in a typed terminal line, a terminal multiplexer's send-keys or environment argument, a command-line flag, a `git -c` credential helper or extra header, a URL, a file or a capture. Let the inner shell or a credential wrapper fetch it at the point of use, and redact anything token-shaped (`gh[opsu]_…` and the like) from text before publishing it.
+
+## The Session line stays
+
+Push commits with the `Session: <id>` line Desk's `prepare-commit-msg` hook added, in public repositories too. Desk publishes it there on purpose: it ties the commit to the chat that made it, and the id by itself gives nobody access to that chat. An assignment to stay "public-safe" or publish "no private identifiers" means other things. Don't strip the line, get round the hook, or stop to ask. Leave it out only where the repository's rules or the operator forbid session ids or lines a tool adds.
 
 ## Pre-commit scans (authorship, diff-scope)
 

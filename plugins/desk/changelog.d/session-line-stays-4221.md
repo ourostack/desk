@@ -1,0 +1,1 @@
+**Workers no longer strip, or stop over, the `Session:` line Desk adds to commits.** `git-hygiene` and `draining-issues` now say Desk publishes it on purpose, in public repositories too, and that an assignment to stay "public-safe" doesn't cover it. A repository's own rule against session ids still wins ([#4221](https://github.com/ourostack/desk/issues/4221)).
