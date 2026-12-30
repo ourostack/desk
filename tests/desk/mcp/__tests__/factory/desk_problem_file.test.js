@@ -608,6 +608,12 @@ test("a report whose GitHub calls take over 60 seconds in all is filed once", ()
   assert.equal(gh.calls.filter(({ args }) => args[2] === "POST" && args[7] === `repos/${STORE}/issues`).length, 1)
 }))
 
+test("a report whose GitHub calls are all slow still ends at five minutes", () => scratch(async ({ env }) => {
+  const slow = slowGitHub(fakeGh(ONE_ACCOUNT), 45)
+  const result = await fileDeskProblem(env, { mechanism: "desk-sync", rawText: "push rejected", runner: slow.runner, now: slow.now })
+  assert.deepEqual([result.result, slow.elapsed()], ["not_filed", 5 * 60_000])
+}))
+
 test("a report that hangs after its account is chosen is stopped at five minutes and counted as lost once", () => scratch(async ({ env }) => {
   const gh = fakeGh(ONE_ACCOUNT)
   const start = Date.parse("2026-12-01T00:00:00Z")

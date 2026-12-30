@@ -506,6 +506,22 @@ test("a lookup that fails late keeps the answer another lookup found meanwhile",
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), answers)
 })
 
+test("a lookup that fails late keeps an answer found after it started", async () => {
+  const root = crewDesk()
+  const homeDir = tempDir()
+  const file = identityCachePath({ env: {}, homeDir })
+  const started = Date.now()
+  let answers
+  await cli(["--refresh-identity", "--root", root], { homeDir, now: undefined, spawnGh: () => {
+    while (Date.now() < started + 1000) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+    answers = { [realpathSync(root)]: { identity: "bob-login", checked_at: Date.now() } }
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify(answers))
+    return { status: 1, stdout: "" }
+  } })
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), answers)
+})
+
 // ── Hubs and spokes: a `_meta/desks.md` that is not a crew roster ───────────
 
 test("a single-owner hub whose desks.md is a routing registry is tidied at its root, with no person", async () => {

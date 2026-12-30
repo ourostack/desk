@@ -198,7 +198,7 @@ function freshEntry(entry, now) {
 // With `spawnBackground`, a cold cache starts `tidy-status.js
 // --refresh-identity` in its own process group and returns undefined: the
 // lookup finishes and writes the cache even when the caller is stopped.
-function ghIdentity(root, { env, spawnGh, homeDir, now, spawnBackground, timeout }) {
+function ghIdentity(root, { env, spawnGh, homeDir, now, spawnBackground, timeout, clock = () => now }) {
   const file = identityCachePath({ env, homeDir })
   const key = real(root)
   const cache = readIdentityCache(file)
@@ -213,13 +213,15 @@ function ghIdentity(root, { env, spawnGh, homeDir, now, spawnBackground, timeout
   }
   const result = run(spawnGh, "gh", ["api", "user", "--jq", ".login"], timeout)
   const identity = result.status === 0 && hasText(result.stdout) ? result.stdout.trim() : null
-  // Another lookup may have ended meanwhile: keep what it wrote, and never replace its answer with this one's failure.
+  // Another lookup may have ended meanwhile: keep what it wrote, and never replace its answer with this one's failure. The time is
+  // read again, because an answer found after this lookup started would otherwise look like one from the future.
+  const ended = clock()
   const latest = readIdentityCache(file)
-  if (identity === null && freshEntry(latest[key], now)) return latest[key].identity
+  if (identity === null && freshEntry(latest[key], ended)) return latest[key].identity
   try {
     assertNotRealStateUnderTest(path.dirname(file), { env })
     mkdirSync(path.dirname(file), { recursive: true })
-    writeFileSync(file, `${JSON.stringify({ ...latest, [key]: { identity, checked_at: now } }, null, 2)}\n`)
+    writeFileSync(file, `${JSON.stringify({ ...latest, [key]: { identity, checked_at: ended } }, null, 2)}\n`)
   } catch {
     // Unwritable state folder: the next Detect looks the identity up again.
   }
@@ -733,7 +735,7 @@ function runTidy({
   const clock = now ?? Date.now()
 
   if (args.mode === "refresh-identity") {
-    ghIdentity(path.resolve(args.root), { env, spawnGh, homeDir, now: clock, timeout: BACKGROUND_IDENTITY_TIMEOUT_MS })
+    ghIdentity(path.resolve(args.root), { env, spawnGh, homeDir, now: clock, clock: now === undefined ? Date.now : undefined, timeout: BACKGROUND_IDENTITY_TIMEOUT_MS })
     return 0
   }
 
