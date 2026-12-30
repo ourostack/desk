@@ -144,11 +144,12 @@ test("a card leaves the list once a dated entry says each change shown has lande
 
 test("a long card is read once, however many sentences it has", () => {
   const long = (lines) => card(`## Outcome\n\n${"Deliver #12 with a seal that holds.\n\n".repeat(lines)}\n## Notes\n\n${"The valve is in #40.\n\n".repeat(lines)}`)
-  const cost = (lines) => Math.min(...Array.from({ length: 5 }, () => { const from = process.cpuUsage(); waitedLinks(long(lines)); return process.cpuUsage(from).user }))
-  cost(100)
+  // The same amount of text each time: Windows counts processor time in ticks of about 16 ms, so one short card alone can cost nothing there.
+  const cost = (lines, cards) => { const read = long(lines), from = process.cpuUsage(); for (let n = 0; n < cards; n += 1) waitedLinks(read); return process.cpuUsage(from).user }
+  cost(100, 5)
   const phrase = (words) => { const from = process.cpuUsage(); waitedLinks(card(`Unlike ${"the seal and the valve ".repeat(words)}`)); return process.cpuUsage(from).user }
   assert.ok(phrase(2000) < 200_000, "one very long sentence doesn't hold up session start")
-  assert.ok(cost(1600) < cost(100) * 60, "sixteen times the text costs about sixteen times as much, not 256 times")
+  assert.ok(cost(6400, 1) < cost(100, 64) * 10, "one long card costs about as much as 64 short ones with the same text, not 64 times as much")
 })
 
 test("a long list is cut to ten issues and three changes each, and counts cards once", () => {
