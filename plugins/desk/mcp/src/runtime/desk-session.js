@@ -179,7 +179,7 @@ export function watchGitHead(gitDir, options, listener) {
 /**
  * Build a session. `deps` carries everything index.js resolved or was given:
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
- * replaceStalled (`{ afterMs, ask() }` when the idle proxy can replace a server stuck starting: after that long in one step, a reply asks it to; otherwise null),
+ * replaceStalled (`{ afterMs, ask(), keep(waiting) }` when the idle proxy can replace a server stuck starting: after that long in one step, a reply asks it to, and before that a reply asks it to keep this server, until a call has run; otherwise null),
  * args, authorityProviders, readinessStateHome, deskStateDir, git, watch, timers, stderr, notifyToolsChanged, launcher.
  */
 function switchFailureReason(snapshot) {
@@ -1145,12 +1145,19 @@ export function createDeskSession(deps) {
     }, true)
   }
 
-  // Where the start is. A reply that finds it stuck asks the proxy for a new server, which comes once this reply is sent.
+  // Whether the proxy was asked to keep this server for a call it turned away while starting.
+  let keptForRetry = false
+
+  // Where the start is. A reply that finds it stuck asks the proxy for a new server, which comes once this reply is sent. Any other asks it to keep this one for the retry, so the start isn't thrown away.
   function startupPhase() {
     const phase = { phase: context.phase?.name ?? null, phase_since: context.phase?.since ?? null }
     if (!deps.replaceStalled) return phase
     const restarting = Date.now() - Date.parse(phase.phase_since) >= deps.replaceStalled.afterMs
     if (restarting) deps.replaceStalled.ask()
+    else {
+      keptForRetry = true
+      deps.replaceStalled.keep(true)
+    }
     return { ...phase, restarting }
   }
 
@@ -1182,6 +1189,10 @@ export function createDeskSession(deps) {
 
   async function dispatch(name, input, signal, release, requestId, startupDestination) {
     const requirement = toolRequirement(name)
+    if (keptForRetry) {
+      keptForRetry = false
+      deps.replaceStalled.keep(false)
+    }
     if (requirement === "doctor") return deskDoctor(input, signal, release)
     // Looking up a member's card without the person would silently search the workspace instead.
     if (requirement === "focus") {

@@ -19,6 +19,8 @@ var v8 = require("v8");
 var vm = require("vm");
 
 var DEFAULT_IDLE_MS = 180000;
+// A server that turned a call away because it was still starting is kept this long for the retry. An agent on a busy machine can take longer than the idle time to send it, and a new server would start from nothing and turn it away again (#4199).
+var STARTING_KEEP_MS = 1800000;
 // A child told to stop (its stdin closed) gets this long to finish before it is killed.
 var STOP_GRACE_MS = 5000;
 // A call the host never cancelled and the child never answered stops holding the child up after this long.
@@ -184,8 +186,9 @@ function createIdleProxy(options) {
     idleTimer = null;
     if (child === null || stopping || resuming) return;
     var quiet = options.now() - lastTraffic;
-    if (quiet < options.idleMs || live(clientCalls) || live(serverCalls)) {
-      armIdle(quiet < options.idleMs ? options.idleMs - quiet : options.idleMs);
+    var limit = gen.starting ? Math.max(options.idleMs, STARTING_KEEP_MS) : options.idleMs;
+    if (quiet < limit || live(clientCalls) || live(serverCalls)) {
+      armIdle(quiet < limit ? limit - quiet : options.idleMs);
       return;
     }
     stop();
@@ -345,6 +348,7 @@ function createIdleProxy(options) {
       lateNoted: false,
       stdinEnded: false,
       retired: false,
+      starting: false,
       ipcClosed: false,
       left: false,
       snapId: null
@@ -520,6 +524,8 @@ function createIdleProxy(options) {
       }
     } else if (message.op === "binding" && typeof message.binding === "string") {
       launchBinding = message.binding;
+    } else if (message.op === "starting") {
+      g.starting = message.waiting === true;
     } else if (message.op === "stalled") {
       g.stalled = true;
       replaceStalled(g);

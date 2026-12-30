@@ -1528,14 +1528,15 @@ test("refusals while admitting explain that Desk is still admitting", async (t) 
   assert.match(refused.fix, /not dispatched or saved/u)
 })
 
-test("under the idle proxy a refusal and desk_status ask for a new server only once the start has passed this server's own limit (#4199)", async (t) => {
+test("under the idle proxy a refusal and desk_status ask for this server to be kept, and for a new one only once the start has passed its own limit (#4199)", async (t) => {
   const loading = Promise.withResolvers()
   let asked = 0
+  const kept = []
   const { session } = await makeSession(t, {
     loadRuntime: () => loading.promise,
     timers: { setTimeout: setImmediate, clearTimeout: clearImmediate },
     disposeAdmissionWaitMs: 0,
-    replaceStalled: { afterMs: 120_000, ask: () => { asked += 1 } },
+    replaceStalled: { afterMs: 120_000, ask: () => { asked += 1 }, keep: (waiting) => { kept.push(waiting) } },
   })
   t.after(() => loading.resolve({ runtimeServer: fakeRuntime(), runtimeStatus: {} }))
   void session.start()
@@ -1543,12 +1544,18 @@ test("under the idle proxy a refusal and desk_status ask for a new server only o
   const startedAgo = (ms) => { session.context.phase.since = new Date(Date.now() - ms).toISOString() }
   startedAgo(90_000)
   for (const name of ["task_update", "desk_status"]) assert.match(payload(await session.callTool({ name, input: harbor })).fix, /retry it then/u)
-  assert.equal(asked, 0)
+  assert.deepEqual({ asked, kept }, { asked: 0, kept: [true, true] })
   startedAgo(121_000)
   for (const [count, name] of [[1, "task_update"], [2, "desk_status"]]) {
     assert.match(payload(await session.callTool({ name, input: harbor })).summary, /Desk is restarting itself now/u)
-    assert.equal(asked, count)
+    assert.deepEqual({ asked, kept }, { asked: count, kept: [true, true] })
   }
+  loading.resolve({ runtimeServer: fakeRuntime(), runtimeStatus: {} })
+  await waitUntil(() => session.admission.snapshot().state === "ready")
+  await session.callTool({ name: "desk_skill", input: {} })
+  assert.deepEqual(kept, [true, true], "a call that needs no started desk leaves the hold for the retry")
+  for (let i = 0; i < 2; i += 1) await session.callTool({ name: "task_update", input: harbor })
+  assert.deepEqual(kept, [true, true, false], "the hold ends once, when a call has run")
 })
 
 test("a forty-minute startup refusal names the step, and reconnecting writes the entry exactly once", async (t) => {
