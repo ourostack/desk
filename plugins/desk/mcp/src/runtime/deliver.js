@@ -3525,14 +3525,14 @@ function alreadyWritten(ask, top, target, files) {
 // Git counts an ignored file as one it may replace, so `read-tree -u`, `merge` and `reset` write over it, or clear the
 // folder it is in, without a word (#4284). Ask this just before any of them. `lost` names the files Git has no copy of
 // where the move writes, `mode` those of them that differ only in their permission, and `same` the incoming paths that already
-// are on disk what it would write there. Null when Git did not answer.
+// are on disk what it would write there, with the blob each brings in as `blobs`. Null when Git did not answer.
 function untrackedInWay(git, from, to, env) {
   const ask = (args, input) => {
     const read = git(args, CHECKOUT_TIMEOUT_MS, env, input, true)
     return read.status === 0 && !read.error && !read.signal ? Buffer.from(read.stdout) : null
   }
   const written = ask(["diff-tree", "-r", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--diff-filter=AMT", "-z", from, to])
-  if (!written?.length) return written && { lost: [], mode: [], same: [] }
+  if (!written) return null
   const layout = git(["rev-parse", "--show-toplevel"], CHECKOUT_TIMEOUT_MS, env)
   const top = layout.stdout.trimEnd()
   if (layout.status !== 0 || layout.error || !path.isAbsolute(top)) return null
@@ -3569,7 +3569,7 @@ function untrackedInWay(git, from, to, env) {
       break
     }
   }
-  if (!inWay.length) return { lost: [], mode: [], same: [] }
+  if (!inWay.length) return { lost: [], mode: [], same: [], blobs: new Map(), top }
   const outside = outsideSparse(ask, top, inWay.map(({ incoming }) => incoming), "latin1")
   inWay = inWay.filter(({ incoming }) => !outside.has(incoming))
   // Git cannot be asked about a name that is not UTF-8.
@@ -3607,7 +3607,7 @@ function untrackedInWay(git, from, to, env) {
   for (const found of untracked) if (found.last && found.stat.isSymbolicLink() && holdsBlob(path.join(top, found.name), found.stat, found.mode, found.sha)) holds.add(found)
   const same = new Set([...holds].map(({ disk }) => spelling(disk)))
   for (const name of [...others, ...untracked.map(({ disk }) => disk)]) if (!same.has(spelling(name))) lost.add(spelling(name))
-  return { lost: [...lost].sort(), mode: wrongMode.map(({ disk }) => spelling(disk)), same: [...holds].map(({ name }) => name).sort(), top }
+  return { lost: [...lost].sort(), mode: wrongMode.map(({ disk }) => spelling(disk)), same: [...holds].map(({ name }) => name).sort(), blobs: new Map([...holds].map(({ name, sha }) => [name, sha])), top }
 }
 
 /** The files at `root` that moving its checkout from `from` to `to` would destroy, ignored ones included; null when Git did not answer. `env` is what the command that moves it adds. */
@@ -3723,12 +3723,15 @@ function checkoutObstacles(git, head, target, earlier = [], inWay = {}) {
   const work = paths(["ls-files", "--modified", "--others", "-z"])
   if (!incoming || !staged || !different || !work) return null
   const undone = new Set()
+  // What an interrupted move staged and somebody has taken away since: nothing is left to lose there.
+  const removed = new Map()
   for (const version of earlier) {
     // A revert has no HEAD-to-target diff. If the interrupted move installed
     // its index, compare the working file against both versions as usual.
     const otherStaging = cached(version.target)
     const newer = incomingEntries(git, version.target, target, { GIT_NO_REPLACE_OBJECTS: "1" })
     if (!otherStaging || !newer) return null
+    removed.set(version, [...staged].filter(file => version.entries.has(file) && !otherStaging.has(file) && !onDisk(path.join(top, file))))
     for (const [file, entry] of newer) {
       if (!staged.has(file) || !version.entries.has(file) || otherStaging.has(file)) continue
       if (!incoming.has(file)) undone.add(file)
@@ -3759,12 +3762,13 @@ function checkoutObstacles(git, head, target, earlier = [], inWay = {}) {
   for (const file of ignoredMode) finished.delete(file)
   const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
   const resumed = []
-  for (const { entries, note } of earlier) {
+  for (const version of earlier) {
+    const { entries, note } = version
     const candidates = [...touched].filter(file => entries.has(file) && !finished.has(file) &&
       (incomingPaths.has(file) || (!incoming.has(file) && !staged.has(file))))
     const verified = finishedPaths(git, top, candidates, entries)
     if (!verified) return null
-    for (const file of verified) {
+    for (const file of new Set([...verified, ...removed.get(version).filter(file => candidates.includes(file))])) {
       const entry = entries.get(file)
       // Somebody's own: it was there before the update, or they put this text back since. Only the staging, which was Desk's, is undone.
       if (note && isTheirs(note, top, file)) {
@@ -4271,13 +4275,20 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     if (!inWay) return changed
     if (inWay.lost.length) return ordinary ? { refusal: { stderr: "", ...inWay } } : refused(run, { stderr: "", ...inWay })
     // What is already here is somebody's own if this update stops part way, unless an earlier one of Desk's may have written it.
-    // A repair has staged those files by now, so ask what was found before it.
-    const already = [...new Set([...inWay.same, ...(obstacles?.inWay.same ?? [])])].filter(file => !earlier.some(({ entries }) => entries.has(file)))
+    // A repair has staged those files by now, so ask what was found before it. Decide it again at each update: one that was
+    // somebody's own and is gone now is Desk's once Desk writes it.
+    const alreadyHere = () => {
+      const read = readMove(index)
+      const note = read && (!read.branch || read.branch === upstream.branch) ? read : { targets: [], kept: new Map(), already: new Set() }
+      const mayBeDesks = (file, blob) => note.targets.includes(target) || earlier.some(({ entries }) => entries.get(file)?.sha === blob)
+      const found = [...inWay.blobs, ...(obstacles?.inWay.blobs ?? [])].filter(([file, blob]) => !mayBeDesks(file, blob) || isTheirs(note, inWay.top, file))
+      return [...[...note.already].filter(file => onDisk(path.join(inWay.top, file))), ...found.map(([file]) => file)]
+    }
     // So can a move beside the note of one whose index is not finished yet, or one that writes a target's files again.
     const beside = ordinary && !earlier.length && existsSync(unfinishedFile(index)) ? readMove(index) : null
     if (ordinary && (!beside || beside.repairs.length || beside.written)) {
       try {
-        installing = recordUnfinished(index, { target, branch: upstream.branch, already })
+        installing = recordUnfinished(index, { target, branch: upstream.branch, already: alreadyHere() })
       } catch (error) {
         return unverifiedIndex(`Desk could not record the checkout target (${error.code})`)
       }
@@ -4286,7 +4297,8 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
       // Its target stays in the lock, but the time has to go before it writes.
       try {
         const previous = readMove(index)
-        if (already.length) installing = recordUnfinished(index, { target, branch: upstream.branch, already })
+        const already = alreadyHere()
+        if (already.length || previous?.already.size) installing = recordUnfinished(index, { target, branch: upstream.branch, already })
         else if (previous?.written) {
           const text = moveText({ ...previous, written: undefined })
           writeMove(previous.file, text)
