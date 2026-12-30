@@ -16,6 +16,7 @@ import { osEnv } from "../_os_env.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { LAUNCH_STAMP_DIR, MAX_LAUNCH_STAMPS, endLaunch, launchStampKey, pendingLaunchTimes } from "../../../../../plugins/desk/mcp/src/factory/filer-launch.js"
 import { shouldLaunchFiler } from "../../../../../plugins/desk/mcp/src/runtime/filer-throttle.js"
+import { setPushHold } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { removeTree } from "../_remove_tree.js"
 
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/file-desk-problem.js", import.meta.url))
@@ -560,6 +561,24 @@ test("a deadline that is already spent by the time the account is chosen is also
   assert.equal(result.reason, "deadline")
 }))
 
+test("a new problem whose duplicate search outlasts the deadline is not filed, and no gh call starts after it", () => scratch(async ({ env }) => {
+  const gh = fakeGh({ accounts: [{ login: "alice", active: true }], repos: { alice: { private: false, permissions: { push: true } } } })
+  let time = 1_000_000
+  let callsAtDeadline
+  const runner = async (args, options) => {
+    const answer = await gh.runner(args, options)
+    if (callsAtDeadline === undefined && String(args[7]).startsWith(`repos/${STORE}/issues?`)) {
+      time += 60_000
+      callsAtDeadline = gh.calls.length
+    }
+    return answer
+  }
+  const result = await fileDeskProblem(env, { mechanism: "desk-sync", rawText: "push rejected twice", runner, now: () => time, deadlineMs: 30_000 })
+  assert.equal(result.result, "not_filed")
+  assert.ok(callsAtDeadline > 0, "the duplicate search ran")
+  assert.equal(gh.calls.length, callsAtDeadline)
+}))
+
 test("a deadline spent entirely by a successful account selection is caught by fileDeskProblem's own post-selection check, not just chooseAccount's", () => scratch(async ({ env }) => {
   // chooseAccount can spend a whole deadline choosing an account and still succeed (its own internal
   // races only stop it when time runs out *during* a gh call, never merely because none is left over
@@ -581,6 +600,50 @@ test("a deadline spent entirely by a successful account selection is caught by f
   assert.equal(result.result, "not_filed")
   assert.equal(result.reason, "deadline")
   assert.match(result.body, /desk-problem-fingerprint/u)
+}))
+
+// GitHub as a busy computer reaches it: each call moves the clock on by `seconds`, or by its own limit when that ends it first.
+function slowGitHub(gh, seconds) {
+  let time = Date.parse("2026-12-01T00:00:00Z")
+  const start = time
+  return {
+    now: () => time,
+    elapsed: () => time - start,
+    runner: async (args, options = {}) => {
+      const limit = options.timeoutMs ?? Infinity
+      time += Math.min(limit, seconds * 1000)
+      return limit < seconds * 1000 ? { code: null, stdout: "", stderr: "", timedOut: true } : gh.runner(args, options)
+    },
+  }
+}
+
+test("a report whose GitHub calls take over 60 seconds in all is filed once", () => scratch(async ({ env }) => {
+  const gh = fakeGh(ONE_ACCOUNT)
+  const slow = slowGitHub(gh, 10)
+  const result = await fileDeskProblem(env, { mechanism: "desk-sync", rawText: "push rejected", runner: slow.runner, now: slow.now })
+  assert.equal(result.result, "filed", JSON.stringify(result))
+  assert.ok(slow.elapsed() >= 60_000, String(slow.elapsed()))
+  assert.equal(gh.calls.filter(({ args }) => args[2] === "POST" && args[7] === `repos/${STORE}/issues`).length, 1)
+}))
+
+test("a report whose GitHub calls are all slow still ends at five minutes", () => scratch(async ({ env }) => {
+  const slow = slowGitHub(fakeGh(ONE_ACCOUNT), 45)
+  const result = await fileDeskProblem(env, { mechanism: "desk-sync", rawText: "push rejected", runner: slow.runner, now: slow.now })
+  assert.deepEqual([result.result, slow.elapsed()], ["not_filed", 5 * 60_000])
+}))
+
+test("a report that hangs after its account is chosen is stopped at five minutes and counted as lost once", () => scratch(async ({ env }) => {
+  const gh = fakeGh(ONE_ACCOUNT)
+  const start = Date.parse("2026-12-01T00:00:00Z")
+  let time = start
+  const runner = async (args, options = {}) => {
+    if (!String(args[7]).startsWith(`repos/${STORE}/issues?`)) return gh.runner(args, options)
+    time += options.timeoutMs
+    return { code: null, stdout: "", stderr: "", timedOut: true }
+  }
+  const result = await fileDeskProblem(env, { mechanism: "desk-sync", rawText: "push rejected", runner, now: () => time })
+  assert.deepEqual([result.result, result.reason, time - start], ["not_filed", "timeout", 5 * 60_000])
+  assert.equal((await readStatus(env))[DROPPED_KEY].count, 1)
 }))
 
 // ── two sessions that meet the same new problem at once ─────────────────────────────────────────────
@@ -692,6 +755,18 @@ test("runFileDeskProblemCli resolves 0 and never throws once --mechanism is give
   assert.equal(withAll, 0)
   const mechanismOnly = await runFileDeskProblemCli({ argv: ["--mechanism", "desk-sync"], env: { ...env, PATH: "" } })
   assert.equal(mechanismOnly, 0)
+}))
+
+test("a session that holds Desk's pushes files nothing even when the filer was already started, and its launch stays pending", () => scratch(async ({ env }) => {
+  const held = { ...env, PATH: "", COPILOT_AGENT_SESSION_ID: "held" }
+  assert.equal(shouldLaunchFiler({ env: held, mechanism: "desk-sync", signature: "push rejected" }), true)
+  setPushHold(held, true)
+  const file = () => runFileDeskProblemCli({ argv: ["--mechanism", "desk-sync", "--reason", "push rejected"], env: held })
+  assert.equal(await file(), 0)
+  assert.equal(pendingLaunchTimes(held).length, 1)
+  setPushHold(held, false)
+  await file()
+  assert.equal(pendingLaunchTimes(held).length, 0)
 }))
 
 // ── scripts/file-desk-problem.js: the one-line CLI entry point itself, run for real as a subprocess

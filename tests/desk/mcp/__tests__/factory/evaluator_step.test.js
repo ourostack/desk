@@ -268,9 +268,9 @@ test("a job whose sessions are only partly accepted counts as rejected", () => s
   assert.equal(evaluator.waiting, 1)
 }))
 
-test("timeout, failed and budget_exceeded runs count as attempts, keep their cost and do not stop the loop", () => scratch(async (env, base) => {
+test("timed out and failed runs count as attempts, keep their cost and do not stop the loop", () => scratch(async (env, base) => {
   for (let index = 1; index <= 3; index += 1) await seedJob(env, base, index)
-  const states = [{ state: "timeout", cost_usd: null }, { state: "failed", cost_usd: null }, { state: "budget_exceeded", cost_usd: 1 }]
+  const states = [{ state: "timeout", cost_usd: null }, { state: "failed", cost_usd: null }, { state: "failed", cost_usd: 1 }]
   const options = seams({ runHeadless: fakeRunner((_call, count) => states[count - 1]) })
   assert.deepEqual(await step(env, options), { ok: true, result: "ran" })
   assert.equal(options.runHeadless.calls.length, 3)
@@ -1012,10 +1012,9 @@ test("the lag names the oldest finished job still unlabeled, counts them, and le
   assert.ok(second)
 }))
 
-test("only a step that accepted a job's labels counts as labeling: a timeout, a spent run budget, a failed run and a rejected answer do not", () => scratch(async (env, base) => {
+test("only a step that accepted a job's labels counts as labeling: a timeout, a failed run and a rejected answer do not", () => scratch(async (env, base) => {
   const outcomes = [
     ["timeout", fakeRunner(() => ({ state: "timeout", cost_usd: null }), { write: false })],
-    ["budget_exceeded", fakeRunner(() => ({ state: "budget_exceeded", cost_usd: 1 }), { write: false })],
     ["failed", fakeRunner(() => ({ state: "failed", cost_usd: null }), { write: false })],
     ["rejected", async (call) => {
       for (const file of call.briefPaths) await fs.writeFile(JSON.parse(await fs.readFile(file, "utf8")).output, JSON.stringify({ schema: "desk.factory.labels/3" }))

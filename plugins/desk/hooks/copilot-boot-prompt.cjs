@@ -7,8 +7,8 @@ if (require("./lib/current-release.cjs").delegate(__filename)) return;
 // Copilot userPromptSubmitted: hands the model the session boot's result as context beside the message. Copilot weighs sessionStart
 // context lightly (boot acceptance rounds F and G), and it runs this hook before sessionStart on a new session, so this hook starts
 // the boot itself (mcp/src/runtime/startup-boot.js), waits for it within its budget and delivers it once; the sessionStart hook and
-// the first Desk tool reply deliver it when it was not ready here. A folder that resolves to no usable desk, a boot already delivered
-// and any failure answer `{}`; it always exits 0. It also hands over the note the session's last turn left at its end (lib/turn-end-note.cjs).
+// the first Desk tool reply deliver it when it was not ready here. In a folder that resolves to no usable desk, or with the boot turned off, the first prompt
+// gets only the lines every session needs. A boot already delivered and any failure answer `{}`; it always exits 0. It also hands over the note the session's last turn left at its end (lib/turn-end-note.cjs).
 
 // The hook's limit is 11 s (copilot-hooks.json); the boot takes 3 to 10 s on a busy machine and has a 15 s budget of its own, so a slow one finishes later and is delivered then.
 // The wait ends this long after the hook's process started, so a slow Node start shortens the wait instead of overrunning the limit.
@@ -42,18 +42,23 @@ process.stdin.on("end", async () => {
       process.stdout.write(claimChild({ sessionId, env: process.env }) ? `${JSON.stringify({ additionalContext: CHILD_AGENT_LINE })}\n` : "{}\n");
       return;
     }
+    const { SHARED_COMPUTER_RULE } = require("./lib/shared-computer.cjs");
     const boot = await import("../mcp/src/runtime/startup-boot.js");
     const { copilotBootRoot } = await import("../mcp/src/util/startup-direction.js");
     const { markBootDirected } = await import("../mcp/src/runtime/copilot-session.js");
+    // Given once, on the first prompt, with or without a desk: Copilot weighs sessionStart lightly, and older builds emit no instruction
+    // update from it even when it already claimed the boot. Its claim is apart from the boot's, for a desk bound after the first prompt,
+    // and is taken only as the answer is written: a hook the host stops while it waits for the boot leaves these lines for the next prompt.
+    const everySession = () => markBootDirected({ sessionId, what: "lines", env: process.env }) ? `${PLAIN_LANGUAGE_POINTER}\n\n${SHARED_COMPUTER_RULE}` : "";
     const sessionFolder = typeof cwd === "string" && cwd.length > 0 ? cwd : process.cwd();
     const key = boot.bootKey({ sessionId });
     if (key === null || !boot.autoBootEnabled(process.env) || copilotBootRoot({ env: process.env, sessionFolder }) === null) {
-      answer(sessionId);
+      answer(sessionId, everySession());
       return;
     }
     if (process.platform === "win32") {
       // A hook that starts the boot holds the host's pipe open for as long as the boot runs; the Desk server starts it instead.
-      answer(sessionId, markBootDirected({ sessionId, env: process.env }) ? `${boot.WINDOWS_BOOT_LINE}\n\n${PLAIN_LANGUAGE_POINTER}` : null);
+      answer(sessionId, [markBootDirected({ sessionId, env: process.env }) ? boot.WINDOWS_BOOT_LINE : "", everySession()].filter(Boolean).join("\n\n"));
       return;
     }
     const { paths } = boot.startBoot({ key, folder: sessionFolder, sessionId, env: process.env });
@@ -67,12 +72,9 @@ process.stdin.on("end", async () => {
         pending = true;
       }
     }
-    // Deliver the Plain Language pointer once on the first prompt too: Copilot weighs sessionStart lightly, and older builds
-    // emit no instruction update from sessionStart even when it already claimed the boot.
     const first = markBootDirected({ sessionId, env: process.env });
     if (pending && first) parts.push(boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }));
-    if (first) parts.push(PLAIN_LANGUAGE_POINTER);
-    answer(sessionId, parts.join("\n\n"));
+    answer(sessionId, [...parts, everySession()].filter(Boolean).join("\n\n"));
   } catch {
     process.stdout.write("{}\n");
   }

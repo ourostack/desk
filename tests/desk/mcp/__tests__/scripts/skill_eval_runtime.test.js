@@ -32,6 +32,9 @@ before(async () => {
       }
     } else if (args.includes("-s")) {
       if (mode === "judge-failure") { console.error("judge unavailable"); process.exitCode = 7; return }
+      if (mode === "judge-silent") return
+      const second = args[args.indexOf("-p") + 1].includes("\\ntwo\\n")
+      if (mode === "judge-unread" || (mode.startsWith("one-unread") && second)) { console.log("It passed, I think."); return }
       if (mode === "unlisted") {
         const listed = args[args.indexOf("-p") + 1].includes("- id: listed-check")
         console.log(JSON.stringify({ checks: [
@@ -44,7 +47,7 @@ before(async () => {
         console.log(JSON.stringify({ checks: [{ id: "tool-state-standard-locations", passed: mode === "unversioned", evidence: "Synthetic cache check." }] }))
         return
       }
-      console.log(JSON.stringify({ checks: [{ id: "ok", passed: !["judged-miss", "known-failure"].includes(mode), evidence: "Synthetic answer." }] }))
+      console.log(JSON.stringify({ checks: [{ id: "ok", passed: !["judged-miss", "known-failure", "one-unread-one-missed"].includes(mode), evidence: "Synthetic answer." }] }))
     } else {
       if (mode === "mixed" && args[args.lastIndexOf("-p") + 1].endsWith("fictional sign-in")) return
       if (mode === "subject-error") { console.error("interrupted"); process.exitCode = 7; return }
@@ -174,6 +177,17 @@ test("Linux subjects share a read-only package but never profiles, log paths or 
   assert.equal(a.env.COPILOT_PROCESS_LOG_FILE, undefined)
 })
 
+// A suite's folder with an owner record goes one entry at a time, the record last. Without one, as on Windows, it goes whole.
+const removesSuite = (target, root) => {
+  const real = fs.realpathSync(target)
+  return real === root || (path.dirname(real) === root && !path.basename(real).startsWith("case-"))
+}
+
+function leaveUnrecorded(t) {
+  const { renameSync } = fs
+  t.mock.method(fs, "renameSync", (from, to) => path.basename(to) === ".skill-eval-runner.json" ? fs.unlinkSync(from) : renameSync(from, to))
+}
+
 test("macOS confines every subject to read-only access to the published package", async t => {
   const { run, trace } = exercise(t, "ready", "darwin")
   const { rmSync } = fs
@@ -181,11 +195,12 @@ test("macOS confines every subject to read-only access to the published package"
   let remainingCases
   // The simulated subject platform does not change the host filesystem. Refuse each tree once.
   t.mock.method(fs, "rmSync", (directory, options) => {
-    if (fs.realpathSync(directory) === trace.suiteRoot) {
-      remainingCases ??= fs.readdirSync(directory).filter(name => name.startsWith("case-"))
+    const tree = removesSuite(directory, trace.suiteRoot) ? trace.suiteRoot : directory
+    if (tree === trace.suiteRoot) {
+      remainingCases ??= fs.readdirSync(tree).filter(name => name.startsWith("case-"))
     }
-    if (!refused.has(directory)) {
-      refused.add(directory)
+    if (!refused.has(tree)) {
+      refused.add(tree)
       throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "rmdir" })
     }
     return rmSync(directory, options)
@@ -255,6 +270,11 @@ test("a subject that exits before answering produces no behavior verdict", async
 
 for (const [mode, marker] of [
   ["mixed", null],
+  ["judge-silent", null],
+  ["judge-failure", null],
+  ["judge-unread", ".unread-verdict"],
+  ["one-unread", ".unread-verdict"],
+  ["one-unread-one-missed", ".unread-verdict"],
   ["judged-miss", ".judged-failure"],
   ["ready", ".judged-pass"],
   ["listed-pass", ".judged-pass"],
@@ -273,7 +293,8 @@ for (const [mode, marker] of [
   const lines = []
   t.mock.method(console, "log", line => lines.push(line))
   const { run, trace } = exercise(t, mode, "darwin", keep)
-  if (mode === "mixed" || mode === "judged-miss") await assert.rejects(run, /suite\(s\) failed: fixture/u)
+  if (mode.startsWith("judge-") || mode === "one-unread") await assert.rejects(run, /harness error in fixture \(not a behavior failure; this case was not judged\)/u)
+  else if (mode === "mixed" || mode === "judged-miss" || mode === "one-unread-one-missed") await assert.rejects(run, /suite\(s\) failed: fixture/u)
   else await run
   if (mode === "unchanged") {
     assert.equal(trace.subjects.length + trace.judges + trace.extractions.length, 0)
@@ -378,61 +399,67 @@ test("the suite deadline still applies if work runs out of time before cloning a
   assert.equal(trace.subjects.length + trace.judges, 0)
 })
 
-test("a permanently busy nested file has one bounded cleanup budget and cannot fail a judged suite", async t => {
-  const { run, trace } = exercise(t, "ready", "darwin")
-  const { rmSync } = fs
-  const waits = []
-  let refused = 0
-  t.mock.method(Atomics, "wait", (_array, _index, _value, ms) => waits.push(ms))
-  t.mock.method(fs, "rmSync", (directory, options) => {
-    if (fs.realpathSync(directory) !== trace.suiteRoot) return rmSync(directory, options)
-    const file = path.join(directory, "copilot-runtime", "pkg", "test", "1", "index.js")
-    assert.ok(fs.existsSync(file))
-    refused++
-    throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "unlink", path: file })
-  })
-  try {
-    await run
-    assert.equal(trace.judges, 2)
-    assert.equal(refused, 10)
-    assert.equal(waits.reduce((sum, ms) => sum + ms, 0), 1100)
-    assert.ok(fs.existsSync(trace.suiteRoot), "the refusal lasted through the last attempt")
-  } finally {
-    if (trace.suiteRoot) await removeTree(trace.suiteRoot)
-  }
-})
+for (const recorded of [true, false]) {
+  const owner = recorded ? "with an owner record" : "without an owner record"
 
-test("a busy suite root cannot spend another suite's remaining judge budget", async t => {
-  let now = Date.now()
-  t.mock.method(Date, "now", () => now)
-  // One slot orders the two suites: the peer starts its subject as the first case releases the slot.
-  const { run, trace } = exercise(t, "concurrent", "darwin")
-  const { rmSync } = fs
-  const { wait } = Atomics
-  let refused = 0
-  let backoff = 0
-  t.mock.method(Atomics, "wait", (array, index, value, ms) => {
-    if (!refused || refused === 10) return wait(array, index, value, ms)
-    backoff += ms
-    now += ms
+  test(`a permanently busy nested file has one bounded cleanup budget and cannot fail a judged suite, ${owner}`, async t => {
+    if (!recorded) leaveUnrecorded(t)
+    const { run, trace } = exercise(t, "ready", "darwin")
+    const { rmSync } = fs
+    const waits = []
+    let refused = 0
+    t.mock.method(Atomics, "wait", (_array, _index, _value, ms) => waits.push(ms))
+    t.mock.method(fs, "rmSync", (directory, options) => {
+      if (!removesSuite(directory, trace.suiteRoot)) return rmSync(directory, options)
+      const file = path.join(trace.suiteRoot, "copilot-runtime", "pkg", "test", "1", "index.js")
+      assert.ok(fs.existsSync(file))
+      refused++
+      throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "unlink", path: file })
+    })
+    try {
+      await run
+      assert.equal(trace.judges, 2)
+      assert.equal(refused, 10)
+      assert.equal(waits.reduce((sum, ms) => sum + ms, 0), 1100)
+      assert.ok(fs.existsSync(trace.suiteRoot), "the refusal lasted through the last attempt")
+    } finally {
+      if (trace.suiteRoot) await removeTree(trace.suiteRoot)
+    }
   })
-  t.mock.method(fs, "rmSync", (directory, options) => {
-    if (fs.realpathSync(directory) !== trace.extractions[0]) return rmSync(directory, options)
-    if (refused++ === 0) now += 28000 // Two seconds left; the judge needs at least one.
-    throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "rmdir" })
+
+  test(`a busy suite root cannot spend another suite's remaining judge budget, ${owner}`, async t => {
+    if (!recorded) leaveUnrecorded(t)
+    let now = Date.now()
+    t.mock.method(Date, "now", () => now)
+    // One slot orders the two suites: the peer starts its subject as the first case releases the slot.
+    const { run, trace } = exercise(t, "concurrent", "darwin")
+    const { rmSync } = fs
+    const { wait } = Atomics
+    let refused = 0
+    let backoff = 0
+    t.mock.method(Atomics, "wait", (array, index, value, ms) => {
+      if (!refused || refused === 10) return wait(array, index, value, ms)
+      backoff += ms
+      now += ms
+    })
+    t.mock.method(fs, "rmSync", (directory, options) => {
+      if (!removesSuite(directory, trace.extractions[0])) return rmSync(directory, options)
+      if (refused++ === 0) now += 28000 // Two seconds left; the judge needs at least one.
+      throw Object.assign(new Error("busy"), { code: "EBUSY", syscall: "rmdir" })
+    })
+    try {
+      await run
+      assert.equal(trace.extractions.length, 2)
+      assert.equal(trace.subjects.length, 2)
+      assert.equal(trace.judges, 2)
+      assert.equal(refused, 10)
+      assert.equal(backoff, 1100)
+      assert.equal(fs.existsSync(trace.suiteRoot), false, "the peer cleaned up before the command returned")
+    } finally {
+      if (trace.extractions.length) await removeTree(trace.extractions[0])
+    }
   })
-  try {
-    await run
-    assert.equal(trace.extractions.length, 2)
-    assert.equal(trace.subjects.length, 2)
-    assert.equal(trace.judges, 2)
-    assert.equal(refused, 10)
-    assert.equal(backoff, 1100)
-    assert.equal(fs.existsSync(trace.suiteRoot), false, "the peer cleaned up before the command returned")
-  } finally {
-    if (trace.extractions.length) await removeTree(trace.extractions[0])
-  }
-})
+}
 
 test("best-effort scratch removal does not swallow programming errors", async t => {
   const { suiteScratch } = require("../../../../../scripts/skill-evals-scratch.cjs")

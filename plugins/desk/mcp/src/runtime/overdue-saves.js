@@ -181,9 +181,10 @@ export function recordWaitingSaves({ root, env, spawnGit = spawnSync, commits, h
 /**
  * What a reply says about the oldest unpublished save: `{ saved_at, age_minutes }` once it is over 30 minutes old,
  * `{ unknown: true }` when a save that old was never compared, or `null`. It asks Git only when a recorded age may be
- * out of date because the remote has moved, or when saves over 30 minutes old may have been missed.
+ * out of date because the remote has moved, or when saves over 30 minutes old may have been missed. `stuck` is for a push
+ * that waiting won't fix: the oldest save's age is then given however new it is.
  */
-export function* overdueSave({ root, env, now = Date.now() }) {
+export function* overdueSave({ root, env, now = Date.now(), stuck = false }) {
   const refs = readUpstreamRefs(root)
   // No remote branch to compare with, or nothing here that it lacks.
   if (refs === null || refs.head === refs.target) return null
@@ -196,9 +197,10 @@ export function* overdueSave({ root, env, now = Date.now() }) {
   // A branch that publishes through its own pull request has no push worker to compare for it.
   if (record === null && refs.merge !== `refs/heads/${refs.branch}`) return null
   const overdue = (at) => now - at > OVERDUE_MS
+  const shown = (at) => stuck || overdue(at)
   const compared = record !== null && record.unknown !== true
   let waiting = compared ? record.waiting : []
-  if (record?.upstream !== refs.target && waiting.some(({ at }) => overdue(at))) {
+  if (record?.upstream !== refs.target && waiting.some(({ at }) => shown(at))) {
     // Some may have landed since. Newer saves are compared too, or a line one of them repeats would be put down to an older save.
     const unmerged = ["log", "--reverse", "--no-merges", "--format=%H", refs.head, "--not", refs.target]
     const all = yield [...unmerged, "--"]
@@ -207,10 +209,10 @@ export function* overdueSave({ root, env, now = Date.now() }) {
     const wanted = new Set([...waiting.map(({ id }) => id), ...newer.split("\n")])
     waiting = yield* missingSaves({ commits: all.split("\n").filter((id) => id !== "" && wanted.has(id)), head: refs.head, upstream: refs.target })
     if (waiting === null) return { unknown: true }
-    if (!waiting.some(({ at }) => overdue(at))) return null
+    if (!waiting.some(({ at }) => shown(at))) return null
   }
   const oldest = waiting[0]
-  if (oldest && overdue(oldest.at)) return { saved_at: new Date(oldest.at).toISOString(), age_minutes: Math.floor((now - oldest.at) / 60_000) }
+  if (oldest && shown(oldest.at)) return { saved_at: new Date(oldest.at).toISOString(), age_minutes: Math.max(0, Math.floor((now - oldest.at) / 60_000)) }
   if (compared && (record.head === refs.head || !overdue(record.read_at))) return null
   const dates = yield ["log", "--no-merges", "--format=%at", refs.head, "--not", refs.target, ...(compared ? [record.head] : []), "--"]
   return dates === null || dates.split("\n").some((date) => date !== "" && overdue(Number(date) * 1000)) ? { unknown: true } : null

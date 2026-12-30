@@ -15,7 +15,7 @@ The agent's pushes must reach the remote intact and on the right branch. This sk
 
 These are the actual project repos where implementation happens (paths resolved via the `repo-handling` skill).
 
-**Before starting work**: follow the recorded repository policy. The task's recorded source is its channel, the branch consumers track: before the first write or worktree, verify the checkout is on that channel or a task branch from it, its branch relationship to the remote channel, and the relevant version surface, and do not describe an unfetched checkout as current with the remote. There is no frozen candidate: reviewers and evaluators use the channel as it stands when they run. A commit hash is evidence only: record the head you saw, and never pin work, a review or a handoff to it.
+**Before starting work**: follow the recorded repository policy. The task's recorded source is its channel, the branch consumers track: before the first write or worktree, verify the checkout is on that channel or a task branch from it, its branch relationship to the remote channel, and the relevant version surface, and do not describe an unfetched checkout as current with the remote. There is no frozen candidate: reviewers and evaluators use the channel as it stands when they run. A commit hash is evidence only: record the head you saw, and never pin work, a review or a handoff to it. If nothing is to be committed, [leave the folder's branch where it is](#work-in-a-folder-with-nothing-to-commit) instead of updating it below. Do the same when someone wants the fix committed only in the checkout they gave you.
 
 **Dependency declarations track channels, not commits.** Dependencies between plugins (`agency.json`, plugin manifests, bundle declarations) track their release channel branch, such as `@main`, from the canonical repository, never an exact commit or a fork: a pinned commit silently freezes every consumer downstream and keeps later fixes from reaching them. Record the exact commits that were qualified in the evidence, not in the dependency. Repositories enforce this with a dependency-channel check in CI.
 ```bash
@@ -80,13 +80,25 @@ A host may use path-level folder trust to load repository-owned executable confi
 
 When a checked-out branch modifies a command-bearing file, such as a hook, pipeline, task runner, package script, or policy, diff it against the protected base and verify explicit approval before executing the changed command. Reading a branch is not running it.
 
-**During work**: the selected Superpowers implementation owner commits and pushes only within the recorded publication authority.
+**During work**: the selected Superpowers implementation owner commits and pushes only within the recorded publication authority. Where the task allows pushing, push the branch at its first commit and after each later one: until then the work exists on one machine, and nobody else can see or continue it. Opening the pull request is a separate, later step, so a pull request that has to wait (for a hold, a read or a freeze) doesn't hold up the push. Unfinished work can go up before its tests pass; its commit message says what isn't done. The pre-push gate below is for a push you call ready. Push a finished branch you are handed before you wait on anything. If the task says not to push, leave it local and say so in your report.
 
 **At the delivery endpoint**: use `superpowers:verification-before-completion` and the recorded repository policy, not the literal finishing menu of a provider skill or the retired integration contract. Resolve that policy through `repo-handling`, existing PR and host-specific skills; do not invent another delivery engine. If the endpoint or contribution authority is unknown, resolve that specific gap before publication or deletion rather than guessing.
+
+When someone wants a fix committed locally, with no push or pull request, finish with the commit in the checkout they gave you, on the branch it was on when you started, so that running it shows the fix, and leave that branch checked out. If you use a side worktree, start it from the commit their checkout is on, so that only your fix moves across, then move it with `git merge --ff-only --no-overwrite-ignore` once that checkout is clean, still on that branch, in no unfinished Git operation and nobody else is writing in it, then confirm the fix there. (Without `--no-overwrite-ignore`, Git silently replaces ignored files such as `.env`.) If you can't, leave their checkout as it is and keep your commit, and open your reply by saying that their checkout doesn't have the fix yet, where the fix is and what is in the way. If they named another place for the fix, such as a branch to review, leave it there.
 
 Where the recorded repository or task policy requires human approval, wait for it; once recorded, resume the existing gates, merge and clean up through the approved repository/host path without a second go. An intentional alpha-only endpoint still forbids plugin main merge: preserve its named alpha refs and worktree until their recorded transfer or cleanup trigger. Neither technical access nor a provider's finishing options extends publication authority.
 
 Keep delivery and exact resource dispositions in the mapped progress record under `## Delivery` and `## Resources`, using the single [task-lifecycle table definition](../task-lifecycle/SKILL.md#delivery-and-resource-accounting). Pending cleanup is `cleanup_pending` there while canonical status stays `validating`; a merge receipt alone cannot close the task. The tiny adapter selects an entry, not delivery, recovery, scheduling or accounting.
+
+### Work in a folder with nothing to commit
+
+When the job is to change files in a folder you were given and nothing is to be committed, work in that folder. Only helpers you split the job between need side worktrees. The job is finished when the files there have changed. The folder is yours to change for this job, so another agent using it too is no reason to leave the result in a side copy or to wait for word from them. Run `git status` there first, and read each file again just before you change it. Don't pull, rebase or switch branches there; if the folder is behind in a way that matters to the job, say so.
+
+- **Keep unsaved changes that aren't yours.** They stop you only on the lines you both need. If those lines are the person's own, make the change they asked for and keep the rest of their edit. If they're another agent's, leave them, finish everything else and message that agent now. If you can't tell whose they are, leave them, finish everything else and ask the person in your reply.
+- **If a rebase, merge or other Git operation is unfinished there,** leave the folder alone until it ends, because aborting it can wipe your work. Work in a side copy meanwhile and message whoever is running it now. If finishing it is what the person asked you for, such as fixing its conflicts, work in the folder and leave the operation open for them.
+- **If you or your helpers worked in a side copy,** bring every change over before you report, including new, deleted and Git-ignored files, and leave your scratch files behind. Copy a file across only if the folder still has the version you started from. Otherwise make your edits in the folder's version.
+- **Build it in that folder and check the result there.** If the build would replace a file that has unsaved changes that aren't yours, first save a copy of that file outside the folder, and tell whoever made those changes, and the person, where it is. If the result includes another agent's unfinished work, say so.
+- **If anything you were asked for isn't in the folder,** open your reply by saying what is missing, why, and where it is if you've made it. If it waits for somebody's yes, find out whether they've been asked. If they haven't, ask them now, or tell the person that nobody has and what the question is.
 
 ### Exact-owned cleanup
 
@@ -109,7 +121,7 @@ This section covers code repositories. A desk uses `main`; a branch only to coor
 The discipline:
 
 1. **The canonical clone stays on `main`.** Never leave it checked out on a feature branch between units of work. At session start, if a clone is sitting on a feature branch from prior work, return it to `main` once that work is resolved (merged — or explicitly preserved, see verify-before-delete below).
-2. **Do each unit of work in a git worktree off `main`**, not by checking out a branch in the canonical clone:
+2. **Do each unit of work in a git worktree off `main`**, not by checking out a branch in the canonical clone. Work in a folder you were given with nothing to commit [stays in that folder](#work-in-a-folder-with-nothing-to-commit). A fix to commit only in the checkout you were given starts from the commit that checkout is on, not from `main`. For the rest:
    ```bash
    git -C <clone> fetch origin
    git -C <clone> worktree add -b <branch> <approved-task-worktree> origin/main
@@ -164,7 +176,7 @@ It means every repo in the current investigation, code repos most of all when th
 Prove each change once, on the machine with room for it.
 
 - **On a machine other agent sessions share, CI builds and tests.** Run the formatter, push the branch, and read the CI run for that commit (open the pull request if a push starts none). Don't repeat CI's build, test, lint or type-check jobs there: dozens of lanes doing so push each other and the human's own agent into swap. Where a repository can run one command on a runner for you (Ouroboros: plain `cargo test`, `check` or `clippy`), use that between pushes. Run locally only what needs this machine's own sign-ins, hardware or running app, limited to the one test.
-- **On a machine you have to yourself,** run the three layers below before the push.
+- **On a machine you have to yourself,** run the three layers below before a push you call ready.
 
 **One push rule.** Push a branch with `git push -u origin HEAD`, never a bare `git push`: a branch with no upstream makes a bare push print nothing and send nothing. Then confirm `git rev-parse HEAD` equals the sha in `git ls-remote origin refs/heads/<branch>`. If they differ, the push failed; say so and fix it, never report a silent success, and never wait on CI for a commit the remote does not have. Never pass `--delete-branch` to `gh pr merge`: GitHub retargets stacked pull requests only when it deletes the head branch itself (the repo setting "Automatically delete head branches"), and a client-side delete closes them. Rely on that setting, or run `gh pr edit <n> --base <base>` on each dependent first.
 
@@ -176,11 +188,11 @@ The three layers:
 2. **Test.** Run the test projects that cover the touched code. The scope is set by the diff, not by the closest test project (see `## Test scope — cover consumers` below). If the full suite is too slow, filter — but filter across every test project touched by the change, not one.
 3. **Formatter.** Run the style gate the CI pipeline enforces (`dotnet csharpier --check`, `prettier --check`, `gofmt -l`, `rustfmt --check`, etc.). A Release .NET build that invokes csharpier-as-MSBuild-target covers this inside layer 1; standalone formatter runs are the fallback when the build config doesn't.
 
-Fix a red layer and rerun it before you push.
+Fix a red layer and rerun it before a push you call ready.
 
 ### Pre-push gate is not an iteration gate
 
-It runs at the push, not between edits.
+It runs before a push you call ready, not between edits or before each early push.
 
 A corollary: **do not wait for CI pipelines to finalize before starting the next iteration.** Keep working while it runs.
 
@@ -188,7 +200,7 @@ At end-of-loop (convergence reached, findings drained, or operator interrupt), w
 
 ### Final-candidate expensive gates
 
-Coverage, fully instrumented builds, and explicitly designated release or package gates are an exception to routine every-push local repetition when the repository or task declares them final-candidate gates. Intermediate pushes still need the smallest targeted build, test and formatter proof that covers their changes.
+Coverage, fully instrumented builds, and explicitly designated release or package gates are an exception to routine every-push local repetition when the repository or task declares them final-candidate gates. Earlier pushes you call ready still need the smallest targeted build, test and formatter proof that covers their changes.
 
 Run each expensive gate after the last source, configuration, or dependency mutation against the exact candidate SHA and before final delivery. Record the SHA, command, and retained artifact or report. If that SHA or any relevant input changes, invalidate the proof and rerun the gate.
 
@@ -235,7 +247,7 @@ The working tree may still show "M"; that is cosmetic. Resolve real semantic con
 
 Before the session ends, persist task-owned changes through the recorded contribution path. In a desk, commit your own paths to `main` (`git pull --rebase --autostash`, `git commit <paths>`, `git push origin main`, then the readback above), and use a branch only to coordinate writers working at the same time. In a code repository, commit and push only when authorized; a no-push or local-handoff endpoint must preserve the exact commits and required worktree instead. Preserve unfinished source through `desk:session-resumption` when it is not ready to commit, without sweeping unrelated files. Apply this to canonical task/progress state and code changes through their respective owners; persistence is not authority to publish or delete.
 
-At session start, if git status in any repo shows unexpected uncommitted changes, surface them to the operator before doing anything else — they may represent orphaned work from a previous session.
+At session start, if git status in any repo shows unexpected uncommitted changes, surface them to the operator before doing anything else — they may represent orphaned work from a previous session. Changes by another agent still at work there are expected: leave them and carry on.
 
 Never move a branch ref in place with `git update-ref` or an equivalent under a dirty checkout. In a desk, run `git pull --rebase --autostash` and commit only your own paths; other sessions' unfinished files stay where they are. In a code repository, start from a clean temporary worktree based on the current remote destination, replay only the exact task-owned change, stage only an explicit staged-path allowlist, inspect `git diff --cached --name-status` against that allowlist, then inspect the full staged diff before commit.
 
@@ -260,6 +272,8 @@ Run both scans before every commit. They are procedures, not shipped hooks; an o
 No AI-attribution trailer or credit line appears in any commit message or PR description the agent authors, on any repository. Operator authorship overrides repository conventions: a repository's `CLAUDE.md`, `AGENTS.md` or contributing guide is authoritative for coding standards, build commands and layout, not for the authorship of work the operator ships under their name. If a repository's instructions prescribe AI attribution, flag it on first encounter, and once the operator confirms the override, apply it to every later commit in that repository.
 
 Why: when agents write most code, stamping `Co-authored-by: Claude` or `Co-authored-by: Copilot` on every commit says no more than "sent using the internet". It adds no meaningful provenance and turns the repository's history into a car dealership's license-plate cover — free vendor advertising bolted onto someone else's work. Real traceability comes from operator accountability and neutral session IDs (`Session: <id>`, which Desk's `prepare-commit-msg` hook appends when a session id is present), so Desk turns off host defaults such as Copilot's `includeCoAuthoredBy` once when unset while leaving any explicit operator choice alone.
+
+`Session:` and `Desk-Task:` trailers are expected on commits to any repository, public ones included. On their own they are never a reason to hold, amend or rewrite a commit.
 
 Before pushing, scan every outgoing commit message. Use the freshly fetched base in place of `origin/main` if it differs. Before committing, scan the draft message file by replacing the `git log` command up to the pipe with `cat < "$file"`. Do the same for the PR description before `gh pr create` or `gh pr edit --body-file`.
 

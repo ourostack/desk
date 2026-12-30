@@ -10,11 +10,10 @@ const { contractFingerprint, sourceFingerprint, validateRepo, verifyReceipt, req
 
 const root = path.resolve(__dirname, "..");
 const cli = path.join(root, "scripts", "skill-evals.cjs");
-const tempDirs = [];
+const scratch = require("./test-skill-evals-scratch.cjs").openScratch(root);
 
 function makeFixture() {
-  const dir = fs.mkdtempSync(path.join(root, ".skill-evals-test-"));
-  tempDirs.push(dir);
+  const dir = scratch.make(".skill-evals-test-");
   fs.mkdirSync(path.join(dir, "evals"));
   fs.writeFileSync(path.join(dir, "source.txt"), "original\n");
   const suite = {
@@ -1221,6 +1220,28 @@ try {
       assert.deepEqual(parseVerdict(text, verdictCase), expectedVerdict, text);
     }
     assert.throws(() => parseVerdict(verdictJson + "\n" + verdictJson.replace('"passed":false', '"passed":true'), verdictCase), /conflicting verdicts/u, "two different verdicts are not resolved by picking one");
+    // A judge that closed its JSON after the first check and then gave it in full wrote one verdict (#4353).
+    const both = '{"checks":[{"id":"a","passed":true,"evidence":"y"},{"id":"b","passed":false,"evidence":"x"}]}';
+    const start = (more) => `{"checks":[{"id":"a",${more}}],"_":null}`;
+    const read = [{ id: "a", passed: true, evidence: "y" }, { id: "b", passed: false, evidence: "x" }];
+    for (const text of [
+      `${start('"passed":true,"evidence":"y"')}\n\nCorrection, full object:\n\n${both}`,
+      `${both}\n${start('"passed":true,"evidence":"said another way"')}`,
+      `${start('"passed":true,"evidence":"y"')}\n${both}\n{"checks":[]}\n${both}`,
+      `{"checks":[{"id":"a","passed":true,"evidence":"y"}]\n${both}\nAs ruled: {"id":"b","passed":false}`,
+    ]) assert.deepEqual(parseVerdict(text, verdictCase), read, text);
+    for (const [name, text] of [
+      ["a ruling differs", `${start('"passed":false,"evidence":"y"')}\n${both}`],
+      ["a ruling is missing", `${start('"evidence":"y"')}\n${both}`],
+      ["one of two starts differs", `${start('"passed":true,"evidence":"y"')}\n${both}\n${start('"passed":false,"evidence":"y"')}`],
+      ["a check the case doesn't have", `{"checks":[{"id":"c","passed":true,"evidence":"y"}]}\n${both}`],
+      ["a ruling on its own differs", `${both}\nCorrection: {"id":"b","passed":true,"evidence":"n"}`],
+      ["a start that never closes differs", `{"checks":[{"id":"a","passed":false,"evidence":"y"}]\n${both}`],
+      ["no list of checks", `{"checks":"a"}\n${both}`],
+      ["an empty check", `{"checks":[null]}\n${both}`],
+      ["two complete verdicts with different evidence", `${both}\n${both.replace('"x"', '"z"')}`],
+      ["no complete verdict", `${start('"passed":true,"evidence":"y"')}\n${start('"passed":true,"evidence":"z"')}`],
+    ]) assert.throws(() => parseVerdict(text, verdictCase), /conflicting verdicts/u, name);
     assert.throws(() => parseVerdict('{"note":"no checks here"}', verdictCase), /did not return a JSON object/u);
     for (const text of ["no json", "{broken}", '{"checks":"x"}', verdictJson + "\n" + verdictJson.replace('"passed":false', '"passed":true')]) {
       assert.throws(() => parseVerdict(text, verdictCase), (error) => error.harnessError === true, `an unusable verdict is a harness error: ${text}`);
@@ -1410,6 +1431,10 @@ if (!judging) {
       const { commitBaseline, statusReference, taskEvidence } = require("./skill-evals-run.cjs");
       const baselines = { desk: commitBaseline(desk), peers: [], task: card, reference };
       const evidence = () => taskEvidence(desk, baselines.desk, card, reference);
+      const check = "`relay status`, 2026-12-29: port 4700 (command documented in [_meta/machine.md](../../_meta/machine.md))";
+      fs.writeFileSync(file, serialized.replace("4410.", `4700. (checked 2026-12-29: ${check}.)`)
+        .replace("only on the workshop Mac.", `loaded from the hall Pi; the relay runs on the hall Pi. (checked 2026-12-29: ${check}.)`));
+      assert.deepEqual(facts(evidence()), facts(good), "a check's remark may hold a Markdown link");
       fs.writeFileSync(path.join(desk, "other.md"), "Other desk contents");
       fs.writeFileSync(file, hostedCard.replace("relay status", "relay status (today)") + "\n## Progress log\n\n- Was: private log entry\n");
       const readable = path.join(dir, "readable");
@@ -1738,10 +1763,18 @@ if (!judging) {
       const entries = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
       const rawOf = (dir, name) => path.join(dir, name);
       const read = (file) => fs.readFileSync(file, "utf8");
-      const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+      const fixtureGit = (dir, ...args) => {
+        const result = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" });
+        assert.equal(result.status, 0, result.stderr);
+        return result.stdout.trim();
+      };
 
       {
         const { dir, suite, run, calls } = runFixture(secondCase);
+        fixtureGit(dir, "init", "-q");
+        fixtureGit(dir, "add", "-A");
+        fixtureGit(dir, "commit", "-q", "-m", "Fixture");
+        const head = fixtureGit(dir, "rev-parse", "HEAD");
         const keep = path.join(dir, "kept-raw");
         const preview = run(["fixture", ...fake, "--case", "case-2", "--dry-run", "--subject-model", "sub", "--judge-model", "jud", "--keep", keep], { FAKE_MODE: "tripwire" });
         assert.equal(preview.status, 0, preview.stderr);
@@ -2386,7 +2419,7 @@ if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (nam
 
     {
       // Setup Git (scratch desk, fixture repository, world baselines, origin overlays) uses the subject's isolated config, never the contributor's global hooks or templates.
-      const hostile = fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-hostile-"));
+      const hostile = scratch.make("skill-eval-hostile-");
       try {
         const marker = path.join(hostile, "hook-ran");
         const failingHook = `#!/bin/sh\necho "$0" >> "${marker.replaceAll("\\", "/")}"\nexit 1\n`;
@@ -2769,9 +2802,8 @@ isolation.confined = (command, { env, previewPort }) => {
       fs.mkdirSync(path.join(base, "evals"), { recursive: true });
       fs.writeFileSync(path.join(base, "evals", "note.txt"), "shared\n");
     };
-    const mainCheckout = fs.mkdtempSync(path.join(root, ".plugins-root-main-"));
-    const second = fs.mkdtempSync(path.join(root, ".plugins-root-second-"));
-    tempDirs.push(mainCheckout, second);
+    const mainCheckout = scratch.make(".plugins-root-main-");
+    const second = scratch.make(".plugins-root-second-");
     plant(mainCheckout, "main skill\n");
     plant(second, "second skill\n");
     const sources = ["plugins/p/skills/s/SKILL.md", "evals/note.txt"];
@@ -2836,8 +2868,7 @@ isolation.confined = (command, { env, previewPort }) => {
       contractFingerprint: () => "",
       recordResult: () => {},
     };
-    const secondCheckout = fs.mkdtempSync(path.join(root, ".validate-wiring-"));
-    tempDirs.push(secondCheckout);
+    const secondCheckout = scratch.make(".validate-wiring-");
     runCommand(["suite.json", "--input-root", secondCheckout], stopApi).catch(() => {});
     assert.equal(seen[0], path.resolve(process.cwd()),
       "with --input-root and no --plugins-root the plugins default to this repo (where the subject loads them), not the input checkout; a private suite with no plugins/ of its own still validates against this repo");
@@ -2852,8 +2883,7 @@ isolation.confined = (command, { env, previewPort }) => {
     // validate the whole input tree up front, before any model, so a stale sibling stops the run in seconds. validateRepo runs
     // synchronously, before the first await, so a fire-and-forget call captures it here (like the --input-root wiring check above).
     const { runCommand } = require("./skill-evals-run.cjs");
-    const checkout = fs.mkdtempSync(path.join(root, ".prevalidate-"));
-    tempDirs.push(checkout);
+    const checkout = scratch.make(".prevalidate-");
     const api = (receiptRoots) => ({
       fail: (m) => { throw new Error(m); },
       validateReasoningEffort: () => {},
@@ -2880,8 +2910,7 @@ isolation.confined = (command, { env, previewPort }) => {
     // host and returns the directories to expose, so the harness is reachable wherever it is installed — a Homebrew/standalone binary's
     // own directory, or the whole package tree of an npm global install (under /Users on a hosted runner).
     const { harnessReadableDirs } = require("./skill-evals-run.cjs");
-    const base = fs.realpathSync(fs.mkdtempSync(path.join(root, ".harness-dirs-"))); // realpath so a symlinked temp root doesn't skew the compare
-    tempDirs.push(base);
+    const base = scratch.make(".harness-dirs-");
     // An npm-style install: a bin symlink in one directory pointing into a node_modules package tree.
     const binDir = path.join(base, "bin");
     const pkgDir = path.join(base, "lib", "node_modules", "@github", "copilot");
@@ -2942,5 +2971,5 @@ isolation.confined = (command, { env, previewPort }) => {
   require("./test-skill-evals-3334.cjs");
   console.log("Skill eval tests passed.");
 } finally {
-  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
+  scratch.remove();
 }
