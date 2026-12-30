@@ -138,7 +138,7 @@ for (const [how, stage] of [
   assert.equal(git(desk, ["show", ":changed.md"]), "changed.md one\n")
 })
 
-test("#4384: an edit staged after Desk compared the files, and before it took the lock, stays staged", async () => {
+test("#4384: an edit staged after Desk compared the files, and before it took the lock, is kept", async () => {
   const { desk } = await behind()
   // An interrupted update wrote this file already.
   await write(desk, "changed.md", "changed.md two\n")
@@ -154,9 +154,24 @@ test("#4384: an edit staged after Desk compared the files, and before it took th
   }
   const first = catchUpBehind({ root: desk, spawnGit })
   assert.ok(staged)
-  assert.deepEqual(first, { state: "behind", reason: "local_changes", paths: ["changed.md"] })
-  assert.equal(git(desk, ["show", ":changed.md"]), "staged only\n")
-  assert.equal(git(desk, ["rev-list", "--count", "HEAD..origin/main"]).trim(), "1")
+  // Same as for one staged before the comparison (#3731): the file already holds the update, so the staged version moves to a ref.
+  assert.deepEqual(first, { state: "caught_up" })
+  const [kept] = git(desk, ["for-each-ref", "--format=%(refname)", "refs/desk/abandoned-index/"]).split("\n")
+  assert.equal(git(desk, ["show", `${kept}:changed.md`]), "staged only\n")
+  assert.equal(await read(desk, "changed.md"), "changed.md two\n")
+  assert.deepEqual(status(desk), [])
+})
+
+test("#4384: a file upstream has since put back doesn't stay at the version in between", { skip: noChangeTimes }, async () => {
+  const { desk, elsewhere } = await lostIndex()
+  const old = new Date(Date.now() - 60_000)
+  await fs.utimes(path.join(desk, ".git", "index"), old, old)
+  await commit(elsewhere, "changed.md", "changed.md one\n", "put changed.md back")
+  publish(elsewhere)
+  git(desk, ["fetch", "-q"])
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(await read(desk, "changed.md"), "changed.md one\n")
+  assert.deepEqual(status(desk), [])
 })
 
 test("#4384: a timeout and an index Desk can't verify name the desk too, and keep the first time it was blocked", async () => {

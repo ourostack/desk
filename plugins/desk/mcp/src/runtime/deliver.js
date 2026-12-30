@@ -3612,7 +3612,9 @@ function checkoutMove(git, upstream, head, target) {
   clearDeadLock(git, index)
   const unfinished = unfinishedMove(git, index, upstream, head, target)
   if (unfinished === UNVERIFIED_MOVE) return { state: "behind", reason: "moved" }
-  if (!unfinished && upstream.merge === `refs/heads/${upstream.branch}`) finishLostIndex({ git, index, branch: upstream.branch, head })
+  // Looking costs a Git process, so an update that nothing holds up looks only when the index is plainly older than the last move.
+  if (!unfinished && upstream.merge === `refs/heads/${upstream.branch}` && (head === target || olderThanLastMove(index)))
+    finishLostIndex({ git, index, branch: upstream.branch, head })
   return { index, unfinished }
 }
 
@@ -3855,6 +3857,17 @@ function leftByLostIndex(git, top, head, branch) {
   return [...found.values()]
 }
 
+// Desk installs a move's index just before it moves the branch. HEAD's log is read as a file, so this starts no process.
+function olderThanLastMove(index) {
+  try {
+    const log = readFileSync(path.join(path.dirname(index), "logs", "HEAD"), "utf8")
+    const at = / (\d+) [+-]\d{4}$/u.exec(log.slice(0, Math.max(0, log.lastIndexOf(`\t${CAUGHT_UP}\n`))).slice(-40))?.[1]
+    return Number(at) * 1000 - onDisk(index)?.mtimeMs > 5_000
+  } catch {
+    return false
+  }
+}
+
 // The files such a move added and never wrote. A missing file can also be one somebody deleted afterwards, so this needs a sign of
 // which it was: nothing has come or gone in its folder since before the move, or the move stopped before it got that far. Git makes a
 // move's deletions first and then writes its files in path order.
@@ -3874,16 +3887,17 @@ function neverWritten(top, left, untouched) {
 // Installs what that lost index held. The one it replaces is kept under refs/desk/abandoned-index/ first. A file somebody has edited
 // since keeps its edit and loses only the staging. One that nobody has touched since before the move, and still holds what the move
 // replaced, gets the version the branch has, and so does one the move never wrote. Whatever goes wrong, everything stays as it was and the update names what holds it up.
+// True when it installed that index.
 function finishLostIndex({ git, index, branch, head }) {
   const here = () => git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() === branch && git(["rev-parse", "HEAD"]).stdout.trim() === head
   const top = git(["rev-parse", "--show-toplevel"]).stdout.trimEnd()
-  if (!here() || !path.isAbsolute(top) || !leftByLostIndex(git, top, head, branch).length) return
-  if (lockIndex(index, `moving this checkout to ${head}`, `Branch: ${branch}\n`) !== "locked") return
+  if (!path.isAbsolute(top) || !leftByLostIndex(git, top, head, branch).length || !here()) return false
+  if (lockIndex(index, `moving this checkout to ${head}`, `Branch: ${branch}\n`) !== "locked") return false
   const prepared = `${index}.desk-${process.pid}`
   const run = (args, timeout, env, input, bytes) => git(args, timeout, { ...env, GIT_INDEX_FILE: prepared }, input, bytes)
   try {
     copyIndex(index, prepared)
-    if (!here()) return
+    if (!here()) return false
     const left = leftByLostIndex(run, top, head, branch)
     const still = left.filter(({ file, at, old }) => {
       const stat = old.mode === "0" ? null : onDisk(path.join(top, file))
@@ -3892,17 +3906,21 @@ function finishLostIndex({ git, index, branch, head }) {
     const untouched = finishedPaths(git, top, still.map(({ file }) => file), new Map(still.map(({ file, old }) => [file, old])))
     for (const { file } of untouched ? neverWritten(top, left, new Set(untouched)) : []) untouched.add(file)
     const matches = left.filter(({ file }) => !untouched?.has(file)).map(({ file, head: entry }) => ({ file, ...entry }))
-    if (!left.length || !untouched || !(matches.length ? stageMatchingFiles(run, head, matches) : keepIndex(run, head))) return
+    if (!left.length || !untouched || !(matches.length ? stageMatchingFiles(run, head, matches) : keepIndex(run, head))) return false
     if (untouched.size) {
       const topGit = (args, ...rest) => git(["-C", top, ...args], ...rest)
       const overrides = left.filter(({ file }) => untouched.has(file)).map(({ file, old }) => ({ path: file, entry: old.mode === "0" ? null : old }))
       const before = buildTreeWithOverrides({ topGit, gitDir: path.dirname(index), baseCommit: head, overrides })
-      if (!before.ok) return
+      if (!before.ok) return false
       const wrote = run(["read-tree", "-m", "-u", before.tree, head], CHECKOUT_TIMEOUT_MS, { GIT_LFS_SKIP_SMUDGE: "0" })
-      if (wrote.status !== 0 || wrote.error || wrote.signal) return
+      if (wrote.status !== 0 || wrote.error || wrote.signal) return false
     }
     renameWithRetry(prepared, index)
-  } catch { /* The next sync tries again. */ } finally {
+    return true
+  } catch {
+    // The next sync tries again.
+    return false
+  } finally {
     try { removeScratchIndex(prepared) }
     finally { removeWithRetry(`${index}.lock`, { force: true }) }
   }
@@ -3959,7 +3977,7 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
   if (taken !== "locked") return obstacles ? refusedCheckout(obstacles) : { refusal: { stderr: "" } }
   const lock = `${index}.lock`
   const prepared = `${index}.desk-${process.pid}`
-  const run = (args, timeout, env, input) => git(args, timeout, { ...env, GIT_INDEX_FILE: prepared }, input)
+  const run = (args, timeout, env, input, bytes) => git(args, timeout, { ...env, GIT_INDEX_FILE: prepared }, input, bytes)
   let published = false
   let keep = false
   const publish = () => {
@@ -4223,6 +4241,7 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
   }
   // Git's index may hold stale file stamps, and refreshing them stats every file; do it only when the move is refused for them.
   let first = attempt(null)
+  if (first.refusal && !earlier.length && !existsSync(unfinishedFile(index)) && finishLostIndex({ git, index, branch: upstream.branch, head })) first = attempt(null)
   if (first.refusal && /not uptodate/u.test(first.refusal.stderr)) {
     git(["update-index", "-q", "--refresh"])
     if (!stillAtHead()) return changed

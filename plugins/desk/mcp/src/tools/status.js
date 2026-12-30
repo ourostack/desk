@@ -49,10 +49,8 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     : {}
   const sloBreaches = recorded?.publication_slo_breaches > 0 ? { publication_slo_breaches: recorded.publication_slo_breaches } : {}
   const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
-  // A file settled since the last sync is not in the way any more, so only the ones that still are get named.
-  const stuckOn = recorded?.checkout?.reason === "local_changes" && recorded.checkout.paths?.length > 0
-    ? await stillHeldBackAsync({ root: deskRoot, checkout: recorded.checkout, signal })
-    : recorded?.checkout
+  // Only the files still in the way get named. Once none is, the record stands until the next sync moves the checkout.
+  const stuckOn = await stillHeldBackAsync({ root: deskRoot, checkout: recorded?.checkout, signal }) ?? recorded?.checkout
   const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded: { ...recorded, checkout: stuckOn }, counts })
   const stale = checkoutWarning ? { checkout: stuckOn, checkout_warning: checkoutWarning } : {}
   const oldCopies = recentOldCopies(recorded?.old_copies)
@@ -77,8 +75,6 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       ...(blocking.length > 0 ? { blocking } : {}),
       ...(recorded.partial_delivery === true ? { partial_delivery: true } : {}),
       unpushed: !delivery || countMatches(recorded.blocked_count_source) ? recorded.unpushed ?? null : null,
-      ahead: counts?.ahead ?? null,
-      behind: counts?.behind ?? null,
       ...(recorded.reason === "replay_failed" ? {
         ...(recorded.replay_safe_error === recorded.error && typeof recorded.error === "string" && recorded.error.trim() !== ""
           ? { error: scrubPublicGitText(recorded.error) }
@@ -96,6 +92,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       // Named from the first sync, not after the hour a stale checkout waits: settling only the block would leave it stuck.
       ...(alsoHeldBackWords(stuckOn) ? { checkout: stuckOn } : {}),
       ...stale,
+      ...(checkoutWarning || alsoHeldBackWords(stuckOn) ? { ahead: counts?.ahead ?? null, behind: counts?.behind ?? null } : {}),
       ...lastPull,
       ...oldest,
     }
