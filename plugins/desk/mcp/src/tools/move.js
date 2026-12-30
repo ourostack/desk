@@ -32,7 +32,7 @@ import {
 } from "../util/fm.js"
 import { deskRelativePath, resolveWriteTarget, personPrefix } from "../util/paths.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
-import { isGitRepository, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges } from "../util/git-stage.js"
+import { isGitRepository, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges, repositoryPrefix } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { git, same } from "../util/cas-commit.js"
 import { commitFailure, withNext } from "../util/route-around.js"
@@ -319,6 +319,46 @@ async function folderLinkWouldChange(moved, link, destination) {
     realSrcDir: path.join(await fs.realpath(path.dirname(moved)), path.basename(moved)), realArchiveDir: await prospectiveArchiveDir(destination) }))
 }
 
+function inside(root, file) {
+  const rel = path.relative(root, file)
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+}
+
+// Git stages a link itself, not the card it leads to. Only a clean, tracked
+// target can be included without taking somebody else's work into this move.
+async function linkedCardForMove({ file, root, tool, moved, destination, spawnGit }) {
+  if (!isGitRepository(root, spawnGit) || !(await fs.lstat(file)).isSymbolicLink()) return null
+  const target = await fs.realpath(file)
+  const realRoot = await fs.realpath(root)
+  const rel = relPath(realRoot, target)
+  const run = (args) => spawnGit("git", ["-C", realRoot, "--literal-pathspecs", ...args, "--", rel],
+    { encoding: "utf8", windowsHide: true, timeout: 30_000 })
+  const tracked = inside(realRoot, target) && !/[*?[\]\\]|^:/u.test(rel) ? run(["ls-files", "--error-unmatch"]) : null
+  const status = tracked?.status === 0 ? run(["status", "--porcelain=v1", "--untracked-files=all"]) : null
+  const entries = status?.status === 0 && status.stdout === "" ? indexEntries(realRoot, [rel], spawnGit) : null
+  const text = await readCardTextForUpdate(file)
+  const hash = spawnGit("git", ["-C", realRoot, "hash-object", `--path=${rel}`, "--stdin"],
+    { input: text, encoding: "utf8", windowsHide: true, timeout: 30_000 })
+  if (entries?.length !== 1 || entries[0].stage !== "0" || hash.status !== 0 || entries[0].sha !== hash.stdout.trim()) {
+    const action = tool === "task_update" ? "moved" : "renamed"
+    throw Object.assign(new Error(`${tool}: Commit or finish work on the linked card, or replace its link with a real file, then try again. Git could not safely include the linked target: it must be a clean tracked file in this desk's repository with a usable path. Nothing was ${action}`), { code: "move_linked_card_not_clean_or_tracked" })
+  }
+  const realMoved = await fs.realpath(moved)
+  const after = inside(realMoved, target) ? path.join(await prospectiveArchiveDir(destination), path.relative(realMoved, target)) : target
+  return { target: after, file: path.join(root, path.relative(realRoot, after)), text }
+}
+
+async function patchLinkedCard(file, linked, fields, tool) {
+  if (linked === null) return patchMarkdownFrontmatter(file, fields)
+  const fail = () => Object.assign(new Error(`${tool}: The move happened but was not committed: the linked card changed during the move. Leave the files as they are and inspect Git status before saving.`), { code: "move_linked_card_changed" })
+  if (await fs.realpath(file) !== linked.target || await readCardTextForUpdate(file) !== linked.text) throw fail()
+  const parsed = parseMarkdownText(linked.text, file)
+  const expected = patchFrontmatterFields(linked.text, fields) ?? serializeMarkdown({ ...parsed.data, ...fields }, parsed.content)
+  await patchMarkdownFrontmatter(file, fields)
+  if (await readCardTextForUpdate(file) !== expected) throw fail()
+  linked.text = expected
+}
+
 // ── Git plumbing ─────────────────────────────────────────────────────────
 //
 // `spawnGit` is an injectable seam over `node:child_process`'s `spawnSync`,
@@ -415,21 +455,35 @@ function stageWrites({ root, files, spawnGit }) {
  * `track.md` tables). A non-Git desk has no publication result. A failure
  * carries `commit`; only a successful Git write reports `published`.
  */
-function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot, unarchive, cardBase }) {
+function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot, unarchive, cardBase, linkedCards = [] }) {
   if (!isGitRepository(root, spawnGit)) return {}
   const folders = movedDirs.map((p) => relPath(root, p))
   const relPaths = [...new Set([...folders, ...writtenFiles.map((p) => relPath(root, p))])]
-  // A checkout on another branch (a worktree) publishes to the remote's default branch, as every other card write does; a commit on the worktree's own branch is never published (#1843).
   const target = defaultBranchForPublication(root, spawnGit)
+  const entries = target === null || linkedCards.length > 0 ? indexEntries(root, relPaths, spawnGit) : null
+  if (linkedCards.length > 0) {
+    const prefix = repositoryPrefix(root, spawnGit)
+    for (const linked of linkedCards) {
+      const rel = relPath(root, linked.file)
+      const hash = spawnGit("git", ["-C", root, "hash-object", `--path=${rel}`, "--stdin"],
+        { input: linked.text, encoding: "utf8", windowsHide: true, timeout: 30_000 })
+      const entry = entries?.find((item) => item.path === rel)
+      if (prefix === null || hash.status !== 0 || !entry || entry.stage !== "0" || entry.sha !== hash.stdout.trim()) {
+        return { commit: { status: "failed", reason: "The linked card changed while the move was being saved. Nothing was committed; inspect Git status and preserve the other work before saving." } }
+      }
+    }
+  }
+  // A checkout on another branch (a worktree) publishes to the remote's default branch, as every other card write does; a commit on the worktree's own branch is never published (#1843).
   if (target !== null) {
+    const prefix = linkedCards.length > 0 ? repositoryPrefix(root, spawnGit) : null
+    const expectedEntries = prefix === null || entries === null ? undefined : entries.map((entry) => `${entry.mode} ${entry.sha}\t${prefix}${entry.path}`).sort()
     const published = publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit,
-      requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase })
+      requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase, expectedEntries })
     if (!published.ok) return { commit: commitFailure({ root, paths: relPaths, message, committed: published, deskRoot }) }
     return { published: published.published === true }
   }
   // Commits what the index holds at those paths, through a private index: `git commit -- <paths>` leaves out a file a sparse checkout leaves out
   // (a hosted desk leaves media out), so a moved screenshot would be committed as deleted and never added at its new path.
-  const entries = indexEntries(root, relPaths, spawnGit)
   const committed = entries === null ? { ok: false, stderr: "git could not read the index", readback: "absent" } : commitIndexPaths(root, relPaths, entries, message, spawnGit)
   return committed.ok ? { published: false } : { commit: commitFailure({ root, paths: relPaths, message, committed, deskRoot }) }
 }
@@ -991,6 +1045,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     throw Object.assign(new Error(`task_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, srcFile)}: replace the link with a copy of the file it leads to, then merge again. A linked card can't be merged on a Git desk. Nothing was moved`), { code: "task_update_move_linked_card_cannot_be_merged" })
   }
 
+  const linked = await linkedCardForMove({ file: srcFile, root: effectiveRoot, tool: "task_update", moved: srcDir, destination: destDir, spawnGit })
   const srcTrackMd = await target([track, "track.md"])
   destTrackMd ??= await target([toTrack, "track.md"])
   commitOwnLog(deskRoot, srcDir, spawnGit, env)
@@ -1041,7 +1096,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     lane?.moveCapture(srcFile, destFile, () => mergedText, source)
     lane?.moveCapture(path.join(srcDir, "log.md"), path.join(destDir, "log.md"))
     await fs.writeFile(destFile, mergedText, "utf8")
-  } else await patchMarkdownFrontmatter(destFile, patchFields)
+  } else await patchLinkedCard(destFile, linked, patchFields, "task_update")
 
   const updatedFiles = [relPath(deskRoot, destFile)]
   const touched = new Set([destFile])
@@ -1104,6 +1159,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   for (const file of cited.files) updatedFiles.push(relPath(deskRoot, file))
 
   const writtenFiles = updatedFiles.map((p) => path.join(deskRoot, p))
+  if (linked !== null) writtenFiles.push(linked.file)
   if (mergedCard) stageMergedCard({ root: effectiveRoot, deskRoot, destFile, card: mergedCard, text: mergedText, spawnGit })
   stageWrites({
     root: effectiveRoot,
@@ -1119,6 +1175,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     message: `task_update: ${slug} → ${toTrack}`,
     spawnGit,
     deskRoot,
+    linkedCards: linked === null ? [] : [linked],
   })
   const receipt = published === undefined ? null : deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, published,
     note: "Desk committed the move and queued a background push.", publishedNote: "Desk published the move to the remote's default branch." })
@@ -1146,7 +1203,10 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   if (cited.left.length > 0) result.citations_not_repointed = cited.left.map((entry) => ({ ...entry, file: shownPath(entry.file) }))
   if (nameNote !== undefined) result.name_note = nameNote
   if (mergeNote !== undefined) result.merge_note = mergeNote
-  if (commit) result.commit = hideNames([track, slug])(commit)
+  if (commit) {
+    result.commit = hideNames([track, slug])(commit)
+    if (!commit.route_around) result.next = "Leave the files as they are and inspect Git status before saving."
+  }
   if (intoTask === undefined && srcCard.data.status === "paused" && shownPauseReason(srcCard.data.pause_reason) === undefined)
     result.pause_note = pauseNote("the card has no reason for the pause", { track: toTrack, slug: toSlug, resume: resumeStatus(srcCard.data, readCommittedCard(destFile, spawnGit)) })
   // The held focus follows the card it names (a merge follows into the card that keeps the job); with nothing
@@ -1209,6 +1269,9 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   // Every card is patched after the folder moves, so a card the patch would
   // refuse is found here, while nothing has changed yet.
   if (updateCard) await readMarkdown(srcTrackMd, { forUpdate: true })
+  const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
+  const linkedCards = new Map()
+  const linkedTargets = new Map()
   for (const file of await findTaskCards(srcDir)) {
     try {
       await assertFrontmatterPatchable(file, { track: to, updated: nowIso() })
@@ -1219,6 +1282,11 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     if (await cardLinkWouldChange(srcDir, file, destDir)) {
       throw Object.assign(new Error(`track_update: Use a real file instead of the symlink at ${shownRelPath(deskRoot, file)}: replace the link with a copy of the file it leads to, then rename again. The link would no longer lead to the same card under the new name. Nothing was renamed`), { code: "track_update_rename_task_md_link_would_change" })
     }
+    const linked = await linkedCardForMove({ file, root: effectiveRoot, tool: "track_update", moved: srcDir, destination: destDir, spawnGit })
+    if (linked !== null) {
+      if (!linkedTargets.has(linked.target)) linkedTargets.set(linked.target, linked)
+      linkedCards.set(path.relative(srcDir, file), linkedTargets.get(linked.target))
+    }
   }
   for (const folder of await findLinkedTaskFolders(srcDir)) {
     if (await folderLinkWouldChange(srcDir, folder, destDir)) {
@@ -1226,7 +1294,6 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
     }
   }
 
-  const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
   assertClean({ tool: "track_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
   await movePath({ root: effectiveRoot, from: srcDir, to: destDir, spawnGit })
   const cleanup = moveCleanupCards(deskRoot, relPath(deskRoot, srcDir), relPath(deskRoot, destDir), env)
@@ -1236,17 +1303,19 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   for (const file of taskFiles) {
     // Patch only `track:`/`updated:` in place: every other byte of each
     // card — quoting, date formats, block scalars, key order — survives.
-    await patchMarkdownFrontmatter(file, { track: to, updated: nowIso() })
+    await patchLinkedCard(file, linkedCards.get(path.relative(destDir, file)) ?? null, { track: to, updated: nowIso() }, "track_update")
     updatedFiles.push(relPath(deskRoot, file))
   }
-  stageWrites({ root: effectiveRoot, files: taskFiles, spawnGit })
+  const writtenFiles = [...taskFiles, ...[...linkedTargets.values()].map(({ file }) => file)]
+  stageWrites({ root: effectiveRoot, files: writtenFiles, spawnGit })
   const { commit } = commitMove({
     root: effectiveRoot,
     movedDirs: [srcDir, destDir],
-    writtenFiles: taskFiles,
+    writtenFiles,
     message: `track_update: ${track} → ${to}`,
     spawnGit,
     deskRoot,
+    linkedCards: [...linkedTargets.values()],
   })
   if (commit === undefined && isGitRepository(effectiveRoot, spawnGit)) schedulePush({ root: deskRoot })
 
@@ -1270,7 +1339,10 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   }
   noteUnread(result, unread, "rename", "mentions of the old path")
   if (nameNote !== undefined) result.name_note = nameNote
-  if (commit) result.commit = hideNames([track])(commit)
+  if (commit) {
+    result.commit = hideNames([track])(commit)
+    if (!commit.route_around) result.next = "Leave the files as they are and inspect Git status before saving."
+  }
   const current = statusContext.focus?.get() ?? null
   if (current !== null && current.track === track) statusContext.focus.set({ track: to, slug: current.slug })
   return withNext(result)
