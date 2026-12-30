@@ -904,7 +904,8 @@ export async function askAboutLog({ effectiveRoot, deskRoot, srcDir, archiveDir,
   const show = (at, name) => `${runGit(git.root, ["show", `${at}:${name}`], spawnGit).stdout}`
   // A line as it is, and with its links as the archive writes them.
   const moved = text => archivedText({ text, rel: relative(effectiveRoot, path.join(archiveDir, "log.md")), effectiveRoot, srcDir, archiveDir })
-  const count = text => text.split(/\r?\n/u).filter(Boolean).reduce((lines, line) => lines.set(line, (lines.get(line) ?? 0) + 1), new Map())
+  // An entry's hidden identity says nothing to whoever is asked.
+  const count = text => text.split(/\r?\n/u).filter(line => line && !line.startsWith("<!-- desk-log-id:")).reduce((lines, line) => lines.set(line, (lines.get(line) ?? 0) + 1), new Map())
   const shared = places.map(name => show(lastShared(git, onto), name))
   // A log that is gone altogether lacks every line.
   const known = [(await present(log))?.isFile() ? await fs.readFile(log, "utf8") : "", ...shared, ...shared.map(moved)].map(count)

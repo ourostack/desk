@@ -414,14 +414,15 @@ async function publishedLog() {
   await publish("since")
   return {f,here,elsewhere,publish}
 }
+const SINCE = /\n## [^\n]*\n\n<!-- desk-log-id:[^\n]*\n\nsince\n/u
 const LACKS = {code:"task_archive_log_lacks_published_lines"}
 // The file the question names, which has the published log.
 const stepIn = error => JSON.parse(/copy the lines back from ("[^ ]+"),/u.exec(error.message)[1])
 const entriesIn = f => onMain(f,log).stdout.match(/^(?:old entry|other \d|sinc.|newest|right entry)$/gmu).sort()
 for (const [what,change,once] of [
   ["corrected",text => text.replace("since","sincE"),["old entry","other 1","sincE"]],
-  ["taken out",text => text.replace(/\n## [^\n]*\n\nsince\n/u,""),["old entry","other 1"]],
-  ["replaced",text => text.replace(/\n## [^\n]*\n\nsince\n/u,"\n## 2026-02-04 00:00\n\nright entry\n"),["old entry","other 1","right entry"]],
+  ["taken out",text => text.replace(SINCE,""),["old entry","other 1"]],
+  ["replaced",text => text.replace(SINCE,"\n## 2026-02-04 00:00\n\nright entry\n"),["old entry","other 1","right entry"]],
 ]) test(`#4143: a Desk entry that went out and was then ${what} by hand is asked about once and stays so`,async () => {
   const {f,here} = await publishedLog()
   writeFileSync(at(f,here),change(read(f,here)))
@@ -471,7 +472,7 @@ test("#4143: each of two tasks is given its own published log, also when both ar
   for (const {input,text} of tasks) await update(f,{slug:input.slug,log:text})
   assert.equal(commitWaitingLogs(f.root),"committed")
   for (const {folder,older} of tasks) writeFileSync(at(f,`${folder}/log.md`),older)
-  for (const task of tasks) await assert.rejects(retry(f,{input:task.input}),error => { task.step = stepIn(error); return error.code === LACKS.code })
+  for (const task of tasks) await assert.rejects(retry(f,{input:task.input}),error => { task.step = stepIn(error); assert.doesNotMatch(error.message,/desk-log-id/u); return error.code === LACKS.code })
   for (const {folder,step,text} of tasks) {
     writeFileSync(at(f,`${folder}/log.md`),readFileSync(step))
     assert.deepEqual(read(f,`${folder}/log.md`).match(/^(?:first|second) entry$/gmu),[text])
@@ -480,7 +481,7 @@ test("#4143: each of two tasks is given its own published log, also when both ar
 
 test("#4143: a question about a published log that never reached anybody is asked again",async () => {
   const {f,here} = await publishedLog()
-  writeFileSync(at(f,here),committed(f,here).replace(/\n## [^\n]*\n\nsince\n/u,""))
+  writeFileSync(at(f,here),committed(f,here).replace(SINCE,""))
   let step
   await assert.rejects(retry(f,CANCEL),error => { step = stepIn(error); return error.code === LACKS.code })
   // The same question, on a checkout where its file can't be written.
