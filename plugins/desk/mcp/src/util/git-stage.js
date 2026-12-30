@@ -446,7 +446,7 @@ function branchOf(root, spawnGit) {
  * judged holds the commit (what the hook wrote stays written); one that writes only to the working tree does not. The real index is untouched, so other staged work stays staged,
  * and a later edit to a file in the working tree can never ride along. Returns `{ ok, stderr }`, and on a failure the read-back and capture
  * (`afterFailedCommit`), with `overtaken` when another commit changed these paths after `head`, the HEAD `entries` were read on: what was captured
- * is then older than what HEAD holds, and committing it would undo that commit. Never throws on a Git failure.
+ * is then older than what HEAD holds, and committing it would undo that commit. It is `"unread"` when Git can't say whether one did. Never throws on a Git failure.
  */
 export function commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs = GIT_TIMEOUT_MS, head } = {}) {
   const deadline = { at: Date.now() + budgetMs }
@@ -479,10 +479,11 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
     const now = headOf(root, step)
     if (now === null || now === before) break
     const theirs = treeEntries(root, now, relPaths, step)
-    const overtaken = theirs === null || !sameEntries(theirs, before === "" ? [] : treeEntries(root, before, relPaths, step))
+    const ours = before === "" ? [] : treeEntries(root, before, relPaths, step)
+    const overtaken = theirs === null || ours === null ? "unread" : !sameEntries(theirs, ours)
     const inHead = sameEntries(theirs, expected)
     // A repair must still compare against the last safe parent. Naming the winning commit would let the repair overwrite it.
-    if (overtaken && !inHead) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken }
+    if (overtaken && !inHead) return { ...failed(`nothing was committed: ${overtaken === "unread" ? "Git could not say whether another commit changed these paths" : "another commit changed these paths first"}`, false), overtaken }
     before = now
     if (inHead) return { ...failed("nothing to commit: HEAD already holds these paths as the index does", false), inHead }
     answer = commitCaptured({ root, paths: relPaths, wanted: expected, head: before, branch, message, spawnGit, env: commitEnvironment(), toolCommit: true, deadline, backgroundPostCommit: isRealGit(spawnGit) })

@@ -402,6 +402,19 @@ test("desk_context bundles card, track scope, log tail, matching lessons, artifa
   assert.equal(updated.status, "updated")
 })
 
+test("desk_context preserves a literal identity marker in an entry's own text", async () => {
+  const root = await mkTempDeskRoot()
+  const input = { track: "interop", slug: "literal-marker" }
+  await task_create({ deskRoot: root, input: { ...input, title: "Literal marker" } })
+  const text = "<!-- desk-log-id: 11111111-1111-4111-8111-111111111111 -->\n\nKeep this literal example."
+  await task_update({ deskRoot: root, input: { ...input, log: text } })
+  const context = await desk_context({ deskRoot: root, input })
+  assert.equal(context.log_tail.entries.at(-1).text, text)
+  await writeFile(root, "interop/literal-marker/log.md", "# Log\n\n## 2026-03-03 10:00\n\n<!-- desk-log-id: 11111111-1111-4111-8111-111111111111 -->\n\n")
+  const emptied = await desk_context({ deskRoot: root, input })
+  assert.equal(emptied.log_tail.entries.at(-1).text, "")
+})
+
 test("desk_context enforces strict token_budget cap on oversized cards and logs and validates inputs", async () => {
   const root = await mkTempDeskRoot()
   const bigBody = `## Outcome\n\n${"x".repeat(20000)}\n\n**Next step:** Keep moving.`
