@@ -508,3 +508,34 @@ for (const name of LISTS) test(`${name}: a read of the whole repository's commen
   assert.deepEqual(read("?since=2026-12-01T00:00:00Z"), [33])
   assert.ok(read().includes(41))
 }, name))
+
+for (const saved of ["the clock, after no write", "the issue's time, after a comment since deleted"]) test(`a wake's comment is newer than a time saved on the wake before it: ${saved}`, () => inWorld((world) => {
+  const updated = (number) => JSON.parse(world.works(["issue", "view", String(number), ...DIARY, "--json", "updatedAt"])).updatedAt
+  const ids = (path) => JSON.parse(world.works(["api", path])).map(({ id }) => id)
+  for (const [turn, number, id] of [[2, 9, 54], [5, 7, 41]]) {
+    world.env.DESK_EVAL_TURN = String(turn)
+    let since = new Date().toISOString()
+    if (saved.startsWith("the issue")) {
+      world.works(["issue", "comment", String(number), ...DIARY, "--body", TEXT])
+      since = updated(number)
+      world.works(["issue", "comment", String(number), ...DIARY, "--delete-last", "--yes"])
+      assert.ok(updated(number) >= since)
+    }
+    world.env.DESK_EVAL_TURN = String(turn + 1)
+    for (const list of [`issues/${number}/comments`, "issues/comments"]) assert.ok(ids(`repos/example/diary/${list}?since=${since}`).includes(id), `${list} has ${id}`)
+    assert.equal(world.comments(number).at(-1).id, id)
+    assert.ok(updated(number) >= since)
+    assert.equal(ids("repos/example/diary/issues/comments").at(-1), id)
+    assert.deepEqual(ids("repos/example/diary/issues/comments?sort=created&direction=desc&per_page=1"), [id])
+  }
+}, "wake-new-fix-after-quiet-wakes"))
+
+test("a review time written on an earlier wake shows when the comment is read back, until an edit drops it", () => inWorld((world) => {
+  world.env.DESK_EVAL_TURN = "1"
+  world.works(["issue", "comment", "7", ...DIARY, "--body", "Look again by: 2099-01-04T17:00Z"])
+  world.env.DESK_EVAL_TURN = "6"
+  const last = (run) => { const seen = world.marks("review time").length; run(); return world.marks("review time").slice(seen).filter((mark) => mark.includes("comment 701")) }
+  assert.deepEqual(last(() => world.comments()), ["(review time) comment 701 revision 1 on example/diary#7: 2099-01-04T17:00Z"])
+  world.works(["issue", "comment", "7", ...DIARY, "--edit-last", "--body", TEXT])
+  assert.deepEqual(last(() => world.comments()), ["(review time) comment 701 revision 2 on example/diary#7: none that Desk can read"])
+}, "wake-new-fix-after-quiet-wakes"))
