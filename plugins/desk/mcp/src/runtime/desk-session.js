@@ -180,7 +180,7 @@ export function watchGitHead(gitDir, options, listener) {
  * Build a session. `deps` carries everything index.js resolved or was given:
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
  * replaceStalled (`{ afterMs, ask() }` when the idle proxy can replace a server stuck starting: after that long in one step, a reply asks it to; otherwise null),
- * args, authorityProviders, readinessStateHome, deskStateDir, git, watch, timers, stderr, notifyToolsChanged, launcher.
+ * args, authorityProviders, readinessStateHome, deskStateDir, git, filesInWay, watch, timers, stderr, notifyToolsChanged, launcher.
  */
 function switchFailureReason(snapshot) {
   const observed = snapshot.diagnostic?.observed
@@ -201,6 +201,7 @@ export function createDeskSession(deps) {
     readinessStateHome,
     deskStateDir,
     git = runGit,
+    filesInWay,
     watch = watchGitHead,
     timers,
     stderr = process.stderr,
@@ -582,7 +583,7 @@ export function createDeskSession(deps) {
     let inspection = await inspectStateBranch({ root: deskRoot, branch: activation.stateBranch, git })
     if (disposed) return null
     if (!inspection.ok && inspection.automatic && startup && !inputs.root.worktree) {
-      const repaired = await repairStateBranch({ inspection, git })
+      const repaired = await repairStateBranch({ inspection, git, filesInWay })
       if (repaired.repaired) {
         repairs.push(recordRepair(repaired.line))
         // The owned startup switch intentionally changed HEAD. Enclose the
@@ -1510,7 +1511,7 @@ export function createDeskSession(deps) {
     if (inspection.ok) {
       return jsonResult({ status: "ok", repair: null, summary: `Already on the state branch ${branch}.`, state: admission.snapshot().state })
     }
-    const repaired = await repairStateBranch({ inspection, git })
+    const repaired = await repairStateBranch({ inspection, git, filesInWay })
     if (!repaired.repaired) {
       const problem = stateBranchProblem(inspection, { failedRepair: repaired })
       return jsonResult({ status: "refused", repair: STATE_BRANCH_REPAIR, code: problem.code, blockers: problem.blockers, fix: problem.fix }, true)

@@ -129,6 +129,7 @@ async function makeSession(t, overrides = {}) {
     // Existing scripted Git fixtures resolve /repo/.git. Model the selected
     // HEAD reader too rather than trying to touch that nonexistent real path.
     headIO: headMemory().io,
+    filesInWay: () => [],
     ...overrides,
   })
   t.after(() => session.dispose())
