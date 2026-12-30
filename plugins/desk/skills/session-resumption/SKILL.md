@@ -154,7 +154,7 @@ A task found at `done` is delivered, and it may still be waiting for the operato
 
 A wait is a claim from the day it was written. Do this for each one before you repeat it, on the card or to the person. Change nothing while you look, and open none of their personal data.
 
-1. **Find the way in.** A card that names no link, address or request doesn't end the look, and neither does a page that won't load. Read the desk's `AGENTS.md`, if it has one, and the notes it links for how that system is reached here. If they don't say, look at what this machine offers: an installed command, a connected tool, a signed-in page or the system's logs.
+1. **Find the way in.** A card that names no link, address or request doesn't end the look, and neither does a page that won't load. Read the desk's `AGENTS.md`, if it has one, and the notes it links for how that system is reached here. If they don't get you in, look at what this machine offers: an installed command, a connected tool, a signed-in page or the system's logs.
 2. **Look at it as it is now:** what the person has said since (chats, the card, PR reviews), the live setting or access, and what the system's own logs show. Use only calls that just read. A well-known tool's ordinary lookups, such as `gh pr view`, are fine; for any other command, open its code, or documentation for the version installed, before any call, `--help` included.
 3. **Settle only what the evidence settles.** Logs can settle a check; a decision, purchase, approval or grant of access is settled only by their own words or action on that exact thing.
 4. **If none of those gets you in,** say where you looked and what you couldn't check.
