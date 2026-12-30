@@ -15,7 +15,8 @@ const iso = time => `2026-12-27T${time}:00Z`
 const wait = (key, hour = "17") => `Look again by: 2026-12-27T${hour}:00Z\nHold: ${key}`
 const by = (login, body, time, id = 1) => ({ id, body, created_at: iso(time), updated_at: iso(time), user: { login }, author_association: "OWNER" })
 const claim = (name, time, id) => by("maintainer", `Claimed by \`${name}\`.\n<!-- ouro-claim: ${name} -->`, time, id)
-const commit = (session, time) => ({ sha: "a".repeat(40), commit: { message: `Work\n\n${session ? `Session: ${session}` : "No trailer"}`, committer: { date: iso(time) } } })
+// `pushed` is later than `time` after a rebase, which keeps the time a commit was first written.
+const commit = (session, time, pushed = time) => ({ sha: "a".repeat(40), commit: { message: `Work\n\n${session ? `Session: ${session}` : "No trailer"}`, author: { date: iso(time) }, committer: { date: iso(pushed) } } })
 
 // One drain and one draft under two independent holds, on a repository whose listing says nothing changed unless a test says so.
 async function heldDraft({ drain = DRAIN, draft = {}, comments } = {}) {
@@ -45,6 +46,14 @@ async function heldDraft({ drain = DRAIN, draft = {}, comments } = {}) {
   w.offers = async time => (await w.poll(time)).wakes.map(({ session }) => session)
   w.ack = (wake, time, error) => ackWake({ paths, repo: REPO, wake: wake.id, session: wake.session, error, now: at(time) })
   w.changed = time => { w.draft = { ...w.draft, updated_at: iso(time) }; w.delta = { issues: [{ ...w.draft, pull_request: {} }] } }
+  // The issue as the listing shows it, so the drain gets its own review when the issue's hold ends.
+  w.heldIssue = async (body, time = "02:05") => {
+    w.issue = { number: 7, title: "Sticky widget", state: "open", body, created_at: iso("00:01"), updated_at: iso(time), user: { login: "maintainer" }, comments: 0, labels: [], assignees: [] }
+    w.delta = { issues: [w.issue] }
+    const { wakes } = await w.poll(time)
+    w.delta = null
+    for (const wake of wakes) w.ack(wake, time)
+  }
   w.say = (time, ...added) => { w.comments[12] = [...w.comments[12], ...added]; w.changed(time) }
   w.state = () => readDrainStates(paths.state)[REPO]
   w.config()
@@ -167,7 +176,7 @@ test("the successor waits while somebody else holds a live claim, and not once i
   assert.deepEqual(await w.offers("03:31"), [DRAIN.session])
 })
 
-test("a live claim the author has committed under doesn't stop the offer, and any other does", async () => {
+test("a claim that stood when the author began doesn't stop the offer, and any other does", async () => {
   const own = await heldDraft()
   own.comments[7] = [claim("worker-1", "00:10", 3), claim("worker-1", "01:50", 4)]
   own.end("h7:build", "h8:review")
@@ -290,11 +299,11 @@ test("the client reads open pull requests, a pull request's newest commits and o
   const api = await connectGithub("maintainer", { spawn: () => ({ status: 0, stdout: "token\n" }), fetchImpl, env: {}, login: "maintainer" })
   await api.openPulls("o/r")
   const commits = await api.pullCommits("o/r", 12)
-  assert.match(commits[0].commit.message, new RegExp(AUTHOR, "u"))
+  assert.match(commits[1].commit.message, new RegExp(AUTHOR, "u"))
   assert.deepEqual(await api.issue("o/r", 7), { number: 7 })
   assert.deepEqual(urls, [
     "/pulls?state=open&sort=updated&direction=desc&per_page=100&page=1",
-    "/pulls/12/commits?per_page=100&page=1", "/pulls/12/commits?per_page=100&page=3", "/pulls/12/commits?per_page=100&page=2",
+    "/pulls/12/commits?per_page=100&page=1", "/pulls/12/commits?per_page=100&page=2",
     "/issues/7",
   ])
 })
@@ -327,11 +336,7 @@ test("an author who can't continue before the receipt arrives still passes the d
 
 test("while the author goes first, the issue's own hold review doesn't offer the drain the same work", async () => {
   const w = await heldDraft()
-  const issue = { number: 7, title: "Sticky widget", state: "open", body: wait("h7:build"), created_at: iso("00:01"), updated_at: iso("00:01"), user: { login: "maintainer" }, comments: 0, labels: [], assignees: [] }
-  w.issue = issue
-  w.delta = { issues: [issue] }
-  await w.poll("02:05")
-  w.delta = null
+  await w.heldIssue(wait("h7:build"))
   w.end("h7:build", "h8:review")
   const { wakes } = await w.poll("02:10")
   const review = wakes.find(wake => wake.session === DRAIN.session)
@@ -340,7 +345,8 @@ test("while the author goes first, the issue's own hold review doesn't offer the
 })
 
 test("finds every issue the draft says it is for, however it is written, and no passing mention", async () => {
-  for (const body of ["Addresses #7", "**Issue:** #7", "Part of #1 and #7", "Fixes [#7](https://github.com/acme/widgets/issues/7)", "Fixes #1, #2, #3 & #7", "For https://github.com/acme/widgets/issues/7"]) {
+  for (const body of ["Addresses #7", "**Issue:** #7", "Part of #1 and #7", "Fixes [#7](https://github.com/acme/widgets/issues/7)", "Fixes #1, #2, #3 & #7", "For https://github.com/acme/widgets/issues/7",
+    "Fixes:\n- #7", "## Fixes\r\n\r\n* [ ] #1\r\n* the widget, #7", "Fixes [the sticky widget](https://github.com/acme/widgets/issues/7)", "Fixes <https://github.com/acme/widgets/issues/7>", "Implements #7", "Fixes GH-7", "This is for #7"]) {
     const w = await heldDraft({ draft: { body: `${body}\n\n${wait("h7:build")}` } })
     w.issue.body = wait("h9:sign")
     const { issue } = w
@@ -348,10 +354,12 @@ test("finds every issue the draft says it is for, however it is written, and no 
     w.end("h7:build", "h8:review")
     assert.deepEqual(await w.offers("02:10"), [], body)
   }
-  const w = await heldDraft({ draft: { body: `See #7 and fixes other/place#7.\n\n${wait("h7:build")}` } })
-  w.api.issue = async () => assert.fail("read an issue the draft isn't for")
-  w.end("h7:build", "h8:review")
-  assert.deepEqual(await w.offers("02:10"), [AUTHOR])
+  for (const body of ["See #7 and fixes other/place#7.", "Unlike issue #7, this is small.", "Waiting for #7 to land first.", "Thanks to Sam for #7."]) {
+    const w = await heldDraft({ draft: { body: `${body}\n\n${wait("h7:build")}` } })
+    w.api.issue = async () => assert.fail("read an issue the draft isn't for")
+    w.end("h7:build", "h8:review")
+    assert.deepEqual(await w.offers("02:10"), [AUTHOR], body)
+  }
 })
 
 test("an offer the runner says it already had isn't sent again, and status says who to ask", async () => {
@@ -373,7 +381,7 @@ test("a draft that names an issue GitHub can't find, or too many, says what to f
   w.api.issue = async () => { throw Object.assign(new Error("HTTP 410"), { status: 410 }) }
   const gone = await w.poll("02:10")
   assert.deepEqual([gone.wakes, gone.errors], [[], []])
-  assert.match(gone.status.join("\n"), /drafts Desk can't offer: #12 names #7, which GitHub can't find, so correct its description/u)
+  assert.match(gone.status.join("\n"), /drafts not offered: #12 names #7, which GitHub can't find, so correct its description/u)
   w.api.issue = issue
   w.draft.body = `Fixes ${Array.from({ length: 11 }, (_, n) => `#${n + 20}`).join(", ")}`
   w.comments[12] = [by("maintainer", wait("h8:review"), "02:12")]
@@ -420,4 +428,164 @@ test("draft reads that never answer don't hold up the poll's issues", async () =
     w.end("h7:build", "h8:review")
     assert.ok((await w.offers("02:21")).includes(AUTHOR), name)
   }
+})
+
+const takeover = (name, from, time, id) => by("maintainer", `Taken over by ${name} from ${from}: it went quiet\n\n<!-- ouro-claim: ${name} -->`, time, id)
+
+test("a claim somebody else took is never the author's, whatever is pushed after it, and status names it", async () => {
+  for (const [name, claims, commits] of [
+    ["the author pushes after a takeover", [claim("worker-1", "00:10", 3), takeover("worker-9", "worker-1", "01:30", 4)], [commit(AUTHOR, "00:20"), commit(AUTHOR, "01:35")]],
+    ["a takeover the author never claimed before", [claim("worker-1", "00:22", 3), takeover("worker-9", "worker-1", "01:30", 4)], [commit(AUTHOR, "00:20"), commit(AUTHOR, "01:35")]],
+    ["the new owner rebases the author's commits", [claim("worker-1", "00:10", 3), takeover("worker-9", "worker-1", "01:30", 4)], [commit(AUTHOR, "00:20", "01:35")]],
+  ]) {
+    const w = await heldDraft()
+    w.comments[7] = claims
+    w.commits = commits
+    w.end("h7:build", "h8:review")
+    const { wakes, status } = await w.poll("02:10")
+    assert.deepEqual(wakes, [], name)
+    assert.match(status.join("\n"), /drafts not offered: #12 waits for worker-9 to release its claim on #7/u)
+    w.comments[7].push(by("maintainer", "Released by worker-9.\n\n<!-- ouro-claim-release: worker-9 -->", "02:15", 5))
+    const next = await w.poll("02:21")
+    assert.deepEqual(next.wakes.map(({ session }) => session), [AUTHOR], name)
+    assert.doesNotMatch(next.status.join("\n"), /not offered/u)
+  }
+})
+
+test("the author's claim stays theirs on every item, through renewals and after they take the work back", async () => {
+  for (const claims of [
+    [claim("worker-1", "00:10", 3), claim("worker-1", "01:00", 4), claim("worker-1", "01:50", 5)],
+    [claim("worker-1", "00:10", 3), takeover("worker-9", "worker-1", "01:00", 4), takeover("worker-1", "worker-9", "01:50", 5)],
+  ]) {
+    const w = await heldDraft()
+    w.comments[7] = claims
+    w.comments[12].push(claim("worker-1", "01:55", 6))
+    w.end("h7:build", "h8:review")
+    assert.deepEqual(await w.offers("02:10"), [AUTHOR])
+  }
+})
+
+test("when nothing shows whose a claim is, the draft waits for it, and the drain isn't told that somebody else is asked first", async () => {
+  for (const [session, claimAs, expected] of [[AUTHOR, undefined, null], [DRAIN.session, undefined, null], [DRAIN.session, "other-name", null], [DRAIN.session, "widget-drain", DRAIN.session]]) {
+    const w = await heldDraft({ drain: { ...DRAIN, ...(claimAs && { claimAs }) } })
+    w.commits = [commit(session, "00:20")]
+    w.comments[7] = [claim("widget-drain", "01:00", 3), claim("widget-drain", "02:00", 4)]
+    await w.heldIssue(wait("h7:build"))
+    w.end("h7:build", "h8:review")
+    const { wakes, status } = await w.poll("02:10")
+    const offers = wakes.filter(({ id }) => id.startsWith("draft-"))
+    assert.deepEqual(offers.map(offer => offer.session), expected ? [expected] : [])
+    if (expected) continue
+    assert.match(status.join("\n"), /#12 waits for widget-drain to release its claim on #7/u)
+    const review = wakes.find(({ message }) => message.includes("Draft #12"))
+    if (review) assert.match(review.message, /widget-drain has claimed it\. If that claim is yours, continue/u)
+    assert.deepEqual((await w.offers("04:15")).includes(session), true, "offered once the claim lapses")
+  }
+})
+
+test("a waiting label left behind after the ended lines are removed doesn't lose the draft", async () => {
+  for (const place of ["draft", "issue"]) {
+    const w = await heldDraft()
+    w[place].labels = [{ name: "waiting" }]
+    if (place === "issue") w.issue.body = wait("h7:build")
+    w.end("h7:build", "h8:review")
+    const [wake] = (await w.poll("02:10")).wakes
+    assert.match(wake.message, /any waiting label that was only for them/u)
+    w.ack(wake, "02:11")
+    w.draft.body = "Fixes #7"
+    w.issue.body = ""
+    w.comments[12] = []
+    w.say("02:20", by("maintainer", "Can't continue: no Windows machine", "02:20", 7))
+    const [next] = (await w.poll("02:22")).wakes
+    assert.equal(next?.session, DRAIN.session, place)
+    w.ack(next, "02:23")
+    assert.deepEqual(await w.offers("02:40"), [])
+  }
+})
+
+test("a decline answers only the offer it followed, however late the receipts are", async () => {
+  const w = await heldDraft()
+  w.end("h7:build", "h8:review")
+  const [lost] = (await w.poll("02:10")).wakes
+  w.say("02:20", by("maintainer", wait("h9:sign", "19"), "02:20", 9))
+  await w.poll("02:21")
+  w.say("02:59", by("maintainer", "Can't continue: no Windows machine", "02:59", 10))
+  const held = await w.poll("02:59")
+  assert.deepEqual(held.wakes, [])
+  assert.match(held.status.join("\n"), /drafts not offered: #12 waits for h9:sign/u)
+  w.end("h7:build", "h8:review", "h9:sign")
+  const [again] = (await w.poll("03:00")).wakes
+  assert.equal(again.session, AUTHOR)
+  w.ack(again, "03:01")
+  assert.equal(w.ack(lost, "03:01").changed, false)
+  for (const time of ["03:02", "03:20"]) assert.deepEqual(await w.offers(time), [])
+  w.say("03:30", by("maintainer", "Can't continue: still none", "03:30", 11))
+  const [next] = (await w.poll("03:32")).wakes
+  assert.equal(next.session, DRAIN.session)
+  w.ack(next, "03:33")
+  assert.deepEqual(await w.offers("03:50"), [])
+})
+
+test("a later hold stays with the successor until the author works on the draft again", async () => {
+  for (const back of [false, true]) {
+    const w = await heldDraft()
+    w.end("h7:build", "h8:review")
+    w.ack((await w.poll("02:10")).wakes[0], "02:11", "session archived")
+    w.ack((await w.poll("02:15")).wakes[0], "02:16")
+    if (back) w.commits.push(commit(AUTHOR, "02:30"))
+    w.say("02:40", by("maintainer", wait("h9:sign", "19"), "02:40", 9))
+    w.end("h7:build", "h8:review", "h9:sign")
+    assert.deepEqual(await w.offers("02:42"), [back ? AUTHOR : DRAIN.session])
+  }
+})
+
+test("a later hold on the issue, alone or with one on the draft, is offered to the author, and the drain is told so", async () => {
+  for (const both of [false, true]) {
+    const w = await heldDraft()
+    w.end("h7:build", "h8:review")
+    w.ack((await w.poll("02:10")).wakes[0], "02:11")
+    w.draft.body = "Fixes #7"
+    w.comments[12] = both ? [by("maintainer", wait("h9:sign", "19"), "02:20", 9)] : []
+    w.changed("02:20")
+    await w.poll("02:20")
+    await w.heldIssue(wait("h9:sign"), "02:25")
+    w.end("h7:build", "h8:review", "h9:sign")
+    const { wakes } = await w.poll("02:40")
+    const [offer] = wakes.filter(({ session }) => session === AUTHOR)
+    assert.match(offer.message, /\(h9:sign\)/u)
+    const [review] = wakes.filter(({ session }) => session === DRAIN.session)
+    assert.match(review.message, /Draft #12 already has the work for #7\. .*author first/u)
+  }
+})
+
+test("a drain that is itself offered the draft is told to go on with it", async () => {
+  const w = await heldDraft()
+  w.commits = [commit(null, "00:20")]
+  await w.heldIssue(wait("h7:build"))
+  w.end("h7:build", "h8:review")
+  const review = (await w.poll("02:10")).wakes.find(({ id }) => !id.startsWith("draft-"))
+  assert.match(review.message, /Draft #12 already has the work for #7\. It is offered to you/u)
+})
+
+test("when Desk couldn't read the drafts, the issue's wake says to look for one", async () => {
+  for (const [name, result] of [["openPulls", "fails"], ["openPulls", "never answers"], ["comments", "fails"]]) {
+    const w = await heldDraft()
+    await w.heldIssue(wait("h7:build"))
+    w.end("h7:build", "h8:review")
+    const read = w.api[name]
+    w.api[name] = (repo, number) => name === "comments" && number !== 12 ? read(repo, number)
+      : result === "fails" ? Promise.reject(new Error("GitHub answered HTTP 502")) : new Promise(() => {})
+    const { wakes, errors } = await w.poll("02:10")
+    assert.equal(errors.length, 1)
+    assert.match(wakes.find(({ session }) => session === DRAIN.session).message, /Before you start on #7, look for an open draft that already has the work/u, `${name} ${result}`)
+  }
+})
+
+test("status forgets why a draft wasn't offered once the runner stops listing ended holds", async () => {
+  const w = await heldDraft()
+  w.issue.labels = [{ name: "on-hold" }]
+  w.end("h7:build", "h8:review")
+  assert.match((await w.poll("02:10")).status.join("\n"), /drafts not offered: #12 has another wait or a waiting label on #7/u)
+  w.config()
+  assert.doesNotMatch((await w.poll("02:12")).status.join("\n"), /not offered/u)
 })

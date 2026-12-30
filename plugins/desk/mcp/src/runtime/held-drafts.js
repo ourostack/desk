@@ -16,8 +16,8 @@ const ALL_COMMENTS = "1970-01-01T00:00:00Z"
 const LINKED_ISSUES = 10
 
 const sessionLine = /^Session: ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})[ \t]*$/gimu
-/** The session a commit names, which Desk's Git hook adds. */
-export const commitSession = commit => [...(commit.commit?.message ?? "").matchAll(sessionLine)].at(-1)?.[1].toLowerCase()
+// The session a commit names, which Desk's Git hook adds.
+const commitSession = commit => [...(commit.commit?.message ?? "").matchAll(sessionLine)].at(-1)?.[1].toLowerCase()
 
 const sameLogin = (a, b) => a?.toLowerCase() === b.toLowerCase()
 const watched = (row, login) => row.state === "open" && row.draft === true && (sameLogin(row.user?.login, login) || row.user?.type === "Bot")
@@ -31,29 +31,58 @@ function declinedAt(comments, login) {
 }
 
 const reference = String.raw`(?:https://github\.com/[\w.-]+/[\w.-]+/(?:issues|pull)/|(?:[\w.-]+/[\w.-]+)?#)\d+\b`
-const worksOn = new RegExp(String.raw`\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|address(?:e[sd])?|refs?|references|relate[sd] to|part of|for|issues?)\b:? *(${reference}(?:(?: *, *(?:and +)?| +and +| *& *)${reference})*)`, "giu")
+const references = text => text.match(new RegExp(reference, "giu")) ?? []
+// "For" and "issue" are ordinary words, so they count only at the start of a line or after a word for the work itself.
+const worksOn = String.raw`(?:\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|address(?:e[sd])?|implement(?:s|ed)?|solve[sd]?|complete[sd]?|refs?|references|relate[sd] to|part of|(?:is|work|draft|change|fix|patch|PR|pull request) for)|^(?:• |#+ )?(?:for|issues?))\b:?`
+const inline = new RegExp(String.raw`${worksOn} *(${reference}(?:(?: *, *(?:and +)?| +and +| *& *)${reference})*)`, "gimu")
+const list = new RegExp(String.raw`${worksOn}[ \t]*\n\s*((?:• .*(?:\n|$))+)`, "gimu")
 
 /** The issues in this repository that a draft's body says it is for. */
 function issuesNamed(repo, number, body) {
-  const text = withoutFences(body ?? "").replace(/<!--[\s\S]*?(?:-->|$)/gu, "").replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1").replace(/[*_`]/gu, "")
-  const found = [...text.matchAll(worksOn)].flatMap(([, list]) => list.match(new RegExp(reference, "giu")))
+  const text = withoutFences(body ?? "").replaceAll("\r", "").replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
+    .replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ x]\][ \t]+)?/gimu, "• ")
+    .replace(/\[([^\]]*)\]\(<?([^)>\s]*)[^)]*\)/gu, (_, words, link) => references(words).length ? words : references(link)[0] ?? words)
+    .replace(/<(https:[^>\s]*)>/gu, "$1")
+    .replace(/\bGH-(\d+)\b/giu, "#$1")
+    // An underscore inside a word is part of a name, not emphasis.
+    .replace(/[*`]|(?<!\w)_+|_+(?!\w)/gu, "")
+  const found = [inline, list].flatMap(form => [...text.matchAll(form)]).flatMap(([, named]) => references(named))
     .map(name => /^(?:https:\/\/github\.com\/)?(.*?)(?:\/issues\/|\/pull\/|#)(\d+)$/iu.exec(name))
     .filter(([, name]) => sameLogin(name || repo, repo))
     .map(match => Number(match[2]))
   return [...new Set(found)].filter(named => named !== number)
 }
 
-const holding = (waits, ended) => waits.other || waits.holds.some(key => !ended.includes(key))
+// Why this draft, or an issue it is for, still waits. Undefined once every hold there has ended and nothing else is a wait.
+function standing({ holds, other }, ended, on = "") {
+  const left = holds.filter(key => !ended.includes(key))
+  if (left.length) return `waits for ${left.join(", ")}${on}`
+  return other ? `has another wait or a waiting label${on}` : undefined
+}
 
-// The hold parts to offer now, and whether the author has already turned them down.
-function partsToOffer({ waits, offered, offers, last, declined }) {
-  // Counted from when the offer was first printed: its receipt can come after the answer, or never.
-  const turnedDown = offer => offer?.role === "author" && declined >= offer.firstAt - DELIVERY_LEAD_MS
-  const fresh = waits.holds.filter(key => !offered.includes(key))
-  const answered = Object.values(offers ?? {}).find(offer => turnedDown(offer) && fresh.every(key => offer.holds.includes(key)))
-  if (answered) return { holds: answered.holds, passedOn: true }
-  if (fresh.length) return { holds: fresh }
-  return turnedDown(last) ? { holds: last.holds, passedOn: true } : null
+// A label the ended lines explained is still explained once they are removed, until the label itself goes.
+function readWaits(entry, number, item, comments, login, ended) {
+  const known = entry.labels?.[number] ?? []
+  const { labels, ...waits } = draftWaits(item, comments, login, known)
+  const explained = waits.holds.length && !standing(waits, ended)
+  entry.labels = { ...entry.labels, [number]: explained ? labels : labels.filter(name => known.includes(name)) }
+  return waits
+}
+
+// The offer made last, whatever became of its receipt.
+const newest = ({ offers, last }) => [...Object.entries(offers ?? {}).map(([id, offer]) => ({ ...offer, id })), ...(last ? [last] : [])]
+  .filter(({ firstAt }) => firstAt).reduce((a, b) => b.firstAt > (a?.firstAt ?? 0) ? b : a, undefined)
+
+// The hold parts to offer now, and whether they go to the successor whoever wrote the draft.
+function partsToOffer(entry, holds) {
+  const latest = newest(entry)
+  const fresh = holds.filter(key => !entry.offered.includes(key))
+  // Counted from when the offer was first printed: its receipt can come after the answer, or never. A decline that was already
+  // there when the offer was made answered an earlier one.
+  const turnedDown = latest?.role === "author" && entry.declined > (latest.declined ?? 0) && entry.declined >= latest.firstAt - DELIVERY_LEAD_MS
+  const unreceived = latest?.role === "successor" && entry.offers?.[latest.id]
+  if ((turnedDown || unreceived) && fresh.every(key => latest.holds.includes(key))) return { holds: latest.holds, passedOn: true, latest }
+  return fresh.length ? { holds: fresh, latest } : null
 }
 
 function mergeRows(drafts, rows, full, login, now) {
@@ -77,58 +106,85 @@ function mergeRows(drafts, rows, full, login, now) {
   }
 }
 
-async function readDraft(api, repo, number, entry, now) {
+function release(entry) {
+  delete entry.stuck
+  delete entry.claimedBy
+}
+
+async function readDraft(api, { repo, endedHolds }, number, entry, now) {
   const pull = await api.pull(repo, number)
   if (!watched(pull, api.login)) {
     entry.goneAt ??= now
     return null
   }
   const comments = await api.comments(repo, number, ALL_COMMENTS)
-  entry.waits = draftWaits(pull, comments, api.login)
+  entry.waits = readWaits(entry, number, pull, comments, api.login, endedHolds)
   entry.issues = issuesNamed(repo, number, pull.body)
   entry.declined = declinedAt(comments, api.login)
   entry.unread = now - Date.parse(pull.updated_at) < SETTLE_MS
   delete entry.checkAt
-  delete entry.stuck
-  return { pull, comments }
+  release(entry)
+  return comments
 }
 
 // Who gets the offer, decided from what GitHub says now. Null while a hold stands or somebody else has the work.
 async function recipient(api, drain, number, entry, { now, successor }) {
-  const read = await readDraft(api, drain.repo, number, entry, now)
-  if (!read || holding(entry.waits, drain.endedHolds)) return null
-  const parts = partsToOffer(entry)
-  if (!parts) return null
-  if (entry.issues.length > LINKED_ISSUES) {
-    entry.stuck = `names ${entry.issues.length} issues and Desk checks ${LINKED_ISSUES}, so name fewer in its description`
+  const { repo, endedHolds: ended } = drain
+  const stop = why => {
+    entry.stuck = why
     return null
   }
-  const commits = await api.pullCommits(drain.repo, number)
-  const author = commits.map(commitSession).findLast(Boolean)
-  const reason = !author ? "unnamed" : author === successor ? "yours" : author === entry.refused ? "unreachable" : parts.passedOn ? "declined" : undefined
-  const dates = commits.map(commit => ({ session: commitSession(commit), at: Date.parse(commit.commit?.committer?.date) || 0 }))
-  const pushedAt = Math.max(0, ...dates.map(({ at }) => at))
-  const authorAt = Math.max(0, ...dates.filter(({ session }) => session === author).map(({ at }) => at))
-  const free = comments => {
-    const claim = liveClaim(api.login, comments, pushedAt, now)
-    // A claim names no session. It is the author's when they committed under it, and the drain's own never stops the drain.
-    return !claim || (reason ? claim.name === drain.claimAs : claim.since <= authorAt)
-  }
-  if (!free(read.comments)) return null
+  const draftComments = await readDraft(api, drain, number, entry, now)
+  if (!draftComments) return null
+  const waiting = standing(entry.waits, ended)
+  if (waiting) return stop(waiting)
+  if (entry.issues.length > LINKED_ISSUES) return stop(`names ${entry.issues.length} issues and Desk checks ${LINKED_ISSUES}, so name fewer in its description`)
+  const threads = [{ comments: draftComments, on: "" }]
+  const holds = new Set(entry.waits.holds)
   for (const named of entry.issues) {
     let issue
     try {
-      issue = await api.issue(drain.repo, named)
+      issue = await api.issue(repo, named)
     } catch (error) {
       if (error.status !== 404 && error.status !== 410) throw error
-      entry.stuck = `names #${named}, which GitHub can't find, so correct its description`
-      return null
+      return stop(`names #${named}, which GitHub can't find, so correct its description`)
     }
     if (issue.state !== "open") continue
-    const comments = await api.comments(drain.repo, named, ALL_COMMENTS)
-    if (!free(comments) || holding(draftWaits(issue, comments, api.login), drain.endedHolds)) return null
+    const comments = await api.comments(repo, named, ALL_COMMENTS)
+    const waits = readWaits(entry, named, issue, comments, api.login, ended)
+    const why = standing(waits, ended, ` on #${named}`)
+    if (why) return stop(why)
+    for (const key of waits.holds) holds.add(key)
+    threads.push({ comments, on: ` on #${named}` })
   }
-  return { role: reason ? "successor" : "author", session: reason ? successor : author, holds: parts.holds, ...(reason && { reason }) }
+  const parts = partsToOffer(entry, [...holds].sort())
+  if (!parts) return null
+
+  const commits = await api.pullCommits(repo, number)
+  const author = commits.map(commitSession).findLast(Boolean)
+  // A rebase keeps the time a commit was first written.
+  const written = commits.filter(commit => commitSession(commit) === author).map(({ commit }) => Date.parse(commit.author?.date) || 0)
+  const backSince = time => Math.max(...written) > time
+  const { latest } = parts
+  const reason = !author ? "unnamed" : author === successor ? "yours" :
+    entry.refused?.session === author && !backSince(entry.refused.at) ? "unreachable" :
+      latest?.role === "successor" && (parts.passedOn || !backSince(latest.firstAt)) ? latest.reason :
+        parts.passedOn ? "declined" : undefined
+
+  // A claim names no session. The one that stood when the author's session wrote its first commit here is theirs, and so is any
+  // later claim under that name. Nothing else shows whose a claim is: anybody can claim after that, and the author can push again.
+  const began = author && Math.min(...written)
+  const authorsClaims = author ? threads.flatMap(({ comments }) =>
+    liveClaim(api.login, comments.filter(({ created_at }) => Date.parse(created_at) <= began), 0, began)?.name ?? []) : []
+  const own = [...(!reason || reason === "yours" ? authorsClaims : []), ...(reason && drain.claimAs ? [drain.claimAs] : [])]
+  const pushedAt = Math.max(0, ...commits.map(({ commit }) => Date.parse(commit.committer?.date) || 0))
+  for (const { comments, on } of threads) {
+    const claim = liveClaim(api.login, comments, pushedAt, now)
+    if (!claim || own.includes(claim.name)) continue
+    entry.claimedBy = claim.name
+    return stop(`waits for ${claim.name} to release its claim${on}, or for that claim to lapse`)
+  }
+  return { role: reason ? "successor" : "author", session: reason ? successor : author, holds: parts.holds, ...(reason && { reason }), ...(entry.declined && { declined: entry.declined }) }
 }
 
 function saveOffer(repo, number, entry, offer, now) {
@@ -148,14 +204,18 @@ export async function pollDrafts(api, drain, state, { listed, now, canRead, succ
   // Forgotten until the changes are merged, so a poll that fails reads the whole list next time.
   delete drafts.syncedAt
   if (!drain.endedHolds || drain.pickupJournal || !api.openPulls) {
-    for (const entry of Object.values(drafts.seen)) delete entry.waiting
+    for (const entry of Object.values(drafts.seen)) {
+      delete entry.waiting
+      release(entry)
+    }
     return
   }
-  if (!canRead()) return
   state.drafts = drafts
+  if (!canRead()) return
   const full = listed.full || !(now - syncedAt < SYNC_MS)
   mergeRows(drafts, full ? await api.openPulls(drain.repo) : listed.issues.filter(row => row.pull_request), full, api.login, now)
   drafts.syncedAt = full ? now : syncedAt
+  const ended = drain.endedHolds
   let failure
   // Longest untried first, so one that never answers can't keep the others waiting.
   for (const [key, entry] of Object.entries(drafts.seen).sort(([, a], [, b]) => (a.triedAt ?? 0) - (b.triedAt ?? 0))) {
@@ -165,11 +225,23 @@ export async function pollDrafts(api, drain, state, { listed, now, canRead, succ
       if (entry.unread) {
         if (!canRead(2)) return
         entry.triedAt = now
-        await readDraft(api, drain.repo, number, entry, now)
+        await readDraft(api, drain, number, entry, now)
+        if (entry.goneAt !== undefined) {
+          delete entry.waiting
+          continue
+        }
       }
-      const parts = entry.goneAt === undefined && !holding(entry.waits, drain.endedHolds) && partsToOffer(entry)
-      if (!parts) {
+      // An issue the draft is for can carry the hold, and this poll has already read it.
+      const issueHolds = entry.issues.map(named => state.seen[named]).filter(marker => marker && marker.goneAt === undefined)
+        .flatMap(marker => marker.lookAgain?.holds ?? []).map(hold => hold.key)
+      const holds = [...new Set([...entry.waits.holds, ...issueHolds])]
+      const parts = partsToOffer(entry, holds)
+      const waiting = standing({ holds, other: entry.waits.other }, ended)
+      if (!parts || waiting) {
         delete entry.waiting
+        release(entry)
+        // Worth saying only once something that held it has ended.
+        if (parts?.passedOn || parts?.holds.some(hold => ended.includes(hold))) entry.stuck = waiting
         continue
       }
       const printed = Object.values(entry.offers ?? {}).some(({ role, printedAt }) => now - printedAt < RETRY_MS && !(parts.passedOn && role === "author"))
@@ -183,7 +255,7 @@ export async function pollDrafts(api, drain, state, { listed, now, canRead, succ
     } catch (error) {
       if (error.rateLimited || error.code === "drains_gh_token_refused") throw error
       entry.unread = true
-      failure ??= Object.assign(new Error(`Read draft #${number} at the next poll: ${error.message}`), { code: error.code })
+      failure ??= Object.assign(new Error(`Read draft #${number} at the next poll: ${error.message}`), { code: "drains_draft_unread" })
     }
   }
   if (failure) throw failure
@@ -200,18 +272,32 @@ function draftMessage(repo, number, { reason, holds }) {
   const lead = `Draft ${pullUrl(repo, number)}:`
   const who = WHY[reason] ?? "You worked on it last, so its saved branch is offered to you first."
   const cannot = reason ? "" : " If you can't continue, push what you have, release your claim and comment on the draft with a line that starts `Can't continue:` and says why. Desk then offers it to one other session."
-  return { replaces: lead, message: `${lead} its last hold ended (${holds.join(", ")}). ${who} First read the draft, the issue it names and their newest comments. Stop if somebody else has claimed or pushed to it, or if another wait or instruction still applies. Then claim the issue the way the repository does, continue from the pushed branch, and remove only the time and Hold lines that ended. This is not an approval: don't mark the draft ready or merge it because of this message. The usual review and publication rules still apply.${cannot}` }
+  const message = `${lead} its last hold ended (${holds.join(", ")}). ${who} First read the draft, the issue it names and their newest comments. Stop if somebody else has claimed or pushed to it, or if another wait or instruction still applies. Then claim the issue the way the repository does, continue from the pushed branch, and remove only the time and Hold lines that ended, with any waiting label that was only for them. This is not an approval: don't mark the draft ready or merge it because of this message. The usual review and publication rules still apply.${cannot}`
+  return { replaces: lead, message }
 }
 
-/** For a wake about an issue whose hold ended, when a draft already has the work: the draft's author goes first. */
+// What the drain should do about a draft that already has the work of an issue whose hold ended.
+function draftAdvice({ offers, waiting, last, stuck, claimedBy }) {
+  if (claimedBy) return `${claimedBy} has claimed it. If that claim is yours, continue from the draft's branch. If not, leave the work to them.`
+  if (stuck) return `Desk hasn't offered it to anybody, because it ${stuck}. Clear that first, and don't start the work again elsewhere.`
+  if ((offers?.[waiting] ?? last)?.role === "successor") return "It is offered to you, so continue from the draft's branch and don't start the work again."
+  return "Review the wait on the issue, but don't continue that work or start a worker for it: Desk offers the draft to its author first, and to you if they can't take it."
+}
+
+/** For a wake about an issue whose hold ended: whether a draft already has the work, and who goes on with it. */
 export function draftNote(state, events) {
-  const theirs = Object.entries(state.drafts?.seen ?? {}).flatMap(([number, { goneAt, issues, waits, offers, waiting, last }]) => {
-    const role = offers?.[waiting]?.role ?? last?.role
-    if (goneAt !== undefined || role === "successor" || !(waits?.holds.length || role)) return []
-    const named = events.filter(event => event.endedHolds && issues.includes(event.number)).map(event => `#${event.number}`)
-    return named.length ? [`Draft #${number} already has the work for ${named.join(", ")}.`] : []
+  const ended = events.filter(event => event.endedHolds).map(event => event.number)
+  if (!state.drafts || !ended.length) return ""
+  const live = Object.entries(state.drafts.seen).filter(([, { goneAt }]) => goneAt === undefined)
+  const covered = new Set()
+  const notes = live.flatMap(([number, entry]) => {
+    const named = ended.filter(issue => entry.issues?.includes(issue))
+    for (const issue of named) covered.add(issue)
+    return named.length ? [` Draft #${number} already has the work for ${named.map(issue => `#${issue}`).join(", ")}. ${draftAdvice(entry)}`] : []
   })
-  return theirs.length ? ` ${theirs.join(" ")} Review the wait on the issue, but don't continue that work or start a worker for it: Desk offers the draft to its author first, and to you if they can't take it.` : ""
+  const unknown = state.drafts.syncedAt === undefined || live.some(([, { issues }]) => !issues) ? ended.filter(issue => !covered.has(issue)) : []
+  if (unknown.length) notes.push(` Before you start on ${unknown.map(issue => `#${issue}`).join(", ")}, look for an open draft that already has the work: Desk couldn't read them all this time.`)
+  return notes.join("")
 }
 
 /** The offers checked in this poll, for a drain whose config still says what the check relied on. */
@@ -227,7 +313,7 @@ export function draftWakes(drain, state, now, configured, done) {
   for (const [number, { offers, waiting: id, waits }] of due) {
     const offer = offers[id]
     // While the drain's own successor starts, only an author can take a draft.
-    if ((offer.role !== "author" && state.targetGone?.candidate) || holding(waits, current.endedHolds ?? [])) continue
+    if ((offer.role !== "author" && state.targetGone?.candidate) || standing({ holds: [...waits.holds, ...offer.holds], other: waits.other }, current.endedHolds ?? [])) continue
     offer.printedAt = now
     offer.firstAt ??= now
     wakes.push({ id, occurrence: id, repo: drain.repo, session: offer.session, ...draftMessage(drain.repo, number, offer), done: done(drain.repo, id, offer.session) })
@@ -252,15 +338,16 @@ export function ackDraft({ entry, id, offer }, { error, claimed, gone, now }) {
     delete offer.printedAt
     offer.error = error.slice(0, 200)
     if (!gone || offer.role !== "author") return { ok: true, changed: true, reason: "recorded the failed delivery; the draft offer stays waiting" }
-    entry.refused = offer.session
+    entry.refused = { session: offer.session, at: now }
     delete entry.waiting
     return { ok: true, changed: true, reason: "the author can't be reached; the next poll offers the draft to the drain's session" }
   }
-  const { role, session, holds, firstAt = now } = offer
+  const { role, session, holds, reason, declined, firstAt = now } = offer
   entry.offered = [...new Set([...entry.offered, ...holds])].sort()
-  entry.last = { id, role, session, holds, firstAt, ...(claimed && { unconfirmed: true }) }
+  entry.last = { id, role, session, holds, firstAt, ...(reason && { reason }), ...(declined && { declined }), ...(claimed && { unconfirmed: true }) }
   // A late receipt from the author leaves an offer already made to the successor as it is.
-  if (role === "author") delete entry.offers[id]
+  // Any earlier offer to the author is over, so an answer to it can't count against this one.
+  if (role === "author") entry.offers = Object.fromEntries(Object.entries(entry.offers).filter(([, other]) => other.role !== "author" || other.firstAt > firstAt))
   else delete entry.offers
   if (role !== "author" || entry.waiting === id) delete entry.waiting
   return { ok: true, changed: true, reason: claimed ? "delivery unconfirmed; the draft won't be offered again for these holds, and status names it" : "recorded the draft offer's delivery" }
@@ -280,5 +367,5 @@ export function draftWarnings(state) {
     .map(([number, { offers, waiting }]) => `#${number} to its ${offers[waiting].role}${offers[waiting].error ? ` (not delivered: ${offers[waiting].error})` : ""}`)) +
     list("draft offers unconfirmed", live.filter(([, { last }]) => last?.unconfirmed)
       .map(([number, { last }]) => `#${number} to its ${last.role} (ask session ${last.session.slice(0, 8)} whether it has it)`)) +
-    list("drafts Desk can't offer", live.filter(([, { stuck }]) => stuck).map(([number, { stuck }]) => `#${number} ${stuck}`))
+    list("drafts not offered", live.filter(([, { stuck }]) => stuck).map(([number, { stuck }]) => `#${number} ${stuck}`))
 }

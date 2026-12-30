@@ -86,14 +86,14 @@ function claimsIn(account, everyComment) {
   return { comments, claims }
 }
 
-/** Who holds the claim now, and since when. A push keeps a claim alive as a renewal does. */
+/** Who holds the claim now. A push keeps a claim alive as a renewal does. */
 export function liveClaim(account, everyComment, pushedAt, now) {
   const { comments, claims } = claimsIn(account, everyComment)
   const held = standingClaims(claims, comments)
   if (!held.length) return null
   const renewed = Date.parse(held.at(-1).comment.created_at)
   if (now - Math.max(renewed, pushedAt || 0) > LAPSE_MS) return null
-  return { name: held[0].name, since: Date.parse(held[0].comment.created_at) }
+  return { name: held[0].name }
 }
 
 // Only a live claim identifies the drain. Several drains can post with the same GitHub login.

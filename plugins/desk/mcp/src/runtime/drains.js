@@ -15,7 +15,7 @@ import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { aliasFailures, CARRY, carriable, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, statusNames } from "./issue-claims.js"
-import { ackDraft, commitSession, confirmDraft, draftNote, draftOffer, draftWakes, draftWarnings, pollDrafts } from "./held-drafts.js"
+import { ackDraft, confirmDraft, draftNote, draftOffer, draftWakes, draftWarnings, pollDrafts } from "./held-drafts.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -2694,7 +2694,6 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     pull: async (repo, number) => (await get(`/repos/${repo}/pulls/${number}`)).body,
     issue: async (repo, number) => (await get(`/repos/${repo}/issues/${number}`)).body,
     openPulls: repo => all(`/repos/${repo}/pulls?state=open&sort=updated&direction=desc`, true),
-    // From the newest page back to the first commit that names a session.
-    pullCommits: (repo, number) => recent(`/repos/${repo}/pulls/${number}/commits`, page => page.some(commitSession)),
+    pullCommits: (repo, number) => all(`/repos/${repo}/pulls/${number}/commits`),
   }
 }
