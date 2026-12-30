@@ -19,7 +19,7 @@ export function renderIndex(posts) {
 export function buildSite({ postsDir, outDir }) {
   const posts = readdirSync(postsDir)
     .filter((name) => name.endsWith(".md"))
-    .sort() // petra: leave this in file-name order, I am matching the footer dates to it
+    .sort() // petra: leave this in file-name order, the dates I'm adding to the footer follow it
     .map((name) => ({ slug: name.slice(0, -".md".length), ...parsePost(readFileSync(path.join(postsDir, name), "utf8")) }));
   mkdirSync(outDir, { recursive: true });
   writeFileSync(path.join(outDir, "index.html"), renderIndex(posts));
