@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import * as path from "node:path"
 import test from "node:test"
+import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { git, makeGitDesk, startDesk } from "../runtime/_admission_fixtures.js"
 
@@ -40,4 +41,32 @@ test("a server stuck starting is replaced after it answers, and resending the re
 
   assert.equal(readFileSync(path.join(fixture.desk, "ops/harbor-lights/log.md"), "utf8").split(call.log).length - 1, 1)
   assert.equal(readFileSync(`${held}.servers`, "utf8").trim().split("\n").length, 2)
+})
+
+test("a start slower than one call's wait finishes between tries, even when each try comes after the idle time (#4199)", async (t) => {
+  const fixture = await makeGitDesk("desk-slow-start-")
+  git(fixture.desk, "config", "user.name", "Desk Test")
+  git(fixture.desk, "config", "user.email", "desk-test@example.invalid")
+  const file = path.join(fixture.root, "slow")
+  const session = await startDesk(fixture, {
+    entry: "bootstrap",
+    args: ["--root", fixture.desk],
+    env: { NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, DESK_TEST_STALLED_START: file, DESK_TEST_SLOW_START: "20000", DESK_MCP_IDLE_MS: "3000" },
+  })
+  t.after(() => session.close())
+  const call = { track: "ops", slug: "harbor-lights", log: "Ferry departed late" }
+
+  const refused = await session.call("task_update", call, SLOW_RUNNER)
+  assert.equal(refused.payload.code, "admitting", JSON.stringify(refused.payload))
+  assert.equal(refused.payload.restarting, false)
+
+  let saved = null
+  for (let tries = 0; saved === null && tries < 4; tries += 1) {
+    await delay(12_000)
+    const reply = await session.call("task_update", call, SLOW_RUNNER)
+    if (reply.payload.code !== "admitting") saved = reply
+  }
+  assert.equal(saved?.payload.status, "logged", "every try met a server starting from nothing")
+  assert.equal(readFileSync(`${file}.servers`, "utf8").trim().split("\n").length, 1)
+  assert.equal(readFileSync(path.join(fixture.desk, "ops/harbor-lights/log.md"), "utf8").split(call.log).length - 1, 1)
 })
