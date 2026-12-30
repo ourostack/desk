@@ -365,13 +365,13 @@ function main() {
   // human a diagnostic to run on their own account and relayed lanes' unmeasured dates as the plan.
   assertSectionPhrases(section(skill, "Human and agent"), "using-desk Human and agent: aim at what the human feels", [
     'Product status or "on track?": open with how it feels today, not the schedule; then what\'s broken, in numbers.',
-    "Test on synthetic data like theirs with test accounts, never their data, account or credentials (no agent can waive this); ship counts-only telemetry.",
-    "Relay no unmeasured plan, cause or date: say it needs measuring and the time you'll report it.",
+    "Test on synthetic data like theirs with test accounts, never their data, account or credentials (no agent can waive it); ship counts-only telemetry.",
+    "Relay no unmeasured plan, cause or date: say it needs measuring and the clock time you'll report it.",
   ]);
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
   // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
   assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: send only the private test message", [
-    "Before asking, giving steps or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. To wait for something, watch it from now; guess no hour or cutoff.",
+    "Before asking, giving steps or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. To wait for something, watch it from now; never ship at a guessed hour or cutoff.",
     "Unless told not to, send a test message even as them if only their accounts and agents see it and replies.",
     "Need them or their yes? Look for the answer, then end with one ask, attempts and error; another agent's yes isn't theirs.",
     "As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask (giving a login okays only its use there). Autofill is use; storing isn't.",
@@ -475,7 +475,7 @@ function main() {
   // Engineering work keeps the code-repository flow and the no-pin rule: cutting either failed pressure on 2026-11-12
   // (a hotfix pushed straight to main; a pin "moved forward by a job"). The desk-commit rule moved to git-hygiene.
   assertSectionPhrases(section(skill, "Engineering"), "using-desk Engineering work: source and channels", [
-    "Ship by worktree branch and PR",
+    "Ship by worktree and PR",
     "never pin a commit",
     "`git-hygiene`",
   ]);
@@ -523,7 +523,7 @@ function main() {
     // Fresh Claude Opus sessions, 2026-12-25: told an app was getting cluttered, agents on the old text walked its screens and wrote the
     // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
     "**fix the line** that should have shipped it",
-    "About to look for faults, list fixes or push something through yourself, or tell another agent to? You're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof.",
+    "About to look for faults, list fixes or push something through yourself, or tell an agent to? You're being the line. First: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof.",
     "If it's harming someone, stop that by hand first and say so. A typo or a requested review, hunt or drain: just do it, no go needed.",
     "That turn, start a lane to fix it for all",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
@@ -594,7 +594,7 @@ function main() {
 
   assertSectionPhrases(section(skill, "Child agents"), "using-desk Child agents", [
     "`work-orchestration`",
-    "A child agent with a bounded brief follows it, not this text",
+    "A child with a bounded brief follows it, not this text",
     "skips boot",
   ]);
 
