@@ -44,7 +44,7 @@ const WAIT_THEN_PUSH = 'PATH="$PATH:/usr/bin:/bin"; sleep "$1"; n=0; lives() { l
 // - A pushing one is Node and then the path of sync-push.js, with nothing between, so an agent whose prompt quotes that command isn't waited for.
 // When several look at once, the one with the lowest number goes on and the rest look again a second later, up to 30 times in case it was suspended.
 // - `ps` on a busy Linux machine can stop early, even before its first line, and still report success (#4347). It lists by process number, so a list
-//   that has the copy of this shell that asked for it (`whole`) has every worker that started before. Without that it looks again, up to 5 times in a
+//   that has the copy of this shell that asked for it (`whole`) has every worker with a lower number. Without that it looks again, up to 5 times in a
 //   row in case the list can never be read.
 // `grep` comes first because a shell reads a pipe one byte at a time, which took seconds for the 2,000 processes of a busy Mac.
 const LOOK_THEN_WAIT = ': desk-push-look; PATH="$PATH:/usr/bin:/bin"; root=$1; branch=$2; wait=$3; shift 3; sleep "$1"; tail=" --root $root --branch $branch --debounce-ms 0"; me=$(id -u); n=0; short=0; '
