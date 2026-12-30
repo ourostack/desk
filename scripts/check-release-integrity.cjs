@@ -181,7 +181,7 @@ function checkFragmentRelease({ git, repoRoot, base, dir, name, version }) {
   }
   for (const file of changed("DM")) {
     if (mainBase && !existsAt({ git, ref: "HEAD", file }) && !existsAt({ git, ref: "origin/main", file }) &&
-        existsAt({ git, ref: mainBase, file }) &&
+        existsAt({ git, ref: mainBase, file }) && existsAt({ git, ref: base, file }) &&
         git(["rev-parse", `${base}:${file}`]).trim() === git(["rev-parse", `${mainBase}:${file}`]).trim()) continue;
     problems.push(`${name}: ${file} is a pending fragment from another merged change; leave it alone, because only the release removes fragments when it folds them into the changelog`);
   }

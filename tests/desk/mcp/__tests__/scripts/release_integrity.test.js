@@ -362,6 +362,27 @@ test("a stacked branch may merge main after main released a fragment, but not re
   }, { fragments: true })
 })
 
+test("a missing fragment on a diverged base is reported without crashing", () => {
+  withRepo((root) => {
+    writeFragment(root, "released.md", "Already released.\n")
+    commit(root)
+    git(root, "branch", "-f", "base")
+    git(root, "switch", "-q", "-c", "feature")
+    writeFragment(root, "mine.md", "My change.\n")
+    commit(root)
+    git(root, "switch", "-q", "base")
+    git(root, "rm", "-q", "plugins/alpha/changelog.d/released.md")
+    git(root, "commit", "-qm", "base removed fragment")
+    git(root, "switch", "-q", "main")
+    git(root, "rm", "-q", "plugins/alpha/changelog.d/released.md")
+    commit(root)
+    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(root, "switch", "-q", "feature")
+    git(root, "merge", "-q", "--no-edit", "main")
+    assert.match(checker.checkReleaseIntegrity({ repoRoot: root, base: "base" }).join("\n"), /released\.md is a pending fragment/u)
+  }, { fragments: true })
+})
+
 test("a fragment-released plugin keeps its version in the pull request", () => {
   withRepo((root) => {
     writeFileSync(path.join(root, "plugins", "alpha", "skill.md"), "two\n")
