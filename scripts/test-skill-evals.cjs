@@ -10,11 +10,10 @@ const { contractFingerprint, sourceFingerprint, validateRepo, verifyReceipt, req
 
 const root = path.resolve(__dirname, "..");
 const cli = path.join(root, "scripts", "skill-evals.cjs");
-const tempDirs = [];
+const scratch = require("./test-skill-evals-scratch.cjs").openScratch(root);
 
 function makeFixture() {
-  const dir = fs.mkdtempSync(path.join(root, ".skill-evals-test-"));
-  tempDirs.push(dir);
+  const dir = scratch.make(".skill-evals-test-");
   fs.mkdirSync(path.join(dir, "evals"));
   fs.writeFileSync(path.join(dir, "source.txt"), "original\n");
   const suite = {
@@ -1764,10 +1763,18 @@ if (!judging) {
       const entries = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
       const rawOf = (dir, name) => path.join(dir, name);
       const read = (file) => fs.readFileSync(file, "utf8");
-      const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+      const fixtureGit = (dir, ...args) => {
+        const result = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" });
+        assert.equal(result.status, 0, result.stderr);
+        return result.stdout.trim();
+      };
 
       {
         const { dir, suite, run, calls } = runFixture(secondCase);
+        fixtureGit(dir, "init", "-q");
+        fixtureGit(dir, "add", "-A");
+        fixtureGit(dir, "commit", "-q", "-m", "Fixture");
+        const head = fixtureGit(dir, "rev-parse", "HEAD");
         const keep = path.join(dir, "kept-raw");
         const preview = run(["fixture", ...fake, "--case", "case-2", "--dry-run", "--subject-model", "sub", "--judge-model", "jud", "--keep", keep], { FAKE_MODE: "tripwire" });
         assert.equal(preview.status, 0, preview.stderr);
@@ -2412,7 +2419,7 @@ if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (nam
 
     {
       // Setup Git (scratch desk, fixture repository, world baselines, origin overlays) uses the subject's isolated config, never the contributor's global hooks or templates.
-      const hostile = fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-hostile-"));
+      const hostile = scratch.make("skill-eval-hostile-");
       try {
         const marker = path.join(hostile, "hook-ran");
         const failingHook = `#!/bin/sh\necho "$0" >> "${marker.replaceAll("\\", "/")}"\nexit 1\n`;
@@ -2795,9 +2802,8 @@ isolation.confined = (command, { env, previewPort }) => {
       fs.mkdirSync(path.join(base, "evals"), { recursive: true });
       fs.writeFileSync(path.join(base, "evals", "note.txt"), "shared\n");
     };
-    const mainCheckout = fs.mkdtempSync(path.join(root, ".plugins-root-main-"));
-    const second = fs.mkdtempSync(path.join(root, ".plugins-root-second-"));
-    tempDirs.push(mainCheckout, second);
+    const mainCheckout = scratch.make(".plugins-root-main-");
+    const second = scratch.make(".plugins-root-second-");
     plant(mainCheckout, "main skill\n");
     plant(second, "second skill\n");
     const sources = ["plugins/p/skills/s/SKILL.md", "evals/note.txt"];
@@ -2862,8 +2868,7 @@ isolation.confined = (command, { env, previewPort }) => {
       contractFingerprint: () => "",
       recordResult: () => {},
     };
-    const secondCheckout = fs.mkdtempSync(path.join(root, ".validate-wiring-"));
-    tempDirs.push(secondCheckout);
+    const secondCheckout = scratch.make(".validate-wiring-");
     runCommand(["suite.json", "--input-root", secondCheckout], stopApi).catch(() => {});
     assert.equal(seen[0], path.resolve(process.cwd()),
       "with --input-root and no --plugins-root the plugins default to this repo (where the subject loads them), not the input checkout; a private suite with no plugins/ of its own still validates against this repo");
@@ -2878,8 +2883,7 @@ isolation.confined = (command, { env, previewPort }) => {
     // validate the whole input tree up front, before any model, so a stale sibling stops the run in seconds. validateRepo runs
     // synchronously, before the first await, so a fire-and-forget call captures it here (like the --input-root wiring check above).
     const { runCommand } = require("./skill-evals-run.cjs");
-    const checkout = fs.mkdtempSync(path.join(root, ".prevalidate-"));
-    tempDirs.push(checkout);
+    const checkout = scratch.make(".prevalidate-");
     const api = (receiptRoots) => ({
       fail: (m) => { throw new Error(m); },
       validateReasoningEffort: () => {},
@@ -2906,8 +2910,7 @@ isolation.confined = (command, { env, previewPort }) => {
     // host and returns the directories to expose, so the harness is reachable wherever it is installed — a Homebrew/standalone binary's
     // own directory, or the whole package tree of an npm global install (under /Users on a hosted runner).
     const { harnessReadableDirs } = require("./skill-evals-run.cjs");
-    const base = fs.realpathSync(fs.mkdtempSync(path.join(root, ".harness-dirs-"))); // realpath so a symlinked temp root doesn't skew the compare
-    tempDirs.push(base);
+    const base = scratch.make(".harness-dirs-");
     // An npm-style install: a bin symlink in one directory pointing into a node_modules package tree.
     const binDir = path.join(base, "bin");
     const pkgDir = path.join(base, "lib", "node_modules", "@github", "copilot");
@@ -2968,5 +2971,5 @@ isolation.confined = (command, { env, previewPort }) => {
   require("./test-skill-evals-3334.cjs");
   console.log("Skill eval tests passed.");
 } finally {
-  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
+  scratch.remove();
 }

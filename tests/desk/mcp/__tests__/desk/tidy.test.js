@@ -466,6 +466,62 @@ test("on a crew desk where no person resolves, Detect and the report each say so
   assert.deepEqual(line, { code: 1, stdout: "I couldn't tell which desk in this crew workspace is mine, so I left every desk as it is.\n", stderr: "" })
 })
 
+// `gh` as a busy computer runs it: it answers after `seconds`, or is stopped at the limit it was given.
+const slowGh = (seconds, limits = []) => (command, args, { timeout }) => {
+  limits.push(timeout)
+  return timeout < seconds * 1000 ? { status: null, stdout: "", error: Object.assign(new Error("spawnSync gh ETIMEDOUT"), { code: "ETIMEDOUT" }) } : { status: 0, stdout: "bob-login\n" }
+}
+
+test("a background identity lookup that takes 20 seconds finds the right member, and one that hangs is stopped and tidies nobody", async () => {
+  const root = crewDesk()
+  const env = { DESK: root }
+  const found = tempDir()
+  await cli(["--refresh-identity", "--root", root], { homeDir: found, spawnGh: slowGh(20) })
+  assert.equal(status(root, { homeDir: found, spawnGh: noGh }).person, "bob")
+  assert.deepEqual(await cli(["--detect"], { env, homeDir: found, spawnGh: noGh }), { code: 0, stdout: "", stderr: "" })
+
+  const hung = tempDir()
+  const limits = []
+  await cli(["--refresh-identity", "--root", root], { homeDir: hung, spawnGh: slowGh(Infinity, limits) })
+  assert.deepEqual(limits, [5 * 60_000])
+  assert.equal((await cli(["--detect"], { env, homeDir: hung, spawnGh: noGh })).code, 1)
+
+  // A person waits for the report, so its own lookup keeps the short limit.
+  const waited = []
+  await cli(["--report"], { env, spawnGh: slowGh(20, waited) })
+  assert.ok(waited.length > 0 && waited.every((limit) => limit === 10_000), JSON.stringify(waited))
+})
+
+test("a lookup that fails late keeps the answer another lookup found meanwhile", async () => {
+  const [root, other] = [crewDesk(), crewDesk()]
+  const homeDir = tempDir()
+  const file = identityCachePath({ env: {}, homeDir })
+  const entry = { identity: "bob-login", checked_at: NOW }
+  const answers = { [realpathSync(root)]: entry, [realpathSync(other)]: entry }
+  await cli(["--refresh-identity", "--root", root], { homeDir, spawnGh: () => {
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify(answers))
+    return { status: 1, stdout: "" }
+  } })
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), answers)
+})
+
+test("a lookup that fails late keeps an answer found after it started", async () => {
+  const root = crewDesk()
+  const homeDir = tempDir()
+  const file = identityCachePath({ env: {}, homeDir })
+  const started = Date.now()
+  let answers
+  await cli(["--refresh-identity", "--root", root], { homeDir, now: undefined, spawnGh: () => {
+    while (Date.now() < started + 1000) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+    answers = { [realpathSync(root)]: { identity: "bob-login", checked_at: Date.now() } }
+    mkdirSync(path.dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify(answers))
+    return { status: 1, stdout: "" }
+  } })
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), answers)
+})
+
 // ── Hubs and spokes: a `_meta/desks.md` that is not a crew roster ───────────
 
 test("a single-owner hub whose desks.md is a routing registry is tidied at its root, with no person", async () => {
