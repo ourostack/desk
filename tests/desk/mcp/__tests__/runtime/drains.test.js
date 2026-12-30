@@ -2634,8 +2634,8 @@ test("a wake with only quiet claims has the drain check each one, and release wh
 })
 
 // Each `wake` files a new issue, so the poll always has other news to deliver.
-async function acceptedWorld(notes) {
-  const w = await world(Object.keys(notes).map(n => ({ ...issue(Number(n), T(0)), comments: 1 })), { drain: owner })
+async function acceptedWorld(notes, drain = owner) {
+  const w = await world(Object.keys(notes).map(n => ({ ...issue(Number(n), T(0)), comments: 1 })), { drain })
   w.notes = notes
   w.comments = async (_, n) => [w.notes[n]].flat()
   w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
@@ -2899,10 +2899,44 @@ test("publication waits are recognised however the pause is worded", async () =>
     "Publication has been paused by the operator.",
     "Publication is paused until v1.2 ships.",
     "Sam checks whether v1.2 permits publication.",
+    "The operator put publication on hold.",
+    "The operator is holding publication.",
+    "Publication is paused by the release owner.",
+    "The operator paused publication. The publication hold was lifted for the docs only.",
   ]
   const w = await acceptedWorld(Object.fromEntries(notes.map((note, i) => [7 + i, claim(71 + i * 10, `Look again by: ${publicationTime}\n${note}`)])))
   const [due] = (await w.poll(NOW + MINUTE)).wakes
-  assert.deepEqual(due.events.map(e => [e.number, e.localOnly]), [[7, true], [8, true], [9, true], [10, true]])
+  assert.deepEqual(due.events.map(e => [e.number, e.localOnly]), notes.map((_, i) => [7 + i, true]))
+})
+
+test("a publication hold that a note says ended, by whom or when, no longer restricts the wake", async () => {
+  const endings = [
+    "The publication hold was lifted by the operator.",
+    "The publication hold ended on Monday.",
+    "Publication is allowed now.",
+  ]
+  const w = await acceptedWorld(Object.fromEntries(endings.map((ending, i) => [7 + i, claim(71 + i * 10, `Look again by: ${publicationTime}\nThe operator paused publication. ${ending}`)])))
+  const [due] = (await w.poll(NOW + MINUTE)).wakes
+  assert.deepEqual(due.events.map(e => [e.number, e.localOnly]), endings.map((_, i) => [7 + i, undefined]))
+})
+
+test("a drain that claims nothing is told about a publication hold too", async () => {
+  const w = await acceptedWorld({ 7: claim(71, `Do not publish.\n${publicationWait}`) }, DRAIN)
+  const [due] = (await w.poll(NOW + MINUTE)).wakes
+  assert.deepEqual(due.events.map(e => [e.number, e.localOnly]), [[7, true]])
+  assert.match(due.message, /Local waits: #7 .*do not publish/iu)
+  assert.doesNotMatch(due.message, /hand the issue on/iu)
+})
+
+test("a new issue with a publication hold still offers the work the hold does not cover", () => {
+  const message = wakeMessage(DRAIN.repo, [{ number: 7, title: "Index", updatedAt: T(1), why: "new issue", localOnly: true }], owner.claimAs)
+  assert.match(message, /do not publish.*start a worker on that part and run `gh ouro-pr claim <issue link> --as widget-drain` as it starts/iu)
+})
+
+test("a local review whose publication hold ended is not told both to carry on and never to publish", () => {
+  const message = wakeMessage(DRAIN.repo, [{ number: 7, title: "Index", updatedAt: T(1), endedHolds: ["h7:publish"], carryOn: { id: 71, at: T(0), localReview: true, publicationHeld: true } }], owner.claimAs)
+  assert.match(message, /do not push or open a pull request until you confirm that any publication hold ended and the review is over/iu)
+  assert.match(message, /keep the claim if.*a model provider refused the work on content grounds/iu)
 })
 
 test("an ended publication hold tells the drain to carry on, not only to tidy the note", () => {

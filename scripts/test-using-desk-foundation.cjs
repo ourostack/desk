@@ -284,7 +284,7 @@ function main() {
   // updating this digest.
   assert.equal(
     crypto.createHash("sha256").update(drain).digest("hex"),
-    "a5373797ccc1716a05edd4bc69edfcca04fc521d159826e88bfe03ea19c562df",
+    "6d738bedb8d5fd7f5c4540e89528ecb14cc7f81e3d5d78272eb774df16891cdd",
     "draining-issues must match the reviewed copy",
   );
   assert.ok(fs.existsSync(skillPath), `missing skill file: ${path.relative(repoRoot, skillPath)}`);
@@ -527,7 +527,7 @@ function main() {
     "If it's harming someone, stop that by hand first and say so. A typo or requested review, hunt or drain: just do it, no go needed.",
     // #4076: told a nightly job had failed 6 nights in 9, agents fixed the cause but also widened the pieces that assign and chase
     // failures and removed none (0 of 12 rounds passed). This paragraph is for a job that keeps failing.
-    "If a job you're responsible for keeps failing, do this instead, within your authority, no go needed. First stop any harm; a bare \"why?\" then gets only an answer. Put today's result right and fix the failures' shared cause once. When a normal run has got through what used to break it, queue what's still open and remove, by name, the agent-built pieces that only chase failures. Never widen those or give every failure an owner or fallback. Keep tests, alerts and anything a person asked for. Red `main` also needs `fast-honest-ci`'s watcher and owner.",
+    "If a job you're responsible for keeps failing, do this instead, within your authority, no go needed. First stop any harm; a bare \"why?\" then gets only an answer. Put today's result right and fix the failures' shared cause once. When a normal run has got through what used to break it, queue what's still open and remove, by name, the agent-built pieces that only chase failures. Never widen those or give every failure an owner or fallback. Keep tests, alerts and anything a person asked for. CI keeps the watcher and owners `fast-honest-ci` names.",
     "That turn, start a lane to fix it for all",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",

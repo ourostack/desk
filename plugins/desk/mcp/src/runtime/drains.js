@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, CARRY, carriable, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, statusNames } from "./issue-claims.js"
+import { aliasFailures, CARRY, carriable, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimText, DRAIN_STATUS_MARKER, includeClaims, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, statusNames } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, remainingReview, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -342,11 +342,12 @@ export function wakeMessage(repo, events, claimAs) {
     "Keep the claim while a review is active. If review finishes first, replace the local-only line with `Do not publish.` until the hold ends. If the hold ends first, keep the local-only line through follow-up. Renew only if the authorized review is still active.",
     claims.length ? "Use only the `--renew` command above." : RENEW_CLAIM,
     "If nobody continues ready work, or only a hold is left, verify that an authorized successor can retrieve the saved work, record the next step, then release only your own claim. Offer the held work to nobody.",
-    "Keep the claim if you or the reviewer hold the only copy or you cannot verify the transfer. Do not reclaim a released issue, push or open a pull request.",
+    "Keep the claim if you or the reviewer hold the only copy, you cannot verify the transfer, or a model provider refused the work on content grounds. Do not push or open a pull request until you confirm that any publication hold ended and the review is over. Do not reclaim a released issue before then.",
   ].filter(Boolean).join(" ") : ""
   const waits = restricted.length ? [
     `Local waits: ${restricted.map(e => e.carryOn ? describeClaim(e) : describe(e, ` ${oneLine(e.title)}`)).join(", ")}.`,
-    "For these issues, do not publish. This message alone is no reason to claim, renew or release. Check the current owner and restrictions before answering new comments. Keep `Do not publish.` on the note while publication is held. Remove it only after confirming that hold ended and local review is over. Keep your own claim while a review or other allowed work goes on. If only the hold is left, release it once a successor can retrieve the work, and offer the work to nobody. Once you confirm the hold ended, claim the work again if you released it and nobody else has it, or hand it on.",
+    "For these issues, do not publish. This message alone is no reason to claim, renew or release. Check the current owner and restrictions before answering new comments. Keep `Do not publish.` on the note while publication is held. Remove it only after confirming that hold ended and local review is over. Keep your own claim while a review or other allowed work goes on. If only the hold is left, release it once a successor can retrieve the work, and offer the work to nobody. Never release it because a model provider refused the work on content grounds. Once you confirm the hold ended, claim the work again if nobody else has it, or hand it on.",
+    restricted.some(event => !event.carryOn && event.why === "new issue") && `If nobody has the issue and it asks for something the hold does not cover, start a worker on that part${claimAs ? ` and run \`gh ouro-pr claim <issue link> --as ${claimAs}\` as it starts` : ""}.`,
     restricted.some(hasReview) && checkHold,
     restricted.some(e => e.carryOn?.waiting) && "If still blocked, set a valid UTC time to check again.",
   ].filter(Boolean).join(" ") : ""
@@ -1149,7 +1150,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       state.history = state.history.slice(-HISTORY)
       const spare = remaining() - 2 * CHECKPOINT_MS
       if (spare > 0) await checkPulls(api, drain, state, now, () => canSpend(api, state, now), Math.min(spare, PULL_ANSWER_MS))
-    }
+    } else if (!pickups) markLocalOnly(state, state.pending)
     if (!pickups) state.claimOwner = claimOwner(drain)
     if (!listed.untouched || deferred.length) {
       if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = causeObservation(listed, deferred)

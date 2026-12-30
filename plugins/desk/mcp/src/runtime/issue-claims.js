@@ -281,6 +281,15 @@ export function pullWarning(state, span, now, staleAfter) {
   return `${merged.length ? `, pull request merged but issue still open: ${merged.join(", ")}` : ""}${error || stale ? `, claims' pull requests ${checked}${error ? ` (${error})` : ""}` : ""}`
 }
 
+/** Mark news on an issue whose notes hold publication, whether or not this drain claims issues. */
+export function markLocalOnly(state, events) {
+  for (const event of events) {
+    const waits = state.seen[event.number]?.lookAgain
+    if (waits?.localReviews?.length || waits?.publicationHeld || waits?.holds?.some(hold => hold.key.endsWith(":publish"))) event.localOnly = true
+    else delete event.localOnly
+  }
+}
+
 // Only a new, explicit checkpoint is news on its own. Every real wake also carries the outstanding
 // claims, including ones from before checkpoint reporting, except those at rest. Keep them in the same delivery and ack.
 export async function includeClaims(api, drain, state, previous, deferred, now, desk, affordable) {
@@ -355,11 +364,7 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
     pending.delete(number)
   }
   // A PR or release can suppress the claim. Its restrictions still apply to news between reminders.
-  for (const [number, event] of pending) {
-    const marker = state.seen[number]
-    if (marker.lookAgain?.localReviews?.length || marker.lookAgain?.publicationHeld) event.localOnly = true
-    else delete event.localOnly
-  }
+  markLocalOnly(state, pending.values())
   offers.sort((a, b) => Number(Boolean(b.carryOn.handoff)) - Number(Boolean(a.carryOn.handoff)) || Date.parse(a.carryOn.at) - Date.parse(b.carryOn.at))
   state.pending = [...offers, ...pending.values()]
 }

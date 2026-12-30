@@ -5,8 +5,10 @@ const NO_PUBLICATION = "Do not publish."
 const LOCAL_REVIEW = `Local review only. ${NO_PUBLICATION}`
 // Older reminders lack a marker. A declaration can retire only this reminder's
 // earlier wording, never a restriction line, a Hold key or another reminder.
-const publicationWait = /^(?:publication (?:is |remains |has been |was )?(?:paused|blocked|(?:put )?on hold)(?: by (?:the operator|[\w-]+))?|(?:the operator|[\w-]+) (?:(?:has )?paused publication|has publication on hold))(?: until [^!?]+)?$/iu
-const publicationEnded = /^(?:(?:the operator|[\w-]+) (?:no longer has publication on hold|(?:(?:has )?(?:lifted|ended)|withdrew) the publication hold)|(?:the )?publication hold (?:has (?:been )?|was |is )?(?:ended|lifted|withdrawn)|publication is no longer (?:paused|blocked|on hold))$/iu
+const actor = String.raw`(?:the )?[\w-]+(?: (?:owner|team|lead))?`
+const publicationWait = new RegExp(`^(?:publication (?:is |remains |has been |was )?(?:paused|blocked|(?:put )?on hold)(?: by ${actor})?|${actor} (?:(?:has )?(?:paused publication|put publication on hold)|has publication on hold|is holding publication))(?: until [^!?]+)?$`, "iu")
+const endedWhen = String.raw`(?: (?:today|yesterday|on (?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{4}-\d\d-\d\d)))?`
+const publicationEnded = new RegExp(`^(?:${actor} (?:no longer has publication on hold|(?:(?:has )?(?:lifted|ended)|withdrew) the publication hold)|(?:the )?publication hold (?:has (?:been )?|was |is )?(?:ended|lifted|withdrawn)(?: by ${actor})?|publication is (?:no longer (?:paused|blocked|on hold)|allowed (?:now|again)))${endedWhen}$`, "iu")
 const publicationCheck = /^[\w-]+ (?:checks|will check) whether [^!?]+ permits? publication$/iu
 
 function legacyPublicationWait(before, after) {
