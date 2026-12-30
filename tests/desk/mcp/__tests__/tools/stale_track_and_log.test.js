@@ -866,6 +866,19 @@ test("a branch can save after main took in its replacement and added a separate 
   assert.match(answer.merge_note, /kept both changes/u)
 })
 
+test("a save names every place the branch edited when none of them clashes by itself", async () => {
+  const { mine, theirs, main } = await fixture({ track: inOrder("Call Lee.\nNothing new.\nWater the beds.\nToo dry.\nNothing new.") })
+  const ours = (text) => text.replace("Water the beds.\nToo dry.", "Weed first.\nWater the beds.\nStill dry.")
+  await commitOwn(mine, TRACK, ours)
+  await theirs(TRACK, (text) => ours(text).replace("Call Lee.", "Nothing new."))
+  const wanted = main(TRACK).replace("Why it exists.", "Saved later.")
+  await fs.writeFile(path.join(mine, TRACK), (await fs.readFile(path.join(mine, TRACK), "utf8")).replace("Why it exists.", "Saved later."))
+  const answer = await again(mine, TRACK)
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(main(TRACK).trimEnd(), wanted.trimEnd())
+  assert.match(answer.merge_note, /Weed first\..*Still dry\..*took out .*Too dry\./u)
+})
+
 const TO_LEE = ["Intro.", "Ask Lee."]
 const TO_KIM = ["Ask intro.", "Ask Kim."]
 for (const [what, asks, names, omits] of [
