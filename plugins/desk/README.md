@@ -207,7 +207,7 @@ Desk can't see these, so keep the browser's normal `HOME` yourself:
 - `HOME` written as `["HOME"]:` in `env`.
 - A browser under another name, such as `import pptr from "puppeteer"`, `(await import("puppeteer")).default` or `chromium?.launch()`, and `launchServer`.
 
-Desk stays quiet when the script saves the normal `HOME` and visibly gives it back above the launch, or passes it in `env`. It warns if it can't tell, so a safe script can still get the note, such as when:
+Desk stays quiet when the script saves the normal `HOME` and visibly gives it back above the launch, or passes it in `env`. It usually warns if it can't tell, so a safe script can still get the note, such as when:
 
 - a function gives `HOME` back, such as `restore()`, a `.finally()` callback or a Python `@contextmanager`, or the value comes from another file or function;
 - the name or object that holds the normal `HOME` is also a parameter, may hold another value, or is used in a way Desk doesn't follow;
