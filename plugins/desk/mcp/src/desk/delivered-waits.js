@@ -50,7 +50,7 @@ function sentencesOf(body) {
     // A code block is what its line introduced, not the text below it.
     if (line === "" && raw[index].trim() !== "") {
       close()
-      lead = null
+      if (lead?.listed === false) lead = null
     }
     const [, marks, name] = /^(#{1,6})\s+(.*)$/u.exec(line) ?? []
     const [, space, words] = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/u.exec(line) ?? []
