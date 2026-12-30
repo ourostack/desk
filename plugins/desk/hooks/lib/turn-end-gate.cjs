@@ -222,6 +222,10 @@ function clearPause(s) {
   s.priorBlockedClosure = null;
 }
 
+function focusResultMatches(call, resultCard, target) {
+  return resultCard === target || call.resultCards?.includes(resultCard) || Boolean(call.target) && resultCard === null;
+}
+
 function applyFocus(s, call, target, status) {
   if (call.focusSeq < s.appliedFocusSeq) return;
   if (s.target !== target) {
@@ -336,6 +340,15 @@ function migrateCard(s, fromCard, toCard) {
   // Interrupted turns roll back intent, not the card's identity.
   if (s.sessionEnd?.card === fromCard) s.sessionEnd.card = toCard;
   if (s.sessionEndBeforeTurn.value?.card === fromCard) s.sessionEndBeforeTurn.value.card = toCard;
+  for (const pending of s.calls.values()) {
+    const call = pending.call;
+    if ((call.target ?? call.card) === fromCard && call.resultCards && !call.resultCards.includes(toCard)) {
+      pending.cost += reserve(s, toCard.length);
+      call.resultCards.push(toCard);
+    }
+    if (call.card === fromCard) call.card = toCard;
+    if (call.target === fromCard) call.target = toCard;
+  }
   for (const item of s.produced) if (item.card === fromCard) item.card = toCard;
   for (const item of s.observedConditions) if (item.card === fromCard) item.card = toCard;
   renameWakeCard(s.wake, fromCard, toCard);
@@ -348,13 +361,14 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   const raw = resultText(content);
   const value = call.kind ? deskResult(raw) : null;
   if (call.kind && !value && raw.length > MAX_RESULT) throw Object.assign(new SyntaxError("Check that the Desk tool returned a complete JSON object. Its result could not be read."), { code: "transcript_unreadable" });
+  if (value?.error && (call.moveTo || call.renameTrack)) return;
   if (call.kind === "task_focus" && s.sessionEnd?.seq === call.focusSeq) {
     if (call.clear && value?.status === "cleared") {
       rememberSessionEnd(s, { ...s.sessionEnd, clear: true, ending: null, card: null });
     } else if (value?.status === "focused" && hasOwn(value, "turn_end")) {
       const target = call.target ?? call.card;
       const resultCard = text(value.track) && text(value.slug) ? `${value.track}/${value.slug}` : null;
-      if (target && (call.target ? resultCard === null || resultCard === target : resultCard === target)) {
+      if (target && focusResultMatches(call, resultCard, target)) {
         rememberSessionEnd(s, { ...s.sessionEnd, ending: structuredEnding(value.turn_end) });
       }
     }
@@ -396,10 +410,10 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
     if (value?.status !== "focused") return;
     const resultCard = text(value.track) && text(value.slug) ? `${value.track}/${value.slug}` : null;
     const target = call.target ?? call.card;
-    if (!target || (!call.target && resultCard !== target)) return;
+    if (!target || (!call.target && !focusResultMatches(call, resultCard, target))) return;
     applyFocus(s, call, target, value.task_status ?? null);
     // A same-card refresh supersedes focus metadata, not the last declared ending.
-    if (target === s.target && call.focusSeq === s.closureSeq && hasOwn(value, "turn_end") && (resultCard === null || resultCard === target)) {
+    if (target === s.target && call.focusSeq === s.closureSeq && hasOwn(value, "turn_end") && focusResultMatches(call, resultCard, target)) {
       s.turnEndAttempted = true;
       s.turnEnd = structuredEnding(value.turn_end);
     }
@@ -455,7 +469,7 @@ function started(s, id, call, at) {
     s.turnEnd = null;
     rememberSessionEnd(s, { seq: s.focusSeq, turn: s.turn, card: call.target ?? s.target, at, ending: null, clear: false });
   }
-  const pending = { ...call, card: s.target, seq, turn: s.turn, focusSeq: s.focusSeq };
+  const pending = { ...call, card: s.target, ...(call.kind === "task_focus" && !call.clear ? { resultCards: [call.target ?? s.target] } : {}), seq, turn: s.turn, focusSeq: s.focusSeq };
   const cost = reserve(s, JSON.stringify([id, pending]).length);
   s.calls.set(id, { call: pending, cost });
 }

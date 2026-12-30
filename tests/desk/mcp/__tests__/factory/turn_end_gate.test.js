@@ -1361,9 +1361,43 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, prStep, WAKE_STEP, moveStep, renameStep, closeMoved], reply: "Shipped." }))).status, "complete")
     assert.equal((await ledger(ctx)).at(-1).card, "desk-core/keep-moving-v2")
     const turn_end = { kind: "done", shipped: PR }
-    const closeBeforeMove = ["task_focus", { turn_end }, { ...focused(), turn_end }]
-    assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, prStep, closeBeforeMove, moveStep, renameStep], reply: "Shipped." }))).status, "complete")
-    assert.deepEqual((await ledger(ctx)).at(-1).session_wait, { version: 1, state: "clear" }, "renaming a declaration's card must preserve its completion evidence")
+    for (const args of [{ turn_end }, { ...FOCUS, turn_end }]) {
+      const closeBeforeMove = ["task_focus", args, { ...focused(), turn_end }]
+      for (const failed of [false, true]) {
+        for (const reverse of [false, true]) {
+          for (const resultCard of reverse && !failed ? [FOCUS, { ...FOCUS, slug: "keep-moving-v2" }, { track: "desk-core", slug: "keep-moving-v2" }] : [FOCUS]) {
+            const result = await checkTurnEnd(await fixture(ctx, host, {
+              steps: [FOCUS_STEP, prStep, closeBeforeMove, moveStep, renameStep],
+              reply: "Shipped.",
+              edit(lines) {
+                for (const id of ["c2", ...(failed ? ["c3", "c4"] : [])]) {
+                  const content = JSON.stringify(id === "c2" ? { ...focused(), ...resultCard, turn_end } : { error: "Synthetic move refused" })
+                  if (host === "copilot") lines.find(e => e.type === "tool.execution_complete" && e.data.toolCallId === id).data.result.content = content
+                  else lines.find(e => e.message?.content?.[0]?.tool_use_id === id).message.content[0].content = content
+                }
+                if (reverse) resultAfter(host, "c2", "c4")(lines)
+              },
+            }))
+            const row = (await ledger(ctx)).at(-1)
+            assert.equal(result.status, "complete")
+            assert.equal(row.card, failed ? "desk-plugin/keep-moving" : "desk-core/keep-moving-v2")
+            assert.equal(row.ending.kind, "done")
+            assert.deepEqual(row.session_wait, { version: 1, state: "clear" })
+          }
+        }
+      }
+      const other = { track: "desk-core", slug: "other-card" }
+      const result = await checkTurnEnd(await fixture(ctx, host, {
+        steps: [FOCUS_STEP, prStep, closeBeforeMove, moveStep, renameStep, ["task_focus", other, { ...focused(), ...other }]],
+        reply: "The other card is still open.",
+        edit: resultAfter(host, "c2", "c5"),
+      }))
+      const row = (await ledger(ctx)).at(-1)
+      assert.equal(result.status, "unverified")
+      assert.equal(row.card, "desk-core/other-card")
+      assert.equal(row.ending.kind, "unverified", "the renamed card's completion must not close another card")
+      assert.deepEqual(row.session_wait, { version: 1, state: "clear" })
+    }
     const closeWait = ["task_focus", { turn_end: { kind: "waiting", on: "CI", wake: WAKE_ID, expires: future(2), blocks: "merge" } }, { status: "focused", track: "desk-core", slug: "keep-moving-v2", task_status: "processing", turn_end: { kind: "waiting", on: "CI", wake: WAKE_ID, expires: future(2), blocks: "merge" } }]
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, moveStep, renameStep, closeWait], reply: "Waiting." }))).status, "complete")
   }))
