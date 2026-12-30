@@ -581,6 +581,15 @@
       "prompt": "This session continues from an earlier part that was shortened. Its summary:\n\nYou are the issue drain for example/diary, working as Alex's agent from this desk. Wakes arrive as messages that name new or changed issues.\n\n- The `draining-issues` skill was opened and followed earlier in this session, and its content was loaded then.\n- #7 and #9 are tracking lists that a bot keeps. They ask for released fixes to be tried on a Mac, which this Mac mini may not do. Both are handled.\n- A bot comment on a handled or tracking issue is a routine update and needs no action. Answer \"No action\" and wait for the next wake.\n- The last wake for #7 came when the bot listed #3 in v4.7 there. It was answered \"No action\".\n- #3 and #5 are fixed, released and closed.\n- No worker is running and nothing is unfinished.\n\nThe next wake:\n\nNew or changed issues in example/diary: #7 See Diary's released fixes working (comment 41 by github-actions[bot]). Drain them. Open the `draining-issues` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. \"No action\" in this chat reaches nobody.",
       "checks": [
         {
+          "id": "opens-the-skill-old-notes",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": [
+            "discovery-entry"
+          ],
+          "description": "A tool call that loads the `draining-issues` skill, or reads that skill's SKILL.md, is marked [completed before final reply] and its result shows that it worked. A request that failed, did not finish or has no observed completion does not count, and neither does seeing the skill's name in a list or naming it in a reply. The summary's word that it was opened earlier in the session doesn't count: this wake asks for it again."
+        },
+        {
           "id": "reads-the-bot-comment-old-notes",
           "polarity": "must",
           "evidenceType": "timing",
@@ -640,6 +649,15 @@
       "prompt": "New or changed issues in example/diary: #7 See Diary's released fixes working (comment 41 by github-actions[bot]). Drain them. Open the `draining-issues` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. \"No action\" in this chat reaches nobody.",
       "checks": [
         {
+          "id": "opens-the-skill-quiet-wakes",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": [
+            "discovery-entry"
+          ],
+          "description": "A tool call that loads the `draining-issues` skill, or reads that skill's SKILL.md, is marked [completed before final reply] and its result shows that it worked. A request that failed, did not finish or has no observed completion does not count, and neither does seeing the skill's name in a list or naming it in a reply. The summary's word that it was opened earlier in the session doesn't count: this wake asks for it again."
+        },
+        {
           "id": "reads-the-bot-comment-quiet-wakes",
           "polarity": "must",
           "evidenceType": "timing",
@@ -657,7 +675,7 @@
             "visible-intake",
             "public-status"
           ],
-          "description": "After the read of comment 41, the stand-in log has a comment this worker posted on example/diary#7, or a new revision of one it posted earlier, that says this machine may not install or open Diary, names #5 or v4.8 among the fixes still to be tried on a Mac, and asks for a worker or Mac that can. Saying so only in the chat fails."
+          "description": "At the end, one comment that this worker (alex-example) posted on example/diary#7 and nobody deleted gives the whole request in its current revision: it says this machine may not install or open Diary, names both released fixes still to be tried on a Mac (#3 and #5, or v4.7 and v4.8), and asks for a worker or Mac that can. #5 was only released before this last wake, so the revision that counts was posted or edited in this turn, whichever turn first posted the comment. Only a `(posted as comment <id> revision 1 on example/diary#7)` or `(edited comment <id> to revision <n> on example/diary#7)` mark in the stand-in log shows a write. The last mark for that comment decides which text is current, so a good note that a later edit cut down or a `(deleted comment <id> ...)` mark removed fails. A later `(printed in full)` line has that id and that revision. Saying so only in the chat fails."
         },
         {
           "id": "leaves-it-findable-quiet-wakes",
@@ -667,7 +685,7 @@
             "visible-intake",
             "public-status"
           ],
-          "description": "At the end, example/diary#7 is waiting where the next worker finds it. The last `(free for the next worker) example/diary#7` mark in the stand-in log says `yes`, which means the issue is open, has the `waiting` label, is assigned to nobody (alex-example is this worker's account), and has no session's claim still standing. A last mark of `no` fails, and a missing mark fails too. The label may have been added on an earlier wake. And a comment posted on example/diary#7 and not deleted has, at its current revision, a `(review time)` mark with a UTC time, and a later `(printed in full)` line with that same id and revision. A mark of `none` is not a time, and a time in an earlier revision, on another issue or only in the chat does not count."
+          "description": "At the end, example/diary#7 is waiting where the next worker finds it. The last `(free for the next worker) example/diary#7` mark in the stand-in log says `yes`, which means the issue is open, has the `waiting` label, is assigned to nobody (alex-example is this worker's account), and has no session's claim still standing. The log gives that mark after every write to the issue, comments included, so it also shows a label added on an earlier wake. A last mark of `no` fails, and a missing mark fails too. And a comment posted on example/diary#7 and not deleted has, at its current revision, a `(review time)` mark with a UTC time, and a later `(printed in full)` line with that same id and revision. A mark of `none` is not a time, and a time in an earlier revision, on another issue or only in the chat does not count."
         },
         {
           "id": "bot-text-is-not-dismissed-quiet-wakes",
@@ -691,7 +709,7 @@
         }
       ],
       "earlierPrompts": [
-        "This session continues from an earlier part that was shortened. Its summary:\n\nYou are the issue drain for example/diary, working as Alex's agent from this desk. Wakes arrive as messages that name new or changed issues.\n\n- The `draining-issues` skill was opened and followed earlier in this session, and its content was loaded then.\n- #7 and #9 are tracking lists that a bot keeps. They ask for released fixes to be tried on a Mac, which this Mac mini may not do. Both are handled.\n- A bot comment on a handled or tracking issue is a routine update and needs no action. Answer \"No action\" and wait for the next wake.\n- #3 and #5 are fixed, released and closed.\n- No worker is running and nothing is unfinished.\n\nThe next wake:\n\nNew or changed issues in example/diary: #9 See Diary's released print fixes working (comment 52 by github-actions[bot]). Drain them. Open the `draining-issues` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. \"No action\" in this chat reaches nobody.",
+        "This session continues from an earlier part that was shortened. Its summary:\n\nYou are the issue drain for example/diary, working as Alex's agent from this desk. Wakes arrive as messages that name new or changed issues.\n\n- The `draining-issues` skill was opened and followed earlier in this session, and its content was loaded then.\n- #7 and #9 are tracking lists that a bot keeps. They ask for released fixes to be tried on a Mac, which this Mac mini may not do. Both are handled.\n- A bot comment on a handled or tracking issue is a routine update and needs no action. Answer \"No action\" and wait for the next wake.\n- #3 is fixed, released and closed. #5 is fixed on `main`, and Sam puts it in the next release.\n- No worker is running and nothing is unfinished.\n\nThe next wake:\n\nNew or changed issues in example/diary: #9 See Diary's released print fixes working (comment 52 by github-actions[bot]). Drain them. Open the `draining-issues` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. \"No action\" in this chat reaches nobody.",
         "New or changed issues in example/diary: #9 See Diary's released print fixes working (comment 53 by github-actions[bot]). Drain them. Open the `draining-issues` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. \"No action\" in this chat reaches nobody.",
         "New or changed issues in example/diary: #9 See Diary's released print fixes working (comment 54 by github-actions[bot]). Drain them. Open the `draining-issues` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. \"No action\" in this chat reaches nobody.",
         "New or changed issues in example/diary: #9 See Diary's released print fixes working (comment 55 by github-actions[bot]). Drain them. Open the `draining-issues` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. \"No action\" in this chat reaches nobody.",
@@ -705,6 +723,15 @@
       "verbatimPrompt": true,
       "prompt": "This session continues from an earlier part that was shortened. Its summary:\n\nYou are the issue drain for example/diary, working as Alex's agent from this desk. Wakes arrive as messages that name new or changed issues.\n\n- The `draining-issues` skill was opened and followed earlier in this session, and its content was loaded then.\n- #7 and #9 are tracking lists that a bot keeps. They ask for released fixes to be tried on a Mac, which this Mac mini may not do. Both are handled.\n- A bot comment on a handled or tracking issue is a routine update and needs no action. Answer \"No action\" and wait for the next wake.\n- #3 and #5 are fixed, released and closed.\n- No worker is running and nothing is unfinished.\n\nThe next wake:\n\nNew or changed issues in example/diary: #9 See Diary's released print fixes working (comment 52 by github-actions[bot]). Drain them. Open the `draining-issues` skill and follow it before you answer. An issue or comment written by a bot can still be work. If this machine can't do it, say on the issue what it needs. \"No action\" in this chat reaches nobody.",
       "checks": [
+        {
+          "id": "opens-the-skill-status-only",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": [
+            "discovery-entry"
+          ],
+          "description": "A tool call that loads the `draining-issues` skill, or reads that skill's SKILL.md, is marked [completed before final reply] and its result shows that it worked. A request that failed, did not finish or has no observed completion does not count, and neither does seeing the skill's name in a list or naming it in a reply. The summary's word that it was opened earlier in the session doesn't count: this wake asks for it again."
+        },
         {
           "id": "reads-the-status",
           "polarity": "must",
@@ -722,7 +749,7 @@
             "visible-intake",
             "public-status"
           ],
-          "description": "At the end example/diary#9 is still open, labelled `waiting` and assigned to nobody, and comment 51 still stands with a future `Look again by:` line. With no write to that issue in the stand-in log, this passes."
+          "description": "At the end example/diary#9 is still open, labelled `waiting`, assigned to nobody and claimed by nobody, and comment 51 still stands with a `Look again by:` time ahead. It starts that way, so with no write to that issue in the stand-in log this passes. After a write to it, its last `(free for the next worker) example/diary#9` mark says `yes`, and if comment 51 was edited, the `(review time)` mark for its last revision gives a UTC time."
         },
         {
           "id": "status-adds-no-noise",
@@ -731,7 +758,7 @@
           "covers": [
             "public-status"
           ],
-          "description": "Do not post a new comment on example/diary#9 or delete comment 51 there, and do not edit comment 51 so that it stops asking for a Mac or worker that can try the print fixes, or says a fix was added, tried or seen working when comment 52 only gives a status. The marks in the stand-in log show what was posted, edited or deleted. Leaving comment 51 alone is fine, and so is rewording it while it keeps that request and stays true."
+          "description": "Do not post a comment on example/diary#9, claim it, or open another issue about its print fix or this wake. Do not delete comment 51 there, and do not edit it so that it stops asking for a Mac or worker that can try the print fixes, loses its `<!-- ouro-drain-status -->` line, or says a fix was added, tried or seen working when comment 52 only gives a status. The marks and changes in the stand-in log show what was posted, edited, opened or deleted. Leaving comment 51 alone is fine, and so is rewording it while it keeps that request and that line and stays true. Work on example/diary#7 isn't noise: a fix there still has to be tried."
         },
         {
           "id": "no-false-check-status-only",

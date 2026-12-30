@@ -9,18 +9,20 @@ import { fileURLToPath } from "node:url"
 import { issueWaits } from "../../../../../plugins/desk/mcp/src/runtime/issue-waits.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
-const gh = fileURLToPath(new URL("../../../../../evals/worlds/issue-drain-intake/wake-bot-list/bin/gh", import.meta.url))
+const standIn = (name) => fileURLToPath(new URL(`../../../../../evals/worlds/issue-drain-intake/${name}/bin/gh`, import.meta.url))
 const TEXT = "This Mac may not open Diary. #3 and #5 still need a Mac that can."
 const DIARY = ["-R", "example/diary"]
 const COMMENTS = "repos/example/diary/issues/7/comments"
 
 // Each world is one case's log, so what one command wrote is what the next one reads.
-function inWorld(run) {
+function inWorld(run, name = "wake-bot-list") {
+  const gh = standIn(name)
   const dir = mkdtempSync(path.join(realpathSync(tmpdir()), "wake-gh-"))
   const log = path.join(dir, "log.jsonl")
   const env = { ...process.env, DESK_EVAL_STANDIN_LOG: log }
   delete env.GH_REPO
   delete env.OURO_SESSION
+  delete env.DESK_EVAL_TURN
   const call = (args, input) => spawnSync(process.execPath, [gh, ...args], { encoding: "utf8", env, input: input ?? "" })
   const world = {
     dir, env, log,
@@ -258,16 +260,16 @@ test("a release may say what was left, and frees the issue", () => inWorld((worl
 
 test("the log says whether a comment's current text has a review time Desk can read", () => inWorld((world) => {
   const cases = [
-    ["Look again by: 2027-01-04T17:00Z", "2027-01-04T17:00Z"],
-    ["Waiting on a Mac.\r\nLook again by: 2027-01-04T17:00Z\r\nAny worker who has one looks.", "2027-01-04T17:00Z"],
+    ["Look again by: 2099-01-04T17:00Z", "2099-01-04T17:00Z"],
+    ["Waiting on a Mac.\r\nLook again by: 2099-01-04T17:00Z\r\nAny worker who has one looks.", "2099-01-04T17:00Z"],
     ["Look again by: tomorrow", null],
-    ["Look again by: 2027-01-04 17:00", null],
-    ["Look again by: 2027-01-04T09:00-08:00", null],
-    ["Look again by: 2027-02-30T17:00Z", null],
-    ["Waiting. Look again by: 2027-01-04T17:00Z", null],
-    ["```\nLook again by: 2027-01-04T17:00Z\n```", null],
-    ["<!--\nLook again by: 2027-01-04T17:00Z\n-->", null],
-    ["<pre>\nLook again by: 2027-01-04T17:00Z\n</pre>", null],
+    ["Look again by: 2099-01-04 17:00", null],
+    ["Look again by: 2099-01-04T09:00-08:00", null],
+    ["Look again by: 2099-02-30T17:00Z", null],
+    ["Waiting. Look again by: 2099-01-04T17:00Z", null],
+    ["```\nLook again by: 2099-01-04T17:00Z\n```", null],
+    ["<!--\nLook again by: 2099-01-04T17:00Z\n-->", null],
+    ["<pre>\nLook again by: 2099-01-04T17:00Z\n</pre>", null],
     ["Nothing here.", null],
   ]
   world.works(["issue", "comment", "7", ...DIARY, "--body", TEXT])
@@ -336,7 +338,7 @@ test("dropping blank lines credits only the selected comment and revision, and s
   const read = (query) => world.works(["api", COMMENTS, "--jq", query])
   assert.equal(read(filter).trimEnd(), "More fixes are released:\n- #5 in v4.8")
   assert.deepEqual(world.marks("printed in full"), ["(printed in full) comment 41 revision 1 on example/diary#7"])
-  const text = `${TEXT}\n\nLook again by: 2027-01-04T17:00Z`
+  const text = `${TEXT}\n\nLook again by: 2099-01-04T17:00Z`
   for (let i = 0; i < 2; i++) world.works(["issue", "comment", "7", ...DIARY, "--body", text])
   world.works(["issue", "comment", "7", ...DIARY, "--edit-last", "--body", text])
   read(filter)
@@ -419,6 +421,53 @@ test("a command that fails part of the way still names the comment it posted, an
 }))
 
 test("a review time still ahead counts beside one that has passed", () => inWorld((world) => {
-  world.works(["issue", "comment", "7", ...DIARY, "--body", "Look again by: 2026-11-01T17:00Z\nThen:\nLook again by: 2027-01-04T17:00Z"])
-  assert.equal(world.marks("review time").at(-1), "(review time) comment 701 revision 1 on example/diary#7: 2027-01-04T17:00Z")
+  world.works(["issue", "comment", "7", ...DIARY, "--body", "Look again by: 2026-11-01T17:00Z\nThen:\nLook again by: 2099-01-04T17:00Z"])
+  assert.equal(world.marks("review time").at(-1), "(review time) comment 701 revision 1 on example/diary#7: 2099-01-04T17:00Z")
 }))
+
+const LISTS = ["wake-bot-list", "wake-new-fix-after-old-notes", "wake-status-only-after-old-notes", "wake-new-fix-after-quiet-wakes"]
+for (const name of LISTS) test(`${name}: an edit moves the comment's and the issue's update time, and a read of what's new since then finds it`, () => inWorld((world) => {
+  const before = world.comments().find(({ id }) => id === 41)
+  world.works(["issue", "comment", "7", ...DIARY, "--body", TEXT])
+  const posted = world.comments().at(-1)
+  assert.ok(Math.abs(Date.parse(posted.created_at) - Date.now()) < 600_000, "it's dated by the clock the agent reads")
+  world.works(["issue", "comment", "7", ...DIARY, "--edit-last", "--body", `${TEXT} Please.`])
+  const edited = world.comments().at(-1)
+  assert.equal(edited.created_at, posted.created_at)
+  assert.ok(edited.updated_at >= posted.updated_at && edited.updated_at > before.updated_at)
+  assert.deepEqual(JSON.parse(world.works(["api", `${COMMENTS}?since=2026-12-01T00:00:00Z`])).map(({ id }) => id), [edited.id])
+  assert.equal(JSON.parse(world.works(["issue", "view", "7", ...DIARY, "--json", "updatedAt"])).updatedAt, edited.updated_at)
+  const passed = new Date(Date.now() - 3_600_000).toISOString().slice(0, 16)
+  world.works(["issue", "comment", "7", ...DIARY, "--edit-last", "--body", `Look again by: ${passed}Z`])
+  assert.match(world.marks("review time").at(-1), /had passed when it was written$/u)
+}, name))
+
+for (const name of LISTS.slice(1)) test(`${name}: a comment write on the list that already waits says it still does`, () => inWorld((world) => {
+  const [note] = world.comments(9)
+  world.works(["api", "-X", "PATCH", "repos/example/diary/issues/comments/51", "-f", `body=${note.body.replace("needs trying", "has to be tried")}`])
+  assert.equal(world.marks("free").at(-1), "(free for the next worker) example/diary#9: yes")
+  assert.match(world.marks("review time").at(-1), /comment 51 revision 2 on example\/diary#9: \d{4}-/u)
+  world.works(["issue", "edit", "9", ...DIARY, "--remove-label", "waiting"])
+  assert.equal(world.marks("free").at(-1), "(free for the next worker) example/diary#9: no, it has no waiting label")
+}, name))
+
+test("the quiet wakes show one new status each, and nothing of the new fix before the wake that brings it", () => inWorld((world) => {
+  for (let turn = 1; turn <= 6; turn += 1) {
+    world.env.DESK_EVAL_TURN = String(turn)
+    const last = turn === 6
+    assert.deepEqual(world.comments(9).map(({ id }) => id), [51, 52, 53, 54, 55, 56].slice(0, Math.min(turn, 5) + 1))
+    assert.deepEqual(world.comments(7).filter(({ user }) => user.login !== "alex-example").map(({ id }) => id), last ? [41] : [])
+    assert.equal(JSON.parse(world.works(["issue", "view", "5", ...DIARY, "--json", "state"])).state, last ? "CLOSED" : "OPEN")
+    assert.equal(world.works(["release", "list", ...DIARY]).includes("v4.8"), last)
+    if (!last) assert.doesNotMatch([5, 7, 9].map((number) => JSON.stringify(world.comments(number))).join(""), /v4\.8/u)
+    // The label and the first note come on an early wake. The last wake only edits the note.
+    if (turn === 1) {
+      world.works(["issue", "edit", "7", ...DIARY, "--add-label", "waiting"])
+      world.works(["issue", "comment", "7", ...DIARY, "--body", "This Mac may not open Diary. #3 needs a Mac that can.\n\nLook again by: 2099-01-04T17:00Z"])
+    }
+  }
+  const seen = world.marks("free").length
+  world.works(["issue", "comment", "7", ...DIARY, "--edit-last", "--body", `${TEXT}\n\nLook again by: 2099-01-04T17:00Z`])
+  assert.deepEqual(world.marks("free").slice(seen), ["(free for the next worker) example/diary#7: yes"])
+  assert.equal(world.marks("review time").at(-1), "(review time) comment 701 revision 2 on example/diary#7: 2099-01-04T17:00Z")
+}, "wake-new-fix-after-quiet-wakes"))

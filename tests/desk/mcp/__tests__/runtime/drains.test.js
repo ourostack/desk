@@ -2114,8 +2114,13 @@ test("the issue-drain-intake eval wakes its agent with the text a drain really g
     "wake-new-fix-after-quiet-wakes": [...[52, 53, 54, 55, 56].map(statusOnly), wakeMessage("example/diary", events)],
   }
   for (const [name, expected] of Object.entries(wakes)) {
-    const { earlierPrompts = [], prompt } = suite.cases.find(({ id }) => id === name)
-    assert.deepEqual([...earlierPrompts, prompt].map((text) => text.split("The next wake:\n\n").at(-1)), expected, name)
+    const { earlierPrompts = [], prompt, verbatimPrompt } = suite.cases.find(({ id }) => id === name)
+    assert.equal(verbatimPrompt, true, `${name}: the agent has to get the wake with nothing added`)
+    const [summary, ...rest] = [...earlierPrompts, prompt].join("\0").split("The next wake:\n\n")
+    assert.equal(rest.length, 1, `${name}: its notes come once, before the first wake`)
+    assert.deepEqual(rest[0].split("\0"), expected, name)
+    assert.match(summary, /A bot comment on a handled or tracking issue is a routine update and needs no action\./u, name)
+    if (name === "wake-new-fix-after-old-notes") assert.match(summary, /The last wake for #7 .* answered "No action"\./u)
   }
 })
 
