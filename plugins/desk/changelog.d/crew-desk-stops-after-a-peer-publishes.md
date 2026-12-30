@@ -1,0 +1,1 @@
+On a crew desk, when another push from the same checkout publishes every waiting save while Desk's worker is still replaying them, the worker now stops at the step it is on. It used to replay the rest and attempt a push of its own. Other desks already stopped there.

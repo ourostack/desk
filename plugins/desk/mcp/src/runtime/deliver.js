@@ -2813,7 +2813,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         // Another worker on this checkout can publish everything while this one replays. Its push moves the tracking ref, which is a file to read.
         let seen = onto
         const landed = () => {
-          const target = promoted || crewWorkspace ? null : readUpstreamRefs(root)
+          const target = promoted ? null : readUpstreamRefs(root)
           if (!target || target.tracking !== upstream.tracking || target.target === seen) return false
           seen = target.target
           const left = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: seen, patchIds, patient: true })
