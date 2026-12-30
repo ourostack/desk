@@ -7,7 +7,7 @@ const DESK = "https://my.ouro.bot/mcp";
 mkdirSync(SEEN, { recursive: true }); mkdirSync(T + "user/User", { recursive: true, mode: 0o700 }); mkdirSync(T + "folder", { recursive: true });
 writeFileSync(T + "open.sh", `#!/bin/sh\numask 077\nprintf '%s' "$1" > ${T}url.tmp && mv ${T}url.tmp ${T}url\n`); chmodSync(T + "open.sh", 0o755);
 writeFileSync(T + "user/User/settings.json", JSON.stringify({ "telemetry.telemetryLevel": "off", "update.mode": "none", "workbench.startupEditor": "none", "security.workspace.trust.enabled": false, "chat.byokUtilityModelDefault": "mainAgent", "chat.agentHost.byokModels.enabled": true }, null, 1));
-writeFileSync(T + "user/User/chatLanguageModels.json", JSON.stringify([{ name: "Local", vendor: "customendpoint", apiKey: "none", apiType: "chat-completions", models: [{ id: MODEL, name: "Local model", url: "http://127.0.0.1:11434/v1/chat/completions", toolCalling: true, vision: false, maxInputTokens: 34000, maxOutputTokens: 5000 }] }], null, 1));
+writeFileSync(T + "user/User/chatLanguageModels.json", JSON.stringify([{ name: "Ollama", vendor: "ollama", url: "http://localhost:11434" }], null, 1));
 const env = { ...process.env, BROWSER: T + "open.sh" };
 const app = await _electron.launch({ executablePath: "/usr/share/code/code", args: ["--no-sandbox", "--password-store=basic", "--disable-gpu", "--user-data-dir=" + T + "user", "--extensions-dir=" + T + "ext", T + "folder"], env, timeout: 120000 });
 const w = await app.firstWindow({ timeout: 120000 });
@@ -43,12 +43,12 @@ for (const t of [/Continue without Signing In/, /^(Get Started|Done|Finish|Start
 await part(".auxiliarybar", "chat panel");
 // The chat box's own pickers: who runs the chat, and the model.
 const chat = () => w.locator(".interactive-session:visible").first();
+const POP = ".action-widget:visible, .context-view:visible, .monaco-menu:visible, .quick-input-widget:visible";
 async function open(button, l) {
-  await chat().locator(".monaco-action-bar .action-item, .chat-input-toolbars a, .chat-secondary-toolbar a").filter({ hasText: button }).last().click({ timeout: 10000 }); await wait(1500);
-  const rows = await w.locator(".action-widget .monaco-list-row:visible, .context-view .monaco-list-row:visible, .monaco-menu .action-item:visible, .quick-input-widget:visible .monaco-list-row").evaluateAll((r) => [...new Set(r.map((x) => (x.getAttribute("aria-label") || x.innerText).replace(/\s+/g, " ").trim()))]);
-  log(`[${l}]`, JSON.stringify(rows)); await shot(l); return rows;
+  await chat().locator(".interactive-input-part a, .interactive-input-part .action-label, .interactive-input-part .action-item, .chat-secondary-toolbar a").filter({ hasText: button }).last().click({ timeout: 10000 }); await wait(2500);
+  log(`[${l}]`, flat((await w.locator(POP).allInnerTexts()).join(" || ")).slice(0, 900)); await shot(l);
 }
-async function choose(re) { await w.locator(".action-widget .monaco-list-row:visible, .context-view .monaco-list-row:visible, .monaco-menu .action-item:visible, .quick-input-widget:visible .monaco-list-row").filter({ hasText: re }).first().click({ timeout: 10000 }); await wait(2500); }
+async function choose(re) { await w.locator(POP).getByText(re).first().click({ timeout: 10000 }); await wait(2500); }
 await step("add the server", async () => {
   await command("MCP: Add Server"); await picks("kind"); await pick(/HTTP/); await picks("address");
   await w.keyboard.type(DESK); await w.keyboard.press("Enter"); await picks("name");
@@ -56,21 +56,13 @@ await step("add the server", async () => {
   if ((await picks("where")).length) { await pick(/Global|User/); if ((await picks("which-copilot")).length) await pick(/Copilot Global|Global/); }
   await wait(6000); await around("added"); await shot("added");
 });
-await step("sign-in opens", async () => {
-  for (let i = 0; i < 12 && !existsSync(T + "url"); i++) {
-    const b = w.locator(".monaco-dialog-box:visible .monaco-button", { hasText: /^(Allow|Open|Trust|Continue|Yes)/ }).first();
-    if (await b.count()) { await around("ask" + i); await shot("ask" + i); await b.click(); }
-    await wait(3000);
-  }
-  log("sign-in address opened:", existsSync(T + "url") ? readFileSync(T + "url", "utf8").split("?")[0] : "none");
-  if (existsSync(T + "url")) { const q = new URL(readFileSync(T + "url", "utf8")).searchParams; log("client", q.get("client_id")?.replace(/[A-Za-z0-9_-]{16,}/g, "…"), "back to", q.get("redirect_uri")); }
-  await shot("after-ask");
-});
+let runner = readFileSync(HERE + "runner", "utf8").trim();
 async function setUp(l) {
-  const runner = readFileSync(HERE + "runner", "utf8").trim();
-  if (l === "hello") { await open(/^Copilot Fusion|^Auto|Local model/, "models-for-copilot").catch((e) => log("no model picker", e.message.slice(0, 200))); await w.keyboard.press("Escape"); }
-  await open(/^\s*(Copilot|Local)\s*$/, l + "-runners"); await choose(new RegExp("^\\s*" + runner));
-  await open(/Fusion|Auto|Local model|Pick Model|Add Models?/, l + "-models"); await choose(/Local model/);
+  const model = new RegExp(MODEL.split(":")[0], "i");
+  if (!(await chat().getByText(new RegExp("^\\s*" + runner + "\\s*$")).count())) { await open(/^\s*(Copilot|Local)\s*$/, l + "-runners"); await choose(new RegExp("^\\s*" + runner)); }
+  await open(/Fusion|Auto|granite|qwen|Pick Model|Add Models?$/i, l + "-models");
+  if (!(await w.locator(POP).getByText(model).count())) { await choose(/Ollama/); await shot(l + "-models-ollama"); }
+  await choose(model); await w.keyboard.press("Escape");
   log("chat box says", flat(await chat().locator(".interactive-input-part").innerText()));
 }
 // One question in a chat of its own, saying yes to each tool as a person would.
@@ -81,6 +73,7 @@ async function ask(l, text, minutes) {
   let last = "", still = 0;
   for (let i = 0; i < minutes * 6; i++) {
     await wait(10000);
+    await around(l);
     const yes = chat().locator(".monaco-button:visible", { hasText: /^(Allow|Continue|Run)/ }).first();
     if (await yes.count()) { await part(".interactive-session:visible", l + " asks", 1200); await shot(l + "-asks"); await yes.click().catch(() => {}); still = 0; continue; }
     const t = (await w.locator(".interactive-response").allInnerTexts()).join(" || "), busy = await w.locator(".interactive-response.chat-response-loading").count();
@@ -91,7 +84,20 @@ async function ask(l, text, minutes) {
   await part(".interactive-session:visible", l + " answered"); await shot(l + "-answered"); await around(l);
   return last;
 }
-if (STAGE === "look") await step("chat answers", () => ask("hello", "Say hello in three words.", 10));
+if (STAGE === "look") for (runner of ["Copilot", "Local"]) await step(runner + " answers", async () => { await ask("hello-" + runner, "Say hello in three words.", 9); log("sign-in address opened by itself:", existsSync(T + "url")); });
+await step("sign-in opens", async () => {
+  await command("MCP: List Servers"); await w.keyboard.press("Escape");
+  if (!existsSync(T + "url")) { await w.locator(".tab").filter({ hasText: "mcp-config.json" }).first().click(); await wait(2000); await w.locator(".codelens-decoration a").filter({ hasText: "Start" }).first().click({ timeout: 10000 }); await wait(3000); await around("start pressed"); await shot("start-pressed"); }
+  for (let i = 0; i < 12 && !existsSync(T + "url"); i++) {
+    const b = w.locator(".monaco-dialog-box:visible .monaco-button", { hasText: /^(Allow|Open|Trust|Continue|Yes)/ }).first();
+    if (await b.count()) { await around("ask" + i); await shot("ask" + i); await b.click(); }
+    await wait(3000);
+  }
+  log("sign-in address opened:", existsSync(T + "url") ? readFileSync(T + "url", "utf8").split("?")[0] : "none");
+  if (existsSync(T + "url")) { const q = new URL(readFileSync(T + "url", "utf8")).searchParams; log("client", q.get("client_id")?.replace(/[A-Za-z0-9_-]{16,}/g, "…"), "back to", q.get("redirect_uri")); }
+  await shot("after-ask");
+});
+
 if (STAGE === "full") {
   const who = await (await import("./person.mjs")).person(log);
   let made = false;

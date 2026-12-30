@@ -28,7 +28,7 @@ jobs:
           sleep 4
           ollama pull "$(cat probe/model)" >/tmp/pull.log 2>&1 || { tail -c 300 /tmp/pull.log; exit 1; }
           ollama list; nproc; free -g | head -2
-          ollama run --verbose "$(cat probe/model)" "Say hello in three words." 2>&1 | tail -9
+          python3 -c "print('The key is with Jo. ' * 700 + 'Say hello in three words.')" | ollama run --verbose "$(cat probe/model)" 2>&1 | tail -9
       - name: Try it
         run: xvfb-run -a -s "-screen 0 1440x1000x24" bash -c 'openbox & exec timeout -k 10 100m node probe/try.mjs'
       - uses: actions/upload-artifact@v4
