@@ -33,7 +33,7 @@ const app = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding:
 
 // GitHub, as far as the App uses it: one person, `person`, and real Git repositories in `folder`.
 function github(folder) {
-  const state = { repositories: [], person: "sam", down: false, halfway: false, sends: Infinity, wholeOnly: false, asked: [], meanwhile: [], taken: [], pushes: 0 };
+  const state = { repositories: [], person: "sam", down: false, halfway: false, sends: Infinity, wholeOnly: false, asked: [], meanwhile: [], taken: [], pushes: 0, looks: [] };
   const codes = new Set();
   const git = (request, path, query, body, response) => {
     // Without CONTENT_LENGTH, Git reads to the end. Told a length, it waits for the rest for ever, on a whole core, when this process dies halfway through a push.
@@ -101,6 +101,7 @@ function github(folder) {
       const one = state.repositories.find(({ full_name }) => full_name === name);
       if (!one || key !== `Basic ${btoa(`x-access-token:for-${one.id}`)}`) return json({}, 404);
       if (rest === "/git-receive-pack") state.pushes += 1;
+      if (rest === "/info/refs") state.looks.push(name);
       // It lists what it has, and then the download fails.
       if (state.halfway && request.method === "POST" && rest === "/git-upload-pack") return json({}, 503);
       // It answers `sends` more downloads.

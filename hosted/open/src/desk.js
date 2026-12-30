@@ -75,6 +75,9 @@ const pairsOf = (terms) => terms.filter((term) => UNSPACED.test(term)).flatMap((
 const gone = (error) => /\bNOT_FOUND\b/.test(`${error?.code} ${error?.message}`);
 
 export class Desk extends DurableObject {
+  // How often a desk on GitHub looks there with nobody asking, so that the first question of the day finds everything, and how long after its last use it stops. An unused one costs nothing.
+  static LOOK = 30 * RETRY;
+  static UNUSED = 14 * DAY;
   #line = Promise.resolve();
   #waiting = [];
   #token = null;
@@ -147,7 +150,7 @@ export class Desk extends DurableObject {
       await this.#ready();
       if (this.#fact("github")) await this.#room();
       all = this.#waiting.splice(0);
-      if (this.#fact("github")) await this.#look();
+      if (this.#fact("github")) await this.#asked();
     } catch (error) {
       for (const { reject } of all.length ? all : this.#waiting.splice(0)) reject(error);
       return;
@@ -168,7 +171,9 @@ export class Desk extends DurableObject {
   async search({ words = "", note, status = "", known, root = "", shared, me }) {
     // A save that is being sent doesn't hold this up.
     if (this.#fact("open") !== "1" || this.#fact("indexed") !== (await this.repo.head()) || (this.#due() && !(await this.#goesOn())) || (known && !this.#fact("github") && !(await this.repo.has(known)))) await this.#next(() => this.#ready(known));
-    if (this.#fact("github") && Date.now() - this.#looked > RETRY) await this.#next(() => this.#look());
+    // Whoever asks while it is looking waits for that look, and doesn't make it look again.
+    const old = () => this.#fact("github") && Date.now() - this.#looked > RETRY;
+    if (old()) await this.#next(() => old() && this.#asked());
     const part = Boolean(this.#fact("part"));
     if (note && this.#due(pathOf(note.normalize("NFC"), root))) await this.#next(() => this.#fill(pathOf(note.normalize("NFC"), root)));
     const long = this.sql.exec(`SELECT name, title FROM notes WHERE ${HERE} AND version = ?2 LIMIT 10`, root, TOO_LONG).toArray().map(this.#shown(root));
@@ -320,7 +325,7 @@ export class Desk extends DurableObject {
       let sent = false;
       try {
         // What is due can be gone from the repository by now.
-        if (this.#fact("part") && this.#due()) await this.#look();
+        if ((this.#fact("part") && this.#due()) || (this.#inUse() && Date.now() >= Number(this.#fact("look")))) await this.#look();
         await this.#ready(null, true);
         if (this.#fact("left")) {
           await this.#remote();
@@ -438,8 +443,22 @@ export class Desk extends DurableObject {
     this.sql.exec("INSERT INTO words (rowid, title, body) VALUES (?, ?, ?)", id, note.title, note.body);
   }
 
-  // Whether the alarm comes to put the rest in search.
-  #goesOn = async () => this.#ringing || (await this.ctx.storage.getAlarm()) !== null;
+  // Whether the alarm comes to put the rest in search. One that is further off only comes to look at GitHub.
+  #goesOn = async () => this.#ringing || ((await this.ctx.storage.getAlarm()) ?? Infinity) <= Date.now() + 10 * RETRY;
+
+  #inUse = () => this.#fact("github") && Date.now() - Number(this.#fact("used")) < this.constructor.UNUSED;
+  // Looks because someone asks or saves something, and has the alarm go on looking for them.
+  async #asked() {
+    // Kept to about the hour, so that asking seldom writes.
+    if (Date.now() - Number(this.#fact("used")) > this.constructor.UNUSED / 300) this.#fact("used", String(Date.now()));
+    await this.#look();
+    if ((await this.ctx.storage.getAlarm()) === null) await this.#rest();
+  }
+  // With nothing left to do, the alarm only comes for the next look.
+  async #rest() {
+    if (this.#inUse()) await this.ctx.storage.setAlarm(Math.max(Number(this.#fact("look")), Date.now()));
+    else await this.ctx.storage.deleteAlarm();
+  }
 
   // `rest` says this is that alarm. Nobody else waits for more than what is new, and a save for no more than a first step of that.
   async #ready(known, rest = false) {
@@ -482,7 +501,8 @@ export class Desk extends DurableObject {
 
   // On GitHub they can change their notes from anywhere, so this takes what changed there. False when it can't be reached: the desk still works from here.
   async #look() {
-    this.#looked = Date.now();
+    // Set first, so that a look that is stopped isn't tried again at once.
+    this.#fact("look", String(Date.now() + this.constructor.LOOK));
     try {
       const there = (await this.repo.refs(await this.#remote())).get(MAIN) ?? null;
       if (there === null && this.#fact("part")) throw new Error("The repository was emptied, and only part of it is here");
@@ -496,6 +516,8 @@ export class Desk extends DurableObject {
       return true;
     } catch (error) {
       return this.#failed("look", error);
+    } finally {
+      this.#looked = Date.now();
     }
   }
 
@@ -767,7 +789,7 @@ export class Desk extends DurableObject {
     }
     this.sql.exec("UPDATE changes SET sent = 1 WHERE sent = 0");
     this.#fact("cut_off", null);
-    if (!this.#fact("left") && !this.#due()) await this.ctx.storage.deleteAlarm();
+    if (!this.#fact("left") && !this.#due()) await this.#rest();
     return true;
   }
 }
