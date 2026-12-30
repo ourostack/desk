@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, CARRY, carriable, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, statusNames } from "./issue-claims.js"
+import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimText, DRAIN_STATUS_MARKER, includeClaims, mayBeClaimed, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readKeptClaims, statusNames, withoutClaims } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -329,7 +329,7 @@ export function wakeMessage(repo, events, claimAs) {
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_HAND_ON} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
   const handoff = claimAs && work
-    ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>". If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as ${claimAs}, unless it is really blocked or waiting.`
+    ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. If it gives you a commit link instead of a comment, put your notes there with gh ouro-pr claim <issue link> --as ${claimAs} --says "<all your notes>", ending with that marker too: they replace your earlier ones. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>". If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as ${claimAs}, unless it is really blocked or waiting.`
     : ""
   const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. Workers answer in separate comments without your named marker.` : ""
   return [wakePrefix(repo), first, news, handoff, status].filter(Boolean).join(" ")
@@ -347,7 +347,7 @@ function bodyWithoutTrailers(body, keys) {
   return body.replace(trailer, "").trimEnd()
 }
 
-const digestOf = (issue, keys) => createHash("sha1").update(`${issue.title}\n${bodyWithoutTrailers(issue.body ?? "", keys)}`).digest("hex").slice(0, 16)
+const digestOf = (issue, keys) => createHash("sha1").update(`${issue.title}\n${bodyWithoutTrailers(withoutClaims(issue.body ?? ""), keys)}`).digest("hex").slice(0, 16)
 
 /** Named drains distinguish their own status from another worker using the same account. */
 const ownStatus = (comment, login, claimAs) => {
@@ -767,7 +767,7 @@ function newsEvent(event, rules, claims, login, openedAt, knownOpen = false) {
 }
 
 /** An issue the drain filed or already triaged: a label in its `drain:` namespace, or its status marker in the body, is there before the poll first sees it, so it is already seen. */
-const filedByDrain = (issue) => (issue.labels ?? []).some((label) => (label?.name ?? "").toLowerCase().startsWith(DRAIN_LABEL_PREFIX)) || (issue.body ?? "").includes(DRAIN_STATUS_MARKER)
+const filedByDrain = (issue) => (issue.labels ?? []).some((label) => (label?.name ?? "").toLowerCase().startsWith(DRAIN_LABEL_PREFIX)) || withoutClaims(issue.body ?? "").includes(DRAIN_STATUS_MARKER)
 
 /** What someone but the drain changed since `before` (a new issue, a title or body edit (an edit that only bots made to the body, such as a health table's refresh, is not news), an edit, another comment, a reopen or a label outside the drain's own), or null. The reason travels with the event. */
 async function changedByOthers(api, repo, issue, before, rules, edited, replies) {
@@ -1473,7 +1473,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
     const baseline = !state.seeded || before?.updatedAt === issue.updated_at
     // Timestamps and counts cannot distinguish an in-place comment edit in the same second.
     // Recheck listed comments even on a refresh. A 304 still skips this path entirely.
-    if (baseline && !issue.comments) {
+    if (baseline && !issue.comments && !(drain.claimAs && mayBeClaimed(issue))) {
       seen[key].lookAgain = issueWaits(issue, [], api.login, before?.lookAgain)
       complete(key)
       continue
@@ -1504,8 +1504,15 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   // Finish each GraphQL batch before requesting the next. A timeout must not discard earlier answers.
   let view = api
   let nextRead = 0
-  for (const item of todo) {
+  let kept = new Map()
+  let keptThrough = 0
+  for (const [index, item] of todo.entries()) {
     const { issue, key, before } = item
+    if (drain.claimAs && index === keptThrough) {
+      const batch = todo.slice(index, index + NEWS_BATCH)
+      keptThrough += batch.length
+      kept = await api.keptClaims(drain.repo, batch.map(({ issue }) => issue.number), () => canSpend(api, state, now))
+    }
     if (item === reads[nextRead]) {
       const batch = reads.slice(nextRead, nextRead + NEWS_BATCH)
       nextRead += batch.length
@@ -1539,6 +1546,10 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           !validTime(reply.updated_at) || beforeTime(issue.updated_at, reply.updated_at))
         if (unreadClaim || (whole && issue.comments > 0 && (replies.length !== issue.comments || distinctComments(replies) !== issue.comments))) {
           throw Object.assign(new Error("Wait for GitHub to return all the issue comments on the next poll."), { code: "drains_comments_incomplete" })
+        }
+        if (drain.claimAs) {
+          if (!kept.has(issue.number)) throw Object.assign(new Error("Wait for the next poll: GitHub did not say who has the issue."), { code: "drains_claims_unread" })
+          replies = [...replies, ...kept.get(issue.number)]
         }
         seen[key].lookAgain = issueWaits(issue, replies, api.login, before?.lookAgain)
         if (issue.comments > 0) seen[key].lookAgain.count = issue.comments
@@ -2452,7 +2463,7 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     for (let page = 1; more; page++) {
       const hold = keepReserve && quotaHold(meter.quota, null, clock())
       if (hold) throw Object.assign(new Error(`Wait for GitHub's quota to reset: ${hold}`), { code: "drains_rate_limited" })
-      const { body, next } = await get(`${route}${join}per_page=${PAGE}&page=${page}`)
+      const { body, next } = await get(`${route}${join}per_page=${PAGE}&page=${page}`).catch(error => { throw Object.assign(error, { page }) })
       items.push(...body)
       more = next
     }
@@ -2604,6 +2615,7 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     graphqlQuota: () => meter.graphqlQuota,
     editPage,
     graphqlCost: () => meter.graphqlCost,
+    keptClaims: (repo, numbers, affordable = () => true) => readKeptClaims({ graphql, all, affordable, unlessRefused: unlessTokenRefused }, repo, numbers),
     claimChecks: (repo, candidates, account, affordable, deferred, stop) => checkClaims((query, variables, options) => graphql(query, variables, { ...options, stop }), repo, candidates, account, NEWS_BATCH, affordable, deferred),
     // A batch is read only while `affordable()` (the GraphQL quota above its reserve). Each issue's comments and timeline follow
     // independent cursors across bounded follow-up rounds; alias-scoped GraphQL errors leave only the failed issue(s) to REST while

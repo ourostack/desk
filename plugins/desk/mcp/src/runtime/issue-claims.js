@@ -42,7 +42,62 @@ const release = /^\s*<!-- ouro-claim-release: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 const takenFrom = /^Taken over by \S+ from ([a-zA-Z0-9_.-]+): /u
 const LAPSE_MS = 2 * 3_600_000
 
-// `gh ouro-pr` adds a comment for every claim, renewal, takeover and release, so an issue can hold several claims.
+// `gh ouro-pr` can keep a claim as a commit in refs/ouro-claims/<issue> of the issue's repository, because GitHub can refuse new comments.
+// commit_claims in tools/ouro-pr/ouro-pr.sh in ourostack/.github is the reader these rules follow.
+const commitId = /^[0-9a-f]{40}$/u
+const aboutClaim = /^ouro-claim (says|withdraws) ([0-9a-f]{40})(?:\n([\s\S]*))?$/u
+const claimsShown = /(?:\r?\n){0,2}<!-- ouro-claims:start\b[^>]*-->[\s\S]*?<!-- ouro-claims:end -->/gu
+
+/** The description without the part where `gh ouro-pr` shows people who has the issue. */
+export const withoutClaims = body => body.replace(claimsShown, "")
+
+/** Whether an issue without comments may still have a claim: `gh ouro-pr` assigns the issue and shows the claim in its description. */
+export const mayBeClaimed = issue => Boolean(issue.assignees?.length || issue.assignee) || withoutClaims(issue.body ?? "") !== (issue.body ?? "")
+
+/** Claim commits, newest first as GitHub lists them, in the form of comments. Only someone who can write to the repository can push one. */
+function keptClaims(commits) {
+  let kept = []
+  for (const [order, { id, login, at, message }] of commits.toReversed().entries()) {
+    if (!commitId.test(id) || !login || Number.isNaN(Date.parse(at)) || typeof message !== "string") throw new Error("unreadable claim commit")
+    const [, does, on, text = ""] = aboutClaim.exec(message) ?? []
+    if (does === "withdraws") kept = kept.filter(claim => claim.id !== on)
+    else if (does) kept = kept.map(claim => claim.id === on ? { ...claim, body: text, updated_at: at } : claim)
+    else kept.push({ id, order, user: { login }, author_association: "MEMBER", body: message, created_at: at, updated_at: at })
+  }
+  return kept
+}
+
+/** The claim commits of each issue, by number. Each new text for a claim is a commit too, so an old claim can have more than a page of them after it. An issue whose claims could not be read is left out: that is never the same as having none. */
+export async function readKeptClaims({ graphql, all, affordable, unlessRefused }, repo, numbers) {
+  const [owner, name] = repo.split("/")
+  const out = new Map()
+  const keep = (number, commits) => {
+    try {
+      out.set(number, keptClaims(commits))
+    } catch {
+      // Left out, and so asked again.
+    }
+  }
+  if (affordable()) {
+    const fields = numbers.map(number => `i${number}: object(expression: "refs/ouro-claims/${number}") { ... on Commit { history(first: 100) { pageInfo { hasNextPage } nodes { oid message committedDate author { name user { login } } } } } }`)
+    const answer = await graphql(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, { owner, name }, { allowPartial: true }).catch(unlessRefused(null))
+    const failed = answer && aliasFailures(answer.errors)
+    for (const number of failed && answer.data.repository ? numbers : []) {
+      const found = answer.data.repository[`i${number}`]
+      if (failed.has(`i${number}`) || found === undefined || (found && (!Array.isArray(found.history?.nodes) || found.history.pageInfo?.hasNextPage !== false))) continue
+      keep(number, (found?.history.nodes ?? []).map(({ oid, message, committedDate, author }) => ({ id: oid, message, at: committedDate, login: author?.user?.login ?? author?.name })))
+    }
+  }
+  for (const number of numbers.filter(number => !out.has(number))) {
+    // On its first page 404 is an issue without claims, and 409 a repository without commits.
+    const commits = await all(`/repos/${repo}/commits?sha=refs/ouro-claims/${number}`)
+      .catch(error => [404, 409].includes(error.status) && error.page === 1 ? [] : unlessRefused(null)(error))
+    if (Array.isArray(commits)) keep(number, commits.map(({ sha, commit, author }) => ({ id: sha, message: commit?.message, at: commit?.committer?.date, login: author?.login ?? commit?.author?.name })))
+  }
+  return out
+}
+
+// `gh ouro-pr` adds a comment or a commit for every claim, renewal, takeover and release, so an issue can hold several claims.
 // Whose stands follows its rules (tools/ouro-pr/ouro-pr.sh in ourostack/.github, claim_status): the first claim, until
 // its owner releases it, a takeover names it, or another comes over two hours after it. Returns the claims its owner
 // has made since taking the issue. Only a new claim takes a released issue back: an edit to the old one is a note.
@@ -54,7 +109,7 @@ function standingClaims(claims, comments) {
   const events = [...claims, ...releases]
   if (events.some(event => Number.isNaN(at(event)))) return []
   let held = []
-  for (const event of events.sort((a, b) => at(a) - at(b) || a.comment.id - b.comment.id)) {
+  for (const event of events.sort((a, b) => at(a) - at(b) || (a.comment.order ?? -1) - (b.comment.order ?? -1) || a.comment.id - b.comment.id || 0)) {
     const last = held.at(-1)
     if (event.release) {
       if (last?.name === event.name) held = []
@@ -64,7 +119,7 @@ function standingClaims(claims, comments) {
   return held
 }
 
-// The comment `gh ouro-pr` posts when this drain claims, renews, takes over or releases an issue is the drain's own doing.
+// What `gh ouro-pr` writes when this drain claims, renews, takes over or releases an issue is the drain's own doing.
 export const ownClaimComment = (comment, login, claimAs) => Boolean(claimAs) &&
   comment.user?.login?.toLowerCase() === login.toLowerCase() &&
   /^(?:Claimed|Claim renewed|Taken over|Released) by /u.test(comment.body) &&
@@ -102,7 +157,9 @@ export function readClaim(drain, issue, everyComment, waits) {
     }
   }
   const body = withoutFences(latest.body)
-  if (!Number.isSafeInteger(latest.id) || latest.id <= 0 || !(Date.parse(latest.updated_at) <= Date.parse(issue.updated_at)) || released.test(body)) return assigned
+  // A claim commit doesn't move the issue's own time.
+  const known = commitId.test(latest.id) || (Number.isSafeInteger(latest.id) && latest.id > 0 && Date.parse(latest.updated_at) <= Date.parse(issue.updated_at))
+  if (!known || released.test(body)) return assigned
 
   // Without a time to look again, nothing else brings a blocked or waiting claim back.
   const waiting = paused.test(text) || paused.test(body)
@@ -111,7 +168,8 @@ export function readClaim(drain, issue, everyComment, waits) {
   const claim = { id: latest.id, at: latest.updated_at }
   if (waiting) claim.waiting = true
   else if (accepted.test(body)) claim.accepted = true
-  const ready = !waiting && latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Ready for review: (.+)$/u.exec(text.split("\n").filter(line => line.trim()).at(-3))?.[1]
+  // `gh ouro-pr claim --says` puts its text below the claim's hidden marker. Notes on a comment go above it.
+  const ready = !waiting && latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Ready for review: (.+)$/u.exec(text.split("\n").filter(line => line.trim()).at(commitId.test(comment.id) ? -2 : -3))?.[1]
   const link = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\/([a-f0-9]{40})(?!\w)/u.exec(ready || body)
   if (link?.[1].toLowerCase() === drain.repo.toLowerCase()) claim.commit = link[2]
   if (ready && ((claim.commit && ready === link[0]) || /^coordinator verified transfer [a-f0-9]{64}$/u.test(ready))) {
@@ -123,7 +181,8 @@ export function readClaim(drain, issue, everyComment, waits) {
 
 export function claimText(repo, event, span) {
   const { number, carryOn: { id, at, commit, handoff, accepted, waiting, merged } } = event
-  const source = `https://github.com/${repo}/${commit ? `commit/${commit}` : `issues/${number}#issuecomment-${id}`}`
+  const shown = commit ?? (commitId.test(id) && id)
+  const source = `https://github.com/${repo}/${shown ? `commit/${shown}` : `issues/${number}#issuecomment-${id}`}`
   const age = span(Date.parse(event.seenAt) - Date.parse(at))
   const news = event.why === CARRY ? "" : `; ${event.why}`
   const state = waiting ? "blocked or waiting, with no time to look again" : merged && !handoff ? "" : accepted && !merged ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"

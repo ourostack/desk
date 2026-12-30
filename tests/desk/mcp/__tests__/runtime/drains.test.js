@@ -56,6 +56,7 @@ async function world(issues, { comments = {}, events = {}, drain = DRAIN } = {})
     issueEvents: (...args) => w.events(...args),
     timeline: (...args) => w.timeline(...args),
     pull: (...args) => w.pull(...args),
+    keptClaims: async (_repo, numbers) => new Map(numbers.map(number => [number, []])),
   }
   w.connect = async () => w.api
   writeFileSync(paths.config, JSON.stringify({ drains: [drain] }))
@@ -2370,6 +2371,7 @@ test("a claim drain checks overdue reviews in turns without starving arrivals or
               }] },
               timelineItems: { pageInfo: { hasNextPage: false }, nodes: [] },
             }]))
+        for (const [, alias] of query.matchAll(/(i\d+): object/gu)) repository[alias] = null
         return response({ data: { viewer: { login: account }, repository } })
       }
       t.mock.timers.tick(100)
@@ -2500,6 +2502,135 @@ for (const [name, comments, id] of [
   const { wakes } = await w.poll()
   assert.deepEqual(wakes[0].events.filter(event => event.carryOn).map(event => [event.number, event.carryOn.id]), id ? [[7, id]] : [])
   if (comments[0].body.includes(work) && id) assert.ok(wakes[0].message.includes(work))
+})
+
+// `gh ouro-pr` can keep a claim as a commit, because GitHub can refuse new comments. Answers are newest first, as GitHub gives them.
+const shaOf = n => String(n).repeat(40).slice(0, 40)
+const asGraphql = commits => ({
+  pageInfo: { hasNextPage: commits.length > 100 },
+  nodes: commits.toReversed().slice(0, 100).map(({ id, body, created_at, user }) => ({ oid: shaOf(id), message: body, committedDate: created_at, author: { name: "Somebody", user } })),
+})
+const asRest = commits => commits.toReversed().map(({ id, body, created_at, user }) => ({ sha: shaOf(id), commit: { message: body, committer: { date: created_at }, author: { name: "Somebody" } }, author: user }))
+const about = (id, does, on, when, text = "") => ({ id, body: `ouro-claim ${does} ${shaOf(on)}${text && `\n${text}`}`, created_at: when, user: { login: "maintainer" } })
+const gitApi = answer => connectGithub("maintainer", { login: "maintainer", spawn: () => ({ status: 0, stdout: "tok" }), fetchImpl: async (url, init) => answer(url, init) })
+const isGraphql = url => url.endsWith("/graphql")
+// A world whose claim commits come through the real reader. `commits` can change between polls.
+async function gitWorld(issues, commits, comments = {}) {
+  const w = await world(issues, { drain: owner, comments })
+  const api = await gitApi(url => isGraphql(url)
+    ? Response.json({ data: { repository: Object.fromEntries(w.issues.map(({ number }) => [`i${number}`, commits[number] ? { history: asGraphql(commits[number]) } : null])) } })
+    : Response.json({}, { status: 500 }))
+  w.api.keptClaims = api.keptClaims
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  return w
+}
+const claimedIssue = (when, extra = {}) => ({ ...issue(7, when), comments: 0, assignees: [{ login: "maintainer" }], ...extra })
+
+for (const [name, commits, id, comments = []] of [
+  ["counts, though the issue has no comments", [claimPost(1, owner.claimAs, hoursOn(0))], 1],
+  ["counts when it's newer than the issue's own time", [claimPost(1, owner.claimAs, hoursOn(5))], 1],
+  ["loses to a peer's commit before it in the same second", [claimPost(1, "peer", hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(0))]],
+  ["follows a peer's release in the same second", [claimPost(1, "peer", hoursOn(0)), releasePost(2, "peer", hoursOn(0.1)), claimPost(3, owner.claimAs, hoursOn(0.1))], 3],
+  ["loses to a peer's comment before it", [claimPost(2, owner.claimAs, hoursOn(0.1))], undefined, [claimPost(1, "peer", hoursOn(0))]],
+  ["keeps the issue from a peer's later comment", [claimPost(1, owner.claimAs, hoursOn(0))], 1, [claimPost(2, "peer", hoursOn(0.1))]],
+  ["is over once its release is a comment", [claimPost(1, owner.claimAs, hoursOn(0))], undefined, [releasePost(2, owner.claimAs, hoursOn(0.1))]],
+  ["never was, once withdrawn", [claimPost(1, owner.claimAs, hoursOn(0)), about(2, "withdraws", 1, hoursOn(0.1))]],
+  ["is free of a peer's that was withdrawn", [claimPost(1, "peer", hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(0.1)), about(3, "withdraws", 1, hoursOn(0.2))], 2],
+]) test(`a claim kept in git ${name}`, async () => {
+  const w = await gitWorld([claimedIssue(hoursOn(4), { comments: comments.length }), issue(8, hoursOn(4))], { 7: commits }, { 7: comments })
+  await w.poll()
+  w.issues.push(issue(9, hoursOn(4)))
+  const [wake] = (await w.poll()).wakes
+  assert.deepEqual(wake.events.filter(event => event.carryOn).map(event => event.carryOn.id), id ? [shaOf(id)] : [])
+  if (id) assert.ok(wake.message.includes(`https://github.com/acme/widgets/commit/${shaOf(id)}`))
+})
+
+test("a claim kept in git hands finished work on with what --says put on it, and waits while it says so", async () => {
+  const commit = `https://github.com/acme/widgets/commit/${"c".repeat(40)}`
+  const claim = claimPost(1, owner.claimAs, hoursOn(0))
+  const says = (id, text) => about(id, "says", 1, hoursOn(0.1 * id), `${claim.body}\n\n${text}\n${DRAIN_STATUS_MARKER}`)
+  const commits = { 7: [claim, says(2, `Ready for review: ${commit}`)] }
+  const w = await gitWorld([claimedIssue(hoursOn(4)), issue(8, hoursOn(4))], commits)
+  await w.poll()
+  w.issues.push(issue(9, hoursOn(4)))
+  const [wake] = (await w.poll()).wakes
+  assert.ok(wake.message.includes(commit) && wake.message.includes("review the handoff"), wake.message)
+  commits[7].push(says(3, "Waiting for: the release.\nLook again by: 2027-01-04T09:00Z"))
+  w.issues[0].updated_at = hoursOn(4.1)
+  await w.poll()
+  assert.deepEqual([w.state().seen["7"].claim, w.state().seen["7"].lookAgain.times], [undefined, ["2027-01-04T09:00Z"]])
+})
+
+test("the drain's own claim in git doesn't wake it, nor does showing it in the description, and a peer's and a person's edit do", async () => {
+  const commits = {}
+  const w = await gitWorld([claimedIssue(T(0), { assignees: [] })], commits)
+  const assigned = { event: "assigned", created_at: T(1), actor: { login: "maintainer" }, assigner: { login: "maintainer" }, assignee: { login: "maintainer" } }
+  w.events = async () => [assigned]
+  const display = n => `body\n\n<!-- ouro-claims:start ${shaOf(n)} -->\nWho has it: ${n}\n<!-- ouro-claims:end -->`
+  await w.poll()
+  commits[7] = [claimPost(1, owner.claimAs, T(1))]
+  w.issues[0] = claimedIssue(T(2), { body: display(1) })
+  assert.deepEqual((await w.poll()).wakes, [])
+  assert.equal(w.state().seen["7"].claim.id, shaOf(1))
+  commits[7].push(ouroPrPost(2, `Taken over by peer from ${owner.claimAs}: it stopped.`, "claim: peer", T(3)))
+  w.issues[0] = claimedIssue(T(4), { body: display(2) })
+  assert.equal((await w.poll()).wakes[0].events[0].why, `comment ${shaOf(2)} by maintainer`)
+  w.issues[0] = claimedIssue(T(6), { body: `More detail. ${display(2)}` })
+  assert.equal((await w.poll()).wakes[0].events[0].why, "title or body edited")
+})
+
+test("an issue whose claims in git can't be read waits for the next poll, and the others go on", async () => {
+  const w = await gitWorld([claimedIssue(T(0)), issue(8, T(0))], {})
+  await w.poll()
+  const read = w.api.keptClaims
+  w.api.keptClaims = async (...args) => { const kept = await read(...args); kept.delete(9); return kept }
+  w.issues.push(issue(9, T(1)), issue(10, T(1)))
+  const held = await w.poll()
+  assert.deepEqual(held.wakes[0].events.map(event => event.number), [10])
+  assert.deepEqual(held.errors.map(error => error.code), ["drains_claims_unread"])
+  w.api.keptClaims = read
+  assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.number), [9])
+})
+
+test("claims in git come from one GraphQL read, over REST where that has no whole answer, and are left out when neither says", async () => {
+  const rest = []
+  const claim = claimPost(1, "peer", T(0), "somebody")
+  const answers = { 2: () => Response.json(asRest([claim])), 3: () => Response.json({}, { status: 404 }), 4: () => Response.json({}, { status: 403 }) }
+  let data = { data: { repository: { i1: { history: asGraphql([claim]) }, i2: null, i3: null, i4: null, i5: null } }, errors: [2, 3, 4].map(n => ({ path: ["repository", `i${n}`] })) }
+  const api = await gitApi(url => {
+    if (isGraphql(url)) return data ? Response.json(data) : Response.json({}, { status: 403 })
+    const number = /ouro-claims\/(\d+)&/u.exec(url)[1]
+    rest.push(Number(number))
+    return answers[number]()
+  })
+  const kept = await api.keptClaims(DRAIN.repo, [1, 2, 3, 4, 5])
+  assert.deepEqual([...kept].map(([number, claims]) => [number, claims.map(({ id, user }) => [id, user.login])]).sort(), [[1, [[shaOf(1), "somebody"]]], [2, [[shaOf(1), "somebody"]]], [3, []], [5, []]])
+  assert.deepEqual(rest, [2, 3, 4])
+  data = null
+  assert.deepEqual([...(await api.keptClaims(DRAIN.repo, [2, 4])).keys()], [2])
+  assert.deepEqual([...(await api.keptClaims(DRAIN.repo, [3], () => false)).keys()], [3])
+})
+
+test("a claim in git is found however many commits came after it, and a later page that fails is never no claims", async () => {
+  const claim = claimPost(1, "peer", T(0))
+  const says = text => about(2, "says", 1, T(1), text)
+  for (const count of [100, 101, 250]) {
+    const commits = [claim, ...Array.from({ length: count - 1 }, (_, i) => says(i === count - 2 ? "the newest" : "an old one"))]
+    let failing = null
+    const api = await gitApi(url => {
+      if (isGraphql(url)) return Response.json({ data: { repository: { i1: { history: asGraphql(commits) } } } })
+      const page = Number(new URL(url).searchParams.get("page"))
+      if (page === 2 && failing) return Response.json({}, { status: failing })
+      const rows = asRest(commits)
+      return Response.json(rows.slice((page - 1) * 100, page * 100), { headers: rows.length > page * 100 ? { link: '<next>; rel="next"' } : {} })
+    })
+    const kept = async () => (await api.keptClaims(DRAIN.repo, [1])).get(1)
+    assert.deepEqual((await kept()).map(({ id, body, created_at }) => [id, body, created_at]), [[shaOf(1), "the newest", T(0)]], String(count))
+    for (failing of count > 100 ? [404, 409, 502] : []) assert.equal(await kept(), undefined, `${count}, ${failing}`)
+    failing = null
+    commits.push(about(3, "withdraws", 1, T(2)))
+    assert.deepEqual(await kept(), [], `${count}, then withdrawn`)
+  }
 })
 
 test("the drain's own gh ouro-pr comments don't wake it, and a peer's under the same login do", async () => {
@@ -3203,6 +3334,7 @@ test("page two of both inventories: a legacy claim precedes a fresh issue, a rep
           number: 101, updatedAt: T(0), state: "OPEN", closedByPullRequestsReferences: { totalCount: 0 },
         } } } })
       }
+      if (query.includes("refs/ouro-claims/")) return Response.json({ data: { repository: Object.fromEntries([...query.matchAll(/(i\d+): object/gu)].map(([, alias]) => [alias, null])) } })
       // GitHub batched news can cover the reply but not the entire older claim history.
       const empty = { pageInfo: { hasNextPage: false }, nodes: [] }
       const reply = { databaseId: 42, createdAt: T(2), updatedAt: T(2), body: "Also here.", author: { login: "reader", __typename: "User" } }
@@ -3215,7 +3347,7 @@ test("page two of both inventories: a legacy claim precedes a fresh issue, a rep
   const seed = await w.run("poll", 0)
   assert.deepEqual(seed.errors, [])
   assert.deepEqual(seed.wakes, [])
-  assert.equal(seed.calls, 6, "the inventory, and one read of the claim's pull requests")
+  assert.equal(seed.calls, 7, "the inventory, one read of the claims kept in git, and one of the claim's pull requests")
   phase = "news"
   const out = await w.run("poll", 60)
   assert.deepEqual(out.errors, [])
@@ -3225,7 +3357,7 @@ test("page two of both inventories: a legacy claim precedes a fresh issue, a rep
   ])
   assert.match(wake.message, /#101 .*#103 .*#2 .*#102 .*Open the `draining-issues` skill.*are reminders to review/u)
   assert.ok(wake.message.includes(work))
-  assert.equal(out.calls, 8)
+  assert.equal(out.calls, 10)
   assert.equal(requests.filter(request => request === "/101/comments").length, 4)
   assert.equal(ackWake({ paths: w.paths, repo: owner.repo, wake: wake.id, now: NOW }).changed, true)
   phase = "idle"
