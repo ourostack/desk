@@ -304,7 +304,7 @@ export async function aheadBehindCountsAsync({ root, signal }) {
 /** The recorded checkout with only the files that are still uncommitted, or `null` when none is: the record is from the last sync, and a file may have been settled since. */
 export async function stillHeldBackAsync({ root, checkout, signal }) {
   if (!heldBackFiles(checkout)) return null
-  const result = await runAsync(root, ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", ...checkout.paths.map((file) => `:(top,literal)${file}`)], signal)
+  const result = await runAsync(root, ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored", "--", ...checkout.paths.map((file) => `:(top,literal)${file}`)], signal)
   const changed = result.status === 0 ? result.stdout.split("\0").filter(Boolean).map((row) => row.slice(3)) : []
   const paths = checkout.paths.filter((file) => changed.some((name) => name === file || name.startsWith(`${file}/`)))
   return paths.length > 0 ? { ...checkout, paths } : null
@@ -690,7 +690,7 @@ export function staleCheckoutWarning({ root, env, recorded = readSyncStatus({ ro
   const paths = Array.isArray(checkout.paths) ? checkout.paths : []
   if (!paths.length) return `Files read from this checkout are out of date. Git has refused to update it since ${checkout.since} without naming a file. Run git status, and check for an index.lock that a stopped Git command left in the Git directory.`
   const blocking = `: ${paths.join(", ")}`
-  return `Files read from this checkout are out of date. Local changes have blocked updates since ${checkout.since}${blocking}. Review them with git status before syncing.`
+  return `Files read from this checkout are out of date. Local changes have blocked updates since ${checkout.since}${blocking}. Review them with git status --ignored before syncing.`
 }
 
 function changedBlock(current, observed) {
@@ -1140,7 +1140,14 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies, refused: retryRefused ? null : statusBefore?.hook_refusal ?? null })
     // Recorded now, not on delivery: a Crew push can be confirmed by a later sync that replays nothing.
     recordOldCopies(root, env, [...oldCopies.values()])
-    if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) return unverified(outcome.checkout, statusBefore)
+    if (outcome.state === "superseded") continue
+    if (outcome.reason === "publication_unverified" || (outcome.state === "nothing" && outcome.checkout?.reason === "publication_unverified")) {
+      // A worker that publishes these saves moves the checkout past them, then clears the evidence for them. Their old tip can no longer be
+      // proved, so start again from the new one. Somebody switching branches moves HEAD but not that tip.
+      const tip = run(spawnGit, root, ["rev-parse", delivery.target ? `refs/heads/${delivery.target.branch}` : pending.head]).stdout.trim()
+      if (tip && headBeforeDeliver && tip !== headBeforeDeliver) continue
+      return unverified(outcome.checkout, statusBefore)
+    }
     if (outcome.state === "nothing") return finishCheckout(outcome.checkout, statusBefore, { published: outcome.delivered })
     if (outcome.reason === "no_upstream") {
       if (!delivery.target && await upstreamBack({ root, spawnGit, clock })) continue

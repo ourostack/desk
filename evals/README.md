@@ -151,7 +151,7 @@ The receipt's `run` records the harness command and version, the plugins loaded,
 
 The judge evaluates each requirement as written, including prohibitions such as "Do not ask for a new go"; it must not negate them again. It writes the evidence before the pass/fail field and makes that field agree with its evidence. Verdicts are still model judgments: retain the outputs with `--keep` when investigating variation rather than rerunning until a passing receipt replaces the failure.
 
-The runner takes the verdict object from anywhere in the judge's output, inside a code fence or with notes and stray braces around it. If the judge closes its JSON too early and then gives it in full, the one complete verdict is read, as long as the other objects only repeat some of its checks with the same `passed` values. Two complete verdicts that differ, or any `passed` value the runner can read that differs, count as none. The first usable verdict stands, pass or fail, and is never asked for again. A judge whose output holds none is told what could not be read and asked again on the same evidence, up to four replies in all; a judge whose process fails before giving one is asked once more. If there is still no verdict, the run names that case as a harness error, apart from any behavior failure, and still reports the pass counts and failed checks of every case that was judged. It writes no receipt, because a receipt covers the whole suite, and the fix is to rerun the suite, not to change the skill.
+The runner takes the verdict object from anywhere in the judge's output, inside a code fence or with notes and stray braces around it. If the judge closes its JSON too early and then gives it in full, the one complete verdict is read, as long as the other objects only repeat some of its checks with the same `passed` values. Two complete verdicts that differ, or any `passed` value the runner can read that differs, count as none. If one check's id has a stray `:""` after it, as in `"id":"a":""`, and the verdict is otherwise complete and is the whole reply, with or without a code fence, it is read without the `:""`. No other broken JSON is repaired. The first usable verdict stands, pass or fail, and is never asked for again. A judge whose output holds none is told what could not be read and asked again on the same evidence, up to four replies in all; a judge whose process fails before giving one is asked once more. If there is still no verdict, the run names that case as a harness error, apart from any behavior failure, and still reports the pass counts and failed checks of every case that was judged. It writes no receipt, because a receipt covers the whole suite, and the fix is to rerun the suite, not to change the skill.
 
 Tool requests retain their complete arguments in the transcript and judge evidence, including paths at the end of long shell commands. A passing rerun does not repair missing evidence; fix the evidence loss and cover it with a deterministic regression before refreshing the evaluation.
 
@@ -270,6 +270,25 @@ Each case gets one try, as with the runner's `--one-attempt`. When a case gets n
 The end of the log says how many runs of each version have no full verdict. If any do, the job ends red. A judged miss is a result, so it stops nothing. GitHub's re-run button won't repeat such a run; start a new one if the old one shouldn't count. To give one commit's cases one try each, set `one_attempt`. That series stops at the first run without a verdict, whatever the reason. All its suites need one machine, and two versions never write a receipt.
 
 A job lasts six hours at most, so split a long series into several dispatches with an even number of rounds each. A new dispatch doesn't know that an earlier one stopped, so check that one before you start it.
+
+### Using an earlier runner
+
+A hosted run uses `main`'s runner. To repeat a comparison under the runner it was accepted on, name that commit, and leave the case limits to it if they were its own:
+
+```
+gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
+  -f ref=<commit A> -f second_ref=<commit B> -f suites="evals/<suite>.json" -f rounds=8 \
+  -f runner_commit=<commit on main> -f suites_from=candidate \
+  -f case_timeout_seconds=runner -f suite_timeout_seconds=1800
+```
+
+- `runner_commit` takes a full or short SHA of a commit already on `main`, because the runner is started beside the model login. Any other commit stops the run before a model starts. So does a runner older than `--one-attempt` (`7a83665b4`).
+- Take the suites from the versions you compare (`suites_from=candidate`). With `main`'s suites, an older runner checks every suite in today's `evals/`, and refuses to start when one uses something added since.
+- Only the runner changes. `main` still means today's `main` in `plugins_from` and `suites_from`, and the Copilot CLI, the script that prepares the machine and the transcript encryption are today's. The code that isolates each agent is part of the runner, so it comes from the named commit.
+- `case_timeout_seconds=runner` gives the agent and the judge the runner's own separate limits, with or without `runner_commit`. The log prints them.
+- An earlier runner can stop where today's goes on. Before #4367, a judge's reply that can't be read ended a two-version series.
+- The run writes no receipt, and its title starts with `Partial:`. Failed cases are its result, so it ends green with a warning.
+- In kept transcripts, `sourceHead` can name today's `main`, because an earlier runner reads it from the folder it starts in. The log names the runner's real commit.
 
 ### Making a trial branch on GitHub without a local checkout
 
