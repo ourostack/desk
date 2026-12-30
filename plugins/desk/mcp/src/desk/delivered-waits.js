@@ -4,7 +4,8 @@
 // Only facts are listed: when the issue closed, and by what or after which merged pull requests. Whether that meets the card's conditions is for
 // the worker to read, so nothing here changes a card. An issue closed with no merged change behind it isn't listed: that shows no delivery.
 // Out of reach here: a wait on a pull request alone and a bare number on a card without exactly one GitHub repository (the reply that opens the
-// card, ../tools/settled-links.js, covers both), a merge over an hour after a close by hand, and mentions before the newest 50.
+// card, ../tools/settled-links.js, covers both), a merge over an hour after a close by hand, mentions before the newest 50, and, on a desk of one person,
+// a card that this same start's sync brought in (the next start lists it).
 
 import { blockerOf, stepsOf } from "./active-tasks.js"
 import { linksIn } from "./card-links.js"
@@ -18,7 +19,7 @@ const BUDGET_MS = 30_000
 // Somebody closing an issue by hand can be a little ahead of the merge.
 const CLOSED_EARLY_MS = 60 * 60_000
 
-export const DELIVERED_FIX = "What these cards wait for may be done. After what the operator asked for, take each card you or an earlier session of yours worked on. Take another only when neither your host's list of sessions nor an entry from the last day in the card shows somebody at work on it. For each, read the changes below and the issue's last comments against the card's own conditions. A pull request that only mentions the issue may have delivered nothing. Then use task_update: end only the wait that was met, keep every condition that wasn't, and add a `note` that starts with `Read` and names each change listed for the card, such as `Read acme/widgets#51: it ran the seal check.` That takes the card off this list. Finish the card only when all its conditions are met. A closed issue doesn't show that a checkout or other copy the card names is safe to remove. If somebody else is at work on the card, message them instead."
+export const DELIVERED_FIX = "What these cards wait for may be done. After what the operator asked for, take each card you or an earlier session of yours worked on. Take another only when neither your host's list of sessions nor an entry from the last day in the card shows somebody at work on it. For each, read the changes below and the issue's last comments against the card's own conditions. A pull request that only mentions the issue may have delivered nothing. Then use task_update: end only the wait that was met, keep every condition that wasn't, and add one `note` that starts with `Landed:` and names each change shown for the card, such as `Landed: acme/widgets#51 ran the seal check; acme/widgets#52 only mentions it.` That takes the card off this list. Finish the card only when all its conditions are met. A closed issue doesn't show that a checkout or other copy the card names is safe to remove. If somebody else is at work on the card, message them instead."
 
 const keyOf = ({ owner, name, number }) => `${owner}/${name}#${number}`.toLowerCase()
 
@@ -31,17 +32,26 @@ function sentencesOf(body) {
   const close = () => {
     if (open === null) return
     const { indent, step: own = false, day, text } = open
-    const by = open.led ? (nested ?? lead) : null
+    const by = open.led && (indent !== undefined || lead?.listed === false) ? (nested ?? lead) : null
     const step = own || by?.step === true
-    const parts = text.split(/(?<=[.;!?])\s+/u).map((part) => ({ text: part, path, headings, lead: by?.text ?? "", step, day }))
+    const parts = text.split(/(?<=[.;!?])\s+/u).map((part) => ({ text: part, path, headings, lead: by?.text ?? "", step, day, entry: text }))
     found.push(...parts)
     const last = parts.at(-1).text
-    const next = introduces(last) ? { text: `${by?.text ?? ""} ${last}`, step, indent } : null
+    const next = introduces(last) ? { text: `${by?.text ?? ""} ${last}`, step, indent, listed: false } : null
     if (indent === undefined) [lead, nested] = [next, null]
-    else nested = next ?? nested
+    else {
+      nested = next ?? nested
+      if (lead !== null) lead.listed = true
+    }
     open = null
   }
-  for (const line of withoutFences(body).split("\n")) {
+  const raw = body.split(/\r?\n/u)
+  for (const [index, line] of withoutFences(body).split("\n").entries()) {
+    // A code block is what its line introduced, not the text below it.
+    if (line === "" && raw[index].trim() !== "") {
+      close()
+      lead = null
+    }
     const [, marks, name] = /^(#{1,6})\s+(.*)$/u.exec(line) ?? []
     const [, space, words] = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/u.exec(line) ?? []
     if (marks !== undefined) {
@@ -69,16 +79,15 @@ function sentencesOf(body) {
 
 // What stands above the card's first section, and a section that says what the task is, name the issues the task is for. An issue set apart
 // ("unlike #13 and #14", "#40 is out of scope") isn't one, nor is what a heading or a label such as "Out of scope:" introduces.
-const PURPOSE = /^(?:(?:outcome|goal|summary|task|issue|request|scope)\b|(?:outcomes|goals|tasks|issues|requests)\W*$)/iu
+const PURPOSE = /^(?:(?:outcome|goal|summary|task|issue|request|scope)\b|(?:outcomes|goals|tasks|issues|requests)(?:\W*$|\s+(?:and|&)\s))/iu
 const NOT_PURPOSE = /^(?:notes?|resources?|related|references?|background|history)\b/iu
 const ASIDE = /\b(?:unlike|out of scope|see also|similar to|compared? (?:to|with)|not part of)\b/iu
 const ASIDE_LEAD = new RegExp(`${ASIDE.source}[^,;]*:\\**$`, "iu")
 const REF = String.raw`(?:\[[^\]\n]*\]\([^)\s]*\)|https://github\.com/[\w./-]*\d|[\w./-]*#\d+)`
-const AND = String.raw`(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)`
 const SET_APART = [
   new RegExp(String.raw`(?:${REF}\s+and\s+)?${REF}\s+(?:is|are)\s+(?:out of scope|not part of)\b`, "giu"),
-  // "Unlike #10, #12 needs no valve" sets only #10 apart: a list goes on only as far as a comma or the end.
-  new RegExp(String.raw`${ASIDE.source}(?:(?!${REF})[^,;()])*\(?${REF}(?:${AND}${REF})*(?=\s*(?:[,;.)]|$))|${ASIDE.source}(?:(?!${REF})[^,;()])*\(?${REF}(?:\s+(?:and|or)\s+${REF})*`, "giu"),
+  // "Unlike #10, #12 needs no valve" sets only #10 apart: a comma goes on with the list only when it ends in "and #13," or with the sentence.
+  new RegExp(String.raw`${ASIDE.source}(?:(?!${REF})[^,;()])*\(?${REF}(?:(?:\s*,\s*${REF})*\s*,?\s+(?:and|or)\s+${REF}(?=\s*(?:[,;.)]|$))|(?:\s*,\s*${REF})+(?=\s*(?:[;.)]|$))|(?:\s+(?:and|or)\s+${REF})*)`, "giu"),
 ]
 const withoutAsides = (text) => SET_APART.reduce((left, aside) => left.replace(aside, " "), text)
 function purpose(sentences) {
@@ -98,10 +107,13 @@ export function waitedLinks({ body, repos, pause = "" }) {
   return linksIn([...purpose(sentences), blockerOf(body) ?? "", pause, ...reasons, ...nextWaits(sentences)].join("\n"), repos, body).links
 }
 
-// What the card's dated entries say was read, as DELIVERED_FIX asks: "- 2026-11-04: Read acme/widgets#51: it ran the seal check." Any other words can
-// name a change that is still waited for. An entry has its writer's own date, which can be a day behind the time the issue closed.
-const DAY_MS = 24 * 60 * 60_000
-const readSince = (sentences, at) => sentences.filter(({ day }) => Date.parse(day) >= at - 2 * DAY_MS).map(({ text }) => /^\W*\d{4}-\d\d-\d\d\W+read\b(.*?)(?::\s|$)/iu.exec(text)?.[1] ?? "").join("\n")
+// The card's dated entries that say what landed, as DELIVERED_FIX asks, written since the issue closed. Nobody can truly write "Landed" of a change that
+// hasn't merged, while any other words can name one that is still waited for. An entry has its writer's own date, up to 12 hours behind the close's.
+const HALF_DAY_MS = 12 * 60 * 60_000
+function landedSince(sentences, at) {
+  const from = new Date(at - HALF_DAY_MS).toISOString().slice(0, 10)
+  return sentences.filter(({ day, entry }) => day >= from && /^\W*\d{4}-\d\d-\d\d\W+landed\b/iu.test(entry)).map(({ text }) => text).join("\n")
+}
 
 // One request for up to 100 links. A link GitHub can't show makes gh exit 1 with the others' answers still on stdout; `missed` says an answer is missing for another reason.
 async function ask(links, fields, runner, timeoutMs) {
@@ -170,7 +182,7 @@ function names(text, change, issueRepo) {
 /**
  * `{ count, issues: [{ card, issue, closed, closed_by | named_by }], fix }` for the open cards (`[{ card, created, updated, body, repos, pause }]`) with
  * an issue that closed after they were written, those untouched longest first, or null. A card is done with an issue once its dated
- * entries say every change shown for it was read.
+ * entries say what every change shown for it did.
  */
 export function deliveredWaits(cards, landed) {
   const issues = []
@@ -181,7 +193,7 @@ export function deliveredWaits(cards, landed) {
       const changes = Object.values(by).flat()
       const at = Date.parse(closed)
       if (changes.length === 0 || at < entry.created) continue
-      const read = readSince(sentences, at)
+      const read = entry.updated >= at ? landedSince(sentences, at) : ""
       if (changes.slice(0, CHANGES_SHOWN).every((change) => names(read, change, `${link.owner}/${link.name}`))) continue
       issues.push({ card: entry.card, issue: `${link.owner}/${link.name}#${link.number}`, closed: `${closed.slice(0, 16)}Z`, ...by })
     }
