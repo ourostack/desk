@@ -1647,6 +1647,38 @@ test("an amend after a save whose answer was cut off doesn't stop the next save"
   await published(fixture, "3\n")
 })
 
+for (const [what, older] of [["the note an earlier Desk left", true], ["a reflog Git gave no answer for", false]]) test(`${what} doesn't stop a save from a new branch`, async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { worktree, write, show, save } = fixture
+  await published(fixture, "1\n")
+  if (older) {
+    const folder = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), "desk-published")
+    for (const name of await fs.readdir(folder)) {
+      const { published: { from, ...last } } = JSON.parse(await fs.readFile(path.join(folder, name), "utf8"))
+      await fs.writeFile(path.join(folder, name), JSON.stringify({ published: last }))
+    }
+  }
+  git(worktree, ["switch", "-qc", "next"])
+  await write("a.md", "2\n")
+  const unread = (command, args, options) => args.includes("--walk-reflogs") ? { status: null, stdout: null, stderr: null } : spawnSync(command, args, options)
+  const answer = await save(["a.md"], older ? {} : { spawnGit: unread })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show("a.md"), "2")
+  await published(fixture, "3\n")
+})
+
+test("a save whose answer was cut off doesn't stop the next one after the default branch was rewritten without it", async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { root, write, save, pushLatest } = fixture
+  await pushLatest((theirs) => theirs("b.md", "theirs\n"))
+  await write("a.md", "1\n")
+  assert.notEqual((await save(["a.md"], { spawnGit: cutOffAnswer(true) })).status, "committed")
+  git(root, ["fetch", "-q", "origin"])
+  git(root, ["reset", "-q", "--hard", "origin/main~2"])
+  git(root, ["push", "-q", "--force", "origin", "HEAD:main"])
+  await published(fixture, "2\n")
+})
+
 test("a save that finds no history of what was pushed publishes nothing", async () => {
   const { root, write, show, save } = await diverged({ "a.md": "a\n" })
   await push(root, (theirs) => theirs("a.md", "theirs\n"))
