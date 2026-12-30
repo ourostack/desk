@@ -561,6 +561,24 @@ test("a deadline that is already spent by the time the account is chosen is also
   assert.equal(result.reason, "deadline")
 }))
 
+test("a new problem whose duplicate search outlasts the deadline is not filed, and no gh call starts after it", () => scratch(async ({ env }) => {
+  const gh = fakeGh({ accounts: [{ login: "alice", active: true }], repos: { alice: { private: false, permissions: { push: true } } } })
+  let time = 1_000_000
+  let callsAtDeadline
+  const runner = async (args, options) => {
+    const answer = await gh.runner(args, options)
+    if (callsAtDeadline === undefined && String(args[7]).startsWith(`repos/${STORE}/issues?`)) {
+      time += 60_000
+      callsAtDeadline = gh.calls.length
+    }
+    return answer
+  }
+  const result = await fileDeskProblem(env, { mechanism: "desk-sync", rawText: "push rejected twice", runner, now: () => time, deadlineMs: 30_000 })
+  assert.equal(result.result, "not_filed")
+  assert.ok(callsAtDeadline > 0, "the duplicate search ran")
+  assert.equal(gh.calls.length, callsAtDeadline)
+}))
+
 test("a deadline spent entirely by a successful account selection is caught by fileDeskProblem's own post-selection check, not just chooseAccount's", () => scratch(async ({ env }) => {
   // chooseAccount can spend a whole deadline choosing an account and still succeed (its own internal
   // races only stop it when time runs out *during* a gh call, never merely because none is left over
