@@ -13,7 +13,7 @@
 // edited — right after (M4-6 Part 2); a plain rename with no commit is as
 // far as either goes on a non-Git desk.
 
-import { closeSync, copyFileSync, ftruncateSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, promises as fs } from "node:fs"
+import { closeSync, copyFileSync, fsyncSync, ftruncateSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import * as path from "node:path"
@@ -486,15 +486,17 @@ function stageLinkedCards({ root, linkedCards, spawnGit }) {
     }
     ftruncateSync(fd, 0)
     writeFileSync(fd, readFileSync(temp))
-    closeSync(fd)
+    fsyncSync(fd)
+    const lockFd = fd
     fd = undefined
+    closeSync(lockFd)
     renameSync(lock, index)
     ownsLock = false
     return true
   } catch {
     return false
   } finally {
-    if (fd !== undefined) closeSync(fd)
+    if (fd !== undefined) try { closeSync(fd) } catch {}
     try { unlinkSync(temp) } catch {}
     if (ownsLock) try { unlinkSync(lock) } catch {}
   }
