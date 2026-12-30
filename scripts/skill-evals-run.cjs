@@ -1788,43 +1788,41 @@ function objectEnd(text, start) {
 }
 
 // Every top-level JSON object in the judge's output, wherever it sits: in a fence, between notes, after a stray brace.
-// A brace that opens no parseable object is skipped, so prose around the verdict cannot swallow it. `rest` is the text outside them.
+// A brace that opens no parseable object is skipped, so prose around the verdict cannot swallow it.
 function jsonObjects(text) {
   const objects = [];
   let parseError = null;
-  let rest = "";
-  let read = 0;
   for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
     const end = objectEnd(text, start);
     if (end < 0) continue;
     try {
       // Text from a "{" to its matching "}" parses only as an object.
       objects.push(JSON.parse(text.slice(start, end + 1)));
-      rest += `${text.slice(read, start)}\n`;
-      read = end + 1;
       start = end;
     } catch (error) {
       parseError ??= error;
     }
   }
-  return { objects, parseError, rest: rest + text.slice(read) };
+  return { objects, parseError };
 }
 
-// Text that looks like a verdict or a ruling, however its JSON is broken: a quoted key, or a bare one with the value it would hold.
-const rulingText = /["'“”‘’](?:checks|id|passed)["'“”‘’]|\bpassed["'”’]?\s*[:=]\s*(?:true|false|["'“‘])|\bchecks["'”’]?\s*[:=]\s*[[{]|[{,]\s*id["'”’]?\s*[:=]/iu;
-
-// A judge sometimes writes one check's id as "id":"x":"" and everything else correctly (#4457). The objects in that reply without the
-// empty string, or null when the slip is anywhere else or there twice, or when the reply holds another ruling that can't be read.
-function objectsWithoutStrayValue(text) {
+// A judge sometimes writes one check's id as "id":"x":"" and everything else correctly (#4457). The verdict without that empty string, or
+// null when the reply has any other fault. Other text beside it could be a ruling taken back, so the verdict has to be the whole reply.
+function verdictWithoutStrayValue(text) {
+  const reply = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/u, "$1");
   const slip = /([{,]\s*"id"\s*:\s*("[^"\\]+"))\s*:\s*""(?=\s*[,}])/gu;
-  if ([...text.matchAll(slip)].length !== 1) return null;
+  if ([...reply.matchAll(slip)].length !== 1) return null;
   // The slip becomes a field of its own, so the parsed reply shows which object it was in.
   const mark = "stray value after id";
-  const { objects, rest } = jsonObjects(text.replace(slip, `$1,"${mark}":$2`));
-  const slipped = objects.flatMap(({ checks }) => Array.isArray(checks) ? checks : []).find((check) => check !== null && typeof check === "object" && Object.hasOwn(check, mark));
-  if (slipped === undefined || slipped[mark] !== slipped.id || rulingText.test(rest)) return null;
-  delete slipped[mark];
-  return objects;
+  try {
+    const verdict = JSON.parse(reply.replace(slip, `$1,"${mark}":$2`));
+    const slipped = verdict.checks.find((check) => Object.hasOwn(check, mark));
+    if (slipped[mark] !== slipped.id) return null;
+    delete slipped[mark];
+    return verdict;
+  } catch {
+    return null; // Not one JSON object, or the slip isn't on one of its checks.
+  }
 }
 
 // Why this object is not a complete verdict on the case, or null when it is one.
@@ -1847,9 +1845,9 @@ function parseVerdict(text, testCase) {
   try {
     return readVerdict(objects, parseError, testCase);
   } catch (error) {
-    const mended = objectsWithoutStrayValue(text);
+    const mended = verdictWithoutStrayValue(text);
     if (mended === null) throw error;
-    return readVerdict(mended, null, testCase);
+    return readVerdict([mended], null, testCase);
   }
 }
 
