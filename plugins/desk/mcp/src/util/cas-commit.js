@@ -192,16 +192,17 @@ function budgeted(spawnGit, deadline) {
 // Runs one hook file through Git's own shell, for a Git older than 2.36: an alias starts in the checkout's top folder, as a hook does, and finds a shell on Windows too.
 const RUN_HOOK_FILE = ["-c", `alias.desk-hook-file=!f() { "$DESK_HOOK_FILE" "$@"; }; f`, "desk-hook-file"]
 
-/** The hook file Git would run for `name`, or null when there is none it would run. */
+/** The hook `file` Git would run for `name`, null when there is none it would run, or `failed`, Git's own answer, when it can't say. */
 function hookFile(spawnGit, root, name) {
   const found = git(spawnGit, root, ["rev-parse", "--path-format=absolute", "--git-path", `hooks/${name}`])
+  if (!found.ok) return { failed: { ...found, unplaced: true } }
   const file = found.stdout.replace(/\r?\n$/u, "")
-  if (!found.ok || file === "") return null
   try {
-    accessSync(file, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK)
-    return file
+    // On Windows this only asks whether the file is there.
+    accessSync(file, fsConstants.X_OK)
+    return { file }
   } catch {
-    return null
+    return { file: null }
   }
 }
 
@@ -304,13 +305,13 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
       let answer = ownHooks ? null : git(runner, root, ["hook", "run", "--ignore-missing", name, ...(args.length > 0 ? ["--", ...args] : [])], { env: hookEnv, timeout: COMMIT_TIMEOUT_MS })
       if (asGitCommit && (answer === null || (!answer.ok && NO_HOOK_RUN.test(answer.stderr)))) {
         ownHooks = true
-        const file = hookFile(runner, root, name)
-        answer = file === null ? { ok: true } : git(runner, root, [...RUN_HOOK_FILE, ...args], { env: { ...hookEnv, DESK_HOOK_FILE: file }, timeout: COMMIT_TIMEOUT_MS })
+        const { file, failed } = hookFile(runner, root, name)
+        answer = failed ?? (file === null ? { ok: true } : git(runner, root, [...RUN_HOOK_FILE, ...args], { env: { ...hookEnv, DESK_HOOK_FILE: file }, timeout: COMMIT_TIMEOUT_MS }))
       }
       if (own && !answer.cut && deadline !== null) deadline.at += Date.now() - started
       return answer
     }
-    const stopped = (name, answer) => answer.cut
+    const stopped = (name, answer) => answer.unplaced ? held(`nothing was committed: Git could not say where the repository's ${name} hook is: ${answer.stderr}`) : answer.cut
       ? { state: "unknown", reason: `the ${name} hook was cut off at the ${COMMIT_TIMEOUT_MS / 1000} s bound and may still be running; the branch was not moved, but read back before anything else` }
       : NO_HOOK_RUN.test(answer.stderr)
         ? held("nothing was committed: this Git has no `git hook run` (it needs Git 2.36 or later), so Desk cannot run the repository's hooks; update Git")
@@ -357,7 +358,7 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     const now = nowRead.ok ? nowRead.stdout.trim() : null
     if (now === commitId) {
       if (asGitCommit) closeRevert(spawnGit, root)
-      const post = backgroundPostCommit ? startPostCommit(root, env, ownHooks ? hookFile(spawnGit, root, "post-commit") : undefined) : hook("post-commit")
+      const post = backgroundPostCommit ? startPostCommit(root, env, ownHooks ? hookFile(spawnGit, root, "post-commit").file : undefined) : hook("post-commit")
       if (post.notRun) return { state: "unknown", reason: `the branch holds the commit, but the commit's time budget ran out before the post-commit hook could run, so it was not run; read back before anything else and never commit it again`, commit: commitId }
       return afterPostCommit({ spawnGit, root, branch, commitId, post, bound })
     }

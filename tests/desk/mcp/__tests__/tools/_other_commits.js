@@ -169,3 +169,56 @@ export async function sweep({ prepare, act, input, check, from = 3 }) {
   }
   assert.ok(places > 1, `only ${places} places were tried`)
 }
+
+export const FAILED = { status: 128, signal: null, stdout: "", stderr: "fatal: this call was made to fail\n" }
+
+// Real Git, except that `land` runs once around the first call `when` picks (before it, or `after` it), and the `nth` call from then on fails. With no `when`, calls are counted from the start.
+export function failing({ when, after = false, land = () => {}, nth }) {
+  let [landed, seen] = [when === undefined, 0]
+  const spawn = (command, args, options) => {
+    if (command !== "git") return realSpawn(command, args, options)
+    const here = !landed && when(args)
+    if (here && !after) {
+      land()
+      landed = true
+    }
+    if (landed && (seen += 1) === nth) return FAILED
+    const result = realSpawn(command, args, options)
+    if (here && after) {
+      land()
+      landed = true
+    }
+    return result
+  }
+  return { spawn, landed: () => landed, failed: () => seen >= nth }
+}
+
+// Runs `act` with every module's own `spawnSync` replaced by `spawn`.
+export async function withSpawn(spawn, act) {
+  childProcess.spawnSync = spawn
+  syncBuiltinESMExports()
+  try {
+    return await act()
+  } finally {
+    childProcess.spawnSync = realSpawn
+    syncBuiltinESMExports()
+  }
+}
+
+// 2,700 names too long to pass to one Git command.
+export const manyNames = () => Array.from({ length: 2700 }, (_, i) => `many/${"long-".repeat(30)}${i}.md`)
+
+// Lands a commit made elsewhere that adds `files`, all holding `text`, in a few Git calls.
+export function landMany(root, files, text, message = "theirs") {
+  const env = { ...process.env, GIT_INDEX_FILE: path.join(root, ".git", "elsewhere-index") }
+  const blob = git(root, ["hash-object", "-w", "--stdin"], { input: text })
+  git(root, ["read-tree", "HEAD"], { env })
+  git(root, ["update-index", "--add", "--index-info"], { env, input: files.map((file) => `100644 ${blob}\t${file}\n`).join("") })
+  git(root, ["update-ref", "HEAD", git(root, ["commit-tree", git(root, ["write-tree"], { env }), "-p", "HEAD", "-m", message])])
+}
+
+// Leaves `file` in conflict in this checkout's index, as an unfinished merge does.
+export function putInConflict(root, file) {
+  const [ours, theirs] = ["ours\n", "theirs\n"].map((text) => git(root, ["hash-object", "-w", "--stdin"], { input: text }))
+  git(root, ["update-index", "--index-info"], { input: `0 ${"0".repeat(ours.length)}\t${file}\n100644 ${ours} 2\t${file}\n100644 ${theirs} 3\t${file}\n` })
+}

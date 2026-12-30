@@ -337,7 +337,7 @@ export function indexEntries(root, relPaths, spawnGit) {
 function indexFiles(root, files, spawnGit) {
   if (fitsCommandLine(files)) return entriesAt(root, files.map(literalPath), spawnGit)
   const wanted = new Set(files)
-  return entriesAt(root, [], spawnGit)?.filter((entry) => wanted.has(entry.path)) ?? null
+  return entriesAt(root, [], spawnGit)?.filter((entry) => wanted.has(entry.path))
 }
 
 function entriesAt(root, specs, spawnGit) {
@@ -826,7 +826,7 @@ function commitSaved(root, { files, staged, base }, message, spawnGit, stateBran
   // A save with nothing left to stage meets a lock here first. Asked for what it clears, before the index is read, because clearing can finish installing one: the lock of a Desk that died.
   if (spawnGit === spawnSync) indexLockHeld(root, spawnGit)
   const entries = indexFiles(root, files, spawnGit)
-  if (entries === null) return refused("nothing was committed because Git's `ls-files` call failed or was cut off; save again")
+  if (!entries) return refused("nothing was committed because Git's `ls-files` call failed or was cut off; save again")
   const conflicts = [...new Set(entries.filter((entry) => entry.stage !== "0").map((entry) => entry.path))]
   if (conflicts.length > 0) return refused(`Git holds ${conflicts.join(", ")} in conflict, so nothing was committed; resolve the conflict, then save again`)
   const held = new Map(entries.map((entry) => [entry.path, `${entry.mode} ${entry.sha}`]))
