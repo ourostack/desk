@@ -1,0 +1,1 @@
+In Copilot, every child agent is now told with its first prompt that other agents share the computer, and how to stop only its own processes: by the ID their tool gave them or the exact process ID, never by name or pattern. Claude Code's child agents get the same rule from their own hook.

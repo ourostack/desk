@@ -182,7 +182,8 @@ function cleanupOf(content, truncated, status, cardDir, archived = false) {
   const result = {}
   if (due.length) result.cleanup_due_count = due.length
   for (const item of due) {
-    if (!item.stale) continue
+    // Only a missing checkout has one, so a folder never gets advice about Git registration.
+    if (item.evidence_status === undefined) continue
     result.checkout_evidence ??= { verified: 0, missing: 0, unknown: 0 }
     result.checkout_evidence[item.evidence_status] += 1
   }

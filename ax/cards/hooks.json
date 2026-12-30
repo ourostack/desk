@@ -489,8 +489,8 @@
       "errors": [
         {
           "code": "child-agent",
-          "means": "The prompt came from a subagent (agentId and parentAgentId set), so it gets one line saying to follow its brief and no boot.",
-          "fix": "Follow the brief; load plain-language before writing text a person reads."
+          "means": "The prompt came from a subagent, so it gets no boot, only one line: follow its brief, load plain-language before writing, and stop only its own processes.",
+          "fix": "Follow the brief; load plain-language before writing text a person reads; stop your own work by its exact ID, because a name or pattern also matches other agents' processes."
         },
         {
           "code": "boot-pending",
