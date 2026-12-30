@@ -9,6 +9,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 
 import { runGit } from "../../../../../plugins/desk/mcp/src/runtime/state-branch.js"
+import { liveInspectionChildren } from "../../../../../plugins/desk/mcp/src/runtime/git-inspection.js"
 import { spawnGitAsync, stopTree } from "../../../../../plugins/desk/mcp/src/runtime/spawn-git-async.js"
 import { removeFixtureAfter } from "../_process_hygiene.js"
 
@@ -45,7 +46,7 @@ function emptyRepo(t) {
     GIT_CONFIG_GLOBAL: NULL_DEVICE,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",
-    GIT_SSH_COMMAND: `ssh -F ${NULL_DEVICE} -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=${NULL_DEVICE}`,
+    GIT_SSH_COMMAND: "ssh -F none -o BatchMode=yes",
   }
   execFileSync("git", ["init", "-q", root], { env })
   return { root, env }
@@ -108,14 +109,28 @@ test("spawnGitAsync: spawnSync's result shape for an exit, a timeout and a spawn
   const missing = await spawnGitAsync(path.join(os.tmpdir(), "no-such-git-binary"), [], { timeout: 1000 })
   assert.equal(missing.status, null)
   assert.equal(missing.error.code, "ENOENT")
+  // Out of file descriptors, `spawn` gives a child with no streams.
+  const full = await spawnGitAsync("git", [], {
+    timeout: 1000,
+    spawnImpl: () => {
+      const child = new EventEmitter()
+      process.nextTick(() => child.emit("error", Object.assign(new Error("spawn git EMFILE"), { code: "EMFILE" })))
+      return child
+    },
+  })
+  assert.equal(full.error.code, "EMFILE")
 })
 
-test("something that ignores SIGTERM is stopped for certain once the grace is over", { skip: process.platform === "win32" && "Windows has no SIGTERM to ignore" }, async () => {
+test("something that ignores SIGTERM is stopped for certain once the grace is over", { skip: process.platform === "win32" && "Windows has no SIGTERM to ignore" }, async (t) => {
   const child = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1000)"], { detached: true, windowsHide: true })
   await once(child.stdout, "data")
   const closed = once(child, "close")
-  await new Promise((resolve) => stopTree(child, resolve, { graceMs: 200 }))
+  let closing
+  await new Promise((resolve) => { closing = stopTree(child, resolve, { graceMs: 200 }) })
   assert.deepEqual(await closed, [null, "SIGKILL"])
+  const signalled = t.mock.method(process, "kill", () => true)
+  closing()
+  assert.equal(signalled.mock.callCount(), 0, "the group's number may be somebody else's by now")
 })
 
 test("the caller has its answer when the grace is over, even if Git has not closed yet", async () => {
@@ -130,7 +145,7 @@ test("the caller has its answer when the grace is over, even if Git has not clos
   })
   assert.equal(child.exitCode, null)
   assert.equal(result.error.code, "ETIMEDOUT")
-  assert.equal(result.signal, "SIGKILL")
+  assert.equal(liveInspectionChildren(), 0)
   child.kill("SIGKILL")
   await once(child, "close")
 })

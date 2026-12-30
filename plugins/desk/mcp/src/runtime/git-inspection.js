@@ -116,14 +116,16 @@ function removeReaper() {
   signalHandlers.clear()
 }
 
-/** End `child` with `end` if this process exits or is told to stop before the child has closed. */
+/** End `child` with `end` if this process exits or is told to stop before the child has closed. Returns what lets go of it sooner. */
 export function reapWithProcess(child, end = () => killProcessGroup(child)) {
   liveChildren.set(child, end)
   installReaper()
-  child.once("close", () => {
+  const release = () => {
     liveChildren.delete(child)
     if (liveChildren.size === 0) removeReaper()
-  })
+  }
+  child.once("close", release)
+  return release
 }
 
 // Set once the wrapper itself fails to run (perl missing at its path, not executable, or exec failed before Git started). From then on every read in this process runs bare Git, so a broken perl never looks like a Git failure.

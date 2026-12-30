@@ -45,7 +45,11 @@ export function stopTree(child, onGrace, { platform = process.platform, execFile
   }
   signalTree(child, "SIGTERM", platform)
   // The group outlives Git for as long as anything in it runs, so this also reaches a connection that ignored SIGTERM.
-  const end = () => signalTree(child, "SIGKILL", platform)
+  // Once only: with the group gone, its number can come to belong to something else.
+  let end = () => {
+    end = () => {}
+    signalTree(child, "SIGKILL", platform)
+  }
   const waiting = setTimeout(() => {
     end()
     onGrace()
@@ -58,31 +62,33 @@ export function stopTree(child, onGrace, { platform = process.platform, execFile
 
 /**
  * `spawnSync`'s result shape, without blocking the event loop. After `timeout` milliseconds, Git and everything it
- * started are stopped. They are also stopped if this process ends first; on Windows only Git is then.
+ * started are stopped. They are also stopped if this process exits, or is told to stop, first; on Windows only Git is then.
  */
-export function spawnGitAsync(command, args, { timeout, env, stop = stopTree }) {
+export function spawnGitAsync(command, args, { timeout, env, spawnImpl = spawn, stop = stopTree }) {
   return new Promise((resolve) => {
     const stdout = []
     const stderr = []
     let stopped
-    const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...inspectionSpawnOptions() })
+    const child = spawnImpl(command, args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...inspectionSpawnOptions() })
+    child.on("error", (error) => resolve({ status: null, signal: null, stdout: "", stderr: "", error }))
+    // It never started: `error` follows, and out of file descriptors it has no streams either.
+    if (child.pid === undefined) return
     const output = () => ({ stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") })
-    const timedOut = (signal) => resolve({
+    const timedOut = () => resolve({
       status: null,
-      signal,
+      signal: "SIGTERM",
       ...output(),
       error: Object.assign(Object.assign(new Error("Run it again: git timed out"), { code: "session_sync_run_it_again_git_timed" }), { code: "ETIMEDOUT" }),
     })
+    const release = reapWithProcess(child, () => signalTree(child, "SIGTERM"))
     const timer = setTimeout(() => {
-      stopped = stop(child, () => timedOut("SIGKILL"))
+      stopped = stop(child, () => {
+        release()
+        timedOut()
+      })
     }, timeout)
-    reapWithProcess(child, () => signalTree(child, "SIGTERM"))
     child.stdout.on("data", (chunk) => stdout.push(chunk))
     child.stderr.on("data", (chunk) => stderr.push(chunk))
-    child.on("error", (error) => {
-      clearTimeout(timer)
-      resolve({ status: null, signal: null, stdout: "", stderr: "", error })
-    })
     child.on("close", (status, signal) => {
       clearTimeout(timer)
       if (stopped === undefined) {
@@ -90,8 +96,7 @@ export function spawnGitAsync(command, args, { timeout, env, stop = stopTree }) 
         return
       }
       stopped()
-      // `taskkill` ends Git with an exit code instead of a signal.
-      timedOut(signal ?? "SIGTERM")
+      timedOut()
     })
   })
 }
