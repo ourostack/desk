@@ -217,6 +217,6 @@ test("GivenTheExampleWorkflow_WhenCopiedToAPublicRepository_StartsAndRunsOnlyThe
   assert.match(workflow, /^  pull_request:$/mu);
   assert.doesNotMatch(workflow, /^\s*pull_request_target:/mu, "GitHub blocks this event in public repositories");
   assert.match(workflow, /^    types: \[.*\bedited\b.*\]$/mu, "an edited description must rerun the check");
-  assert.match(workflow, /^          ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}$/mu);
+  assert.match(workflow, /^          ref: \$\{\{ github\.event\.pull_request\.base\.ref \}\}$/mu, "base.sha can predate the checker on a pull request that was already open");
   assert.match(workflow, /^permissions:\n  contents: read\n\n/mu);
 });
