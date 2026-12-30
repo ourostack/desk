@@ -15,7 +15,7 @@ import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { aliasFailures, CARRY, carriable, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, statusNames } from "./issue-claims.js"
-import { ackDraft, commitSession, draftOffer, draftWakes, draftWarnings, pollDrafts } from "./held-drafts.js"
+import { ackDraft, commitSession, confirmDraft, draftNote, draftOffer, draftWakes, draftWarnings, pollDrafts } from "./held-drafts.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -59,6 +59,8 @@ const REPOSITORY_MS = 40_000
 const CHECKPOINT_MS = 5_000
 /** How long a poll waits to hear what became of its claims' pull requests. The next check asks again, so a quarter of the turn is plenty. */
 const PULL_ANSWER_MS = 10_000
+/** How long a poll waits for drafts whose holds may have ended. They come after every issue, and the next poll carries on. */
+const DRAFTS_MS = 20_000
 const READ_PAUSE = { kind: "deferred", message: "Wait for the next poll to finish this check. There was too little time for another read.", code: "drains_issues_deferred" }
 const LOGIN_MS = 24 * 3_600_000
 /** At or below this many calls left in the window a drain stops polling until the window resets. */
@@ -1079,6 +1081,24 @@ function readBudget(remaining) {
 }
 
 /** Poll one drain's repository and record what changed. An unfinished issue keeps its previous marker. */
+// Whatever becomes of the drafts, the poll goes on to save and deliver its issues.
+async function readDrafts(limit, state, read) {
+  let timer
+  const slow = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error("Wait for the next poll to finish the drafts: GitHub took too long to answer."), { code: "drains_drafts_timeout" })), Math.max(0, limit))
+  })
+  try {
+    await Promise.race([read(), slow])
+    return null
+  } catch (error) {
+    // A read still running keeps the original, so nothing it does later reaches this poll's state.
+    if (state.drafts) state.drafts = structuredClone(state.drafts)
+    return error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function pollDrain(drain, states, { connect, now, desk, pickups, verifyLogin, saveSeed, remaining = () => REPOSITORY_MS, progress = {} }) {
   const state = states[drain.repo] ?? (states[drain.repo] = blank())
   let api = null
@@ -1126,7 +1146,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     }
     if (!pickups) state.claimOwner = claimOwner(drain)
     // Drafts come last and fail alone: the issues above are already recorded.
-    const unread = await pollDrafts(api, drain, state, { listed, now, canRead, successor: sessionOf(drain, state) }).then(() => null, error => error)
+    const unread = await readDrafts(Math.min(remaining() - 2 * CHECKPOINT_MS, DRAFTS_MS), state, () => pollDrafts(api, drain, state, { listed, now, canRead, successor: sessionOf(drain, state) }))
     if (!listed.untouched || deferred.length) {
       if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = causeObservation(listed, deferred)
       // The tag of the list is kept only once every change in it is recorded: a failed poll, or an issue left for the next one, asks for the same list again, never a 304 for it.
@@ -2027,7 +2047,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     const unconfirmed = state.successor?.unconfirmed && session === state.successor.to
       ? ` Session ${state.successor.unconfirmed} may already have seen some of these: the app would not resume it to confirm delivery (history_preserved), so check each issue's latest comments and labels before acting on it.`
       : ""
-    const message = wakeMessage(drain.repo, events, drain.claimAs) + unconfirmed
+    const message = wakeMessage(drain.repo, events, drain.claimAs) + unconfirmed + draftNote(state, events)
     return { id, repo: drain.repo, session, message, replaces: wakePrefix(drain.repo), events, done: done(drain.repo, id, session) }
   }
   // Reserve notices only in the final save. A checkpoint alone never counts as an
@@ -2139,6 +2159,7 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     return { ok: true, changed: true, reason: "recorded only the owner alert's delivery" }
   }
   const draft = wake.startsWith("draft-") ? draftOffer(state, wake, expected) : undefined
+  if (draft === null && !error && confirmDraft(state, wake)) return { ok: true, changed: true, reason: "confirmed the draft offer's delivery" }
   if (draft === null) return { ok: true, changed: false, reason: "no matching draft offer is waiting" }
   const toAuthor = draft?.offer.role === "author"
   const claimed = error && CLAIMED_BATCH.test(error)
@@ -2158,7 +2179,7 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
       throw problem("desk_drains_ack_target", "drains ack", why, "check the poll's config and session", "restore the poll's --config file and retry this command, or repeat the original poll for the new session")
     }
   }
-  if (toAuthor) return ackDraft(draft, { error, gone: refused && (terminal || unresumableStreak(draft.offer, draft.offer.session, error, now)), now })
+  if (toAuthor) return ackDraft(draft, { error, claimed, gone: refused && (terminal || unresumableStreak(draft.offer, draft.offer.session, error, now)), now })
   if (state && refused) {
     const gone = terminal ? error.slice(0, 200) : unresumableStreak(state, session, error, now)
     // A successor being started or checked keeps its record; a later failed wake must not replace it and start a second one.
@@ -2173,7 +2194,7 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
   }
   if (draft) {
     if (!error) delete state.targetGone
-    return ackDraft(draft, { error, now })
+    return ackDraft(draft, { error, claimed, now })
   }
   if (!state) return { ok: true, changed: false, reason: "nothing is waiting" }
   // `over` says these events are gone, so this callback is finished with. A lost list, or events only held back for a read, prove nothing.

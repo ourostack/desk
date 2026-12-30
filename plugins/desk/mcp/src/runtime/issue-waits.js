@@ -21,10 +21,10 @@ const validTime = text => {
   return Number.isFinite(at) && new Date(at).toISOString() === text.replace("Z", ":00.000Z")
 }
 
-// Each visible `Look again by:` line, with the `Hold:` line directly below it when there is one.
+// Each visible `Look again by:` line, with the `Hold:` line directly below it when there is one. A `Hold:` line anywhere else is loose.
 function waitLines(body) {
   const found = []
-  if (!body?.includes("Look again by:")) return found
+  if (!/Look again by:|Hold:/u.test(body ?? "")) return found
   const visible = withoutFences(body).replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
   const hidden = []
   const lines = visible.split("\n")
@@ -36,7 +36,10 @@ function waitLines(body) {
     }
     if (hidden.length) continue
     const match = /^ {0,3}Look again by:[ \t]*(.*)$/u.exec(line)
-    if (!match) continue
+    if (!match) {
+      if (/^ {0,3}Hold:/u.test(line) && !/^ {0,3}Look again by:/u.test(lines[index - 1] ?? "")) found.push({ loose: true })
+      continue
+    }
     const time = match[1].trimEnd()
     if (!validTime(time)) {
       found.push({ problem: time ? "invalid" : "missing" })
@@ -50,13 +53,18 @@ function waitLines(body) {
 
 const ownComment = (comment, login) => Boolean(login) && comment.user?.login?.toLowerCase() === login.toLowerCase()
 
-/** What a draft waits for: its hold parts, its times with no hold part, and whether any line can't be read. */
-export function draftWaits(pull, comments, login) {
-  const lines = [pull.body, ...comments.filter(comment => ownComment(comment, login)).map(comment => comment.body)].flatMap(waitLines)
+const waitLabel = /^(?:drain:\s*)?(?:waiting|blocked|on-hold)(?:$|:)/iu
+const labelled = (item, pattern) => (item.labels ?? []).some(label => pattern.test(label?.name ?? label))
+
+/**
+ * What a draft, or the issue it is for, waits on: its hold parts, and whether anything else there is still a wait. A time with no
+ * hold part stands until someone removes it. A waiting label is explained by the item's own lines, and is a wait without them.
+ */
+export function draftWaits(item, comments, login) {
+  const lines = [item.body, ...comments.filter(comment => ownComment(comment, login)).map(comment => comment.body)].flatMap(waitLines)
   return {
     holds: [...new Set(lines.flatMap(({ key }) => key ?? []))].sort(),
-    times: [...new Set(lines.flatMap(({ time, key }) => time && !key ? time : []))].sort(),
-    unclear: lines.some(({ problem, invalidHold }) => problem || invalidHold),
+    other: lines.some(({ key }) => !key) || labelled(item, /^drain:\s*needs /iu) || (!lines.length && labelled(item, waitLabel)),
   }
 }
 
@@ -66,7 +74,8 @@ export function issueWaits(issue, comments, login, previous) {
   const holds = new Map()
   const waits = {}
   const read = (body, reply = false) => {
-    for (const { time, key, problem, invalidHold } of waitLines(body)) {
+    for (const { time, key, problem, invalidHold, loose } of waitLines(body)) {
+      if (loose) continue
       if (reply) waits.replies = true
       if (problem) {
         waits.problem ??= problem
@@ -87,7 +96,7 @@ export function issueWaits(issue, comments, login, previous) {
     const offered = new Set(previous?.holds?.filter(item => item.offered).map(item => item.key))
     waits.holds = [...holds.values()]
     for (const item of waits.holds) if (offered.has(item.key)) item.offered = true
-  } else if (issue.labels?.some(label => /^(?:drain:\s*)?(?:waiting|blocked|on-hold)(?:$|:)/iu.test(label?.name ?? label))) waits.problem ??= "missing"
+  } else if (labelled(issue, waitLabel)) waits.problem ??= "missing"
   return waits
 }
 
