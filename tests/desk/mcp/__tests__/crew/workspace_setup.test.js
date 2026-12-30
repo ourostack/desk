@@ -321,7 +321,7 @@ test("files an older failed start left behind are not a Crew workspace, and star
 
 test("start checks the ignore rules it fetched, not only the ones the clone had", async () => {
   const repo = await teamRepo({ "README.md": "# Team\n" })
-  await pushFromElsewhere(repo, { ".gitignore": "_meta/\n" })
+  await pushFromElsewhere(repo, { ".gitignore": "/_meta/\n" })
   const result = await startWorkspace({ ...startCit(repo), tooling: undefined, apply: true })
   assert.equal(result.state, "failed", result.message)
   assert.match(result.reason, /^_meta\/crew\.json, _meta\/desks\.md are ignored by Git/u)

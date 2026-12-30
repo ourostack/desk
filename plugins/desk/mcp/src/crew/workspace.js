@@ -416,7 +416,7 @@ function ignoredProblem(git, paths) {
   const ignored = git(["-c", "core.quotePath=false", "check-ignore", "--", ...paths])
   if (ignored.code === 1) return null
   if (!ignored.ok) return `Could not check whether Git ignores the files Crew adds (${firstLine(ignored.stderr) || "git check-ignore failed"}); fix that and run the same command again`
-  const names = ignored.stdout.split("\n")
+  const names = ignored.stdout.split("\n").sort()
   const [are, them] = names.length === 1 ? ["is", "it"] : ["are", "them"]
   return `${names.join(", ")} ${are} ignored by Git, so Crew cannot share ${them}. Change the ignore rules to allow ${them}, move any personal file out of the way, then run the same command again`
 }
@@ -938,7 +938,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     for (const [rel, content] of Object.entries(TEMPLATE_FILES)) files[`${deskOf(founder.alias)}/${rel}`] = render(content, founder)
   }
   const agentsAtPlan = rootName(top, "AGENTS.md")
-  const ignored = ignoredProblem(git, [agentsAtPlan ?? "AGENTS.md", ROSTER, ...Object.keys(files)].sort())
+  const ignored = ignoredProblem(git, [agentsAtPlan ?? "AGENTS.md", ROSTER, ...Object.keys(files)])
   if (ignored !== null) return refuse(ignored)
   const conflicts = [...Object.keys(files), ROSTER].filter((rel) => present(top, rel)).sort()
   if (conflicts.length > 0) return refuse(`Move ${conflicts.join(", ")} out of the way and run start again: it already exists, and starting a crew never overwrites a file`)

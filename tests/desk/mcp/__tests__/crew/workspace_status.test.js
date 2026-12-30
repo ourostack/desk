@@ -113,6 +113,8 @@ test("a clone with no origin, or one not on GitHub", async () => {
   spawnSync("git", ["init", "-q", "-b", "main", dir])
   await fs.mkdir(path.join(dir, "desks", "_template"), { recursive: true })
   await fs.writeFile(path.join(dir, "desks", "_template", "AGENTS.md"), "x")
+  git(dir, ["add", "-A"])
+  git(dir, ["-c", "user.email=m@example.com", "-c", "user.name=M", "commit", "-qm", "crew"])
   const status = await crewStatus({ repo: dir })
   assert.equal(status.state, "crew")
   assert.equal(status.origin, null)
