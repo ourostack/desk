@@ -17,7 +17,7 @@ const LINKED_ISSUES = 10
 
 const sessionLine = /^Session: ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})[ \t]*$/gimu
 // The session a commit names, which Desk's Git hook adds.
-const commitSession = commit => [...(commit.commit?.message ?? "").matchAll(sessionLine)].at(-1)?.[1].toLowerCase()
+const commitSession = commit => [...commit.commit.message.matchAll(sessionLine)].at(-1)?.[1].toLowerCase()
 
 const sameLogin = (a, b) => a?.toLowerCase() === b.toLowerCase()
 const watched = (row, login) => row.state === "open" && row.draft === true && (sameLogin(row.user?.login, login) || row.user?.type === "Bot")
@@ -25,7 +25,7 @@ const pullUrl = (repo, number) => `https://github.com/${repo}/pull/${number}`
 
 function declinedAt(comments, login) {
   const times = comments
-    .filter(({ body, user }) => sameLogin(user?.login, login) && /^ {0,3}Can['’]t continue:/mu.test(withoutFences(body ?? "")))
+    .filter(({ body, user }) => sameLogin(user?.login, login) && /^ {0,3}Can['’]t continue:/mu.test(withoutFences(body)))
     .map(({ updated_at }) => Date.parse(updated_at))
   return times.length ? Math.max(...times) : undefined
 }
@@ -163,7 +163,7 @@ async function recipient(api, drain, number, entry, { now, successor }) {
   const commits = await api.pullCommits(repo, number)
   const author = commits.map(commitSession).findLast(Boolean)
   // A rebase keeps the time a commit was first written.
-  const written = commits.filter(commit => commitSession(commit) === author).map(({ commit }) => Date.parse(commit.author?.date) || 0)
+  const written = commits.filter(commit => commitSession(commit) === author).map(({ commit }) => Date.parse(commit.author.date))
   const backSince = time => Math.max(...written) > time
   const { latest } = parts
   const reason = !author ? "unnamed" : author === successor ? "yours" :
@@ -177,7 +177,7 @@ async function recipient(api, drain, number, entry, { now, successor }) {
   const authorsClaims = author ? threads.flatMap(({ comments }) =>
     liveClaim(api.login, comments.filter(({ created_at }) => Date.parse(created_at) <= began), 0, began)?.name ?? []) : []
   const own = [...(!reason || reason === "yours" ? authorsClaims : []), ...(reason && drain.claimAs ? [drain.claimAs] : [])]
-  const pushedAt = Math.max(0, ...commits.map(({ commit }) => Date.parse(commit.committer?.date) || 0))
+  const pushedAt = Math.max(0, ...commits.map(({ commit }) => Date.parse(commit.committer.date)))
   for (const { comments, on } of threads) {
     const claim = liveClaim(api.login, comments, pushedAt, now)
     if (!claim || own.includes(claim.name)) continue
@@ -342,7 +342,7 @@ export function ackDraft({ entry, id, offer }, { error, claimed, gone, now }) {
     delete entry.waiting
     return { ok: true, changed: true, reason: "the author can't be reached; the next poll offers the draft to the drain's session" }
   }
-  const { role, session, holds, reason, declined, firstAt = now } = offer
+  const { role, session, holds, reason, declined, firstAt } = offer
   entry.offered = [...new Set([...entry.offered, ...holds])].sort()
   entry.last = { id, role, session, holds, firstAt, ...(reason && { reason }), ...(declined && { declined }), ...(claimed && { unconfirmed: true }) }
   // A late receipt from the author leaves an offer already made to the successor as it is.

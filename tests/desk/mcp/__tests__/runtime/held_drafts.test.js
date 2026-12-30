@@ -354,7 +354,7 @@ test("finds every issue the draft says it is for, however it is written, and no 
     w.end("h7:build", "h8:review")
     assert.deepEqual(await w.offers("02:10"), [], body)
   }
-  for (const body of ["See #7 and fixes other/place#7.", "Unlike issue #7, this is small.", "Waiting for #7 to land first.", "Thanks to Sam for #7."]) {
+  for (const body of ["See #7 and fixes other/place#7.", "Unlike issue #7, this is small.", "Waiting for #7 to land first.", "Thanks to Sam for #7.", "Fixes [the docs](https://example.com/7)."]) {
     const w = await heldDraft({ draft: { body: `${body}\n\n${wait("h7:build")}` } })
     w.api.issue = async () => assert.fail("read an issue the draft isn't for")
     w.end("h7:build", "h8:review")
@@ -588,4 +588,131 @@ test("status forgets why a draft wasn't offered once the runner stops listing en
   assert.match((await w.poll("02:10")).status.join("\n"), /drafts not offered: #12 has another wait or a waiting label on #7/u)
   w.config()
   assert.doesNotMatch((await w.poll("02:12")).status.join("\n"), /not offered/u)
+})
+
+test("a draft with no description, or a deleted account's comment, is still offered", async () => {
+  const w = await heldDraft({ draft: { body: null } })
+  w.say("02:05", { ...by("ghost", "Can't continue: gone", "02:05", 5), user: null })
+  w.end("h8:review")
+  assert.deepEqual(await w.offers("02:10"), [AUTHOR])
+})
+
+test("a poll that runs out of time leaves the draft to the next one", async () => {
+  for (const name of ["changedIssues", "openPulls", "comments"]) {
+    const w = await heldDraft()
+    const states = readDrainStates(w.paths.state)
+    let left = 40_000
+    const read = w.api[name]
+    w.api[name] = (...args) => { left = 4_000; return read(...args) }
+    await pollDrain({ ...DRAIN, endedHolds: ["h7:build", "h8:review"] }, states, { connect: async () => w.api, now: at("02:10"), remaining: () => left })
+    assert.equal(states[REPO].lastErrorCode, undefined, name)
+    assert.equal(states[REPO].drafts.seen[12]?.waiting, undefined, name)
+    w.api[name] = read
+    writeFileSync(w.paths.state, JSON.stringify(states))
+    w.end("h7:build", "h8:review")
+    assert.deepEqual(await w.offers("02:12"), [AUTHOR], name)
+  }
+})
+
+test("a used-up GitHub limit stops the draft reads, and an issue left for the next poll is reported first", async () => {
+  const w = await heldDraft()
+  w.end("h7:build", "h8:review")
+  const { pull, openPulls } = w.api
+  w.api.pull = async () => { throw Object.assign(new Error("Wait for GitHub's quota to reset"), { rateLimited: true }) }
+  assert.deepEqual((await w.poll("02:10")).errors.map(({ error }) => error), ["Wait for GitHub's quota to reset"])
+  w.api.pull = pull
+  w.fail = true
+  w.delta = { issues: [{ number: 9, title: "New", state: "open", body: "", created_at: iso("02:05"), updated_at: iso("02:05"), user: { login: "someone" }, comments: 1, labels: [], assignees: [] }] }
+  assert.match((await w.poll("02:12")).errors[0].error, /1 issue\(s\) were left for it: #9/u)
+  w.api.openPulls = async () => { throw Object.assign(new Error("GH_TOKEN was refused"), { code: "drains_gh_token_refused" }) }
+  const states = readDrainStates(w.paths.state)
+  delete states[REPO].drafts.syncedAt
+  writeFileSync(w.paths.state, JSON.stringify(states))
+  assert.deepEqual((await w.poll("02:14")).errors[0].code, "drains_gh_token_refused")
+  w.api.openPulls = openPulls
+})
+
+test("one draft that can't be read doesn't stop another, and an issue that can't be read is tried again", async () => {
+  const w = await heldDraft()
+  const other = { ...w.draft, number: 13, body: wait("h7:build") }
+  w.api.openPulls = async () => [w.draft, other]
+  w.api.pull = async (_repo, number) => number === 13 ? other : w.draft
+  w.comments[13] = []
+  const { issue } = w.api
+  w.api.issue = async () => { throw Object.assign(new Error("GitHub answered HTTP 502"), { status: 502 }) }
+  w.end("h7:build", "h8:review")
+  const first = await w.poll("02:10")
+  assert.deepEqual([first.wakes.length, first.errors[0].error], [1, "Read draft #12 at the next poll: GitHub answered HTTP 502"])
+  assert.match(first.wakes[0].message, /pull\/13/u)
+  w.api.issue = issue
+  assert.match((await w.poll("02:12")).wakes[0].message, /pull\/12/u)
+})
+
+test("a draft that closed before it was read, or left the list, isn't offered, and is forgotten after a month", async () => {
+  const w = await heldDraft()
+  w.end("h7:build", "h8:review")
+  w.api.openPulls = async () => [{ ...w.draft }]
+  w.api.pull = async () => ({ ...w.draft, state: "closed" })
+  assert.deepEqual(await w.offers("02:10"), [])
+  const later = await heldDraft()
+  later.end("h7:build")
+  await later.poll("02:10")
+  later.api.openPulls = async () => []
+  later.end("h7:build", "h8:review")
+  assert.deepEqual(await later.offers("03:20"), [])
+  assert.ok(later.state().drafts.seen[12])
+  await pollDrains({ paths: later.paths, connect: async () => later.api, now: at("03:20") + 31 * 24 * 3_600_000, ackCommand: ["node", "drains.js"] })
+  assert.equal(later.state().drafts.seen[12], undefined)
+})
+
+test("hold lines that somebody removed just before the offer leave nothing to offer", async () => {
+  const w = await heldDraft()
+  w.end("h7:build")
+  await w.poll("02:05")
+  w.draft = { ...w.draft, body: "Fixes #7" }
+  w.comments[12] = []
+  w.end("h7:build", "h8:review")
+  assert.deepEqual(await w.offers("02:10"), [])
+})
+
+test("a successor's lost receipt repeats the same offer to the same session", async () => {
+  const w = await heldDraft()
+  w.end("h7:build", "h8:review")
+  w.ack((await w.poll("02:10")).wakes[0], "02:11", "session archived")
+  const { wakes } = await w.poll("02:15")
+  assert.deepEqual((await w.poll("02:26")).wakes, wakes)
+  assert.equal(wakes[0].session, DRAIN.session)
+})
+
+test("the drain's wake says what keeps a draft back when its issue's hold ends first", async () => {
+  const w = await heldDraft()
+  await w.heldIssue(wait("h7:build"))
+  w.end("h7:build")
+  const [review] = (await w.poll("02:10")).wakes
+  assert.match(review.message, /Draft #12 already has the work for #7\. Desk hasn't offered it to anybody, because it waits for h8:review/u)
+})
+
+test("an issue with a hold line and no time stops the offer, and isn't a wait the drain is asked to review", async () => {
+  const w = await heldDraft()
+  await w.heldIssue("Hold: h9:sign")
+  w.end("h7:build", "h8:review")
+  assert.deepEqual(await w.offers("02:10"), [])
+  assert.match((await w.poll("02:11")).status.join("\n"), /#12 has another wait or a waiting label on #7/u)
+})
+
+test("no successor is offered a draft while the drain's own session is being replaced", async () => {
+  const w = await heldDraft()
+  w.commits = [commit(null, "00:20")]
+  w.end("h7:build", "h8:review")
+  const states = readDrainStates(w.paths.state)
+  states[REPO].targetGone = { session: DRAIN.session, reason: "session archived", at: iso("02:05"), candidate: { startedAt: iso("02:06") } }
+  writeFileSync(w.paths.state, JSON.stringify(states))
+  assert.ok(!(await w.poll("02:10")).wakes.some(({ id }) => id.startsWith("draft-")))
+})
+
+test("a receipt for a draft nobody knows changes nothing", async () => {
+  const w = await heldDraft()
+  assert.equal(w.ack({ id: `draft-${"0".repeat(16)}`, session: AUTHOR }, "02:10").changed, false)
+  writeFileSync(w.paths.state, "{}")
+  assert.equal(w.ack({ id: `draft-${"0".repeat(16)}`, session: AUTHOR }, "02:10").changed, false)
 })

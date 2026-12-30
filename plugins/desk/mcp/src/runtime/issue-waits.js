@@ -61,9 +61,9 @@ const labelled = (item, pattern) => (item.labels ?? []).some(label => pattern.te
  * hold part stands until someone removes it. A waiting label is explained by the item's own lines, or by lines that already ended
  * (`explained`), and is a wait without them.
  */
-export function draftWaits(item, comments, login, explained = []) {
+export function draftWaits(item, comments, login, explained) {
   const lines = [item.body, ...comments.filter(comment => ownComment(comment, login)).map(comment => comment.body)].flatMap(waitLines)
-  const labels = (item.labels ?? []).map(label => label?.name ?? label).filter(name => waitLabel.test(name))
+  const labels = (item.labels ?? []).map(({ name }) => name).filter(name => waitLabel.test(name))
   return {
     holds: [...new Set(lines.flatMap(({ key }) => key ?? []))].sort(),
     other: lines.some(({ key }) => !key) || labelled(item, /^drain:\s*needs /iu) || (!lines.length && labels.some(name => !explained.includes(name))),

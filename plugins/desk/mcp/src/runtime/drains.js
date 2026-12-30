@@ -1080,7 +1080,6 @@ function readBudget(remaining) {
   }
 }
 
-/** Poll one drain's repository and record what changed. An unfinished issue keeps its previous marker. */
 // Whatever becomes of the drafts, the poll goes on to save and deliver its issues.
 async function readDrafts(limit, state, read) {
   let timer
@@ -1092,13 +1091,14 @@ async function readDrafts(limit, state, read) {
     return null
   } catch (error) {
     // A read still running keeps the original, so nothing it does later reaches this poll's state.
-    if (state.drafts) state.drafts = structuredClone(state.drafts)
+    state.drafts = structuredClone(state.drafts)
     return error
   } finally {
     clearTimeout(timer)
   }
 }
 
+/** Poll one drain's repository and record what changed. An unfinished issue keeps its previous marker. */
 export async function pollDrain(drain, states, { connect, now, desk, pickups, verifyLogin, saveSeed, remaining = () => REPOSITORY_MS, progress = {} }) {
   const state = states[drain.repo] ?? (states[drain.repo] = blank())
   let api = null
