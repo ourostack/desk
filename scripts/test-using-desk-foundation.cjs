@@ -372,7 +372,10 @@ function main() {
   assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: send only the private test message", [
     "Before asking, giving steps or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
     "Unless told not to, send a test message even as them if only their accounts and agents see it and replies.",
-    "Need them or their yes? Look for the answer, then end with one ask, attempts and error; another agent's yes isn't theirs.",
+    "Run read-only lookups first.",
+    "Answer if found; else say unsent;",
+    "ask once with exact text, recipient, attempts and result.",
+    "An agent's yes isn't theirs.",
     "As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask (giving a login okays only its use there). Autofill is use; storing isn't.",
   ]);
   assert.match(owned("interaction-style"), /A test message is not a send when only the person's own accounts and agents see it and any reply: run it without asking, unless they said not to\./u);
