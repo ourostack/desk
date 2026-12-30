@@ -205,6 +205,9 @@ test("a synthetic handoff: the first worker's session start says what the second
   assert.match(formatBootText(first), /were written \(1\): [^\n]+\n- tools\/fit-seal: acme\/widgets#12 closed/u)
   assert.doesNotMatch(formatBootText(await boot({ taskQuery: "no-delivery" })), /were written/u)
   assert.match(formatBootText(await boot({ taskQuery: "fit-seal" })), /- tools\/fit-seal: acme\/widgets#12 closed/u)
+  write("fit-valve", `For #12.\n\n${wait}`, "2026-11-02", "", "desks/sam/tools")
+  assert.match(formatBootText(await boot({ taskQuery: "fit-valve" })), /were written \(1\): [^\n]+\n- desks\/sam\/tools\/fit-valve: acme\/widgets#12 closed/u, "a card in a person's desk is found by its whole path")
+  fs.rmSync(path.join(root, "desks/sam/tools/fit-valve"), { recursive: true })
 
   const read = async () => { write("fit-seal", "For #12.\n\n**Next step:** Get Marlow's reading for the label.\n\n## Progress log\n\n- 2026-11-04: Landed: acme/widgets#51 ran the seal check.", "2026-11-04"); return { state: "synced" } }
   assert.equal((await boot({ syncFn: read })).delivered_waits, null, "the card as it is after the sync is what counts")

@@ -101,7 +101,7 @@ const NOT_WAITING = /\b(?:no longer|not|never|stopped|don['’]t|needn['’]t)\s
 const nextWaits = (sentences) => sentences.filter(({ step }) => step).map(({ text, lead }) => [text, lead].map((words) => words.replace(NOT_WAITING, ""))).filter((words) => words.some((part) => WAITING.test(part))).map(([text]) => text)
 
 /** The issues or pull requests an open card is for or waits on, as links: those that say what the task is, then those in its blocker, its pause reason, its blocked steps and its next step's waits. */
-export function waitedLinks({ body, repos, pause = "" }) {
+export function waitedLinks({ body, repos, pause }) {
   const sentences = sentencesOf(body)
   const reasons = (stepsOf(body).steps?.blocked ?? []).map(({ reason }) => reason)
   return linksIn([...purpose(sentences), blockerOf(body) ?? "", pause, ...reasons, ...nextWaits(sentences)].join("\n"), repos, body).links
