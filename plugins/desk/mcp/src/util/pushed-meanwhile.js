@@ -63,24 +63,29 @@ export function rememberPublished({ gitDir, top, files, wanted, commit, branch, 
 }
 
 // What HEAD's reflog says replaced one commit with another, newest first: `from` became `to`. `kept` says an amend or a finished rebase did it, which
-// carries the work over. A reset may have dropped it, and `next` is the commit made right after one.
+// carries the work over. A reset may have dropped it. Resets in a row act as one, so `to` lists each place they went to from there, and `next` is the
+// commit made right after the last.
 function replacedIn(log) {
   const lines = log.split("\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf(" ")), line.slice(line.indexOf(" ") + 1)])
   const before = (i) => lines[i + 1]?.[0]
   return lines.flatMap(([to, how], i) => {
-    if (how.startsWith("commit (amend)")) return [{ to, from: before(i), kept: true }]
-    if (how.startsWith("reset:")) return [{ to, from: before(i), kept: false, next: lines[i - 1]?.[1].startsWith("commit") ? lines[i - 1][0] : to }]
-    if (/^(?:rebase|pull)\b.*\(finish\)/u.test(how)) return [{ to, from: before(lines.findIndex(([, start], at) => at > i && start.includes("(start)"))), kept: true }]
+    if (how.startsWith("commit (amend)")) return [{ to: [to], from: before(i), kept: true }]
+    if (how.startsWith("reset:")) {
+      const last = lines.slice(0, i).findLastIndex(([, other]) => !other.startsWith("reset:"))
+      return [{ to: [...new Set(lines.slice(last + 1, i + 1).map(([at]) => at))], from: before(i), kept: false, next: lines[last]?.[1].startsWith("commit") ? lines[last][0] : to }]
+    }
+    if (/^(?:rebase|pull)\b.*\(finish\)/u.test(how)) return [{ to: [to], from: before(lines.findIndex(([, start], at) => at > i && start.includes("(start)"))), kept: true }]
     return []
   }).filter(({ from }) => from !== undefined).slice(0, REMEMBERED)
 }
 
-// The versions a `git log -m --format=%x01%H%x02 --raw -z` names for each file, each with its commit. A deletion is undefined.
+// The versions a `git log --format=%x01%H%x02 --raw -z` names for each file, each with its commit. A deletion is undefined. With `-c`, a merge names
+// the mode and the blob of every parent before its own.
 function versionsIn(log) {
   const all = new Map()
   for (const part of log.split("\u0001").slice(1)) {
     const [commit, changes] = part.split("\u0002")
-    for (const [, mode, sha, file] of changes.matchAll(/:\d+ (\d+) \S+ (\S+) [A-Z]\0([^\0]+)/gu)) all.set(file, [...(all.get(file) ?? []), { commit, version: mode === "000000" ? undefined : `${mode} ${sha}\t${file}` }])
+    for (const [, mode, sha, file] of changes.matchAll(/:(?:\d{6} )+(\d{6}) (?:[0-9a-f]{40,} )+([0-9a-f]{40,}) [A-Z]+\0([^\0]+)/gu)) all.set(file, [...(all.get(file) ?? []), { commit, version: mode === "000000" ? undefined : `${mode} ${sha}\t${file}` }])
   }
   return (file) => all.get(file) ?? []
 }
@@ -123,10 +128,10 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
   let unread = start === null
   // What each file became in the commits of `tip` that `from` doesn't have, newest first. `--sparse` keeps a merge that left the file as this branch had it.
   const logs = new Map()
-  const changesIn = (from, tip, how = ["--full-history", "--sparse"], paths = apart) => {
+  const changesIn = (from, tip, how = ["--full-history", "--sparse", "-m"], paths = apart) => {
     const range = JSON.stringify([from, tip, how, paths])
     if (!logs.has(range)) {
-      const log = git(["--literal-pathspecs", "log", "--topo-order", ...how, "-m", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--format=%x01%H%x02", "-z", from === "" ? tip : `${from}..${tip}`, "--", ...paths])
+      const log = git(["--literal-pathspecs", "log", "--topo-order", ...how, "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--format=%x01%H%x02", "-z", from === "" ? tip : `${from}..${tip}`, "--", ...paths])
       if (log.status !== 0) unread = true
       logs.set(range, versionsIn(log.stdout))
     }
@@ -142,8 +147,8 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
       const newer = new Set(git(["rev-list", `${at}..${head}`]).stdout.split("\n"))
       return versions(file).filter(({ commit }) => newer.has(commit))
     }
-    // How the file came to be what it is at `to`. Git leaves out an edit that a merge dropped, because it never became part of that.
-    const changedThere = (from, to) => changesIn(from, to, [], [file])(file)
+    // How the file came to be what it is at `to`. With `-c`, Git leaves out an edit that a merge dropped, because it never became part of that.
+    const changedThere = (from, to) => changesIn(from, to, ["-c"], [file])(file)
     const among = (made) => ({ version }) => made.some((each) => each.version === version)
     const stoodBefore = (version, at) => {
       const which = version === undefined ? "--diff-filter=D" : `--find-object=${version.split(/[ \t]/u)[1]}`
@@ -177,7 +182,8 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
         carried = [head]
         replaced ??= replacedIn(git(["log", "--walk-reflogs", "--format=%H %gs", "HEAD"]).stdout)
         for (const { to, from, kept, next } of replaced) {
-          if (carried.some((tip) => has(to, tip)) && (kept || keeps(at(to), at(from), [...staged, lineOf(wanted, file), at(next), ...madeSince(to).map((made) => made.version)]))) carried.push(from)
+          const stays = (there) => carried.some((tip) => has(there, tip)) && (kept || keeps(at(there), at(from), [...staged, lineOf(wanted, file), at(next), ...madeSince(there).map((made) => made.version)]))
+          if (to.some(stays)) carried.push(from)
         }
       }
       return carried.some((tip) => has(commit, tip))

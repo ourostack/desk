@@ -1762,6 +1762,30 @@ test("a rebase of this branch's saves doesn't stop the next one", async () => {
   await published(fixture, "2\n")
 })
 
+for (const undone of [false, true]) test(`a rebase that folds a save into later work ${undone ? "doesn't hide a push that undoes it" : "doesn't stop the next save"}`, posix, async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { worktree, pushLatest } = fixture
+  await published(fixture, "1\n")
+  await byHand(fixture, "2\n")
+  git(worktree, ["-c", "sequence.editor=sed -i.bak '2s/^pick/fixup/'", "rebase", "-q", "-i", "HEAD~2"])
+  if (undone) await pushLatest((theirs) => theirs("a.md", "a\n"))
+  await (undone ? stands(fixture, "3\n", "a") : published(fixture, "3\n"))
+})
+
+for (const [what, name] of [["a new file", "n.md"], ["text that replaced a line", "a.md"]]) test(`${what}, added to and committed by hand after \`git reset --soft\` undid its save, is saved`, async () => {
+  const { worktree, write, save, show } = await diverged({ "a.md": "a\n" })
+  await write(name, "1\n")
+  assert.equal((await save([name])).status, "committed")
+  git(worktree, ["reset", "-q", "--soft", "HEAD~1"])
+  await write(name, "1\nmore\n")
+  git(worktree, ["add", name])
+  git(worktree, ["commit", "-qm", "By hand"])
+  await write(name, "1\nmore\nagain\n")
+  const answer = await save([name])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show(name), "1\nmore\nagain")
+})
+
 for (const keep of ["1\n", "dropped\n"]) test(`somebody's edit that their merge ${keep === "1\n" ? "dropped doesn't stop" : "kept stops"} a save of work that lands in order`, async () => {
   const fixture = await diverged({ "a.md": "a\n" })
   const { root, worktree, write, save } = fixture
