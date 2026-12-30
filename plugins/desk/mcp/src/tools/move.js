@@ -404,15 +404,18 @@ function otherStagedLog(root, paths, spawnGit) {
  * What Git holds before a move from `from` to `to` is checked. `entries` is null when the move commits the index as it is: with `allow_dirty`, or outside Git.
  * `moves` fills with each `[from, to]` made.
  */
-function beforeMove({ tool, root, from, to, allowDirty, spawnGit }) {
+function beforeMove({ root, from, to, allowDirty, spawnGit }) {
   const move = { from, to, entries: null, moves: [] }
   if (!isGitRepository(root, spawnGit)) return move
   Object.assign(move, { head: headOf(root, spawnGit), prefix: repositoryPrefix(root, spawnGit) })
-  const held = indexEntries(root, [literalPath(relPath(root, from))], spawnGit)
-  if (move.head === null || move.prefix === null || held === null) {
-    throw refusedMeanwhile(`${tool}: Run the move again: a Git call failed or was cut off, so Desk can't tell what Git holds there. Nothing was moved`)
-  }
-  return allowDirty ? move : { ...move, entries: held }
+  if (!allowDirty) move.entries = indexEntries(root, [literalPath(relPath(root, from))], spawnGit)
+  move.unknown = move.head === null || move.prefix === null || (!allowDirty && move.entries === null)
+  return move
+}
+
+/** Refuses a move when Git couldn't say what it holds. It runs after `assertClean`, whose refusals say more. */
+function assertHeldKnown({ tool, move }) {
+  if (move.unknown) throw refusedMeanwhile(`${tool}: Run the move again: a Git call failed or was cut off, so Desk can't tell what Git holds there. Nothing was moved`)
 }
 
 /** Whether Git holds files under `dir`, which a sparse checkout or a deletion nobody staged can leave off the disk. */
@@ -1159,7 +1162,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   const srcTrackMd = await target([track, "track.md"])
   destTrackMd ??= await target([toTrack, "track.md"])
   commitOwnLog(deskRoot, srcDir, spawnGit, env)
-  const move = beforeMove({ tool: "task_update", root: effectiveRoot, from: srcDir, to: destDir, allowDirty, spawnGit })
+  const move = beforeMove({ root: effectiveRoot, from: srcDir, to: destDir, allowDirty, spawnGit })
   assertClean({ tool: "task_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
   assertClean({
     tool: "task_update",
@@ -1170,6 +1173,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     allowDirty,
     spawnGit,
   })
+  assertHeldKnown({ tool: "task_update", move })
   // The tasks tables are edited after the folder moves, so a track card the edit would refuse is found here,
   // while nothing has changed yet.
   for (const trackMd of new Set([srcTrackMd, destTrackMd])) {
@@ -1396,8 +1400,9 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   }
 
   const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
-  const move = beforeMove({ tool: "track_update", root: effectiveRoot, from: srcDir, to: destDir, allowDirty, spawnGit })
+  const move = beforeMove({ root: effectiveRoot, from: srcDir, to: destDir, allowDirty, spawnGit })
   assertClean({ tool: "track_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
+  assertHeldKnown({ tool: "track_update", move })
   await movePath({ root: effectiveRoot, from: srcDir, to: destDir, allowDirty, move, spawnGit })
   const cleanup = moveReminders({ deskRoot, move, env })
 
