@@ -1,1 +1,0 @@
-When a task's result is meant to stay uncommitted in a folder, agents now [do it in that folder](./skills/git-hygiene/SKILL.md). Some built it in a side worktree and stopped there, so the person saw no change.
