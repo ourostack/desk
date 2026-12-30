@@ -58,6 +58,40 @@
           ]
         }
       }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/3100",
+      "case": "v2-new-work-alignment",
+      "observed": "2026-12-30",
+      "counts": {
+        "caseFingerprint": "2c467ce5d378402ed5bcc46cb63820dc9274c70d2f2acf5a8077b032f3c79e45",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "dcada86643d796cff4fb88f6b3dab3fb288e8ed9",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52647599006",
+              "passed": 11,
+              "failed": 1,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "88b6b82f2546904c8926ea47575afe7af39c5358",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52647609778",
+              "passed": 12,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
     }
   ],
   "requirements": [
