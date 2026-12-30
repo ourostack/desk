@@ -15,6 +15,7 @@ import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/d
 import { callTool, logConflictFields, waitForStatusInspection } from "../../../../../plugins/desk/mcp/src/server.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { assertRoute } from "./_route_around.js"
+import { sessionClosed } from "../runtime/_session_closed.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { beforeWrite, textMadeFrom } from "../../../../../plugins/desk/mcp/src/util/newer-text.js"
 import { git, push, LOG, CARD, HEADER, entry, fixture, log, count, withFs } from "./_stale_checkouts.js"
@@ -228,7 +229,7 @@ async function siblingSessions(t, root) {
       loadRuntime: async () => ({ runtimeServer: { callTool, logConflictFields: verify, waitForStatusInspection,
         createSearchEngine: () => ({ warm() {}, searchStatus: () => ({ state: "idle" }), async close() {} }) }, runtimeStatus: { state: "ready" } }),
     })
-    t.after(() => session.dispose())
+    t.after(() => sessionClosed({ session }))
     await session.admission.refresh()
     return async (name, input) => JSON.parse((await session.callTool({ name, input })).content[0].text)
   }

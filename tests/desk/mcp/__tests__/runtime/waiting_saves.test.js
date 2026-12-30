@@ -8,6 +8,7 @@ import * as path from "node:path"
 import { commit, git, instantClock, mkShared, write } from "./_sync_delivery.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
+import { sessionClosed } from "./_session_closed.js"
 import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { logHeader, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
@@ -182,7 +183,7 @@ async function sessionOn(t, root, slow, { worktree, verified = () => {} } = {}) 
   const keepAlive = setInterval(() => {}, 1000)
   t.after(async () => {
     clearInterval(keepAlive)
-    await session.dispose()
+    await sessionClosed({ session })
   })
   await session.admission.refresh()
   return async (detail = true) => JSON.parse((await session.callTool({ name: "desk_status", input: { detail } })).content[0].text)

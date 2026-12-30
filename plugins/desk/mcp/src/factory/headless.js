@@ -28,7 +28,6 @@ import * as path from "node:path"
 import { deskPluginRoot } from "../package-metadata.js"
 import { isHeadlessFactorySession } from "./headless-flag.js"
 
-export const HEADLESS_BUDGET_USD = 1
 export const HEADLESS_TIMEOUT_MS = 900000
 
 const PROBE_TIMEOUT_MS = 15000
@@ -161,8 +160,6 @@ export function HEADLESS_ARGV({ briefPaths, evaluationDir, logDirs, purpose = "l
     AGENT_NAME,
     "--output-format",
     "json",
-    "--max-budget-usd",
-    String(HEADLESS_BUDGET_USD),
     "--no-session-persistence",
     "--permission-mode",
     "dontAsk",
@@ -477,7 +474,7 @@ const result = (state, cost_usd = null, detail = null) => ({ state, cost_usd, de
  * cli, signIn, exists, dirExists, timeoutMs, onChild, onChildExit }) ->
  * Promise<{ state, cost_usd, detail }>`. `job.host` is required; a missing or
  * unsupported host is `unsupported_host`. `state` is one of `ran`,
- * `no_agent_cli`, `no_credentials`, `timeout`, `budget_exceeded`, `quota_reached`, `failed`,
+ * `no_agent_cli`, `no_credentials`, `timeout`, `quota_reached`, `failed`,
  * `unsupported_host`, `disabled_would_bill`, `sign_in_unknown`,
  * `headless_session`. `workDir` is the scratch working folder and must exist
  * (`failed` with detail `work_dir_missing` otherwise). `signIn` is an optional
@@ -562,9 +559,6 @@ export async function runHeadless({
     return result("failed", null, "output_unparsable")
   }
   const cost = Number.isFinite(output.total_cost_usd) && output.total_cost_usd >= 0 ? output.total_cost_usd : null
-  if (typeof output.subtype === "string" && output.subtype.includes("budget")) {
-    return result("budget_exceeded", cost)
-  }
   if (quotaReached(output)) {
     return result("quota_reached", cost)
   }

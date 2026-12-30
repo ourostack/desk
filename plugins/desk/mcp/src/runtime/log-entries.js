@@ -6,13 +6,14 @@
 // The record sits in the Git folder because the commit needs that folder to be writable anyway, whatever state folder a process has.
 
 import { AsyncLocalStorage } from "node:async_hooks"
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { existsSync, lstatSync, mkdirSync, promises as fs, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { ensurePlace, logEntryId } from "../desk/record-place.js"
 import { detailsAndPath } from "../util/cas-commit.js"
 import { defaultBranchForPublication } from "../util/main-publish.js"
 import { textMadeFrom } from "../util/newer-text.js"
+import { rewriteForMove } from "../util/archive-links.js"
 import { archiveWrites } from "../util/capture-record.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { updateFileSync } from "../util/update-file.js"
@@ -73,6 +74,18 @@ function stillInPlace({ top }, file) {
   })
 }
 
+/**
+ * Where an archived task's log was before the move, or null when `file` is no archived log or its old folder is still on disk. Until an archive
+ * that stopped is finished, commits hold the log only there, and an entry added since belongs after that text (#4143).
+ */
+export function archivedFrom(top, file) {
+  const [, track, task] = /^(.+)\/_archive\/([^/]+\/log\.md)$/u.exec(file) ?? []
+  return track !== undefined && !existsSync(path.join(top, track, path.dirname(task))) ? `${track}/${task}` : null
+}
+
+/** The name of a ref that keeps something in this checkout about the unfinished archive of the folder `source`, a Git path. "base" is the commit it began at. */
+export const archiveRef = (source, name) => `refs/worktree/desk-archive-took/${createHash("sha1").update(source).digest("hex")}/${name}`
+
 /** The default branch as last fetched, when this checkout is on another branch and publishes there. Null when it commits to its own branch. */
 function publishesTo(top, spawnGit) {
   const target = defaultBranchForPublication(top, spawnGit)
@@ -86,7 +99,9 @@ function publishesTo(top, spawnGit) {
 function knownVersions(top, file, spawnGit, { sure = false } = {}) {
   const onto = publishesTo(top, spawnGit)
   const commits = onto === null ? ["HEAD"] : ["HEAD", textMadeFrom({ top, file, onto, spawnGit }), onto]
-  return commits.map((commit) => textIn(top, commit, file, spawnGit, { sure }))
+  const read = (commit, at) => textIn(top, commit, at, spawnGit, { sure })
+  const before = archivedFrom(top, file)
+  return commits.map((commit) => read(commit, file) ?? (before === null ? null : read(commit, before)))
 }
 
 // The text of `file` in `commit`, or in Git's index when `commit` is "", as a checkout would write it. Null when it isn't there.
@@ -634,8 +649,9 @@ function otherTextIn(checkout, place, spawnGit, staged) {
   const versions = knownVersions(checkout.top, file, spawnGit, { sure: true })
   const own = (...places) => records.filter((record) => places.includes(spell(record.path))).flatMap((record) => record.texts)
   if (versions[0] === null && ignoredLogs(checkout.top, [file], spawnGit)?.has(file)) return false
-  if (!addsOtherText(versions, text, own(file))) return false
-  if (archivedLogs(checkout.top, file, versions[0] !== null, spawnGit).some(({ was, wrote }) => !addsOtherText([wrote], text, own(file, was)))) return false
+  // Until a stopped archive is finished, an entry from before the move is still recorded where the log was.
+  if (!addsOtherText(versions, text, own(file, archivedFrom(checkout.top, file)))) return false
+  if (archivedLogs(checkout.top, file, textIn(checkout.top, "HEAD", file, spawnGit, { sure: true }) !== null, spawnGit).some(({ was, wrote }) => !addsOtherText([wrote], text, own(file, was)))) return false
   // A log an earlier step moved without committing is compared with the one it was.
   const from = versions[0] === null ? movedFrom(checkout.top, file, records.map((record) => spell(record.path)), spawnGit) : []
   return from.every((was) => addsOtherText(knownVersions(checkout.top, was, spawnGit, { sure: true }), text, own(file, was)))
@@ -683,7 +699,7 @@ function addsOtherText(versions, disk, texts) {
 
 /**
  * The recorded entries and what the commit `head` (`""` for an unborn branch) holds of them, one item per log:
- * `[{ path, disk, entry, inHead, base, records, missing, whole, places }]`. `inHead` is the `{ mode, sha }` in HEAD or null, `entry` that of the version the entries go on top of
+ * `[{ path, before, disk, entry, inHead, base, records, missing, whole, places }]`. `before` is where `archivedFrom` finds an archived log that no commit has there yet, else null. `inHead` is the `{ mode, sha }` in HEAD or null, `entry` that of the version the entries go on top of
  * (HEAD's, or the default branch's when this checkout publishes there), and `base` its text as a
  * checkout would write it. Null when Git could not read them. Drops the records that are finished with: that version holds the entry, or
  * somebody took it out of the file a day ago. A log Git keeps out, or one whose folder is now a link or
@@ -695,17 +711,20 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
   const records = spelledRecords(checkout, spawnGit)
   if (records === null) return null
   const paths = [...new Set(records.map((record) => record.path))]
-  const all = [...paths, ...records.filter((record) => record.place).map(placePath)]
+  const before = new Map(paths.map((file) => [file, archivedFrom(checkout.top, file)]))
+  const beside = records.filter((record) => record.place).map(placePath)
+  const all = [...new Set([...paths, ...[...before.values()].filter((file) => file !== null), ...beside])]
   const entries = entriesAt(git, head, all)
-  const ignored = entries === null ? null : ignoredLogs(checkout.top, all, spawnGit)
+  const ignored = entries === null ? null : ignoredLogs(checkout.top, [...paths, ...beside], spawnGit)
   if (ignored === null) return null
   const logs = []
   const onto = publishesTo(checkout.top, spawnGit)
   const published = onto === null ? entries : entriesAt(git, onto, all)
   if (published === null) return null
   for (const file of paths) {
-    const inHead = entries.get(file) ?? null
-    const entry = published.get(file) ?? null
+    const at = (known) => known.get(file) ?? known.get(before.get(file)) ?? null
+    const inHead = at(entries)
+    const entry = at(published)
     const base = logText(git, file, entry)
     const committed = onto === null ? "" : logText(git, file, inHead)
     if ([base, committed].includes(null)) return null
@@ -728,7 +747,7 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
       const gone = age > FORGET_MS && !record.texts.some((text) => compared.missing.includes(text))
       if (!waits && (done || gone)) rmSync(record.file, { force: true })
     }
-    logs.push({ path: file, disk, entry, inHead, base, bases, records: own, missing: compared.missing, whole: compared.whole, places })
+    logs.push({ path: file, before: entries.has(file) ? null : before.get(file), disk, entry, inHead, base, bases, records: own, missing: compared.missing, whole: compared.whole, places })
   }
   return logs
 }
@@ -736,6 +755,19 @@ export function readWaitingLogs(checkout, head, spawnGit, landed = new Set()) {
 /** The text of `entry` (`{ mode, sha }`, or null for no log) as a checkout would write it at `file`, or null when Git could not read it. */
 export function logText(git, file, entry) {
   return entry === null ? "" : git(["cat-file", "--filters", `--path=${file}`, entry.sha])
+}
+
+/**
+ * The version `from` of an archived log at its old place, whose text is `base`, with its links as the archive updated them, as `{ from, base }`. The same
+ * version when the file here still has an old one. With the old links the log would come back from the default branch with its text in it twice (#4143).
+ */
+export function relinkedLog(git, { path: file, before, disk, records }, from, base) {
+  const text = rewriteForMove({ text: Buffer.from(base, "latin1").toString("utf8"), filePath: file, sourcePrefix: path.posix.dirname(before), destinationPrefix: path.posix.dirname(file) }).text
+  const moved = Buffer.from(text, "utf8").toString("latin1"), here = new Set(compareLog("", disk, records.flatMap((record) => record.texts)).rest.split("\n"))
+  const after = new Set(lf(moved).split("\n"))
+  if (moved === base || lf(base).split("\n").some((line) => !after.has(line) && here.has(line))) return { from, base }
+  const sha = git(["hash-object", "-w", "--stdin", "--path", file], moved)?.trim()
+  return { from: { ...from, sha }, base: sha ? moved : null }
 }
 
 /** The files at `paths` in the commit `head` (`""` for an unborn branch), as a map of path to `{ mode, sha }`. Null when Git could not say. */
@@ -755,12 +787,19 @@ export function entriesAt(git, head, paths) {
  * stored with other line endings than they would write keeps its bytes. Null when neither holds, or Git failed: then nothing may be committed.
  */
 export function writeLogBlob(git, file, entry, base, texts) {
-  const added = texts.join("")
+  // Somebody else began this log too. It keeps one heading, at the top: Desk's, with whatever else they wrote under theirs.
+  const heading = entry === null ? undefined : texts.find((text) => HEADER.test(text))
+  const added = texts.filter((text) => text !== heading).join("")
+  const headed = (text) => {
+    if (heading === undefined) return text
+    const [first] = text.split(/\r?\n/u, 1)
+    return `${heading}\n${text.slice(heading.startsWith(`${first}\n`) ? first.length : 0).replace(/^[\r\n]+/u, "")}`
+  }
   const write = (content, ...options) => git(["hash-object", ...options, "--stdin"], content)?.trim() ?? null
   if (entry === null) return write(added, "-w", "--path", file)
-  if (write(base, "--path", file) === entry.sha) return write(base + added, "-w", "--path", file)
+  if (write(base, "--path", file) === entry.sha) return write(headed(base) + added, "-w", "--path", file)
   const stored = git(["cat-file", "blob", entry.sha])
-  return stored !== null && lf(stored) === lf(base) ? write(stored + added, "-w") : null
+  return stored !== null && lf(stored) === lf(base) ? write(headed(stored) + added, "-w") : null
 }
 
 const HEADER = /^# Log: .+\n\nAppend-only record for this task, oldest first: .+\n/u

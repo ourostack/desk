@@ -1,6 +1,6 @@
 ---
 name: session-resumption
-description: Use to checkpoint and resume a non-terminal task after interruption or resource pressure, to replace a stuck session with a new one, and to decide where private operational evidence (transcripts, credentials, customer data) is kept.
+description: Use when handing off a token or secret from the clipboard into its store without reading it, clearing the clipboard and recording only its name, scope, expiry and location; when deciding where private operational evidence (transcripts, credentials, customer data) is kept; or to checkpoint and resume a non-terminal task after interruption or resource pressure or replace a stuck session.
 ---
 
 # Session resumption

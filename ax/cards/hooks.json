@@ -37,7 +37,7 @@
     {
       "id": "hook:desk claude SessionStart session-start.sh",
       "group": "desk-session-hooks",
-      "when": "Claude Code starts, resumes, clears or compacts: hands the agent its startup line, the boot's head, the using-desk foundation and RFC path",
+      "when": "Claude Code starts, resumes, clears or compacts: gives the agent its startup line, the boot's head, the using-desk foundation, how to stop only its own processes, and the RFC path",
       "effect": "write",
       "errors": [
         {
@@ -424,7 +424,7 @@
     {
       "id": "hook:desk copilot sessionStart session-start.sh",
       "group": "desk-session-hooks",
-      "when": "Copilot CLI begins a session: records its folder, sets host settings and git trailer hooks, starts the boot and gives the foundation",
+      "when": "Copilot CLI begins a session: records its folder, sets host settings and git trailer hooks, starts the boot, gives the foundation and how to stop only its own processes",
       "effect": "write",
       "errors": [
         {
@@ -484,13 +484,13 @@
     {
       "id": "hook:desk copilot userPromptSubmitted copilot-boot-prompt.cjs",
       "group": "desk-session-hooks",
-      "when": "Each prompt a person sends in Copilot CLI: hands over the desk boot's result once per session, and any note the last turn's end left",
+      "when": "Each prompt a person sends in Copilot CLI: once per session, the desk boot's result and how to stop only its own processes; also any note the last turn's end left",
       "effect": "write",
       "errors": [
         {
           "code": "child-agent",
-          "means": "The prompt came from a subagent (agentId and parentAgentId set), so it gets one line saying to follow its brief and no boot.",
-          "fix": "Follow the brief; load plain-language before writing text a person reads."
+          "means": "The prompt came from a subagent, so it gets no boot, only one line: follow its brief, load plain-language before writing, and stop only its own processes.",
+          "fix": "Follow the brief; load plain-language before writing text a person reads; stop your own work by its exact ID, because a name or pattern also matches other agents' processes."
         },
         {
           "code": "boot-pending",
