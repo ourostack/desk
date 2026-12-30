@@ -161,6 +161,54 @@ test("a move checks the head from before the folder was staged", async () => {
   assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
 })
 
+for (const [name, head] of [["failed read", { status: 1, stdout: "", stderr: "HEAD unavailable" }], ["empty result", { status: 0, stdout: "", stderr: "" }]]) {
+  test(`a move stops when it cannot pin the starting HEAD (${name})`, async () => {
+    const f = await fixture()
+    const spawnGit = (command, args, options) => args.includes("HEAD^{commit}")
+      ? head
+      : spawnSync(command, args, options)
+    await assert.rejects(invoke(f, operations.task, spawnGit), /reading HEAD before the move/u)
+    assert.equal(git(f.mine, ["status", "--porcelain"]), "")
+  })
+}
+
+test("a move stops when HEAD cannot be read during publication", async () => {
+  const f = await fixture()
+  let headReads = 0
+  const spawnGit = (command, args, options) => {
+    if (args.includes("HEAD^{commit}") && ++headReads === 2) return { status: 1, stdout: "", stderr: "HEAD unavailable" }
+    return spawnSync(command, args, options)
+  }
+  const remote = git(f.origin, ["rev-parse", "main"])
+  const result = await invoke(f, operations.task, spawnGit)
+  assert.equal(result.commit?.status, "failed", JSON.stringify(result))
+  assert.match(result.commit.reason, /checkout changed after the move began/u)
+  assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
+})
+
+test("a move stops when HEAD advances after the publisher's first race check", async () => {
+  const f = await fixture()
+  const original = git(f.mine, ["rev-parse", "HEAD"])
+  await fs.writeFile(path.join(f.mine, "unrelated.md"), "Local work.\n")
+  git(f.mine, ["add", "unrelated.md"])
+  git(f.mine, ["commit", "-qm", "Local unrelated work"])
+  let advanced = false
+  const spawnGit = (command, args, options) => {
+    const result = spawnSync(command, args, options)
+    if (!advanced && args.includes("--diff-merges=first-parent") && result.status === 0) {
+      advanced = true
+      git(f.mine, ["update-ref", "HEAD", original])
+    }
+    return result
+  }
+  const remote = git(f.origin, ["rev-parse", "main"])
+  const result = await invoke(f, operations.task, spawnGit)
+  assert.equal(advanced, true)
+  assert.equal(result.commit?.status, "failed", JSON.stringify(result))
+  assert.match(result.commit.reason, /checkout changed after the move began/u)
+  assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
+})
+
 test("an unrelated merge does not stop a move", async () => {
   const f = await fixture()
   git(f.main, ["branch", "side"])
