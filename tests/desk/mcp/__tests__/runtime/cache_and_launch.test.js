@@ -567,6 +567,54 @@ function prependNodeShimToPath(tempRoot, existingPath) {
 }
 
 describe("runtime cache and host launch contract", () => {
+  it("closes a host's stdin and waits for its directory-holding worker before fixture removal", async () => {
+    for (let repeat = 0; repeat < 5; repeat += 1) {
+      const tempRoot = makeTempRoot("desk-host-shutdown-");
+      const workerRoot = ensureDir(path.join(tempRoot, "worker"));
+      const receipt = path.join(tempRoot, "closed.json");
+      await runListToolsSession({
+        command: process.execPath,
+        args: ["-e", `
+          const { spawn } = require("node:child_process");
+          const fs = require("node:fs");
+          const readline = require("node:readline");
+          const worker = spawn(process.execPath, ["-e", "process.stdin.resume(); process.stdin.on('end', () => setTimeout(() => process.exit(0), 1500));"], {
+            cwd: ${JSON.stringify(workerRoot)}, stdio: ["pipe", "ignore", "ignore"]
+          });
+          const input = readline.createInterface({ input: process.stdin });
+          input.on("line", (line) => {
+            const request = JSON.parse(line);
+            let held = false;
+            if (request.method === "tools/list" && process.platform === "win32") {
+              try { fs.rmdirSync(${JSON.stringify(workerRoot)}); }
+              catch (error) {
+                if (!["EPERM", "EBUSY", "EACCES"].includes(error.code)) throw error;
+                held = true;
+              }
+              if (!held) throw new Error("The control must hold the worker directory open");
+            }
+            process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { tools: [{ name: "task_create" }] } }) + "\\n");
+          });
+          input.on("close", () => {
+            worker.once("close", (code, signal) => {
+              fs.writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ code, signal }));
+              process.exit(code === 0 && signal === null ? 0 : 1);
+            });
+            worker.stdin.end();
+          });
+        `],
+        cwd: tempRoot,
+        env: {
+          PATH: process.env.PATH,
+          SystemRoot: process.env.SystemRoot,
+        },
+      });
+      assert.deepEqual(readJson(receipt), { code: 0, signal: null }, "the worker must finish before the host returns");
+      removeTreeSync(tempRoot);
+      assert.equal(existsSync(tempRoot), false, "the entire fixture must be removable after shutdown");
+    }
+  });
+
   it("resolves committed host manifest MCP references relative to the installed plugin root", async (t) => {
     for (const manifest of manifestCases()) {
       await t.test(manifest.id, () => {
