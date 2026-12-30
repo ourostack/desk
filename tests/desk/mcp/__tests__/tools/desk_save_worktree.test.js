@@ -589,3 +589,154 @@ test("more files than one command line holds are saved together on the default b
   assert.equal(git(root, ["ls-tree", "-r", "--name-only", "HEAD"]).split("\n").length, count + 2)
   assert.equal(git(root, ["show", "HEAD:notes/b.md"]), "b")
 })
+
+// Pushes to the default branch as another session would: `change` edits the main checkout.
+async function push(root, change) {
+  await change((name, text) => fs.mkdir(path.dirname(path.join(root, name)), { recursive: true }).then(() => fs.writeFile(path.join(root, name), text)))
+  git(root, ["add", "-A"])
+  git(root, ["commit", "-qm", "Another session"])
+  git(root, ["push", "-q", "origin", "main"])
+}
+
+// Runs the command an answer gives, as its reader would.
+const follow = (step) => {
+  const command = /run (git .+?)(?: to get |, and )/u.exec(step)[1]
+  const ran = spawnSync("sh", ["-c", command], { encoding: "utf8" })
+  assert.equal(ran.status, 0, `${command}: ${ran.stderr}`)
+}
+
+const refused = (answer, name) => {
+  assert.equal(answer.status, "saved_not_committed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /nothing was published/u)
+  assert.ok(answer.commit.reason.includes(name), answer.commit.reason)
+  assertRoute(answer.commit.route_around)
+  return answer.commit.route_around.steps[1].step
+}
+
+const pushedChanges = [
+  { what: "an edit", paths: ["notes/a.md"], mine: ({ write }) => write("notes/a.md", "mine\n"), again: ({ write }) => write("notes/a.md", "theirs\nmine\n"), after: "theirs\nmine" },
+  { what: "a folder", paths: ["notes"], mine: ({ write }) => write("notes/a.md", "mine\n"), again: ({ write }) => write("notes/a.md", "theirs\nmine\n"), after: "theirs\nmine" },
+  { what: "a deletion", paths: ["notes/a.md"], mine: ({ at }) => fs.rm(at("notes/a.md")), again: ({ at }) => fs.rm(at("notes/a.md")), after: null },
+  { what: "the old side of a move", paths: ["notes/a.md", "notes/b.md"], mine: ({ at }) => fs.rename(at("notes/a.md"), at("notes/b.md")), again: ({ at }) => fs.rename(at("notes/a.md"), at("notes/b.md")), after: null, moved: "theirs" },
+]
+for (const during of [false, true]) for (const { what, paths, mine, again, after, moved } of pushedChanges) {
+  test(`${what} saved from a worktree keeps what another session pushed ${during ? "during" : "before"} the save, and the steps finish it`, { skip: process.platform === "win32" && "the steps are run with sh" }, async () => {
+    const fixture = await remoteFixture({ "notes/a.md": "a\n", "other.md": "other\n" })
+    const { root, worktree, write, show, published, save } = fixture
+    // A branch with its own commit, and other work staged: the steps have to finish there too.
+    await write("lane.md", "lane\n")
+    git(worktree, ["add", "lane.md"])
+    git(worktree, ["commit", "-qm", "Lane"])
+    await write("other.md", "staged\n")
+    git(worktree, ["add", "other.md"])
+    const theirs = () => {
+      writeFileSync(path.join(root, "notes/a.md"), "theirs\n")
+      git(root, ["commit", "-qam", "Another session"])
+      git(root, ["push", "-q", "origin", "main"])
+    }
+    let pending = during
+    const spawnGit = (command, args, options) => {
+      if (pending && args.includes("push")) {
+        pending = false
+        theirs()
+      }
+      return spawnSync(command, args, options)
+    }
+    if (!during) theirs()
+    await mine(fixture)
+    const step = refused(await save(paths, { spawnGit }), "notes/a.md")
+    assert.equal(pending, false)
+    assert.equal(show("notes/a.md"), "theirs")
+    follow(step)
+    assert.equal(await fs.readFile(fixture.at("notes/a.md"), "utf8"), "theirs\n")
+    await again(fixture)
+    const answer = await save(paths)
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    if (after === null) assert.ok(!published().includes("notes/a.md"))
+    else assert.equal(show("notes/a.md"), after)
+    if (moved) assert.equal(show("notes/b.md"), moved)
+    assert.equal(show("other.md"), "other")
+  })
+}
+
+test("a save with `files` and the new side of a move keep what another session pushed there", async () => {
+  const { root, deskRoot, at, show, save } = await remoteFixture({ "a [1].md": "a\n", "b.md": "b\n" })
+  await push(root, async (write) => { await write("a [1].md", "theirs\n"); await write("new.md", "theirs\n") })
+  const written = await desk_save({ deskRoot, input: { files: [{ path: "a [1].md", content: "mine\n" }], message: "Save" }, schedulePush() {} })
+  refused(written, "a [1].md")
+  const [{ argv }] = written.commit.route_around.steps
+  assert.match(spawnSync(argv[0], argv.slice(1), { encoding: "utf8" }).stdout, /-theirs\n\+mine/u)
+  await fs.rename(at("b.md"), at("new.md"))
+  refused(await save(["b.md", "new.md"]), "new.md")
+  assert.deepEqual([show("a [1].md"), show("new.md"), show("b.md")], ["theirs", "theirs", "b"])
+})
+
+test("an edit to a file another session removed doesn't bring it back unasked", { skip: process.platform === "win32" && "the steps are run with sh" }, async () => {
+  const { root, write, published, show, save } = await remoteFixture({ "a.md": "a\n", "b.md": "b\n" })
+  await push(root, () => fs.rm(path.join(root, "a.md")))
+  await write("a.md", "mine\n")
+  follow(refused(await save(["a.md"]), "a.md"))
+  assert.deepEqual(published(), ["b.md"])
+  await write("a.md", "wanted after all\n")
+  assert.equal((await save(["a.md"])).status, "committed")
+  assert.equal(show("a.md"), "wanted after all")
+})
+
+test("a file this branch committed, or Desk published from here, is saved when nobody else pushed to it", async () => {
+  const { root, worktree, write, show, save } = await remoteFixture({ "a.md": "a\n", "b.md": "b\n" })
+  await write("a.md", "one\n")
+  git(worktree, ["commit", "-qam", "One"])
+  await push(root, (theirs) => theirs("b.md", "theirs\n"))
+  await write("a.md", "two\n")
+  assert.equal((await save(["a.md"])).status, "committed")
+  // The branch's own commit reaches the default branch another way, as a merged pull request does, and the branch goes on.
+  await write("a.md", "three\n")
+  git(worktree, ["commit", "-qam", "Three"])
+  git(root, ["pull", "-q", "origin", "main"])
+  await push(root, (theirs) => theirs("a.md", "three\n"))
+  await write("a.md", "four\n")
+  git(worktree, ["commit", "-qam", "Four"])
+  await write("a.md", "five\n")
+  const answer = await save(["a.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  // A branch put back to an older commit still knows the version Desk published from it.
+  git(worktree, ["reset", "-q", "--hard", "HEAD~1"])
+  await write("a.md", "six\n")
+  assert.equal((await save(["a.md"])).status, "committed")
+  assert.deepEqual([show("a.md"), show("b.md")], ["six", "theirs"])
+})
+
+for (const { what, theirs, mine, other, kept } of [
+  { what: "a file here and a folder there", theirs: "spot/x.md", mine: "spot", other: "mine", kept: "spot/x.md" },
+  { what: "a folder here and a file there", theirs: "spot", mine: "spot/x.md", other: "mine/x.md", kept: "spot" },
+]) test(`one name for ${what} keeps the pushed one, and the steps finish the save`, { skip: process.platform === "win32" && "the steps are run with sh" }, async () => {
+  const { root, at, published, save } = await remoteFixture({ "a.md": "a\n" })
+  await push(root, (write) => write(theirs, "theirs\n"))
+  await fs.mkdir(path.dirname(at(mine)), { recursive: true })
+  await fs.writeFile(at(mine), "mine\n")
+  const step = refused(await save([mine]), "spot")
+  assert.ok(published().includes(kept))
+  await fs.rename(at("spot"), at("mine"))
+  follow(step)
+  const answer = await save([other])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual(published(), ["a.md", other, kept].sort())
+})
+
+test("deleting a file that another session made a folder keeps the folder", async () => {
+  const { root, at, published, save } = await remoteFixture({ "a.md": "a\n", spot: "old\n" })
+  await push(root, async (write) => { await fs.rm(path.join(root, "spot")); await write("spot/x.md", "theirs\n") })
+  await fs.rm(at("spot"))
+  assert.match(refused(await save(["spot"]), "spot/x.md"), /Leave spot out of `paths`/u)
+  assert.deepEqual(published(), ["a.md", "spot/x.md"])
+})
+
+for (const verb of ["merge-base", "--raw"]) test(`a save that can't compare with the default branch (${verb}) publishes nothing and says so`, async () => {
+  const { root, write, show, save } = await remoteFixture({ "a.md": "a\n" })
+  await push(root, (theirs) => theirs("a.md", "theirs\n"))
+  await write("a.md", "mine\n")
+  const spawnGit = (command, args, options) => args.includes(verb) && (verb === "merge-base" || args.includes("log")) ? { status: null, stdout: "", stderr: "" } : spawnSync(command, args, options)
+  const answer = await save(["a.md"], { spawnGit })
+  assert.match(answer.commit.reason, /could not compare these files/u)
+  assert.equal(show("a.md"), "theirs")
+})
