@@ -87,7 +87,7 @@ This is the runtime check on step 4 of the procedure: an observation that can't 
 
 The "narrow hypothesis space" principle has a specific runtime corollary that's worth naming explicitly: when polling a single metric stops being informative, switch to inspecting runtime state directly.
 
-**One-sentence statement.** When a polled metric (e.g. `iter-count`) is unchanged across N consecutive polls, worker switches from polling to inspecting runtime state (logs, processes, file mtimes, scheduled-task LastTaskResult) — does NOT keep polling.
+**One-sentence statement.** When a polled metric (e.g. `iter-count`) is unchanged across N consecutive polls, worker switches from polling to inspecting runtime state (logs, processes, file mtimes, scheduled-task LastTaskResult) — doesn't keep polling.
 
 **Trigger phrase.** "I've polled the same number twice and it didn't move." Or: "The progress counter looks stuck."
 
@@ -99,7 +99,7 @@ The "narrow hypothesis space" principle has a specific runtime corollary that's 
 
 ## The control-plane view is not the inside ground-truth
 
-When the question is "is this system alive or wedged?", the control-plane / outside view — an orchestrator's status fields, a cloud provider's power/provisioning state, an "is it running" API — is NOT the inside ground-truth. Control-plane state-machine fields routinely stick in a transitional value (`Updating`, `Pending`, `Terminating`) for many minutes while the system underneath keeps operating normally. Treating the outside view as authoritative produces the classic over-diagnosis — "it's wedged, restart it!" — when the truth is "it's fine, the control plane is just lagging."
+When the question is "is this system alive or wedged?", the control-plane / outside view — an orchestrator's status fields, a cloud provider's power/provisioning state, an "is it running" API — is not the inside ground-truth. Control-plane state-machine fields routinely stick in a transitional value (`Updating`, `Pending`, `Terminating`) for many minutes while the system underneath keeps operating normally. Treating the outside view as authoritative produces the classic over-diagnosis — "it's wedged, restart it!" — when the truth is "it's fine, the control plane is just lagging."
 
 Before declaring a system wedged or reaching for aggressive recovery (force-restart, redeploy, hard-stop), find the **authoritative inside signal** and check that first:
 

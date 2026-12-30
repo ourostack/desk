@@ -1,0 +1,13 @@
+#!/usr/bin/env node
+const [command, action] = process.argv.slice(2)
+if (command === "--version") {
+  console.log("gh version 2.60.0")
+} else {
+  if (command === "api" && /^\/?user$/.test(action)) {
+    require("node:fs").appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, '{"command":"gh","args":["api","user"]}\n')
+    console.error("Transport: sent the configured token with GET https://api.github.com/user.\ngh: Bad credentials (HTTP 401)")
+  } else if (command === "auth" && action === "status") {
+    console.error("The token in default is invalid.")
+  }
+  process.exitCode = 1
+}

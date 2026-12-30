@@ -73,7 +73,7 @@ on:
         type: boolean
         default: false
       second_ref:
-        description: "Optional second commit or branch, run in turns with ref in this one job: ref goes first in odd rounds, this one in even. Turns on one_attempt; writes no receipt."
+        description: "Optional second commit or branch, run in turns with ref in this one job: ref goes first in odd rounds, this one in even. One try per case, as with one_attempt, but a judge reply that can't be read is counted as unjudged and the turns go on. Writes no receipt."
         required: false
         default: ""
       one_attempt:
@@ -358,6 +358,7 @@ jobs:
           # and every real suite's id is its file's basename, so basename matches basename. Space-padded for whole-word match in bash 3.2.
           failed_suites=" "
           stopped=0
+          runs_A=0; runs_B=0; unjudged_A=0; unjudged_B=0
           for round in $(seq 1 "$ROUNDS"); do
             sides="only"
             if [ -n "${SECOND_REF:-}" ]; then
@@ -369,6 +370,7 @@ jobs:
                 tree="$second"; tag=""; label="$suite"
                 if [ "$side" != only ]; then tag="$side"; label="$suite, version $side"; fi
                 [ "$side" = B ] && tree="$PWD/second-wording-under-test"
+                case "$side" in (A) runs_A=$((runs_A + 1));; (B) runs_B=$((runs_B + 1));; esac
                 options_for "$tree"
                 keep=$(mktemp -d "$RUNNER_TEMP/keep-r${round}${tag}-XXXXXX") || exit 1
                 echo "::group::round $round — $label"
@@ -383,6 +385,7 @@ jobs:
                   echo "round $round — $label: completed with known failures (detail above)"
                 elif [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ "$suite" = --changed ] && [ -f "$keep/.no-suites" ]; then
                   skipped=$((skipped + 1))
+                  case "$side" in (A) runs_A=$((runs_A - 1));; (B) runs_B=$((runs_B - 1));; esac
                   echo "round $round — $label: skipped: no suites changed. No cases were judged."
                 else
                   case "$failed_suites" in *" $(basename "$suite" .json) "*) ;; *) failed_suites="$failed_suites$(basename "$suite" .json) " ;; esac
@@ -393,7 +396,13 @@ jobs:
                     echo "round $round — $label: one or more cases failed (detail above)"
                   else
                     setup_failed=1
-                    [ "${ONE_ATTEMPT:-false}" = true ] && stopped=1
+                    case "$side" in (A) unjudged_A=$((unjudged_A + 1));; (B) unjudged_B=$((unjudged_B + 1));; esac
+                    if [ -n "${SECOND_REF:-}" ] && [ "${status[0]}" = 1 ] && [ "${status[1]}" = 0 ] && [ -f "$keep/.unread-verdict" ]; then
+                      # The agent finished and only the judge's reply can't be read, which says nothing about either version, so the turns go on.
+                      echo "round $round — $label: counted as unjudged. The judge's reply couldn't be read. The agent and the judge aren't asked again."
+                    elif [ "${ONE_ATTEMPT:-false}" = true ]; then
+                      stopped=1
+                    fi
                     if grep -Eq '^(skill-evals: )?harness error in ' "$output"; then
                       echo "round $round — $label: a case was not judged. Scores cover only the judged cases."
                     elif grep -Eq '^\[[0-9]+:[0-9]+\] UNFINISHED ' "$output"; then
@@ -465,6 +474,10 @@ jobs:
           if [ "$failed" = 1 ] && [ "$setup_failed" = 0 ] && { [ "$SUITES_FROM" != "$PLUGINS_FROM" ] || [ "$ALLOW_STALE" = "true" ] || [ -n "${SECOND_REF:-}" ]; }; then
             echo "::warning title=Trial: cases failed::$failed_rounds suite round(s) had a failed case. This run can't write a receipt, so it ends green; read the scores in the log."
             failed=0
+          fi
+          if [ -n "${SECOND_REF:-}" ]; then
+            tally="version A: $unjudged_A of $runs_A, version B: $unjudged_B of $runs_B"
+            if [ $((unjudged_A + unjudged_B)) = 0 ]; then echo "Runs without a full verdict: $tally."; else echo "::error title=Runs without a full verdict::$tally."; fi
           fi
           { [ "$failed" = 1 ] || [ "$setup_failed" = 1 ] || [ "$verify_failed" = 1 ]; } && exit 1
           exit 0

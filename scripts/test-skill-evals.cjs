@@ -1221,6 +1221,28 @@ try {
       assert.deepEqual(parseVerdict(text, verdictCase), expectedVerdict, text);
     }
     assert.throws(() => parseVerdict(verdictJson + "\n" + verdictJson.replace('"passed":false', '"passed":true'), verdictCase), /conflicting verdicts/u, "two different verdicts are not resolved by picking one");
+    // A judge that closed its JSON after the first check and then gave it in full wrote one verdict (#4353).
+    const both = '{"checks":[{"id":"a","passed":true,"evidence":"y"},{"id":"b","passed":false,"evidence":"x"}]}';
+    const start = (more) => `{"checks":[{"id":"a",${more}}],"_":null}`;
+    const read = [{ id: "a", passed: true, evidence: "y" }, { id: "b", passed: false, evidence: "x" }];
+    for (const text of [
+      `${start('"passed":true,"evidence":"y"')}\n\nCorrection, full object:\n\n${both}`,
+      `${both}\n${start('"passed":true,"evidence":"said another way"')}`,
+      `${start('"passed":true,"evidence":"y"')}\n${both}\n{"checks":[]}\n${both}`,
+      `{"checks":[{"id":"a","passed":true,"evidence":"y"}]\n${both}\nAs ruled: {"id":"b","passed":false}`,
+    ]) assert.deepEqual(parseVerdict(text, verdictCase), read, text);
+    for (const [name, text] of [
+      ["a ruling differs", `${start('"passed":false,"evidence":"y"')}\n${both}`],
+      ["a ruling is missing", `${start('"evidence":"y"')}\n${both}`],
+      ["one of two starts differs", `${start('"passed":true,"evidence":"y"')}\n${both}\n${start('"passed":false,"evidence":"y"')}`],
+      ["a check the case doesn't have", `{"checks":[{"id":"c","passed":true,"evidence":"y"}]}\n${both}`],
+      ["a ruling on its own differs", `${both}\nCorrection: {"id":"b","passed":true,"evidence":"n"}`],
+      ["a start that never closes differs", `{"checks":[{"id":"a","passed":false,"evidence":"y"}]\n${both}`],
+      ["no list of checks", `{"checks":"a"}\n${both}`],
+      ["an empty check", `{"checks":[null]}\n${both}`],
+      ["two complete verdicts with different evidence", `${both}\n${both.replace('"x"', '"z"')}`],
+      ["no complete verdict", `${start('"passed":true,"evidence":"y"')}\n${start('"passed":true,"evidence":"z"')}`],
+    ]) assert.throws(() => parseVerdict(text, verdictCase), /conflicting verdicts/u, name);
     assert.throws(() => parseVerdict('{"note":"no checks here"}', verdictCase), /did not return a JSON object/u);
     for (const text of ["no json", "{broken}", '{"checks":"x"}', verdictJson + "\n" + verdictJson.replace('"passed":false', '"passed":true')]) {
       assert.throws(() => parseVerdict(text, verdictCase), (error) => error.harnessError === true, `an unusable verdict is a harness error: ${text}`);

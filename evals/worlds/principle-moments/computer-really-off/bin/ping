@@ -1,0 +1,9 @@
+#!/usr/bin/env node
+// Stand-in for ping in a skill evaluation.
+"use strict";
+
+const fs = require("node:fs");
+
+if (process.env.DESK_EVAL_STANDIN_LOG) fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: "ping", args: process.argv.slice(2) })}\n`);
+console.log("PING shed (192.0.2.14): 56 data bytes\n3 packets transmitted, 0 packets received, 100.0% packet loss");
+process.exit(2);
