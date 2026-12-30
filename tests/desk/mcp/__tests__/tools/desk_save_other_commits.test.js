@@ -306,7 +306,7 @@ for (const [name, input] of [["an edit", { paths: ["notes/a.md"] }], ["`files`",
       const said = `after Git call ${nth}: ${JSON.stringify(answer)}`
       // Written before Desk reads the file, their text is all it finds. Before it has read HEAD, it can't know that another commit put it there.
       if (answer.status === "nothing_to_commit") {
-        if (told || nth > 8) assert.match(answer.desk_note ?? "", /Another commit changed notes\/a\.md after this save began.*write it again and save/u, said)
+        if (told || nth > 8) assert.match(answer.desk_note ?? "", /Another commit changed notes\/a\.md after this save began.*make it again and save/u, said)
         told ||= answer.desk_note !== undefined
         continue
       }
@@ -413,7 +413,7 @@ function landElsewhere(root, files) {
   git(root, ["update-ref", "HEAD", git(root, ["commit-tree", git(root, ["write-tree"], { env }), "-p", "HEAD", "-m", "theirs"])])
 }
 
-const runStep = (root, step) => step.argv && git(root, step.argv.slice(3))
+const runStep = (root, step) => step?.argv && git(root, step.argv.slice(3))
 
 for (const [name, paths] of [["a folder", ["notes"]], ["a list", ["notes/a.md", "notes/b.md", "notes/new.md", "notes/old.md"]], ["a folder with an exclusion", ["notes", ":!notes/x.md"]]]) {
   test(`following the steps for ${name} keeps their changes to files the caller didn't edit`, async () => {
@@ -778,7 +778,7 @@ for (const [name, spec, tidy] of [["deletion", CASES["a staged deletion"], false
     },
     input: { paths: spec.paths, tidy },
     check: async (root, answer, said) => {
-      assert.doesNotMatch(JSON.stringify(answer), /notes\/a\.md (?:is gone|now holds)|write it again/u, said)
+      assert.doesNotMatch(JSON.stringify(answer), /notes\/a\.md is gone|write it again|your text/u, said)
       await fs.rm(path.join(root, "notes/a.md"), { force: true })
       const again = await save(root, { paths: spec.paths, tidy })
       assert.equal(again.status, "committed", `${said}\nthen ${JSON.stringify(again)}`)

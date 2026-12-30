@@ -485,10 +485,20 @@ export function standingSince(root, listing, base, now, spawnGit) {
   }))
 }
 
+/** What is on disk at `absolute`, links not followed, or undefined for nothing, also when a folder on the way there is a file. */
+export function entryOnDisk(absolute) {
+  try {
+    return lstatSync(absolute, { throwIfNoEntry: false })
+  } catch (error) {
+    if (error.code === "ENOTDIR") return undefined
+    throw error
+  }
+}
+
 /** The Git blob each of `files` would be stored as, read from disk. A file Git can't read has none. */
 function diskHashes(root, files, spawnGit) {
   const found = new Map()
-  const lines = files.filter((file) => !/["\r\n]/u.test(file) && lstatSync(path.join(root, file), { throwIfNoEntry: false })?.isFile())
+  const lines = files.filter((file) => !/["\r\n]/u.test(file) && entryOnDisk(path.join(root, file))?.isFile())
   if (lines.length === 0) return found
   const hashed = run(spawnGit, root, ["hash-object", "--stdin-paths"], { input: lines.map((file) => `${file}\n`).join("") })
   const shas = hashed.error || hashed.status !== 0 ? [] : String(hashed.stdout).trim().split(/\r?\n/u)
@@ -499,7 +509,7 @@ function diskHashes(root, files, spawnGit) {
 /** The file in this checkout, held by no commit, that is where `file` needs a folder, or null for none. */
 function fileAbove(root, file, spawnGit) {
   for (let dir = path.posix.dirname(file); dir !== "."; dir = path.posix.dirname(dir)) {
-    const found = lstatSync(path.join(root, dir), { throwIfNoEntry: false })
+    const found = entryOnDisk(path.join(root, dir))
     if (found === undefined) continue
     if (found.isDirectory()) return null
     const listed = run(spawnGit, root, ["ls-files", "--others", "-z", "--", literalPath(dir)])
