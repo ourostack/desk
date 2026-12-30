@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { CIT_SHAPED, fakeGh, git, noWait, pushFromElsewhere, secondClone, startedTeamRepo, teamRepo } from "./_fixtures.js"
@@ -96,10 +96,12 @@ for (const place of ["prepare", "merged", "merged desk", "push retry", "rebuild"
           const reachable = spawnSync("git", ["-C", repo.clone, "branch", "--contains", commit], { encoding: "utf8" })
           assert.match(reachable.stdout, /\S/u, "the local commit remains on a branch")
         }
-        rmSync(path.join(repo.clone, file))
+        const saved = path.join(repo.base, "saved-note.txt")
+        renameSync(path.join(repo.clone, file), saved)
         const again = await run()
         assert.ok(["published", "joined", "already_crew"].includes(again.state), again.message)
         assert.equal(readFileSync(path.join(repo.clone, file), "utf8"), incoming)
+        assert.equal(readFileSync(saved, "utf8"), "personal\n")
         if (commit) assert.match(git(repo.clone, ["branch", "--contains", commit]), /crew\/saved-/u)
       }
     })
@@ -135,6 +137,7 @@ test("if a safety branch cannot be created the local commit remains at HEAD", as
   const result = await joinWorkspace({ repo: repo.clone, spawnGit, gh: fakeGh(repo.bare).gh, identity: "newbie_example", alias: "newbie", wait: noWait, now, apply: true })
   assert.match(result.message, /private\/note\.txt/u)
   assert.match(result.message, /remains at HEAD/u)
+  assert.match(result.message, /cannot create branch/u)
   assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), commit)
   assert.equal(readFileSync(path.join(repo.clone, file), "utf8"), "personal\n")
 })

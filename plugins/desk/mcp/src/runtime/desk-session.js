@@ -201,6 +201,7 @@ export function createDeskSession(deps) {
     readinessStateHome,
     deskStateDir,
     git = runGit,
+    stateBranchCheckoutLoss,
     watch = watchGitHead,
     timers,
     stderr = process.stderr,
@@ -582,7 +583,7 @@ export function createDeskSession(deps) {
     let inspection = await inspectStateBranch({ root: deskRoot, branch: activation.stateBranch, git })
     if (disposed) return null
     if (!inspection.ok && inspection.automatic && startup && !inputs.root.worktree) {
-      const repaired = await repairStateBranch({ inspection, git })
+      const repaired = await repairStateBranch({ inspection, git, checkoutLoss: stateBranchCheckoutLoss })
       if (repaired.repaired) {
         repairs.push(recordRepair(repaired.line))
         // The owned startup switch intentionally changed HEAD. Enclose the
@@ -1510,7 +1511,7 @@ export function createDeskSession(deps) {
     if (inspection.ok) {
       return jsonResult({ status: "ok", repair: null, summary: `Already on the state branch ${branch}.`, state: admission.snapshot().state })
     }
-    const repaired = await repairStateBranch({ inspection, git })
+    const repaired = await repairStateBranch({ inspection, git, checkoutLoss: stateBranchCheckoutLoss })
     if (!repaired.repaired) {
       const problem = stateBranchProblem(inspection, { failedRepair: repaired })
       return jsonResult({ status: "refused", repair: STATE_BRANCH_REPAIR, code: problem.code, blockers: problem.blockers, fix: problem.fix }, true)

@@ -129,6 +129,7 @@ async function makeSession(t, overrides = {}) {
     // Existing scripted Git fixtures resolve /repo/.git. Model the selected
     // HEAD reader too rather than trying to touch that nonexistent real path.
     headIO: headMemory().io,
+    ...(overrides.git ? { stateBranchCheckoutLoss: () => [] } : {}),
     ...overrides,
   })
   t.after(() => session.dispose())
@@ -2083,6 +2084,7 @@ function scriptedGit(state) {
     if (key.startsWith("rev-parse --show-toplevel")) return { ok: true, stdout: "/repo\n/repo/.git" }
     if (key.startsWith("symbolic-ref")) return state.branch ? { ok: true, stdout: state.branch } : { ok: false, stdout: "" }
     if (key.startsWith("rev-parse --verify --quiet HEAD")) return { ok: true, stdout: "abcdef1234567890" }
+    if (key.startsWith("rev-parse --verify refs/heads/")) return { ok: true, stdout: "abcdef1234567890" }
     if (key.startsWith("show-ref")) return { ok: true, stdout: "" }
     if (key.startsWith("status")) return { ok: true, stdout: "" }
     if (key.startsWith("rev-parse --verify --quiet @{upstream}")) return state.upstream ? { ok: true, stdout: "abcdef1234567890" } : { ok: false, stdout: "" }
@@ -2137,6 +2139,23 @@ test("state branch at startup: automatic repair, a failed switch, a local-only c
   assert.equal(doctored.state, "ready")
   const again = payload(await review.session.callTool({ name: "desk_doctor", input: { repair: "switch_state_branch" } }))
   assert.equal(again.summary, "Already on the state branch main.")
+})
+
+test("state branch repair names a blocked file and retries through the doctor", async (t) => {
+  const state = { branch: null, onRemote: true }
+  let blocked = true
+  const { session } = await makeSession(t, {
+    git: scriptedGit(state), inputs: { stateBranch: "main" }, watch: quietWatch,
+    stateBranchCheckoutLoss: () => blocked ? [".state/note"] : [],
+  })
+  const first = await session.admission.refresh()
+  assert.equal(first.state, "degraded:state_branch_detached")
+  assert.match(first.fix, /\.state\/note/u)
+  assert.equal(state.switches, undefined)
+  blocked = false
+  const repaired = payload(await session.callTool({ name: "desk_doctor", input: { repair: "switch_state_branch" } }))
+  assert.equal(repaired.state, "ready")
+  assert.equal(state.switches, 1)
 })
 
 test("a switch repair whose admission fails names the error without a machine path, a credential or a stack", async (t) => {

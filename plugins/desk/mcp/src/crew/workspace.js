@@ -138,7 +138,7 @@ function protectCheckout(git, from, to, stage) {
 function saveCheckoutCommit(git, problem) {
   const head = git(["rev-parse", "HEAD"])
   if (!head.ok) {
-    const error = new Failed("reset", `${problem}; could not save the local commit, so it remains at HEAD`)
+    const error = new Failed("reset", `${problem}; Git did not resolve HEAD, so the local commit remains there`)
     error.keepHead = true
     throw error
   }
@@ -147,7 +147,7 @@ function saveCheckoutCommit(git, problem) {
   if (git(["rev-parse", "--verify", `refs/heads/${branch}`]).stdout !== commit) {
     const saved = git(["branch", branch, commit])
     if (!saved.ok) {
-      const error = new Failed("reset", `${problem}; could not save the local commit on ${branch}, so it remains at HEAD`)
+      const error = new Failed("reset", `${problem}; Git refused to create ${branch}, so the local commit remains at HEAD (${firstLine(saved.stderr) || "git branch failed"})`)
       error.keepHead = true
       throw error
     }

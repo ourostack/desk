@@ -17,7 +17,6 @@ import { execFile, spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import * as path from "node:path"
 import { fastGitAnswer } from "./fast-refs.js"
-import { lostToCheckout } from "./deliver.js"
 
 export const STATE_BRANCH_REPAIR = "switch_state_branch"
 const OPERATION_MARKERS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply"]
@@ -133,21 +132,22 @@ async function readHead(git, toplevel) {
 }
 
 /** Switch back to the state branch when `inspection` says it is safe. Returns the one-line report, or why it did not switch. */
-export async function repairStateBranch({ inspection, git = runGit, checkoutLoss = lostToCheckout }) {
+export async function repairStateBranch({ inspection, git = runGit, checkoutLoss }) {
   if (!inspection?.checked || inspection.ok || !inspection.repairable) {
     return { repaired: false, reason: "preconditions_not_met", blockers: inspection?.blockers ?? [] }
   }
   const targetRef = `refs/heads/${inspection.branch}^{commit}`
   const target = await git({ cwd: inspection.toplevel, args: ["rev-parse", "--verify", targetRef] })
-  if (!target.ok) return { repaired: false, reason: "switch_failed", code: "state_branch_unavailable", message: "Run it again: could not check the state branch", blockers: inspection.blockers }
+  if (!target.ok) return { repaired: false, reason: "switch_failed", code: "state_branch_unavailable", message: "Check that the state branch exists, then run it again: Git did not resolve its commit", blockers: inspection.blockers }
   const spawnGit = (command, args, options) => {
     const env = { ...options.env }
     for (const name of GIT_LOCATION_VARIABLES) delete env[name]
-    return spawnSync(command, args, { ...options, env })
+    return spawnSync(command, args, { ...options, env, windowsHide: true })
   }
-  const lost = checkoutLoss({ root: inspection.toplevel, from: inspection.head.sha, to: target.stdout, spawnGit })
+  const check = checkoutLoss ?? (await import("./deliver.js")).lostToCheckout
+  const lost = check({ root: inspection.toplevel, from: inspection.head.sha, to: target.stdout, spawnGit })
   if (lost === null || lost.length > 0) {
-    const message = lost === null ? "could not check which files the switch would replace" : `move these files out of the way, then retry: ${lost.join(", ")}`
+    const message = lost === null ? "Git did not answer the check for files the switch would replace; inspect the checkout and retry" : `move these files out of the way, then retry: ${lost.join(", ")}`
     return { repaired: false, reason: "switch_failed", message, blockers: inspection.blockers }
   }
   // The checks above took several git calls; a commit or checkout in between would make them stale.

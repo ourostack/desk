@@ -2,7 +2,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import {
   inspectStateBranch, isStateBranchName, repairStateBranch, runGit, stateBranchProblem, STATE_BRANCH_REPAIR,
@@ -112,8 +112,10 @@ for (const same of [false, true]) {
       assert.equal(result.repaired, false)
       assert.match(result.message, /\.state\/note/u)
       assert.equal(readFileSync(file, "utf8"), "personal\n")
-      rmSync(file)
+      const saved = path.join(fixture.root, "saved-note")
+      renameSync(file, saved)
       assert.equal((await repairStateBranch({ inspection })).repaired, true)
+      assert.equal(readFileSync(saved, "utf8"), "personal\n")
     }
   })
 }
@@ -164,7 +166,7 @@ test("repair does not switch when the checkout check fails", async () => {
     return { ok: true, stdout: "d".repeat(40) }
   } })
   assert.equal(result.repaired, false)
-  assert.match(result.message, /could not check/u)
+  assert.match(result.message, /Git did not answer/u)
 })
 
 test("repair stops if the state branch moves after its checkout check", async () => {

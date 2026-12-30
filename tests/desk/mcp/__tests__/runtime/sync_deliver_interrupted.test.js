@@ -6,6 +6,7 @@ import osModule from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
+import { removeTree } from "../_remove_tree.js"
 import { commit, git, intercept, mkShared, write } from "./_sync_delivery.js"
 import { catchUpBehind, lostToCheckout } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
@@ -154,7 +155,7 @@ for (const to of ["elsewhere", "missing"]) test(`#4284: an ignored link in place
   const desk = await behind(root => write(root, "d/f", "one\n"), root => write(root, "d/f", "two\n"))
   await write(desk, ".git/info/exclude", "/d\n/elsewhere/\n")
   await write(desk, "elsewhere/own", "mine\n")
-  await fs.rm(path.join(desk, "d"), { recursive: true })
+  await removeTree(path.join(desk, "d"))
   symlinkSync(to, path.join(desk, "d"))
   assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["d"] })
   assert.equal(await fs.readlink(path.join(desk, "d")), to)
