@@ -959,7 +959,7 @@ for (const [what, steps] of [
   ["a line the branch took out and published, by putting it back", [[NO_NOTE, "both"], [PUT_BACK, "theirs"]]],
   ["a line the branch took out too, by taking it out first", [[NO_NOTE, "theirs"], [NO_NOTE, "mine"], [status("processing", "done"), "theirs"]]],
   ["a line the branch put back too, by putting it back first", [[NO_NOTE, "both"], [PUT_BACK, "theirs"], [PUT_BACK, "mine"], [status("processing", "done"), "theirs"]]],
-  ["nothing the branch doesn't have", [[NO_NOTE, "both"], [PUT_BACK, "theirs"], [PUT_BACK, "mine"]]],
+  ["nothing but a blank line at the end", [[NO_NOTE, "both"], [PUT_BACK, "both"], [(text) => `${text}\n`, "theirs"]]],
 ]) test(`a branch can save after main changes ${what}`, async () => {
   const checkouts = await fixture()
   const { mine, main } = checkouts
