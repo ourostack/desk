@@ -1,5 +1,4 @@
 // A stopped archive is finished even when Desk's own record of it is lost (#4239).
-import { test } from "node:test"
 import assert from "node:assert/strict"
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
@@ -10,6 +9,8 @@ import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { CANCEL, MODES, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onMain, openTask, put, read, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
 
+// The tests, given to `test` one by one: a Windows machine needs them in several files (archive_retry_without_record_part1.test.js and on).
+export function tests(test) {
 const entry = text => other => appendFileSync(path.join(other,source,"log.md"),`\n## 2026-02-02 00:00\n\n${text}\n`)
 const count = (text,part) => text.split(part).length - 1
 const save = (f,...paths) => desk_save({deskRoot:f.root,input:{paths,message:"as told"},schedulePush() {}})
@@ -422,3 +423,4 @@ test(`#4239: with the folder gone from the disk, cards that ${what} are asked ab
   await assert.rejects(retry(f,CANCEL),{code:"task_archive_archive_may_hold_a_different_task"})
   assertFinished(f,await follow(f))
 })
+}

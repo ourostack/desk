@@ -1,5 +1,4 @@
 // An archive that stopped after moving the folder is finished by its retry, even when Desk or a person has written to the task since (#4143).
-import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
@@ -15,6 +14,8 @@ import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime
 import { otherTextState, recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { CANCEL, MODES, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onBranch, onMain, openTask, put, read, saveAsTold, saveHere, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
 
+// The tests, given to `test` one by one: a Windows machine needs them in several files (archive_retry_after_log_part1.test.js and on).
+export function tests(test) {
 const COMMITTERS = {
   "nobody has committed":() => {},
   "Desk's worker committed":f => assert.equal(commitWaitingLogs(f.root),"committed"),
@@ -744,3 +745,4 @@ test("#4143: an empty folder doesn't stand in the way of a file from there, and 
   assertFinished(f,await follow(f))
   assert.equal(onMain(f,`${destination}/notes`).stdout,"theirs\n")
 })
+}

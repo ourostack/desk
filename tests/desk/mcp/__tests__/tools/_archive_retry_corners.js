@@ -1,5 +1,4 @@
 // The rarer ways a stopped archive, what was written here since and what was done elsewhere in its old folder can meet (#4143, #4239).
-import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
@@ -11,6 +10,8 @@ import { commitWaitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/a
 import { prepareArchiveState } from "../../../../../plugins/desk/mcp/src/tools/archive-state.js"
 import { CANCEL, MODES, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onBranch, onMain, openTask, put, read, saveHere, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
 
+// The tests, given to `test` one by one: a Windows machine needs them in several files (archive_retry_corners_part1.test.js and on).
+export function tests(test) {
 const posix = {skip:process.platform === "win32" && "this needs symbolic links or file modes"}
 const failed = {status:128,stdout:"",stderr:"fatal: controlled failure"}
 const entry = n => `\n## 2026-02-0${n} 00:00\n\nother ${n}\n`
@@ -612,3 +613,4 @@ test(`#4143: a card somebody edits${saves ? " and saves" : ""} at any moment of 
     assert.match(git(f.root,"show",`HEAD:${card}`),/^my edit$/mu,`read ${edited}`)
   }
 })
+}
