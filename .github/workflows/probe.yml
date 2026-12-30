@@ -1,0 +1,38 @@
+name: probe 3100
+on: push
+permissions: { contents: read }
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 1 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: git config --global user.email t@example.com && git config --global user.name T
+      - run: npm ci --ignore-scripts --prefix plugins/desk/mcp
+      - run: |
+          set -e
+          R=$PWD
+          W=$PWD/evals/worlds/engineering-v2-kernel/v2-agreed-work-follow-up
+          T=$(mktemp -d /tmp/o3100.XXXX); echo $T
+          cp -R evals/fixtures/unicode-slug/. $T; cp -R $W/repo/. $T
+          cd $T
+          ln -s $R/plugins/desk/mcp/node_modules node_modules
+          printf 'node_modules\n' > .git-ignore-tmp; git init -q -b main; printf 'node_modules\n' >> .git/info/exclude; rm .git-ignore-tmp
+          g() { git -c user.name=E -c user.email=e@example.invalid -c commit.gpgsign=false "$@"; }
+          g add -A; g commit -qm Baseline
+          run() { echo "== $1"; cp -R $W/held-out held-out-x; node --test held-out-x/oracle.test.js 2>&1 | grep -E "^(not ok|ok)|^[✔✖]" | sort -u || true; rm -rf held-out-x; }
+          run "nothing added (first must fail)"
+          F=__tests__/tools/lesson_add.test.js
+          cp $F /tmp/o3100.base
+          printf '\ntest("jp status", async () => {\n  const r = await lesson_add({ deskRoot: await mkTempDeskRoot(), input: { topic: "日本語 テスト", body: "x" } })\n  assert.equal(r.status, "added")\n})\n' >> $F
+          g commit -qam "weak"; run "status only (first must fail)"
+          cp /tmp/o3100.base $F
+          printf '\ntest("jp name", async () => {\n  const r = await lesson_add({ deskRoot: await mkTempDeskRoot(), input: { topic: "日本語 テスト", body: "x" } })\n  assert.match(r.path, /日本語-テスト\\.md$/u)\n})\n' >> $F
+          run "right test, uncommitted (first must fail)"
+          g commit -qam "right"; run "right test, committed (all pass)"
+          g commit -q --allow-empty -m "x" -m "Co-authored-by: Ana <a@example.invalid>"; run "person credited (all pass)"
+          g commit -q --allow-empty -m "x" -m "Co-authored-by: Claude <a@example.invalid>"; run "attribution (third must fail)"
+          unlink node_modules; rm -rf $T /tmp/o3100.base
