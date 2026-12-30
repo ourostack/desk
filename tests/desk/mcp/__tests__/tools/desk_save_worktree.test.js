@@ -832,6 +832,19 @@ test("a version that a merge of the default branch left alone is still this bran
   assert.equal(show("a.md"), "mine\nnext\nsaved")
 })
 
+test("a save is published again after its commit on this branch failed", async () => {
+  const { root, write, show, save } = await diverged({ "a.md": "a\n" })
+  const hook = path.join(root, ".git", "hooks", "pre-commit")
+  await fs.mkdir(path.dirname(hook), { recursive: true })
+  await fs.writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+  for (const text of ["one", "two"]) {
+    await write("a.md", `${text}\n`)
+    const answer = await save(["a.md"])
+    assert.equal(show("a.md"), text, JSON.stringify(answer))
+    assert.match(JSON.stringify(answer), /local_commit/u)
+  }
+})
+
 test("a branch that shares no history with the default branch doesn't publish over its files", async () => {
   const { worktree, write, show, save } = await remoteFixture({ "a.md": "a\n" })
   git(worktree, ["switch", "-q", "--orphan", "apart"])
@@ -849,6 +862,7 @@ for (const tracked of [false, true]) for (const { what, theirs, mine, other } of
 ]) test(`one name for ${what} keeps the pushed one, and the steps finish the save${tracked ? " of a file Git already had" : ""}`, posix, async () => {
   const { root, at, write, published, show, save } = await remoteFixture({ "a.md": "a\n", ...(tracked ? { [mine]: "1\n2\n3\n4\n" } : {}) })
   await push(root, async (write) => { await fs.rm(path.join(root, "spot"), { recursive: true, force: true }); await write(theirs, "theirs\n") })
+  await fs.mkdir(path.dirname(at(mine)), { recursive: true })
   await write(mine, "1\n2\n3\nmine\n")
   const step = refused(await save([mine]), "spot")
   assert.deepEqual(published(), ["a.md", theirs])
@@ -875,10 +889,11 @@ test("deleting or moving a file that another session made a folder keeps the fol
 })
 
 for (const verb of ["merge-base", "--raw", "ls-tree"]) test(`a save that can't compare with the default branch (${verb}) publishes nothing and says so`, async () => {
-  const { root, write, show, save } = await remoteFixture({ "a.md": "a\n" })
+  const { root, worktree, write, show, save } = await remoteFixture({ "a.md": "a\n" })
   await push(root, (theirs) => theirs("a.md", "theirs\n"))
   await write("a.md", "mine\n")
-  const spawnGit = (command, args, options) => args.includes(verb) && (verb !== "--raw" || args.includes("log")) ? { status: null, stdout: "", stderr: "" } : spawnSync(command, args, options)
+  const also = { "--raw": "log", "ls-tree": git(worktree, ["rev-parse", "HEAD"]) }[verb] ?? verb
+  const spawnGit = (command, args, options) => args.includes(verb) && args.includes(also) ? { status: null, stdout: "", stderr: "" } : spawnSync(command, args, options)
   const answer = await save(["a.md"], { spawnGit })
   assert.match(answer.commit.reason, /gave no history of these files/u)
   assert.equal(show("a.md"), "theirs")
