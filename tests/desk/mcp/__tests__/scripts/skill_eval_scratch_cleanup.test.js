@@ -384,8 +384,12 @@ test("the real harness tests, killed partway in a disposable checkout, leave not
   const checkout = path.join(base, "checkout")
   const temp = path.join(base, "temp")
   const children = []
+  // Another run may rename a scratch folder to `.removing` and delete it between the two reads, so a folder that is gone holds no fixture.
+  const entries = directory => {
+    try { return fs.readdirSync(directory) } catch (error) { if (error.code === "ENOENT") return []; throw error }
+  }
   const scratchWithFixture = known => fs.readdirSync(temp).map(name => path.join(temp, name))
-    .find(directory => !known.includes(directory) && path.basename(directory).startsWith("skill-eval-tests-") && fs.readdirSync(directory).some(name => name.startsWith(families[0])))
+    .find(directory => !known.includes(directory) && path.basename(directory).startsWith("skill-eval-tests-") && !directory.endsWith(".removing") && entries(directory).some(name => name.startsWith(families[0])))
   const start = async (known = []) => {
     const child = spawn(process.execPath, ["scripts/test-skill-evals.cjs"], { cwd: checkout, detached: true, stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, TMPDIR: temp } })
     children.push(child)
