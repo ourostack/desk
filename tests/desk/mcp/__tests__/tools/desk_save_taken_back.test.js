@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { mkdirSync } from "node:fs"
 import * as path from "node:path"
-import { THEIRS, commitHere, deskHolding, git, landElsewhere, onDisk, runStep, save, saveWhile, stepsOf, sweep, write } from "./_other_commits.js"
+import { THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, runStep, save, saveWhile, stepsOf, sweep, withSpawn, write } from "./_other_commits.js"
 
 const OURS = "base\nour line\n"
 const TWO_FILES = { "notes/a.md": "base\n", "notes/b.md": "base\n" }
@@ -48,14 +48,16 @@ test("text another session committed over yours and then took back is never save
 test("every file whose text was taken back is named, and one staged differently keeps its staged version", async () => {
   const root = await deskHolding({ ...TWO_FILES, "notes/c.md": "base\n" })
   write(root, { "notes/a.md": OURS, "notes/b.md": OURS })
-  const { answer } = await saveWhile(3, () => {
+  const { spawn, landed } = failing({ when: (args) => args.includes("add"), after: true, land: () => {
     write(root, { "notes/a.md": THEIRS, "notes/b.md": THEIRS })
     assert.ok(commitHere(root, ["add", "notes"]))
     landElsewhere(root, { "notes/a.md": "base\n", "notes/b.md": "base\n", "notes/c.md": THEIRS })
     write(root, { "notes/a.md": "staged only\n" })
     git(root, ["add", "notes/a.md"])
     write(root, { "notes/a.md": THEIRS })
-  }, () => save(root, { paths: ["notes"] }))
+  } })
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes"] }))
+  assert.ok(landed())
   const said = JSON.stringify(answer)
   const step = stepsOf(answer).find((one) => /took back or replaced/u.test(one.step))
   assert.match(step?.step ?? said, /^notes\/a\.md, notes\/b\.md on disk hold text/u)

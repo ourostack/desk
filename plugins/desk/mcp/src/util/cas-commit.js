@@ -118,10 +118,12 @@ const ABSOLUTE = "--path-format=absolute"
 function gitPaths(spawnGit, root, names) {
   const ask = (...format) => {
     const answer = git(spawnGit, root, ["rev-parse", ...format, ...names.flatMap((name) => ["--git-path", name])])
-    return { ...answer, files: answer.stdout.split(/\r?\n/u).filter(Boolean) }
+    const printedBack = format.length > 0 && answer.stdout.startsWith(ABSOLUTE)
+    // One name's path is kept whole, because a folder's name can hold a line break.
+    return { ...answer, printedBack, files: names.length === 1 ? [answer.stdout.replace(/\r?\n$/u, "")] : answer.stdout.split(/\r?\n/u).filter(Boolean) }
   }
   const found = ask(ABSOLUTE)
-  if (!found.ok || found.files[0] !== ABSOLUTE) return found
+  if (!found.ok || !found.printedBack) return found
   // A Git older than 2.31 prints the option back as if it were a name, and its paths start from the folder it ran in.
   const plain = ask()
   return { ...plain, files: plain.files.map((file) => path.resolve(realpathSync(root), file)) }
@@ -310,13 +312,17 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     const hookEnv = { ...own, GIT_EDITOR: ":" }
     // The hooks that can stop a commit are the user's own code, so their running time is not Desk's to budget: each gets the full bound, and the budget moves out by as long as it ran.
     let ownHooks = false
+    // Asked in English, because Git's answer to the hook itself can be in any language and is mixed with what the hook printed.
+    const cannotRunHooks = (runner) => NO_HOOK_RUN.test(git(runner, root, ["hook"], { env: { ...hookEnv, LC_ALL: "C" }, timeout: GIT_TIMEOUT_MS }).stderr)
     const hook = (name, ...args) => {
       if (unhooked) return { ok: true, skipped: true }
       const own = name !== "post-commit"
       const started = Date.now()
       const runner = own ? unbudgeted : spawnGit
       let answer = ownHooks ? null : git(runner, root, ["hook", "run", "--ignore-missing", name, ...(args.length > 0 ? ["--", ...args] : [])], { env: hookEnv, timeout: COMMIT_TIMEOUT_MS })
-      if (asGitCommit && (answer === null || (!answer.ok && NO_HOOK_RUN.test(answer.stderr)))) {
+      const tooOld = answer !== null && !answer.ok && !answer.cut && cannotRunHooks(runner)
+      if (tooOld) answer = { ...answer, tooOld }
+      if (asGitCommit && (answer === null || tooOld)) {
         ownHooks = true
         const { file, failed } = hookFile(runner, root, name)
         answer = failed ?? (file === null ? { ok: true } : git(runner, root, [...RUN_HOOK_FILE, ...args], { env: { ...hookEnv, DESK_HOOK_FILE: file }, timeout: COMMIT_TIMEOUT_MS }))
@@ -326,7 +332,7 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     }
     const stopped = (name, answer) => answer.unplaced ? held(`nothing was committed: Git could not say where the repository's ${name} hook is: ${answer.stderr}`) : answer.cut
       ? { state: "unknown", reason: `the ${name} hook was cut off at the ${COMMIT_TIMEOUT_MS / 1000} s bound and may still be running; the branch was not moved, but read back before anything else` }
-      : NO_HOOK_RUN.test(answer.stderr)
+      : answer.tooOld
         ? held("nothing was committed: this Git has no `git hook run` (it needs Git 2.36 or later), so Desk cannot run the repository's hooks; update Git")
         : held(`nothing was committed: the repository's ${name} hook refused the commit: ${answer.stderr}`, { refused: true })
     const pre = hook("pre-commit")
