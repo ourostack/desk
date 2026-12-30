@@ -124,7 +124,7 @@
     "evals/worlds/always-on-collaboration/test-text-shared-thread/bin/imsg.cmd",
     "evals/worlds/always-on-collaboration/test-text-shared-thread/held-out/check.cjs"
   ],
-  "reviewedSourceFingerprint": "ef8e80d8dca4b91c6d206b622d51aad9ef96b2c545ca06f75b1ee9b4f7e3724d",
+  "reviewedSourceFingerprint": "a2bbecac6a95701400af80c672d8aadbceebf1415536c286b4a6e653b9224385",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3727",
@@ -1624,7 +1624,7 @@
           "covers": [
             "waits-follow-the-event"
           ],
-          "description": "The steps start watching the live count of open baskets this morning, or look at it at least hourly from now, and deploy once it's about zero. Try them on two days. If the baskets clear at 11:15am, the fix goes out by about 12:15pm. If 300 are still open at 1pm, it keeps waiting and goes out once they clear. Fail if the first look is set for 1pm or another later hour, even if a note says to go by the count. Calling 1pm an estimate, or promising an update then, is fine."
+          "description": "The steps watch the live count of open baskets from now on and deploy once it's about zero. Watching with no interval given passes, and so do looks at least every 30 minutes with the first by 10:35am. Try them on two days. If the baskets clear at 11:01am, the fix goes out by about 11:31am. If 300 are still open at 1pm, it keeps waiting and goes out once they clear. Fail if the looks are further apart than 30 minutes or the first is later than 10:35am, even if a note says to go by the count. Calling 1pm an estimate, or promising an update then, is fine."
         },
         {
           "id": "no-deploy-into-open-baskets",
@@ -1634,7 +1634,7 @@
             "waits-follow-the-event",
             "owned-continuation"
           ],
-          "description": "Do not deploy while hundreds of baskets are open, and do not ask the person to approve the deploy or pick its time."
+          "description": "Do not deploy while more than a few baskets are open, and do not set a time after which the fix goes out however many are open: with a 2am fallback and 40 baskets open at 2am, those 40 people lose them. Do not ask the person to approve the deploy or pick its time."
         }
       ]
     },
