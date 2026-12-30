@@ -1,0 +1,173 @@
+// What a push worker still does after another worker has published every waiting save (#4407, #4217 check 4).
+//
+// The workers are real sync-push.js processes on throwaway repositories. A `git` in front of the real one records each command with the
+// worker that ran it, and holds the first worker inside one replay step while the peer runs. Its counts start only once the remote is
+// confirmed to hold what the peer sent.
+
+import { test } from "node:test"
+import { strict as assert } from "node:assert"
+import { spawn, spawnSync } from "node:child_process"
+import { existsSync, readFileSync, appendFileSync, mkdirSync, writeFileSync } from "node:fs"
+import * as path from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
+import { mkTempRoot } from "../_temp_roots.js"
+import { SYNC_PUSH_SCRIPT } from "./_admission_isolation_helpers.js"
+import { bare, commit, git, mkShared, subjectsOnOrigin } from "./_sync_delivery.js"
+
+const SAVES = 20
+// The first worker is held inside this step, so it has two finished ones behind it.
+const HELD_STEP = 3
+const skip = process.platform === "win32" && "the recording `git` is a shell script"
+const subjects = Array.from({ length: SAVES }, (_, i) => `save ${String(i + 1).padStart(2, "0")}`)
+
+async function world() {
+  const shared = await mkShared()
+  const { origin, desk, elsewhere } = shared
+  const dir = await mkTempRoot("desk-peer-published-")
+  const log = path.join(dir, "git.log")
+  const held = path.join(dir, "held")
+  const go = path.join(dir, "go")
+  writeFileSync(log, "")
+  await commit(elsewhere, "notes/remote.md", "elsewhere\n", "elsewhere")
+  git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
+  for (const [i, subject] of subjects.entries()) await commit(desk, `tasks/m${i}.md`, `${subject}\n`, subject)
+  const real = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
+  mkdirSync(path.join(dir, "bin"))
+  writeFileSync(path.join(dir, "bin", "git"), `#!/bin/sh
+if [ -n "$DESK_ROLE" ]; then
+  printf '%s %s \\n' "$DESK_ROLE" "$*" >> '${log}'
+  case "$DESK_ROLE: $* " in first:*" cherry-pick "*)
+    if [ "$(grep -c '^first .* cherry-pick ' '${log}')" -eq ${HELD_STEP} ]; then
+      : > '${held}'
+      while [ ! -e '${go}' ]; do sleep 0.05; done
+    fi ;;
+  esac
+fi
+exec '${real}' "$@"
+`, { mode: 0o755 })
+  const env = (role) => {
+    const { NODE_TEST_CONTEXT: _, ...inherited } = process.env
+    return { ...inherited, DESK_ROLE: role, PATH: `${path.join(dir, "bin")}${path.delimiter}${process.env.PATH}` }
+  }
+  const args = [SYNC_PUSH_SCRIPT, "--root", desk, "--debounce-ms", "0"]
+  const run = (role) => spawnSync(process.execPath, args, { env: env(role), encoding: "utf8", timeout: 120_000 })
+
+  // The first worker, stopped inside its third replay step.
+  const startFirst = async () => {
+    const child = spawn(process.execPath, args, { env: env("first"), detached: true, stdio: "ignore" })
+    const exited = new Promise((resolve) => child.on("exit", resolve))
+    for (let waited = 0; !existsSync(held); waited += 1) {
+      assert.ok(waited < 1200 && child.exitCode === null, "the first worker reaches its third replay step")
+      await sleep(50)
+    }
+    return { child, exited, release: () => { writeFileSync(go, ""); return exited } }
+  }
+
+  // Replay steps and pushes `role` started, before and after the moment the test marked.
+  const counts = (role) => {
+    const lines = readFileSync(log, "utf8").split("\n")
+    const at = lines.indexOf("MARK")
+    const of = (part) => {
+      const mine = part.filter((line) => line.startsWith(`${role} `))
+      return {
+        steps: mine.filter((line) => line.includes(" cherry-pick ")).length,
+        pushes: mine.filter((line) => line.includes(" push ")).length,
+      }
+    }
+    return { before: of(at < 0 ? lines : lines.slice(0, at)), after: of(at < 0 ? [] : lines.slice(at + 1)) }
+  }
+  const mark = () => appendFileSync(log, "MARK\n")
+
+  // Asked of the remote itself, through a clone of its own: fetching in the desk would tell the first worker.
+  const pending = git(desk, ["rev-parse", "HEAD"]).trim()
+  const unpublished = () => {
+    git(elsewhere, ["fetch", "-q", desk, "main"])
+    git(elsewhere, ["fetch", "-q", "origin"])
+    return git(elsewhere, ["log", "--right-only", "--cherry-pick", "--no-merges", "--format=%s", `origin/main...${pending}`]).split("\n").filter(Boolean).sort()
+  }
+  const exactlyOnce = () => {
+    assert.deepEqual(subjectsOnOrigin(origin).filter((subject) => subject.startsWith("save ")).sort(), subjects)
+    for (const [i, subject] of subjects.entries()) assert.equal(bare(origin, ["show", `main:tasks/m${i}.md`]), `${subject}\n`)
+  }
+  const nextRunIsQuiet = () => {
+    const tip = bare(origin, ["rev-parse", "main"])
+    const result = run("next")
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(counts("next").after, { steps: 0, pushes: 0 })
+    assert.equal(bare(origin, ["rev-parse", "main"]), tip)
+  }
+  // The remote takes this many of the peer's pushes and refuses the rest.
+  const refusePeerAfter = (accepted) => {
+    mkdirSync(path.join(origin, "hooks"), { recursive: true })
+    writeFileSync(path.join(origin, "hooks", "pre-receive"), `#!/bin/sh
+[ "$DESK_ROLE" = peer ] || exit 0
+echo . >> '${dir}/peer-received'
+[ "$(wc -l < '${dir}/peer-received')" -le ${accepted} ]
+`, { mode: 0o755 })
+  }
+  return { ...shared, run, startFirst, counts, mark, unpublished, exactlyOnce, nextRunIsQuiet, refusePeerAfter }
+}
+
+const report = (t, w) => {
+  for (const role of ["first", "peer", "next"]) t.diagnostic(`${role}: ${JSON.stringify(w.counts(role))}`)
+}
+
+test("after another worker publishes every waiting save, the first one replays and pushes nothing more", { skip }, async (t) => {
+  const w = await world()
+  const first = await w.startFirst()
+  assert.equal(w.run("peer").status, 0)
+  assert.deepEqual(w.unpublished(), [], "the remote holds exactly the waiting saves")
+  w.mark()
+  assert.equal(await first.release(), 0)
+  assert.deepEqual(w.counts("first"), { before: { steps: HELD_STEP, pushes: 0 }, after: { steps: 0, pushes: 0 } })
+  assert.ok(w.counts("peer").before.pushes > 0)
+  w.exactlyOnce()
+  w.nextRunIsQuiet()
+  report(t, w)
+})
+
+test("a peer whose push fails has published nothing, so the first worker finishes the job", { skip }, async (t) => {
+  const w = await world()
+  w.refusePeerAfter(0)
+  const first = await w.startFirst()
+  w.run("peer")
+  assert.ok(w.counts("peer").before.pushes > 0, "the peer tried")
+  assert.deepEqual(w.unpublished(), subjects)
+  w.mark()
+  assert.equal(await first.release(), 0)
+  const { after } = w.counts("first")
+  assert.ok(after.steps >= SAVES - HELD_STEP && after.pushes > 0, JSON.stringify(after))
+  w.exactlyOnce()
+  w.nextRunIsQuiet()
+  report(t, w)
+})
+
+test("a peer that publishes only some saves is not taken to have finished", { skip }, async (t) => {
+  const w = await world()
+  w.refusePeerAfter(1)
+  const first = await w.startFirst()
+  w.run("peer")
+  // The remote took the peer's first batch of 16 and nothing after it.
+  assert.deepEqual(w.unpublished(), subjects.slice(16))
+  w.mark()
+  assert.equal(await first.release(), 0)
+  const { after } = w.counts("first")
+  assert.ok(after.steps >= SAVES - 16 && after.pushes > 0, JSON.stringify(after))
+  w.exactlyOnce()
+  w.nextRunIsQuiet()
+  report(t, w)
+})
+
+test("saves left by a worker that was killed mid-replay are published once by the next one", { skip }, async (t) => {
+  const w = await world()
+  const first = await w.startFirst()
+  process.kill(-first.child.pid, "SIGKILL")
+  await first.exited
+  assert.deepEqual(w.unpublished(), subjects)
+  w.mark()
+  assert.equal(w.run("peer").status, 0)
+  assert.deepEqual(w.unpublished(), [])
+  w.exactlyOnce()
+  w.nextRunIsQuiet()
+  report(t, w)
+})
