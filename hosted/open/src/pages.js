@@ -5,6 +5,7 @@ import { ACCOUNT, go, show, startAgain } from "./html.js";
 import { fromGithub, GITHUB } from "./move.js";
 import { newcomer } from "./newcomers.js";
 import { people } from "./people.js";
+import { privacy, terms } from "./policies.js";
 import { ask, cameBack, front, start, toSignIn } from "./signin.js";
 
 async function answer(request, env) {
@@ -13,6 +14,10 @@ async function answer(request, env) {
     case "GET /":
       await count(env, false, "page_opened");
       return front(env);
+    case "GET /privacy":
+      return privacy();
+    case "GET /terms":
+      return terms();
     case "GET /authorize":
       return ask(request, env);
     case "POST /authorize": {

@@ -1,1 +1,0 @@
-`task_update` now tells an agent when a worktree on its card has commits that no remote has, for as long as that is true and not only at clean-up. A check that runs out of time isn't repeated for ten minutes. It names the worktree, the number of commits and what to do next: the push command, or, when an open card mentions pushing, to read that first.

@@ -11,7 +11,7 @@ import { readToolCommits, recordToolCommit } from "../util/tool-commits.js"
 import { runner } from "./deliver.js"
 import { batchPaths, publicationClient, publicationDifferences, publicationPolicy, repository } from "./pr-publication.js"
 import { isStateBranchName } from "./state-branch.js"
-import { publicationDeferred } from "./publication-mode.js"
+import { liftHoldHint, publicationDeferred } from "./publication-mode.js"
 import { updateSyncStatus } from "./sync-worker.js"
 import { claimSavedCheckout, clearCheckout, recordedPublication, rememberCheckout } from "./unmerged-saves.js"
 
@@ -243,6 +243,13 @@ function prepare(root, binding, env) {
     requireSafe(typeof after === "string", changed)
     expected.delete(file)
     expected.set(target, after)
+    if (path.basename(file) === "log.md") {
+      for (const companion of [...expected.keys()]) {
+        if (path.dirname(companion) === path.dirname(file) && path.basename(companion).startsWith(".desk-place-log-")) {
+          moveCapture(companion, path.join(path.dirname(target), path.basename(companion)))
+        }
+      }
+    }
   }
   const holdsStaged = files => git(["--literal-pathspecs", "diff", "--cached", "--quiet", head, "--", ...files.map(relative)]).status !== 0
   function beforeStage(files) {
@@ -435,7 +442,7 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
 }
 
 export async function withWorktreePublication(root, binding, env, invoke) {
-  requireSafe(!publicationDeferred(env), "Open this worktree with publication enabled: this session cannot push a pull request.")
+  requireSafe(!publicationDeferred(env), `Open this worktree with publication enabled: this session cannot push a pull request.${liftHoldHint(env)}`)
   const lane = prepare(root, binding, env)
   const result = await calls.run(lane, invoke)
   if (!lane.receipt) return { ...result, desk_root: root }

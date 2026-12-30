@@ -17,7 +17,7 @@ const SAID = {
   new_desks_full: (n) => `${n} new desks in one day, the daily limit. Newcomers are turned away until midnight UTC; people with a desk still get in`,
   not_erased: (n) => `${n} deleted ${n === 1 ? "desk was" : "desks were"} not erased within the hour`,
   sign_ins_left: (n) => `${n} Ouro ${n === 1 ? "sign-in has" : "sign-ins have"} waited over three days to be deleted`,
-  sign_ins_kept: (n) => `${n} Ouro ${n === 1 ? "sign-in was" : "sign-ins were"} kept after a desk was deleted, because nobody could tell what else uses ${n === 1 ? "it" : "them"}`,
+  sign_ins_kept: (n) => `${n} Ouro ${n === 1 ? "sign-in was" : "sign-ins were"} kept with no desk to open, because nobody could tell what else uses ${n === 1 ? "it" : "them"}`,
   sign_in_lost: (n) => `${n} ${n === 1 ? "person" : "people"} can't sign in to Ouro: Microsoft wouldn't put back a deleted sign-in they still need`,
   estimated_cost: (n) => `about $${n} spent this month, an estimate`,
 };
