@@ -1,12 +1,7 @@
-globalThis.follow = async (most) => {
-  const c = w.locator(".interactive-session:visible").first(), end = Date.now() + most; let n = 0;
-  while (Date.now() < end) {
-    const yes = c.locator(".monaco-button:visible").filter({ hasText: /^\s*(Allow|Allow Once|Continue)\b/ }).first();
-    if (await yes.count()) { log("asked:", flat(await c.innerText()).slice(-900)); if (n++ < 6) await shot("asked"); await yes.click(); await wait(4000); continue; }
-    if (!(await c.locator(".codicon-stop-circle:visible").count())) { log("finished"); break; }
-    await wait(3000);
-  }
-  await wait(2500); await shot("answer"); log("chat", flat(await c.innerText()).slice(0, 1800));
-};
-await follow(480000);
-log("mcp", sh("cat /tmp/trial/user/logs/*/agenthost.log | grep -i -E 'desk_|tool_search|toolCall|tool.execution' | tail -8 | cut -c1-260 || true"));
+sh("nohup ollama pull qwen3:4b >/tmp/trial/pull.log 2>&1 &");
+log("logs", sh("grep -h -i 'tool_search' /tmp/trial/user/logs/*/agenthost.log | head -3 | cut -c1-600"));
+const c = w.locator(".interactive-session:visible").first();
+await c.locator(".interactive-input-part .monaco-editor").first().click(); await w.keyboard.type("That isn't what I asked. Find the desk_save tool with tool_search_tool, then call desk_save to save this note: The spare key is with Jo at number 12."); await w.keyboard.press("Enter"); await wait(8000);
+await follow(420000);
+log("tools started", sh("grep -h -i 'Tool started' /tmp/trial/user/logs/*/agenthost.log | tail -5 | cut -c1-200"));
+log("pull", sh("tail -c 200 /tmp/trial/pull.log; ollama list; free -g | head -2; nproc"));
