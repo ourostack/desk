@@ -258,6 +258,9 @@ function tidyTrailer(message) {
   return trimmed.split("\n").at(-1).trim() === TIDY_TRAILER ? trimmed : `${trimmed}\n\n${TIDY_TRAILER}`
 }
 
+// The `commit` part of an answer when nothing was committed; `desk_save` leads the whole answer with its next step.
+const failedCommit = (reason, route) => ({ status: "failed", reason, route_around: route })
+
 // A commit that did not finish is never "nothing_to_commit": that word means there was nothing to save. `commit_unknown` is a commit that was cut off and may have landed.
 // No capture is recorded for this one: committing it later would undo the other commit, so only a save that takes their change in can finish it.
 // `found` is the files another commit changed between `base` and `now`, `moves` every staged change as `stagedChanges` lists it, `staged` maps a file to the entry Desk read for it (`""` for a deletion), `listing` is every path the call covers, `sure` is false when another commit landed before Desk had read what was changed here, so `staged` can hold that commit's changes, `mine` says whether a file may have held a change of the caller's when the call began, `had` is the files that did, `removing` those the caller had deleted, `untracking` those the caller had taken out of Git and kept on disk, and `kept` says whether a file on disk is still the one the caller had.
@@ -310,7 +313,8 @@ function overtaken({ root, theirs: found, base, now, moves, staged, listing, sur
   const passed = mergeable.filter((file) => supplied.has(file))
   const hashes = passed.filter(onDisk).map((file) => `${file} ${createHash("sha256").update(readFileSync(path.join(root, file))).digest("hex")}`)
   if (mergeable.length > 0) steps.push({ step: ["To save yours as well, put their change into your version.",
-    ...(passed.length > 0 ? [`For ${passed.join(", ")}, put the result in that entry's \`content\`, and leave out \`expected_mtime\`.${hashes.length > 0 ? ` Pass \`expected_hash\` as the file stands now: ${hashes.join(", ")}.` : ""}`] : []),
+    ...(passed.length > 0 ? [`For ${passed.join(", ")}, put the result in that entry's \`content\`, and leave out \`expected_mtime\`.`] : []),
+    ...(hashes.length > 0 ? [`Pass \`expected_hash\` as the file stands now: ${hashes.join(", ")}.`] : []),
     ...(passed.length < mergeable.length ? ["Write it to the file on disk, or to its new path if you moved it, and leave out any `expected_hash` or `expected_mtime` you passed before. If you deleted the file, it's still gone from disk and you want that, change nothing."] : []),
     "Then make the same desk_save call again."].join(" ") })
   const both = [...new Set([...mergeable, ...moves.filter((change) => change.paths.some((file) => mergeable.includes(file))).flatMap((change) => change.paths)])]
@@ -324,15 +328,12 @@ function overtaken({ root, theirs: found, base, now, moves, staged, listing, sur
   // A commit that landed while these steps were being worked out can have replaced more of the caller's text.
   const later = rereads > 0 ? headOf(root, spawnGit) : now
   if (later !== null && later !== now) return overtaken({ root, theirs: found, base, now: later, moves, staged, listing, sure, mine, had, removing, untracking, kept, supplied, spawnGit, rereads: rereads - 1 })
-  return {
-    status: "failed", reason: `another commit changed ${theirs.join(", ")} while Desk was saving, so nothing was committed${clash}`,
-    route_around: {
-      overtaken: theirs,
-      summary: "Another commit changed these files while Desk was saving. Take that change in and save again, or keep the other version.",
-      steps,
-      committed_locally_when: { argv: ["git", "-C", root, "diff", "--quiet", "HEAD", "--", ...specs], expect: "exits 0 once HEAD holds these files as they are here" },
-    },
-  }
+  return failedCommit(`another commit changed ${theirs.join(", ")} while Desk was saving, so nothing was committed${clash}`, {
+    overtaken: theirs,
+    summary: "Another commit changed these files while Desk was saving. Take that change in and save again, or keep the other version.",
+    steps,
+    committed_locally_when: { argv: ["git", "-C", root, "diff", "--quiet", "HEAD", "--", ...specs], expect: "exits 0 once HEAD holds these files as they are here" },
+  })
 }
 
 // The files the caller had changed as the call began (`had`), those of them they had deleted (`removing`), and those they had taken out of Git and kept on disk (`untracking`), by path from `root`. `waiting` and `staged` are what Desk first read as unstaged and staged, and `begun` is HEAD after that. `kept` says whether a file on disk is still the one that was there then. The disk is looked at before HEAD, so a deletion that lands later isn't taken for the caller's.
@@ -824,7 +825,7 @@ function unclassified(deskRoot, paths, message, unsaved) {
 // A stage or read failure: nothing was committed, and the route finishes the commit by hand (#623).
 function notCommitted(deskRoot, paths, message, reason) {
   const rels = paths.map((p) => path.relative(deskRoot, path.resolve(deskRoot, p)).split(path.sep).join("/"))
-  return { status: "failed", reason, route_around: commitRoute({ root: deskRoot, paths: rels, message, readback: "absent", reason }) }
+  return failedCommit(reason, commitRoute({ root: deskRoot, paths: rels, message, readback: "absent", reason }))
 }
 
 // Said in the answer so no agent pushes by hand or reads `desk_pushed: false` as a failure.
