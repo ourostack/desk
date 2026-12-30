@@ -2817,7 +2817,8 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
           if (!target || target.tracking !== upstream.tracking || target.target === seen) return false
           seen = target.target
           const left = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: seen, patchIds, patient: true })
-          return left.ok && left.commits.length === 0
+          // A Crew desk keeps old squash-merged saves in this list for good, so ask only about the ones being replayed.
+          return left.ok && !left.commits.some(id => commits.includes(id))
         }
         built = replay({
           git, spawnGit, paths, onto, commits: batch, prefix, unread, landed,
