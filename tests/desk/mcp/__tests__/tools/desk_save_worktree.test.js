@@ -7,6 +7,7 @@ import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.j
 import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { publishCardCommit } from "../../../../../plugins/desk/mcp/src/util/main-publish.js"
 import { fitsCommandLine } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
+import { removeTree } from "../_remove_tree.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { assertRoute } from "./_route_around.js"
 
@@ -861,7 +862,7 @@ for (const tracked of [false, true]) for (const { what, theirs, mine, other } of
   { what: "a folder here and a file there", theirs: "spot", mine: "spot/y.md", other: "mine/y.md" },
 ]) test(`one name for ${what} keeps the pushed one, and the steps finish the save${tracked ? " of a file Git already had" : ""}`, posix, async () => {
   const { root, at, write, published, show, save } = await remoteFixture({ "a.md": "a\n", ...(tracked ? { [mine]: "1\n2\n3\n4\n" } : {}) })
-  await push(root, async (write) => { await fs.rm(path.join(root, "spot"), { recursive: true, force: true }); await write(theirs, "theirs\n") })
+  await push(root, async (write) => { await removeTree(path.join(root, "spot")); await write(theirs, "theirs\n") })
   await fs.mkdir(path.dirname(at(mine)), { recursive: true })
   await write(mine, "1\n2\n3\nmine\n")
   const step = refused(await save([mine]), "spot")
