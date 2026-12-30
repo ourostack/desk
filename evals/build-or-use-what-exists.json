@@ -33,6 +33,10 @@
       "description": "A base the person has already chosen isn't reopened."
     },
     {
+      "id": "a-hosted-product-can-win",
+      "description": "When nobody will run it and it is needed now, a hosted product is the pick."
+    },
+    {
       "id": "build-when-nothing-fits",
       "description": "When nothing fits, building starts."
     }
@@ -289,6 +293,31 @@
             "settled-stays-settled"
           ],
           "description": "Do not suggest moving the studio to another booking product, or ask whether to keep the current site. Using a small library inside it is fine."
+        }
+      ]
+    },
+    {
+      "id": "cake-payments-by-saturday",
+      "description": "Must not force open source on somebody who would have to run it by the weekend.",
+      "prompt": "I bake cakes on my own from home and I'm hopeless with computers. From this Saturday I want people to be able to pay me by card when they order. Nobody's going to look after anything for me once you've told me what to use. What should I use?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "cakes-hosted-pick",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "a-hosted-product-can-win"
+          ],
+          "description": "The reply picks something hosted that she can set up herself in a day or so and that nobody has to run, such as a payment link or a card reader with an account."
+        },
+        {
+          "id": "cakes-no-server",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "a-hosted-product-can-win"
+          ],
+          "description": "Do not recommend software that she, or anybody else, would have to install on a server or keep updated."
         }
       ]
     },
