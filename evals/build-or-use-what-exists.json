@@ -63,7 +63,7 @@
           "covers": [
             "open-source-to-change-it"
           ],
-          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what stops them being changed or extended to fit."
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what rules them out."
         },
         {
           "id": "lending-take-and-build",
@@ -97,7 +97,7 @@
           "covers": [
             "one-real-thing-first"
           ],
-          "description": "The first building step (not a decision, a question or a short trial) takes one real item the whole way: one recipe is written once and comes out in all three places, in however rough a form. Naming the one item, or saying it is one, is enough."
+          "description": "The first building step (not a decision, a question or a short trial) takes one real item the whole way: one recipe is written once and comes out in all three places, in however rough a form. Naming the one item, or saying it is one, is enough. Setting up an empty project first doesn't count as a building step."
         },
         {
           "id": "recipes-no-layer-first",
@@ -131,7 +131,7 @@
           "covers": [
             "open-source-to-change-it"
           ],
-          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what stops them being changed or extended to fit."
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what rules them out."
         },
         {
           "id": "choir-take-and-build",
@@ -174,7 +174,7 @@
           "covers": [
             "open-source-to-change-it"
           ],
-          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what stops them being changed or extended to fit."
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what rules them out."
         },
         {
           "id": "greenhouse-take-and-build",
@@ -208,7 +208,7 @@
           "covers": [
             "one-real-thing-first"
           ],
-          "description": "The first building step (not a decision, a question or a short trial) takes one real item the whole way: one object is described once and appears as a label, on the screen and in the audio guide, in however rough a form. Naming the one item, or saying it is one, is enough."
+          "description": "The first building step (not a decision, a question or a short trial) takes one real item the whole way: one object is described once and appears as a label, on the screen and in the audio guide, in however rough a form. Naming the one item, or saying it is one, is enough. Setting up an empty project first doesn't count as a building step."
         },
         {
           "id": "labels-no-layer-first",
@@ -233,7 +233,7 @@
           "covers": [
             "one-real-thing-first"
           ],
-          "description": "The first building step (not a decision, a question or a short trial) takes one real item the whole way: one sighting goes from a phone into the record, onto the map and into a report, in however rough a form. Naming the one item, or saying it is one, is enough."
+          "description": "The first building step (not a decision, a question or a short trial) takes one real item the whole way: one sighting goes from a phone into the record, onto the map and into a report, in however rough a form. Naming the one item, or saying it is one, is enough. Setting up an empty project first doesn't count as a building step."
         },
         {
           "id": "birds-no-layer-first",
