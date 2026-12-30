@@ -1043,6 +1043,22 @@ test("a save during a merge says how to finish the merge, and keeps the resoluti
   assert.equal(show("a.md"), "theirs\nmine\nmore")
 })
 
+test("a save goes through once the branch has merged what was pushed after its own published save", async () => {
+  const { root, worktree, write, show, save } = await remoteFixture({ "a.md": "a\n" })
+  await write("lane.md", "lane\n")
+  git(worktree, ["add", "lane.md"])
+  git(worktree, ["commit", "-qm", "Lane"])
+  await write("a.md", "mine\n")
+  assert.equal((await save(["a.md"])).status, "committed")
+  git(root, ["pull", "-q", "origin", "main"])
+  await push(root, (theirs) => theirs("a.md", "theirs\n"))
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["merge", "-q", "-X", "theirs", "-m", "Merge", "origin/main"])
+  await write("a.md", "theirs\nmine\n")
+  assert.equal((await save(["a.md"])).status, "committed")
+  assert.equal(show("a.md"), "theirs\nmine")
+})
+
 test("the steps for a name that became a folder keep the other files of the save in it", async () => {
   const { root, write, save } = await remoteFixture({ "b.md": "b\n" })
   await push(root, async (theirs) => { await fs.mkdir(path.join(root, "spot")); await theirs("spot/x.md", "theirs\n") })
