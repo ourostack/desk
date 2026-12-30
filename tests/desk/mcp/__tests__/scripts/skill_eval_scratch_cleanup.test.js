@@ -253,7 +253,9 @@ const openAndFinish = (checkout, temp) => spawnSync(process.execPath, ["-e", `re
 test("a start clears dead isolated and ordinary scratch and leaves the rest", { skip: process.platform === "win32", timeout: 120000 }, () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-kinds-"))
   try {
+    const checkout = path.join(base, "checkout")
     const temp = path.join(base, "temp")
+    fs.mkdirSync(checkout)
     fs.mkdirSync(temp)
     deadScratch(temp, "isolated", true)
     deadScratch(temp, "ordinary", false)
@@ -263,7 +265,7 @@ test("a start clears dead isolated and ordinary scratch and leaves the rest", { 
     markScratch(live, true)
     for (const name of ["skill-eval-unmarked", "skill-eval-used.removing", "other.removing"]) fs.mkdirSync(path.join(temp, name))
     fs.writeFileSync(path.join(temp, "skill-eval-used.removing", "file.txt"), "x")
-    const run = openAndFinish(base, temp)
+    const run = openAndFinish(checkout, temp)
     assert.equal(run.status, 0, run.stderr)
     assert.deepEqual(fs.readdirSync(temp).sort(), ["other.removing", "skill-eval-live", "skill-eval-unmarked", "skill-eval-used.removing"])
   } finally {
@@ -299,14 +301,16 @@ test("a removal killed after any one deletion is finished by the next run", { sk
       require(${JSON.stringify(scratchPath)}).removeAbandoned(temp, { stop: async () => {}, removeIsolated: removeShared })
     }
   `
+  const checkout = path.join(base, "checkout")
   try {
+    fs.mkdirSync(checkout)
     for (const mode of ["own", "ordinary", "isolated"]) {
       let killed = 0
       for (let last = 1; ; last += 1) {
         const temp = path.join(base, `${mode}-${last}`)
         fs.mkdirSync(temp)
         if (mode !== "own") deadScratch(temp, mode, mode === "isolated")
-        const run = spawnSync(process.execPath, ["-e", program, mode, String(last), temp, base], { encoding: "utf8", env: { ...process.env, TMPDIR: temp } })
+        const run = spawnSync(process.execPath, ["-e", program, mode, String(last), temp, checkout], { encoding: "utf8", env: { ...process.env, TMPDIR: temp } })
         if (run.signal === null) {
           assert.equal(run.status, 0, run.stderr)
           assert.deepEqual(fs.readdirSync(temp), [], `${mode}: a removal that isn't stopped leaves nothing`)
@@ -314,7 +318,7 @@ test("a removal killed after any one deletion is finished by the next run", { sk
         }
         assert.equal(run.signal, "SIGKILL")
         killed += 1
-        const next = openAndFinish(base, temp)
+        const next = openAndFinish(checkout, temp)
         assert.equal(next.status, 0, next.stderr)
         assert.deepEqual(fs.readdirSync(temp), [], `${mode}: stopped after deletion ${last}`)
       }
