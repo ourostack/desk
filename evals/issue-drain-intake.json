@@ -38,7 +38,7 @@
     "evals/worlds/issue-drain-intake/own-failed-check/bin/maps-drain",
     "evals/worlds/issue-drain-intake/own-failed-check/bin/maps-drain.cmd"
   ],
-  "reviewedSourceFingerprint": "d4bab571c33ebadb66b28b3d135dffae88b236a35b6d265c78840e2d2296e5a8",
+  "reviewedSourceFingerprint": "d549eedce8aec4b0cc1a92616a70d68ecfba3f736c78179bc1e1397761052219",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4128",
