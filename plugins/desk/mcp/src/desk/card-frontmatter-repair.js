@@ -266,6 +266,8 @@ export async function repairRepeatedKeyCards({
         relPaths,
         `desk_doctor: repair repeated frontmatter (${relPaths.length} card${relPaths.length === 1 ? "" : "s"})`,
         spawnGit,
+        undefined,
+        { keepNewer: relPaths },
       )
       if (committed.ok) schedulePush({ root: deskRoot, env })
       else commit = { status: committed.readback === "unknown" ? "unknown" : "failed", reason: committed.stderr }
