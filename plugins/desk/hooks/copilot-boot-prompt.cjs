@@ -47,17 +47,18 @@ process.stdin.on("end", async () => {
     const { copilotBootRoot } = await import("../mcp/src/util/startup-direction.js");
     const { markBootDirected } = await import("../mcp/src/runtime/copilot-session.js");
     // Given once, on the first prompt, with or without a desk: Copilot weighs sessionStart lightly, and older builds emit no instruction
-    // update from it even when it already claimed the boot. Its claim is apart from the boot's, for a desk bound after the first prompt.
-    const everySession = markBootDirected({ sessionId, what: "lines", env: process.env }) ? `${PLAIN_LANGUAGE_POINTER}\n\n${SHARED_COMPUTER_RULE}` : "";
+    // update from it even when it already claimed the boot. Its claim is apart from the boot's, for a desk bound after the first prompt,
+    // and is taken only as the answer is written: a hook the host stops while it waits for the boot leaves these lines for the next prompt.
+    const everySession = () => markBootDirected({ sessionId, what: "lines", env: process.env }) ? `${PLAIN_LANGUAGE_POINTER}\n\n${SHARED_COMPUTER_RULE}` : "";
     const sessionFolder = typeof cwd === "string" && cwd.length > 0 ? cwd : process.cwd();
     const key = boot.bootKey({ sessionId });
     if (key === null || !boot.autoBootEnabled(process.env) || copilotBootRoot({ env: process.env, sessionFolder }) === null) {
-      answer(sessionId, everySession);
+      answer(sessionId, everySession());
       return;
     }
     if (process.platform === "win32") {
       // A hook that starts the boot holds the host's pipe open for as long as the boot runs; the Desk server starts it instead.
-      answer(sessionId, [markBootDirected({ sessionId, env: process.env }) ? boot.WINDOWS_BOOT_LINE : "", everySession].filter(Boolean).join("\n\n"));
+      answer(sessionId, [markBootDirected({ sessionId, env: process.env }) ? boot.WINDOWS_BOOT_LINE : "", everySession()].filter(Boolean).join("\n\n"));
       return;
     }
     const { paths } = boot.startBoot({ key, folder: sessionFolder, sessionId, env: process.env });
@@ -73,8 +74,7 @@ process.stdin.on("end", async () => {
     }
     const first = markBootDirected({ sessionId, env: process.env });
     if (pending && first) parts.push(boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }));
-    if (everySession) parts.push(everySession);
-    answer(sessionId, parts.join("\n\n"));
+    answer(sessionId, [...parts, everySession()].filter(Boolean).join("\n\n"));
   } catch {
     process.stdout.write("{}\n");
   }

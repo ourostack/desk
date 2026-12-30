@@ -464,6 +464,29 @@ test("a desk bound after a Copilot session's first prompt still gets the boot's 
   assert.equal(prompt({ DESK: desk }), "")
 })
 
+test("a first Copilot prompt that is stopped or fails while it waits for the boot leaves what every session is told for the next one", { skip: process.platform === "win32" ? "a Windows hook doesn't wait for the boot" : false }, async () => {
+  for (const how of ["stop", "fail"]) {
+    const { desk, env } = deskFixture(`copilot-cut-off-${how}`)
+    const sessionId = `cut-off-${how}`
+    const input = JSON.stringify({ sessionId, cwd: desk, prompt: "hi" })
+    const hook = path.join(plugin, "hooks", "copilot-boot-prompt.cjs")
+    // Ends the hook as it takes the boot's text: after the wait, and before the answer.
+    await bootAhead({ env, key: bootKey({ sessionId }), folder: desk, sessionId })
+    const cut = path.join(path.dirname(desk), "cut.cjs")
+    writeFileSync(cut, `const trimEnd = String.prototype.trimEnd;
+String.prototype.trimEnd = function () {
+  if (this.startsWith("Desk boot: ")) ${how === "stop" ? 'process.kill(process.pid, "SIGKILL")' : 'throw new Error("cut off")'};
+  return trimEnd.call(this);
+};
+`)
+    const first = spawnSync(process.execPath, ["--require", cut, hook], { input, env, encoding: "utf8", timeout: 60_000 })
+    assert.equal(first.stdout, how === "stop" ? "" : "{}\n", first.stderr)
+    const next = () => JSON.parse(spawnSync(process.execPath, [hook], { input, env, encoding: "utf8", timeout: 60_000 }).stdout).additionalContext ?? ""
+    assert.ok(next().includes(SHARED_COMPUTER_RULE), how)
+    assert.ok(!next().includes(SHARED_COMPUTER_RULE), how)
+  }
+})
+
 test("a subagent's first prompt gets one short child line and no boot, and the main session start points at Plain Language", () => {
   const { desk, env } = deskFixture("copilot-child")
   const run = (script, input) => {
