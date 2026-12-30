@@ -818,7 +818,7 @@ function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
   const git = (...args) => spawnGit("git", ["-C", deskRoot, ...args], { env: readOnlyEnv(), windowsHide: true, encoding: "utf8", timeout: 10_000, maxBuffer: GIT_MAX_OUTPUT })
   const now = read.against === undefined ? base : headOf(deskRoot, spawnGit)
   const theirs = now === base || now === null ? null : replacedHere({ git, root: deskRoot, base, now, listing: rels, spawnGit })
-  const replaced = replacedNote([...theirs ?? []].filter((file) => !tidied.has(file) && (changes.length === 0 || mine(file))))
+  const replaced = replacedNote([...theirs ?? []].filter((file) => mine(file) && (changes.length === 0 || !tidied.has(file))))
   if (changes.length === 0) return { status: "nothing_to_commit", replaced }
   const own = rels.filter((rel) => tidied.has(rel))
   // As first read: read again now, the index can already hold another session's version.
