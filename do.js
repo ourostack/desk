@@ -1,8 +1,11 @@
-await w.keyboard.press("Escape"); await w.keyboard.press("Escape");
-await command("Chat: New Chat Editor"); await wait(4000);
-log("box", flat((await w.locator(".interactive-session:visible").allInnerTexts()).join(" || ")));
-await shot("new");
-const box = w.locator(".interactive-input-part .monaco-editor:visible").first(); await box.click(); await w.keyboard.type("Say hello in three words."); await shot("typed"); await w.keyboard.press("Enter");
-for (let i = 0; i < 24; i++) { await wait(10000); const t = flat((await w.locator(".interactive-response").allInnerTexts()).join(" || ")); if (i % 3 === 0) log("so far", t.slice(-200)); if (t && !/\d+s$|Working|Considering|Reasoning|longer than/.test(t)) { log("answered", t); break; } if (await w.locator(".monaco-dialog-box:visible").count()) { await around("dialog"); break; } }
-log("sign-in opened", fs.existsSync(T + "url"));
-log("ollama", sh("tail -8 /tmp/ollama.log | cut -c1-300"));
+for (let i = 0; i < 40; i++) { const t = flat((await w.locator(".interactive-response").allInnerTexts()).join(" || ")); if (t && !/Working|Considering|Reasoning|Evaluating|longer than/.test(t)) { log("answered", t); break; } await wait(8000); }
+await shot("hello");
+await command("MCP: Add Server"); await pick(/HTTP/); await wait(1500);
+await w.keyboard.type("https://my.ouro.bot/mcp"); await w.keyboard.press("Enter"); await wait(1500);
+await w.keyboard.press("Control+A"); await w.keyboard.type("desk"); await w.keyboard.press("Enter"); await wait(1500);
+await pick(/^Global/); await wait(1500); await pick(/Copilot Global/); await wait(15000); await around("added"); await shot("added");
+log("opened by itself after adding", fs.existsSync(T + "url"));
+await command("Chat: New Chat Editor"); await wait(20000); await around("new chat"); await shot("new-chat");
+log("new chat", flat((await w.locator(".interactive-session:visible").first().innerText())));
+log("opened by itself in a new chat", fs.existsSync(T + "url"));
+log("mcp logs", sh("grep -rhi -E 'mcp|auth' /tmp/trial/user/logs/*/agenthost.log /tmp/trial/user/logs/*/window1/agentHostMcp* | tail -15 | cut -c1-400 || true"));
