@@ -661,7 +661,7 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
     await refuse(null, null)
     return failed({ ok: false, stderr: "git could not read the index", readback: "absent" })
   }
-  if (mergedCard) stageMergedCard({ root, deskRoot, ...mergedCard, spawnGit })
+  if (mergedCard) stageMergedCard({ root, deskRoot, move, ...mergedCard, spawnGit })
   stageWrites({ root, written: mergedCard ? written.filter(({ file }) => file !== mergedCard.destFile) : written, spawnGit })
   // Commits what the index holds at those paths, through a private index: `git commit -- <paths>` leaves out a file a sparse checkout leaves out
   // (a hosted desk leaves media out), so a moved screenshot would be committed as deleted and never added at its new path.
@@ -710,7 +710,7 @@ async function movePath({ tool, deskRoot, root, from, to, allowDirty, move, spaw
   } catch (error) {
     // What `allow_dirty` staged for a move that didn't happen is nobody's to commit.
     if (allowDirty && isGitRepository(root, spawnGit) && lstatSync(from, { throwIfNoEntry: false }) && !restoreIndex({ root, move, saved: move.before, paths: [move.git.from], spawnGit })) {
-      error.message += `. Git still holds what Desk staged in ${shownRelPath(deskRoot, from)}: look at \`git diff --cached\` before you commit`
+      error.message = `${error.message.replace(/\.$/u, "")}. Git still holds what Desk staged in ${shownRelPath(deskRoot, from)}: look at \`git diff --cached\` before you commit`
     }
     throw error
   }
@@ -760,15 +760,15 @@ function interruptedMerge(deskRoot, folder, cause) {
 }
 
 // Reverse the folder move only if the second rename did not happen and neither location changed.
-function renameMergedCard({ root, deskRoot, srcDir, destDir, destFile, spawnGit }) {
-  const from = relPath(root, srcDir), to = relPath(root, destDir)
+function renameMergedCard({ root, deskRoot, move, srcDir, destDir, destFile, spawnGit }) {
+  const { from, to } = move.git
   const before = indexEntries(root, [from, to], spawnGit)
   const stat = file => lstatSync(file, { bigint: true, throwIfNoEntry: false })
   const folder = stat(destDir)
   const card = before?.find(entry => entry.path === `${to}/task.md`)
   if (!card || card.stage !== "0" || !["100644", "100755"].includes(card.mode)) throw interruptedMerge(deskRoot, destDir)
   try {
-    gitMove(root, `${to}/task.md`, relPath(root, destFile), spawnGit)
+    gitMove(root, `${to}/task.md`, relIn(root, move, destFile), spawnGit)
     return card
   } catch (error) {
     const current = stat(destDir)
@@ -786,8 +786,8 @@ function renameMergedCard({ root, deskRoot, srcDir, destDir, destFile, spawnGit 
 
 // Stage the bytes we patched, not whatever a later writer left on disk. This also protects a
 // merge-only retry, which has no capture from the call that originally staged its note.
-function stageMergedCard({ root, deskRoot, destFile, card, text, spawnGit }) {
-  const file = relPath(root, destFile)
+function stageMergedCard({ root, deskRoot, move, destFile, card, text, spawnGit }) {
+  const file = relIn(root, move, destFile)
   const stop = () => interruptedMerge(deskRoot, path.dirname(destFile))
   // --cacheinfo always takes a repository-relative name, even from a member's subfolder.
   const prefix = git(spawnGit, root, ["rev-parse", "--show-prefix"])
@@ -829,16 +829,17 @@ function checkRestorePath(root, deskRoot, file, source) {
 // Git treats an existing destination as a parent directory. Only an unarchive can share it, and only by
 // moving the archive's tracked leaves. Never add the live folder, even when allow_dirty is set.
 function planUnarchive({ root, deskRoot, from, to, exists, spawnGit }) {
-  const source = relPath(root, from)
-  const target = relPath(root, to)
   // The index alone misses a staged deletion; the filesystem also misses sparse and staged-only entries.
-  const paths = [target, source]
-  const result = spawnGit("git", ["-C", root, "ls-files", "-z", "--with-tree=HEAD", "--", ...paths.map((file) => `:(literal)${file}`)],
+  const paths = [relPath(root, to), relPath(root, from)]
+  const result = spawnGit("git", ["-C", root, "ls-files", "-z", "--with-tree=HEAD", "--", ...paths.map(anySpelling)],
     { windowsHide: true, encoding: "utf8", timeout: 10000 })
   if (result.status !== 0) throw gitStepFailed("ls-files", "checking the archive and live folder", result.stderr)
-  const files = result.stdout.split("\0").filter(Boolean)
-  const held = files.find((file) => !file.startsWith(`${source}/`) || file.startsWith(`${target}/`))
+  const listed = result.stdout.split("\0").filter(Boolean)
+  // A live folder that Git spells differently is still the folder the archive would go back to.
+  const [target, source] = paths.map((rel) => gitSpelling(root, rel, listed.map((file) => ({ path: file }))))
+  const held = listed.find((file) => file.startsWith(`${target}/`))
   if (held) blockedRestore(deskRoot, path.join(root, held))
+  const files = listed.filter((file) => file.startsWith(`${source}/`))
   if (!files.includes(`${source}/task.md`) || stagedChanges(root, [`:(literal)${source}`], spawnGit)?.length !== 0) {
     throw Object.assign(new Error("task_update: Finish saving the archive before reopening it: the archived card must be tracked with no pending staged changes"), { code: "task_update_move_archive_not_saved" })
   }
@@ -1319,7 +1320,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   const cleanup = intoTask === undefined ? moveReminders({ deskRoot, move, env }) : {}
   let mergedCard
   if (intoTask !== undefined) {
-    if (gitMerge) mergedCard = renameMergedCard({ root: effectiveRoot, deskRoot, srcDir, destDir, destFile, spawnGit })
+    if (gitMerge) mergedCard = renameMergedCard({ root: effectiveRoot, deskRoot, move, srcDir, destDir, destFile, spawnGit })
     else await fs.rename(path.join(destDir, "task.md"), destFile)
     move.moves.push([path.join(destDir, "task.md"), destFile].map((file) => relIn(effectiveRoot, move, file)))
   }

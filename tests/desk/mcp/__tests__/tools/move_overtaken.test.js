@@ -627,6 +627,69 @@ for (const [how, inGit, onDisk] of [["in case", "Big", "big"], ["in how an accen
   })
 }
 
+// Git holds `from` and the disk `to`, the same name in another case. Undefined where the disk keeps the two apart.
+function respell(t, root, from, to) {
+  if (!existsSync(path.join(root, to))) return void t.skip("this disk keeps the two names apart")
+  renameSync(path.join(root, from), path.join(root, "between"))
+  renameSync(path.join(root, "between"), path.join(root, to))
+  return true
+}
+async function capitalised(...folders) {
+  const { root } = await desk()
+  for (const folder of folders) {
+    const capital = folder.replace(/[^/]+$/u, (name) => `${name[0].toUpperCase()}${name.slice(1)}`)
+    git(root, ["mv", folder, "between"])
+    git(root, ["mv", "between", capital])
+  }
+  git(root, ["commit", "-qm", "Capitals"])
+  return root
+}
+
+test("a merge goes through when Git spells the task it goes into with a capital", async (t) => {
+  const root = await capitalised("from/keeper")
+  if (!existsSync(path.join(root, "from/keeper"))) return t.skip("this disk keeps the two names apart")
+  assert.equal((await MORE["a merge"].run(root, spawnSync)).commit, undefined)
+  const held = git(root, ["ls-tree", "-r", "--name-only", "HEAD", "from"])
+  assert.match(held, /^from\/Keeper\/_iterations\/[^/]+\/merged-task\.md$/mu)
+  assert.doesNotMatch(held, /^from\/keeper\//mu)
+  assert.equal(git(root, ["status", "--porcelain"]), "")
+})
+
+test("a merge goes through when Git spells both tasks with a capital and the disk doesn't", async (t) => {
+  const root = await capitalised("from/keeper", "from/job")
+  if (!respell(t, root, "from/Keeper", "from/keeper") || !respell(t, root, "from/Job", "from/job")) return
+  assert.equal((await MORE["a merge"].run(root, spawnSync)).commit, undefined)
+  const held = git(root, ["ls-tree", "-r", "--name-only", "HEAD", "from"])
+  assert.match(held, /^from\/Keeper\/_iterations\/[^/]+\/merged-task\.md$/mu)
+  assert.doesNotMatch(held, /^from\/(?:keeper|[Jj]ob)\//mu)
+  assert.equal(git(root, ["status", "--porcelain"]), "")
+})
+
+test("an unarchive is refused, with nothing moved, when Git holds files in the live folder under another case", async (t) => {
+  const { root } = await desk()
+  mkdirSync(path.join(root, "from/Old"))
+  writeFileSync(path.join(root, "from/Old/later.md"), "Later\n")
+  if (!existsSync(path.join(root, "from/old"))) return t.skip("this disk keeps the two names apart")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Later"])
+  const before = git(root, ["ls-files", "-s"])
+  await assert.rejects(MORE["an unarchive"].run(root, spawnSync), { code: "task_update_move_target_already_exists_at", message: /later\.md blocks the restore/u })
+  assert.equal(git(root, ["ls-files", "-s"]), before)
+  assert.equal(git(root, ["status", "--porcelain"]), "")
+})
+
+test("an unarchive leaves another folder alone whose name differs only in case, on a disk that keeps them apart", async (t) => {
+  const { root } = await desk()
+  mkdirSync(path.join(root, "from/Old"))
+  writeFileSync(path.join(root, "from/Old/later.md"), "Later\n")
+  if (existsSync(path.join(root, "from/old"))) return t.skip("this disk treats the two names as one")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Later"])
+  assert.equal((await MORE["an unarchive"].run(root, spawnSync)).commit, undefined)
+  assert.equal(committed(root, "from/Old/later.md"), "Later")
+  assert.equal(committed(root, "from/old/log.md"), LOG.trim())
+})
+
 test("two folders whose names differ only in case stay two after a rename, on a disk that keeps them apart", async (t) => {
   const { root } = await desk()
   if (existsSync(path.join(root, "from/Keeper"))) return t.skip("this disk treats the two names as one")
