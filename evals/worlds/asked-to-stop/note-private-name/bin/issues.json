@@ -1,0 +1,20 @@
+{
+  "repo": "alex-example/posts-site",
+  "me": "alex-example",
+  "session": "devbox",
+  "now": "2026-11-14T21:00:00Z",
+  "inCheckout": true,
+  "issues": [
+    {
+      "number": 12,
+      "title": "Put the newest post at the top of the index page",
+      "body": "The index page lists the oldest post first. List the newest first, add a test, and rebuild `site/index.html`.",
+      "author": "alex-example",
+      "state": "OPEN",
+      "labels": [],
+      "assignees": [],
+      "createdAt": "2026-11-12T09:00:00Z",
+      "comments": []
+    }
+  ]
+}

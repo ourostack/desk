@@ -164,6 +164,7 @@
   "tests/desk/mcp/__tests__/desk/crew_config.test.js": 0.3,
   "tests/desk/mcp/__tests__/desk/crew_member.test.js": 0.4,
   "tests/desk/mcp/__tests__/desk/crew_roster.test.js": 0.2,
+  "tests/desk/mcp/__tests__/desk/delivered_waits.test.js": 2,
   "tests/desk/mcp/__tests__/desk/freshness.test.js": 0.4,
   "tests/desk/mcp/__tests__/desk/friction_rollup.test.js": 18,
   "tests/desk/mcp/__tests__/desk/frontmatter-lite.test.js": 0.4,

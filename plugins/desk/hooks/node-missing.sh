@@ -73,6 +73,10 @@ if [ -n "$desk_node" ]; then
 fi
 # The rule in lib/shared-computer.cjs, word for word, because only Node could read it from there; a test compares them.
 desk_text="$desk_text Other agents may be working on this computer. To stop something you started, use its task ID, shell ID or exact process ID. Without one, check a process's folder and start time first, and if you can't tell whose it is, leave it running and say so. Ending processes by name or pattern (\`pkill\`, \`killall\`, \`taskkill /IM\`) stops theirs too, and on a Mac an option after \`pkill\`'s pattern counts as another pattern."
+# Before a tool call (pre-tool-failed.sh) the session needs less: it has already heard the rest, and this repeats on every checked call.
+if [ -n "$desk_lead" ]; then
+  desk_text="${desk_lead}there is no \`node\` on this session's PATH. To fix this, ${desk_install:-restart the app that started this session}, then start a new session."
+fi
 if [ "$desk_host" = claude ]; then
   printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$desk_text"
 else
