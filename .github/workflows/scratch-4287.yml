@@ -1,0 +1,22 @@
+name: Scratch 4287
+on:
+  push:
+    branches: ["scratch/desk-4287-fuzz-r78476"]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+        working-directory: plugins/desk/mcp
+      - working-directory: plugins/desk/mcp
+        run: |
+          T=../../../tests/desk/mcp/__tests__
+          node --import $T/_isolated_env.mjs --test --test-reporter=spec $T/crew/*.test.js $T/runtime/desk_health.test.js $T/runtime/last_start.test.js $T/runtime/front_door.test.js $T/runtime/admission_conditions.test.js $T/runtime/sync_deliver_interrupted.test.js $T/runtime/state_branch.test.js $T/runtime/boot_round9.test.js $T/runtime/admission_upgrade.test.js $T/runtime/local_recovery.test.js $T/runtime/status_process_latency.test.js $T/runtime/desk_session.test.js $T/runtime/admission_worker.test.js $T/runtime/index_admission.test.js $T/runtime/late_workspace_protocol.test.js $T/hosted.test.js $T/factory/start_hook.test.js $T/runtime/ax_surfaces.test.js > out.txt 2>&1 && code=0 || code=$?
+          grep -E "^ℹ (tests|pass|fail)" out.txt || true; sed -n '/failing tests/,$p' out.txt | head -300; exit $code
