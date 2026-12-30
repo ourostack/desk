@@ -211,6 +211,9 @@ test("a synthetic handoff: the first worker's session start says what the second
   assert.match(formatBootText(first), /were written \(1\): [^\n]+\n- tools\/fit-seal: acme\/widgets#12 closed/u)
   assert.doesNotMatch(formatBootText(await boot({ taskQuery: "no-delivery" })), /were written/u)
   assert.match(formatBootText(await boot({ taskQuery: "fit-seal" })), /- tools\/fit-seal: acme\/widgets#12 closed/u)
+  write("fit-valve", `For #12.\n\n${wait}`, "2026-11-02", "", "desks/sam/tools")
+  assert.match(formatBootText(await boot({ taskQuery: "fit-valve" })), /were written \(1\): [^\n]+\n- desks\/sam\/tools\/fit-valve: acme\/widgets#12 closed/u, "a card in a person's desk is found by its whole path")
+  fs.rmSync(path.join(root, "desks/sam/tools/fit-valve"), { recursive: true })
 
   write("sam-seal", `For #12.\n\n${wait}`, "2026-11-02", "", "desks/sam/tools")
   const sams = formatBootText(await boot({ taskQuery: "sam-seal" }))
