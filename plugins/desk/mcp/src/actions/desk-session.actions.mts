@@ -19,12 +19,13 @@ export const deskDoctor = defineAction({
   consent: "write",
   label: "Desk doctor",
   description: "Check Desk's runtime, and repair or reindex it when asked.",
-  agent: "Use when Desk misbehaves or its runtime needs checking: report whether Desk MCP started in healthy runtime mode or its startup failure and remediation. `format: \"preview\"` returns only the local package/process snapshot. `repair` runs a named repair (`switch_state_branch` or `repair_card_frontmatter`). `reindex: true` re-reads the desk into search. `factory_consent` records the operator's factory contribution answer.",
+  agent: "Use when Desk misbehaves or its runtime needs checking: report whether Desk MCP started in healthy runtime mode or its startup failure and remediation. `format: \"preview\"` returns only the local package/process snapshot. `repair` runs a named repair (`switch_state_branch` or `repair_card_frontmatter`). `reindex: true` re-reads the desk into search. `factory_consent` records the operator's factory contribution answer. `hold_pushes: true` keeps this session's Desk saves on this machine, for when the person says to push, publish or send nothing.",
   input: {
     format: field.enum({ label: "Format", description: "preview returns only the local package/process snapshot.", values: ["full", "preview"], optional: true }),
     repair: field.enum({ label: "Repair", description: "A named repair to run: `switch_state_branch` switches back to the state branch when safe; `repair_card_frontmatter` safely deduplicates repeated frontmatter keys in your own task cards.", values: ["switch_state_branch", "repair_card_frontmatter"], optional: true }),
     reindex: field.boolean({ label: "Reindex", description: "Pass true to re-read the desk into this session's search engine and wait until exact-word search is current.", optional: true }),
     factoryConsent: field.enum({ label: "Factory consent", description: "The operator's answer to the factory contribution question; Desk resolves the store and, for yes, the GitHub account.", values: ["yes", "no"], optional: true, wire: "factory_consent" }),
+    holdPushes: field.boolean({ label: "Hold pushes", description: "true commits this session's Desk saves without pushing them; false ends that and pushes what waited, or says what it can't push.", optional: true, wire: "hold_pushes" }),
   },
   output: {},
 });

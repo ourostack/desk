@@ -67,7 +67,9 @@ const QUOTA_LOW = 200
 const QUOTA_SLOW_MS = 15 * 60_000
 
 /** What the app says when a wake's session is archived, has lost its workspace folder or no longer exists: waiting never fixes it, so the drain gets a successor. */
-const SESSION_GONE = /archived|workspace folder\b[^.]{0,20}\bmissing|no such (?:session|workspace)|(?:session|workspace)\b[^.]{0,40}(?:not found|does not exist|no longer exists)/iu
+// A whole word: Shepherd's hold "the plain list did not confirm the exact local, unarchived drain" names a live session (2026-12-30).
+const SESSION_GONE = /\barchived\b|workspace folder\b[^.]{0,20}\bmissing|no such (?:session|workspace)|(?:session|workspace)\b[^.]{0,40}(?:not found|does not exist|no longer exists)/iu
+const LIST_CHECK = /\bheld: issue-list-[a-z-]+:/u
 /**
  * What the app says when it will not resume a session it shut down, and loses the send (`history_preserved`; Shepherd calls the delivery unknown).
  * One refusal can pass, so the session counts as gone only after this many in a row, spanning at least this long, with no delivery between.
@@ -2133,7 +2135,10 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     return { ok: true, changed: true, reason: "recorded only the owner alert's delivery" }
   }
   const claimed = error && CLAIMED_BATCH.test(error)
-  const terminal = error && !claimed && (SESSION_GONE.test(error) || OVER_CAP.test(error))
+  // Shepherd's own list checks ("held: issue-list-archive: a live entry is also marked archived") say the app's session list
+  // couldn't be trusted, not that this drain is gone.
+  const listCheck = error && LIST_CHECK.test(error)
+  const terminal = error && !claimed && !listCheck && (SESSION_GONE.test(error) || OVER_CAP.test(error))
   const refused = terminal || (error && !claimed && UNRESUMABLE.test(error))
   let session
   if (state && (expected || refused || claimed)) {

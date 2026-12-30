@@ -19,6 +19,7 @@ import { osEnv } from "../_os_env.js"
 import { isolatedEnv, makeIsolatedHome } from "../launch/_mcp_handshake.js"
 import { openSession } from "../launch/_mcp_session.js"
 import { git } from "./_admission_fixtures.js"
+import { sessionClosed } from "./_session_closed.js"
 
 const require = createRequire(import.meta.url)
 const repoRoot = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)))
@@ -491,7 +492,7 @@ test("when a live serving copy's plugin directory is pruned, doctor retains its 
     assert.equal(doctorHealed.runtime.plugin_manifest, undefined)
   } finally {
     input.end()
-    await handle.closed
+    await sessionClosed(handle)
   }
 })
 
@@ -583,7 +584,7 @@ test("in-repo main with the shipped importer and real runInWorker loads, refresh
     assert.equal(runtime.refresh.reason, "a test run")
   } finally {
     input.end()
-    await handle.closed
+    await sessionClosed(handle)
   }
 
   // Trigger a second real runtime job after the mirror is loaded so fallbackWorkerUrls supplies the mirror worker URL.
@@ -623,7 +624,7 @@ test("in-repo main with the shipped importer and real runInWorker loads, refresh
     assert.equal(swapped.from, runningVersion)
   } finally {
     input2.end()
-    await handle2.closed
+    await sessionClosed(handle2)
   }
 })
 

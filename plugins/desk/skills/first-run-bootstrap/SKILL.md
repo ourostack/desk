@@ -27,7 +27,7 @@ Also include the current project directory when it has the desk shape.
 
 #### A2. Run remote discovery
 
-Run `gh auth status` before any remote call. If it is unhealthy, give the concrete repair (`gh auth login`), keep any local findings, and do not create a fresh desk while a remote one might exist — that forks the operator's history.
+Run `gh auth status` with a short timeout before any remote call. If it fails, check what happened before suggesting a repair (`interaction-style`, "Fix the tooling"): a Mac may have a locked login keychain. Keep any local findings and do not create a fresh desk while a remote one might exist — that forks the operator's history.
 
 With healthy auth, find the operator's desk repository: probe any overlay-supplied expected remote first, then `gh api user --jq .login`, then `gh repo view <login>/desk`, then `gh repo list <login> --limit 200 --json nameWithOwner,description,pushedAt` and keep repositories whose name or description mentions desk. Match remote results against local clones from A1 so one desk is not offered twice.
 

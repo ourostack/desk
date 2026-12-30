@@ -550,6 +550,7 @@ test("claude host adapter, fenced observer JSON, and auto host selection work en
   assert.equal(calls.length, 2)
   assert.equal(calls[0].args.includes("--strict-mcp-config"), true)
   assert.equal(calls[1].env.DESK_READ_ONLY_CHILD, "1")
+  for (const call of calls) assert.equal(call.args.includes("--max-budget-usd"), false, "neither the worker nor its checker has a dollar limit")
 
   // Claude error payload and malformed JSON payload fail closed.
   const errCli = makeMockCli({ host: "claude", observerBehavior: "claude_error" })

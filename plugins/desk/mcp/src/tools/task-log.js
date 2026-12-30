@@ -4,8 +4,8 @@
 // a call never waits on a publication that is still running, and the server ending does not lose the commit.
 
 import { existsSync, appendFileSync, readFileSync, writeFileSync } from "node:fs"
-import { createHash } from "node:crypto"
-import { chatPlace, ensurePlace, newPlace, savePlace } from "../desk/record-place.js"
+import { createHash, randomUUID } from "node:crypto"
+import { chatPlace, ensurePlace, newPlace, savePlace, logOccurrence } from "../desk/record-place.js"
 import { updateFileSync } from "../util/update-file.js"
 import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
@@ -76,7 +76,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
   const place = await chatPlace(env, deskRoot)
   assertCleanContentTarget(deskRoot, rel, admission, "task_update", written.get(file))
   const owner = childSession === undefined ? "" : `Child session: ${childSession}\n\n`
-  const entry = `\n## ${stamp(now)}\n\n${owner}${text.trim()}\n`
+  const entry = `\n## ${stamp(now)}\n\n<!-- desk-log-id: ${randomUUID()} -->\n\n${owner}${text.trim()}\n`
   const header = logHeader(track, slug)
   worktreePublication()?.capture(file, `${existsSync(file) ? readFileSync(file, "utf8") : header}${entry}`)
   return (expectedCard) => {
@@ -90,12 +90,13 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
     const lane = worktreePublication()
     const append = () => exists ? appendFileSync(file, entry) : writeFileSync(file, `${header}${entry}`, { flag: "wx" })
     // Which copy of this text the entry is, so an identical one keeps its own writer.
-    const copy = (whole) => whole.replaceAll("\r\n", "\n").split(entry.replaceAll("\r\n", "\n")).length - 1
+    const copy = (whole) => logOccurrence(whole, entry)
     const commitNow = onGit && publicationDeferred(env)
     let [otherText, recorded] = [false, null]
     const texts = exists ? [entry] : [header, entry]
     if (onGit || lane) {
-      const occurrence = copy(`${exists ? readFileSync(file, "utf8") : header}${entry}`)
+      const after = `${exists ? readFileSync(file, "utf8") : header}${entry}`
+      const occurrence = copy(after)
       if (onGit) {
         otherText = exists && otherTextState(deskRoot, rel, spawnGit) === true
         const made = newPlace(place, file, "log", { part: entry, occurrence })
@@ -110,7 +111,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
           throw error
         }
         // The worker writes it from the record when this process stops first.
-        if (recorded && made) ensurePlace(file, made)
+        if (recorded && made && ensurePlace(file, made)) recorded.placed()
       } else {
         rememberLogEntry(deskRoot, rel, texts)
         append()
@@ -125,7 +126,7 @@ export async function prepareCardLog({ deskRoot, person, track, slug, text, chil
       }, { mode: 0o666, newestWins: true })
       // Git may only have been too slow to say this is a checkout, and the text is Desk's all the same.
       rememberLogEntry(deskRoot, rel, started ? [header, entry] : [entry])
-      savePlace(place, file, "log", { part: entry, occurrence: copy(whole.toString()) })
+      savePlace(place, file, "log", { part: entry, occurrence: logOccurrence(whole.toString(), entry) })
     }
     written.set(file, digest(file))
     search?.noteChange(rel)
@@ -161,7 +162,7 @@ export function logSummary(deskRoot, card) {
   }
   const at = lines.flatMap((line, index) => (ENTRY.test(line) ? [index] : []))
   const last = at.at(-1)
-  const body = last === undefined ? "" : lines.slice(last + 1).join(" ").replace(/\s+/gu, " ").trim()
+  const body = last === undefined ? "" : lines.slice(last + 1).filter(line => !/^<!-- desk-log-id:.* -->$/u.test(line)).join(" ").replace(/\s+/gu, " ").trim()
   const text = body.length > LATEST_CHARS ? `${body.slice(0, LATEST_CHARS).trimEnd()} ...` : body
   return {
     path: deskRelativePath(deskRoot, file),
