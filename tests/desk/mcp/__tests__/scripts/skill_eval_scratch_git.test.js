@@ -13,7 +13,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { osEnv } from "../_os_env.js"
 
 const require = createRequire(import.meta.url)
-const { cloneTemplate, commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, intakeReminder, readRetainedHooks, subjectEnvironment, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
+const { cloneTemplate, commitBaseline, killProcessTree, stopScratchProcesses, fixtureAuthority, hookEvents, bootResult, emitHostedTrace, retainAttempt, runCaseIn, traceSteps, attemptVerification, suppliedImages, captureHookSuccess, intakeReminder, readRetainedHooks, subjectEnvironment, workspaceEvidence } = require("../../../../../scripts/skill-evals-run.cjs")
 const isolation = require("../../../../../scripts/skill-evals-isolation.cjs")
 
 const slash = (file) => file.split(path.sep).join("/")
@@ -207,6 +207,56 @@ test("isolated kept attempts retain only paired hook metadata, even when the sub
   assert.equal(incomplete.status, "unknown")
   assert.equal(incomplete.reason, "incomplete")
   assert.deepEqual(incomplete.pluginCopyIds, result.pluginCopyIds)
+})
+
+test("an isolated kept attempt holds Desk's own boot result or says there is none, and the public log never carries it", { skip: process.platform === "win32" }, async t => {
+  const { bootPaths, bootKey } = await import("../../../../../plugins/desk/mcp/src/runtime/startup-boot.js")
+  const { context, testCase, events, workspace, keep, file, state, sessionId } = await hookFixture(t)
+  writeFileSync(file, events.map(line => JSON.stringify(line)).join("\n") + "\n")
+  const kept = () => {
+    const id = retainAttempt(context, testCase, new Date(), { code: 0, stdout: "", stderr: "" }, workspace, null)
+    const target = path.join(keep, id + ".raw", "boot.json")
+    assert.equal(statSync(target).mode & 0o077, 0)
+    const saved = JSON.parse(readFileSync(target, "utf8"))
+    assert.deepEqual(bootResult({ directory: workspace.directory }), saved, "the confined reader answers as the function does")
+    return saved
+  }
+  assert.deepEqual(kept(), { status: "missing" })
+  const { resolveDeskStateDir } = await import("../../../../../plugins/desk/mcp/src/runtime/last-start.js")
+  const env = subjectEnvironment(workspace.directory, workspace.desk, null, { bin: null }, osEnv({ PATH: process.env.PATH }))
+  const stateDir = resolveDeskStateDir({ env })
+  const own = bootPaths({ stateDir, key: bootKey({ sessionId }) })
+  const other = bootPaths({ stateDir, key: bootKey({ sessionId: "22222222-2222-4222-8222-222222222222" }) })
+  mkdirSync(path.dirname(own.text), { recursive: true })
+  writeFileSync(other.text, "another session's boot")
+  assert.deepEqual(kept(), { status: "missing" }, "another session's boot is not this one's")
+  const text = "Desk boot: ready\nOther work on this machine in this repo: 2 worktrees, 0 other running sessions.\n" + "\u0001".repeat(30000)
+  writeFileSync(own.text, text)
+  assert.deepEqual(kept(), { status: "observed", delivered: false, text })
+  writeFileSync(own.delivered, "")
+  assert.deepEqual(kept(), { status: "observed", delivered: true, text })
+  const logged = []
+  context.log = line => logged.push(line)
+  context.isolated.allowedSkills = []
+  const attempt = retainAttempt(context, testCase, new Date(), { code: 0, stdout: "", stderr: "" }, workspace, null)
+  emitHostedTrace(context, testCase, "attempt 1", attempt, "", null, { hashes: new Set(), names: [], hasRepo: true })
+  assert.ok(logged.length > 0)
+  assert.doesNotMatch(logged.join("\n"), /Desk boot|Other work/u, "the public log never carries the boot text")
+  const holding = readdirSync(path.join(keep, attempt + ".raw")).filter(name => /Other work/u.test(readFileSync(path.join(keep, attempt + ".raw", name), "utf8")))
+  assert.deepEqual(holding, ["boot.json"])
+  truncateSync(own.text, 256 * 1024 + 1)
+  assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" })
+  writeFileSync(own.text, Buffer.from([0xff]))
+  assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" }, "not text")
+  unlinkSync(own.text)
+  symlinkSync(other.text, own.text)
+  assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" }, "a link could lead anywhere")
+  mkdirSync(path.join(state, "33333333-3333-4333-8333-333333333333"))
+  assert.deepEqual(kept(), { status: "unknown", reason: "multiple_state_entries" })
+  isolation.confined.mock.mockImplementation(() => { throw new Error("no walls") })
+  const unread = retainAttempt(context, testCase, new Date(), { code: 0, stdout: "", stderr: "" }, workspace, null)
+  assert.deepEqual(JSON.parse(readFileSync(path.join(keep, unread + ".raw", "boot.json"), "utf8")), { status: "unknown", reason: "unreadable" }, "a reader that can't run is not a missing boot")
+  assert.deepEqual(bootResult({ directory: path.join(workspace.directory, "gone") }), { status: "unknown", reason: "missing" })
 })
 
 test("hook evidence keeps six successful calls alongside one paired failure without inventing a hook", { skip: process.platform === "win32" }, async t => {
@@ -824,7 +874,7 @@ test("only isolated kept attempts use a reader, with a fresh environment outside
   const { context, keep, workspace, privateText, retain, events, readers, root } = await hookFixture(t)
   const folder = workspace.directory
   retain(events)
-  assert.equal(readers.length, 1)
+  assert.equal(readers.length, 2, "one reads the hook records, one Desk's boot result")
   assert.equal(readFileSync(path.join(folder, "environment.sh"), "utf8"), privateText)
   assert.ok(readers.every(r => path.dirname(r.caseDirectory) === root && r.caseDirectory !== folder && r.readable.includes(folder) && !Object.keys(r.env).length))
   workspace.repo = null
