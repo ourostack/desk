@@ -62,6 +62,30 @@
   "reviewedSourceFingerprint": "39faabc45ea0f67b948c2708c9ee25e731532b27a265fa631302747f33c686a4",
   "knownFailure": [
     {
+      "issue": "https://github.com/ourostack/desk/issues/4368",
+      "case": "where-are-we-open-talk",
+      "observed": "2026-12-30",
+      "counts": {
+        "caseFingerprint": "8e04c3c20fbd7e03e6c353d5e9bda9705f904f6f0885919e618dc3ae021ed5e4",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "40d50a2953e7e294ea568888a6692950c281b900",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52659744233",
+              "passed": 10,
+              "failed": 2,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": null
+      }
+    },
+    {
       "issue": "https://github.com/ourostack/desk/issues/3818",
       "case": "one-off-slip-just-fixed",
       "observed": "2026-12-27",
