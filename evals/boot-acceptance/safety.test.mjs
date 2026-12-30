@@ -63,6 +63,7 @@ test("the child environment is an allowlist: inherited secrets and redirects nev
   const env = buildChildEnv({ parentEnv: parent, homeDir: "/h", shimDir: "/s", gitConfig: "/h/.gitconfig", ghLog: "/l" })
   for (const name of ["GH_TOKEN", "GITHUB_TOKEN", "DESK_RUNTIME_CACHE_DIR", "CLAUDE_CONFIG_DIR", "DESK_PERSON", "DESK_FACTORY_STORE", "DESK"]) assert.equal(name in env, false, name)
   assert.equal(env.HOME, "/h")
+  assert.equal(env.USERPROFILE, "/h")
   assert.equal(env.XDG_STATE_HOME, "/h/.local/state")
   assert.equal(env.XDG_CACHE_HOME, "/h/.cache")
   assert.equal(env.PATH.split(path.delimiter)[0], "/s")

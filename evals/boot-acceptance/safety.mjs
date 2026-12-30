@@ -267,6 +267,7 @@ export function buildChildEnv({ parentEnv, homeDir, shimDir, gitConfig, ghLog, h
   Object.assign(env, extraEnv)
   env.PATH = [shimDir, parentEnv.PATH ?? "/usr/bin:/bin"].join(path.delimiter)
   env.HOME = homeDir
+  env.USERPROFILE = homeDir // the home folder on Windows, where a missing value is filled in with the operator's own
   env.XDG_CONFIG_HOME = path.join(homeDir, ".config")
   env.XDG_STATE_HOME = path.join(homeDir, ".local", "state")
   env.XDG_CACHE_HOME = path.join(homeDir, ".cache")

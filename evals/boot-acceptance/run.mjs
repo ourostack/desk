@@ -289,7 +289,7 @@ function runBinary({ binary, args, cwd, env, timeoutMs }) {
 /** What the shim gives the real `gh`: the operator's own HOME and `gh` folder, and none of the run's redirected locations. */
 export function realGhEnv(parentEnv = process.env) {
   const config = parentEnv.GH_CONFIG_DIR || path.join(parentEnv.XDG_CONFIG_HOME || path.join(REAL_HOME, ".config"), "gh")
-  return { set: { HOME: REAL_HOME, GH_CONFIG_DIR: config }, unset: ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GH_SHIM_LOG"] }
+  return { set: { HOME: REAL_HOME, USERPROFILE: REAL_HOME, GH_CONFIG_DIR: config }, unset: ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GH_SHIM_LOG"] }
 }
 
 /**
