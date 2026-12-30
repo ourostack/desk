@@ -169,7 +169,8 @@ for (const withUpstream of [false, true]) test(`an unborn desk ${withUpstream ? 
     git: (options) => { calls.push(options.args); return runGit(options) },
   })
   assert.deepEqual(result, { result: "skipped", reason: "no_upstream" })
-  assert.equal(calls.some((args) => args[0] === "fetch" || args[0] === "merge"), false)
+  assert.equal(calls.some((args) => args[0] === "fetch"), withUpstream)
+  assert.equal(calls.some((args) => args[0] === "merge"), false)
   assert.equal(await fs.readFile(path.join(root, "AGENTS.md"), "utf8"), "# Notes\n")
   assert.equal(existsSync(path.join(stateDir, "repairs.log")), false)
   assert.equal(git(root, "status", "--porcelain"), "?? AGENTS.md")
@@ -212,6 +213,41 @@ test("a desk cloned from an empty repository replaces an older personal lesson",
   assert.deepEqual(result, { result: "skipped", reason: "no_upstream" })
   assert.equal(calls.some((args) => args[0] === "fetch" || args[0] === "merge"), false)
   assert.equal(existsSync(path.join(stateDir, "repairs.log")), false)
+})
+
+test("an unborn desk that cannot reach its fetched upstream keeps an older personal lesson", async () => {
+  const { base, env } = await fixture()
+  const { upstream } = await repository(base, "source")
+  const root = path.join(base, "empty")
+  execFileSync("git", ["init", "-q", "-b", "main", root])
+  git(root, "remote", "add", "origin", upstream)
+  git(root, "fetch", "-q", "origin")
+  git(root, "config", "branch.main.remote", "origin")
+  git(root, "config", "branch.main.merge", "refs/heads/main")
+  git(root, "remote", "set-url", "origin", path.join(base, "missing.git"))
+  const agents = "# Notes\n\n## Lessons\n\n- **Example.** Old wording. (2026-01-01)\n"
+  await fs.writeFile(path.join(root, "AGENTS.md"), agents)
+  await lesson_add({
+    deskRoot: root, env, input: { scope: "personal", topic: "Example", body: "New wording." },
+    personOf: async () => ({ status: "ok", personPrefix: "" }), schedulePush: () => {},
+  })
+  assert.equal(await fs.readFile(path.join(root, "AGENTS.md"), "utf8"), agents)
+  assert.match(await fs.readFile(path.join(root, "LESSONS.md"), "utf8"), /New wording/u)
+})
+
+test("a background update records a desk Git cannot open and an upstream lookup that never ran", async () => {
+  const { fastForwardStateBranch } = await load()
+  const unreadable = await fixture()
+  const broken = await repository(unreadable.base)
+  await fs.appendFile(path.join(broken.root, ".git", "config"), "[broken\n")
+  assert.deepEqual(await fastForwardStateBranch({ env: unreadable.env, root: broken.root, background: true }), { result: "skipped", reason: "not_a_checkout" })
+  assert.match(readFileSync(path.join(unreadable.stateDir, "repairs.log"), "utf8"), /git rev-parse failed/u)
+
+  const { base, env, stateDir } = await fixture()
+  const { root } = await repository(base)
+  const lostLookup = (options) => options.args.includes("@{upstream}") ? Promise.resolve({ ok: false, stdout: "", stderr: "" }) : runGit(options)
+  assert.deepEqual(await fastForwardStateBranch({ env, root, background: true, git: lostLookup }), { result: "skipped", reason: "no_upstream" })
+  assert.match(readFileSync(path.join(stateDir, "repairs.log"), "utf8"), /git rev-parse failed/u)
 })
 
 test("an unborn desk with a failed or timed-out ref probe stays unchanged and records the failure", async () => {
@@ -321,6 +357,9 @@ test("background skips expected missing upstreams but records timed-out probes a
   git(root, "branch", "--unset-upstream")
   assert.deepEqual(await fastForwardStateBranch({ env, root, background: true }), { result: "skipped", reason: "no_upstream" })
   const log = path.join(stateDir, "repairs.log")
+  git(root, "checkout", "-q", "--detach")
+  assert.deepEqual(await fastForwardStateBranch({ env, root, background: true }), { result: "skipped", reason: "not_on_state_branch" })
+  git(root, "checkout", "-q", "main")
   assert.equal(existsSync(log), false)
   const timedOut = (options) => options.args[0] === "symbolic-ref"
     ? Promise.resolve({ ok: false, timedOut: true, stdout: "", stderr: "private detail" })
