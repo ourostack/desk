@@ -129,6 +129,8 @@ function closeRevert(spawnGit, root) {
   if (!where.ok || !existsSync(reverting)) return
   const more = existsSync(todo) && readFileSync(todo, "utf8").trim().includes("\n")
   git(spawnGit, root, more ? ["update-ref", "-d", "REVERT_HEAD"] : ["revert", "--quit"])
+  // Clears the finished revert's message, which the next `git commit` would otherwise open with.
+  git(spawnGit, root, ["merge", "--quit"])
 }
 
 /**

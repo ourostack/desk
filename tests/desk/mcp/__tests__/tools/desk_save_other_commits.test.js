@@ -503,6 +503,49 @@ for (const [name, input] of [["`paths`", { paths: ["notes/a.md"] }], ["`files`",
   }
 }
 
+for (const [name, tidy] of [["`paths`", false], ["a tidy", true]]) {
+  for (const [what, act] of [["deletes", ["rm", "-q", "-f", "notes/a.md"]], ["replaces", ["add", "notes/a.md"]]]) {
+    test(`${name} stopped by one file still names the one another session here ${what}, and its steps keep the caller's text`, async () => {
+      for (let nth = 1; nth < 80; nth += STRIDE) {
+        const root = await deskHolding({ "notes/a.md": "base\n", "notes/b.md": "base\n" })
+        await fs.writeFile(path.join(root, "notes/a.md"), "base\nour line\n")
+        await fs.writeFile(path.join(root, "notes/b.md"), "base\nour b\n")
+        git(root, ["add", "notes/b.md"])
+        let landed = false
+        const { answer, raced } = await saveWhile(nth, () => {
+          if (git(root, ["log", "--format=%s"]) !== "seed") return
+          if (what === "replaces") writeFileSync(path.join(root, "notes/a.md"), THEIRS)
+          landed = [act, ["commit", "-q", "-m", "theirs", "--", "notes/a.md"]].every((args) => realSpawn("git", ["-C", root, ...args]).status === 0)
+          if (landed) commitElsewhere(root, "notes/b.md", THEIRS)
+        }, () => save(root, { paths: ["notes/a.md", "notes/b.md"], ...(tidy ? { tidy } : {}) }))
+        if (!raced || !landed) break
+        const said = `after Git call ${nth}: ${JSON.stringify(answer)}`
+        const disk = await fs.readFile(path.join(root, "notes/a.md"), "utf8").catch(() => "")
+        const head = git(root, ["log", "-p", "--format=%s", "--", "notes/a.md"])
+        if (nth > 2 && !disk.includes("our line") && !head.includes("our line")) assert.match(JSON.stringify([answer.desk_note, answer.commit?.reason]), /nother commit changed [^"]*notes\/a\.md/u, said)
+        const first = stepSaying(answer.commit?.route_around?.steps ?? [], /run this first/u)
+        if (first) runStep(root, first)
+        assert.match(await fs.readFile(path.join(root, "notes/b.md"), "utf8"), /our b/u, said)
+      }
+    })
+  }
+}
+
+test("a tidy in a desk inside a bigger repository names only a file another commit replaced", async () => {
+  for (const [file, named] of [["other.txt", false], ["desk/notes/a.md", true]]) {
+    const root = await deskHolding({ "desk/notes/a.md": "base\n", "other.txt": "base\n" })
+    await fs.writeFile(path.join(root, "desk/notes/a.md"), "base\nour line\n")
+    const race = raceAfter(listsStaged, 1, () => {
+      writeFileSync(path.join(root, file), THEIRS)
+      git(root, ["add", file])
+      git(root, ["commit", "-q", "-m", "theirs", "--", file])
+    })
+    const answer = await desk_save({ deskRoot: path.join(root, "desk"), input: { paths: ["notes/a.md"], message: "ours", tidy: true }, spawnGit: race.spawn, schedulePush: () => {} })
+    assert.equal(race.raced(), true)
+    assert.equal(/Another commit changed notes\/a\.md/u.test(answer.desk_note ?? ""), named, JSON.stringify(answer))
+  }
+})
+
 for (const [moment, when] of Object.entries({
   "before the staged files are read": [listsStaged, 1],
   "while they are read": [listsStaged, 2],
@@ -538,6 +581,26 @@ test("a save that finishes a revert closes it, and the next edit saves", async (
   await FULL["an edit"].change(root)
   const answer = await save(root, { paths: ["notes/a.md"] })
   assert.equal(answer.status, "committed", JSON.stringify(answer))
+})
+
+test("a save that finishes one revert of several leaves none of its message, and the rest still finish", async () => {
+  const root = await deskHolding({ "notes/a.md": "1\n", "notes/b.md": "base\n" })
+  for (const [text, extra] of [["2\n"], ["3\n", "added\n"], ["4\n"]]) {
+    await fs.writeFile(path.join(root, "notes/a.md"), text)
+    if (extra) await fs.writeFile(path.join(root, "notes/added.md"), extra)
+    git(root, ["add", "-A"])
+    git(root, ["commit", "-q", "-m", `to ${text.trim()}`])
+  }
+  assert.notEqual(realSpawn("git", ["-C", root, "revert", "--no-edit", "HEAD~1", "HEAD~2"]).status, 0)
+  await fs.writeFile(path.join(root, "notes/a.md"), "2\n")
+  git(root, ["add", "notes/a.md"])
+  const answer = await save(root, { paths: ["notes/a.md", "notes/added.md"] })
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual((await fs.readdir(path.join(root, ".git"))).filter((name) => /^(?:MERGE_|AUTO_MERGE|REVERT_HEAD)/u.test(name)), [])
+  git(root, ["-c", "core.editor=true", "revert", "--continue"])
+  assert.equal(await fs.readFile(path.join(root, "notes/a.md"), "utf8"), "1\n")
+  await fs.writeFile(path.join(root, "notes/b.md"), "base\nour b\n")
+  assert.equal((await save(root, { paths: ["notes/b.md"] })).status, "committed")
 })
 
 test("a staged deletion commits while a `git am` waits, and leaves it waiting", async () => {
