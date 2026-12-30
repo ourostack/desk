@@ -46,34 +46,39 @@ const LAPSE_MS = 2 * 3_600_000
 // commit_claims in tools/ouro-pr/ouro-pr.sh in ourostack/.github is the reader these rules follow.
 const commitId = /^[0-9a-f]{40}$/u
 const aboutClaim = /^ouro-claim (says|withdraws) ([0-9a-f]{40})(?:\n([\s\S]*))?$/u
-const claimsShown = /(?:\r?\n){0,2}<!-- ouro-claims:start\b[^>]*-->[\s\S]*?<!-- ouro-claims:end -->/gu
+const REF_ID = 12
 
-/** The description without the part where `gh ouro-pr` shows people who has the issue. */
-export const withoutClaims = body => body.replace(claimsShown, "")
+/** Whether an issue's claims have a commit the drain hasn't judged. `ref` is the start of the newest one's ID, `read` the ID of the newest one judged. */
+export const claimsMoved = (ref, read) => ref ? !read?.startsWith(ref) : Boolean(read)
 
-/** Whether an issue without comments may still have a claim: `gh ouro-pr` assigns the issue and shows the claim in its description. */
-export const mayBeClaimed = issue => Boolean(issue.assignees?.length || issue.assignee) || withoutClaims(issue.body ?? "") !== (issue.body ?? "")
+/** The newest claim commit of every issue in the repository that has one, by number, in one request. GitHub doesn't move an issue's own time for a claim commit, so this is how a drain hears of one. */
+export async function readClaimRefs(get, repo, etag) {
+  const answer = await get(`/repos/${repo}/git/matching-refs/ouro-claims/`, { etag })
+  if (answer.notModified) return answer
+  const found = answer.body.map(({ ref, object }) => [/^refs\/ouro-claims\/(\d+)$/u.exec(ref)?.[1], object.sha.slice(0, REF_ID)])
+  return { refs: Object.fromEntries(found.filter(([number]) => number)), etag: answer.etag }
+}
 
-/** Claim commits, newest first as GitHub lists them, in the form of comments. Only someone who can write to the repository can push one. */
+/** Claim commits, newest first as GitHub lists them, in the form of comments. Only someone who can write to the repository can push one. `order` is a claim's place among them, and `changed` that of the commit its text comes from. */
 function keptClaims(commits) {
   let kept = []
   for (const [order, { id, login, at, message }] of commits.toReversed().entries()) {
     if (!commitId.test(id) || !login || Number.isNaN(Date.parse(at)) || typeof message !== "string") throw new Error("unreadable claim commit")
     const [, does, on, text = ""] = aboutClaim.exec(message) ?? []
     if (does === "withdraws") kept = kept.filter(claim => claim.id !== on)
-    else if (does) kept = kept.map(claim => claim.id === on ? { ...claim, body: text, updated_at: at } : claim)
-    else kept.push({ id, order, user: { login }, author_association: "MEMBER", body: message, created_at: at, updated_at: at })
+    else if (does) kept = kept.map(claim => claim.id === on ? { ...claim, body: text, updated_at: at, changed: order } : claim)
+    else kept.push({ id, order, changed: order, user: { login }, author_association: "MEMBER", body: message, created_at: at, updated_at: at })
   }
-  return kept
+  return { claims: kept, ids: commits.map(({ id }) => id).reverse() }
 }
 
-/** The claim commits of each issue, by number. Each new text for a claim is a commit too, so an old claim can have more than a page of them after it. An issue whose claims could not be read is left out: that is never the same as having none. */
+/** The claim commits of each issue, by number: its claims, and every commit's ID, oldest first. Each new text for a claim is a commit too, so an old claim can have more than a page of them after it. An issue whose claims could not be read is left out: that is never the same as having none. When GitHub's limit is why, `refused` on the answer says so. */
 export async function readKeptClaims({ graphql, all, affordable, unlessRefused }, repo, numbers) {
   const [owner, name] = repo.split("/")
   const out = new Map()
-  const keep = (number, commits) => {
+  const keep = (number, nodes, commitOf) => {
     try {
-      out.set(number, keptClaims(commits))
+      out.set(number, keptClaims(nodes.map(commitOf)))
     } catch {
       // Left out, and so asked again.
     }
@@ -85,14 +90,17 @@ export async function readKeptClaims({ graphql, all, affordable, unlessRefused }
     for (const number of failed && answer.data.repository ? numbers : []) {
       const found = answer.data.repository[`i${number}`]
       if (failed.has(`i${number}`) || found === undefined || (found && (!Array.isArray(found.history?.nodes) || found.history.pageInfo?.hasNextPage !== false))) continue
-      keep(number, (found?.history.nodes ?? []).map(({ oid, message, committedDate, author }) => ({ id: oid, message, at: committedDate, login: author?.user?.login ?? author?.name })))
+      keep(number, found?.history.nodes ?? [], ({ oid, message, committedDate, author }) => ({ id: oid, message, at: committedDate, login: author?.user?.login ?? author?.name }))
     }
   }
   for (const number of numbers.filter(number => !out.has(number))) {
     // On its first page 404 is an issue without claims, and 409 a repository without commits.
-    const commits = await all(`/repos/${repo}/commits?sha=refs/ouro-claims/${number}`)
-      .catch(error => [404, 409].includes(error.status) && error.page === 1 ? [] : unlessRefused(null)(error))
-    if (Array.isArray(commits)) keep(number, commits.map(({ sha, commit, author }) => ({ id: sha, message: commit?.message, at: commit?.committer?.date, login: author?.login ?? commit?.author?.name })))
+    const commits = await all(`/repos/${repo}/commits?sha=refs/ouro-claims/${number}`, true).catch(error => {
+      if (error.code === "drains_rate_limited") out.refused = error
+      return [404, 409].includes(error.status) && error.page === 1 ? [] : unlessRefused(null)(error)
+    })
+    if (out.refused) break
+    if (Array.isArray(commits)) keep(number, commits, ({ sha, commit, author }) => ({ id: sha, message: commit?.message, at: commit?.committer?.date, login: author?.login ?? commit?.author?.name }))
   }
   return out
 }
@@ -168,8 +176,10 @@ export function readClaim(drain, issue, everyComment, waits) {
   const claim = { id: latest.id, at: latest.updated_at }
   if (waiting) claim.waiting = true
   else if (accepted.test(body)) claim.accepted = true
-  // `gh ouro-pr claim --says` puts its text below the claim's hidden marker. Notes on a comment go above it.
-  const ready = !waiting && latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Ready for review: (.+)$/u.exec(text.split("\n").filter(line => line.trim()).at(commitId.test(comment.id) ? -2 : -3))?.[1]
+  // Notes go above the claim's hidden marker on a comment, and below it with `gh ouro-pr claim --says`.
+  const ending = text.split("\n").filter(line => line.trim())
+  const report = ending.at(-2)?.startsWith("<!-- ouro-claim:") || !commitId.test(comment.id) ? ending.at(-3) : ending.at(-2)
+  const ready = !waiting && latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Ready for review: (.+)$/u.exec(report)?.[1]
   const link = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\/([a-f0-9]{40})(?!\w)/u.exec(ready || body)
   if (link?.[1].toLowerCase() === drain.repo.toLowerCase()) claim.commit = link[2]
   if (ready && ((claim.commit && ready === link[0]) || /^coordinator verified transfer [a-f0-9]{64}$/u.test(ready))) {
