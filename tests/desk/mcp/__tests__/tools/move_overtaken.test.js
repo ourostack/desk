@@ -359,3 +359,162 @@ test("a move from a worktree on another branch is refused when somebody stages a
   assertNothingMoved(worktree, files, { "from/job/log.md": `${LOG}\nDRAFT\n` })
   assert.equal(git(origin, ["rev-parse", "main"]), published)
 })
+
+const BOOM = { status: 128, stdout: "", stderr: "boom" }
+const DRAFT = "\nDRAFT\n"
+// Writes a draft and stages it, so nothing in the checkout is unstaged.
+function stageDraft(root, rel) {
+  appendFileSync(path.join(root, rel), DRAFT)
+  git(root, ["add", rel])
+}
+const PLACES = {
+  "an ordinary checkout": async () => {
+    const { root, files } = await desk()
+    const head = git(root, ["rev-parse", "HEAD"])
+    return { root, files, untouched: () => assert.equal(git(root, ["rev-parse", "HEAD"]), head), result: (rel) => committed(root, rel) }
+  },
+  "a worktree": async () => {
+    const { worktree, files, origin, published } = await worktreeDesk()
+    return { root: worktree, files, untouched: () => assert.equal(git(origin, ["rev-parse", "main"]), published), result: (rel) => git(origin, ["show", `main:${rel}`]) }
+  },
+}
+const REWRITTEN = [["a track rename", "from/job/task.md", "renamed/job/task.md"], ["a track rename", "from/keeper/task.md", "renamed/keeper/task.md"],
+  ["a task move", "from/job/task.md", "to/moved/task.md"], ["a task move", "to/track.md", "to/track.md"], ["a merge", "from/track.md", "from/track.md"]]
+
+for (const [place, open] of Object.entries(PLACES)) {
+  for (const [name, original, moved] of REWRITTEN) {
+    test(`${name} in ${place} is refused when somebody stages a draft in ${original} after its check`, async () => {
+      const { root, files, untouched } = await open()
+      const { run } = { ...OPERATIONS, ...MORE }[name]
+      await assert.rejects(run(root, racing(checked, () => stageDraft(root, original))), (error) => REFUSED.message.test(error.message) && error.message.includes(`somebody changed ${original} during this move`))
+      assertNothingMoved(root, files, { [original]: `${files[original]}${DRAFT}` })
+      assert.equal(git(root, ["status", "--porcelain"]), `M  ${original}`, "their draft is still staged")
+      untouched()
+    })
+
+    test(`${name} in ${place} leaves out a draft staged in ${original} after Desk staged its own text`, async () => {
+      const { root, result } = await open()
+      const { run } = { ...OPERATIONS, ...MORE }[name]
+      const answer = await run(root, racing(written, () => stageDraft(root, moved), { after: true }))
+      assert.equal(answer.commit, undefined)
+      assert.match(readFileSync(path.join(root, moved), "utf8"), /DRAFT/u)
+      assert.doesNotMatch(result(moved), /DRAFT/u)
+    })
+  }
+
+  test(`a task move in ${place} commits its card when somebody unstages it after Desk staged it`, async () => {
+    const { root, result } = await open()
+    const answer = await OPERATIONS["a task move"].run(root, racing(written, () => git(root, ["rm", "-q", "--cached", "to/moved/task.md"]), { after: true }))
+    assert.equal(answer.commit, undefined)
+    assert.match(result("to/moved/task.md"), /^track: to$/mu)
+  })
+
+  test(`a task move in ${place} publishes nothing when Git can't read the index Desk staged`, async () => {
+    const { root, untouched } = await open()
+    let staged = false
+    const spawnGit = (command, args, options) => {
+      if (staged && subcommand(args) === "ls-files" && args.includes("-s")) return BOOM
+      if (written(args)) {
+        staged = true
+        stageDraft(root, "to/moved/log.md")
+      }
+      return spawnSync(command, args, options)
+    }
+    const answer = await OPERATIONS["a task move"].run(root, spawnGit)
+    assert.match(answer.commit.reason, /could not read the index/u)
+    untouched()
+  })
+}
+
+// Fails the index reads that come `nth` (from 1) after the folder has moved.
+function unreadable(root, nths, inner = spawnSync) {
+  let reads = 0
+  let moved = false
+  return (command, args, options) => {
+    moved ||= existsSync(path.join(root, "to/moved"))
+    if (moved && subcommand(args) === "ls-files" && args.includes("-s") && nths.includes(reads += 1)) return BOOM
+    return inner(command, args, options)
+  }
+}
+
+for (const [when, nth] of [["before Desk edits a card", 1], ["before Desk stages its edits", 2]]) {
+  test(`a move is put back, blaming nobody, when the index can't be read ${when}`, async () => {
+    const { root, files } = await desk()
+    await assert.rejects(OPERATIONS["a task move"].run(root, unreadable(root, [nth])), (error) => error.code === REFUSED.code && /can't tell whether somebody.*Nothing was moved/u.test(error.message))
+    assertNothingMoved(root, files)
+    assert.equal(git(root, ["status", "--porcelain"]), "")
+  })
+}
+
+test("a move that can't read the index and can't be put back stays, uncommitted", async () => {
+  const { root } = await desk()
+  const head = git(root, ["rev-parse", "HEAD"])
+  const stuck = (command, args, options) => subcommand(args) === "mv" && args.at(-1) === "from/job" ? BOOM : spawnSync(command, args, options)
+  const result = await OPERATIONS["a task move"].run(root, unreadable(root, [2], stuck))
+  assert.match(result.commit.reason, /could not read the index/u)
+  assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /^track: to$/mu)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+})
+
+test("a refused move whose staged edits Git won't take back says they are still staged", async () => {
+  const { root } = await desk()
+  const spawnGit = unreadable(root, [4], racing(checked, () => commitLine(root, "from/job/log.md")))
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), { code: REFUSED.code, message: /files are back where they were.*git diff --cached/u })
+  assert.equal(readFileSync(path.join(root, "from/job/task.md"), "utf8"), card("Job"))
+  assert.match(git(root, ["diff", "--cached", "--name-only"]), /from\/job\/task\.md/u)
+})
+
+test("a move from a worktree that can't be put back after another commit is not published", async () => {
+  const { root, untouched } = await PLACES["a worktree"]()
+  const race = racing(checked, () => commitLine(root, "from/job/log.md"))
+  const result = await OPERATIONS["a task move"].run(root, (command, args, options) => subcommand(args) === "mv" && args.at(-1) === "from/job" ? BOOM : race(command, args, options))
+  assert.equal(result.status, "commit_unknown")
+  assert.match(result.commit.reason, /nothing was published: somebody committed a change in from\/job/u)
+  assert.match(committed(root, "from/job/log.md"), /THEIRS/u)
+  untouched()
+})
+
+for (const [place, open] of Object.entries(PLACES)) test(`a move in ${place} blames nobody when Git can't say what another commit changed`, async () => {
+  const { root, files } = await open()
+  const race = racing(checked, () => commitLine(root, "from/keeper/task.md"))
+  const spawnGit = (command, args, options) => race.raced && args.includes("ls-tree") ? BOOM : race(command, args, options)
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), (error) => error.code === REFUSED.code && /can't tell whether somebody saved.*Nothing was moved/u.test(error.message))
+  assertNothingMoved(root, files)
+})
+
+for (const [name, { from, to, run }] of Object.entries(OPERATIONS)) test(`${name} is refused, with nothing moved, when somebody makes the new folder at the last moment`, async () => {
+  const { root, files } = await desk()
+  // The folder a rename moves is the track, and a task move's is the task.
+  const [source, target] = to.startsWith("renamed") ? ["from", "renamed"] : [from, to]
+  const theirs = `${target}/theirs.md`
+  const spawnGit = racing(checked, () => {
+    mkdirSync(path.join(root, target))
+    writeFileSync(path.join(root, theirs), "Theirs\n")
+  })
+  await assert.rejects(run(root, spawnGit), (error) => error.message.includes(`Choose another name: somebody made a folder at ${target} during this move. Nothing was moved`))
+  assertNothingMoved(root, files, { [theirs]: "Theirs\n" })
+  assert.ok(existsSync(path.join(root, source)))
+})
+
+test("a move that ended up inside somebody's new folder, and is stuck there, says where it is", async () => {
+  const { root } = await desk()
+  const race = racing(checked, () => mkdirSync(path.join(root, "to/moved")))
+  const spawnGit = (command, args, options) => subcommand(args) === "mv" && args.at(-1) === "from/job" ? BOOM : race(command, args, options)
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), { code: REFUSED.code, message: /Look at to\/moved\/job.*Nothing was committed/u })
+  assert.ok(existsSync(path.join(root, "to/moved/job/task.md")))
+})
+
+for (const [how, spoil] of [
+  ["is refused", (root) => racing(checked, () => commitLine(root, "from/job/log.md"))],
+  ["can't read the index", (root) => unreadable(root, [1])],
+  ["fails", () => (command, args, options) => subcommand(args) === "mv" ? BOOM : spawnSync(command, args, options)],
+]) test(`a move with allow_dirty that ${how} leaves the caller's own drafts unstaged`, async () => {
+  const { root } = await desk()
+  appendFileSync(path.join(root, "from/job/task.md"), DRAFT)
+  writeFileSync(path.join(root, "from/job/new.md"), "New\n")
+  const before = git(root, ["ls-files", "-s"])
+  await assert.rejects(OPERATIONS["a task move"].run(root, spoil(root), { allow_dirty: true }))
+  assert.equal(git(root, ["ls-files", "-s"]), before)
+  assert.equal(readFileSync(path.join(root, "from/job/task.md"), "utf8"), `${card("Job")}${DRAFT}`)
+  assert.equal(readFileSync(path.join(root, "from/job/new.md"), "utf8"), "New\n")
+})
