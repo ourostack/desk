@@ -2,6 +2,8 @@ import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
 
 export const CARRY = "carry on"
+export const RELEASED = "released"
+export const releasedWork = marker => Boolean(marker?.released) && !marker.releaseHeld && marker.goneAt === undefined
 // `marker.pull` is the last answer about the claim's pull requests: the merged ones' names once none is open, or true when a wake
 // found one that keeps the claim out, until the claim is read again. A claim that names a pull request stays out until it merged.
 const mergedPull = marker => typeof marker.pull === "string" ? marker.pull : undefined
@@ -49,19 +51,26 @@ const LAPSE_MS = 2 * 3_600_000
 function standingClaims(claims, comments) {
   const releases = comments.flatMap(comment => [...(comment.body?.includes("<!-- ouro-claim-release:") ? withoutFences(comment.body).matchAll(release) : [])]
     .map(([, name]) => ({ comment, name, release: true })))
-  if (claims.length === 1 && !releases.length) return claims
+  if (claims.length === 1 && !releases.length) return { claims }
   const at = ({ comment }) => Date.parse(comment.created_at)
   const events = [...claims, ...releases]
-  if (events.some(event => Number.isNaN(at(event)))) return []
+  if (events.some(event => Number.isNaN(at(event)))) return { claims: [] }
   let held = []
+  let released
   for (const event of events.sort((a, b) => at(a) - at(b) || a.comment.id - b.comment.id)) {
     const last = held.at(-1)
     if (event.release) {
-      if (last?.name === event.name) held = []
+      if (last?.name === event.name) {
+        held = []
+        released = event.comment
+      }
     } else if (last?.name === event.name) held.push(event)
-    else if (!last || at(event) - at(last) > LAPSE_MS || takenFrom.exec(event.text)?.[1] === last.name) held = [event]
+    else if (!last || at(event) - at(last) > LAPSE_MS || takenFrom.exec(event.text)?.[1] === last.name) {
+      held = [event]
+      released = undefined
+    }
   }
-  return held
+  return { claims: held, released }
 }
 
 // The comment `gh ouro-pr` posts when this drain claims, renews, takes over or releases an issue is the drain's own doing.
@@ -82,10 +91,25 @@ export function readClaim(drain, issue, everyComment, waits) {
     const text = withoutFences(comment.body).trimEnd()
     for (const [, name] of text.matchAll(claimed)) claims.push({ comment, text, name })
   }
+  const history = standingClaims(claims, comments)
+  if (history.released) {
+    const comment = history.released
+    if (!Number.isSafeInteger(comment.id) || comment.id <= 0 ||
+        !(Date.parse(comment.created_at) <= Date.parse(comment.updated_at)) ||
+        !(Date.parse(comment.updated_at) <= Date.parse(issue.updated_at))) return { claimed: true }
+    const stopped = /^(?:stop(?:[:. ]|$)|please stop\b|do not (?:start|continue|resume)\b)/imu
+    const heldText = [issue.body, ...comments.map(reply => reply.body)].some(body => {
+      const text = withoutFences(body ?? "")
+      return paused.test(text) || stopped.test(text)
+    })
+    const releaseHeld = issue.state !== "open" || !Array.isArray(issue.assignees) || issue.assignees.length > 0 ||
+      waits.times || waits.problem || heldText || issue.labels?.some(label => held.test(label.name ?? label))
+    return { claimed: true, released: { id: comment.id, at: comment.updated_at }, ...(releaseHeld ? { releaseHeld: true } : {}) }
+  }
   if (!claims.some(item => owned(item.comment))) return {}
   // A held or competing claim isn't ours to advance, but isn't a new assignment either.
   const assigned = { claimed: true }
-  const standing = standingClaims(claims, comments).filter(item => item.name === drain.claimAs && owned(item.comment))
+  const standing = history.claims.filter(item => item.name === drain.claimAs && owned(item.comment))
   // A renewal says nothing about the work, so the drain's own marked record comes before it.
   const peers = new Set(claims.filter(item => item.name !== drain.claimAs).map(item => item.comment))
   const { comment, text } = standing.findLast(item => item.text.endsWith(DRAIN_STATUS_MARKER)) ?? standing.at(-1) ?? {}

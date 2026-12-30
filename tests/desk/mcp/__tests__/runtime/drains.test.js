@@ -2485,9 +2485,106 @@ for (const claimAs of [undefined, owner.claimAs]) {
       assert.deepEqual(out.wakes[0].events.map(event => [event.number, event.why]), batched ? [[8, "new issue"], [7, "released"]] : [[7, "released"]])
       assert.match(out.wakes[0].message, /#7 Issue 7 \(released\)/u)
       assert.equal(out.wakes[0].events.filter(event => event.number === 7).length, 1)
+      w.api.changedIssues = async () => ({ notModified: true })
+      w.refuse = "synthetic delivery refused"
+      const failed = await w.poll(NOW + 120_000)
+      assert.deepEqual(failed.wakes[0].events.map(event => event.number), [7])
+      assert.equal(w.state().pending.length, 1, "failed delivery retains the offer")
+      const retry = await w.poll(NOW + 180_000)
+      assert.equal(retry.wakes[0].id, failed.wakes[0].id, "rechecking does not replace an undelivered offer")
+      assert.deepEqual(w.state().pending, [])
+      assert.deepEqual((await w.poll(NOW + 240_000)).wakes[0].events.map(event => event.number), [7], "delivery is not a claim")
+      released.title = "Work still left"
+      released.updated_at = T(4)
+      w.api.changedIssues = async () => ({ issues: [released] })
+      const overlap = (await w.poll(NOW + 300_000)).wakes[0]
+      assert.equal(overlap.events.length, 1, "ordinary news and released work share one entry")
+      assert.equal(overlap.events[0].why, "title or body edited")
+      assert.match(overlap.message, /#7 Work still left \(title or body edited; released\)/u)
+      assert.deepEqual(released.assignees, [], "an offer never assigns the issue")
+      assert.equal(comments.length, 2, "an offer never posts a claim")
     })
   }
 }
+
+for (const claimAs of [undefined, owner.claimAs]) {
+  for (const ending of ["claim", "closed", "wait", "person's stop", "assigned", "unread", "incomplete comments"]) {
+    test(`a queued release is rechecked before delivery: ${ending} (${claimAs ?? "unnamed"})`, async () => {
+      const released = { ...issue(7, T(2)), state: "open", labels: [], assignees: [], comments: 2 }
+      const comments = [claimPost(71, owner.claimAs, T(0)), releasePost(72, owner.claimAs, T(2))]
+      const w = await world([released], { drain: { ...DRAIN, claimAs } })
+      w.comments = async (_repo, number) => number === 7 ? comments : []
+      w.api.get = async () => ({ body: released })
+      w.api.claimChecks = async () => new Map()
+      await w.poll()
+      w.api.changedIssues = async () => ({ notModified: true })
+      const queued = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + 60_000 })
+      assert.deepEqual(queued.wakes[0]?.events.map(event => [event.number, event.why]), [[7, "released"]])
+      ackWake({ paths: w.paths, repo: DRAIN.repo, wake: queued.wakes[0].id, error: "synthetic delivery refused", now: NOW + 60_000 })
+      if (ending === "claim") comments.push(by("MEMBER", claimPost(73, "next-worker", T(3))))
+      if (ending === "closed") released.state = "closed"
+      if (ending === "wait") released.body = "Waiting for Casey's test result.\nLook again by: 2026-11-14T06:00Z"
+      if (ending === "person's stop") released.body = "Stop: Casey asked that no work continue until they lift this stop."
+      if (ending === "assigned") released.assignees = [{ login: "next-worker" }]
+      released.comments = comments.length
+      if (ending === "unread") w.api.get = async () => { throw new Error("synthetic read refused") }
+      if (ending === "incomplete comments") w.comments = async () => comments.slice(0, 1)
+      const news = { ...issue(8, T(3)), state: "open", labels: [], assignees: [], comments: 0 }
+      w.api.changedIssues = async () => ({ issues: [news] })
+      const checked = await w.poll(NOW + 120_000)
+      assert.deepEqual(checked.wakes.flatMap(wake => wake.events.map(event => event.number)), [8], "only unrelated news is deliverable")
+      assert.equal(ackWake({ paths: w.paths, repo: DRAIN.repo, wake: queued.wakes[0].id, now: NOW + 180_000 }).changed, false, "an old receipt cannot clear the new state")
+      if (ending === "unread" || ending === "incomplete comments") {
+        assert.ok(checked.errors.length, "an unverifiable release is reported, not silently lost")
+        w.api.get = async () => ({ body: released })
+        w.comments = async (_repo, number) => number === 7 ? comments : []
+        assert.deepEqual((await w.poll(NOW + 240_000)).wakes[0].events.map(event => event.number), [7])
+      }
+    })
+  }
+}
+
+for (const [name, comments] of [
+  ["a stranger's release", [claimPost(71, owner.claimAs, T(0)), by("NONE", releasePost(72, owner.claimAs, T(2)))]],
+  ["a release without a prior claim", [releasePost(72, owner.claimAs, T(2))]],
+  ["a release by a losing peer", [claimPost(71, owner.claimAs, T(0)), releasePost(72, "peer", T(2))]],
+  ["a quoted release", [claimPost(71, owner.claimAs, T(0)), { ...releasePost(72, owner.claimAs, T(2)), body: `\`\`\`\n${releasePost(72, owner.claimAs, T(2)).body}\n\`\`\`` }]],
+]) test(`${name} is not released work`, async () => {
+  const row = { ...issue(7, T(2)), state: "open", labels: [], assignees: [], comments: comments.length }
+  const w = await world([row])
+  w.comments = async () => comments
+  await w.poll()
+  w.api.changedIssues = async () => ({ notModified: true })
+  assert.deepEqual((await w.poll(NOW + 60_000)).wakes, [])
+})
+
+test("a teammate's legitimate release is discoverable without a named drain", async () => {
+  const row = { ...issue(7, T(2)), state: "open", labels: [], assignees: [], comments: 2 }
+  const w = await world([row])
+  w.comments = async () => [by("MEMBER", claimPost(71, "peer", T(0))), by("MEMBER", releasePost(72, "peer", T(2)))]
+  w.api.get = async () => ({ body: row })
+  await w.poll()
+  w.api.changedIssues = async () => ({ notModified: true })
+  assert.deepEqual((await w.poll(NOW + 60_000)).wakes[0].events.map(event => [event.number, event.why]), [[7, "released"]])
+})
+
+test("a named drain observes its own release quietly, then offers the work on the next unchanged poll", async () => {
+  const row = { ...issue(7, T(0)), state: "open", labels: [], assignees: [], comments: 0 }
+  const comments = []
+  const w = await world([row], { drain: owner })
+  w.comments = async () => comments
+  w.api.get = async () => ({ body: row })
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  await w.poll()
+  comments.push(claimPost(71, owner.claimAs, T(1)))
+  Object.assign(row, { comments: 1, updated_at: T(1) })
+  assert.deepEqual((await w.poll(NOW + 60_000)).wakes, [])
+  comments.push(releasePost(72, owner.claimAs, T(2)))
+  Object.assign(row, { comments: 2, updated_at: T(2) })
+  assert.deepEqual((await w.poll(NOW + 120_000)).wakes, [])
+  w.api.changedIssues = async () => ({ notModified: true })
+  assert.deepEqual((await w.poll(NOW + 180_000)).wakes[0].events.map(event => [event.number, event.why]), [[7, "released"]])
+})
 
 for (const [name, comments, id] of [
   ["its renewed claim keeps the record of its finished work", [savedClaim(1, hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(3))], 1],
