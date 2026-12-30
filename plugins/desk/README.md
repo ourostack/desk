@@ -207,7 +207,13 @@ Desk can't see these, so keep the browser's normal `HOME` yourself:
 - `HOME` written as `["HOME"]:` in `env`.
 - A browser under another name, such as `import pptr from "puppeteer"`, `(await import("puppeteer")).default` or `chromium?.launch()`, and `launchServer`.
 
-Desk stays quiet when it can see that the browser gets the normal `HOME`: the script saves it, gives it back above the launch, or passes it in `env`. It can still warn when it can't follow how, such as when a `restore()` function gives it back, or when `env` has `HOME: original.HOME` or `HOME: String(process.env.HOME)`. If the browser really gets the normal `HOME`, carry on.
+Desk stays quiet when the script saves the normal `HOME` and visibly gives it back above the launch, or passes it in `env`. It warns if it can't tell, so a safe script can still get the note, such as when:
+
+- a function like `restore()` gives `HOME` back, or the value comes from another file or function;
+- the name that holds the normal `HOME` is also a parameter or another variable in the script, or is used in a way Desk doesn't follow;
+- an edit changes any other option of a launch that already had another `HOME`.
+
+If the browser really gets the normal `HOME`, carry on.
 
 If the same Bash call immediately runs the script with Node or Python and Desk can match the literal source and filename, the first try returns the note before anything runs. The same command sent again runs. This also applies to inline Playwright and Puppeteer launches with a `HOME` override and direct inline Python calls to the Security framework's `SecItem` lookup, add, update and delete functions, even without a `HOME` override.
 

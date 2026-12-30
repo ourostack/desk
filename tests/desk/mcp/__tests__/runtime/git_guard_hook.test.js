@@ -1254,6 +1254,9 @@ test("macOS shell guard shows its note before an inline Playwright launch with a
     `node -e 'require("puppeteer-core").launch({executablePath, env: {HOME: scratch}})'`,
     `node -e 'process.env.HOME = scratch; puppeteer.launch()'`,
     `HOME=./scratch node -e 'puppeteer.launch()'`,
+    `HOME=./scratch node -e 'const HOME = process.env.HOME; chromium.launch({env: {...process.env, HOME}})'`,
+    `HOME=./scratch node -e 'process.env = {...process.env, DEBUG: "1"}; chromium.launch()'`,
+    `node -e 'process.env.HOME = scratch; chromium.launch({env: process.env})'`,
   ]) {
     const payload = { ...copilotCall(command), agentId: "reviewer", parentAgentId: "root", toolArgs: JSON.stringify({ command }) }
     assertNoteFirst(payload, { platform: "darwin", env }, /(?=.*Leave HOME as it is.*chromium\.launch\(\).*empty temporary profile)(?=.*temporary HOME.*only.*app).*not a block/isu, command)
