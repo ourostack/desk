@@ -24,6 +24,8 @@ const cleanLine = (value) => String(value).replace(/[\x00-\x1f\x7f]/gu, " ")
 export const TIDY_GIT_TIMEOUT_MS = 20_000
 export const tidyGit = (cwd, args, options) => readInspectionGit(cwd, ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { timeoutMs: TIDY_GIT_TIMEOUT_MS, ...options })
 const gitDefault = tidyGit
+// Nobody waits for the detached repair, so this only has to end a listing that hangs. It bounds the whole inventory and each later `git worktree` call, which grow slower with every worktree.
+const REPAIR_LIST_TIMEOUT_MS = 5 * 60_000
 
 // A task card's leading front matter block, read with one bounded read of at
 // most MAX_BYTES from the start of the file, however large the card is. A
@@ -292,13 +294,13 @@ export async function inspectWorkspace({
     const commonDirs = new Set()
     for (const repo of repositories) {
       stop()
-      const common = await git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"], { signal: stopSignal })
+      const common = await git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"], { signal: stopSignal, timeoutMs: budgetMs })
       stop()
       if (!common.ok) throw Object.assign(new Error(`Check that Git can read the repository: cannot inspect repository: ${repo}`), { code: "workspace_tidy_check_that_git_can_read_3" })
       if (repo === root) result.commonDirectory = common.stdout
       if (commonDirs.has(common.stdout)) continue
       commonDirs.add(common.stdout)
-      const listing = await git(repo, ["worktree", "list", "--porcelain", "-z"], { signal: stopSignal })
+      const listing = await git(repo, ["worktree", "list", "--porcelain", "-z"], { signal: stopSignal, timeoutMs: budgetMs })
       stop()
       if (!listing.ok) throw Object.assign(new Error(`Check that Git can read the repository: cannot list worktrees: ${repo}`), { code: "workspace_tidy_check_that_git_can_read_2" })
       const worktrees = parseWorktrees(listing.stdout, repo)
@@ -442,11 +444,12 @@ export async function revokeWorkspaceRelease(resource) {
   return { revoked: true, ...resource }
 }
 
-export async function repairWorkspace({ deskRoot: boundRoot, git = gitDefault, processStart = readProcessStart, signal = process.kill, onDisposition = async () => {}, ...inspection }) {
+export async function repairWorkspace({ deskRoot: boundRoot, git: runGit = gitDefault, processStart = readProcessStart, signal = process.kill, onDisposition = async () => {}, ...inspection }) {
+  const git = (cwd, args, options) => runGit(cwd, args, args[0] === "worktree" ? { ...options, timeoutMs: REPAIR_LIST_TIMEOUT_MS } : options)
   // Resolved once: the inventory's card keys and each receipt's task lookup
   // use the same real path, whichever spelling bound the desk.
   const deskRoot = await canonicalDeskRoot(boundRoot)
-  const inventory = await inspectWorkspace({ ...inspection, deskRoot, git, budgetMs: 30_000 })
+  const inventory = await inspectWorkspace({ ...inspection, deskRoot, git, budgetMs: REPAIR_LIST_TIMEOUT_MS })
   const result = { removed: [], left: [], issues: inventory.issues }
   if (!inventory.complete) {
     result.left = inventory.worktrees.map((item) => ({ path: item.path, reason: "incomplete inventory; retained" }))
