@@ -1788,22 +1788,38 @@ function objectEnd(text, start) {
 }
 
 // Every top-level JSON object in the judge's output, wherever it sits: in a fence, between notes, after a stray brace.
-// A brace that opens no parseable object is skipped, so prose around the verdict cannot swallow it.
+// A brace that opens no parseable object is skipped, so prose around the verdict cannot swallow it. `broken` says whether one
+// that a quoted key follows, so JSON and not prose, was skipped.
 function jsonObjects(text) {
   const objects = [];
   let parseError = null;
+  let broken = false;
   for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
     const end = objectEnd(text, start);
-    if (end < 0) continue;
+    const quotedKey = /^\{\s*"/u.test(text.slice(start));
+    if (end < 0) {
+      broken ||= quotedKey;
+      continue;
+    }
     try {
       // Text from a "{" to its matching "}" parses only as an object.
       objects.push(JSON.parse(text.slice(start, end + 1)));
       start = end;
     } catch (error) {
       parseError ??= error;
+      broken ||= quotedKey;
     }
   }
-  return { objects, parseError };
+  return { objects, parseError, broken };
+}
+
+// A judge sometimes writes one check's id as "id":"x":"" and everything else correctly (#4457). The objects in that reply with the
+// empty string taken out, or null when the reply has any other fault or the slip more than once.
+function objectsWithoutStrayValue(text) {
+  const slip = /([{,]\s*"id"\s*:\s*"[^"\\]+")\s*:\s*""(?=\s*[,}])/gu;
+  if ([...text.matchAll(slip)].length !== 1) return null;
+  const { objects, broken } = jsonObjects(text.replace(slip, "$1"));
+  return broken ? null : objects;
 }
 
 // Why this object is not a complete verdict on the case, or null when it is one.
@@ -1822,10 +1838,14 @@ function onlyRepeats(verdict, complete) {
 
 // A judge may close its JSON too early and then give it in full. That unfinished start is no second verdict unless a ruling differs (#4353).
 function parseVerdict(text, testCase) {
-  const { objects, parseError } = jsonObjects(text);
+  const asWritten = jsonObjects(text);
+  const { parseError } = asWritten;
+  const hasChecks = (object) => Object.hasOwn(object, "checks");
+  // Only a reply that holds no verdict as written is mended, so a judge that corrected its own slip is read as before.
+  const objects = asWritten.objects.some(hasChecks) ? asWritten.objects : objectsWithoutStrayValue(text) ?? asWritten.objects;
   // A ruling written on its own, or left behind by a verdict that never closed, still has to agree with the complete one.
-  const verdicts = objects.flatMap((object) => Object.hasOwn(object, "checks") ? [object] : Object.hasOwn(object, "id") && Object.hasOwn(object, "passed") ? [{ checks: [object] }] : []);
-  if (!objects.some((object) => Object.hasOwn(object, "checks"))) {
+  const verdicts = objects.flatMap((object) => hasChecks(object) ? [object] : Object.hasOwn(object, "id") && Object.hasOwn(object, "passed") ? [{ checks: [object] }] : []);
+  if (!objects.some(hasChecks)) {
     if (parseError !== null) throw Object.assign(harnessError(`the judge's JSON did not parse: ${parseError.message}`), { forJudge: "the judge's JSON did not parse" });
     throw harnessError("the judge did not return a JSON object with its checks");
   }

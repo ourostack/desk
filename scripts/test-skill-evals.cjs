@@ -1242,6 +1242,29 @@ try {
       ["two complete verdicts with different evidence", `${both}\n${both.replace('"x"', '"z"')}`],
       ["no complete verdict", `${start('"passed":true,"evidence":"y"')}\n${start('"passed":true,"evidence":"z"')}`],
     ]) assert.throws(() => parseVerdict(text, verdictCase), /conflicting verdicts/u, name);
+    // One stray :"" after a check's id is the only fault that is mended (#4457).
+    const slipA = both.replace('"id":"a"', '"id":"a":""');
+    for (const text of [
+      slipA,
+      both.replace('"id":"b"', '"id": "b" : ""'),
+      '{"checks":[{"evidence":"y","passed":true,"id":"a":""},{"id":"b","passed":false,"evidence":"x"}]}',
+      "Reading {the evidence} first.\n```json\n" + slipA + "\n```",
+      `${slipA}\nCorrected:\n${both}`,
+      `${slipA.replace('"y"', '"said another way"')}\nCorrected:\n${both}`,
+    ]) assert.deepEqual(parseVerdict(text, verdictCase), read, text);
+    const quoting = both.replace('"x"', JSON.stringify('it wrote {"id":"a":"","passed":false}'));
+    assert.equal(parseVerdict(quoting.replace('"id":"a"', '"id":"a":""'), verdictCase)[1].evidence, 'it wrote {"id":"a":"","passed":false}', "evidence that quotes the slip is left alone");
+    for (const [name, text, error] of [
+      ["the slip twice", slipA.replace('"id":"b"', '"id":"b":""'), /did not parse/u],
+      ["a stray value that says something", both.replace('"id":"a"', '"id":"a":"b"'), /did not parse/u],
+      ["the slip after another field", both.replace('"evidence":"y"', '"evidence":"y":""'), /did not parse/u],
+      ["a second fault", slipA.replace('"passed":false,', '"passed":false'), /did not parse/u],
+      ["a second verdict that is broken", `${slipA}\n${both.replace('"passed":false,', '"passed":true')}`, /did not parse/u],
+      ["a second verdict that never closes", `${slipA}\n{"checks":[{"id":"a","passed":true`, /did not parse/u],
+      ["only the first check", '{"checks":[{"id":"a":"","passed":true,"evidence":"y"}]}', /exactly these checks/u],
+      ["a ruling is missing", slipA.replace('"passed":true,', ""), /boolean passed/u],
+      ["a ruling on its own differs", `${slipA}\nCorrection: {"id":"a","passed":false,"evidence":"n"}`, /conflicting verdicts/u],
+    ]) assert.throws(() => parseVerdict(text, verdictCase), error, name);
     assert.throws(() => parseVerdict('{"note":"no checks here"}', verdictCase), /did not return a JSON object/u);
     for (const text of ["no json", "{broken}", '{"checks":"x"}', verdictJson + "\n" + verdictJson.replace('"passed":false', '"passed":true')]) {
       assert.throws(() => parseVerdict(text, verdictCase), (error) => error.harnessError === true, `an unusable verdict is a harness error: ${text}`);
