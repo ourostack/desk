@@ -14,8 +14,10 @@ else
   desk_minor=${desk_major#*.}
   desk_major=${desk_major%%.*}
   desk_minor=${desk_minor%%.*}
-  if [ "${desk_major:-0}" -lt 22 ] || { [ "$desk_major" -eq 22 ] && [ "${desk_minor:-0}" -lt 18 ]; }; then
-    desk_why="this session runs Node.js ${desk_found:-of an unknown version}, and Desk needs 22.18 or newer. To fix this, install a newer Node.js and start a new session."
+  if [ -z "$desk_major" ]; then
+    desk_why='`node` is on the PATH of this session but does not run. To fix this, run `node --version` in a terminal, repair what it reports, and start a new session.'
+  elif [ "$desk_major" -lt 22 ] || { [ "$desk_major" -eq 22 ] && [ "${desk_minor:-0}" -lt 18 ]; }; then
+    desk_why="this session runs Node.js $desk_found, and Desk needs 22.18 or newer. To fix this, install a newer Node.js and start a new session."
   else
     desk_why="$desk_hook stopped with exit code $desk_code. To fix this, start a new session; if it happens there too, report it with desk:desk-problem."
   fi

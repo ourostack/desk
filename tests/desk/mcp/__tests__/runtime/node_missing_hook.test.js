@@ -309,12 +309,12 @@ function assertGoesAhead(environment, why, root = plugin) {
   }
 }
 
-// A `node` that answers --version and fails to run anything else.
+// A `node` that answers --version, unless `version` is null, and fails to run anything else.
 function brokenNode(version, code) {
   const bin = mkdtempSync(path.join(ROOT, "broken-node-"))
-  if (WINDOWS) writeFileSync(path.join(bin, "node.cmd"), `@echo off\r\nif "%~1"=="--version" (echo ${version}& exit /b 0)\r\nexit /b ${code}\r\n`)
+  if (WINDOWS) writeFileSync(path.join(bin, "node.cmd"), `@echo off\r\n${version ? `if "%~1"=="--version" (echo ${version}& exit /b 0)\r\n` : ""}exit /b ${code}\r\n`)
   else {
-    writeFileSync(path.join(bin, "node"), `#!/bin/sh\nif [ "$1" = --version ]; then echo ${version}; exit 0; fi\nexit ${code}\n`)
+    writeFileSync(path.join(bin, "node"), `#!/bin/sh\n${version ? `if [ "$1" = --version ]; then echo ${version}; exit 0; fi\n` : ""}exit ${code}\n`)
     chmodSync(path.join(bin, "node"), 0o755)
   }
   return bin
@@ -328,6 +328,10 @@ test("Copilot with a node too old to run a check: the call goes ahead, naming th
   for (const version of ["v14.21.3", "v22.17.1"]) {
     assertGoesAhead(env(brokenNode(version, 1)), new RegExp(`runs Node\\.js ${version.replaceAll(".", "\\.")}, and Desk needs ${floor.replace(".", "\\.")} or newer`, "u"))
   }
+})
+
+test("Copilot with a node that doesn't run at all: the call goes ahead, and nothing says it is too old", () => {
+  assertGoesAhead(env(brokenNode(null, 1)), /`node` is on the PATH of this session but does not run\./u)
 })
 
 test("Copilot when a check crashes on a node Desk can use: the call goes ahead, naming the check and its exit code", () => {
