@@ -154,6 +154,7 @@ function main() {
     "Keep unsaved changes that aren't yours",
     "If those lines are the person's own, make the change they asked for and keep the rest of their edit",
     "If they're another agent's, leave them, finish everything else and message that agent now",
+    "Then tell the person about the clash in your reply",
     "If you can't tell whose they are, leave them, finish everything else and ask the person in your reply",
     "If a rebase, merge or other Git operation is unfinished there,** leave the folder alone until it ends",
     "Work in a side copy meanwhile and message whoever is running it now",
