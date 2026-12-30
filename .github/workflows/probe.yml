@@ -1,0 +1,36 @@
+name: Linked card saved with its move
+on:
+  push:
+    branches: ["probe/4364-linked-card"]
+permissions:
+  contents: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [before, after]
+        os: [ubuntu-latest, windows-latest]
+    name: ${{ matrix.which }} | ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Install Desk 3.2.1634
+        run: |
+          git clone -q --branch release https://github.com/ourostack/desk.git ../desk-plugin
+          git -C ../desk-plugin checkout -q 2d73e4f87b7b1e5dee65bd005559915e09e6280e
+      - name: Put pull request 4369's source over it
+        if: matrix.which == 'after'
+        run: |
+          git -C ../desk-plugin fetch -q origin ad7cb84e6a9e91507e557a3d5f7b2ae8e90670a8
+          git -C ../desk-plugin checkout -q ad7cb84e6a9e91507e557a3d5f7b2ae8e90670a8 -- plugins/desk/mcp/src
+          git -C ../desk-plugin diff --cached --stat
+      - name: Try it
+        run: node probe/try.mjs ../desk-plugin/plugins/desk ${{ matrix.which }}
