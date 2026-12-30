@@ -132,6 +132,17 @@ test("#4143: a draft added to a log an earlier retry had joined is asked about, 
   assert.deepEqual(onMain(f,log).stdout.match(/^(?:other 1|my draft)$/gmu),["other 1","my draft"])
 })
 
+test("#4143: a card edited here by hand after the archive wrote it is joined with a change to it from elsewhere",async () => {
+  const f = await openTask({log:true}), elsewhere = await onBranch(f)
+  // The card is the last file the stopped archive wrote.
+  put(f,"task.md",text => text.replace(/^title: .*$/mu,"title: Mine"))
+  git(f.root,"add","--",card)
+  git(f.root,"commit","-qm","by hand","--",card)
+  elsewhere(edits("task.md",text => `${text}\ntheirs\n`))
+  assertFinished(f,await follow(f))
+  assert.match(onMain(f,card).stdout,/^title: Mine$[\s\S]*^theirs$/mu)
+})
+
 test("#4143: a file deleted here and changed elsewhere is named with where it can be put back from",async () => {
   const f = await openTask({log:true}), elsewhere = await onBranch(f)
   unlinkSync(at(f,companion))
