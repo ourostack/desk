@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         side: [before, after]
-        case: [lookup-slow, lookup-hang, report-slow, report-too-slow, report-hang, worktrees-slow, worktrees-hang]
+        case: [lookup-slow, lookup-hang, report-slow, report-too-slow, report-hang, worktrees-30, worktrees-slow, worktrees-hang, startup-lookup, startup-worktrees]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -23,7 +23,7 @@ jobs:
           node-version: "24.18.0"
       - name: Put that release's Desk in place
         env:
-          SHA: ${{ matrix.side == 'before' && '78f6a62b474ee019fa6a006921486fb5329cc767' || 'e1b723934be7e9825d5c6975698a0637c9feb8fd' }}
+          SHA: ${{ matrix.side == 'before' && '78f6a62b474ee019fa6a006921486fb5329cc767' || '7a609eda2b847be0a4d5beb57f39ecef76291820' }}
         run: |
           git fetch -q origin release
           rm -rf plugins/desk && git checkout -q "$SHA" -- plugins/desk
@@ -38,4 +38,26 @@ jobs:
           exec /usr/bin/git.real "$@"
           S
           sudo chmod 755 /usr/bin/git; git --version
-      - run: node probe/run.mjs . ${{ matrix.case }}
+      - env:
+          SHA: ${{ matrix.side == 'before' && '78f6a62b474ee019fa6a006921486fb5329cc767' || '7a609eda2b847be0a4d5beb57f39ecef76291820' }}
+        run: node probe/run.mjs . ${{ matrix.case }} ${{ matrix.side }} "$SHA"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: result-${{ matrix.side }}-${{ matrix.case }}
+          path: results.json
+          if-no-files-found: error
+  all:
+    needs: t
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          path: in
+      - run: jq -s . in/*/results.json > comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: comparison
+          path: comparison.json
