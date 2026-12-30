@@ -76,7 +76,7 @@ export const taskFocus = defineAction({
     displayLabel: field.string({ label: "Display label", description: "Optional short description of the focused task, at most 72 characters; never paths, URLs, emails or credentials. Unsafe labels are ignored.", optional: true, wire: "display_label" }),
     turnEnd: field.group({
       label: "Turn end",
-      description: "Before ending a waiting turn, record on, expires (next UTC check) and blocks here. The stop hook saves this session's wait for cleanup; it does not schedule a check. Also accepts done, blocked or no_ready_work.",
+      description: "Before ending a waiting turn, record on, expires (next UTC check) and blocks here. The stop hook saves this session's wait for cleanup; it does not schedule a check. When the wait is over, end it with clear: true, or with done or no_ready_work here. Also accepts done, blocked or no_ready_work.",
       optional: true,
       protocolOnly: true,
       wire: "turn_end",
