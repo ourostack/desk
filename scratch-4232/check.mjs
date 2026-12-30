@@ -134,7 +134,7 @@ const outside = async (onGit, files = 0, row = false) => {
   if (row) fs.appendFileSync(path.join(d.root, "t/track.md"), "\n| Task | Status |\n|---|---|\n| [job](job/task.md) | processing |\n")
   write(path.dirname(d.root), "outside.md", "x\n")
   fs.appendFileSync(path.join(d.root, "t/job/task.md"), "\n[Out](../../../outside.md)\n")
-  for (let i = 0; i < files; i++) write(d.root, `t/job/n${i}.md`, "[Out](../../../outside.md)\n".repeat(400))
+  for (let i = 0; i < files; i++) write(d.root, `t/job/n${i}.md`, "[Card](task.md)\n".repeat(400))
   if (onGit) save(d.root, "links")
   return d
 }
