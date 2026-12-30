@@ -52,6 +52,7 @@ import { replayDiagnostic, scrubGitFailureDetail } from "./argv-safe-reason.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest } from "./pr-publication.js"
 import { abandonedComment, bindCrewReplay, clearPendingIsolation, closeSaved, pinCrewReplay, publishedCrewBatch, readPendingIsolations, recordPendingIsolation, retireCrewReplays, savesFor } from "./unmerged-saves.js"
+import { readSyncStatus } from "./sync-worker.js"
 import { attributeDeskPath, formatBlockingSummary, hasStructuredAdmissionRefusal, owningTasksOf, parseAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
 import { readOnlyEnv, unchanged } from "../util/read-only-git.js"
 
@@ -2812,13 +2813,25 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         const tip = more ? batch.at(-1) : head
         // Another worker on this checkout can publish everything while this one replays. Its push moves the tracking ref, which is a file to read.
         let seen = onto
+        let record
         const landed = () => {
           const target = promoted ? null : readUpstreamRefs(root)
-          if (!target || target.tracking !== upstream.tracking || target.target === seen) return false
+          if (!target || target.tracking !== upstream.tracking || target.target === onto) return false
+          if (crew.prefix) {
+            // Git lists squash-merged saves, and saves merged with a remote edit, as unpublished for good. So go by what the peer leaves:
+            // a checkout moved past these saves, or a delivery record that proves them.
+            if (target.branch === upstream.branch && target.head !== head &&
+                git(["merge-base", "--is-ancestor", head, target.head], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status === 1) return true
+            const delivery = JSON.stringify(readSyncStatus({ root, env })?.crew_delivery)
+            if (target.target === seen && delivery === record) return false
+            seen = target.target
+            record = delivery
+            return publishedCrewBatch({ root, env, git, head, target: seen, branch: upstream.branch, delivered }) === "published"
+          }
+          if (target.target === seen) return false
           seen = target.target
           const left = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: seen, patchIds, patient: true })
-          // A Crew desk keeps old squash-merged saves in this list for good, so ask only about the ones being replayed.
-          return left.ok && !left.commits.some(id => commits.includes(id))
+          return left.ok && left.commits.length === 0
         }
         built = replay({
           git, spawnGit, paths, onto, commits: batch, prefix, unread, landed,
