@@ -60,7 +60,7 @@
 //   waiting        ready jobs left after this step
 //   ready_now      of those, the jobs the runner can still run (a supported brief, attempts to spare): what the loop kick reads to drain the queue
 //   accepted_last_step   jobs whose every run brief this step ran was accepted; only a step above 0 drains the queue
-//                  on (a run that timed out, spent its budget, failed or was rejected labels nothing)
+//                  on (a run that timed out, failed or was rejected labels nothing)
 //   scan_ms        how long this step's backstop and sweep took to read the facts, in milliseconds
 //   state          `idle` | `ran` | a blocked state | `unsupported_host` (jobs waiting, every one unsupported)
 //                  | `quota_reached` | `launch_burst` | `disabled` | `no_time_for_a_run` (jobs a run could take were waiting, and none

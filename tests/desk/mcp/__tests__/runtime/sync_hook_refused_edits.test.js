@@ -53,7 +53,7 @@ test("a save is held when the hook refused it with a tool the clean copy lacks, 
   }
 })
 
-test("an unsaved edit of any kind to a tracked file does not hold back saves that are fine without it", async () => {
+test("unsaved tracked edits can be isolated only without a different history explaining the refusal", async () => {
   const kinds = {
     changed: [(desk) => writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n"), "grep -q half-written notes/shared.md && exit 1\nexit 0"],
     deleted: [(desk) => rmSync(path.join(desk, "notes", "shared.md")), "[ -e notes/shared.md ] || exit 1\nexit 0"],
@@ -81,9 +81,9 @@ test("an unsaved edit of any kind to a tracked file does not hold back saves tha
         const before = state()
         await hookOn(desk, `if [ -x .tools/check ]; then .tools/check || exit 1; fi\n${body}`)
         await work(desk)
-        assert.equal(subjectsOnOrigin(origin).includes("whole"), tool === "none", label)
-        if (tool === "none") assert.deepEqual(state(), before, label)
-        else assert.equal(status(desk).reason, "hook_refused", label)
+        assert.equal(subjectsOnOrigin(origin).includes("whole"), tool === "none" && make === mkShared, label)
+        assert.deepEqual(state(), before, label)
+        if (tool !== "none" || make === mkDiverged) assert.equal(status(desk).reason, "hook_refused", label)
       }
     }
   }
