@@ -530,6 +530,21 @@ test("Linux refuses an unreadable process inventory but preserves an outright ps
   }), /ps refused to list this host's processes and said ps missing/u)
 })
 
+test("Linux keeps an unreadable live process without trusting another ps list", async () => {
+  const calls = []
+  const result = await listLaneProcesses({
+    platform: "linux", uid: 501,
+    run: async (file, args) => { calls.push([file, args]); return { ok: true, stdout: "51 1 501 1 node server.js", stderr: "" } },
+    readDir: async (dir) => {
+      if (dir === "/proc") return ["51"]
+      throw error("EACCES")
+    },
+    readLink: async () => { throw error("EACCES") },
+  })
+  assert.deepEqual(result.unreadable, [{ pid: 51, command: "node server.js" }])
+  assert.equal(calls.length, 1)
+})
+
 test("lanes plan reports an unverifiable Linux process list without printing a plan", async () => {
   const deps = fakes()
   let out = ""
