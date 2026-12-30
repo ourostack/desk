@@ -1,0 +1,85 @@
+name: Observe installed releases for 4490
+on:
+  push:
+    branches: [probe/4490-da31fca9]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        release: [3.2.1636, 3.2.1637, 3.2.1638]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install a separate released copy and the observation harness
+        shell: bash
+        env:
+          RELEASE: ${{ matrix.release }}
+        run: |
+          set -euo pipefail
+          case "$RELEASE" in
+            3.2.1636) sha=343b348c1869939cafa25303d218ac759a3fa055 ;;
+            3.2.1637) sha=6c91e6fc235a0f93a25c0142bcd6511976aa4d36 ;;
+            3.2.1638) sha=d16644e904d72f20bff42e5528bd6e14cdf66583 ;;
+            *) exit 1 ;;
+          esac
+          install="$RUNNER_TEMP/observe-4490-$RELEASE"
+          mkdir "$install"
+          git archive "$sha" | tar -x -C "$install"
+          git archive d16644e904d72f20bff42e5528bd6e14cdf66583 tests | tar -x -C "$install"
+          cp tests/desk/mcp/__tests__/tools/zz_evidence.test.js "$install/tests/desk/mcp/__tests__/tools/"
+          echo "INSTALL=$install" >> "$GITHUB_ENV"
+          echo "RELEASE_SHA=$sha" >> "$GITHUB_ENV"
+          cd "$install"
+          EXPECTED_SHA="$sha" node -e 'const p=require("./plugins/desk/.claude-plugin/plugin.json"); console.log(JSON.stringify({version:p.version,sha:process.env.EXPECTED_SHA,install:process.cwd()})); if(p.version!==process.env.RELEASE)process.exit(1)'
+          npm ci --prefix plugins/desk/mcp --no-audit --no-fund
+        # No operator credential is passed into this job or an installed Desk.
+      - name: Observe released tools and bounded synthetic interruption cases
+        shell: bash
+        env:
+          RELEASE: ${{ matrix.release }}
+        run: |
+          set -uo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/evidence"
+          cd "$INSTALL"
+          export HOME="$RUNNER_TEMP/home-$RELEASE"
+          export XDG_CONFIG_HOME="$HOME/.config"
+          export XDG_CACHE_HOME="$HOME/.cache"
+          mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          git config --global user.name "Synthetic observer"
+          git config --global user.email "observer@example.invalid"
+          printf 'RELEASE %s SHA %s NODE %s INSTALL %s\n' "$RELEASE" "$RELEASE_SHA" "$(node --version)" "$INSTALL" | tee "$GITHUB_WORKSPACE/evidence/identity.txt"
+          failed=0
+          for file in \
+            tools/zz_evidence.test.js \
+            launch/stalled_start.test.js \
+            launch/idle_proxy.test.js \
+            runtime/desk_health.test.js \
+            runtime/sync_peer_published.test.js \
+            runtime/other_sessions.test.js \
+            runtime/given_once.test.js
+          do
+            name="${file//\//-}"
+            node --import ./tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-reporter=spec \
+              "tests/desk/mcp/__tests__/$file" 2>&1 | tee "$GITHUB_WORKSPACE/evidence/$name.log"
+            status=${PIPESTATUS[0]}
+            printf '%s\t%s\n' "$file" "$status" | tee -a "$GITHUB_WORKSPACE/evidence/exits.tsv"
+            if [ "$status" -ne 0 ]; then failed=1; fi
+          done
+          if [ "$RELEASE" = 3.2.1638 ]; then exit "$failed"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: observe-4490-${{ matrix.os }}-${{ matrix.release }}-${{ github.run_attempt }}
+          path: evidence
+          retention-days: 7
