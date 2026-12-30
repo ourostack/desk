@@ -65,21 +65,40 @@ const claimsOf = (token) => {
   }
 };
 
-// Graph through the admin app. `freshSecret` says this run just made the secret, so a refused secret is waited for;
-// `freshRoles` says it just granted roles, so a token without every role, or a 403, is waited for. Both take effect
-// after a delay. `fresh` sets both. A new secret also comes with a new role grant's wait, since a token can only show
-// roles once it is issued.
+// Graph through the admin app. Fresh roles can take effect after a delay, so a 403 on a non-POST is waited for.
 // A token is fetched again a minute before it expires, and once when Graph answers 401.
 const EXPIRY_MARGIN_MS = 60_000;
 
-export function createAdminGraph({ tenantId, appId, secret, fetch, sleep, fresh = () => false, freshSecret = fresh, freshRoles = fresh, tries = 20, waitMs = 15_000, now = Date.now }) {
+// All address failures must establish that no connection was made; an unknown nested cause is not proof.
+function unconnected(error, seen = new Set()) {
+  if (!error || typeof error !== "object" || seen.has(error)) return false;
+  seen.add(error);
+  if (error.cause != null) return false;
+  if (error.errors != null) return Array.isArray(error.errors) && error.errors.length > 0 && error.errors.every((one) => unconnected(one, seen));
+  return error.code === "UND_ERR_CONNECT_TIMEOUT" || error.syscall === "connect" || error.syscall === "getaddrinfo" ||
+    (error.code === "ECONNRESET" && /before secure TLS connection was established/.test(error.message ?? ""));
+}
+
+export function createAdminGraph({ tenantId, appId, secret, fetch: fetchRequest, sleep, fresh = () => false, freshSecret = fresh, freshRoles = fresh, tries = 20, waitMs = 15_000, now = Date.now }) {
   const freshAny = () => freshSecret() || freshRoles();
   let cached = null;
   let expiresAt = 0;
 
+  async function send(url, options) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await fetchRequest(url, { ...options, ...(options.method === "POST" ? { redirect: "manual" } : {}) });
+      } catch (error) {
+        if (!unconnected(error?.cause)) throw error;
+        if (attempt >= 5) throw new GraphError(`${new URL(url).host} couldn't be reached. Check the connection, then run this again.`, { code: "no-connection" });
+        await sleep(waitMs);
+      }
+    }
+  }
+
   async function requestToken() {
     const body = new URLSearchParams({ client_id: appId, client_secret: secret, scope: "https://graph.microsoft.com/.default", grant_type: "client_credentials" });
-    const response = await fetch(`${LOGIN}/${tenantId}/oauth2/v2.0/token`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: body.toString() });
+    const response = await send(`${LOGIN}/${tenantId}/oauth2/v2.0/token`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: body.toString() });
     const answer = await response.json().catch(() => ({}));
     if (response.ok && answer.access_token) expiresAt = now() + Number(answer.expires_in ?? 3599) * 1000 - EXPIRY_MARGIN_MS;
     if (!response.ok || !answer.access_token) {
@@ -92,51 +111,35 @@ export function createAdminGraph({ tenantId, appId, secret, fetch, sleep, fresh 
 
   async function token({ refresh = false } = {}) {
     if (cached && !refresh && now() < expiresAt) return cached;
-    for (let attempt = 0; ; attempt += 1) {
-      let candidate;
-      try {
-        candidate = await requestToken();
-      } catch (error) {
-        // A new client secret is refused (AADSTS7000215, invalid_client), and a new service principal not found
-        // (AADSTS700016, unauthorized_client), until Entra has it everywhere.
-        const waitable = error.code === "invalid_client" ? freshSecret() : error.code === "unauthorized_client" && freshAny();
-        if (waitable && attempt < tries) {
-          await sleep(waitMs);
-          continue;
-        }
-        throw error;
-      }
-      const claims = claimsOf(candidate);
-      if (claims.tid !== tenantId) throw new GraphError(`The ${ADMIN_APP_NAME} token is for tenant ${claims.tid ?? "(none)"}, not ${tenantId}; nothing was called.`, { code: "wrong-tenant" });
-      const missing = ADMIN_ROLES.filter((role) => !(claims.roles ?? []).includes(role));
-      if (missing.length && freshAny() && attempt < tries) {
-        await sleep(waitMs);
-        continue;
-      }
-      if (missing.length) throw new GraphError(`The ${ADMIN_APP_NAME} app's token lacks ${missing.join(", ")}; grant them (provision-identity.mjs does) and run this again.`, { code: "missing-roles" });
-      cached = candidate;
-      return cached;
-    }
+    const candidate = await requestToken();
+    const claims = claimsOf(candidate);
+    if (claims.tid !== tenantId) throw new GraphError(`The ${ADMIN_APP_NAME} token is for tenant ${claims.tid ?? "(none)"}, not ${tenantId}; nothing was called.`, { code: "wrong-tenant" });
+    const missing = ADMIN_ROLES.filter((role) => !(claims.roles ?? []).includes(role));
+    if (missing.length) throw new GraphError(`The ${ADMIN_APP_NAME} app's token lacks ${missing.join(", ")}; grant them (provision-identity.mjs does) and run this again.`, { code: "missing-roles" });
+    cached = candidate;
+    return cached;
   }
 
   // One Graph call. `body` is the request's JSON text. Resolves with the parsed answer, or null for an empty one.
   // A failure names the method, the path and Graph's error code and message, never the request body.
   async function call(method, url, body) {
     const path = new URL(url).pathname.replace(/^\/v1\.0\//, "");
+    method = method.toUpperCase();
+    const fetch = send;
     let refreshed401 = false;
     for (let attempt = 0, refresh = false; ; attempt += 1) {
       const response = await fetch(url, { method: method.toUpperCase(), headers: { Authorization: `Bearer ${await token({ refresh })}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body }) });
       const text = await response.text();
       if (response.ok) return text.trim() ? JSON.parse(text) : null;
       // An expired or revoked token: fetch a new one and try once more.
-      if (response.status === 401 && !refreshed401) {
+      if (method !== "POST" && response.status === 401 && !refreshed401) {
         refreshed401 = true;
         refresh = true;
         continue;
       }
       refresh = response.status === 403;
       // A role granted moments ago may not be in effect yet.
-      if (response.status === 403 && freshAny() && attempt < tries) {
+      if (method !== "POST" && response.status === 403 && freshAny() && attempt < tries) {
         await sleep(waitMs);
         continue;
       }
