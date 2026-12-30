@@ -1058,7 +1058,7 @@ function blankNavigationHint(lastGoto) {
   return "The page landed blank (about:): probably " + cause.probably + "; " + cause.keepWorking + ".";
 }
 
-function signInReport(cookiesLocked) {
+function signInReport(cookiesLocked, asksForSecret) {
   if (cookiesLocked) {
     return {
       state: "needs_live_browser",
@@ -1068,12 +1068,23 @@ function signInReport(cookiesLocked) {
       keepWorking: "Close this context with browser_context (action: \"close\") and switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code) to act inside the person's signed-in browser, or use an API or CLI; leave OS-level desktop screen control alone."
     };
   }
+  // A site's own sign-in page, or an account list, comes before anything only the person can give: the account behind it may
+  // already be signed in, so an agent that stops here gives up on a page it can open.
+  if (!asksForSecret) {
+    return {
+      state: "choose_account",
+      reason: "no_secret_asked",
+      headless: true,
+      note: "This page asks who is signing in, not for a password or code. The person may already be signed in to the account behind it, so this doesn't mean signed out.",
+      keepWorking: "Click the way in the person uses here (for work, the work or school account), then the account the page shows as theirs or signed in, and read the page again. That uses the sign-in they already have, as they would, and creates nothing. Stop if a page asks for an email address, a password or a code, for consent, or to make an account: then this copy has no session here, so type nothing and tell the person that."
+    };
+  }
   return {
     state: "needs_live_browser",
     reason: "session_not_present",
     headless: true,
-    note: "This site asked to sign in inside a headless copy the person cannot see.",
-    keepWorking: "Use an API or CLI if one covers this; otherwise close this context and switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code), drive up to the human-only tap, poll until it clears, and open a new mine context with browser_context."
+    note: "This site asked for a password or code inside a headless copy the person cannot see, so this copy has no session here. Type nothing.",
+    keepWorking: "Use an API or CLI if one covers this; otherwise close this context and switch to the harness's live browser extension (browser-use on Copilot, Claude in Chrome on Claude Code), drive up to the human-only tap, poll until it clears, and open a new mine context with browser_context. Without that extension, tell the person this site is signed out here; don't open or drive their own browser windows some other way."
   };
 }
 
@@ -1851,7 +1862,7 @@ function create(context, outputDir, timeoutMs, options) {
   // how to proceed without looping on mine or asking the person to click a headless window they cannot see.
   function reportSignIn(reader, outcome) {
     if (!outcome.sso && (identityProvider(addressOf(reader.page.url())) || authPrompts.get(outcome))) {
-      outcome.signIn = signInReport(cookiesLocked);
+      outcome.signIn = signInReport(cookiesLocked, authPrompts.get(outcome));
       if (outcome.diagnosis && !outcome.diagnosis.signIn && outcome.hint) {
         outcome.hint += " This page also shows a visible sign-in input; follow signIn to continue in the live browser.";
       }

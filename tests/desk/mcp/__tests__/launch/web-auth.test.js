@@ -4515,6 +4515,27 @@ test("sign-in pages and visible password/OTP prompts attach structured signIn gu
     assert.equal(found.signIn.reason, "session_not_present")
   } finally { await pwdAdapter.close() }
 
+  // 2b. A sign-in page that asks for no password or code yet may lead to an account the person is signed in to (desk#4349),
+  // so it says to go on. The same address with a password box says there is no session here.
+  for (const url of [
+    "https://app.example.test/sign-in?next=/report",
+    "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+  ]) {
+    for (const [type, state] of [["text", "choose_account"], ["password", "needs_live_browser"]]) {
+      const native = fakeDriver({ packet: nativeSnapshot({ type, value: "" }) })
+      native.page.url = () => url
+      const adapter = auth.create(native.context, await mkTempRoot("auth-signin-choose-"), 8000, {})
+      try {
+        const { signIn } = await adapter.call(["goto", url])
+        assert.equal(signIn.state, state, `${type} on ${url}`)
+        assert.equal(/close this context/u.test(signIn.keepWorking), state === "needs_live_browser")
+        assert.match(`${signIn.note} ${signIn.keepWorking}`, /type nothing/iu)
+        assert.deepEqual(vagueFailuresIn(signIn.note), [])
+        assert.deepEqual(vagueFailuresIn(signIn.keepWorking), [])
+      } finally { await adapter.close() }
+    }
+  }
+
   // 3. IdP URLs (including /login, OAuth authorize, Auth0, Entra) on a cookiesLocked copy attach reason: "cookies_locked" and never advise reopening mine.
   for (const authUrl of [
     "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
