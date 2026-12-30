@@ -1366,7 +1366,7 @@ test("spike 3: an admin app and keychain secret made earlier (by the spike) are 
   assert.equal(cloud.keychain[`ouro-identity-admin-${TEST_TENANT}`].password, admin.passwordCredentials[1].secretText);
 });
 
-test("spike 3: a new admin secret refused for a while is kept for a later run", async (t) => {
+test("spike 3: a new admin secret refused for a while, and roles not yet in its token, are waited for", async (t) => {
   const cloud = withAppleKeyInVault(emptyCloud());
   const context = setup(t, { cloud });
   // Every new credential is refused for its first two token requests (AADSTS7000215), as Entra does for a fresh secret.
@@ -1376,12 +1376,7 @@ test("spike 3: a new admin secret refused for a while is kept for a later run", 
     if (cmd === "az" && args.join(" ").startsWith("ad app credential reset")) for (const app of cloud.graph.apps) for (const credential of app.passwordCredentials) credential.pendingFor ??= 2;
     return result;
   };
-  await assert.rejects(context.go({}, { runner }), /new secret is still refused; run this again/);
-  const credentials = cloud.graph.apps.find(({ displayName }) => displayName === "ouro-identity-admin").passwordCredentials;
-  const count = credentials.length;
-  for (const credential of credentials) credential.pendingFor = 0;
-  await context.go();
-  assert.equal(cloud.graph.apps.find(({ displayName }) => displayName === "ouro-identity-admin").passwordCredentials.length, count);
+  await context.go({}, { runner });
   assert.equal(cloud.graph.providers.length, 1);
 });
 
@@ -1398,24 +1393,32 @@ test("spike 3: a dry run reads the tenant's settings through the admin app when 
   assertNoneOf(everythingShown(context), ["Kc8~spikeKeychainSecret.value_1"]);
 });
 
-test("spike 4: a refused user flow link stops after one POST and succeeds on a later run", async (t) => {
+test("spike 4: a user flow refuses a brand-new service principal for about 30 seconds, so linking the gateway app retries until Graph accepts it", async (t) => {
   const cloud = withAppleKeyInVault(emptyCloud());
   cloud.flowLinkLag = 3;
   const context = setup(t, { cloud });
-  await assert.rejects(context.go(), /application id .* is invalid/i);
-  const links = context.fake.calls.filter(({ cmd, args }) => cmd === "fetch" && args[0] === "POST" && args[1].endsWith("includeApplications"));
-  assert.equal(links.length, 1);
-  cloud.flowLinkLag = 0;
-  for (const sp of cloud.graph.sps) sp.flowLinkLag = 0;
   await context.go();
   const gateway = cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
   assert.deepEqual(cloud.graph.flows[0].apps, [gateway.appId]);
-  assert.equal(context.fake.calls.filter(({ cmd, args }) => cmd === "fetch" && args[0] === "POST" && args[1].endsWith("includeApplications")).length, 2);
+  const links = context.fake.calls.filter(({ cmd, args }) => cmd === "fetch" && args[0] === "POST" && args[1].endsWith("includeApplications"));
+  assert.equal(links.length, 4);
   // A link that never takes stops with the reason.
   const stuck = withAppleKeyInVault(emptyCloud());
   stuck.flowLinkLag = 1000;
   const second = setup(t, { cloud: stuck });
   await assert.rejects(second.go(), /application id .* is invalid/i);
+});
+
+test("a user flow link that Graph answers with a failure of its own may have worked, so it isn't sent again", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let links = 0;
+  const fetch = async (url, options) => {
+    if (options.method !== "POST" || !url.endsWith("includeApplications")) return context.fake.fetch(url, options);
+    links += 1;
+    return new Response(JSON.stringify({ error: { code: "ServiceError", message: "The application id app is invalid" } }), { status: 503 });
+  };
+  await assert.rejects(context.go({}, { fetch }), /HTTP 503/);
+  assert.equal(links, 1);
 });
 
 // --- Spike fix round 2 (the scoped re-review) ------------------------------------------------------------------------
@@ -1462,7 +1465,7 @@ test("round 2 m1: a secret this run made that Entra still refuses stops the run 
   assert.equal(credentialDeletes(context.fake).length, 0, "the pending credential is kept for the rerun");
 });
 
-test("round 2 m1: a refused secret is not requested twice, even if this run made it", async () => {
+test("round 2 m1: a refused secret this run didn't make is not waited for; one this run made is", async () => {
   const { createAdminGraph } = await import("../infra/admin-graph.mjs");
   let tokenRequests = 0;
   let sleeps = 0;
@@ -1476,7 +1479,7 @@ test("round 2 m1: a refused secret is not requested twice, even if this run made
   tokenRequests = 0;
   const fresh = createAdminGraph({ tenantId: TEST_TENANT, appId: "app", secret: "s", fetch, sleep: async () => (sleeps += 1), fresh: () => true, tries: 3 });
   await assert.rejects(fresh.token(), (error) => error.code === "invalid_client");
-  assert.deepEqual([tokenRequests, sleeps], [1, 0]);
+  assert.deepEqual([tokenRequests, sleeps], [4, 3]);
 });
 
 test("round 2 m2: an Apple provider that exists is never answered with the admin-center steps, even when the admin app can't sign in yet", async (t) => {

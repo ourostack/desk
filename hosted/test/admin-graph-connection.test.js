@@ -41,7 +41,7 @@ for (const [target, host] of [["token", "login.microsoftonline.com"], ["graph", 
   });
 }
 
-test("a POST with an ambiguous failure or an HTTP response is never repeated", async () => {
+test("a POST that may have arrived is never repeated", async () => {
   const ambiguous = [
     new TypeError("fetch failed"),
     new TypeError("fetch failed", { cause: Object.assign(new Error("socket reset"), { code: "ECONNRESET" }) }),
@@ -54,33 +54,34 @@ test("a POST with an ambiguous failure or an HTTP response is never repeated", a
     }) }),
   ];
   for (const target of ["token", "graph"]) {
-    for (const outcome of [...ambiguous, 301, 307, 401, 403, 503]) {
+    for (const outcome of [...ambiguous, 301, 307, 500, 503]) {
       let attempts = 0;
-      const redirects = [];
-      const graph = createAdminGraph({ tenantId, appId: "app", secret: "s", fresh: () => true, tries: 2, waitMs: 1, sleep: async () => {}, fetch: async (url, options) => {
+      const graph = createAdminGraph({ tenantId, appId: "app", secret: "s", fresh: () => true, tries: 2, waitMs: 1, sleep: async () => {}, fetch: async (url) => {
         if ((url.includes("/token") ? "token" : "graph") !== target) return token();
         attempts += 1;
-        redirects.push(options.redirect);
         if (typeof outcome !== "number") throw outcome;
         const answer = target === "token" ? { error: "invalid_client" } : { error: { code: "Forbidden" } };
         return new Response(JSON.stringify(answer), { status: outcome, headers: { location: "https://example.invalid/" } });
       } });
       await assert.rejects(graph.call("POST", graphUrl, "{}"));
       assert.equal(attempts, 1, `${target}: ${outcome}`);
-      assert.deepEqual(redirects, ["manual"], `${target}: ${outcome}`);
     }
   }
 });
 
-test("a missing role in an issued token does not repeat the token POST", async () => {
+test("a POST turned down while a new role takes effect is still tried again", async () => {
   let attempts = 0;
-  const graph = createAdminGraph({ tenantId, appId: "app", secret: "s", fresh: () => true, tries: 2, sleep: async () => {}, fetch: async () => {
-    attempts += 1;
-    const claims = Buffer.from(JSON.stringify({ tid: tenantId, roles: [] })).toString("base64url");
-    return new Response(JSON.stringify({ access_token: `h.${claims}.t` }));
+  const graph = createAdminGraph({ tenantId, appId: "app", secret: "s", fresh: () => true, tries: 2, waitMs: 1, sleep: async () => {}, fetch: async (url) => {
+    if (url.includes("/token")) return token();
+    return ++attempts < 3 ? new Response(JSON.stringify({ error: { code: "Forbidden" } }), { status: 403 }) : new Response("{}");
   } });
-  await assert.rejects(graph.token(), (error) => error.code === "missing-roles" && /wait a few minutes/.test(error.message));
-  assert.equal(attempts, 1);
+  await graph.call("POST", graphUrl, "{}");
+  assert.equal(attempts, 3);
+});
+
+test("a host that can't be looked up isn't reported as something Graph doesn't have", async () => {
+  const graph = graphClient(async () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND login.microsoftonline.com"), { syscall: "getaddrinfo", code: "ENOTFOUND" }) }); });
+  await assert.rejects(graph.call("GET", graphUrl), (error) => error.code === "no-connection" && !/not.?found|404/i.test(`${error.message} ${error.stderr}`));
 });
 
 test("a real redirect does not forward either POST", async (t) => {

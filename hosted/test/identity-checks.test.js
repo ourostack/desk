@@ -885,6 +885,19 @@ test("spike 3: with --admin-app, every Graph call goes through the admin app's a
   assert.deepEqual(bodies.map(({ args }) => args[1]), [`https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`]);
 });
 
+test("with --admin-app, a connection that was never made is tried again after a pause", async (t) => {
+  const { go, fake } = setup(t, { cloud: localCloud() });
+  const pauses = [];
+  let failures = 2;
+  const fetch = async (url, options) => {
+    if (failures-- > 0) throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect timeout"), { code: "UND_ERR_CONNECT_TIMEOUT" }) });
+    return fake.fetch(url, options);
+  };
+  const { results } = await go({ adminApp: true, fetch, sleep: async (ms) => pauses.push(ms) });
+  assert.equal(results.find(({ check }) => check === "graph-tenant").code, "ok");
+  assert.deepEqual(pauses, [5_000, 5_000]);
+});
+
 test("spike 3: --admin-app refuses a token for another tenant, and a missing keychain secret, before any other check", async (t) => {
   const wrong = setup(t, { cloud: localCloud() });
   wrong.cloud.adminTokenTenant = OTHER_TENANT;

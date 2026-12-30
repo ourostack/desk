@@ -222,7 +222,7 @@ async function checkAdminTenant(ctx, expected) {
       ctx.log(`The keychain has no ${adminKeychainService(expected)} item for app ${appId}; provision-identity.mjs --env ${ctx.env} makes one.`);
       return result("graph-tenant", "no-admin-secret");
     }
-    const admin = createAdminGraph({ tenantId: expected, appId, secret, fetch: ctx.fetch, sleep: async () => {} });
+    const admin = createAdminGraph({ tenantId: expected, appId, secret, fetch: ctx.fetch, sleep: ctx.sleep });
     try {
       await admin.token();
     } catch (error) {
@@ -451,12 +451,12 @@ async function checkAzureCredit(ctx) {
 
 // --- Entry -------------------------------------------------------------------------------------------------------
 
-export async function runChecks({ env, renewApple: renew = false, recordAppleUpload, showAppleKey: show = false, adminApp = false, runner = defaultRunner, fetch = globalThis.fetch, now = Date.now, recordDir = HERE, log = () => {} }) {
+export async function runChecks({ env, renewApple: renew = false, recordAppleUpload, showAppleKey: show = false, adminApp = false, runner = defaultRunner, fetch = globalThis.fetch, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), recordDir = HERE, log = () => {} }) {
   environment(env);
   const record = loadRecord(env, recordDir);
   const accountId = record.ari?.accountId;
   const redact = (text) => (accountId ? String(text).split(accountId).join("<accountId>") : String(text));
-  const ctx = { env, record, runner, fetch, useAdmin: adminApp, now: now(), log: (line) => log(redact(line)), redact };
+  const ctx = { env, record, runner, fetch, sleep, useAdmin: adminApp, now: now(), log: (line) => log(redact(line)), redact };
   const results = [await checkTenant(ctx)];
   if (results[0].ok) {
     if (show) {

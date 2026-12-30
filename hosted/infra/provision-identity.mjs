@@ -58,7 +58,7 @@ import { fingerprint } from "../src/auth/seal.js";
 import { defaultRunner, trimOneNewline } from "./runner.mjs";
 import { issueInvite, seed } from "../src/accounts/invites.js";
 import { buildAppYaml, checkWritten, isKeyVaultFillFailure, keyVaultFillFailure, writeAppYaml } from "./app-yaml.mjs";
-import { ADMIN_APP_NAME, ADMIN_ROLES, adminKeychainService, createAdminGraph, readAdminSecret, storeAdminSecret } from "./admin-graph.mjs";
+import { ADMIN_APP_NAME, ADMIN_ROLES, adminKeychainService, createAdminGraph, readAdminSecret, refused, storeAdminSecret } from "./admin-graph.mjs";
 import {
   APPS_RESOURCE_GROUP,
   ARI,
@@ -128,6 +128,10 @@ const PROD_APP = ENVIRONMENTS.prod.app;
 const STAGING_APP = ENVIRONMENTS.test.app;
 const CHECKS_FEDERATED_NAME = "github-identity-environment";
 const POLL_MS = 15_000;
+// A user flow refuses a new service principal's app id for about 30 seconds (spike Step 3); allow three minutes.
+const SP_LAG_TRIES = 18;
+const SP_LAG_MS = 10_000;
+const SP_LAG = /application id .*invalid/i;
 // The admin app's keychain secret lasts 90 days, as the spike's did; a refused one is replaced on the next run.
 const ADMIN_SECRET_DAYS = 90;
 const DAY_MS = 24 * 3600 * 1000;
@@ -324,7 +328,7 @@ async function adminAccess(ctx, state) {
   try {
     await graph.token();
   } catch (error) {
-    // Minting another secret would only leave this one behind (round 2, m1).
+    // This run made the secret and waited for it: minting another would only leave this one behind (round 2, m1).
     if (error.code === "invalid_client" && ctx.created.adminSecret) throw new Error(`The ${ADMIN_APP_NAME} app's new secret is still refused; run this again in a few minutes. It stays in the keychain as ${adminKeychainService(state.tenant.id)}.`);
     if (error.code === "invalid_client") {
       ctx.log(`The ${ADMIN_APP_NAME} app's secret in the keychain (${adminKeychainService(state.tenant.id)}) is refused: expired or replaced.`);
@@ -645,7 +649,8 @@ export function plan({ env, state, record = {}, now = Date.now() }) {
         steps.push({ name: "user flow: Apple", calls: [appCall("post", `identity/authenticationEventsFlows/${flowId}/${FLOW_IDPS}/$ref`, { "@odata.id": `${GRAPH}identityProviders/${appleId}` })] });
       }
       if (!flow?.apps?.includes(gateway?.appId)) {
-        steps.push({ name: "user flow: gateway app", calls: [appCall("post", `identity/authenticationEventsFlows/${flowId}/conditions/applications/includeApplications`, { "@odata.type": "#microsoft.graph.authenticationConditionApplication", appId: gatewayAppId })] });
+        // A service principal made moments ago is refused for about 30 seconds (spike Step 3), so this retries.
+        steps.push({ name: "user flow: gateway app", retry: { pattern: SP_LAG, tries: SP_LAG_TRIES, ms: SP_LAG_MS, what: "The user flow refuses the gateway app's new service principal" }, calls: [appCall("post", `identity/authenticationEventsFlows/${flowId}/conditions/applications/includeApplications`, { "@odata.type": "#microsoft.graph.authenticationConditionApplication", appId: gatewayAppId })] });
       }
     }
 
@@ -704,6 +709,8 @@ async function withRetry(ctx, retry, action) {
     try {
       return await action();
     } catch (error) {
+      // A redirect or a failure on Graph's side may have worked, so its call isn't sent again.
+      if (error?.status && !refused(error)) throw error;
       if (!retry || !retry.pattern.test(`${error?.message ?? ""} ${error?.stderr ?? ""}`) || attempt >= retry.tries) throw error;
       if (attempt === 0) ctx.log(`    ${retry.what}; retrying for up to ${Math.round((retry.tries * retry.ms) / 60_000)} minutes.`);
       await ctx.sleep(retry.ms);
