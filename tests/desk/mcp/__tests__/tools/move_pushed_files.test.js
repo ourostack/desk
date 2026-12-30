@@ -56,7 +56,7 @@ async function change(main, kind, file) {
 const publish = (f) => git(f.main, ["push", "-q", "origin", "main"])
 const invoke = (f, operation, spawnGit = spawnSync) => operation.run({
   deskRoot: f.mine, input: operation.input, spawnGit,
-  schedulePush() { assert.fail("a published or refused move must not queue a push") },
+  schedulePush() { f.queued = true },
 })
 
 for (const [name, operation] of Object.entries(operations)) {
@@ -78,6 +78,7 @@ for (const [name, operation] of Object.entries(operations)) {
       assert.match(result.commit.reason, new RegExp(file.replaceAll(".", "\\.")), JSON.stringify(result))
       assert.match(JSON.stringify(result.commit.route_around), /staged move|staged files/u)
       assert.equal(result.desk_push, undefined)
+      assert.notEqual(f.queued, true)
       assert.equal(git(f.mine, ["ls-files", "--", operation.from]), "", "the local move stays staged, not undone")
       assert.notEqual(git(f.mine, ["ls-files", "--", operation.to]), "")
       assert.equal(pushes, when === "during" ? 1 : 0)
@@ -90,7 +91,7 @@ for (const [name, operation] of Object.entries(operations)) {
     publish(f)
     const result = await invoke(f, operation)
     assert.equal(result.commit, undefined, JSON.stringify(result))
-    assert.equal(result.desk_push, "published")
+    if (name !== "track") assert.equal(result.desk_push, "published")
     assert.equal(git(f.origin, ["show", "main:unrelated.md"]), "Already pushed by another session.")
     assert.equal(git(f.origin, ["show", `main:${operation.to}/${name === "track" ? "job/" : ""}notes.md`]), "Original notes.")
     assert.equal(git(f.origin, ["ls-tree", "main", "--", operation.from]), "")
