@@ -321,13 +321,13 @@ function commitCaptured({ root, paths, wanted, head, branch, message, spawnGit: 
     const treeAfter = pre.skipped ? { ok: true, stdout: tree } : run(WRITE_TREE)
     if (!treeAfter.ok) return held(`nothing was committed: git write-tree after pre-commit failed: ${treeAfter.stderr}`)
     let hooked = treeAfter.stdout.trim()
-    if (hooked !== tree && !asGitCommit)
-      return held("nothing was committed: the pre-commit hook changed what would be committed; Desk commits only the captured change", { refused: true })
     if (hooked !== tree && since !== head) {
       const keeping = keepOthers(run, { since, head, tree, hooked, scope: paths.map(full) })
       if (keeping.failure !== undefined) return held(`nothing was committed: ${keeping.failure}`)
       hooked = keeping.tree
     }
+    if (hooked !== tree && !asGitCommit)
+      return held("nothing was committed: the pre-commit hook changed what would be committed; Desk commits only the captured change", { refused: true })
     const messageFile = path.join(dir, "COMMIT_EDITMSG")
     writeFileSync(messageFile, `${message}\n`)
     const prepare = hook("prepare-commit-msg", messageFile, "message")

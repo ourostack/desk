@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { commitIndexPaths, commitPaths, indexEntries, stagedEntries } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
-import { THEIRS, realSpawn, git, makeDesk, commitElsewhere, listsStaged, buildsCommit, raceAfter, stepSaying, saveWhile, save, CASES, FULL, inputOf, STRIDE, deskHolding, withTheirs, beatenSave, landElsewhere, runStep, write } from "./_other_commits.js"
+import { THEIRS, realSpawn, git, makeDesk, commitElsewhere, listsStaged, buildsCommit, raceAfter, stepSaying, saveWhile, save, CASES, FULL, inputOf, STRIDE, deskHolding, withTheirs, beatenSave, landElsewhere, runStep, write, sweep } from "./_other_commits.js"
 
 for (const [name, { file, paths, tidy, change }] of Object.entries(CASES)) {
   const input = { paths, message: "ours", ...(tidy ? { tidy } : {}) }
@@ -308,6 +308,24 @@ for (const [name, spec] of [["deletion", CASES["a staged deletion"]], ["move", C
     assert.equal(git(root, ["show", "HEAD:notes/c.md"]), "formatted")
     assert.equal(git(root, ["ls-tree", "--name-only", "HEAD", "notes/a.md", "notes/old.md"]), "")
   })
+}
+
+for (const hook of [true, false]) {
+  test(`an edit still commits, and keeps their commit to another file, ${hook ? "when the hook stages every changed file" : "with no hook"} (#4437)`, () => sweep({
+    prepare: async () => {
+      const root = await deskHolding({ "notes/a.md": "base\n", "notes/b.md": "base\n" })
+      write(root, { "notes/a.md": "base\nour line\n" })
+      if (hook) await fs.writeFile(path.join(root, ".git/hooks/pre-commit"), "#!/bin/sh\ngit add -u\n", { mode: 0o755 })
+      return root
+    },
+    act: (root) => landElsewhere(root, { "notes/b.md": THEIRS }),
+    input: { paths: ["notes/a.md"] },
+    check: async (root, answer, said) => {
+      assert.equal(answer.status, "committed", said)
+      assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "base\nour line", said)
+      assert.equal(git(root, ["show", "HEAD:notes/b.md"]), THEIRS.trim(), said)
+    },
+  }))
 }
 
 test("a tidy in a desk inside a bigger repository names only a file another commit replaced", async () => {

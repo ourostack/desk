@@ -1,0 +1,138 @@
+// A save that commits says which files another session's commit left out of date here, so the next save can't undo that commit (#4438).
+import { test } from "node:test"
+import { strict as assert } from "node:assert"
+import { mkdirSync } from "node:fs"
+import * as path from "node:path"
+import { FAILED, THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, realSpawn, runStep, save, withSpawn, write } from "./_other_commits.js"
+
+const DESK = { "notes/a.md": "base\n", "notes/b.md": "base\n", "notes/c.md": "base\n" }
+const makesCommit = (args) => args.includes("commit-tree")
+// The first Git process after the save's own commit is on the branch.
+const committed = (args) => args.includes("--short") && args.includes("rev-parse")
+
+async function savedDuring(root, act, { when = makesCommit, after = false, input = { paths: ["notes/a.md"] } } = {}) {
+  const { spawn, landed } = failing({ when, after, land: () => act(root) })
+  const answer = await withSpawn(spawn, () => save(root, input))
+  assert.ok(landed(), JSON.stringify(answer))
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  return answer
+}
+
+async function thenSaveTheFolder(root, answer) {
+  for (const step of answer.out_of_date.steps) runStep(root, step)
+  write(root, { "notes/b.md": "base\nlater\n" })
+  const next = await save(root, { paths: ["notes"] })
+  assert.equal(next.status, "committed", JSON.stringify(next))
+}
+
+for (const [name, options] of Object.entries({ "before the save's own": {}, "on top of the save's own": { when: committed } })) {
+  test(`a commit that lands ${name} is named, and following the answer keeps it through a folder save`, async () => {
+    const root = await deskHolding(DESK)
+    write(root, { "notes/a.md": "base\nour line\n" })
+    const answer = await savedDuring(root, () => landElsewhere(root, { "notes/c.md": THEIRS }), options)
+    assert.deepEqual(answer.out_of_date.files, ["notes/c.md"], JSON.stringify(answer))
+    assert.match(answer.next, /Your save is committed.*notes\/c\.md.*out_of_date\.steps/u)
+    await thenSaveTheFolder(root, answer)
+    assert.equal(git(root, ["show", "HEAD:notes/c.md"]), THEIRS.trim())
+    assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "base\nour line")
+  })
+}
+
+test("a commit on top that changes the very file just saved is named too", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "base\nour line\n" })
+  const answer = await savedDuring(root, () => landElsewhere(root, { "notes/a.md": "base\nour line\ntheir line\n" }), { when: committed })
+  assert.deepEqual(answer.out_of_date?.files, ["notes/a.md"], JSON.stringify(answer))
+  await thenSaveTheFolder(root, answer)
+  assert.equal(git(root, ["show", "HEAD:notes/a.md"]), "base\nour line\ntheir line")
+})
+
+test("an unsaved edit to a file the other commit changed is named and never overwritten", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "base\nour line\n", "notes/c.md": "base\nunsaved\n" })
+  const answer = await savedDuring(root, () => landElsewhere(root, { "notes/c.md": THEIRS }))
+  assert.deepEqual(answer.out_of_date.files, ["notes/c.md"], JSON.stringify(answer))
+  const shown = answer.out_of_date.steps.map((step) => runStep(root, step))
+  assert.match(shown.join("\n"), /\+their line/u)
+  assert.equal(await onDisk(root, "notes/c.md"), "base\nunsaved\n")
+})
+
+test("something of yours in the way of a file the other commit added is named and left alone", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "base\nour line\n", "notes/d": "only here\n" })
+  const answer = await savedDuring(root, () => landElsewhere(root, { "notes/d/x.md": THEIRS }))
+  assert.deepEqual(answer.out_of_date.files, ["notes/d/x.md"], JSON.stringify(answer))
+  assert.match(answer.out_of_date.steps[0].step, /Move everything of yours at notes\/d /u)
+  assert.equal(answer.out_of_date.steps[0].argv, undefined)
+})
+
+test("a tidy names them as well", async () => {
+  const root = await deskHolding(DESK)
+  mkdirSync(path.join(root, "old"))
+  git(root, ["mv", "notes/a.md", "old/a.md"])
+  const answer = await savedDuring(root, () => landElsewhere(root, { "notes/c.md": THEIRS }), { input: { paths: ["notes/a.md", "old/a.md"], tidy: true } })
+  assert.deepEqual(answer.out_of_date?.files, ["notes/c.md"], JSON.stringify(answer))
+})
+
+test("a save nobody raced, or raced by a commit made in this same checkout, says nothing", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "base\nour line\n" })
+  const alone = await save(root, { paths: ["notes/a.md"] })
+  assert.equal(alone.status, "committed")
+  assert.ok(!("out_of_date" in alone) && !("next" in alone), JSON.stringify(alone))
+  write(root, { "notes/a.md": "base\nagain\n" })
+  const beside = await savedDuring(root, () => {
+    write(root, { "notes/c.md": THEIRS })
+    assert.ok(commitHere(root, ["add", "notes/c.md"]))
+  }, { when: committed })
+  assert.ok(!("out_of_date" in beside), JSON.stringify(beside))
+})
+
+test("when Git can't say what the other commit changed, the save is still committed and says how to look", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "base\nour line\n" })
+  const answer = await withSpawn((command, args, options) => (args?.includes("--max-count=2") ? FAILED : realSpawn(command, args, options)), () => save(root, { paths: ["notes/a.md"] }))
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual(answer.out_of_date.files, [])
+  assert.ok(answer.out_of_date.steps[0].argv.includes("--name-only"))
+})
+
+test("commits that keep landing don't keep the save from answering", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "base\nour line\n" })
+  let landed = 0
+  const answer = await withSpawn((command, args, options) => {
+    if (args?.includes("--max-count=2")) landElsewhere(root, { "notes/c.md": `base\n${landed += 1}\n` })
+    const result = realSpawn(command, args, options)
+    if (args?.includes("--max-count=2")) landElsewhere(root, { "notes/c.md": `base\n${landed += 1}\n` })
+    return result
+  }, () => save(root, { paths: ["notes/a.md"] }))
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual(answer.out_of_date.files, ["notes/c.md"], JSON.stringify(answer))
+  await thenSaveTheFolder(root, answer)
+  assert.equal(git(root, ["show", "HEAD:notes/c.md"]), `base\n${landed}`)
+})
+
+test("an edit Git was told not to look at is named with the command that shows it again", async () => {
+  const root = await deskHolding(DESK)
+  git(root, ["update-index", "--assume-unchanged", "notes/c.md"])
+  write(root, { "notes/a.md": "base\nour line\n", "notes/c.md": "base\nunsaved\n" })
+  const answer = await savedDuring(root, () => landElsewhere(root, { "notes/c.md": THEIRS }))
+  assert.deepEqual(answer.out_of_date.files, ["notes/c.md"], JSON.stringify(answer))
+  for (const step of answer.out_of_date.steps) runStep(root, step)
+  assert.match(git(root, ["ls-files", "-v", "notes/c.md"]), /^H /u)
+  assert.equal(await onDisk(root, "notes/c.md"), "base\nunsaved\n")
+})
+
+test("the first save of a new desk names what landed on top of it, and counts the files past five", async () => {
+  const root = await deskHolding(DESK)
+  git(root, ["update-ref", "-d", "HEAD"])
+  git(root, ["rm", "-q", "-r", "--cached", "."])
+  const more = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`notes/${n}.md`, THEIRS]))
+  write(root, { "notes/1.md": "mine\n" })
+  const answer = await savedDuring(root, () => landElsewhere(root, { ...more, "notes/6.md": THEIRS }), { when: committed })
+  assert.equal(answer.out_of_date.files.length, 6, JSON.stringify(answer))
+  assert.match(answer.next, /notes\/5\.md and 1 more/u)
+  assert.match(answer.out_of_date.steps.map((step) => runStep(root, step)).join("\n"), /\+their line/u)
+  assert.equal(await onDisk(root, "notes/1.md"), "mine\n")
+})
