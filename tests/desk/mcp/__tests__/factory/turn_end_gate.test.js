@@ -1364,8 +1364,8 @@ for (const host of ["copilot", "claude"]) {
     for (const args of [{ turn_end }, { ...FOCUS, turn_end }]) {
       const closeBeforeMove = ["task_focus", args, { ...focused(), turn_end }]
       for (const failed of [false, true]) {
-        for (const reverse of [false, true]) {
-          for (const resultCard of reverse && !failed ? [FOCUS, { ...FOCUS, slug: "keep-moving-v2" }, { track: "desk-core", slug: "keep-moving-v2" }] : [FOCUS]) {
+        for (const reverse of [false, true, "move"]) {
+          for (const resultCard of reverse === true && !failed ? [FOCUS, { ...FOCUS, slug: "keep-moving-v2" }, { track: "desk-core", slug: "keep-moving-v2" }] : [FOCUS]) {
             const result = await checkTurnEnd(await fixture(ctx, host, {
               steps: [FOCUS_STEP, prStep, closeBeforeMove, moveStep, renameStep],
               reply: "Shipped.",
@@ -1375,7 +1375,7 @@ for (const host of ["copilot", "claude"]) {
                   if (host === "copilot") lines.find(e => e.type === "tool.execution_complete" && e.data.toolCallId === id).data.result.content = content
                   else lines.find(e => e.message?.content?.[0]?.tool_use_id === id).message.content[0].content = content
                 }
-                if (reverse) resultAfter(host, "c2", "c4")(lines)
+                if (reverse) resultAfter(host, reverse === "move" ? "c3" : "c2", "c4")(lines)
               },
             }))
             const row = (await ledger(ctx)).at(-1)
@@ -1402,6 +1402,32 @@ for (const host of ["copilot", "claude"]) {
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, WAKE_STEP, moveStep, renameStep, closeWait], reply: "Waiting." }))).status, "complete")
   }))
 }
+
+test("copilot: a completed wait survives normal shutdown, but interrupted declarations do not", () => scratch(async ctx => {
+  const turn_end = { kind: "waiting", on: "release installation", expires: future(2), blocks: "consumer acknowledgement" }
+  for (const interruption of [null, "abort", "session.error", "unfinished"]) {
+    const f = await fixture(ctx, "copilot", {
+      steps: [["task_focus", { ...FOCUS, turn_end }, { ...focused("done"), turn_end }]],
+      reply: "Waiting for installation.",
+      edit(lines) {
+        if (interruption === "unfinished") lines.pop()
+        else if (interruption) lines.push({ type: interruption, timestamp: END, data: {} })
+        lines.push(
+          { type: "session.shutdown", timestamp: END, data: {} },
+          { type: "session.resume", timestamp: END, data: { sessionId: ID, context: { cwd: ctx.desk } } },
+        )
+        appendTurn(lines, "copilot", ctx, {
+          id: "after-restart", prompt: "Check another card.", reply: "The other card is already complete.",
+          tools: [["task_focus", { track: "desk-plugin", slug: "other-card" }, { ...focused("done"), slug: "other-card" }]],
+        })
+      },
+    })
+    await checkTurnEnd(f)
+    const wait = (await ledger(ctx)).at(-1).session_wait
+    if (!interruption) assert.deepEqual(wait, { version: 1, state: "waiting", on: turn_end.on, next_check: turn_end.expires })
+    else assert.notEqual(wait.state, "waiting", `${interruption} must not commit the unfinished declaration`)
+  }
+}))
 
 test("copilot: the registered stop hook records a milestone-only task_complete after a restart as no ending", () => scratch(async ctx => {
   const f = await fixture(ctx, "copilot", {

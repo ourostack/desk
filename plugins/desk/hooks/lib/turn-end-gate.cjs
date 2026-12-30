@@ -420,6 +420,13 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
     return;
   }
   if (call.kind === "track_update") {
+    if (call.renameTrack) for (const pending of s.calls.values()) {
+      if (pending.call.moveTo?.startsWith(`${call.renameTrack.from}/`)) {
+        const destination = `${call.renameTrack.to}/${pending.call.moveTo.slice(call.renameTrack.from.length + 1)}`;
+        pending.cost += reserve(s, destination.length);
+        pending.call.moveTo = destination;
+      }
+    }
     if (call.renameTrack && s.target && s.target.startsWith(`${call.renameTrack.from}/`)) {
       migrateCard(s, s.target, `${call.renameTrack.to}/${s.target.slice(call.renameTrack.from.length + 1)}`);
     }
@@ -499,7 +506,7 @@ function copilot(s, e, payload, eventTime) {
       onHumanTurn(s, d.content, d.interactionId);
     }
   }
-  if (e.type === "abort" || e.type === "session.error" || e.type === "session.shutdown") s.interrupted = true;
+  if (e.type === "abort" || e.type === "session.error" || e.type === "session.shutdown" && !text(s.final)) s.interrupted = true;
   if (e.type === "tool.execution_start") started(s, d.toolCallId, callOf(d.toolName, d.arguments), eventTime);
   if (e.type === "tool.execution_complete") {
     toolDone(s, takeCall(s, d.toolCallId), d.success === false || d.result?.isError === true, d.result?.content, eventTime, d.success === true);
