@@ -45,10 +45,10 @@ test("text another session committed over yours and then took back is never save
   assert.ok(told > 0)
 })
 
-test("every file whose text was taken back is named, and one staged differently keeps its staged version", async () => {
+test("every file whose text was taken back is named, and a version staged after Desk's read stays staged", async () => {
   const root = await deskHolding({ ...TWO_FILES, "notes/c.md": "base\n" })
   write(root, { "notes/a.md": OURS, "notes/b.md": OURS })
-  const { spawn, landed } = failing({ when: (args) => args.includes("add"), after: true, land: () => {
+  const { spawn, landed } = failing({ when: (args) => args.includes("--name-status"), after: true, land: () => {
     write(root, { "notes/a.md": THEIRS, "notes/b.md": THEIRS })
     assert.ok(commitHere(root, ["add", "notes"]))
     landElsewhere(root, { "notes/a.md": "base\n", "notes/b.md": "base\n", "notes/c.md": THEIRS })
@@ -65,6 +65,30 @@ test("every file whose text was taken back is named, and one staged differently 
   assert.equal(await onDisk(root, "notes/a.md"), "base\n", said)
   assert.equal(await onDisk(root, "notes/b.md"), "base\n", said)
   assert.equal(git(root, ["show", ":notes/a.md"]), "staged only", said)
+})
+
+test("text taken back in a file Git was told not to look at is pointed out when the rest is saved", async () => {
+  let told = 0
+  await sweep({
+    prepare: async () => {
+      const root = await deskHolding(TWO_FILES)
+      git(root, ["update-index", "--assume-unchanged", "notes/a.md"])
+      write(root, { "notes/a.md": OURS, "notes/b.md": OURS })
+      return root
+    },
+    act: (root) => {
+      write(root, { "notes/a.md": THEIRS })
+      landElsewhere(root, { "notes/a.md": THEIRS })
+      landElsewhere(root, { "notes/a.md": "base\n" })
+    },
+    input: { paths: ["notes"] },
+    check: async (root, answer, said) => {
+      assert.equal(answer.status, "committed", said)
+      assert.equal(inHead(root, "notes/a.md"), "base\n", said)
+      if (/put its own text in notes\/a\.md after this save began, and a later one took that back/u.test(answer.desk_note)) told += 1
+    },
+  })
+  assert.ok(told > 0)
 })
 
 test("text of your own that another commit also added and took back can still be saved", async () => {

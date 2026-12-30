@@ -429,7 +429,7 @@ function othersInListing({ root, base, now, listing, staged, sure, had, removing
 
 // What a save that committed still has to say: the files other commits changed since `base` that this checkout doesn't hold as HEAD does, where the next save would undo those commits (#4438), with the steps that end it.
 // `raced` says the commit at HEAD isn't this save's own. Null when no other commit landed, or none left anything to do. Looks at the whole desk, because the next save may cover more than this one did.
-function outOfDate({ root, base, had, removing, untracking, kept, spawnGit, raced = false, rereads = 3 }) {
+function outOfDate({ root, base, had, removing, untracking, kept, spawnGit, raced, rereads = 3 }) {
   const listing = ["."]
   const read = spawnGit("git", ["-C", root, "rev-list", "--first-parent", "--max-count=2", "HEAD"], { env: readOnlyEnv(), windowsHide: true, encoding: "utf8", timeout: 10_000 })
   const [now, parent = ""] = read.status === 0 ? String(read.stdout).trim().split("\n") : []
@@ -779,9 +779,9 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (!committed.ok && !committed.inHead) {
     if (committed.overtaken && !committed.landed) return beaten(committed)
     // Text a commit added and a later one took back can be all that's here now, and saving again would bring it back.
-    const at = committed.readback === "absent" ? headOf(deskRoot, spawnGit) : base
+    const at = headOf(deskRoot, spawnGit)
     const takenBack = at === base || at === null ? null : othersInListing({ root: deskRoot, base, now: at, listing, staged: new Map(), ...caller, supplied, spawnGit })?.withdrawn
-    const theirs = savedFiles.filter((file) => takenBack?.has(file))
+    const theirs = savedFiles.filter((file) => committed.readback === "absent" && takenBack?.has(file))
     if (theirs.length > 0) return beaten({ theirs, now: at })
     // Too many files for one command line were committed by the paths given, so what was captured there can hold unchanged files too.
     if (committed.capture) committed.capture.expected = committed.capture.expected.filter((line) => savedFiles.includes(line.slice(line.indexOf("\t") + 1)))
