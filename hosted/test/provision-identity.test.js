@@ -413,6 +413,21 @@ test("a tenant name already taken moves to the next candidate", async (t) => {
   assert.deepEqual(JSON.parse(put.input).properties.createTenantProperties, { displayName: "Ouro (test)", countryCode: "US" });
 });
 
+test("a tenant creation that may have worked names the host it was sent to", async (t) => {
+  const cloud = emptyCloud();
+  cloud.ciam = {};
+  const context = setup(t, { cloud, record: { tenant: null } });
+  let puts = 0;
+  const runner = async (cmd, args, options) => {
+    if (cmd !== "az" || args[0] !== "rest" || !args.includes("put")) return context.fake.runner(cmd, args, options);
+    puts += 1;
+    const stderr = "ERROR: Service Unavailable";
+    throw Object.assign(new Error(`az rest failed: ${stderr}`), { stderr });
+  };
+  await assert.rejects(context.go({}, { runner }), ({ message }) => /\nmanagement\.azure\.com didn't clearly answer\..*may or may not have been made/.test(message) && !message.includes("graph.microsoft.com"));
+  assert.equal(puts, 1);
+});
+
 test("under outcome B the Apple step stops with the admin-center text instead of calling Graph", async (t) => {
   const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()), record: { apple: { outcome: "B", developerId: "TEAMID1234", serviceId: "bot.ouro.identity.test", keyIds: { a: "KEYIDAAAAA" } } } });
   await assert.rejects(context.go(), /admin center/);

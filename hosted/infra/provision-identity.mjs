@@ -720,7 +720,7 @@ async function execCall(ctx, stepCall, input = stepCall.input) {
   try {
     return await out(ctx, stepCall.cmd, stepCall.args, input === undefined ? undefined : { input });
   } catch (error) {
-    if (stepCall.cmd === "az" && stepCall.args[0] === "rest" && mayHaveWorked(error)) error.message += `\ngraph.microsoft.com didn't clearly answer. ${MAY_HAVE_WORKED}`;
+    if (stepCall.cmd === "az" && stepCall.args[0] === "rest" && mayHaveWorked(error)) error.message += `\n${new URL(stepCall.args[stepCall.args.indexOf("--url") + 1]).host} didn't clearly answer. ${MAY_HAVE_WORKED}`;
     throw error;
   }
 }
