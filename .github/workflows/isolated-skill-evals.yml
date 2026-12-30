@@ -396,11 +396,11 @@ jobs:
             return 0
           }
           # The runner's output, shown and kept in $output. An earlier runner may print a model's words as they came, and GitHub obeys a line that
-          # starts with :: or holds ##[, so those are broken up here. main's own runner already does this.
+          # starts with :: (after any kind of space) or holds ##[, so every one is broken up here, wherever it stands.
           to_log() (
             set -o pipefail
             [ -n "${RUNNER_COMMIT:-}" ] || { tee "$output"; exit; }
-            perl -pe 'BEGIN { $| = 1 } s/\r(?!\n)/\\r/g; s/##\[/## [/g; s/^(\s*):(?=:)/$1: /' | tee "$output"
+            perl -pe 'BEGIN { $| = 1 } s/\r(?!\n)/\\r/g; s/##\[/## [/g; s/:(?=:)/: /g' | tee "$output"
           )
           echo "Wording under test: $REF (plugins from $PLUGINS_FROM, suites from $SUITES_FROM)."
           [ -n "${SECOND_REF:-}" ] && echo "Two versions take turns: A is $REF (${COMMIT:-}), B is $SECOND_REF (${SECOND_COMMIT:-}). A goes first in odd rounds, B in even."

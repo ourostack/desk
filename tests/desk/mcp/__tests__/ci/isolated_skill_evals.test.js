@@ -790,11 +790,11 @@ test("a named runner and the runner's own limits change only the program, --no-r
 
 test("an earlier runner's output can't give GitHub's log a command, and its exit still counts", skipOffShell, t => {
   const main = folder(t, "runner-log-")
-  const stub = `node() { : > "$keep/.judged-pass"; printf '%s\\n' '::error::forged' '  ::add-mask::forged' 'a ##[error]forged' 'plain :: text'; printf 'bar\\r::error::forged\\n'; }`
+  const stub = `node() { : > "$keep/.judged-pass"; printf '%s\\n' '::error::forged' '  ::add-mask::forged' 'a ##[error]forged' '\u00a0::error::forged' '\u0085::error::forged' '\u3000::error::forged'; printf 'bar\\r::error::forged\\n'; }`
   const run = stepResult(main, { stub, env: { RUNNER_COMMIT: runnerCommit, VERIFY_RECEIPTS: "false" } })
   assert.equal(run.status, 0, run.stdout + run.stderr)
-  for (const line of [": :error::forged", "  : :add-mask::forged", "a ## [error]forged", "plain :: text", "bar\\r::error::forged"]) assert.ok(run.stdout.split("\n").includes(line), `${line}\n${run.stdout}`)
-  assert.equal(stepResult(main, { stub: `node() { return 137; }`, env: { RUNNER_COMMIT: runnerCommit, VERIFY_RECEIPTS: "false" } }).status, 1)
+  for (const line of [": :error: :forged", "  : :add-mask: :forged", "a ## [error]forged", "\u00a0: :error: :forged", "\u0085: :error: :forged", "\u3000: :error: :forged", "bar\\r: :error: :forged"]) assert.ok(run.stdout.split("\n").includes(line), `${line}\n${run.stdout}`)
+  assert.equal(stepResult(main, { stub: `node() { : > "$keep/.judged-pass"; return 137; }`, env: { RUNNER_COMMIT: runnerCommit, VERIFY_RECEIPTS: "false" } }).status, 1)
 })
 
 test("the preview refuses a runner too old for this workflow to read", skipOffShell, t => {
