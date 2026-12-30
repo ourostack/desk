@@ -578,14 +578,27 @@ for (const host of ["copilot", "claude"]) {
   test(`${host}: uncertain intent never clears a wait, and a completed card may still declare a release wait (#4358)`, () => scratch(async ctx => {
     const declared = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
     const close = turn_end => ["task_focus", { turn_end }, { ...focused(), turn_end }]
-    for (const [expires, reason] of [[future(-1), "past"], ["2026-09-26T10:00:00", "missing timezone"], ["not-a-time", "malformed"]]) {
+    for (const [expires, reason] of [
+      [future(-1), "past"],
+      ["2026-09-26T10:00:00", "missing timezone"],
+      ["not-a-time", "malformed"],
+      ["2026-09-31T10:01:00Z", "impossible calendar day"],
+      ["2026-09-31T12:01:00+02:00", "an offset cannot make an impossible day valid"],
+    ]) {
       const bad = { ...declared, expires }
       await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, close(bad)], reply: "Check recorded." }))
       assert.equal((await ledger(ctx)).at(-1).session_wait.state, "unknown", reason)
     }
-    const offset = { ...declared, expires: "2026-09-26T12:01:00+02:00" }
-    await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, close(offset)], reply: "Check recorded." }))
-    assert.deepEqual((await ledger(ctx)).at(-1).session_wait, { version: 1, state: "waiting", on: "release", next_check: future(2) })
+    for (const [expires, next_check] of [
+      ["2026-09-26T12:01:00+02:00", future(2)],
+      ["2026-09-26T10:01Z", future(2)],
+      ["2026-09-27T00:01+14:00", future(2)],
+      ["2026-09-26T12:01:00.123+02:00", "2026-09-26T10:01:00.123Z"],
+    ]) {
+      const offset = { ...declared, expires }
+      await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, close(offset)], reply: "Check recorded." }))
+      assert.deepEqual((await ledger(ctx)).at(-1).session_wait, { version: 1, state: "waiting", on: "release", next_check })
+    }
     const closed = ["task_focus", FOCUS, focused("done")]
     await checkTurnEnd(await fixture(ctx, host, {
       steps: [closed],
@@ -673,6 +686,28 @@ for (const host of ["copilot", "claude"]) {
       })
       await checkTurnEnd(sameTurn)
       assert.equal((await ledger(ctx)).at(-1).session_wait.state, expected)
+    }
+  }))
+  test(`${host}: late focus and focused creation cannot erase a newer named wait, but a later clear still works (#4358)`, () => scratch(async ctx => {
+    const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    const declare = ["task_focus", { ...FOCUS, turn_end }, { ...focused(), turn_end }]
+    for (const delayed of [
+      ["task_focus", OTHER, { ...focused("done"), ...OTHER }],
+      ["task_create", { ...OTHER, focus: true, status: "drafting" }, { status: "created" }],
+    ]) {
+      for (const reverse of [false, true]) {
+        for (const clear of [false, true]) {
+          const f = await fixture(ctx, host, {
+            steps: [FOCUS_STEP, delayed, declare, ...(clear ? [["task_focus", { clear: true }, { status: "cleared" }]] : [])],
+            reply: clear ? "Finished." : "Release check recorded.",
+            ...(reverse ? { edit: resultAfter(host, "c1", "c2") } : {}),
+          })
+          await checkTurnEnd(f)
+          const row = (await ledger(ctx)).at(-1)
+          assert.equal(row.session_wait.state, clear ? "clear" : "waiting")
+          assert.equal(row.card, clear ? null : `${FOCUS.track}/${FOCUS.slug}`)
+        }
+      }
     }
   }))
 }

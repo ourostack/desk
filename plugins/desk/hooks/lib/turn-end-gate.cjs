@@ -198,7 +198,7 @@ function deskResult(raw) {
 
 function state(sessionId) {
   return { retained: 0, calls: new Map(), target: null, status: null, session: sessionId, produced: [], observedConditions: [], wake: createWakeTracker(sessionId), unsupported: new Set(), unrecognized: false, unrecognizedCondition: false,
-    human: null, turn: 0, closure: 0, interrupted: false, final: null, turnEnd: null, turnEndAttempted: false, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
+    human: null, turn: 0, focusSeq: 0, interrupted: false, final: null, turnEnd: null, turnEndAttempted: false, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
 }
 
 // Charge the projected text plus a fixed cost per entry, so neither huge values nor
@@ -301,7 +301,7 @@ function migrateCard(s, fromCard, toCard) {
 
 function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   if (!call || failed) return;
-  if (call.kind === "task_focus" && (call.turn !== s.turn || ((call.declaresEnding || call.clear) && call.closure !== s.closure))) return;
+  if ((call.kind === "task_focus" || call.kind === "task_create" && call.focus) && (call.turn !== s.turn || call.focusSeq !== s.focusSeq)) return;
   const raw = resultText(content);
   const observe = (id, source) => keepEvidence(s, s.observedConditions, { id, source, card: call.card });
   if (SHELL.has(call.name)) {
@@ -402,12 +402,12 @@ function started(s, id, call) {
   takeCall(s, id);
   if (!call) return;
   const seq = call.name === "save_session_automation" || call.name === "get_session_automation" ? nextWakeSeq(s.wake) : 0;
+  if (call.kind === "task_focus" || call.kind === "task_create" && call.focus) s.focusSeq++;
   if (call.declaresEnding || call.kind === "task_focus" && call.clear) {
-    s.closure++;
     s.turnEndAttempted = true;
     s.turnEnd = null;
   }
-  const pending = { ...call, card: s.target, seq, turn: s.turn, closure: s.closure };
+  const pending = { ...call, card: s.target, seq, turn: s.turn, focusSeq: s.focusSeq };
   const cost = reserve(s, JSON.stringify([id, pending]).length);
   s.calls.set(id, { call: pending, cost });
 }
@@ -477,7 +477,7 @@ function claude(s, e, payload, eventTime) {
 }
 
 const SESSION_ID = /^(?!\.+$)[\w.-]{1,128}$/u;
-const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
+const ISO_TIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/u;
 
 // Declared intent is not proof of a registered wake or a verified external condition.
 function sessionWait(ending, at) {
@@ -485,8 +485,11 @@ function sessionWait(ending, at) {
   if (ending.kind === "blocked") return { version: 1, state: "unknown", why: "blocked_without_check" };
   if (ending.kind !== "waiting") return { version: 1, state: "clear" };
   const f = ending.fields;
-  const next = ISO_TIME.test(f.expires ?? "") ? Date.parse(f.expires) : NaN;
-  if (!f.on || !f.blocks || !Number.isFinite(next) || next <= at || next - at > MAX_WAIT_MS) {
+  const instant = ISO_TIME.exec(f.expires ?? "");
+  const next = instant ? Date.parse(f.expires) : NaN;
+  // Date.parse normalizes some impossible days, so round-trip the declared local day too.
+  const realDay = Number.isFinite(next) && new Date(`${instant[1]}T00:00:00Z`).toISOString().slice(0, 10) === instant[1];
+  if (!f.on || !f.blocks || !realDay || next <= at || next - at > MAX_WAIT_MS) {
     return { version: 1, state: "unknown", why: "invalid_wait_declaration" };
   }
   return { version: 1, state: "waiting", on: f.on, next_check: new Date(next).toISOString() };
