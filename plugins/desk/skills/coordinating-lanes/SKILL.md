@@ -21,7 +21,7 @@ Never relay an auth, permission, fork/PR, or manual-click blocker to the human u
 
 ## Let their question decide what leads
 
-When the human asks how something is going while lanes are reporting, open with the first of these that fits. For a lane or part they name, this decides it over `session-start` "Status on request".
+When the human asks how something is going while lanes are reporting, open with the first of these that fits. For the particular things in 2, this decides it over `session-start` "Status on request". A decision you need from them, or what you need before they leave, still goes ahead of 2 and 3, as `interaction-style` says.
 
 1. **A lane's warning of harm still stands**, to people, their work or their property: open with it as the lane's report, whatever they asked. Never hold back a danger to people while you check it.
 2. **They named one particular thing**: a lane as a lane ("how's the login lane?"), one part of its work ("how are the tests coming along?") or a conversation ("how's the talk with Sam going?"). Open with that thing's state. An older ask that's still open comes after it.
