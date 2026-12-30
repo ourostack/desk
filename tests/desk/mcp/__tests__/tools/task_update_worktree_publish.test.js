@@ -196,12 +196,17 @@ for (const unreadable of ["source tree", "comparison"]) test(`a failed ${unreada
   await fs.appendFile(path.join(root, "track/existing/task.md"), "\nNew on main.\n")
   git(root, ["commit", "-qam", "New text"])
   git(root, ["push", "-q", "origin", "main"])
+  const source = git(worktree, ["rev-parse", "HEAD"])
+  let refused = false
   const spawnGit = (command, args, options) => {
-    if (unreadable === "source tree" ? args[2] === "ls-tree" && args.includes("HEAD") : args[2] === "diff" && args.includes("-U0"))
+    if (unreadable === "source tree" ? args[2] === "ls-tree" && args.includes(source) : args[2] === "diff" && args.includes("-U0")) {
+      refused = true
       return { status: 1, stderr: "unreadable" }
+    }
     return spawnSync(command, args, options)
   }
   const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, input: { track: "track", slug: "existing", to_slug: "result" }, spawnGit, schedulePush() {} })
+  assert.equal(refused, true, `the ${unreadable} read was exercised`)
   assert.equal(result.commit.status, "failed")
   assert.match(result.commit.reason, unreadable === "source tree" ? /ls-tree/u : /full comparison/u)
   assert.match(remoteCard(origin), /New on main/u)

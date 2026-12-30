@@ -289,7 +289,7 @@ test("a move stops if Git cannot read the folder history", async () => {
     : spawnSync(command, args, options)
   const result = await invoke(f, operations.task, spawnGit)
   assert.equal(result.commit?.status, "failed", JSON.stringify(result))
-  assert.match(result.commit.reason, /could not check the moved folders/u)
+  assert.match(result.commit.reason, /Git returned no history or comparison for the moved folders/u)
   assert.match(JSON.stringify(result.commit.route_around), /staged move/u)
   assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
 })

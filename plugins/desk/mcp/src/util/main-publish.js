@@ -426,7 +426,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
           const again = "Keep the staged move. Reconcile both versions on a checkout of the latest default branch, then finish the move there"
           const target = file?.startsWith(`${folders[0]}/`) ? folders[1] + file.slice(folders[0].length) : file
           return {
-            ...fail(relPaths, file === undefined ? "Git could not check the moved folders for pushed changes" : `${file} changed on the default branch since this branch took it in`,
+            ...fail(relPaths, file === undefined ? "Git returned no history or comparison for the moved folders" : `${file} changed on the default branch since this branch took it in`,
               "the move could undo a pushed file change", "compare the staged move with the latest default branch", `nothing was published. ${again}`),
             newer: { top, files: file === undefined ? folders : [...new Set([file, target])], remoteRef, again, staged: true },
           }
