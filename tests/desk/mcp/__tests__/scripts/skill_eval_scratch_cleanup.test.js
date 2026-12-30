@@ -40,6 +40,10 @@ test("only complete records of confirmed-dead runners are removed", { skip: proc
     const retained = make("retained", record(101))
     const keep = path.join(retained, "results")
     fs.mkdirSync(keep)
+    const emptied = path.join(root, "skill-eval-emptied.removing")
+    fs.mkdirSync(emptied)
+    const used = path.join(root, "skill-eval-used.removing")
+    fs.mkdirSync(path.join(used, "case"), { recursive: true })
     const own = make("own")
     markScratch(own, false)
     const stopped = []
@@ -63,8 +67,8 @@ test("only complete records of confirmed-dead runners are removed", { skip: proc
     })
     assert.deepEqual(new Set(stopped.map(([directory]) => directory)), new Set([absent, reused, isolated]))
     assert.deepEqual(removedIsolated, [isolated])
-    for (const directory of [absent, reused, isolated]) assert.equal(fs.existsSync(directory), false)
-    for (const directory of [live, unknown, denied, otherForm, broken, invalid, unmarked, markedByFolder, retained, own]) assert.equal(fs.existsSync(directory), true)
+    for (const directory of [absent, reused, isolated, emptied]) assert.equal(fs.existsSync(directory), false)
+    for (const directory of [live, unknown, denied, otherForm, broken, invalid, unmarked, markedByFolder, retained, used, own]) assert.equal(fs.existsSync(directory), true)
   } finally {
     removeTreeSync(root)
   }
@@ -325,6 +329,33 @@ test("a removal killed after any one deletion is finished by the next run", { sk
       assert.ok(killed > 2, `${mode}: the removal was stopped partway`)
     }
   } finally {
+    removeTreeSync(base)
+  }
+})
+
+test("a normal finish that can't remove its scratch fails and names it", { skip: process.platform === "win32" || process.getuid() === 0, timeout: 60000 }, () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "scratch-stuck-")))
+  const checkout = path.join(base, "checkout")
+  const temp = path.join(base, "temp")
+  let stuck
+  try {
+    fs.mkdirSync(checkout)
+    fs.mkdirSync(temp)
+    const run = spawnSync(process.execPath, ["-e", `
+      const fs = require("node:fs"), path = require("node:path")
+      const scratch = require(${JSON.stringify(testScratchPath)}).openScratch(process.argv[1])
+      const held = scratch.make("held-")
+      fs.writeFileSync(path.join(held, "file.txt"), "x")
+      fs.chmodSync(held, 0o500)
+      console.log(held)
+      scratch.remove()
+    `, checkout], { encoding: "utf8", env: { ...process.env, TMPDIR: temp } })
+    stuck = run.stdout.trim()
+    assert.equal(run.status, 1)
+    assert.ok(run.stderr.includes(path.dirname(stuck)), run.stderr)
+    assert.ok(fs.existsSync(path.join(path.dirname(stuck), ".skill-eval-runner.json")), "a later run can still recognise it")
+  } finally {
+    if (stuck) fs.chmodSync(stuck, 0o700)
     removeTreeSync(base)
   }
 })

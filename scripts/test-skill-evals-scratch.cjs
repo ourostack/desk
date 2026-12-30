@@ -7,7 +7,8 @@ const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { markScratch, removeAbandoned, suiteScratch } = require("./skill-evals-scratch.cjs");
+const { removeWithRetry } = require("../plugins/desk/mcp/src/util/remove-retry.js");
+const { markScratch, removeAbandoned, removeMarked } = require("./skill-evals-scratch.cjs");
 
 function openScratch(checkout) {
   // The tests are synchronous and the clean-up is not, so it runs in its own process.
@@ -22,7 +23,7 @@ function openScratch(checkout) {
   };
   const remove = () => {
     fs.mkdtempSync = mkdtempSync;
-    suiteScratch(directory).removeSuite();
+    removeWithRetry(directory, { recursive: true, force: true, remove: removeMarked });
   };
   try {
     if (inside(directory)) throw new Error(`The temp folder ${os.tmpdir()} is inside the checkout. Set TMPDIR to a folder outside it.`);

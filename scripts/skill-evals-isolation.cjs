@@ -141,7 +141,7 @@ function removeShared(directory) {
   // Loaded here because the subject gets a copy of this file without the plugin beside it.
   const { contents, removeMarked } = require("./skill-evals-scratch.cjs");
   if (onLinux) spawnSync("/bin/chmod", ["-R", "u+rwX", directory]);
-  else asSubject(["/bin/rm", "-rf", ...contents(directory)]);
+  else if (fs.existsSync(directory)) asSubject(["/bin/rm", "-rf", ...contents(directory)]);
   require("../plugins/desk/mcp/src/util/remove-retry.js").removeWithRetry(directory, { recursive: true, force: true, remove: removeMarked });
 }
 
