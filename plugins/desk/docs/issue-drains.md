@@ -288,7 +288,7 @@ Choose a fresh alias for each hold. Both names start with a lowercase letter and
 
 When you confirm that building can resume, add `"endedHolds": ["h7:build"]` alongside `"drains"` in the runner's private `config.json`. Keep prior entries and add each part as it ends. Use the same keys on shared observers. A missing entry, a change in wording or a public comment cannot end a hold. The next successful poll offers each matching issue once for that part, even on an unchanged listing. One event groups parts that ended together in `endedHolds`. A failed send keeps its receipt for retry. The review asks the owner to check current instructions, remove only the pair that ended and keep every other wait. It does not authorize work or change the issue. Until removed, each UTC time still has its usual review below.
 
-**The time is a reminder, not an answer.** Check the wait against what the issue itself asks for, because a note may ask for more proof than the issue does. A person's stop, an approval that a named person or a written rule requires, and another issue this one depends on all stand until they are lifted or met, whatever the issue asks for. Any other wait is over in three cases:
+**The time is a reminder, not an answer.** Check the wait against what the issue itself asks for, because a note may ask for more proof than the issue does. A person's stop, an approval that a named person or a written rule requires, another issue this one depends on, and a check, run or release that is under way and has to finish first all stand until they are lifted, met or finished, whatever the issue asks for. Any other wait is over in three cases:
 
 - What it waited for has happened.
 - It can't come.
