@@ -50,8 +50,13 @@ function makeSession(t, desk, { resolveInputs } = {}) {
 }
 
 async function call(session, name, input) {
-  const result = await session.callTool({ name, input: { track: TRACK, slug: SLUG, ...input } })
-  return { ...payload(result), isError: result.isError === true }
+  const keepAlive = setInterval(() => {}, BUDGET_MS)
+  try {
+    const result = await session.callTool({ name, input: { track: TRACK, slug: SLUG, ...input } })
+    return { ...payload(result), isError: result.isError === true }
+  } finally {
+    clearInterval(keepAlive)
+  }
 }
 
 const taskDir = (desk) => path.join(desk.root, TRACK, SLUG)
