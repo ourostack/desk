@@ -175,6 +175,16 @@ test("repair does not switch when the checkout check fails", async () => {
   assert.match(result.message, /Git did not answer/u)
 })
 
+test("repair stops before checking or switching when the state branch is gone", async () => {
+  const inspection = { checked: true, ok: false, repairable: true, kind: "detached", branch: "main", toplevel: "/repo", head: { branch: null, sha: "c".repeat(40) }, blockers: [] }
+  const result = await repairStateBranch({ inspection, checkoutLoss: () => assert.fail("must not check"), git: ({ args }) => {
+    assert.equal(args[0], "rev-parse", "must not switch")
+    return { ok: false, stdout: "" }
+  } })
+  assert.equal(result.repaired, false)
+  assert.equal(result.code, "state_branch_unavailable")
+})
+
 test("repair stops if the state branch moves after its checkout check", async () => {
   const inspection = { checked: true, ok: false, repairable: true, kind: "detached", branch: "main", toplevel: "/repo", head: { branch: null, sha: "c".repeat(40) }, blockers: [] }
   let targetReads = 0
