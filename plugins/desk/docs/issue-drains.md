@@ -387,6 +387,13 @@ A session the app will not resume, so each send is lost (`history_preserved`), c
 
 A session whose history is over Shepherd's resume cap (`history is over the 500 MB resume cap`) counts as gone on its first refused wake, since Shepherd never resumes it and the refusal is deterministic. The successor is a fresh session that starts from the drain's brief, never a copy of the oversize history. Shepherd refused the wake without sending it, so the successor's first wake warns only if earlier `history_preserved` failures left delivery unknown.
 
+The old session may still be running, and messages sent to it now go to its successor. So before the start, Desk leaves a notice addressed to that session in `replaced/` beside the drain's state, and the session's own hooks show it: its next command is stopped once to say it was replaced, and so is each new call that would start a session or helper or claim an issue. The same call sent again runs. Its helpers are not interrupted. The notice asks for one checkpoint of open claims, due reviews, workers and watched pull requests.
+
+- **The old session is running:** its successor starts when the checkpoint is saved, or without it after 10 minutes. Wakes stay queued until then, and `status` shows the wait.
+- **It isn't running, or has done nothing for 15 minutes:** its successor starts at once.
+
+The kickoff links the checkpoint, or says there is none and where the records are. A checkpoint saved later is linked in a later wake. If the old session is still working without a checkpoint after its 10 minutes, `poll` and `status` warn about it, and so does each wake its successor gets.
+
 If the old session resumed but stopped before recording more usage, Desk keeps its last confirmation only when the settings before and after each resume match the root conversation's model, reasoning effort and context tier. A change, missing setting or conflict requires fresh root usage, even if a later resume switches back.
 
 `gh auth token` is read up to three times, so a timeout or a busy keyring is retried; only gh's own "no oauth token" says to sign in.

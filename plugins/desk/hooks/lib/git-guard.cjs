@@ -14,6 +14,7 @@
 //      queue drops that merge commit and the conflict fixes in it (four hours lost on ourostack/ouroboros#3762).
 // Desk stops the first try per agent for credential prints, Mac Keychain risks, and (Claude Bash only) variable or
 // scripted removals and associative arrays. A permission prompt can stall a helper before it gets result context.
+// The first command of an issue drain Desk has replaced is stopped too, to say so (mcp/src/runtime/replaced-drain.cjs).
 // A repeat goes to the host's usual checks. Without tracking, the note can only accompany the result.
 //
 // Plain CommonJS with Node built-ins only, so it starts quickly on macOS, Linux, and Windows.
@@ -23,6 +24,8 @@ const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+
+const { replacedNote, HELD } = require("../../mcp/src/runtime/replaced-drain.cjs");
 
 const MAX_STDIN = 262144;
 const MAX_HOSTS_BYTES = 64 * 1024;
@@ -3392,6 +3395,11 @@ function noteSeen(payload, command, { env, homeDir }) {
   }
 }
 
+function drainsFolder(env, homeDir) {
+  const state = env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : path.join(homeDir, ".local", "state");
+  return path.join(state, "ouroboros-skills", "desk", "drains");
+}
+
 function shellSegments(command) {
   const segments = [];
   let tokens = [];
@@ -3782,6 +3790,9 @@ function decide(payload, options = {}) {
     };
 
     if (phase === "pre") {
+      const replaced = replacedNote(payload, { home: drainsFolder(env, homeDir) });
+      if (replaced?.hold) return formatNoteFirst(host, replaced.note, HELD);
+      if (replaced) notes.push(replaced.note);
       if (/\bgh\b/iu.test(command) && hasFastGhWatch(command)) notes.push(WATCH_INTERVAL_NOTE);
 
       const first = [];
