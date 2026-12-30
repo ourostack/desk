@@ -132,7 +132,7 @@ async function readHead(git, toplevel) {
 }
 
 /** Switch back to the state branch when `inspection` says it is safe. Returns the one-line report, or why it did not switch. */
-export async function repairStateBranch({ inspection, git = runGit }) {
+export async function repairStateBranch({ inspection, git = runGit, filesInWay }) {
   if (!inspection?.checked || inspection.ok || !inspection.repairable) {
     return { repaired: false, reason: "preconditions_not_met", blockers: inspection?.blockers ?? [] }
   }
@@ -140,6 +140,13 @@ export async function repairStateBranch({ inspection, git = runGit }) {
   const now = await readHead(git, inspection.toplevel)
   if (now.headBranch !== inspection.head.branch || now.sha !== inspection.head.sha) {
     return { repaired: false, reason: "head_moved", message: "Run it again: HEAD moved while Desk was checking it", blockers: inspection.blockers }
+  }
+  // Git writes over an ignored file without a word (#4284). Loaded here because a switch is rare and this module starts every session.
+  const lostTo = filesInWay ?? (await import("./deliver.js")).lostToCheckout
+  const lost = lostTo({ root: inspection.toplevel, from: "HEAD", to: `refs/heads/${inspection.branch}` })
+  if (lost?.length !== 0) {
+    const message = lost ? `it would replace ${lost.join(", ")}, and Git has no other copy: move or rename what is named here` : "Git did not say whether it would replace a file it has no copy of"
+    return { repaired: false, reason: "switch_failed", message, blockers: inspection.blockers }
   }
   const switched = await git({ cwd: inspection.toplevel, args: ["switch", "--no-guess", inspection.branch] })
   if (!switched.ok) {

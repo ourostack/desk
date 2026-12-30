@@ -29,6 +29,7 @@ import { CREW_ROSTER_FILE, crewWorkspace, markdownTables } from "../desk/crew-ro
 import { CREW_CONFIG_FILE, parseCrewConfig, readCrewConfig } from "../desk/crew-config.js"
 import { ghRunner, signedInAccounts } from "../factory/flush.js"
 import { memberMessage, memberSourceLabel, resolveMember } from "../desk/crew-member.js"
+import { lostToCheckout } from "../runtime/deliver.js"
 import { hasCloudLine, withCloudLine, withoutAiCredit } from "../runtime/merge-credit.js"
 import { resolveActivationConfigPath, resolveDeskRootWithSource } from "../util/paths.js"
 import { readOnlyEnv } from "../util/read-only-git.js"
@@ -118,6 +119,7 @@ function gitIn(cwd, spawnGit) {
   run.connect = (next) => {
     link = next
   }
+  run.lostTo = (from, to) => lostToCheckout({ root: cwd, from, to, spawnGit })
   Object.defineProperty(run, "remote", { get: () => link.remote })
   return run
 }
@@ -548,6 +550,17 @@ function remoteHead(git) {
 
 const fetchBase = (git, base) => git.must(["fetch", "--quiet", git.remote, `+refs/heads/${base}:refs/remotes/origin/${base}`], "fetch", "", { network: true })
 
+// Runs `args`, which moves the clone's files to origin's `base`, unless a file Git has no copy of is in the way: Git
+// writes over an ignored one without a word (#4284).
+function moveToBase(git, args, base, stage) {
+  // A clone with no commit yet starts from the empty tree.
+  const from = git(["rev-parse", "--verify", "--quiet", "HEAD"]).stdout || git.must(["hash-object", "-t", "tree", "--stdin"], stage)
+  const lost = git.lostTo(from, `origin/${base}`)
+  if (lost === null) throw new Failed(stage, "Git did not say whether the update would replace a file it has no copy of, so nothing was updated")
+  if (lost.length > 0) throw new Failed(stage, `updating this clone would replace ${lost.join(", ")}, and Git has no other copy; move or rename what is named here first`)
+  git.must(args, stage)
+}
+
 // Checks the clone can take a write, signs in (`connect`), and brings the clone up to date with origin. Returns how
 // the change can land.
 async function prepareCheckout(git, connect) {
@@ -565,7 +578,7 @@ async function prepareCheckout(git, connect) {
   // A clone with no commit (a first push GitHub took although its answer was lost) simply takes origin's branch.
   const born = git(["rev-parse", "--verify", "--quiet", "HEAD"]).ok
   if (born && !git(["merge-base", "--is-ancestor", "HEAD", `origin/${base}`]).ok) return { refused: `Push or drop this clone's commits first: it has commits that are not on origin/${base}` }
-  git.must(["merge", "--quiet", "--ff-only", `origin/${base}`], "fetch")
+  moveToBase(git, ["merge", "--quiet", "--ff-only", `origin/${base}`], base, "fetch")
   return { mode: "remote", base, hub }
 }
 
@@ -681,7 +694,7 @@ async function landByPush({ git, base, write, message, created }) {
     for (let attempt = 1; attempt <= PUSH_TRIES; attempt += 1) {
       if (attempt > 1) {
         fetchBase(git, base)
-        git.must(["reset", "--quiet", "--hard", `origin/${base}`], "reset")
+        moveToBase(git, ["reset", "--quiet", "--hard", `origin/${base}`], base, "reset")
       }
       paths = write()
       if (paths === null) return { unchanged: true }
@@ -741,7 +754,7 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
   // whatever was pushed onto it before. False when the default branch already has the change: the pull request closes.
   const rebuild = async () => {
     fetchBase(git, base)
-    git.must(["reset", "--quiet", "--hard", `origin/${base}`], "reset")
+    moveToBase(git, ["reset", "--quiet", "--hard", `origin/${base}`], base, "reset")
     let rebuilt
     try {
       rebuilt = write()
@@ -819,7 +832,13 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
     // GitHub merged it: a fetch that fails now leaves the change in effect, unconfirmed by this clone.
     const fetched = git(["fetch", "--quiet", git.remote, `+refs/heads/${base}:refs/remotes/origin/${base}`], { network: true })
     if (!fetched.ok) return { commit, unfetched: firstLine(fetched.stderr) }
-    git.must(["merge", "--quiet", "--ff-only", `origin/${base}`], "fetch")
+    try {
+      moveToBase(git, ["merge", "--quiet", "--ff-only", `origin/${base}`], base, "fetch")
+    } catch (error) {
+      if (!(error instanceof Failed)) throw error
+      // It merged, so this must not read as a failed write.
+      return { commit, unfetched: error.message, notUpdated: true }
+    }
     return { commit: commit ?? git(["rev-parse", "HEAD"]).stdout, ours }
   } catch (error) {
     if (pushed && result.pr === undefined) unpush()
@@ -840,7 +859,7 @@ const notConfirmed = (result, base, missing, what, next) => ({ ...result, state:
 
 // GitHub merged the pull request, and this clone could not fetch the default branch to read it back; Git's own words
 // go in `reason`, not in the message a person reads.
-const unconfirmedResult = (result, landed, state, done, next) => ({ ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `Update this copy of the workspace and check its status once the network is back. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. ${next}` })
+const unconfirmedResult = (result, landed, state, done, next) => ({ ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `Update this copy of the workspace and check its status${landed.notUpdated ? "" : " once the network is back"}. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. ${landed.notUpdated ? `This computer's copy was not updated: ${landed.unfetched}.` : "This computer could not download it afterwards to double-check, probably a brief network problem."} ${next}` })
 
 // A pull request left open, with GitHub's reason in plain words and the next step.
 function openResult(result, landed, base, lead) {
