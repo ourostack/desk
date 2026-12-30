@@ -887,6 +887,57 @@ for (const host of ["copilot", "claude"]) {
       }
     }
   }))
+  test(`${host}: a legacy wait on the next card survives an earlier clear or closure, unless a structured closure supersedes it (#4358)`, () => scratch(async ctx => {
+    const legacy = `Ending: waiting; on: CI; wake: ${WAKE_ID}; expires: ${future(2)}; blocks: merge`
+    const legacyWait = { version: 1, state: "waiting", on: "CI", next_check: future(2) }
+    const turn_end = { kind: "waiting", on: "release", expires: future(1), blocks: "installation" }
+    const toOther = ["task_focus", OTHER, { ...focused(), ...OTHER }]
+    const clear = ["task_focus", { clear: true }, { status: "cleared" }]
+    const refusedClear = ["task_focus", { clear: true }, { error: "Synthetic clear refused" }]
+    const close = (end, card = FOCUS) => ["task_focus", { ...card, turn_end: end }, { ...focused(), ...card, turn_end: end }]
+    const shipped = { kind: "done", shipped: PR }
+    const run = async (steps, reply, swap) => {
+      const f = await fixture(ctx, host, { steps, reply, ...(swap ? { edit: resultAfter(host, ...swap) } : {}) })
+      const result = await checkTurnEnd(f)
+      return { status: result.status, row: (await ledger(ctx)).at(-1) }
+    }
+    for (const [why, steps, swap] of [
+      ["clear, then another card", [FOCUS_STEP, clear, toOther, WAKE_STEP]],
+      ["clear, then another card, results reversed", [FOCUS_STEP, clear, toOther, WAKE_STEP], ["c1", "c2"]],
+      ["clear, then the same card", [FOCUS_STEP, clear, FOCUS_STEP, WAKE_STEP]],
+      ["clear, then the same card, results reversed", [FOCUS_STEP, clear, FOCUS_STEP, WAKE_STEP], ["c1", "c2"]],
+      ["closure, clear, then the same card, results reversed", [FOCUS_STEP, CREATE, close(shipped), clear, FOCUS_STEP, WAKE_STEP], ["c3", "c4"]],
+      ["a refused clear", [FOCUS_STEP, refusedClear, WAKE_STEP]],
+      ["completion of the first card", [FOCUS_STEP, CREATE, close(shipped), toOther, WAKE_STEP]],
+      ["a wait on the first card", [FOCUS_STEP, close(turn_end), toOther, WAKE_STEP]],
+      ["completion, another card, then the first card again", [FOCUS_STEP, CREATE, close(shipped), toOther, FOCUS_STEP, WAKE_STEP]],
+    ]) {
+      const { status, row } = await run(steps, legacy, swap)
+      assert.equal(status, "complete", why)
+      assert.equal(row.ending.kind, "waiting", why)
+      assert.deepEqual(row.session_wait, legacyWait, why)
+    }
+    assert.deepEqual((await run([FOCUS_STEP, clear], legacy)).row.session_wait, legacyWait, "a wait declared after clearing focus is still a wait")
+    for (const swap of [null, ["c1", "c2"]]) {
+      assert.equal((await run([FOCUS_STEP, clear, toOther, WAKE_STEP], legacy.replace(future(2), future(-1)), swap)).row.session_wait.state, "unknown", "an invalid later wait is not a clear")
+      assert.equal((await run([FOCUS_STEP, clear, toOther], "The other card is open.", swap)).row.session_wait.state, "clear", "a clear stands when nothing later waits")
+      assert.equal((await run([FOCUS_STEP, close(turn_end), toOther, CREATE], done(PR), swap)).row.session_wait.on, "release", "the other card's completion does not end the wait")
+    }
+    for (const [end, card, expected] of [[turn_end, OTHER, "waiting"], [{ kind: "no_ready_work", checked: "synthetic release queue" }, OTHER, "clear"]]) {
+      const { row } = await run([FOCUS_STEP, clear, toOther, WAKE_STEP, close(end, card)], legacy)
+      assert.equal(row.session_wait.state, expected)
+      assert.equal(row.session_wait.on, end.on, "the structured closure takes precedence over the reply")
+    }
+    assert.equal((await run([FOCUS_STEP, WAKE_STEP, close(turn_end), clear], "Finished.")).row.session_wait.state, "clear")
+
+    const later = await fixture(ctx, host, {
+      steps: [FOCUS_STEP, clear, toOther, WAKE_STEP], reply: legacy,
+      edit: lines => appendTurn(lines, host, ctx, { id: "later", prompt: "Check something else.", reply: "Checked." }),
+    })
+    if (host === "claude") later.payload.last_assistant_message = "Checked."
+    await checkTurnEnd(later)
+    assert.deepEqual((await ledger(ctx)).at(-1).session_wait, legacyWait, "an unrelated later turn keeps the wait")
+  }))
   test(`${host}: a valid check becoming due while the reply finishes remains visible without requesting a wake (#4358)`, () => scratch(async ctx => {
     const expires = new Date(Date.parse(START) + 30_000).toISOString()
     const turn_end = { kind: "waiting", on: "release", expires, blocks: "installation" }

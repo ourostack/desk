@@ -248,9 +248,11 @@ function rememberSessionEnd(s, value) {
 
 function finalReply(s, reply, at) {
   s.final = reply;
-  if (s.sessionEnd?.turn === s.turn && s.sessionEnd.seq !== null) return;
   const ending = endingOf(reply);
-  if (ending) rememberSessionEnd(s, { seq: null, turn: s.turn, card: s.target, at, ending, clear: false });
+  const calledThisTurn = s.sessionEnd?.turn === s.turn && s.sessionEnd.seq !== null;
+  // A wait in the reply came after any clear, and after a closure of a card the session has since left. Anything else keeps the call's answer.
+  if (calledThisTurn && (ending?.kind !== "waiting" || s.sessionEnd.structured && s.turnEndAttempted)) return;
+  if (ending) rememberSessionEnd(s, { seq: null, structured: false, turn: s.turn, card: s.target, at, ending, clear: false });
 }
 
 function startSessionTurn(s) {
@@ -401,9 +403,12 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
   if (!call.kind) return;
   if (call.kind === "task_focus") {
     if (call.clear) {
-      if (value?.status === "cleared" && call.focusSeq >= s.appliedFocusSeq) {
+      if (value?.status !== "cleared") return;
+      // A clear that lands late still ends the closures declared before it.
+      if (s.closureSeq < call.focusSeq) { s.turnEnd = null; s.turnEndAttempted = false; }
+      if (call.focusSeq >= s.appliedFocusSeq) {
         s.appliedFocusSeq = call.focusSeq;
-        s.target = null; s.status = null; s.turnEnd = null; s.turnEndAttempted = s.closureSeq > call.focusSeq; clearPause(s);
+        s.target = null; s.status = null; clearPause(s);
       }
       return;
     }
@@ -472,10 +477,12 @@ function started(s, id, call, at) {
   if (call.kind === "task_focus" || call.kind === "task_create" && call.focus) s.focusSeq++;
   if (call.declaresEnding || call.kind === "task_focus" && call.clear) {
     s.final = null;
-    s.closureSeq = s.focusSeq;
-    s.turnEndAttempted = true;
-    s.turnEnd = null;
-    rememberSessionEnd(s, { seq: s.focusSeq, turn: s.turn, card: call.target ?? s.target, at, ending: null, clear: false });
+    if (call.declaresEnding) {
+      s.closureSeq = s.focusSeq;
+      s.turnEndAttempted = true;
+      s.turnEnd = null;
+    }
+    rememberSessionEnd(s, { seq: s.focusSeq, structured: call.declaresEnding === true, turn: s.turn, card: call.target ?? s.target, at, ending: null, clear: false });
   }
   const pending = { ...call, card: s.target, ...(call.kind === "task_focus" && !call.clear ? { resultCards: [call.target ?? s.target] } : {}), seq, turn: s.turn, focusSeq: s.focusSeq };
   const cost = reserve(s, JSON.stringify([id, pending]).length);
