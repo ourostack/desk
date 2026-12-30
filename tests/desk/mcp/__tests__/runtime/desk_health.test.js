@@ -5,7 +5,7 @@
 
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { existsSync, promises as fs, readFileSync } from "node:fs"
 import * as path from "node:path"
 
@@ -147,6 +147,26 @@ test("a linked worktree's branch is read through its .git file", async () => {
 // ---------------------------------------------------------------------------
 // The detached fast-forward.
 // ---------------------------------------------------------------------------
+
+test("a background fetch taking 60 seconds still fast-forwards the desk", async () => {
+  const { fastForwardStateBranch } = await load()
+  const { base, env } = await fixture()
+  const { root, upstream } = await repository(base)
+  await advanceUpstream(base, upstream)
+  const timeouts = []
+  const slowFetch = (command, args, options, callback) => {
+    timeouts.push(options.timeout)
+    if (args.includes("fetch") && options.timeout < 60_000) {
+      callback(new Error("timed out"), "", "")
+    } else {
+      execFile(command, args, options, callback)
+    }
+  }
+  const gitWithSlowFetch = (options) => runGit({ ...options, execFileImpl: slowFetch })
+  assert.deepEqual(await fastForwardStateBranch({ env, root, background: true, git: gitWithSlowFetch }), { result: "fast_forwarded", commits: 1 })
+  assert.equal(git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "origin/main"))
+  assert.ok(timeouts.every((timeout) => timeout === 300_000))
+})
 
 test("a clean state branch behind its upstream is fetched and fast-forwarded, and the repair is logged", async () => {
   const { fastForwardStateBranch } = await load()
