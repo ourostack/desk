@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ matrix.code == 'with-the-fix' && 'main' || '0eaf797e59766d81ba811bc2b147692cde1465f0^' }}
+          ref: ${{ matrix.code == 'with-the-fix' && 'main' || '9a0f025206e0448185bc9f91f674335e88c1f800' }}
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
@@ -25,8 +25,8 @@ jobs:
         env:
           CODE: ${{ matrix.code }}
         run: |
-          mkdir "$RUNNER_TEMP/scratch"
-          export TMPDIR="$RUNNER_TEMP/scratch"
+          temp=$(node -p 'require("fs").realpathSync(require("os").tmpdir())')
+          show() { ls -d "$temp"/skill-eval-* 2>/dev/null || true; }
           git log -1 --format='code under test: %H %s'
           echo "status before: [$(git status --porcelain)]"
           left=0
@@ -39,18 +39,18 @@ jobs:
             sleep 3
             echo "untracked after it:"; git status --porcelain
             [ -z "$(git status --porcelain)" ] || left=$((left + 1))
-            ls "$TMPDIR"
+            echo "in the temp folder:"; show
           done
           echo "stopped runs that left something in the checkout: $left of 3"
           if [ "$CODE" = before-the-fix ]; then [ "$left" -gt 0 ]; exit; fi
           [ "$left" = 0 ]
-          stopped=$(ls -d "$TMPDIR"/skill-eval-tests-*)
+          stopped=$(ls -d "$temp"/skill-eval-tests-*)
           echo "left by the last stopped run: $stopped"
-          mkdir "$TMPDIR/skill-eval-somebody-elses"; echo keep > "$TMPDIR/unrelated.txt"
+          mkdir "$temp/skill-eval-somebody-elses"; echo keep > "$temp/unrelated.txt"
           node scripts/test-skill-evals.cjs > "$RUNNER_TEMP/live.log" 2>&1 &
           live=$!
           sleep 12
-          folder=$(dirname "$(grep -l "\"pid\":$live," "$TMPDIR"/skill-eval-tests-*/.skill-eval-runner.json)")
+          folder=$(dirname "$(grep -l "\"pid\":$live," "$temp"/skill-eval-tests-*/.skill-eval-runner.json)")
           echo "live run's folder: $folder"
           [ ! -e "$stopped" ] && echo "the later run cleared the stopped one"
           node scripts/test-skill-evals.cjs > "$RUNNER_TEMP/later.log" 2>&1 &
@@ -60,7 +60,7 @@ jobs:
           wait "$live" || { tail -40 "$RUNNER_TEMP/live.log"; exit 1; }
           wait "$later" || { tail -40 "$RUNNER_TEMP/later.log"; exit 1; }
           echo "both finished normally"
-          echo "status after: [$(git status --porcelain)]"; ls -A "$TMPDIR"
+          echo "status after: [$(git status --porcelain)]"; show
           [ -z "$(git status --porcelain)" ]
-          [ "$(ls -d "$TMPDIR"/skill-eval-*)" = "$TMPDIR/skill-eval-somebody-elses" ]
-          [ "$(cat "$TMPDIR/unrelated.txt")" = keep ]
+          [ -z "$(ls -d "$temp"/skill-eval-tests-* 2>/dev/null)" ]; [ -d "$temp/skill-eval-somebody-elses" ]
+          [ "$(cat "$temp/unrelated.txt")" = keep ]
