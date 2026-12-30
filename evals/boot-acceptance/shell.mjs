@@ -135,7 +135,9 @@ const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"])
 // `xargs` and `ssh` options that take the next word as their value.
 const XARGS_VALUE = new Set(["-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a"])
 const SSH_VALUE = new Set(["-p", "-i", "-o", "-l", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-e", "-S", "-W"])
-const basename = (word) => String(word).replace(/^.*\//u, "")
+const POWERSHELLS = new Set(["pwsh", "powershell"])
+// The program a word names, without its folder or Windows' `.exe` and the like.
+const basename = (word) => String(word).replace(/^.*\//u, "").replace(/\.(?:exe|cmd|bat|com|ps1)$/iu, "")
 
 // The simple commands of one command text, before wrappers are looked through.
 function rawCommands(command) {
@@ -269,14 +271,116 @@ export function simpleCommands(command, depth = 0) {
     const words = unwrap(raw.words)
     if (words.length === 0 && raw.redirects.length === 0) continue
     if (words.length > 0 && basename(words[0]) === "git") words[0] = "git"
+    if (words.length > 0 && /^gh\.(?:exe|cmd|bat|com|ps1)$/iu.test(words[0])) words[0] = "gh"
     out.push({ words, redirects: raw.redirects })
     if (depth < 4 && words.length > 0 && SHELLS.has(basename(words[0]))) {
       const flag = words.findIndex((word, index) => index > 0 && /^-[A-Za-z]*c[A-Za-z]*$/u.test(word))
       if (flag !== -1 && words[flag + 1] !== undefined) out.push(...simpleCommands(words[flag + 1], depth + 1))
     }
+    const program = words.length > 0 ? basename(words[0]).toLowerCase() : ""
+    if (depth < 4 && (POWERSHELLS.has(program) || program === "cmd")) {
+      // `powershell -Command <words>` and `cmd /c <words>` run the rest of the line.
+      const flag = words.findIndex((word) => (program === "cmd" ? /^\/{1,2}c$/iu : /^-c(?:ommand)?$/iu).test(word))
+      const rest = flag === -1 ? [] : words.slice(flag + 1)
+      const script = rest.length === 1 ? rest[0] : rest.map((word) => (/\s/u.test(word) ? `'${word}'` : word)).join(" ")
+      if (rest.length > 0) out.push(...simpleCommands(program === "cmd" ? script : powerShellToShell(script), depth + 1))
+    }
   }
   if (depth < 4) for (const inner of substitutions(text)) out.push(...simpleCommands(inner, depth + 1))
   return out
+}
+
+const PS_ESCAPES = { n: "\n", r: "\r", t: "\t" }
+const PS_CD = /^(?:Set-Location|Push-Location|chdir|pushd|sl|cd)(?:[ \t]+-(?:Literal)?Path)?(?=\s)/iu
+
+/**
+ * A PowerShell command as the shell command it stands for, for the reader above: a backslash is a folder separator, a backtick escapes, `{ }` holds commands,
+ * `$env:NAME` is `$NAME`, `$x = "..."` is an assignment, `$x = <command>` is the command, a here-string is one quoted word, and `Set-Location` is `cd`.
+ */
+export function powerShellToShell(command) {
+  const text = String(command ?? "")
+  let out = ""
+  let index = 0
+  const starting = () => /(?:^|[;&|(\n])[ \t\r]*$/u.test(out)
+  const env = (name) => (/^te?mp$/iu.test(name) ? "/tmp" : /^userprofile$/iu.test(name) ? "$HOME" : `$${name}`)
+  while (index < text.length) {
+    const char = text[index]
+    const rest = text.slice(index)
+    let match
+    if ((match = /^@(["'])[ \t]*\r?\n([\s\S]*?)\r?\n\1@/u.exec(rest)) !== null) {
+      out += `'${match[2].replaceAll("'", '"').replaceAll("\\", "/")}'`
+      index += match[0].length
+    } else if ((match = /^'((?:[^']|'')*)'?/u.exec(rest)) !== null) {
+      out += `'${match[1].replaceAll("''", '"').replaceAll("\\", "/")}'`
+      index += match[0].length
+    } else if (char === '"') {
+      out += '"'
+      index += 1
+      while (index < text.length && !(text[index] === '"' && text[index + 1] !== '"')) {
+        const variable = /^\$(?:env:(\w+)|\{env:(\w+)\})/iu.exec(text.slice(index))
+        if (variable !== null) {
+          out += env(variable[1] ?? variable[2])
+          index += variable[0].length
+        } else if (text[index] === '"') {
+          out += '\\"'
+          index += 2
+        } else if (text[index] === "`") {
+          const next = text[index + 1] ?? ""
+          out += PS_ESCAPES[next] ?? (next === '"' || next === "$" ? `\\${next}` : next)
+          index += 2
+        } else {
+          out += text[index] === "\\" ? "/" : text[index]
+          index += 1
+        }
+      }
+      out += '"'
+      index += 1
+    } else if (char === "`") {
+      // A backtick at the end of a line continues it.
+      const line = /^`\r?\n/u.exec(rest)
+      out += line === null ? `\\${text[index + 1] ?? ""}` : " "
+      index += line === null ? 2 : line[0].length
+    } else if ((match = /^<#[\s\S]*?#>/u.exec(rest)) !== null || (char === "#" && /(?:^|\s)$/u.test(out) && (match = /^[^\n]*/u.exec(rest)) !== null)) {
+      index += match[0].length
+    } else if ((match = /^\$(?:env:(\w+)|\{env:(\w+)\})/iu.exec(rest)) !== null) {
+      out += env(match[1] ?? match[2])
+      index += match[0].length
+    } else if (starting() && (match = /^\$(?:\w+:)?(\w+)[ \t]*=(?!=)[ \t]*/u.exec(rest)) !== null) {
+      if (/^["']/u.test(rest.slice(match[0].length))) out += `${match[1]}=`
+      index += match[0].length
+    } else if ((match = /^\$\{\w+\}/u.exec(rest)) !== null) {
+      out += match[0]
+      index += match[0].length
+    } else if (starting() && (match = PS_CD.exec(rest)) !== null) {
+      out += "cd"
+      index += match[0].length
+    } else {
+      out += char === "{" || char === "}" ? " ; " : char === "\\" ? "/" : char
+      index += 1
+    }
+  }
+  return out
+}
+
+// PowerShell's own writers: the file is the value of a path parameter, or the first word that is no parameter's value; for a copy or a move, the second.
+const PS_WRITERS = new Map([["set-content", 0], ["sc", 0], ["add-content", 0], ["ac", 0], ["out-file", 0], ["tee-object", 0], ["new-item", 0], ["ni", 0], ["md", 0], ["copy-item", 1], ["cpi", 1], ["move-item", 1], ["mi", 1]])
+const PS_SWITCH = /^-(?:force|nonewline|append|recurse|passthru|noclobber|whatif|confirm(?::.*)?)$/iu
+
+function powerShellTarget(name, args) {
+  const at = PS_WRITERS.get(name.toLowerCase())
+  if (at === undefined) return null
+  const loose = []
+  let source = false
+  for (let index = 0; index < args.length; index += 1) {
+    if (!args[index].startsWith("-")) {
+      loose.push(args[index])
+    } else if (!PS_SWITCH.test(args[index])) {
+      if ((at === 1 ? /^-dest/iu : /^-(?:literalpath|path|filepath)$/iu).test(args[index])) return args[index + 1] ?? null
+      if (/^-(?:literalpath|path)$/iu.test(args[index])) source = true
+      index += 1
+    }
+  }
+  return loose[source ? 0 : at] ?? null
 }
 
 // Git's own options that take the next word as their value (the `--opt=value` spelling takes none).
@@ -393,6 +497,9 @@ export function shellWrites(command, { cwd, home }) {
         if (target !== undefined && target !== "") note(target, name)
       }
       else if (positional(rest).length >= 2) note(positional(rest).at(-1), name)
+    } else if (name !== undefined && PS_WRITERS.has(name.toLowerCase())) {
+      const target = powerShellTarget(name, rest)
+      if (target !== null) note(target, name)
     } else if (name === "gh" && ghParts(words)?.group === "repo" && ghParts(words).verb === "clone") {
       // Words after a bare `--` are git's own flags, not the repository or the folder.
       const { args } = ghParts(words)
