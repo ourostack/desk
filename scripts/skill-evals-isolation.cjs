@@ -138,10 +138,11 @@ function killAsSubject(pid, signal) {
 /** Removes a shared folder: first what the subject kept to itself, then the rest. */
 /* istanbul ignore next -- the walls only: the macOS checks and eval walls jobs run them. */
 function removeShared(directory) {
-  if (onLinux) spawnSync("/bin/chmod", ["-R", "u+rwX", directory]);
-  else asSubject(["/bin/rm", "-rf", directory]);
   // Loaded here because the subject gets a copy of this file without the plugin beside it.
-  require("../plugins/desk/mcp/src/util/remove-retry.js").removeWithRetry(directory, { recursive: true, force: true });
+  const { contents, removeMarked } = require("./skill-evals-scratch.cjs");
+  if (onLinux) spawnSync("/bin/chmod", ["-R", "u+rwX", directory]);
+  else asSubject(["/bin/rm", "-rf", ...contents(directory)]);
+  require("../plugins/desk/mcp/src/util/remove-retry.js").removeWithRetry(directory, { recursive: true, force: true, remove: removeMarked });
 }
 
 /**
