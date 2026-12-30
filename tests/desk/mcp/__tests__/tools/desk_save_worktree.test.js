@@ -1343,15 +1343,36 @@ async function pullerBehind({ root, worktree, write }) {
   }
 }
 
-test("PROBE amending on a branch that follows its own saves", async () => {
-  const { worktree, write, show, save } = await remoteFixture({ "a.md": "a\n" })
+test("amending on a branch that follows its own saves doesn't stop them, and a push after one still stands", async () => {
+  const { root, worktree, write, show, save } = await remoteFixture({ "a.md": "a\n" })
+  const amend = async (text) => {
+    await write("a.md", text)
+    git(worktree, ["commit", "-qa", "--amend", "-m", "Amended"])
+  }
   for (const text of ["1", "2", "3"]) {
     await write("a.md", `${text}\n`)
     const answer = await save(["a.md"])
-    console.log("PROBE", text, answer.status, show("a.md"))
-    await write("a.md", `${text} amended\n`)
-    git(worktree, ["commit", "-qa", "--amend", "-m", "Amended"])
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    await amend(`${text} amended\n`)
   }
+  git(root, ["pull", "-q", "origin", "main"])
+  await push(root, (theirs) => theirs("a.md", "2\n"))
+  await write("a.md", "4\n")
+  refused(await save(["a.md"]), "a.md")
+  assert.equal(show("a.md"), "2")
+})
+
+test("a file this branch deleted and put back stays removed when somebody else removed it", async () => {
+  const { root, worktree, write, published, save } = await diverged({ "a.md": "a\n", "b.md": "b\n" })
+  git(worktree, ["rm", "-q", "a.md"])
+  git(worktree, ["commit", "-qm", "Remove"])
+  await write("a.md", "a\n")
+  git(worktree, ["add", "a.md"])
+  git(worktree, ["commit", "-qm", "Put back"])
+  await push(root, () => fs.rm(path.join(root, "a.md")))
+  await write("a.md", "a\nmore\n")
+  refused(await save(["a.md"]), "a.md")
+  assert.ok(!published().includes("a.md"))
 })
 
 for (const merged of [false, true]) test(`amending between saves doesn't stop them${merged ? " when somebody's merge left the file alone" : ""}`, async () => {

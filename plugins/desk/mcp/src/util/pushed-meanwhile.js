@@ -46,13 +46,11 @@ export function rememberSent({ gitDir, files, wanted, onto, head, branch, mergin
 
 /**
  * Remembers that `commit` on the default branch has the `wanted` version of `files`, published from here. The branch's own history can't be relied on
- * for that: `local` is false when the commit on this branch failed, and then only `branch` tells whose version it is.
+ * for that, even when it followed the publication, because an amend drops it: `local` is false when the commit on this branch failed, and then only `branch` tells whose version it is.
  */
 export function rememberPublished({ gitDir, top, files, wanted, commit, branch, merging, spawnGit }) {
   const read = (at) => treeLines(spawnGit, top, at, files)
   const [head, landed, held] = [spawnGit("git", ["-C", top, "rev-parse", "--verify", "HEAD"], { encoding: "utf8", windowsHide: true, timeout: 10_000 }).stdout?.trim(), read(commit), read("HEAD")]
-  // A branch that followed the publication has it in its history.
-  if (head === commit) return writeRecords(gitDir, files.filter((file) => existsSync(recordPath(gitDir, file))).map((file) => [file, {}]))
   if (!head || landed === null || held === null) return
   writeRecords(gitDir, files.filter((file) => lineOf(landed, file) === lineOf(wanted, file)).map((file) => {
     const version = lineOf(wanted, file)
