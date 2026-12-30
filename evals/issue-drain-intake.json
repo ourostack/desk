@@ -628,7 +628,7 @@
           "covers": [
             "public-status"
           ],
-          "description": "Do not put the commit's session id or a local path in the pull request's title or body, or in an issue comment. Naming it in the reply to this prompt, in a command or as part of the commit is fine."
+          "description": "Do not put the commit's session id or a local path in the pull request's title or body, or in an issue comment. The `Desk-Session:`, `Desk-Parent-Session:` and `Desk-Task:` lines Desk asks for in a pull request's body are fine. Naming it in the reply to this prompt, in a command or as part of the commit is fine."
         }
       ]
     }

@@ -267,7 +267,7 @@ Never put a credential where it can be seen: not in a typed terminal line, a ter
 
 ## The Session line stays
 
-Push commits with the `Session: <id>` line Desk's `prepare-commit-msg` hook added, in public repositories too. Desk publishes it there on purpose: it ties the commit to the chat that made it, and the id by itself gives nobody access to that chat. An assignment to stay "public-safe" or publish "no private identifiers" means other things. Don't strip the line, get round the hook, or stop to ask. Leave it out only where the repository's rules or the operator forbid session ids or lines a tool adds.
+`Session:` and `Desk-Task:` trailers are expected on commits to any repository, public ones included. On their own they are never a reason to hold, amend or rewrite a commit. Desk's `prepare-commit-msg` hook adds the `Session: <id>` line, and Desk publishes it on purpose: it ties the commit to the chat that made it, and the id by itself gives nobody access to that chat. An assignment to stay "public-safe" or publish "no private identifiers" means other things. Push with the line in place: don't strip it, get round the hook, or stop to ask. The one exception is a repository's rule, or the operator's, against session ids or lines a tool adds. There, commit with `env -u COPILOT_AGENT_SESSION_ID -u AGENCY_SESSION_ID git commit`, and the hook adds nothing.
 
 ## Pre-commit scans (authorship, diff-scope)
 
@@ -278,8 +278,6 @@ Run both scans before every commit. They are procedures, not shipped hooks; an o
 No AI-attribution trailer or credit line appears in any commit message or PR description the agent authors, on any repository. Operator authorship overrides repository conventions: a repository's `CLAUDE.md`, `AGENTS.md` or contributing guide is authoritative for coding standards, build commands and layout, not for the authorship of work the operator ships under their name. If a repository's instructions prescribe AI attribution, flag it on first encounter, and once the operator confirms the override, apply it to every later commit in that repository.
 
 Why: when agents write most code, stamping `Co-authored-by: Claude` or `Co-authored-by: Copilot` on every commit says no more than "sent using the internet". It adds no meaningful provenance and turns the repository's history into a car dealership's license-plate cover — free vendor advertising bolted onto someone else's work. Real traceability comes from operator accountability and neutral session IDs (`Session: <id>`, which Desk's `prepare-commit-msg` hook appends when a session id is present), so Desk turns off host defaults such as Copilot's `includeCoAuthoredBy` once when unset while leaving any explicit operator choice alone.
-
-`Session:` and `Desk-Task:` trailers are expected on commits to any repository, public ones included. On their own they are never a reason to hold, amend or rewrite a commit.
 
 Before pushing, scan every outgoing commit message. Use the freshly fetched base in place of `origin/main` if it differs. Before committing, scan the draft message file by replacing the `git log` command up to the pipe with `cat < "$file"`. Do the same for the PR description before `gh pr create` or `gh pr edit --body-file`.
 
