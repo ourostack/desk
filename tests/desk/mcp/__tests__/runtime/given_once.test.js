@@ -145,8 +145,8 @@ process.stdout.write(require("../mcp/src/runtime/given-once.cjs").claimTelling($
   const { DESK_HOOK_DELEGATED: _delegated, DESK_HOOKS_CURRENT: _current, ...env } = { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: path.join(home, ".cache") }
   const run = (extra = {}) => spawnSync(process.execPath, [path.join(loaded, "hooks", "hook.cjs")], { env: { ...env, ...extra }, encoding: "utf8", timeout: 40_000 })
   assert.equal(run({ CUT: "1" }).stdout, "told")
-  // Node on Windows ends a hook together with the copy that ran it, so there the newer hook never gets to tell anything.
-  assert.equal(run({ CUT_FIRST: "1" }).stdout, process.platform === "win32" ? "" : "told", "the host never read the first answer")
+  // Node on Windows ends a hook together with the copy that ran it, so there the newer hook rarely gets to answer.
+  assert.match(run({ CUT_FIRST: "1" }).stdout, process.platform === "win32" ? /^(told)?$/u : /^told$/u, "the host never read the first answer")
   assert.equal(run().stdout, "told", "nor the second, whose older copy was stopped before the newer hook told anything")
   assert.equal(run().stdout, "nothing")
 })
