@@ -76,6 +76,28 @@ jobs:
             printf '%s\t%s\n' "$file" "$status" | tee -a "$GITHUB_WORKSPACE/evidence/exits.tsv"
             if [ "$status" -ne 0 ]; then failed=1; fi
           done
+          for repeat in 1 2 3; do
+            node --import ./tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-reporter=spec \
+              --test-name-pattern='a start slower than one call|a Copilot prompt hook stopped|a first Copilot prompt that is stopped|two Copilot prompt hooks that overlap|the Copilot first-prompt hook runs' \
+              tests/desk/mcp/__tests__/launch/stalled_start.test.js \
+              tests/desk/mcp/__tests__/runtime/startup_boot.test.js \
+              2>&1 | tee "$GITHUB_WORKSPACE/evidence/repeated-surfaces-$repeat.log"
+            status=${PIPESTATUS[0]}
+            printf 'repeated-surfaces-%s\t%s\n' "$repeat" "$status" | tee -a "$GITHUB_WORKSPACE/evidence/exits.tsv"
+            if [ "$status" -ne 0 ]; then failed=1; fi
+          done
+          node "$GITHUB_WORKSPACE/.github/scripts/observe-4490-surfaces.mjs" --hooks --sessions \
+            2>&1 | tee "$GITHUB_WORKSPACE/evidence/hook-and-count-walk.jsonl"
+          status=${PIPESTATUS[0]}
+          printf 'hook-and-count-walk\t%s\n' "$status" | tee -a "$GITHUB_WORKSPACE/evidence/exits.tsv"
+          if [ "$status" -ne 0 ]; then failed=1; fi
+          if [ "$RUNNER_OS" = Linux ] && [ "$RELEASE" != 3.2.1637 ]; then
+            node "$GITHUB_WORKSPACE/.github/scripts/observe-4490-surfaces.mjs" --health \
+              2>&1 | tee "$GITHUB_WORKSPACE/evidence/real-delayed-fetch.jsonl"
+            status=${PIPESTATUS[0]}
+            printf 'real-delayed-fetch\t%s\n' "$status" | tee -a "$GITHUB_WORKSPACE/evidence/exits.tsv"
+            if [ "$status" -ne 0 ]; then failed=1; fi
+          fi
           if [ "$RELEASE" = 3.2.1638 ]; then exit "$failed"; fi
       - uses: actions/upload-artifact@v4
         if: always()
