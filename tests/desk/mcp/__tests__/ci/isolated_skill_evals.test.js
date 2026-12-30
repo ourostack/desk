@@ -204,6 +204,7 @@ test("verify_receipts does not red a partial (cases) run that legitimately write
 for (const [name, env, artifact, status, says = "", exit = 1] of [
   ["a comparison with failed cases ends green with a warning", { PLUGINS_FROM: "candidate" }, ".judged-failure", 0],
   ["a stale-source trial with failed cases ends green with a warning", { ALLOW_STALE: "true" }, ".judged-failure", 0],
+  ["a run on a named runner with failed cases ends green with a warning", { RUNNER_COMMIT: "7".repeat(40) }, ".judged-failure", 0],
   ["a same-commit run with failed cases ends red", {}, ".judged-failure", 1],
   ["a trial where no case ran ends red", { ALLOW_STALE: "true" }, "", 1],
   ["a trial whose case was not judged ends red", { ALLOW_STALE: "true" }, "artifact", 1, "skill-evals: harness error in comparison (not a behavior failure; this case was not judged): the judge process exited 1"],
@@ -785,6 +786,15 @@ test("a named runner and the runner's own limits change only the program, --no-r
     assert.match(run.stdout, env.CASE_TIMEOUT ? /per-case limit the runner's own \(600s for the agent, 300s for the judge\), per-suite 30s\./u : /per-case limit 10s, per-suite 30s\./u)
   }
   assert.match(stepResult(main, { stub, env: { CASE_TIMEOUT: "runners" } }).stdout, /CASE_TIMEOUT must be a whole number/u)
+})
+
+test("an earlier runner's output can't give GitHub's log a command, and its exit still counts", skipOffShell, t => {
+  const main = folder(t, "runner-log-")
+  const stub = `node() { : > "$keep/.judged-pass"; printf '%s\\n' '::error::forged' '  ::add-mask::forged' 'a ##[error]forged' 'plain :: text'; printf 'bar\\r::error::forged\\n'; }`
+  const run = stepResult(main, { stub, env: { RUNNER_COMMIT: runnerCommit, VERIFY_RECEIPTS: "false" } })
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  for (const line of [": :error::forged", "  : :add-mask::forged", "a ## [error]forged", "plain :: text", "bar\\r::error::forged"]) assert.ok(run.stdout.split("\n").includes(line), `${line}\n${run.stdout}`)
+  assert.equal(stepResult(main, { stub: `node() { return 137; }`, env: { RUNNER_COMMIT: runnerCommit, VERIFY_RECEIPTS: "false" } }).status, 1)
 })
 
 test("the preview refuses a runner too old for this workflow to read", skipOffShell, t => {

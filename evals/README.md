@@ -284,10 +284,11 @@ gh workflow run isolated-skill-evals.yml -R ourostack/desk --ref main \
 
 - `runner_commit` takes a full or short SHA of a commit already on `main`, because the runner is started beside the model login. Any other commit stops the run before a model starts. So does a runner older than `--one-attempt` (`7a83665b4`).
 - Take the suites from the versions you compare (`suites_from=candidate`). With `main`'s suites, an older runner checks every suite in today's `evals/`, and refuses to start when one uses something added since.
-- Only the runner changes. `main` still means today's `main` in `plugins_from` and `suites_from`, and the Copilot CLI, the isolation setup and the transcript encryption are today's.
+- Only the runner changes. `main` still means today's `main` in `plugins_from` and `suites_from`, and the Copilot CLI, the script that prepares the machine and the transcript encryption are today's. The code that isolates each agent is part of the runner, so it comes from the named commit.
 - `case_timeout_seconds=runner` gives the agent and the judge the runner's own separate limits, with or without `runner_commit`. The log prints them.
 - An earlier runner can stop where today's goes on. Before #4367, a judge's reply that can't be read ended a two-version series.
-- The run writes no receipt, and its title starts with `Partial:`.
+- The run writes no receipt, and its title starts with `Partial:`. Failed cases are its result, so it ends green with a warning.
+- In kept transcripts, `sourceHead` can name today's `main`, because an earlier runner reads it from the folder it starts in. The log names the runner's real commit.
 
 ### Making a trial branch on GitHub without a local checkout
 

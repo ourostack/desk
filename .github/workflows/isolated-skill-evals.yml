@@ -395,6 +395,13 @@ jobs:
             { [ -n "${SECOND_REF:-}" ] || [ -n "${RUNNER_COMMIT:-}" ]; } && opts+=(--no-receipt)
             return 0
           }
+          # The runner's output, shown and kept in $output. An earlier runner may print a model's words as they came, and GitHub obeys a line that
+          # starts with :: or holds ##[, so those are broken up here. main's own runner already does this.
+          to_log() (
+            set -o pipefail
+            [ -n "${RUNNER_COMMIT:-}" ] || { tee "$output"; exit; }
+            perl -pe 'BEGIN { $| = 1 } s/\r(?!\n)/\\r/g; s/##\[/## [/g; s/^(\s*):(?=:)/$1: /' | tee "$output"
+          )
           echo "Wording under test: $REF (plugins from $PLUGINS_FROM, suites from $SUITES_FROM)."
           [ -n "${SECOND_REF:-}" ] && echo "Two versions take turns: A is $REF (${COMMIT:-}), B is $SECOND_REF (${SECOND_COMMIT:-}). A goes first in odd rounds, B in even."
           [ -n "${RUNNER_COMMIT:-}" ] && echo "Runner: $RUNNER_COMMIT, from runner_commit. This run writes no receipt."
@@ -439,7 +446,7 @@ jobs:
                 [ "${KEEPS_TRANSCRIPTS:-false}" = true ] && echo "Transcripts: ${keep##*/}.sealed"
                 # The runner itself prints `FAILED <case>.<check>: <judge reason>` for every failed check, so a red reads from here.
                 output="$RUNNER_TEMP/round-output"
-                DESK_EVAL_HOSTED_ROUND=1 node "$runner" run "$suite" "${opts[@]}" --keep "$keep" 2>&1 | tee "$output"
+                DESK_EVAL_HOSTED_ROUND=1 node "$runner" run "$suite" "${opts[@]}" --keep "$keep" 2>&1 | to_log
                 status=("${PIPESTATUS[@]}")
                 if [ "${status[0]}" = 0 ] && [ "${status[1]}" = 0 ] && [ -f "$keep/.judged-pass" ]; then
                   echo "round $round — $label: every case's checks passed"
