@@ -286,6 +286,7 @@ const commentJson = {
   rest: (comment) => ({ id: comment.id, node_id: nodeId.comment(comment), ...readable(comment) }),
   graph: (comment) => ({ __typename: "IssueComment", id: nodeId.comment(comment), databaseId: comment.id, ...readable(comment) }),
 };
+const changedSince = (comments, since) => comments.filter((comment) => since === undefined || Date.parse(comment.updated_at) >= Date.parse(since));
 const labelJson = (name) => ({ id: nodeId.label(name), node_id: nodeId.label(name), name, color: "ededed", description: "" });
 const updatedAt = (issue) => [issue.created_at, issue.changed_at ?? "", ...issue.comments.map((comment) => comment.updated_at)].sort().at(-1);
 const plain = (issue) => ({
@@ -828,7 +829,7 @@ function rest(method, route, data, options) {
         update(issue, Object.fromEntries(Object.entries(set).filter(([, value]) => value !== undefined)));
         return say(issueJson.rest(issue));
       }
-      case "GET comments": return sayList(issue.comments.filter((comment) => data.since === undefined || Date.parse(comment.updated_at) >= Date.parse(data.since)).map(commentJson.rest));
+      case "GET comments": return sayList(changedSince(issue.comments, data.since).map(commentJson.rest));
       case "POST comments": return say(written(post(issue, body())));
       case "GET labels": return shownLabels();
       case "POST labels":
@@ -868,7 +869,7 @@ function rest(method, route, data, options) {
     const wanted = String(data.labels ?? "").split(",").filter(Boolean);
     return sayList(issues.filter((issue) => (state === "ALL" || issue.state === state) && wanted.every((name) => issue.labels.includes(name))).map(issueJson.rest));
   }
-  if (below === "issues/comments") return sayList(issues.flatMap((issue) => issue.comments).map(commentJson.rest));
+  if (below === "issues/comments") return sayList(changedSince(issues.flatMap((issue) => issue.comments), data.since).map(commentJson.rest));
   if (below === "labels") return say(labels.map(labelJson));
   if (below.startsWith("labels/")) return labels.includes(decoded(below.slice(7))) ? say(labelJson(decoded(below.slice(7)))) : notFound();
   if (below === "releases") return sayList(releases);

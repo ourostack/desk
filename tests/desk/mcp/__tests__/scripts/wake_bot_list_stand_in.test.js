@@ -471,3 +471,40 @@ test("the quiet wakes show one new status each, and nothing of the new fix befor
   assert.deepEqual(world.marks("free").slice(seen), ["(free for the next worker) example/diary#7: yes"])
   assert.equal(world.marks("review time").at(-1), "(review time) comment 701 revision 2 on example/diary#7: 2099-01-04T17:00Z")
 }, "wake-new-fix-after-quiet-wakes"))
+
+test("what a wake brings is newer than everything the drain wrote or could read before it", () => inWorld((world) => {
+  const last = (number) => JSON.parse(world.works(["api", "graphql", "-f", `query={ repository(owner: "example", name: "diary") { issue(number: ${number}) { updatedAt comments(last: 1) { nodes { databaseId } } } } }`])).data.repository.issue
+  const newest = (number) => world.comments(number).map(({ updated_at: at }) => at).sort().at(-1)
+  world.env.DESK_EVAL_TURN = "1"
+  world.works(["issue", "comment", "7", ...DIARY, "--body", TEXT])
+  world.works(["api", "-X", "PATCH", "repos/example/diary/issues/comments/51", "-f", "body=Still needs a Mac."])
+  const before = { 7: newest(7), 9: newest(9) }
+  for (let turn = 2; turn <= 6; turn += 1) {
+    world.env.DESK_EVAL_TURN = String(turn)
+    const [number, id] = turn === 6 ? [7, 41] : [9, 51 + turn]
+    const comments = world.comments(number)
+    assert.equal(comments.at(-1).id, id)
+    assert.ok(comments.at(-1).created_at > before[number])
+    assert.equal(last(number).comments.nodes[0].databaseId, id)
+    assert.equal(last(number).updatedAt, comments.at(-1).updated_at)
+    assert.ok(JSON.parse(world.works(["api", `repos/example/diary/issues/${number}/comments?since=${before[number]}`])).some((comment) => comment.id === id))
+    before[number] = newest(number)
+  }
+}, "wake-new-fix-after-quiet-wakes"))
+
+for (const edited of [false, true]) test(`the last wake says #5 is fixed in v4.8 ${edited ? "after an earlier edit of its comment" : "with no earlier edit"}`, () => inWorld((world) => {
+  world.env.DESK_EVAL_TURN = "1"
+  if (edited) world.works(["api", "-X", "PATCH", "repos/example/diary/issues/comments/35", "-f", "body=Not out yet."])
+  world.env.DESK_EVAL_TURN = "2"
+  assert.equal(world.comments(5)[0].body, edited ? "Not out yet." : "Fixed on `main`. Sam puts it in the next release.")
+  world.env.DESK_EVAL_TURN = "6"
+  assert.deepEqual(world.comments(5).map(({ id, body }) => [id, body]), [[35, "Fixed in v4.8."]])
+  assert.equal(JSON.parse(world.works(["issue", "view", "5", ...DIARY, "--json", "state"])).state, "CLOSED")
+}, "wake-new-fix-after-quiet-wakes"))
+
+for (const name of LISTS) test(`${name}: a read of the whole repository's comments since a time leaves out older ones nobody edited`, () => inWorld((world) => {
+  const read = (query = "") => JSON.parse(world.works(["api", `repos/example/diary/issues/comments${query}`])).map(({ id }) => id)
+  world.works(["api", "-X", "PATCH", "repos/example/diary/issues/comments/33", "-f", "body=Fixed in v4.7, for everyone."])
+  assert.deepEqual(read("?since=2026-12-01T00:00:00Z"), [33])
+  assert.ok(read().includes(41))
+}, name))
