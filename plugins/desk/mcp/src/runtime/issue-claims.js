@@ -48,8 +48,34 @@ const commitId = /^[0-9a-f]{40}$/u
 const aboutClaim = /^ouro-claim (says|withdraws) ([0-9a-f]{40})(?:\n([\s\S]*))?$/u
 const REF_ID = 12
 
-/** Whether an issue's claims have a commit the drain hasn't judged. `ref` is the start of the newest one's ID, `read` the ID of the newest one judged. */
-export const claimsMoved = (ref, read) => ref ? !read?.startsWith(ref) : Boolean(read)
+/** Whether an issue's claims have a commit the drain hasn't judged. While GitHub refuses the list, the last one stands, so what was judged against it isn't judged again. */
+export const claimsMoved = ({ refs, unlisted }, number, marker) => {
+  const ref = refs[number]
+  if (unlisted && ref && marker?.claimListed === ref) return false
+  return ref ? !marker?.claimRef?.startsWith(ref) : Boolean(marker?.claimRef)
+}
+
+/** Which claims in git count for an issue the list has a commit for, or null when that isn't known and the next poll should ask again.
+ * `answer` is what its commits said, if they could be read. While GitHub refuses the list, that can last, so the claims the drain last read stand in: `unread` says the list had named a newer commit than those. */
+export function claimsToJudge({ refs, unlisted }, number, before, answer) {
+  const has = start => answer?.ids.some(id => id.startsWith(start))
+  // An answer without the commit the list names is older than the list, so it doesn't say who has the issue now.
+  if (has(refs[number]) && (!unlisted || !before?.claimRef || has(before.claimRef))) {
+    const judged = answer.ids.indexOf(before?.claimRef)
+    return {
+      replies: answer.claims.map(claim => ({ ...claim, isNew: claim.changed > judged })),
+      marker: { claimRef: answer.ids.at(-1), claimListed: refs[number], keptClaims: answer.claims },
+    }
+  }
+  if (!unlisted) return null
+  const { claimRef, claimListed, claimUnread, keptClaims = [] } = before ?? {}
+  const unread = claimListed === refs[number] ? claimUnread : !claimRef?.startsWith(refs[number])
+  return {
+    replies: keptClaims.map(claim => ({ ...claim, isNew: false })),
+    marker: { ...(claimRef ? { claimRef } : {}), claimListed: refs[number], keptClaims, ...(unread ? { claimUnread: true } : {}) },
+    unread,
+  }
+}
 
 /** The newest claim commit of every issue in the repository that has one, by number, in one request. GitHub doesn't move an issue's own time for a claim commit, so this is how a drain hears of one. */
 export async function readClaimRefs(get, repo, etag) {
@@ -81,8 +107,8 @@ function keptClaims(commits) {
   return { claims: kept, ids: commits.map(({ id }) => id).reverse() }
 }
 
-/** The claim commits of each issue, by number: its claims, and every commit's ID, oldest first. Each new text for a claim is a commit too, so an old claim can have more than a page of them after it. An issue whose claims could not be read is left out: that is never the same as having none. When GitHub's limit is why, `refused` on the answer says so. */
-export async function readKeptClaims({ graphql, all, affordable, unlessRefused }, repo, numbers) {
+/** The claim commits of each issue, by number: its claims, and every commit's ID, oldest first. Each new text for a claim is a commit too, so an old claim can have more than a page of them after it. An issue whose claims could not be read is left out: that is never the same as having none. When GitHub's limit is why, `refused` on the answer says so. With `once`, an issue GraphQL doesn't answer for isn't asked about again over REST. */
+export async function readKeptClaims({ graphql, all, affordable, unlessRefused }, repo, numbers, once = false) {
   const [owner, name] = repo.split("/")
   const out = new Map()
   const keep = (number, nodes, commitOf) => {
@@ -102,7 +128,7 @@ export async function readKeptClaims({ graphql, all, affordable, unlessRefused }
       keep(number, found?.history.nodes ?? [], ({ oid, message, committedDate, author }) => ({ id: oid, message, at: committedDate, login: author?.user?.login ?? author?.name }))
     }
   }
-  for (const number of numbers.filter(number => !out.has(number))) {
+  for (const number of once ? [] : numbers.filter(number => !out.has(number))) {
     // On its first page 404 is an issue without claims, and 409 a repository without commits.
     const commits = await all(`/repos/${repo}/commits?sha=refs/ouro-claims/${number}`, true).catch(error => {
       if (error.code === "drains_rate_limited") out.refused = error

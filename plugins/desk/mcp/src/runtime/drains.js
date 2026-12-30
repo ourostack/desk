@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsUnlisted, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readKeptClaims, statusNames } from "./issue-claims.js"
+import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimsUnlisted, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readKeptClaims, statusNames } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -1028,8 +1028,8 @@ async function includeWakeIssues(api, drain, state, listed, now, { extra, pickup
 async function refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead) {
   const extra = new Set(state.pending.map(event => event.number))
   const entries = Object.entries(state.seen)
-  const refs = await claimRefs(api, drain, state)
-  for (const [key, marker] of entries) if (marker.goneAt === undefined && claimsMoved(refs[key], marker.claimRef)) extra.add(Number(key))
+  const listing = await claimRefs(api, drain, state)
+  for (const [key, marker] of entries) if (marker.goneAt === undefined && claimsMoved(listing, key, marker)) extra.add(Number(key))
   if (extra.size || recorded.length || entries.some(([key, marker]) => marker.goneAt === undefined &&
       ((claimDue(marker) && !claimAtRest(marker, now)) || dueReviews(drain, state, key, now).length))) {
     for (const [key, marker] of entries) if (carriable(marker) && marker.goneAt === undefined && !claimAtRest(marker, now)) extra.add(Number(key))
@@ -1421,7 +1421,7 @@ async function claimRefs(api, drain, state) {
     return { ...known, unlisted: error.message }
   })
   state.claimRefs = read.notModified ? { refs: known.refs, etag: known.etag } : read
-  return state.claimRefs.refs
+  return state.claimRefs
 }
 
 async function recordChanges(api, drain, state, { full, issues, prior, deferred = [] }, { now, pickups, supplement, canRead, progress }) {
@@ -1432,7 +1432,8 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   const rules = { pickups, account: api.login, claimAs: drain.claimAs, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
   const seed = pickups && !state.seeded ? await seedPickups(api, drain, state, issues, rules, now, canRead) : null
   if (seed?.deferred.length) return seed
-  const refs = drain.claimAs ? await claimRefs(api, drain, state) : {}
+  const listing = drain.claimAs ? await claimRefs(api, drain, state) : { refs: {} }
+  const { refs, unlisted } = listing
   const seen = full ? {} : { ...state.seen }
   const recorded = progress?.recorded ?? []
   const refresh = progress?.refresh
@@ -1476,7 +1477,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
     }
     if (full && issue.updated_at > cursor) cursor = issue.updated_at
     const digest = digestOf(issue, trailers)
-    const moved = Boolean(drain.claimAs) && claimsMoved(refs[key], before?.claimRef)
+    const moved = Boolean(drain.claimAs) && claimsMoved(listing, key, before)
     if (refresh?.done[key] && !moved && (beforeTime(issue.updated_at, before.updatedAt) ||
         (before.updatedAt === issue.updated_at && before.digest === digest && (before.lookAgain.count ?? 0) === (issue.comments ?? 0)))) {
       seen[key] = before
@@ -1530,7 +1531,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
       const batch = todo.slice(index, index + NEWS_BATCH)
       keptThrough += batch.length
       const numbers = batch.filter(({ key }) => refs[key]).map(({ issue }) => issue.number)
-      kept = numbers.length ? await api.keptClaims(drain.repo, numbers, () => canSpend(api, state, now)) : new Map()
+      kept = numbers.length ? await api.keptClaims(drain.repo, numbers, () => canSpend(api, state, now), Boolean(unlisted)) : new Map()
     }
     if (item === reads[nextRead]) {
       const batch = reads.slice(nextRead, nextRead + NEWS_BATCH)
@@ -1566,17 +1567,17 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         if (unreadClaim || (whole && issue.comments > 0 && (replies.length !== issue.comments || distinctComments(replies) !== issue.comments))) {
           throw Object.assign(new Error("Wait for GitHub to return all the issue comments on the next poll."), { code: "drains_comments_incomplete" })
         }
+        let unread = false
         if (refs[key]) {
-          // An answer without the commit the list names is older than the list, so it doesn't say who has the issue now.
-          if (!kept.get(issue.number)?.ids.some(id => id.startsWith(refs[key]))) throw kept.refused ?? Object.assign(new Error("Wait for the next poll: GitHub did not say who has the issue."), { code: "drains_claims_unread" })
-          const { claims, ids } = kept.get(issue.number)
-          const judged = ids.indexOf(before?.claimRef)
-          replies = [...replies, ...claims.map(claim => ({ ...claim, isNew: claim.changed > judged }))]
-          seen[key].claimRef = ids.at(-1)
+          const judged = claimsToJudge(listing, key, before, kept.get(issue.number))
+          if (!judged) throw kept.refused ?? Object.assign(new Error("Wait for the next poll: GitHub did not say who has the issue."), { code: "drains_claims_unread" })
+          replies = [...replies, ...judged.replies]
+          Object.assign(seen[key], judged.marker)
+          unread = judged.unread
         }
         seen[key].lookAgain = issueWaits(issue, replies, api.login, before?.lookAgain)
         if (issue.comments > 0) seen[key].lookAgain.count = issue.comments
-        if (drain.claimAs) Object.assign(seen[key], readClaim(drain, issue, replies, seen[key].lookAgain))
+        if (drain.claimAs) Object.assign(seen[key], unread ? { claimed: true } : readClaim(drain, issue, replies, seen[key].lookAgain))
         if (!item.baseline) why = await changedByOthers(view, drain.repo, issue, before, rules, item.edited, replies)
         if (why === "new issue" && seen[key].claimed) why = offersNow(seen[key]) ? CARRY : null
       }
@@ -2640,7 +2641,7 @@ export async function connectGithub(account, { spawn = spawnSync, fetchImpl: raw
     editPage,
     graphqlCost: () => meter.graphqlCost,
     claimRefs: (repo, etag) => readClaimRefs(get, repo, etag),
-    keptClaims: (repo, numbers, affordable = () => true) => readKeptClaims({ graphql, all, affordable, unlessRefused: unlessTokenRefused }, repo, numbers),
+    keptClaims: (repo, numbers, affordable = () => true, once = false) => readKeptClaims({ graphql, all, affordable, unlessRefused: unlessTokenRefused }, repo, numbers, once),
     claimChecks: (repo, candidates, account, affordable, deferred, stop) => checkClaims((query, variables, options) => graphql(query, variables, { ...options, stop }), repo, candidates, account, NEWS_BATCH, affordable, deferred),
     // A batch is read only while `affordable()` (the GraphQL quota above its reserve). Each issue's comments and timeline follow
     // independent cursors across bounded follow-up rounds; alias-scoped GraphQL errors leave only the failed issue(s) to REST while
