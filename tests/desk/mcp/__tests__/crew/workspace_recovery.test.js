@@ -70,7 +70,7 @@ test("GitHub merged the start but the fetch after it failed: published, told to 
   }
   const first = await startWorkspace({ repo: repo.clone, spawnGit: flaky, gh, wait: noWait, now: NOW, apply: true, tooling: TOOLING })
   assert.equal(first.state, "published", first.message)
-  assert.equal(first.confirmed, false)
+  assert.equal(first.updated, false)
   assert.match(first.message, /^Once the network is back, run the same command again to update this clone\. Started: GitHub merged the pull request https:\/\/github\.com\/acme\/team\/pull\/12, so the change is in effect\. This computer could not download it afterwards to double-check, probably a brief network problem\. Teammates join it with crew:join-crew\.$/u)
   assert.equal(first.reason, "fatal: unable to access: Could not resolve host")
   assert.ok(mainFiles(repo.bare).includes("_meta/crew.json"))
@@ -97,7 +97,7 @@ test("GitHub merged the roster row but the fetch after it failed: joined, told t
   }
   const result = await joinWorkspace({ repo: repo.clone, spawnGit: flaky, gh, identity: "fay_example", alias: "fay", wait: noWait, now: NOW, apply: true })
   assert.equal(result.state, "joined", result.message)
-  assert.equal(result.confirmed, false)
+  assert.equal(result.updated, false)
   assert.match(result.message, /^Once the network is back, run the same command again to update this clone\. Joined: GitHub merged the pull request https:\/\/github\.com\/acme\/team\/pull\/12, so the change is in effect\. This computer could not download it afterwards to double-check, probably a brief network problem\. A Desk session started in this clone writes to desks\/fay\/ while gh is signed in as fay_example; Desk checks this before it reports the join as done\./u)
   assert.doesNotMatch(result.message, /fatal|git pull/u)
   assert.match(onMain(repo.bare, "_meta/desks.md"), /\| fay \| fay_example \|/u)

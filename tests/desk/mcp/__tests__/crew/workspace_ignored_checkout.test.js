@@ -81,7 +81,7 @@ for (const place of ["prepare", "merged", "merged desk", "push retry", "rebuild"
         assert.equal(readFileSync(path.join(repo.clone, file), "utf8"), "personal\n")
         if (place === "merged") {
           assert.equal(result.state, "published")
-          assert.equal(result.confirmed, false)
+          assert.equal(result.updated, false)
           assert.match(result.message, /GitHub merged/u)
         }
         if (place === "merged desk") {

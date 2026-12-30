@@ -853,10 +853,11 @@ const notConfirmed = (result, base, missing, what, next) => ({ ...result, state:
 // GitHub merged the pull request, and this clone could not fetch the default branch to read it back; Git's own words
 // go in `reason`, not in the message a person reads. `again` is how the run is picked up afterwards: an adoption's
 // reviewed commit is out of date by then. It is never `git pull`, which would skip the check for ignored files.
-const unconfirmedResult = (result, landed, state, done, next, again = "run the same command again") => ({ ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `Once the network is back, ${again} to update this clone. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. ${next}` })
+// `updated: false` says this clone is behind. It isn't `confirmed: false`: `join-crew` answers that with `git pull`.
+const unconfirmedResult = (result, landed, state, done, next, again = "run the same command again") => ({ ...result, state, updated: false, commit: landed.commit, reason: landed.unfetched, message: `Once the network is back, ${again} to update this clone. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. ${next}` })
 
 // GitHub merged the pull request, and updating this clone afterwards would have replaced a file Git has no copy of.
-const checkoutBlockedResult = (result, landed, state, done, next, again = "run the same command again") => ({ ...result, state, code: "checkout_blocked", confirmed: false, commit: landed.commit, reason: landed.checkoutBlocked, message: `Fix what stopped this clone from updating, then ${again}: ${landed.checkoutBlocked}. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect, and only this clone is behind. ${next}` })
+const checkoutBlockedResult = (result, landed, state, done, next, again = "run the same command again") => ({ ...result, state, code: "checkout_blocked", updated: false, commit: landed.commit, reason: landed.checkoutBlocked, message: `Fix what stopped this clone from updating, then ${again}: ${landed.checkoutBlocked}. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect, and only this clone is behind. ${next}` })
 
 // A pull request left open, with GitHub's reason in plain words and the next step.
 function openResult(result, landed, base, lead) {

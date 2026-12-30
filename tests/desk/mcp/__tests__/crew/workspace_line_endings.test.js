@@ -31,7 +31,7 @@ for (const autocrlf of ["true", "input"]) {
       const repo = await teamRepo(files, { cloneConfig: { "core.autocrlf": autocrlf } })
       const start = await startWorkspace({ repo: repo.clone, spawnGit: repo.spawnGit, gh: fakeGh(repo.bare).gh, wait: noWait, now: NOW, apply: true, tooling: TOOLING, founder: { alias: "founder", identity: "founder_example" } })
       assert.equal(start.state, "published", start.message)
-      assert.equal(start.confirmed, undefined)
+      assert.equal(start.updated, undefined)
       assert.doesNotMatch(onMain(repo.bare, "_meta/crew.json"), /\r/u)
       assert.doesNotMatch(onMain(repo.bare, "AGENTS.md"), /\r/u)
       assert.equal(git(repo.clone, ["status", "--porcelain"]), "")

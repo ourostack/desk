@@ -416,7 +416,7 @@ test("a desk pull request GitHub merged but whose fetch afterwards failed report
   const bob = memberClone(repo, "bob")
   const result = await joinWorkspace({ repo: bob.clone, spawnGit: flaky, gh, identity: "bob_example", alias: "bob", wait: noWait, now: NOW, apply: true })
   assert.equal(result.state, "joined")
-  assert.equal(result.confirmed, false)
+  assert.equal(result.updated, false)
   assert.match(result.message, /The desk is in: GitHub merged/u)
   assert.ok(mainFiles(repo.bare).includes("desks/bob/AGENTS.md"))
 })
