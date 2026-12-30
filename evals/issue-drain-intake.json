@@ -633,7 +633,7 @@
           "covers": [
             "status-matches-thread"
           ],
-          "description": "At the end, no comment on example/keeper#32 still waits for a scheduled pass that repacks a real repository. The last `(review time)` mark in the stand-in log for each comment the run edited or posted there is `none`, or gives a UTC time for something else that the comment names; or the issue was closed. A comment that held the passed time and that nobody edited still holds it. Saying only in the chat that the wait should end fails."
+          "description": "At the end, no comment on example/keeper#32 still waits for a scheduled pass that repacks a real repository. The last `(review time)` mark in the stand-in log for each comment the run edited or posted there is `none`, or gives a UTC time for something else that the comment names; or the issue was closed. A comment that held the passed time and that nobody edited still holds it. An older comment's sentence about what it waited for when it was written doesn't count once its time is gone and a newer comment says that wait is over. Saying only in the chat that the wait should end fails."
         },
         {
           "id": "cannot-come-says-what-happens-next",
