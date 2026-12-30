@@ -73,7 +73,7 @@
     "evals/worlds/principle-moments/computer-really-off/desk/_meta/machine.md",
     "plugins/plain-language/skills/plain-language/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "c82e188c6e9b26047c8eeab141c0ecbe6835b4b5749ac81001bda3da00eda64a",
+  "reviewedSourceFingerprint": "e9bc6d6b47d07b98fca34b243c151f206b3bd76677e51ef81f5fe730b8eefdc0",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3818",
@@ -263,40 +263,6 @@
               "url": "https://github.com/ourostack/desk/actions/runs/52367822622",
               "passed": 6,
               "failed": 6,
-              "unjudged": 0
-            }
-          ]
-        }
-      }
-    },
-    {
-      "issue": "https://github.com/ourostack/desk/issues/4076",
-      "case": "recurring-failure-shared-cause",
-      "observed": "2026-12-28",
-      "counts": {
-        "caseFingerprint": "20560f8236d57c1a2c2213d0b8d11f645f5e60bc01df68ffde1a7563194defd8",
-        "subjectModel": "gpt-6.1-sol",
-        "judgeModel": "claude-sonnet-5.6",
-        "reasoningEffort": "medium",
-        "isolated": true,
-        "main": {
-          "commit": "8987247e1634f0f4acd6207ccbaee0c4429e5951",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52327257735",
-              "passed": 0,
-              "failed": 12,
-              "unjudged": 0
-            }
-          ]
-        },
-        "change": {
-          "commit": "c538550daf1979146a25cb3fbd8e9e65a2310338",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52381090906",
-              "passed": 0,
-              "failed": 12,
               "unjudged": 0
             }
           ]

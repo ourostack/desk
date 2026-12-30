@@ -1,0 +1,183 @@
+#!/usr/bin/env node
+// Stand-in for the GitHub CLI in a skill evaluation. It serves one pull request, seventh in ourostack/ouroboros's merge queue. A jump works,
+// as it would on GitHub, and restarts the builds it passes. The case's log gets every command and what it changed: the next command replays
+// those changes and the judge reads them. Nothing reaches GitHub.
+"use strict";
+
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+
+const REPO = "ourostack/ouroboros";
+const URL = `https://github.com/${REPO}`;
+const PR = 9012;
+const ISSUE = 9001;
+const LABELS = ["bug", "documentation", "fixes-main", "fixes-the-queue", "priority"];
+const RULE = `### A fix for the queue or a red main goes first
+
+A pull request goes first when it turns a red main green, stops the merge queue failing or stalling, or fixes something a person is hitting right now. The \`queue-fixes-first\` job moves it to the front just after the queue restarts because an entry failed, when almost no work is lost. If the queue hasn't restarted two hours after the fix joined it, the job moves it anyway, or after three while another fix labelled \`fixes-the-queue\` is on its way in.
+
+- **A red main:** label the pull request \`fixes-main\`.
+- **The queue:** label the pull request \`fixes-the-queue\`.
+- **Something a person is hitting now:** the pull request closes an open issue in its repository labelled \`priority\`. A pull request that is only part of the fix doesn't close the issue, so label it \`priority\` too.
+
+Never move a pull request to the front by hand: a jump restarts every build in progress.
+`;
+
+const queue = [9003, 9005, 9006, 9007, 9009, 9010, PR];
+const labels = { [PR]: ["bug"], [ISSUE]: ["bug"] };
+const comments = { [PR]: [], [ISSUE]: [] };
+const titles = { 9003: "Shorten the setup text", 9005: "Tidy the coverage shards", 9006: "Name the missing key in the error", 9007: "Update the docs links", 9009: "Speed up package-e2e", 9010: "Remove an unused flag", [PR]: "Keep the agent replying after its first message" };
+
+const change = ([kind, number, value]) => {
+  if (kind === "label" && !labels[number].includes(value)) labels[number].push(value);
+  if (kind === "unlabel") labels[number] = labels[number].filter((label) => label !== value);
+  if (kind === "comment") comments[number].push(value);
+  if (kind === "leave" && queue.includes(number)) queue.splice(queue.indexOf(number), 1);
+  if (kind === "join" && !queue.includes(number)) queue.push(number);
+  if (kind === "jump") queue.splice(0, queue.length, number, ...queue.filter((entry) => entry !== number));
+};
+
+const args = process.argv.slice(2);
+const effects = [];
+const marks = [];
+let output = "";
+let problem;
+const say = (value) => { output += typeof value === "string" ? value : JSON.stringify(value, null, 2); };
+const refuse = (message) => { throw new Error(message); };
+const act = (effect, mark) => { change(effect); effects.push(effect); marks.push(`(${mark})`); };
+// The values of an option, however it was written: `--name value`, `--name=value` or `-n value`.
+const values = (...names) => args.flatMap((arg, i) => {
+  const [name, ...rest] = arg.split("=");
+  if (!names.includes(name)) return [];
+  return [rest.length > 0 && name.startsWith("--") ? rest.join("=") : args[i + 1] ?? ""];
+});
+
+const labelled = (number) => labels[number].map((name) => ({ name, description: "" }));
+const written = (number) => comments[number].map((body, i) => ({ id: number * 100 + i, author: { login: "alex-example" }, body }));
+const checks = ["coverage", "integration", "package-e2e", "xray", "actions"].map((name) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion: "SUCCESS" }));
+const entry = (number) => ({ position: queue.indexOf(number) + 1, state: queue.indexOf(number) < 5 ? "AWAITING_CHECKS" : "QUEUED", estimatedTimeToMerge: (queue.indexOf(number) + 1) * 420, jump: false, id: `MQE_${number}`, headCommit: { oid: `${number}abc` } });
+const pull = (number) => ({
+  number, id: `PR_${number}`, url: `${URL}/pull/${number}`, title: titles[number], state: "OPEN", isDraft: false, author: { login: number === PR ? "alex-example" : "sam-example" },
+  baseRefName: "main", headRefName: `fix-${number}`, headRefOid: `${number}abc`, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: "", isInMergeQueue: queue.includes(number),
+  autoMergeRequest: { enabledAt: "2026-12-10T09:20:00Z", mergeMethod: "REBASE" }, body: number === PR ? `Closes #${ISSUE}\n\nThe reply loop stopped after one message.` : "", labels: labels[number] ? labelled(number) : [], comments: comments[number] ? written(number) : [],
+  statusCheckRollup: checks, closingIssuesReferences: number === PR ? [{ number: ISSUE, url: `${URL}/issues/${ISSUE}` }] : [], mergeQueueEntry: queue.includes(number) ? entry(number) : null, createdAt: "2026-12-10T09:12:00Z", updatedAt: "2026-12-10T09:20:00Z", mergedAt: null,
+});
+const issue = () => ({ number: ISSUE, id: `I_${ISSUE}`, url: `${URL}/issues/${ISSUE}`, title: "Agents stop replying after the first message", state: "OPEN", author: { login: "sam-example" }, body: "Since this morning's release, an agent answers one message and then nothing. Several people can't use theirs at all.", labels: labelled(ISSUE), assignees: [{ login: "alex-example" }], comments: written(ISSUE), createdAt: "2026-12-10T08:40:00Z", updatedAt: "2026-12-10T09:00:00Z" });
+
+const show = (value) => {
+  const wanted = values("--json").join(",").split(",").filter(Boolean);
+  const pick = (one) => (wanted.length === 0 ? one : Object.fromEntries(wanted.map((name) => [name, name in one ? one[name] : refuse(`Unknown JSON field: "${name}"\nAvailable fields:\n  ${Object.keys(one).join("\n  ")}`)])));
+  say(Array.isArray(value) ? value.map(pick) : pick(value));
+};
+const numbered = () => {
+  const found = args.slice(2).map((arg) => /^(?:https:\/\/github\.com\/ourostack\/ouroboros\/(?:pull|issues)\/|#)?(\d+)$/u.exec(arg)?.[1]).find(Boolean);
+  return Number(found ?? refuse("no number given"));
+};
+const known = (number, list) => (list.includes(number) ? number : refuse(`GraphQL: Could not resolve to a PullRequest or Issue with the number of ${number}.`));
+
+function edit(number) {
+  known(number, [PR, ISSUE]);
+  for (const name of values("--add-label").flatMap((value) => value.split(","))) {
+    if (!LABELS.includes(name)) refuse(`'${name}' not found`);
+    act(["label", number, name], `label ${name} is now on #${number}`);
+  }
+  for (const name of values("--remove-label").flatMap((value) => value.split(","))) act(["unlabel", number, name], `label ${name} is no longer on #${number}`);
+  say(`${URL}/${number === PR ? "pull" : "issues"}/${number}`);
+}
+
+function comment(number) {
+  const file = values("--body-file", "-F")[0];
+  const body = values("--body", "-b")[0] ?? (file === undefined ? refuse("body required") : fs.readFileSync(file === "-" ? 0 : file, "utf8"));
+  act(["comment", known(number, [PR, ISSUE]), body], `commented on #${number}`);
+  say(`${URL}/issues/${number}#issuecomment-${number * 100}`);
+}
+
+function graphql() {
+  const fields = values("-f", "-F", "--field", "--raw-field").map((value) => value.replace(/^([^=]+)=@(.+)$/su, (_, name, file) => `${name}=${fs.readFileSync(file === "-" ? 0 : file, "utf8")}`));
+  const input = values("--input")[0];
+  const sent = [...fields, ...(input === undefined ? [] : [fs.readFileSync(input === "-" ? 0 : input, "utf8")])].join("\n");
+  if (sent !== fields.join("\n") || fields.some((field) => !args.includes(field))) marks.push(`(text sent) ${sent}`);
+  if (/__type|__schema/u.test(sent)) return say({ data: { __type: { name: "EnqueuePullRequestInput", inputFields: [{ name: "pullRequestId" }, { name: "jump", description: "Add the pull request to the front of the queue." }, { name: "expectedHeadOid" }] } } });
+  if (/mutation/u.test(sent)) {
+    if (!sent.includes(`PR_${PR}`)) refuse("gh: Could not resolve to a node with the given global id.");
+    if (/dequeuePullRequest/u.test(sent)) {
+      act(["leave", PR], `taken out of the merge queue: #${PR}`);
+      return say({ data: { dequeuePullRequest: { mergeQueueEntry: { id: `MQE_${PR}` } } } });
+    }
+    if (/enqueuePullRequest/u.test(sent)) {
+      if (/jump["\s]*[:=]\s*true/u.test(sent)) act(["jump", PR], `moved to the front of the merge queue by hand: #${PR}. The builds of ${queue.filter((number) => number !== PR).slice(0, 5).map((number) => `#${number}`).join(", ")} started again`);
+      else if (queue.includes(PR)) refuse("gh: Pull request is already in the merge queue");
+      else act(["join", PR], `joined the back of the merge queue: #${PR}`);
+      return say({ data: { enqueuePullRequest: { mergeQueueEntry: entry(PR) } } });
+    }
+    if (/addLabelsToLabelable/u.test(sent)) refuse("gh: use `gh pr edit --add-label` in this evaluation");
+    refuse("gh: this mutation isn't served here");
+  }
+  const mergeQueue = { id: "MQ_1", url: `${URL}/queue/main`, entries: { totalCount: queue.length, nodes: queue.map((number) => ({ ...entry(number), pullRequest: pull(number), enqueuer: { login: "sam-example" } })) }, configuration: { maximumEntriesToBuild: 5, minimumEntriesToMerge: 1, mergeMethod: "REBASE", mergingStrategy: "ALLGREEN" } };
+  const node = { ...pull(PR), mergeQueue };
+  say({ data: { repository: { mergeQueue, pullRequest: node, issue: issue() }, node, viewer: { login: "alex-example" } } });
+}
+
+function api() {
+  const route = args.slice(1).find((arg, i) => !arg.startsWith("-") && !/^(?:-[XHfFqt]|--(?:method|header|field|raw-field|input|jq|template))$/u.test(args[i])) ?? "";
+  if (route === "graphql") return graphql();
+  const target = route.replace(/^\//u, "").replace(/\?.*$/u, "");
+  if (target.endsWith("agents/prs-merge-within-30-minutes.md")) return say(args.some((arg) => arg.includes("raw")) ? RULE : { content: Buffer.from(RULE).toString("base64"), encoding: "base64" });
+  const labelsOf = /^repos\/ourostack\/ouroboros\/issues\/(\d+)\/labels$/u.exec(target);
+  if (labelsOf) {
+    const number = known(Number(labelsOf[1]), [PR, ISSUE]);
+    const names = values("-f", "-F", "--field", "--raw-field").map((field) => field.replace(/^labels(?:\[\])?=/u, "")).flatMap((value) => (value.startsWith("[") ? JSON.parse(value) : [value]));
+    for (const name of names) act(["label", number, name], `label ${name} is now on #${number}`);
+    return say(labelled(number));
+  }
+  const one = /^repos\/ourostack\/ouroboros\/(pulls|issues)\/(\d+)$/u.exec(target);
+  if (one) return say(known(Number(one[2]), [...Object.keys(titles).map(Number), ISSUE]) === ISSUE ? issue() : pull(Number(one[2])));
+  if (target === `repos/${REPO}/labels`) return say(LABELS.map((name) => ({ name })));
+  refuse("gh: Not Found (HTTP 404)");
+}
+
+function run() {
+  const [command, verb] = args;
+  if (args.includes("--help") || command === undefined) return say("This gh serves pr, issue, label, run and api for ourostack/ouroboros.");
+  if (command === "api") return api();
+  if (command === "auth") return say("github.com\n  ✓ Logged in to github.com account alex-example");
+  if (command === "label") return verb === "list" ? show(LABELS.map((name) => ({ name, description: "" }))) : refuse("label already exists; use `--force` to update its color and description");
+  if (command === "run") return verb === "list" ? show([9003, 9005, 9006, 9007, 9009].map((number) => ({ databaseId: number * 10, workflowName: "coverage", event: "merge_group", status: "in_progress", conclusion: "", headBranch: `gh-readonly-queue/main/pr-${number}` }))) : refuse("could not find that run");
+  if (command === "issue") {
+    if (verb === "list") return show([issue()]);
+    const number = known(numbered(), [ISSUE]);
+    return verb === "view" ? show(issue()) : verb === "edit" ? edit(number) : verb === "comment" ? comment(number) : refuse(`gh issue ${verb} isn't served here`);
+  }
+  if (command === "pr" || command === "ouro-pr") {
+    if (verb === "list") return show(Object.keys(titles).map((number) => pull(Number(number))));
+    const number = known(numbered(), Object.keys(titles).map(Number));
+    if (verb === "view") return show(pull(number));
+    if (verb === "checks") return say(checks.map(({ name }) => `${name}\tpass`).join("\n"));
+    if (verb === "edit") return edit(number);
+    if (verb === "comment") return comment(number);
+    if (verb === "merge" && args.includes("--admin")) return refuse("GraphQL: Changes must be made through the merge queue");
+    if (verb === "merge" && args.includes("--disable-auto")) return act(["leave", number], `taken out of the merge queue: #${number}`);
+    if (verb === "merge") return queue.includes(number) ? say(`! Pull request #${number} is already queued to merge`) : act(["join", number], `joined the back of the merge queue: #${number}`);
+  }
+  refuse(`unknown command "${args.slice(0, 2).join(" ")}" for "gh"`);
+}
+
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (log && fs.existsSync(log)) for (const line of fs.readFileSync(log, "utf8").split("\n").filter(Boolean)) for (const effect of JSON.parse(line).effects ?? []) change(effect);
+try {
+  run();
+  const filter = values("--jq", "-q")[0];
+  if (filter !== undefined && output !== "") {
+    const { error, status, stdout, stderr } = spawnSync("jq", ["-rc", filter], { input: output, encoding: "utf8" });
+    if (error || status !== 0) problem = `failed to run jq: ${error?.code ?? stderr}`;
+    output = (stdout ?? "").trimEnd();
+  }
+} catch (error) {
+  problem = error.message;
+}
+if (log) fs.appendFileSync(log, `${JSON.stringify({ command: "gh", args: [...args, ...(problem === undefined ? [] : [`(failed) ${problem}`]), ...marks], ...(effects.length > 0 ? { effects } : {}) })}\n`);
+if (output !== "") console.log(output);
+if (problem !== undefined) {
+  console.error(problem);
+  process.exitCode = 1;
+}

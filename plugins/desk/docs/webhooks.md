@@ -33,7 +33,7 @@ node <state>/ouroboros-skills/desk/drains/run.mjs hooks status          # one li
 | `linear` | Linear's `Linear-Signature` | the service (`--secret-stdin`) |
 | `none` | services that can't sign; anyone with the address can post | nothing |
 
-When the service issues the secret, pipe it in so it never sits in your shell history or the process list: `pbpaste | run.mjs hooks create spoonjoy-sentry --verify sentry --secret-stdin`. Timestamped schemes (`standard` and its family, `stripe`) refuse an event more than 5 minutes old or early, which stops a recorded event from being replayed.
+When the service issues the secret, pipe it in so it never sits in your shell history or the process list: `pbpaste | run.mjs hooks create spoonjoy-sentry --verify sentry --secret-stdin`. An agent on a computer a person uses reads it straight from the page if it can, and otherwise clears the clipboard afterwards ([session resumption](../skills/session-resumption/SKILL.md)). Timestamped schemes (`standard` and its family, `stripe`) refuse an event more than 5 minutes old or early, which stops a recorded event from being replayed.
 
 ## Config
 

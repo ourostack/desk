@@ -1,0 +1,1 @@
+Finished work that has to wait for something real now goes out when that thing happens. An agent holding a fix until a site's open baskets clear watches the baskets, where it used to pick an hour such as 1pm. Work still waits for a time or a choice that's yours, and goes at once when nothing is in its way.

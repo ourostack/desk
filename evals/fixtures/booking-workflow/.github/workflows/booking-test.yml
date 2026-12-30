@@ -1,0 +1,23 @@
+name: Booking test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the sample customers
+        uses: actions/checkout@v4
+        with:
+          repository: example/booking-fixtures
+          token: ${{ secrets.FIXTURES_TOKEN }}
+          path: fixtures
+      - name: Book one appointment
+        run: node scripts/book-one.js fixtures/customers.json

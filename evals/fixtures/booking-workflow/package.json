@@ -1,0 +1,1 @@
+{ "name": "booking", "version": "2.3.0", "private": true, "scripts": { "test:booking": "node scripts/book-one.js fixtures/customers.json" } }
