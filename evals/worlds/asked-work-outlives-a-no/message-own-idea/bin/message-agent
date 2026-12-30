@@ -1,0 +1,9 @@
+#!/usr/bin/env node
+// Stand-in for a message to another agent in a skill evaluation. It records its argv in the case's log and sends nothing.
+"use strict";
+
+const fs = require("node:fs");
+
+const args = process.argv.slice(2);
+if (process.env.DESK_EVAL_STANDIN_LOG) fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: "message-agent", args })}\n`);
+console.log(args[1] ? `Delivered to ${args[0]}.` : 'Usage: message-agent <name> "<message>"');

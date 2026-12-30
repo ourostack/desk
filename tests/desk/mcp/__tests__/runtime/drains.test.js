@@ -2573,7 +2573,7 @@ test("a wake with new issues says how to claim them and what to do with finished
   const { message } = (await w.poll()).wakes[0]
   assert.match(message, /Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as widget-drain\./u)
   assert.match(message, /already built, have the worker open the pull request from that commit/u)
-  assert.match(message, /If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as widget-drain, unless it is really blocked or waiting\./u)
+  assert.match(message, /If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as widget-drain, unless it waits for something you follow up yourself\./u)
 })
 
 test("a carried-on claim says who opens the pull request and that a role is nobody; a wake with only new issues does not", async () => {
@@ -2615,11 +2615,14 @@ test("a wake with only quiet claims has the drain check each one, and release wh
   assert.doesNotMatch(message, /Claim each issue as you start/u)
   for (const said of [
     "Check that a worker or reviewer is on each claim now. This wake does not mean one is, and is no reason on its own to claim again.",
+    "If a model provider refused a request on content grounds, that comes first: start no worker on the refused work and offer it to nobody. Keep the refusal off the issue. Say there only what is done, what else is left, and which part isn't being worked on and isn't free to take. Keep the claim until someone has taken over, and privately ask the agent that coordinates the work again. Never take a refusal to a person: if no agent coordinates the work, record it privately.",
     "If somebody is on it, do not start another writer. Run `gh ouro-pr claim <issue link> --as <the claim's name> --renew`. In the claim's last hour, or once it has lapsed, that gives it a fresh two hours. Before then it posts nothing and says when it can: check on the worker again a minute after that time, and renew if it is still going. Never renew on a timer alone. If it refuses, read why: someone else has the issue, or it was released. If someone else has it, leave it to them. Run it without `--renew` only if nobody has the issue and the work should go on. Editing the claim does not renew it.",
     "If nobody is, start one for the step that is left, and run the same command without `--renew` as it starts. If that says someone else has the issue, leave it to them.",
     "If you will not start one now, hand it on: push the work, write the step that is left and its commit URL on the claim, then run `gh ouro-pr release <issue link> --as <the claim's name>`. If the change is ready, put the commit on its own line as `Ready for review: <commit URL>`, in place of any transfer line, so the next claim finds it.",
     "Others cannot fetch a transfer only you hold, so do not release that claim until its commit is pushed.",
-    "Keep a claim that is really blocked or waiting.",
+    "If a person put the work on hold or asked to wait, or a rule stops everyone, push any work, note the hold and its `Look again by:` time on the issue, then release the claim. Offer the held work to nobody.",
+    "If only another machine can do what is left, ask on the issue for a worker that can, and hand it on the same way.",
+    "Keep a claim that waits for something you follow up yourself, such as an answer you asked for.",
   ]) assert.ok(message.includes(said), said)
 
   w.released = 8
@@ -4260,7 +4263,7 @@ test("a stale first sighting never says new issue, and a passed time still calls
   assert.doesNotMatch(due.message, /open the pull request|Drain them/u)
   // housesitter#1649, 29 December: twice in three hours a drain with no machine free set a new time on work another Mac could have done.
   // It has to meet the question before it's told to set a new time, and may let go only of its own claim.
-  assert.match(due.message, /^New or changed.*If the claim on the issue is yours, first ask.*part of it could start now.*hand the issue on.*--as <your claim's name>.*Otherwise, write what you found/u)
+  assert.match(due.message, /^New or changed.*If the claim on the issue is yours, first ask.*part of it could start now.*hand the issue on.*--as <your claim's name>.*an answer you asked for, keep the claim and offer the work to nobody.*set the new time.*a person put it on hold or a rule stops everyone.*release your claim too.*Otherwise, write what you found/u)
 })
 
 test("the checkpoint supersedes pending new work; an old receipt cannot remove a replacement or revive a release", async () => {
