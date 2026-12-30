@@ -78,7 +78,9 @@ function parseLogEntries(raw) {
   if (LOG_PASSAGE.test(prose.slice(0, starts[0]?.index).join("\n"))) starts.unshift({ index: 0, stamp: null, prefix: 0 })
   return starts.map((entry, idx) => {
     const end = idx + 1 < starts.length ? starts[idx + 1].index : lines.length
-    const body = redactCredentialLikeText(lines.slice(entry.index, end).join("\n").slice(entry.prefix).trim())
+    const text = lines.slice(entry.index, end).join("\n").slice(entry.prefix).trimStart()
+      .replace(/^<!-- desk-log-id: [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12} -->\n\n/u, "").trim()
+    const body = redactCredentialLikeText(text)
     return { stamp: entry.stamp, text: body }
   })
 }

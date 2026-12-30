@@ -37,6 +37,50 @@ test("removes an exactly released clean merged worktree and its local branch, tw
   }
 })
 
+test("a worktree list that takes 60 seconds still removes a finished worktree, and only that", async (t) => {
+  const f = await fixture()
+  const w = await worktree(f)
+  const open = path.join(f.root, "open")
+  git(f.repo, "worktree", "add", "-b", "open", open, "main")
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  let slow = true
+  const runGit = async (cwd, args, options) => {
+    if (args[0] === "worktree" && args[1] === "list") {
+      if ((options?.timeoutMs ?? TIDY_GIT_TIMEOUT_MS) < 60_000) throw new Error("list stopped at its own limit")
+      // Once is enough to use up the inventory's time; the later lists have no shared limit.
+      if (slow) t.mock.timers.tick(60_000)
+      slow = false
+    }
+    return tidy.tidyGit(cwd, args, options)
+  }
+  const result = await tidy.repairWorkspace({ deskRoot: f.desk, git: runGit })
+  assert.deepEqual(result.removed.map((item) => item.path), [w.directory], JSON.stringify(result))
+  await fs.stat(open)
+})
+
+test("a worktree list that hangs is stopped after five minutes and removes nothing", async (t) => {
+  const f = await fixture()
+  const w = await worktree(f)
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  let stopped = false
+  const runGit = (cwd, args, options) => {
+    if (args[0] !== "worktree") return tidy.tidyGit(cwd, args, options)
+    return new Promise((resolve, reject) => {
+      options.signal.addEventListener("abort", () => { stopped = true; reject(new Error("aborted")) })
+      setImmediate(() => {
+        t.mock.timers.tick(5 * 60_000 - 1)
+        assert.equal(stopped, false)
+        t.mock.timers.tick(1)
+      })
+    })
+  }
+  const result = await tidy.repairWorkspace({ deskRoot: f.desk, git: runGit })
+  assert.equal(stopped, true)
+  assert.deepEqual(result.removed, [])
+  assert.match(result.issues.join(), /budget exceeded/u)
+  await fs.stat(w.directory)
+})
+
 const refusals = [
   ["tracked changes", async (f, w) => fs.writeFile(path.join(w.directory, "tracked"), "dirty")],
   ["untracked files", async (f, w) => fs.writeFile(path.join(w.directory, "untracked"), "keep")],
