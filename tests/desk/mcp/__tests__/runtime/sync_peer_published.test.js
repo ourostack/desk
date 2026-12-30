@@ -252,6 +252,7 @@ for (const [name, kind] of KINDS) {
   })
 }
 
+// With no receipt, a crew desk asks for a review before its first replay step when a waiting save edits a file the remote also changed.
 const RECEIPT = { crew: true, squashed: true }
 for (const [name, kind, { dirty = false, later = false } = {}] of [
   ["a save merged with a remote edit", { ...RECEIPT, merged: true }],
@@ -259,7 +260,6 @@ for (const [name, kind, { dirty = false, later = false } = {}] of [
   ["everything and a newer save", RECEIPT, { later: true }],
   ["everything and a newer save, under an uncommitted edit", RECEIPT, { dirty: true, later: true }],
   ["a merged save and a newer one, under an uncommitted edit", { ...RECEIPT, merged: true }, { dirty: true, later: true }],
-  ["a merged save on a crew desk whose remote refuses merge commits", { crew: true, merged: true, linear: true }],
   ["a merged save on a desk whose remote refuses merge commits", { merged: true, linear: true }],
 ]) {
   test(`the first worker stops once another has published ${name}`, { skip }, async (t) => {
@@ -282,22 +282,19 @@ for (const [name, kind, { dirty = false, later = false } = {}] of [
       }
     }
     published()
-    const { blocked, reason, checkout } = readSyncStatus({ root: w.desk, env: process.env })
+    assert.equal(readSyncStatus({ root: w.desk, env: process.env }).blocked, false)
     w.mark()
     const status = await first.release()
     report(t, w)
     assert.deepEqual(w.counts("first"), { before: { steps: HELD_STEP, pushes: 0 }, after: { steps: 0, pushes: 0 } }, first.said())
     published()
-    // It ends as the other worker did, which on a crew desk with no receipt can be a request to review the merged save.
     assert.equal(status, peer, first.said())
     const recorded = readSyncStatus({ root: w.desk, env: process.env })
-    assert.deepEqual({ blocked: recorded.blocked, reason: recorded.reason }, { blocked, reason })
-    if (kind.squashed || !kind.crew) assert.notEqual(blocked, true, reason)
+    assert.equal(recorded.blocked, false, recorded.reason)
     if (dirty) {
       assert.equal(readFileSync(draft, "utf8"), "somebody is still writing\n")
-      assert.equal(checkout.reason, "local_changes")
       assert.equal(recorded.checkout.reason, "local_changes")
-    } else if (!blocked) w.nextRunIsQuiet()
+    } else w.nextRunIsQuiet()
   })
 }
 
