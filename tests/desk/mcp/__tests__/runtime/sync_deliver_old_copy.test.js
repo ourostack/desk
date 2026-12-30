@@ -26,6 +26,22 @@ function assertCurrent(desk) {
   assert.equal(git(desk, ["status", "--porcelain"]), "")
 }
 
+function leaveInterruptedAt(desk, revision) {
+  const target = git(desk, ["rev-parse", revision]).trim()
+  git(desk, ["update-ref", "refs/remotes/origin/main", target])
+  const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { spawnSync } from "node:child_process"
+    import { catchUpBehind } from ${JSON.stringify(module.href)}
+    catchUpBehind({ root: process.cwd(), spawnGit(cmd, args, opts) {
+      if (args.includes("update-ref") && args.includes("-m")) process.exit(79)
+      return spawnSync(cmd, args, opts)
+    } })
+  `], { cwd: desk, encoding: "utf8", timeout: 60_000 })
+  assert.equal(child.status, 79, child.stderr)
+  git(desk, ["fetch", "-q"])
+}
+
 test("#4384: historical bytes without an interrupted-move receipt remain an intentional or ambiguous edit", async () => {
   const { desk, fetch } = await published("one\n", "two\n")
   fetch()
@@ -38,11 +54,12 @@ test("#4384: historical bytes without an interrupted-move receipt remain an inte
   assert.equal(git(desk, ["ls-files", "--stage"]), index)
 })
 
-test("#3731: a file holding any version main has since replaced doesn't stop the catch-up", async () => {
-  for (const copy of ["one\n", "two\n", "three\n"]) {
+test("#4384: a verified interrupted move resumes through intermediate incoming versions", async () => {
+  for (const [at, copy] of ["one\n", "two\n", "three\n"].entries()) {
     const { desk, fetch } = await published("one\n", "two\n", "three\n", "four\n")
     fetch()
-    await write(desk, FILE, copy)
+    leaveInterruptedAt(desk, `@{u}~${3 - at}`)
+    assert.equal(await onDisk(desk), copy)
     assert.equal(catchUpBehind({ root: desk }).state, "caught_up", copy)
     assert.equal(await onDisk(desk), "four\n")
     assertCurrent(desk)
@@ -55,7 +72,7 @@ test("#3731: an old copy of a file main has since archived goes with it, and oth
   git(elsewhere, ["mv", FILE, "_archive/shared.md"])
   git(elsewhere, ["commit", "-qm", "archive"])
   fetch()
-  await write(desk, FILE, "one\n")
+  leaveInterruptedAt(desk, "@{u}^")
   await write(desk, "other.md", "staged elsewhere\n")
   git(desk, ["add", "other.md"])
   assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
@@ -64,12 +81,12 @@ test("#3731: an old copy of a file main has since archived goes with it, and oth
   assert.equal(git(desk, ["status", "--porcelain"]).trim(), "A  other.md")
 })
 
-test("#3731: an untracked old copy of a file that is new on main doesn't stop the catch-up", async () => {
+test("#4384: a verified interrupted addition catches up to the newer version", async () => {
   const { desk, elsewhere, fetch } = await published()
   await commit(elsewhere, "new.md", "one\n", "add")
   await commit(elsewhere, "new.md", "two\n", "change")
   fetch()
-  await write(desk, "new.md", "one\n")
+  leaveInterruptedAt(desk, "@{u}^")
   assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
   assert.equal(await onDisk(desk, "new.md"), "two\n")
   assertCurrent(desk)
@@ -83,8 +100,8 @@ test("#3731: an old copy is found when it reached main through a merge, and besi
   git(elsewhere, ["checkout", "-q", "main"])
   git(elsewhere, ["merge", "-q", "--no-ff", "-m", "merge side", "side"])
   fetch()
+  leaveInterruptedAt(desk, "@{u}^2^")
   await commit(desk, "saved.md", "saved here\n", "save")
-  await write(desk, FILE, "one\n")
   const result = await runPushWorker({ root: desk, clock: instantClock, fileProblem: () => {}, retryDelaysMs: [] })
   assert.equal(result.result, "ok", JSON.stringify(result))
   assert.equal(await onDisk(desk), "two\n")
@@ -129,31 +146,29 @@ test("#3731: going back to a version this checkout held itself is somebody's edi
   assert.equal(await onDisk(desk), "mine before\n")
 })
 
-test("#3731: beside a real edit nothing moves, and only the edit is named", async () => {
+test("#4384: beside a verified interrupted move only the real edit is named", async () => {
   const { desk, elsewhere, fetch } = await published("one\n", "two\n")
   await commit(elsewhere, "draft.md", "incoming\n", "another file")
   fetch()
-  await write(desk, FILE, "one\n")
+  leaveInterruptedAt(desk, "@{u}~2")
   await write(desk, "draft.md", "my draft\n")
   assert.deepEqual(catchUpBehind({ root: desk }), { ...blocked, paths: ["draft.md"] })
   assert.equal(await onDisk(desk), "one\n")
   assert.equal(await onDisk(desk, "draft.md"), "my draft\n")
 })
 
-test("#3731: when Git can't read the history, the copy stays and is named", async () => {
-  for (const range of [/\.\./u, /^[0-9a-f]{40,64}$/u]) {
-    const { desk, fetch } = await published("one\n", "two\n")
-    fetch()
-    await write(desk, FILE, "one\n")
-    let refused = false
-    const spawnGit = intercept(args => args.includes("rev-list") && args.includes("--full-history") && args.some(arg => range.test(arg)), () => {
-      refused = true
-      return { status: 128, stdout: "", stderr: "cannot read history" }
-    })
-    assert.deepEqual(catchUpBehind({ root: desk, spawnGit }), blocked)
-    assert.equal(refused, true)
-    assert.equal(await onDisk(desk), "one\n")
-  }
+test("#4384: restoring a journaled version after the move stopped remains an edit", async () => {
+  const { desk, fetch } = await published("one\n", "two\n")
+  fetch()
+  leaveInterruptedAt(desk, "@{u}^")
+  await write(desk, FILE, "a draft\n")
+  assert.deepEqual(catchUpBehind({ root: desk }), blocked)
+  await write(desk, FILE, "one\n")
+  assert.deepEqual(catchUpBehind({ root: desk }), blocked)
+  assert.equal(await onDisk(desk), "one\n")
+  git(desk, ["add", FILE])
+  assert.deepEqual(catchUpBehind({ root: desk }), blocked)
+  assert.equal(git(desk, ["show", `:${FILE}`]), "one\n")
 })
 
 test("#3731: a link that points where an older one did doesn't stop the catch-up", { skip: process.platform === "win32" }, async () => {
@@ -165,7 +180,7 @@ test("#3731: a link that points where an older one did doesn't stop the catch-up
     git(elsewhere, ["commit", "-qm", target])
   }
   fetch()
-  await fs.symlink("one.md", path.join(desk, "current.md"))
+  leaveInterruptedAt(desk, "@{u}^")
   assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
   assert.equal(await fs.readlink(path.join(desk, "current.md")), "two.md")
   assertCurrent(desk)
@@ -178,7 +193,7 @@ test("#3731: a copy that goes away while Desk compares it isn't taken for an old
   await write(desk, FILE, "one\n")
   let gone = false
   const spawnGit = (command, args, options) => {
-    if (!gone && args.includes("rev-list") && args.some(arg => /^[0-9a-f]{40,64}$/u.test(arg))) {
+    if (!gone && args.includes("hash-object")) {
       gone = true
       rmSync(path.join(desk, FILE))
     }
@@ -192,7 +207,7 @@ test("#3731: a copy that goes away while Desk compares it isn't taken for an old
 test("#3731: an edit made while Desk compares the copy is kept", async () => {
   const { desk, fetch } = await published("one\n", "two\n")
   fetch()
-  await write(desk, FILE, "one\n")
+  leaveInterruptedAt(desk, "@{u}^")
   let edited = false
   const spawnGit = (command, args, options) => {
     if (!edited && args.includes("update-index") && args.includes("--index-info")) {
@@ -220,6 +235,7 @@ test("#3731: words that Git leaves out when it stores a file are kept, and an ex
   }
   git(elsewhere, ["push", "-q", "origin", "main"])
   git(desk, ["fetch", "-q", "origin"])
+  leaveInterruptedAt(desk, "@{u}~2")
   const before = git(desk, ["rev-parse", "HEAD"])
   const mine = "older $Id: local draft only $\n"
   await write(desk, "note.md", mine)
@@ -230,6 +246,8 @@ test("#3731: words that Git leaves out when it stores a file are kept, and an ex
   const id = git(desk, ["rev-parse", "@{u}~2:note.md"]).trim()
   await write(desk, "note.md", `older $Id: ${id} $\n`)
   await write(desk, "crlf.md", "older $Id$\r\n")
+  assert.deepEqual(catchUpBehind({ root: desk }).paths, ["crlf.md", "note.md"])
+  git(desk, ["restore", "--source=@{u}", "--worktree", "--", "note.md", "crlf.md"])
   assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
   assert.equal(await onDisk(desk, "note.md"), "newer text\n")
   assert.equal(await onDisk(desk, "crlf.md"), "newer text\r\n")

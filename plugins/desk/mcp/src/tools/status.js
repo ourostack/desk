@@ -48,7 +48,8 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     ? { last_pull: recorded.last_pull }
     : {}
   const sloBreaches = recorded?.publication_slo_breaches > 0 ? { publication_slo_breaches: recorded.publication_slo_breaches } : {}
-  const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded })
+  const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
+  const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded, counts })
   const stale = checkoutWarning ? { checkout: recorded.checkout, checkout_warning: checkoutWarning } : {}
   const oldCopies = recentOldCopies(recorded?.old_copies)
   const settled = oldCopies.length ? { old_copies: oldCopies } : {}
@@ -72,6 +73,8 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       ...(blocking.length > 0 ? { blocking } : {}),
       ...(recorded.partial_delivery === true ? { partial_delivery: true } : {}),
       unpushed: !delivery || countMatches(recorded.blocked_count_source) ? recorded.unpushed ?? null : null,
+      ahead: counts?.ahead ?? null,
+      behind: counts?.behind ?? null,
       ...(recorded.reason === "replay_failed" ? {
         ...(recorded.replay_safe_error === recorded.error && typeof recorded.error === "string" && recorded.error.trim() !== ""
           ? { error: scrubPublicGitText(recorded.error) }
@@ -93,7 +96,6 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       ...oldest,
     }
   }
-  const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
   // A merge receipt can arrive before the worker knows which saves it skipped.
   const verified = delivery && recorded.checkout?.state === "behind" && recorded.unpushed === 0 && countMatches(recorded.checkout.counted)
   const heldBack = !delivery && counts?.behind > 0 ? await stillHeldBackAsync({ root: deskRoot, checkout: recorded?.checkout, signal }) : null

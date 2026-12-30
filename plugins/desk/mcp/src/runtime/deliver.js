@@ -3438,45 +3438,6 @@ function matchingEntries(git, top, files, versions) {
   return found
 }
 
-// What `range` held at each of these paths, newest first, leaving out deletions. A person's log settings can hide versions from `git log`, but not from these two.
-function versionsIn(git, top, range, files) {
-  const ask = (args, input) => {
-    const read = git(["-C", top, "--literal-pathspecs", ...args, "--", ...files], CHECKOUT_TIMEOUT_MS, { GIT_NO_REPLACE_OBJECTS: "1" }, input)
-    return read.status !== 0 || read.error || read.signal ? null : read.stdout
-  }
-  const commits = ask(["rev-list", "--full-history", range])
-  const read = commits && ask(["diff-tree", "--stdin", "-r", "-m", "--root", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--no-commit-id", "-z"], commits)
-  if (read === null) return null
-  const versions = new Map(files.map(file => [file, []]))
-  const fields = read.split("\0")
-  for (let at = 0; at + 1 < fields.length; at += 2) {
-    const [, mode, , sha] = fields[at].split(" ")
-    if (mode !== "000000") versions.get(fields[at + 1])?.push({ mode, sha })
-  }
-  return versions
-}
-
-// Git calls two texts the same when they are stored the same: whatever is typed inside an ident `$Id$` is left out.
-// Only the stored bytes, or what Git writes to disk from them, show that history has everything in the file.
-function keptWhole(git, top, file, { mode, sha }) {
-  if (mode === "120000") return true
-  let bytes
-  try { bytes = readFileSync(path.join(top, file)) } catch { return false }
-  return [["blob", sha], ["--filters", `--path=${file}`, sha]].some(args => {
-    const read = git(["-C", top, "cat-file", ...args], CHECKOUT_TIMEOUT_MS, { GIT_NO_REPLACE_OBJECTS: "1" }, undefined, true)
-    return read.status === 0 && !read.error && !read.signal && bytes.equals(read.stdout)
-  })
-}
-
-// Files that hold a version the incoming commits have already replaced, so history keeps every byte.
-// A version this checkout's own history held may be somebody going back to it on purpose, so it stays in the way.
-function oldCopies(git, top, head, target, files) {
-  const versions = files.length ? versionsIn(git, top, `${head}..${target}`, files) : null
-  const found = versions && matchingEntries(git, top, files, versions)
-  const held = found?.size ? versionsIn(git, top, head, [...found.keys()]) : null
-  return held ? [...found].filter(([file, entry]) => !held.get(file).some(({ sha }) => sha === entry.sha) && keptWhole(git, top, file, entry)) : []
-}
-
 // read-tree names only its first refusal. Look at both sides of the index: a staged
 // edit can differ from HEAD even when the working file has been put back, and a
 // path already staged at the target needs no checkout, even with a newer draft.
@@ -3538,11 +3499,6 @@ function checkoutObstacles(git, head, target, earlier = []) {
       matches.push({ file, ...entry })
       finished.add(file)
     }
-  }
-  for (const [file, entry] of oldCopies(git, top, head, target, changed.filter(file => !finished.has(file) && !staged.has(file)))) {
-    resumed.push({ path: file, entry })
-    matches.push({ file, ...entry })
-    finished.add(file)
   }
   const drafts = new Set([...touched].filter(file => !finished.has(file)))
   const blocked = new Set()
@@ -3949,18 +3905,11 @@ function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, t
     const read = git(["merge-base", head, prior], undefined, original)
     const base = read.stdout.trim()
     if (read.status !== 0 || read.error || read.signal || !OBJECT_ID.test(base)) return { state: "behind", reason: "moved" }
-    if (base === head && unfinished.targets.length === 1 && !unfinished.rewritten.size) {
-      const finished = catchUp({ git, index, upstream, head, target: prior })
-      if (finished.state !== "caught_up") return finished
-      forgetMove(unfinished, stillUnfinished(unfinished, upstream.branch))
-      return catchUp({ git, index, upstream, head: prior, target })
-    }
     // Never rewind a save, or mistake a file changed only by that save for
     // one the interrupted checkout wrote. Verify each possible version.
     const entries = incomingEntries(git, base, prior, original)
     if (!entries) return { state: "behind", reason: "moved" }
-    // Text that upstream's history holds is never lost, so only a commit that was force-pushed away needs the note.
-    earlier.push({ target: prior, entries, note: unfinished.rewritten.has(prior) ? unfinished : null })
+    earlier.push({ target: prior, entries, note: unfinished })
   }
   const followed = catchUp({ git, index, upstream, head, target, earlier })
   if (unfinished && followed.state !== "behind") forgetMove(unfinished, stillUnfinished(unfinished, upstream.branch))
