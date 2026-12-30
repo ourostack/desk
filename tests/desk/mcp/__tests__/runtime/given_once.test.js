@@ -135,11 +135,17 @@ if (process.env.CUT) process.kill(process.pid, "SIGKILL");
 `)
   // Like the boot, what the hook starts goes on after it, and must not keep the older copy waiting.
   fs.writeFileSync(path.join(newer, "hooks", "hook.cjs"), `require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 45000)"], { detached: true, stdio: "ignore" }).unref();
+if (process.env.CUT_FIRST) {
+  const older = process.ppid;
+  process.kill(older, "SIGKILL");
+  for (const end = Date.now() + 20000; Date.now() < end;) try { process.kill(older, 0); } catch { break; }
+}
 process.stdout.write(require("../mcp/src/runtime/given-once.cjs").claimTelling(${JSON.stringify(file)}, { hold: true }) ? "told" : "nothing");
 `)
   const { DESK_HOOK_DELEGATED: _delegated, DESK_HOOKS_CURRENT: _current, ...env } = { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: path.join(home, ".cache") }
   const run = (extra = {}) => spawnSync(process.execPath, [path.join(loaded, "hooks", "hook.cjs")], { env: { ...env, ...extra }, encoding: "utf8", timeout: 40_000 })
   assert.equal(run({ CUT: "1" }).stdout, "told")
-  assert.equal(run().stdout, "told", "the host never read the first answer")
+  assert.equal(run({ CUT_FIRST: "1" }).stdout, "told", "the host never read the first answer")
+  assert.equal(run().stdout, "told", "nor the second, whose older copy was stopped before the newer hook told anything")
   assert.equal(run().stdout, "nothing")
 })

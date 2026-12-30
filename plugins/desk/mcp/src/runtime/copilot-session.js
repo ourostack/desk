@@ -13,7 +13,7 @@ import { promises as fsPromises } from "node:fs"
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
-import givenOnce from "./given-once.cjs"
+import { claimTelling } from "./given-once.cjs"
 import { resolveDeskStateDir } from "./last-start.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
 import { renameWithRetry } from "../util/rename-retry.js"
@@ -152,7 +152,7 @@ export function markBootDirected({ sessionId, what = "boot", hold = false, env =
   if (!hasText(sessionId)) return false
   try {
     assertNotRealStateUnderTest(stateDir)
-    return givenOnce.claimTelling(copilotBootClaimFile(stateDir, sessionId, what), { hold })
+    return claimTelling(copilotBootClaimFile(stateDir, sessionId, what), { hold })
   } catch {
     return false
   }

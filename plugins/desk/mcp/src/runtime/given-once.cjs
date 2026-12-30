@@ -4,7 +4,8 @@
 // Copilot reads a hook's answer only once the hook has ended, and throws it away when it stops the hook at its limit. So a hook holds
 // its claims: each names the hook's process until the hook has ended well, and is empty from then on. A claim whose hook is gone was
 // never read, so the next one to ask takes it over with a claim of its own, `<file>.<the holder that is gone>`. No claim is ever
-// rewritten to change hands, so a process stopped at any step, or a full disk, leaves the last whole claim in force.
+// rewritten to change hands, so a process stopped at any step, or a full disk, leaves the last whole claim in force. The one exception is
+// a disk without hard links, where a process stopped while it creates a claim can leave an empty one.
 // An empty file, which is all older releases leave, always counts as told.
 // Hooks and the server share this. It is under mcp/src because the server runs from a copy of that folder without the hooks.
 const fs = require("node:fs");
@@ -19,8 +20,10 @@ const mine = new Map();
 let settles = false;
 
 // A hook that runs in place of an older copy's ends before that copy does, and the host reads the answer only when the copy ends too.
-// The copy says it can hold the claims by giving its process id here (hooks/lib/current-release.cjs).
-const olderCopy = Number(process.env.DESK_HOOK_HOLDER) === process.ppid ? process.ppid : null;
+// The copy says it can hold the claims by giving its process id here (hooks/lib/current-release.cjs). A copy that has been stopped by now
+// still holds them, so they are offered again. Nothing this process starts is that copy's hook.
+const olderCopy = Number(process.env.DESK_HOOK_HOLDER) || null;
+delete process.env.DESK_HOOK_HOLDER;
 
 /** What one file holds: null when there is none, "" once told, otherwise the hook that holds it. One that can't be read counts as told. */
 function read(file) {
@@ -50,7 +53,7 @@ function left(holder) {
   return held !== null && (Math.abs(Date.now() - Number(held[2])) > HELD_MS || !running(Number(held[1])));
 }
 
-// The file appears whole or not at all, and only for one of several that create it.
+// The file appears whole or not at all where the disk has hard links, and only for one of several that create it.
 function create(file, content) {
   const draft = `${file}.${process.pid}.new`;
   try {
@@ -65,7 +68,7 @@ function create(file, content) {
   }
 }
 
-// For a disk that has no hard links.
+// For a disk that has no hard links. A process stopped inside this write can leave an empty file, which counts as told.
 function createWithoutLinks(file, content) {
   try { fs.writeFileSync(file, content, { flag: "wx", mode: 0o600 }); return true; } catch (error) {
     if (error.code !== "EEXIST") try { fs.unlinkSync(file); } catch { /* It was never made. */ }

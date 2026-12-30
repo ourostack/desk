@@ -21,7 +21,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
-import givenOnce from "./given-once.cjs"
+import { claimTelling, isTold } from "./given-once.cjs"
 import { resolveDeskStateDir } from "./last-start.js"
 import { sessionHost } from "./other-sessions.js"
 import { publicationArgs } from "./publication-mode.js"
@@ -213,12 +213,12 @@ export async function awaitBoot({ paths, waitMs = 0, now = Date.now, pause = sle
 
 /** True for one caller per session: the one that may hand the boot to the agent. With `hold`, only until that process ends without having answered. */
 export function claimDelivery(paths, { hold = false } = {}) {
-  return paths !== null && paths !== undefined && givenOnce.claimTelling(paths.delivered, { hold })
+  return paths !== null && paths !== undefined && claimTelling(paths.delivered, { hold })
 }
 
 /** Whether the text was already handed over (without claiming it). */
 export function wasDelivered(paths) {
-  return paths !== null && paths !== undefined && givenOnce.isTold(paths.delivered)
+  return paths !== null && paths !== undefined && isTold(paths.delivered)
 }
 
 /**
