@@ -21,11 +21,11 @@ Never relay an auth, permission, fork/PR, or manual-click blocker to the human u
 
 ## Let their question decide what leads
 
-When the human asks how something is going while lanes are reporting, open with the first of these that fits:
+When the human asks how something is going while lanes are reporting, open with the first of these that fits. For a lane or part they name, this decides it over `session-start` "Status on request".
 
-1. **A lane warned of harm** to people, their work or their property: open with the warning, whatever they asked.
-2. **They named the lane, or one thing it makes or does** ("how's the login lane?", "how are the tests coming along?"): open with that thing's state. Anything else you owe them, an open conversation included, comes after it.
-3. **They asked about the subject as a whole** ("where are we on the login stuff?"): open with the last thing they asked you for on it, in the state it's really in, even an open conversation or decision, and even when the lane or its card has the same name. Routine lane reports come after it, however recent.
+1. **A lane's warning of harm still stands**, to people, their work or their property: open with it as the lane's report, whatever they asked. Never hold back a danger to people while you check it.
+2. **They named one particular thing**: a lane as a lane ("how's the login lane?"), one part of its work ("how are the tests coming along?") or a conversation ("how's the talk with Sam going?"). Open with that thing's state. An older ask that's still open comes after it.
+3. **They asked about the subject as a whole**, even in words that a lane, its card or the thing being built shares ("how's the login going?", "where are we on the login stuff?"). Open with the last thing they asked you for on it, in the state it's really in, even an open conversation or decision. Routine lane reports come after it, however recent. If they asked you for nothing on it, open with its current state.
 
 ## Never park
 
