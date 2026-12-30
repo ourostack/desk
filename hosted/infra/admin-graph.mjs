@@ -115,7 +115,7 @@ export function createAdminGraph({ tenantId, appId, secret, fetch: fetchRequest,
     const claims = claimsOf(candidate);
     if (claims.tid !== tenantId) throw new GraphError(`The ${ADMIN_APP_NAME} token is for tenant ${claims.tid ?? "(none)"}, not ${tenantId}; nothing was called.`, { code: "wrong-tenant" });
     const missing = ADMIN_ROLES.filter((role) => !(claims.roles ?? []).includes(role));
-    if (missing.length) throw new GraphError(`The ${ADMIN_APP_NAME} app's token lacks ${missing.join(", ")}; grant them (provision-identity.mjs does) and run this again.`, { code: "missing-roles" });
+    if (missing.length) throw new GraphError(`The ${ADMIN_APP_NAME} app's token lacks ${missing.join(", ")}; ${freshAny() ? "the new grants may still be taking effect; wait a few minutes" : "grant them (provision-identity.mjs does)"} and run this again.`, { code: "missing-roles" });
     cached = candidate;
     return cached;
   }

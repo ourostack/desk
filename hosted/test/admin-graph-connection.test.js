@@ -79,7 +79,7 @@ test("a missing role in an issued token does not repeat the token POST", async (
     const claims = Buffer.from(JSON.stringify({ tid: tenantId, roles: [] })).toString("base64url");
     return new Response(JSON.stringify({ access_token: `h.${claims}.t` }));
   } });
-  await assert.rejects(graph.token(), (error) => error.code === "missing-roles");
+  await assert.rejects(graph.token(), (error) => error.code === "missing-roles" && /wait a few minutes/.test(error.message));
   assert.equal(attempts, 1);
 });
 
