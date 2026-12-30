@@ -123,10 +123,11 @@ function judge(ending, evidence, now, structured = false) {
   }
   if (ending.kind === "waiting") {
     for (const key of ["on", "expires", "blocks"]) if (!f[key]) return { ok: false, why: `\`waiting\` needs \`${key}:\`` };
-    const { at, why } = readWaitTime(f.expires, now);
+    const registered = (f.wake?.length ?? 0) >= 4 && wakes.includes(f.wake.toLowerCase());
+    const { at, why } = readWaitTime(f.expires, now, { loose: registered });
     if (why) return { ok: false, why: `\`expires:\` ${why}` };
     if (!f.wake) return { ok: false, why: "`waiting` needs `wake:`" };
-    if (f.wake.length < 4 || !wakes.includes(f.wake.toLowerCase())) return { ok: false, why: `no schedule, automation or watch this session registered carries \`wake: ${f.wake}\`; register one, then cite its id` };
+    if (!registered) return { ok: false, why: `no schedule, automation or watch this session registered carries \`wake: ${f.wake}\`; register one, then cite its id` };
     let condition = { kind: "unverified", verified: false, reason: "no_condition_identity" };
     if (hasOwn(f, "condition")) {
       const parsed = parseConditionUrl(f.condition);
@@ -199,7 +200,7 @@ function deskResult(raw) {
 
 function state(sessionId) {
   return { retained: 0, calls: new Map(), target: null, status: null, session: sessionId, produced: [], observedConditions: [], wake: createWakeTracker(sessionId), unsupported: new Set(), unrecognized: false, unrecognizedCondition: false,
-    human: null, turn: 0, focusSeq: 0, appliedFocusSeq: 0, declarations: [], answered: false, interrupted: false, final: null, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
+    human: null, turn: 0, focusSeq: 0, appliedFocusSeq: 0, declarations: [], answered: false, interrupted: false, toolCut: false, background: false, final: null, pausedCard: null, priorBlockedClosure: null, turnPause: false, turnResume: false, envelope: false };
 }
 
 // Charge the projected text plus a fixed cost per entry, so neither huge values nor
@@ -227,7 +228,12 @@ function focusResultMatches(call, resultCard, target) {
   return resultCard === target || call.resultCards?.includes(resultCard) || Boolean(call.target) && resultCard === null;
 }
 
+function reopened(s, card) {
+  for (const d of s.declarations) if (d.card === card) d.closedAt = null;
+}
+
 function applyFocus(s, call, target, status) {
+  if (status && !CLOSED.has(status)) reopened(s, target);
   // A closure covers the card it was declared on only until the session moves to another, whichever result lands first.
   for (const d of s.declarations) if (d.source === "closure" && d.turn === s.turn && d.seq < call.focusSeq && d.card !== target) d.left = true;
   if (call.focusSeq < s.appliedFocusSeq) return;
@@ -275,6 +281,8 @@ function standing(s) {
     const sameTurn = now?.turn === d.turn;
     // A refused closure leaves a wait the same turn recorded. After anything else the agent may have tried to wait, so nobody knows.
     if (d.source === "closure" && d.state === "refused" && sameTurn && now.state === "accepted" && now.ending?.kind === "waiting") continue;
+    // Ending one card's work in prose doesn't settle an attempt to wait that was made on another.
+    if (d.source === "reply" && sameTurn && now.state !== "accepted" && now.card !== d.card && d.ending.kind !== "waiting") continue;
     // Prose never beats the closure of its own card, and only a wait in it is newer than what the turn's other calls settled.
     if (d.source === "reply" && sameTurn && now.source !== "reply"
       && (closureOf(s, d.turn, d.card) || now.state === "accepted" && d.ending.kind !== "waiting")) continue;
@@ -302,9 +310,19 @@ function finishTurn(s) {
   keepDeclarations(s, d => d === now || d.source === "closure" && d.turn === s.turn);
 }
 
+// A turn that gave its final reply was over before the interruption, so what it declared stands.
 function interrupt(s) {
+  finishTurn(s);
   s.interrupted = true;
+  s.toolCut = false;
   keepDeclarations(s, d => d.finished);
+}
+
+// Whoever sent it, a message after an interruption starts a turn that can finish. Claude Code also adds its own (`meta`) in the middle of one.
+function startTurn(s, meta = false) {
+  finishTurn(s);
+  if (s.toolCut && !meta) interrupt(s);
+  s.interrupted = false;
 }
 
 function captureBlockedPause(s) {
@@ -319,7 +337,6 @@ function onHumanTurn(s, content, human) {
   captureBlockedPause(s);
   s.turn++;
   s.human = human;
-  s.interrupted = false;
   s.final = null;
   const intent = classifyPauseIntent(content);
   s.turnPause = intent === "pause";
@@ -335,7 +352,6 @@ function onAutomatedTurn(s, human) {
   s.turnResume = false;
   if (text(human)) {
     s.human = human;
-    s.interrupted = false;
     s.final = null;
   }
 }
@@ -373,7 +389,7 @@ function commitSha(words, raw) {
 
 function migrateCard(s, fromCard, toCard) {
   reserve(s, toCard.length);
-  s.target = toCard;
+  if (s.target === fromCard) s.target = toCard;
   if (s.pausedCard === fromCard) s.pausedCard = toCard;
   if (s.priorBlockedClosure?.card === fromCard) s.priorBlockedClosure.card = toCard;
   for (const d of s.declarations) if (d.card === fromCard) d.card = toCard;
@@ -389,6 +405,12 @@ function migrateCard(s, fromCard, toCard) {
   for (const item of s.produced) if (item.card === fromCard) item.card = toCard;
   for (const item of s.observedConditions) if (item.card === fromCard) item.card = toCard;
   renameWakeCard(s.wake, fromCard, toCard);
+}
+
+function migrateTrack(s, { from, to }) {
+  const cards = [s.target, s.pausedCard, s.priorBlockedClosure?.card, ...s.declarations.map(d => d.card), ...s.produced.map(x => x.card), ...s.observedConditions.map(x => x.card),
+    ...s.wake.owners.values(), ...[...s.calls.values()].flatMap(({ call }) => [call.card, call.target])];
+  for (const card of new Set(cards)) if (card?.startsWith(`${from}/`)) migrateCard(s, card, `${to}/${card.slice(from.length + 1)}`);
 }
 
 function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
@@ -467,24 +489,24 @@ function toolDone(s, call, failed, content, eventTime, copilotSuccess = false) {
         pending.call.moveTo = destination;
       }
     }
-    if (call.renameTrack && s.target && s.target.startsWith(`${call.renameTrack.from}/`)) {
-      migrateCard(s, s.target, `${call.renameTrack.to}/${s.target.slice(call.renameTrack.from.length + 1)}`);
-    }
+    if (call.renameTrack) migrateTrack(s, call.renameTrack);
     return;
   }
   if (!call.target) return;
   const closes = value !== null && !value.error && (call.kind === "task_archive" || call.kind === "task_signoff" && value.signoff?.state !== "refused"
     || call.kind === "task_update" && !call.merge && CLOSED.has(call.status) && call.status !== "drafting");
-  if (closes) for (const d of s.declarations) if (d.card === call.target && d.seq <= call.focusSeq) d.closedTurn = s.turn;
+  if (closes) { for (const d of s.declarations) if (d.card === call.target && d.seq <= call.focusSeq) d.closedAt = eventTime; }
+  else if (value !== null && !value.error && call.kind === "task_update" && !call.merge && call.status) reopened(s, call.target);
   if (call.kind === "task_create" && call.focus && value?.status === "created") {
     applyFocus(s, call, call.target, call.status ?? "drafting");
     return;
   }
-  if (call.target !== s.target) return;
+  const focused = call.target === s.target;
+  if (call.kind === "task_update" && call.moveTo) migrateCard(s, call.target, call.moveTo);
+  if (!focused) return;
   if (call.kind === "task_archive") { s.status = "archived"; return; }
   if (call.kind === "task_signoff") { s.status = value?.signoff?.state === "refused" ? "processing" : "done"; clearPause(s); return; }
   if (call.kind === "task_update") {
-    if (call.moveTo) migrateCard(s, call.target, call.moveTo);
     // After a merge the focus is on the keeper, and the call's status was for the card merged into it.
     if (call.merge) return;
     if (call.status) {
@@ -511,11 +533,13 @@ function callOf(name, args) {
 function started(s, id, call, at) {
   takeCall(s, id);
   if (!call) return;
+  // Work after a reply means that reply wasn't the turn's last.
+  s.answered = false;
   const seq = call.name === "save_session_automation" || call.name === "get_session_automation" ? nextWakeSeq(s.wake) : 0;
   if (call.kind === "task_focus" || call.kind === "task_create" && call.focus) s.focusSeq++;
   const declaration = call.declaresEnding || call.kind === "task_focus" && call.clear
     ? declare(s, { source: call.clear ? "clear" : "closure", seq: s.focusSeq, card: call.target ?? s.target, at }) : null;
-  if (declaration) { s.final = null; s.answered = false; }
+  if (declaration) s.final = null;
   const pending = { ...call, card: s.target, ...(call.kind === "task_focus" && !call.clear ? { resultCards: [call.target ?? s.target] } : {}), seq, focusSeq: s.focusSeq };
   const cost = reserve(s, JSON.stringify([id, pending]).length);
   s.calls.set(id, { call: { ...pending, declaration }, cost });
@@ -534,7 +558,7 @@ function copilot(s, e, payload, eventTime) {
   if (e.agentId || d.agentId || d.parentToolCallId) return;
   if (e.type === "session.start" || e.type === "session.resume") s.envelope = matchesCopilotSession(e, s.envelope, payload.sessionId, payload.cwd);
   if (e.type === "user.message") {
-    finishTurn(s);
+    startTurn(s);
     const handoff = (text(d.source) && /^agent-/iu.test(d.source)) || isScheduledWake(d);
     if (!handoff && text(d.content) && d.content.includes(TAG)) {
       // A correction an older release sent as a prompt is not a person's turn.
@@ -546,6 +570,8 @@ function copilot(s, e, payload, eventTime) {
     } else if (!d.source && text(d.content) && text(d.interactionId)) {
       onHumanTurn(s, d.content, d.interactionId);
     }
+    // Copilot can answer such a message under an interaction id the message didn't carry.
+    s.background = !text(d.interactionId) || d.interactionId !== s.human;
   }
   if (e.type === "abort" || e.type === "session.error" || e.type === "session.shutdown" && !text(s.final) && !s.answered) interrupt(s);
   if (e.type === "tool.execution_start") started(s, d.toolCallId, callOf(d.toolName, d.arguments), eventTime);
@@ -553,11 +579,11 @@ function copilot(s, e, payload, eventTime) {
     toolDone(s, takeCall(s, d.toolCallId), d.success === false || d.result?.isError === true, d.result?.content, eventTime, d.success === true);
   }
   if (e.type === "assistant.message" && !d.toolRequests?.length && text(d.content) && d.content.trim()) {
-    if (d.interactionId === s.human) finalReply(s, d.content, eventTime);
+    if (d.interactionId === s.human || s.background && (s.final === null || endingOf(d.content))) finalReply(s, d.content, eventTime);
     else s.answered = true;
   }
   // task_complete ends the interaction without a final assistant.message.
-  if (e.type === "session.task_complete" && d.success === true && s.human && (d.interactionId === undefined || d.interactionId === s.human)) {
+  if (e.type === "session.task_complete" && d.success === true && s.human && (d.interactionId === undefined || d.interactionId === s.human || s.background)) {
     finalReply(s, text(d.summary) ? d.summary : "", eventTime);
   }
 }
@@ -570,18 +596,21 @@ function claude(s, e, payload, eventTime) {
   const content = text(blocks) ? blocks : Array.isArray(blocks) ? blocks.filter(x => x?.type === "text" && text(x.text)).map(x => x.text).join("\n") : "";
   if (e.type === "user") {
     const stopped = content.startsWith("[Request interrupted by user");
-    if (!stopped && (text(blocks) || Array.isArray(blocks) && blocks.some(x => x?.type !== "tool_result"))) finishTurn(s);
+    if (!stopped && (text(blocks) || Array.isArray(blocks) && blocks.some(x => x?.type !== "tool_result"))) startTurn(s, e.isMeta === true);
     if (!e.isMeta && !e.isCompactSummary && !["system", "sdk"].includes(e.promptSource) && e.origin?.kind === "human"
       && (text(blocks) || Array.isArray(blocks) && blocks.some(x => ["text", "image"].includes(x?.type)))) {
       onHumanTurn(s, content, "human");
     }
     if (stopped) interrupt(s);
   }
-  if (e.toolUseResult?.interrupted || e.message?.stop_reason === "refusal") interrupt(s);
+  // A command can be cut off while its turn goes on, so only the next message, without a reply first, shows that the turn ended there.
+  if (e.toolUseResult?.interrupted) s.toolCut = true;
+  if (e.message?.stop_reason === "refusal") interrupt(s);
   if (e.type === "assistant" && Array.isArray(blocks)) {
     for (const b of blocks) if (b.type === "tool_use") started(s, b.id, callOf(b.name, b.input), eventTime);
     if (["end_turn", "stop_sequence"].includes(e.message?.stop_reason)) {
       const replyText = blocks.filter(x => x?.type === "text" && text(x.text)).map(x => x.text).join("\n");
+      s.toolCut = false;
       if (replyText.trim()) finalReply(s, replyText, eventTime);
     }
   }
@@ -799,16 +828,16 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
   if (entry.session_wait.state === "clear" && declaration?.ending && !judge(declaration.ending, evidenceFor(declaration.card), at, true).ok) {
     entry.session_wait = { version: 1, state: "unknown", why: "unverified_turn_end" };
   }
-  // The person's next message is the first chance to tell the agent anything about the wait it left.
-  const waitNote = entry.session_wait.state === "waiting" && declaration.closedTurn === s.turn
-    ? `End the wait on ${entry.session_wait.on} with task_focus clear: true if it is over. Your last turn closed ${declaration.card}, but this session is still recorded as waiting, so cleanup keeps it. If you are still waiting, leave it. Answer the new message first, and keep this note out of your reply.`
-    : noOpenJob && declaration?.turn === s.turn && declaration.ending?.kind === "waiting" && entry.session_wait.state === "unknown"
-      ? `Record your wait again if it still holds. Desk could not record it: ${judge(declaration.ending, {}, declaration.at, true).why}. Call task_focus with a turn_end object. Answer the new message first, and keep this note out of your reply.`
-      : null;
-  const done = result => ({ ...result, ...(waitNote ? { note: result.note ? `${result.note} ${waitNote}` : waitNote } : {}) });
   // Session intent can belong to A while the current job is B; A's proof never closes B.
   const evidence = { ...evidenceFor(s.target), people: ending?.kind === "blocked" ? people() : [] };
   const verdict = judge(ending, evidence, at, true);
+  // The next prompt is the first chance to tell the agent anything about the wait it left, and a background turn can end before one comes.
+  const wait = entry.session_wait.state === "waiting" && declaration.closedAt
+    ? { key: `closed ${declaration.closedAt}`, text: `End the wait on ${entry.session_wait.on} with task_focus clear: true if it is over. You closed ${declaration.card}, but this session is still recorded as waiting, so cleanup keeps it. If you are still waiting, leave it. Answer the new message first, and keep this note out of your reply.` }
+    : (noOpenJob || verdict.ok) && declaration?.ending?.kind === "waiting" && entry.session_wait.state === "unknown"
+      ? { key: `unrecorded ${declaration.at}`, text: `Record your wait again if it still holds. Desk could not record it: ${judge(declaration.ending, {}, declaration.at, true).why}. Call task_focus with a turn_end object. Answer the new message first, and keep this note out of your reply.` }
+      : null;
+  const done = result => ({ ...result, wait });
   if (noOpenJob) {
     const res = record(env, entry);
     return res.ok ? done({ status: "no_open_job" }) : { ...failure(res.code), ...(s.target ? { card: s.target } : {}) };
