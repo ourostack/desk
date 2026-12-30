@@ -4,9 +4,11 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { appendFileSync, existsSync, mkdirSync, promises, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, promises, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { moveTask, moveTaskWith, renameTrack } from "../../../../../plugins/desk/mcp/src/tools/move.js"
+import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { readCleanupIndex } from "../../../../../plugins/desk/mcp/src/desk/cleanup-index.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
 const card = (title) => `---\nschema_version: 1\ntitle: ${title}\nstatus: doing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# ${title}\n`
@@ -280,6 +282,52 @@ test("a move Git won't put back after another commit keeps Desk's edits with it,
   assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /^track: to$/mu)
   assert.match(readFileSync(path.join(root, "to/track.md"), "utf8"), /DRAFT/u)
   assert.match(committed(root, "from/job/log.md"), /THEIRS/u)
+})
+
+for (const [name, { to, run }] of Object.entries(OPERATIONS)) test(`${name} that is refused leaves the task's cleanup reminder at its old place`, async () => {
+  const { root } = await desk()
+  writeFileSync(path.join(root, "from/job/task.md"), card("Job").replace("doing", "processing"))
+  git(root, ["commit", "-qam", "Processing"])
+  await task_update({ deskRoot: root, input: { track: "from", slug: "job", resource: { identity: "branch:o/widgets#feat/more" } }, schedulePush() {} })
+  assert.deepEqual(await readCleanupIndex(root), ["from/job"])
+  await assert.rejects(run(root, racing(checked, () => commitLine(root, "from/job/log.md"))), REFUSED)
+  assert.deepEqual(await readCleanupIndex(root), ["from/job"])
+  git(root, ["reset", "-q", "--hard"])
+  await run(root, spawnSync)
+  assert.deepEqual(await readCleanupIndex(root), [to])
+})
+
+// `job` and `keeper` are both links to `from/shared.md`.
+async function linkedDesk() {
+  const { root } = await desk()
+  git(root, ["config", "core.symlinks", "true"])
+  writeFileSync(path.join(root, "from/shared.md"), card("Shared"))
+  for (const slug of ["job", "keeper"]) {
+    rmSync(path.join(root, "from", slug, "task.md"))
+    symlinkSync("../shared.md", path.join(root, "from", slug, "task.md"))
+  }
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Link both cards"])
+  return root
+}
+
+test("a track rename of two cards linked to one file keeps the links, and a draft that lands in that file", async () => {
+  const root = await linkedDesk()
+  const spawnGit = racing(written, () => appendFileSync(path.join(root, "renamed/shared.md"), "\nDRAFT\n"))
+  const result = await OPERATIONS["a track rename"].run(root, spawnGit)
+  assert.equal(result.commit, undefined)
+  assert.match(readFileSync(path.join(root, "renamed/shared.md"), "utf8"), /^track: renamed$[\s\S]*DRAFT/mu)
+  for (const slug of ["job", "keeper"]) {
+    assert.equal(committed(root, `renamed/${slug}/task.md`), "../shared.md")
+    assert.equal(readlinkSync(path.join(root, `renamed/${slug}/task.md`)).replaceAll("\\", "/"), "../shared.md")
+  }
+})
+
+test("a track rename of two cards linked to one file puts that file back when it is refused", async () => {
+  const root = await linkedDesk()
+  await assert.rejects(OPERATIONS["a track rename"].run(root, racing(checked, () => commitLine(root, "from/job/log.md"))), REFUSED)
+  assert.equal(readFileSync(path.join(root, "from/shared.md"), "utf8"), card("Shared"))
+  assert.equal(existsSync(path.join(root, "renamed")), false)
 })
 
 async function worktreeDesk() {

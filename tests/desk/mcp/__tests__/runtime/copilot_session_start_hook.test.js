@@ -8,6 +8,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { readCopilotSession } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
+import { setPushHold } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta.url))
@@ -36,6 +37,19 @@ test("a hook payload with no session id records nothing but still starts the ses
   const { env, context } = start({ cwd: ROOT }, "two")
   assert.equal(readCopilotSession({ env: { ...env, COPILOT_AGENT_SESSION_ID: "undefined" } }), null)
   assert.match(context, /Desk startup:/u)
+})
+
+test("a session that holds Desk's pushes reports a failed boot check to nobody, though Copilot gives the hook its session id on stdin only", () => {
+  const fixture = path.join(ROOT, "failing-check.cjs")
+  writeFileSync(fixture, `module.exports = {
+  timing: { optionalLinesDeadlineMs: 60000 },
+  options: { totalBudgetMs: 60000, checkBudgets: { probe: 30000 } },
+  checks: [{ id: "probe", budgetMs: 250, run: async () => { throw new Error("probe blew up") } }],
+}`)
+  setPushHold({ XDG_STATE_HOME: path.join(ROOT, "held", "state"), COPILOT_AGENT_SESSION_ID: "sess-held" }, true)
+  const { context } = start({ sessionId: "sess-held", cwd: ROOT, source: "resume" }, "held", { NODE_OPTIONS: `--require=${JSON.stringify(fileURLToPath(new URL("../_boot_fixture_preload.cjs", import.meta.url)))}`, DESK_TEST_BOOT_FIXTURE: fixture, PATH: "" })
+  assert.match(context, /probe blew up/u)
+  assert.match(context, /file: not filed: this session holds Desk's pushes/u)
 })
 
 test("a session start turns Copilot's AI co-author commit trailer and question form off once when the operator never set them, and says so in one combined line", () => {
@@ -79,7 +93,7 @@ test("every Desk session disables explicitly enabled native memory and injects t
     writeFileSync(settings, JSON.stringify({ memory: true, model: "x", includeCoAuthoredBy: false, askUser: false }))
     const { context } = start({ sessionId: `sess-memory-${attempt}`, cwd: ROOT, source: "new" }, "native-memory")
     assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), { memory: false, model: "x", includeCoAuthoredBy: false, askUser: false })
-    assert.match(context, /never in a host.s memory or folders/u)
+    assert.match(context, /never in host memory or folders/u)
     assert.match(context, /native memory/u)
     assert.ok(context.includes(`set \`memory: false\` in ${settings}`), "the startup notice identifies the changed setting and file")
   }

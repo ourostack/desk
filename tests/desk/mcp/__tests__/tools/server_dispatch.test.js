@@ -9,6 +9,7 @@ import * as path from "node:path"
 import { callTool, checkFocusCard, createMcpServer, createMcpTransport, startServer, TOOL_IMPLS } from "../../../../../plugins/desk/mcp/src/server.js"
 import { TOOL_INPUT_SCHEMAS } from "../../../../../plugins/desk/mcp/src/tool-schemas.js"
 import { TOOL_NAMES } from "../../../../../plugins/desk/mcp/src/tool-names.js"
+import { FRONT_DOOR_TOOLS } from "../../../../../plugins/desk/mcp/src/runtime/front-door.js"
 import { folderHandle } from "../../../../../plugins/desk/mcp/src/desk/handles.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { cleanup, mkFeedbackFixture, useStateHome } from "../factory/_private_state_helpers.js"
@@ -60,6 +61,14 @@ async function liveHandlers({ deskRoot, person = null }) {
   assert.equal(handlers.length, 2)
   return { list: handlers[0], call: handlers[1] }
 }
+
+test("the direct server's tools/list carries the same hints as the front door", async () => {
+  const { list } = await liveHandlers({})
+  const { tools } = await list()
+  assert.deepEqual(tools.map(({ name, annotations }) => ({ name, annotations })),
+    FRONT_DOOR_TOOLS.map(({ name, annotations }) => ({ name, annotations })))
+  for (const tool of tools) assert.equal(typeof tool.annotations?.openWorldHint, "boolean", tool.name)
+})
 
 /** Content hash of every file under `dir`, so preserved bytes can be compared. */
 async function hashedTree(dir) {

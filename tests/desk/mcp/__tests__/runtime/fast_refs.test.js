@@ -14,6 +14,7 @@ import { remoteIdentityEnv } from "../../../../../plugins/desk/mcp/src/runtime/r
 import { fetchAhead, startBackgroundFetch, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { fastGitAnswer, hasGitDir, readUpstreamRefs, stripspace } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
 import { task_archive, task_create } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { commitPaths, stagePaths } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const made = []
@@ -181,6 +182,11 @@ test("a missing hook and an unset gpgSign are answered from files, any mention a
     const quietHook = ["hook", "run", "--ignore-missing", "commit-msg"]
     writeFileSync(path.join(git, "config"), "[core]\n\thooksPath = h\n")
     assert.equal(fastGitAnswer(root, quietHook), null)
+    for (const name of ["hooks", "hooks/pre-push"]) {
+      assert.equal(fastGitAnswer(root, ["rev-parse", "--git-path", name]), null, "only Git knows where core.hooksPath leads")
+      assert.equal(fastGitAnswer(root, ["rev-parse", "--path-format=absolute", "--git-path", name]), null)
+    }
+    assert.equal(fastGitAnswer(root, ["rev-parse", "--git-path", "HEAD"]).stdout, `${path.join(git, "HEAD")}\n`)
     writeFileSync(path.join(git, "config"), "[commit]\n\tgpgSign = true\n")
     assert.equal(fastGitAnswer(root, gpg), null)
     writeFileSync(path.join(git, "config"), "")
@@ -223,6 +229,93 @@ test("a missing hook and an unset gpgSign are answered from files, any mention a
     process.env.GIT_CONFIG_GLOBAL = path.join(home, "global")
     delete process.env.HOME
     fastGitAnswer(root, gpg)
+  })
+})
+
+test("Git-configured hooks are left to Git while absent hooks stay fast", async () => {
+  await quiet((home) => {
+    const { root, git } = checkout()
+    const names = ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"]
+    for (const name of names) {
+      const args = ["hook", "run", "--ignore-missing", name]
+      writeFileSync(path.join(git, "config"), "")
+      assert.equal(fastGitAnswer(root, args).skipped, true)
+      writeFileSync(path.join(git, "config"), `[hook "mine"]\n\tevent = ${name}\n\tcommand = refuse\n`)
+      assert.equal(fastGitAnswer(root, args), null, `${name} configured in the repository`)
+    }
+
+    writeFileSync(path.join(git, "config"), "")
+    put(path.join(home, ".gitconfig"), '[hook "mine"]\n\tevent = post-commit\n\tcommand = refuse\n')
+    assert.equal(fastGitAnswer(root, ["hook", "run", "--ignore-missing", "post-commit"]), null)
+    writeFileSync(path.join(home, ".gitconfig"), "")
+    const env = { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "hook.mine.event", GIT_CONFIG_VALUE_0: "pre-commit" }
+    assert.equal(fastGitAnswer(root, ["hook", "run", "--ignore-missing", "pre-commit"], undefined, env), null)
+  })
+})
+
+test("whole saves respect configured Git hooks", async (t) => {
+  await quiet(async (home) => {
+    const git = (root, ...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" })
+    const run = (root, ...args) => {
+      const result = git(root, ...args)
+      assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`)
+      return result.stdout.trim()
+    }
+    const repo = () => {
+      const root = mkTempRoot("configured-hook-save-")
+      run(root, "init", "-q", "-b", "main")
+      run(root, "config", "user.name", "Test")
+      run(root, "config", "user.email", "test@example.com")
+      put(path.join(root, "card.txt"), "before\n")
+      run(root, "add", "card.txt")
+      run(root, "commit", "-q", "-m", "seed")
+      return root
+    }
+    const save = (root) => {
+      put(path.join(root, "card.txt"), "after\n")
+      assert.equal(stagePaths(root, ["card.txt"], spawnSync).ok, true)
+      return commitPaths(root, ["card.txt"], "save", spawnSync)
+    }
+    const root = repo()
+    const names = ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"]
+    for (const name of names) assert.equal(fastGitAnswer(root, ["hook", "run", "--ignore-missing", name]).skipped, true)
+    assert.equal(save(root).ok, true)
+
+    const probe = git(root, "-c", "hook.probe.event=pre-commit", "-c", "hook.probe.command=exit 37", "hook", "run", "--ignore-missing", "pre-commit")
+    if (probe.status === 0) {
+      t.skip("installed Git does not support configured hooks")
+      return
+    }
+    assert.equal(probe.status, 37, probe.stderr)
+
+    for (const scope of ["local", "global"]) {
+      const target = repo()
+      if (scope === "global") process.env.GIT_CONFIG_GLOBAL = path.join(home, ".gitconfig")
+      run(target, "config", `--${scope}`, "hook.refuse.event", "pre-commit")
+      run(target, "config", `--${scope}`, "hook.refuse.command", "echo refused >&2; exit 1")
+      const before = run(target, "rev-parse", "HEAD")
+      const result = save(target)
+      assert.equal(result.ok, false, scope)
+      assert.match(result.stderr, /refused/u)
+      assert.equal(run(target, "rev-parse", "HEAD"), before, scope)
+      assert.notEqual(git(target, "commit", "-m", "direct").status, 0)
+      assert.equal(run(target, "rev-parse", "HEAD"), before, scope)
+      if (scope === "global") {
+        run(target, "config", "--global", "--remove-section", "hook.refuse")
+      }
+    }
+
+    const target = repo()
+    for (const [i, name] of names.entries()) {
+      run(target, "config", `hook.event${i}.event`, name)
+      run(target, "config", `hook.event${i}.command`, `echo ${name} >> .git/hook-events; :`)
+    }
+    assert.equal(save(target).ok, true)
+    const events = path.join(target, ".git", "hook-events")
+    const deadline = Date.now() + 5000
+    while ((!readFileSync(events, "utf8").includes("post-commit")) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.deepEqual(readFileSync(events, "utf8").trim().split(/\r?\n/u), names)
   })
 })
 

@@ -10,6 +10,7 @@ import { resolveAdmissionInputs } from "../../../../../plugins/desk/mcp/src/runt
 import { createDeskSession, createFocusHolder, requirementMet, toolRequirement, watchGitHead } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import { runGit } from "../../../../../plugins/desk/mcp/src/runtime/state-branch.js"
 import { lastStartRootKey } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
+import { pushesHeld } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { isolatedEnv } from "../launch/_mcp_handshake.js"
 import { makeGitDesk, git as fixtureGit, writeActivation, writeFile } from "./_admission_fixtures.js"
@@ -3621,4 +3622,82 @@ test("a task_focus declared before authority settles keeps its focus once the sa
   allowAuth = true
   await second.session.admission.refresh()
   assert.deepEqual(second.session.focusSnapshot(), { declared: false, unknownPrior: true }, "never relabels a pre-authority focus when admitted person differs")
+})
+
+test("desk_doctor holds a session's pushes while Desk is still starting, desk_status says so, and ending the hold pushes what waited", async (t) => {
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("desk-hold-"), COPILOT_AGENT_SESSION_ID: "held" }
+  const pushed = []
+  const { session, root } = await makeSession(t, { env, schedulePush: (options) => { pushed.push(options.root); return "pending" } })
+  const call = async (name, input) => JSON.parse((await session.callTool({ name, input })).content[0].text)
+  assert.equal((await call("desk_doctor", { hold_pushes: true })).pushes, "held")
+  await session.start()
+  assert.match((await call("desk_status", {})).pushes, /This session holds Desk's pushes/u)
+  assert.deepEqual(pushed, [])
+  assert.match((await call("desk_doctor", { hold_pushes: false })).note, /started pushing/u)
+  assert.deepEqual(pushed, [root])
+  assert.equal((await call("desk_status", {})).pushes, undefined)
+})
+
+test("a hold that ends on a feature branch says how to find the saves Desk won't push", async (t) => {
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("desk-hold-branch-"), COPILOT_AGENT_SESSION_ID: "held" }
+  const { session } = await makeSession(t, { env, schedulePush: () => "skipped" })
+  await session.start()
+  const call = async (hold) => JSON.parse((await session.callTool({ name: "desk_doctor", input: { hold_pushes: hold } })).content[0].text)
+  await call(true)
+  // The branch may have no upstream, so the command names none.
+  assert.match((await call(false)).note, /Desk won't push commits made there.*`git log HEAD --not --remotes`/u)
+})
+
+test("a hold in a session started without pushing is kept too, for the hooks and the filer that can't see the launcher's choice", async (t) => {
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("desk-hold-launched-"), COPILOT_AGENT_SESSION_ID: "launched", DESK_PUBLICATION: "deferred" }
+  const { session } = await makeSession(t, { env })
+  const hold = async (from) => JSON.parse((await from.callTool({ name: "desk_doctor", input: { hold_pushes: true } })).content[0].text).note
+  assert.match(await hold(session), /Desk files no problem reports either/u)
+  const { DESK_PUBLICATION: _, ...hookEnv } = env
+  assert.equal(pushesHeld(hookEnv), true)
+  // With no session to keep it under, the reply says what the launcher's choice doesn't cover.
+  const unkeyed = await makeSession(t, { env: { ...env, COPILOT_AGENT_SESSION_ID: "", CLAUDE_PROJECT_DIR: "" } })
+  assert.match(await hold(unkeyed.session), /can still file a problem report/u)
+})
+
+test("in a linked worktree a hold says writes are refused meanwhile, and ending it says Desk won't push what was committed there", async (t) => {
+  const base = await mkTempRoot("desk-hold-worktree-")
+  const primary = path.join(base, "primary"), linked = path.join(base, "linked")
+  mkdirSync(primary)
+  fixtureGit(primary, "init")
+  fixtureGit(primary, "commit", "--allow-empty", "-m", "first")
+  fixtureGit(primary, "worktree", "add", linked)
+  const env = { ...process.env, XDG_STATE_HOME: path.join(base, "holds"), COPILOT_AGENT_SESSION_ID: "", CLAUDE_PROJECT_DIR: linked }
+  const { session } = await makeSession(t, { env, resolveInputs: async () => {
+    const found = inputs({ root: linked })
+    return { ...found, root: { ...found.root, worktree: { primary } } }
+  } })
+  await session.start()
+  const call = async (name, input) => JSON.parse((await session.callTool({ name, input })).content[0].text)
+  assert.match((await call("desk_doctor", { hold_pushes: true })).note, /^Claude sessions in this folder hold Desk's pushes: Desk refuses writes in this linked worktree/u)
+  assert.match((await call("desk_status", {})).pushes, /Desk refuses writes in this linked worktree meanwhile/u)
+  assert.match((await call("desk_doctor", { hold_pushes: false })).note, /Desk won't push commits made there/u)
+})
+
+test("ending a hold claims no push when nothing was held, or when Desk has no folder to push yet", async (t) => {
+  const env = { ...process.env, XDG_STATE_HOME: await mkTempRoot("desk-hold-early-"), COPILOT_AGENT_SESSION_ID: "early" }
+  const { session } = await makeSession(t, { env, schedulePush: () => assert.fail("started a push") })
+  const call = async (hold) => JSON.parse((await session.callTool({ name: "desk_doctor", input: { hold_pushes: hold } })).content[0].text)
+  assert.match((await call(false)).note, /Nothing was held/u)
+  await call(true)
+  assert.match((await call(false)).note, /Desk started no push/u)
+})
+
+test("desk_doctor refuses a hold it can't keep and an end to the launcher's deferral", async (t) => {
+  const XDG_STATE_HOME = await mkTempRoot("desk-hold-refused-")
+  for (const [extra, hold, code] of [
+    [{ COPILOT_AGENT_SESSION_ID: "", CLAUDE_PROJECT_DIR: "" }, true, "no_session_to_hold"],
+    [{ COPILOT_AGENT_SESSION_ID: "launched", DESK_PUBLICATION: "deferred" }, false, "launcher_deferred"],
+    [{ COPILOT_AGENT_SESSION_ID: "hosted", DESK_HOSTED: "1" }, true, "hosted_pushes"],
+  ]) {
+    const { session } = await makeSession(t, { env: { ...process.env, XDG_STATE_HOME, ...extra } })
+    const reply = await session.callTool({ name: "desk_doctor", input: { hold_pushes: hold } })
+    assert.equal(reply.isError, true)
+    assert.equal(JSON.parse(reply.content[0].text).code, code)
+  }
 })

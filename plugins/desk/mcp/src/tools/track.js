@@ -15,7 +15,7 @@ import {
 import { deskRelativePath, resolveWriteTarget } from "../util/paths.js"
 import { objectInput } from "../util/object-input.js"
 import { isGitRepository, hasUnstagedWork, stagePaths, commitPaths } from "../util/git-stage.js"
-import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
+import { commitFailure, withNext } from "../util/route-around.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { asPublished, beforeWrite } from "../util/newer-text.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
@@ -24,6 +24,7 @@ import {
   operatorNames,
 } from "../desk/naming.js"
 import { takeName, takeScope } from "./taken-names.js"
+import { chatPlace, savePlace } from "../desk/record-place.js"
 
 // Optional fields a caller may supply at create time.
 const OPTIONAL_TRACK_FIELDS = [
@@ -65,13 +66,12 @@ function stagingAllowed(filePath, spawnGit) {
 // function's return value, which a caller attaches to its result under
 // `commit` only on failure, so a normal, silent success stays byte-identical
 // to today's response shape.
-function stageAndCommitTrackCard(filePath, message, spawnGit, deskRoot) {
+function stageAndCommitTrackCard(filePath, message, spawnGit, deskRoot, companions = []) {
   const dir = path.dirname(filePath)
-  const basename = path.basename(filePath)
-  const staged = stagePaths(dir, [basename], spawnGit)
-  if (!staged.ok) return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: [basename], message, readback: "absent", deskRoot, reason: staged.stderr }) }
-  const committed = commitPaths(dir, [basename], message, spawnGit)
-  return committed.ok ? { merge_note: committed.merge_note } : commitFailure({ root: dir, paths: [basename], message, committed, deskRoot })
+  const paths = [path.basename(filePath), ...companions]
+  const staged = stagePaths(dir, paths, spawnGit)
+  const committed = staged.ok ? commitPaths(dir, paths, message, spawnGit) : { ...staged, readback: "absent" }
+  return committed.ok ? { merge_note: committed.merge_note } : commitFailure({ root: dir, paths, message, committed, deskRoot })
 }
 
 /**
@@ -98,7 +98,7 @@ function stageAndCommitTrackCard(filePath, message, spawnGit, deskRoot) {
  *
  * Returns: { status: "created", path, name_note?, scope_note? }
  */
-export async function track_create({ deskRoot, input, person = null, search, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function track_create({ deskRoot, input, person = null, search, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const values = input ?? {}
   const { slug, title } = values
   if (!Object.hasOwn(values, "slug")) {
@@ -141,11 +141,13 @@ export async function track_create({ deskRoot, input, person = null, search, spa
     if (values[k] !== undefined) data[k] = values[k]
   }
 
+  const place = await chatPlace(env, deskRoot)
   beforeWrite(filePath, { spawnGit })
   await writeMarkdown(filePath, data, values.body ?? "")
+  const companions = savePlace(place, filePath, "track", { lane: worktreePublication() })
   let commit
   if (isGitRepository(path.dirname(filePath), spawnGit)) {
-    const saved = stageAndCommitTrackCard(filePath, `track_create: ${slug}`, spawnGit, deskRoot)
+    const saved = stageAndCommitTrackCard(filePath, `track_create: ${slug}`, spawnGit, deskRoot, companions)
     if (saved.status) commit = saved
     if (!commit) schedulePush({ root: deskRoot })
   }

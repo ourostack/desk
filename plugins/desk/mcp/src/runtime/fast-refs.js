@@ -726,7 +726,7 @@ export function fastGitAnswer(root, args, input, env) {
       return localCoreBool(dirs, args[3].slice("core.".length), active)
     }
     if (args[0] === "hook" && args[1] === "run" && args[2] === "--ignore-missing" && /^[a-z-]+$/u.test(args[3] ?? "")) {
-      if (!configSilentOn(dirs, "hookspath", active)) return null
+      if (!configSilentOn(dirs, "(?:hookspath|hook\\.|\\[\\s*hook(?:\\s|\\]))", active)) return null
       const hookFile = path.join(dirs.commonDir, "hooks", args[3])
       const hookStat = lstatSync(hookFile, { throwIfNoEntry: false })
       if (hookStat === undefined) return { ...answer(""), stdout: "", skipped: true }
@@ -745,6 +745,8 @@ export function fastGitAnswer(root, args, input, env) {
     }
     // GIT_INDEX_FILE moves this one path, and only Git knows how it resolves the name.
     if (args[0] === "rev-parse" && args.includes("--git-path") && args.includes("index") && hasEnvVar(active, "GIT_INDEX_FILE")) return null
+    // core.hooksPath moves the hooks out of the git folder.
+    if (args[0] === "rev-parse" && args.includes("--git-path") && args.some((arg) => /^hooks(?:\/|$)/u.test(arg)) && !configSilentOn(dirs, "hookspath", active)) return null
     if (args[0] === "rev-parse" && args[1] === "--git-path" && args.length === 3) return answer(gitPath(dirs, args[2]))
     if (args[0] === "rev-parse" && args[1] === "--path-format=absolute" && args.length > 2 && args.slice(2).every((arg, i) => i % 2 === 0 ? arg === "--git-path" : !arg.startsWith("-")))
       return answer(args.slice(2).filter((_, i) => i % 2 === 1).map((name) => gitPath(dirs, name)).join("\n"))

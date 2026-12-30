@@ -4,6 +4,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
+import { desk_ready } from "../../../../../plugins/desk/mcp/src/tools/ready.js"
 import { task_create, task_update, task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { deriveSteps } from "../../../../../plugins/desk/mcp/src/desk/step-delivery.js"
 import { readSteps } from "../../../../../plugins/desk/mcp/src/desk/steps.js"
@@ -57,6 +58,144 @@ test("a delivered step makes its dependent ready, and the answer says so", async
   const again = await update(root, note, github({ 1: { merged: true, labels: ["released"] } }))
   assert.equal(again.step_note, undefined)
   assert.equal(again.steps_refreshed, undefined)
+  assert.deepEqual(again.next_step_gaps, { ready: ["b"] })
+})
+
+test("task_update names only ready steps missing from the saved next step, without rewriting it", async () => {
+  const { root, file } = await newCard([
+    "| build | — | widgets | pending | — |",
+    "| build-docs | — | widgets | pending | — |",
+    "| smoke-test | — | widgets | pending | — |",
+    "| lint | — | widgets | pending | — |",
+    "| preview | — | widgets | pending | — |",
+    "| publish | build | widgets | pending | — |",
+    "| review | — | widgets | blocked | needs feedback |",
+  ].join("\n"))
+  const next_step = "Run `build-docs`, then wait."
+  const answer = await update(root, { next_step })
+  assert.equal(answer.status, "updated")
+  assert.equal(answer.next_step, next_step)
+  assert.deepEqual(answer.next_step_gaps, { ready: ["build", "smoke-test", "lint", "preview"] })
+  assert.ok((await readFront(file)).content.includes(`**Next step:** ${next_step}\n`))
+  const unchanged = await update(root, { note: "Discussed build and smoke-test." })
+  assert.deepEqual(unchanged.next_step_gaps, answer.next_step_gaps)
+  assert.equal(unchanged.next_step, next_step)
+  assert.ok(unchanged.next_step_note)
+  const all = await update(root, { next_step: "Build, `build-docs`, smoke-test, lint and preview." })
+  assert.ok(!Object.hasOwn(all, "next_step_gaps"))
+})
+
+test("only merged dependencies still awaiting delivery are called out, separately from ready steps", async () => {
+  const { root, file } = await newCard([
+    `| api | — | widgets | in review | ${url(1)} |`,
+    "| docs | — | widgets | delivered | shipped |",
+    "| legacy | — | widgets | dropped | obsolete |",
+    "| client | api, docs, legacy | widgets | pending | — |",
+    "| checks | — | widgets | pending | — |",
+    "| release | api, checks | widgets | pending | — |",
+    "| paused | api | widgets | blocked | needs feedback |",
+  ].join("\n"))
+  const merged = github({ 1: { merged: true } })
+  const answer = await update(root, { next_step: "Wait." }, merged)
+  assert.deepEqual(answer.steps_refreshed, ["api: in review -> merged"])
+  assert.deepEqual(answer.next_step_gaps, { ready: ["checks"], waiting_for_delivery: [{ step: "client", merged: ["api"] }] })
+  assert.equal((await rows(file)).api, "merged")
+  assert.deepEqual((await desk_ready({ deskRoot: root })).ready[0].ready_steps, ["checks"])
+  const waiting = await update(root, { next_step: "Run checks." }, merged)
+  assert.deepEqual(waiting.next_step_gaps, { waiting_for_delivery: [{ step: "client", merged: ["api"] }] })
+  const covered = await update(root, { next_step: "Run checks and verify delivery before client." }, merged)
+  assert.ok(!Object.hasOwn(covered, "next_step_gaps"))
+  const delivered = await update(root, { next_step: "Run checks." }, github({ 1: { merged: true, labels: ["released"] } }))
+  assert.equal(delivered.step_note, "now ready: client")
+  assert.deepEqual(delivered.next_step_gaps, { ready: ["client"] })
+})
+
+test("a missing delegated card cannot confirm delivery for the next-step advice", async () => {
+  const { root, file } = await newCard([
+    "| api | — | widgets | delivered | task:t/missing |",
+    "| client | api | widgets | pending | — |",
+    "| docs | — | widgets | merged | awaiting release |",
+    "| publish | api, docs | widgets | pending | — |",
+    "| lint | — | widgets | pending | — |",
+  ].join("\n"))
+  const result = await update(root, { next_step: "Wait.", step: { id: "preview", repo: "widgets", depends_on: ["api"] } })
+  assert.match(result.steps_notes[0], /t\/missing was not found/u)
+  assert.equal(result.step_note, undefined)
+  assert.deepEqual(result.next_step_gaps, { ready: ["lint"] })
+  assert.equal((await rows(file)).api, "delivered")
+  assert.deepEqual((await desk_ready({ deskRoot: root })).ready[0].ready_steps, ["client", "lint", "preview"])
+  await task_create({ deskRoot: root, input: { track: "t", slug: "missing", title: "API", status: "done" } })
+  const found = await update(root, note)
+  assert.deepEqual(found.next_step_gaps, { ready: ["client", "lint", "preview"], waiting_for_delivery: [{ step: "publish", merged: ["docs"] }] })
+})
+
+test("both ready notices require the delegated references on the final card to have been checked", async () => {
+  const { root, file } = await newCard([
+    `| package | — | widgets | in review | ${url(1)} |`,
+    "| api | — | widgets | delivered | task:t/original |",
+    "| client | api, package | widgets | pending | — |",
+    "| lint | package | widgets | pending | — |",
+  ].join("\n"))
+  await task_create({ deskRoot: root, input: { track: "t", slug: "original", title: "API", status: "done" } })
+  const fake = github({ 1: { merged: true, labels: ["released"] } })
+  const fetchFn = async (address, options) => {
+    if (fake.calls.length === 0) {
+      const card = await fs.readFile(file, "utf8")
+      await fs.writeFile(file, card.replace("task:t/original |", [
+        "task:t/replacement |",
+        "| docs | — | widgets | delivered | task:t/new |",
+        "| publish | docs, package | widgets | pending | — |",
+      ].join("\n")))
+    }
+    return fake.fetchFn(address, options)
+  }
+  const result = await update(root, { next_step: "Wait." }, { fetchFn })
+  assert.deepEqual(result.next_step_gaps, { ready: ["lint"] })
+  assert.equal(result.step_note, "now ready: lint")
+  assert.deepEqual((await desk_ready({ deskRoot: root })).ready[0].ready_steps, ["publish", "client", "lint"])
+  for (const slug of ["replacement", "new"]) {
+    await task_create({ deskRoot: root, input: { track: "t", slug, title: slug, status: "done" } })
+  }
+  assert.deepEqual((await update(root, note)).next_step_gaps, { ready: ["publish", "client", "lint"] })
+})
+
+test("link destinations and hidden titles do not name a step, but labels and following text can", async () => {
+  const { root } = await newCard("| build | — | widgets | pending | — |\n| test | — | widgets | pending | — |")
+  for (const next_step of ["Check [test](../build/42).", "Check [test](https://example.org/build/42).", "Run test. See https://example.org/build/42.", 'Check [details](./42 "build") and test.']) {
+    assert.deepEqual((await update(root, { next_step })).next_step_gaps, { ready: ["build"] })
+  }
+  const covered = await update(root, { next_step: 'Check [test](../build/42 "details") and [build](/test/42).' })
+  assert.ok(!Object.hasOwn(covered, "next_step_gaps"))
+})
+
+test("a delivery contradicted by a closed PR cannot make dependent steps sound ready or waiting only for a merge to ship", async () => {
+  const { root, file } = await newCard([
+    `| api | — | widgets | in review | ${url(1)} |`,
+    "| docs | — | widgets | merged | awaiting release |",
+    "| client | api | widgets | pending | — |",
+    "| publish | api, docs | widgets | pending | — |",
+    "| lint | — | widgets | pending | — |",
+    "| preview | docs | widgets | pending | — |",
+  ].join("\n"))
+  const result = await update(root, { step: { id: "api", state: "delivered" }, next_step: "Wait." }, github({ 1: { state: "closed" } }))
+  assert.equal(result.status, "updated")
+  assert.match(result.steps_notes.join(), /PR closed without merge/u)
+  assert.equal((await rows(file)).api, "delivered")
+  assert.deepEqual(result.next_step_gaps, { ready: ["lint"], waiting_for_delivery: [{ step: "preview", merged: ["docs"] }] })
+  assert.equal(result.step_note, undefined)
+})
+
+test("a contradiction about an old PR does not suppress advice for replacement evidence", async () => {
+  const { root, file } = await newCard(`| api | — | widgets | delivered | ${url(1)} |\n| client | api | widgets | pending | — |`)
+  const fake = github({ 1: { state: "closed" } })
+  const fetchFn = async (address, options) => {
+    if (fake.calls.length === 0) await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace(url(1), "delivered by hand"))
+    return fake.fetchFn(address, options)
+  }
+  const result = await update(root, { step: { id: "api", state: "delivered" } }, { fetchFn })
+  assert.match(result.steps_notes.join(), /PR closed without merge/u)
+  assert.match((await readFront(file)).content, /delivered by hand/u)
+  assert.deepEqual(result.next_step_gaps, { ready: ["client"] })
 })
 
 test("a PR closed without merge leaves the declared state and says so", async () => {
@@ -127,9 +266,14 @@ test("a card with no steps, an unreadable table, and a call under the test runne
   const plain = await mkTempDeskRoot()
   await task_create({ deskRoot: plain, input: { track: "t", slug: "plain", title: "P", body: "## Outcome\n\nx\n" } })
   const fake = github({})
-  assert.equal((await update(plain, note, fake, "plain")).steps_refreshed, undefined)
+  const noTable = await update(plain, note, fake, "plain")
+  assert.equal(noTable.steps_refreshed, undefined)
+  assert.ok(!Object.hasOwn(noTable, "next_step_gaps"))
   const broken = await newCard(`| a | nobody | widgets | pending | ${url(1)} |`, {}, "broken")
-  await update(broken.root, note, fake, "broken")
+  const unreadable = await update(broken.root, note, fake, "broken")
+  assert.equal(unreadable.status, "updated")
+  assert.match(unreadable.next_step_gaps?.unreadable ?? "", /nobody/u)
+  assert.equal(unreadable.next_step_gaps.ready, undefined)
   assert.equal(fake.calls.length, 0)
   const { root, file } = await newCard(`| a | — | widgets | pending | ${url(1)} |`, {}, "runner")
   const result = await update(root, note, undefined, "runner")
@@ -295,7 +439,8 @@ test("task_archive closes a card with steps the same way: any not delivered or d
 
 test("cancelling a card with steps needs no steps evidence", async () => {
   const { root, file } = await newCard(`| a | — | widgets | pending | — |`)
-  await update(root, { frontmatter: { status: "cancelled" } })
+  const result = await update(root, { frontmatter: { status: "cancelled" } })
+  assert.ok(!Object.hasOwn(result, "next_step_gaps"))
   assert.equal(((await readFront(file)).data).status, "cancelled")
 })
 
