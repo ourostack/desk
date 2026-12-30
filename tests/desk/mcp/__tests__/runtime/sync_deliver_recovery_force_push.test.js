@@ -281,6 +281,8 @@ for (const at of ["before", ...STOPS]) for (const repair of [false, true]) {
 test("#4284: files an earlier attempt wrote are not taken for ones that were already there", async () => {
   const shared = await interrupted("read-tree")
   const { desk } = shared
+  // What Git tells a person to do with a lock left behind.
+  rmSync(path.join(desk, ".git", "index.lock"))
   git(desk, ["reset", "-q"])
   await write(desk, "z.txt", "one\n")
   interrupt(desk, "read-tree")
