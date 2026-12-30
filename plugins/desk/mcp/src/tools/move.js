@@ -13,8 +13,9 @@
 // edited — right after (M4-6 Part 2); a plain rename with no commit is as
 // far as either goes on a non-Git desk.
 
-import { lstatSync, readFileSync, promises as fs } from "node:fs"
+import { closeSync, copyFileSync, ftruncateSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import * as path from "node:path"
 import { LIFECYCLE_STATES, TERMINAL_STATES } from "../desk/lifecycle.js"
 import { moveCleanupCards } from "../desk/cleanup-index.js"
@@ -331,26 +332,31 @@ async function linkedCardForMove({ file, root, tool, moved, destination, spawnGi
   const target = await fs.realpath(file)
   const realRoot = await fs.realpath(root)
   const rel = relPath(realRoot, target)
+  const unusable = () => {
+    const action = tool === "task_update" ? "moved" : "renamed"
+    return Object.assign(new Error(`${tool}: Commit or finish work on the linked card, or replace its link with a real file, then try again. Git could not safely include the linked target: it must be a clean tracked file in this desk's repository with a usable path. Nothing was ${action}`), { code: "move_linked_card_not_clean_or_tracked" })
+  }
+  const usablePath = (name) => !/[*?[\]\\]|^:/u.test(name)
   const run = (args) => spawnGit("git", ["-C", realRoot, "--literal-pathspecs", ...args, "--", rel],
     { encoding: "utf8", windowsHide: true, timeout: 30_000 })
-  const tracked = inside(realRoot, target) && !/[*?[\]\\]|^:/u.test(rel) ? run(["ls-files", "--error-unmatch"]) : null
+  const tracked = inside(realRoot, target) && usablePath(rel) ? run(["ls-files", "--error-unmatch"]) : null
   const status = tracked?.status === 0 ? run(["status", "--porcelain=v1", "--untracked-files=all"]) : null
   const entries = status?.status === 0 && status.stdout === "" ? indexEntries(realRoot, [rel], spawnGit) : null
   const text = await readCardTextForUpdate(file)
   const hash = spawnGit("git", ["-C", realRoot, "hash-object", `--path=${rel}`, "--stdin"],
     { input: text, encoding: "utf8", windowsHide: true, timeout: 30_000 })
   if (entries?.length !== 1 || entries[0].stage !== "0" || hash.status !== 0 || entries[0].sha !== hash.stdout.trim()) {
-    const action = tool === "task_update" ? "moved" : "renamed"
-    throw Object.assign(new Error(`${tool}: Commit or finish work on the linked card, or replace its link with a real file, then try again. Git could not safely include the linked target: it must be a clean tracked file in this desk's repository with a usable path. Nothing was ${action}`), { code: "move_linked_card_not_clean_or_tracked" })
+    throw unusable()
   }
   const realMoved = await fs.realpath(moved)
   const after = inside(realMoved, target) ? path.join(await prospectiveArchiveDir(destination), path.relative(realMoved, target)) : target
-  return { target: after, file: path.join(root, path.relative(realRoot, after)), text }
+  if (!inside(realRoot, after) || !usablePath(relPath(realRoot, after))) throw unusable()
+  return { target: after, file: path.join(root, path.relative(realRoot, after)), text, entry: entries[0] }
 }
 
 async function patchLinkedCard(file, linked, fields, tool) {
   if (linked === null) return patchMarkdownFrontmatter(file, fields)
-  const fail = () => Object.assign(new Error(`${tool}: The move happened but was not committed: the linked card changed during the move. Leave the files as they are and inspect Git status before saving.`), { code: "move_linked_card_changed" })
+  const fail = () => Object.assign(new Error(`${tool}: Leave the files as they are and inspect Git status before saving: the move happened but was not committed because the linked card changed during the move.`), { code: "move_linked_card_changed" })
   if (await fs.realpath(file) !== linked.target || await readCardTextForUpdate(file) !== linked.text) throw fail()
   const parsed = parseMarkdownText(linked.text, file)
   const expected = patchFrontmatterFields(linked.text, fields) ?? serializeMarkdown({ ...parsed.data, ...fields }, parsed.content)
@@ -442,6 +448,55 @@ function stageWrites({ root, files, spawnGit }) {
   const result = stagePaths(root, files.map((p) => relPath(root, p)), spawnGit)
   if (!result.ok) {
     throw gitStepFailed("add", "staging the move's edits", result.stderr)
+  }
+}
+
+// Hold Git's index lock while checking and staging linked targets. An index
+// changed by another writer must not be replaced by our git add.
+function stageLinkedCards({ root, linkedCards, spawnGit }) {
+  if (linkedCards.length === 0) return true
+  const found = spawnGit("git", ["-C", root, "rev-parse", "--git-path", "index"], { encoding: "utf8", windowsHide: true, timeout: 30_000 })
+  if (found.status !== 0 || !found.stdout.trim()) return false
+  const index = path.resolve(root, found.stdout.trim())
+  const lock = `${index}.lock`
+  const temp = `${index}.desk-${process.pid}-${randomBytes(8).toString("hex")}`
+  let fd
+  let ownsLock = false
+  try {
+    fd = openSync(lock, "wx")
+    ownsLock = true
+    const paths = linkedCards.map(({ file }) => relPath(root, file))
+    const current = indexEntries(root, paths, spawnGit)
+    if (current === null || linkedCards.some((linked) => {
+      const entry = current.find((item) => item.path === relPath(root, linked.file))
+      return !entry || entry.stage !== "0" || entry.mode !== linked.entry.mode || entry.sha !== linked.entry.sha
+    })) return false
+    copyFileSync(index, temp)
+    const temporaryGit = (command, args, options) => spawnGit(command, args, { ...options, env: { ...process.env, ...options?.env, GIT_INDEX_FILE: temp } })
+    const staged = temporaryGit("git", ["-C", root, "add", "--sparse", "--", ...paths],
+      { encoding: "utf8", windowsHide: true, timeout: 30_000 })
+    if (staged.status !== 0) return false
+    const entries = indexEntries(root, paths, temporaryGit)
+    for (const linked of linkedCards) {
+      const rel = relPath(root, linked.file)
+      const hash = spawnGit("git", ["-C", root, "hash-object", `--path=${rel}`, "--stdin"],
+        { input: linked.text, encoding: "utf8", windowsHide: true, timeout: 30_000 })
+      const entry = entries?.find((item) => item.path === rel)
+      if (hash.status !== 0 || !entry || entry.stage !== "0" || entry.sha !== hash.stdout.trim()) return false
+    }
+    ftruncateSync(fd, 0)
+    writeFileSync(fd, readFileSync(temp))
+    closeSync(fd)
+    fd = undefined
+    renameSync(lock, index)
+    ownsLock = false
+    return true
+  } catch {
+    return false
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+    try { unlinkSync(temp) } catch {}
+    if (ownsLock) try { unlinkSync(lock) } catch {}
   }
 }
 
@@ -1163,10 +1218,12 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   if (mergedCard) stageMergedCard({ root: effectiveRoot, deskRoot, destFile, card: mergedCard, text: mergedText, spawnGit })
   stageWrites({
     root: effectiveRoot,
-    files: mergedCard ? writtenFiles.filter(file => file !== destFile) : writtenFiles,
+    files: writtenFiles.filter(file => (!mergedCard || file !== destFile) && (linked === null || file !== linked.file)),
     spawnGit,
   })
-  const { commit, published } = commitMove({
+  const linkedCards = linked === null ? [] : [linked]
+  const stagedLinked = stageLinkedCards({ root: effectiveRoot, linkedCards, spawnGit })
+  const { commit, published } = !stagedLinked ? { commit: { status: "failed", reason: "Desk could not safely stage the linked card: its staged version may have changed, the index may be locked, or Git failed. Nothing was committed; inspect Git status and preserve the other work before saving." } } : commitMove({
     root: effectiveRoot,
     movedDirs: restore ? restore.moves.flatMap(({ file, dest }) => [path.join(effectiveRoot, file), path.join(effectiveRoot, dest)]) : [srcDir, destDir],
     unarchive,
@@ -1175,7 +1232,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     message: `task_update: ${slug} → ${toTrack}`,
     spawnGit,
     deskRoot,
-    linkedCards: linked === null ? [] : [linked],
+    linkedCards,
   })
   const receipt = published === undefined ? null : deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, published,
     note: "Desk committed the move and queued a background push.", publishedNote: "Desk published the move to the remote's default branch." })
@@ -1303,12 +1360,14 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   for (const file of taskFiles) {
     // Patch only `track:`/`updated:` in place: every other byte of each
     // card — quoting, date formats, block scalars, key order — survives.
-    await patchLinkedCard(file, linkedCards.get(path.relative(destDir, file)) ?? null, { track: to, updated: nowIso() }, "track_update")
+    const linked = linkedCards.get(path.relative(destDir, file)) ?? (linkedTargets.size ? linkedTargets.get(await fs.realpath(file)) : null) ?? null
+    await patchLinkedCard(file, linked, { track: to, updated: nowIso() }, "track_update")
     updatedFiles.push(relPath(deskRoot, file))
   }
   const writtenFiles = [...taskFiles, ...[...linkedTargets.values()].map(({ file }) => file)]
-  stageWrites({ root: effectiveRoot, files: writtenFiles, spawnGit })
-  const { commit } = commitMove({
+  stageWrites({ root: effectiveRoot, files: taskFiles.filter(file => ![...linkedTargets.values()].some(linked => linked.file === file)), spawnGit })
+  const stagedLinked = stageLinkedCards({ root: effectiveRoot, linkedCards: [...linkedTargets.values()], spawnGit })
+  const { commit } = !stagedLinked ? { commit: { status: "failed", reason: "Desk could not safely stage the linked card: its staged version may have changed, the index may be locked, or Git failed. Nothing was committed; inspect Git status and preserve the other work before saving." } } : commitMove({
     root: effectiveRoot,
     movedDirs: [srcDir, destDir],
     writtenFiles,
