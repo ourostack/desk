@@ -530,6 +530,10 @@ for (const host of ["copilot", "claude"]) {
       const count = (await fs.readFile(fileFor(sessionId), "utf8").catch(() => "")).split("\n").length
       const started = Date.now()
       if (host === "copilot") f.payload.timestamp = started
+      const log = f.payload.transcriptPath ?? f.payload.transcript_path
+      const rows = (await fs.readFile(log, "utf8")).trimEnd().split("\n").map(JSON.parse)
+      for (const row of rows) row.timestamp = new Date(started).toISOString()
+      await fs.writeFile(log, rows.map(row => JSON.stringify(row)).join("\n") + "\n")
       assert.equal((await runHook(host, f, { registered: true })).code, 0)
       const note = path.join(ctx.env.XDG_STATE_HOME, "ouroboros-skills", "desk", "turn-end-notes", `${sessionId}.json`)
       const deadline = Date.now() + 30_000
@@ -772,6 +776,73 @@ for (const host of ["copilot", "claude"]) {
             assert.equal((await ledger(ctx)).at(-1).session_wait.state, clear ? "clear" : "unknown")
           }
         }
+      }
+    }
+  }))
+  test(`${host}: session declarations and confirmed clears survive later focus without closing the other card, in either response order (#4358)`, () => scratch(async ctx => {
+    const waiting = { kind: "waiting", on: "release of A", expires: future(2), blocks: "installation" }
+    for (const mode of ["waiting", "cleared", "done"]) {
+      const turn_end = mode === "waiting" ? waiting : { kind: "done", shipped: PR }
+      const variants = mode === "cleared" ? [{ clear: true }] : mode === "waiting" ? [{ turn_end }, { ...FOCUS, turn_end }] : [{ turn_end }]
+      for (const args of variants) {
+        for (const [selector, status] of [
+          [["task_focus", OTHER, { ...focused("done"), ...OTHER }], "done"],
+          [["task_focus", OTHER, { ...focused(), ...OTHER }], "processing"],
+          [["task_create", { ...OTHER, focus: true, status: "drafting" }, { status: "created" }], "drafting"],
+        ]) {
+          for (const reverse of [false, true]) {
+            const proof = mode === "done" ? [CREATE] : []
+            const declaration = 1 + proof.length
+            const result = await checkTurnEnd(await fixture(ctx, host, {
+              steps: [FOCUS_STEP, ...proof, ["task_focus", args, mode === "cleared" ? { status: "cleared" } : { ...focused(), turn_end }], selector],
+              reply: "The unrelated check finished.",
+              edit: reverse ? resultAfter(host, `c${declaration}`, `c${declaration + 1}`) : undefined,
+            }))
+            const row = (await ledger(ctx)).at(-1)
+            assert.deepEqual(row.session_wait, mode === "waiting"
+              ? { version: 1, state: "waiting", on: waiting.on, next_check: waiting.expires }
+              : { version: 1, state: "clear" })
+            assert.equal(row.card, `${OTHER.track}/${OTHER.slug}`)
+            assert.equal(row.card_status, status)
+            if (status === "processing") {
+              assert.equal(result.status, "unverified")
+              assert.equal(row.ending.kind, "unverified", "A's closure cannot close B")
+              assert.match(result.note, /other-card open/u)
+            } else assert.equal(row.ending, undefined)
+          }
+        }
+      }
+    }
+    for (const reverse of [false, true]) {
+      await checkTurnEnd(await fixture(ctx, host, {
+        steps: [FOCUS_STEP, ["task_focus", { clear: true }, { status: "cleared" }], ["task_focus", { ...FOCUS, turn_end: waiting }, { ...focused(), turn_end: waiting }]],
+        reply: "A new wait replaces the clear.",
+        edit: reverse ? resultAfter(host, "c1", "c2") : undefined,
+      }))
+      assert.equal((await ledger(ctx)).at(-1).session_wait.state, "waiting", "a superseded clear cannot erase a newer closure")
+    }
+  }))
+  test(`${host}: an unrelated later turn and an overdue check do not settle the session wait; confirmed clear does (#4358)`, () => scratch(async ctx => {
+    const turn_end = { kind: "waiting", on: "release", expires: future(2), blocks: "installation" }
+    for (const structured of [false, true]) {
+      for (const clear of [false, true]) {
+        const reply = "The unrelated check finished."
+        const f = await fixture(ctx, host, {
+          steps: [FOCUS_STEP, ...(structured ? [["task_focus", { turn_end }, { ...focused(), turn_end }]] : [])],
+          reply: structured ? "Wait recorded." : `Ending: waiting; on: release; expires: ${turn_end.expires}; blocks: installation`,
+          edit(lines) {
+            appendTurn(lines, host, ctx, {
+              id: "unrelated", prompt: "Check something else.",
+              tools: [["task_focus", OTHER, { ...focused("done"), ...OTHER }], ...(clear ? [["task_focus", { clear: true }, { status: "cleared" }]] : [])],
+              reply,
+            })
+          },
+        })
+        if (host === "claude") f.payload.last_assistant_message = reply
+        await checkTurnEnd({ ...f, now: () => NOW + 3 * 3600_000 })
+        assert.deepEqual((await ledger(ctx)).at(-1).session_wait, clear
+          ? { version: 1, state: "clear" }
+          : { version: 1, state: "waiting", on: "release", next_check: future(2) })
       }
     }
   }))
