@@ -19,7 +19,6 @@ async function lands({ label, prepare, body = "", options }) {
   await upstreamMoves(elsewhere, "notes/remote.md")
   git(desk, ["pull", "-q", "--ff-only", "origin", "main"])
   await prepare(desk, elsewhere)
-  git(desk, ["pull", "-q", "--ff-only", "origin", "main"])
   rmSync(path.join(desk, "notes", "remote.md"))
   await good(desk)
   await hookOn(desk, `${BEHIND}\n${body}`)
@@ -58,6 +57,8 @@ test("a folder that is private here and has files on the remote doesn't hold goo
       label: "locked",
       prepare: async (desk, elsewhere) => {
         await upstreamMoves(elsewhere, "out/in/remote.md")
+        git(desk, ["pull", "-q", "--ff-only", "origin", "main"])
+        rmSync(path.join(desk, "out", "in", "remote.md"))
         put(desk, "out/mine.txt", "mine\n", 0o644)
         put(desk, "out/in/mine.txt", "mine\n", 0o644)
         locked = path.join(desk, "out", "in")
@@ -81,6 +82,8 @@ test("a file in a folder the remote replaced with a link is not written through 
       git(elsewhere, ["add", "-A"])
       git(elsewhere, ["commit", "-q", "-m", "kit is a link"])
       git(elsewhere, ["push", "-q", "origin", "HEAD:main"])
+      git(desk, ["pull", "-q", "--ff-only", "origin", "main"])
+      rmSync(path.join(desk, "kit"))
       put(desk, "kit/loose.txt", "loose\n", 0o644)
     },
     body: "[ -L kit ] && [ ! -e notes/loose.txt ] || exit 1",

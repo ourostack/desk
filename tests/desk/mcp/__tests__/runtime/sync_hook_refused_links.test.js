@@ -38,7 +38,7 @@ test("a Git folder made of links to another repository keeps its branches, setti
     git(desk, ["branch", "kept"])
     git(desk, ["pack-refs", "--all"])
     const outside = await linkedInto(path.join(desk, ".git"))
-    const hook = await hookOn(desk, `${inCopy(desk, WRITES)}\n${end}`)
+    const hook = await hookOn(desk, `answer=0\n[ -f notes/remote.md ] || answer=1\n${inCopy(desk, WRITES)}\n${lands ? 'exit "$answer"' : end}`)
     const before = held(desk), settings = readFileSync(path.join(outside, "config"), "utf8")
     await work(desk)
     assert.ok(hook.runs() > 1, end)
