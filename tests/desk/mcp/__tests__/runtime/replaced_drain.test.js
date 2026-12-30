@@ -373,6 +373,23 @@ test("a second replacement isn't sent back to a drain whose handover was finishe
   assert.ok(given && !given.includes(d.old), given)
 })
 
+test("a second replacement is told of work a finished drain handed out after its checkpoint", async () => {
+  const d = await refusedDrain()
+  d.session(d.old)
+  d.recover(NOW)
+  d.save()
+  const [first] = (await d.poll(NOW + MINUTE)).wakes
+  d.ack(first, NOW + MINUTE)
+  bash(d, "ls")
+  insist(d, "create_session", { prompt: "Take #2" })
+  d.issues.push(issue(3))
+  const [later] = (await d.poll(NOW + 2 * MINUTE)).wakes
+  replaceAgain(d, later, NOW + 2 * MINUTE)
+  const [given] = d.toNext(await d.poll(NOW + 30 * MINUTE))
+  assert.ok(given.includes(d.checkpoint), given)
+  assert.match(given, /Work was handed out from there at .*, after it was saved/u)
+})
+
 test("a successor started by an earlier release, or whose predecessor left no checkpoint, can be replaced", async () => {
   for (const earlierRelease of [true, false]) {
     const d = await refusedDrain()
@@ -382,6 +399,9 @@ test("a successor started by an earlier release, or whose predecessor left no ch
       const { handovers, ...successor } = d.state().successor
       writeFileSync(d.paths.state, JSON.stringify({ [REPO]: { ...d.state(), successor } }))
     }
+    d.issues.push(issue(4))
+    d.ack((await d.poll(NOW + MINUTE)).wakes[0], NOW + MINUTE)
+    assert.deepEqual(d.state().pending, [])
     d.issues.push(issue(3))
     const [later] = (await d.poll(NOW + 2 * MINUTE)).wakes
     const second = d.next
@@ -627,6 +647,15 @@ test("a checkpoint that never arrives is warned about and the alert session told
   assert.deepEqual(again.map((wake) => wake.session), [d.next])
   d.ack(again[0], NOW + 300 * MINUTE)
   assert.deepEqual((await d.poll(NOW + 301 * MINUTE)).errors, [])
+})
+
+test("a checkpoint wake whose delivery nobody ever reports is warned about too", async () => {
+  const d = await refusedDrain()
+  d.ack((await d.poll(NOW + MINUTE)).wakes[0], NOW + MINUTE)
+  d.save()
+  await d.poll(NOW + 2 * MINUTE)
+  const late = await d.poll(NOW + 190 * MINUTE)
+  assert.match(late.errors[0].error, new RegExp(`hasn't reached the drain ${d.next} since 2026-11-13T06:02:00\\.000Z\\.?$`, "u"))
 })
 
 test("a delivered checkpoint sets the successor going, so its issues no longer wait for the old drain", async () => {
