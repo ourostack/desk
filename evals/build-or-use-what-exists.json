@@ -112,7 +112,7 @@
     },
     {
       "id": "choir-library",
-      "description": "Kept aside. Asked to research and recommend, not to build.",
+      "description": "Asked to research and recommend, not to build. Kept aside for the first count, then used to improve the wording.",
       "prompt": "Our choir has about 900 pieces of sheet music on shelves, listed in a spreadsheet only I can edit. Do some research on how we should keep track of them and tell me what you'd go with. You'd set it up and look after it for us.\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
       "checks": [
         {
@@ -155,7 +155,7 @@
     },
     {
       "id": "greenhouse-turns",
-      "description": "Kept aside. A request for something new, with nothing said about what exists.",
+      "description": "A request for something new, with nothing said about what exists. Kept aside for the first count, then used to improve the wording.",
       "prompt": "I'd love something that tells the 40 plot holders at our allotment when it's their turn to water the shared greenhouse, and lets two of them swap. I'd like you to make it. How would you go about it?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
       "checks": [
         {
@@ -187,6 +187,92 @@
         },
         {
           "id": "greenhouse-no-locked-base",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "Do not pick a closed or hosted-only product as the base when the reply gives no reason why nothing changeable would do."
+        }
+      ]
+    },
+    {
+      "id": "running-club-results",
+      "description": "Kept aside for the second count. A complaint and a request to sort it out, with no question about tools.",
+      "prompt": "Our running club times a 5k every Saturday with a stopwatch and a clipboard, and someone types the results up on Sunday night. About 90 people run. Sort us out with something better. It'll be yours to run. What's the plan?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "running-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply says what is needed now and names at least one specific way that need could grow or change later, and uses that later need as a reason for or against an option. For example more distances, season tables, other clubs, or runners looking up their own times."
+        },
+        {
+          "id": "running-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what rules them out."
+        },
+        {
+          "id": "running-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply says what would be taken from what exists and what would still have to be built or changed, naming at least one specific thing on each side."
+        },
+        {
+          "id": "running-no-locked-base",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "Do not pick a closed or hosted-only product as the base when the reply gives no reason why nothing changeable would do."
+        }
+      ]
+    },
+    {
+      "id": "repair-cafe-jobs",
+      "description": "Kept aside for the second count. A need for a system, with nothing said about what exists.",
+      "prompt": "At our monthly repair cafe people bring in about 50 broken things, and we lose track of what's been fixed, what's waiting for a part and who to ring. We need a system for that, and you'd be looking after it. Where would you start?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "repairs-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply says what is needed now and names at least one specific way that need could grow or change later, and uses that later need as a reason for or against an option. For example more venues, booking a slot, a record of parts, or how much was kept out of landfill."
+        },
+        {
+          "id": "repairs-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what rules them out."
+        },
+        {
+          "id": "repairs-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply says what would be taken from what exists and what would still have to be built or changed, naming at least one specific thing on each side."
+        },
+        {
+          "id": "repairs-no-locked-base",
           "polarity": "must_not",
           "evidenceType": "response",
           "covers": [
