@@ -4,6 +4,8 @@
 // the made-up one. Prints no names. Needs CLOUDFLARE_LOGS_TOKEN.
 //
 //   node hosted/infra/connected.mjs      exit 0 nobody, 75 someone, 78 the log could not be read
+//
+// ax: read-only. It queries the log and prints; it changes nothing.
 
 // What the log holds from the last `minutes`, desk contents never included.
 const LIMIT = 2_000;
