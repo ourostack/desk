@@ -3798,6 +3798,7 @@ function finishLandedMove(git, index, move, repair) {
 // before the move, was there all along, and the move's index never was. A file the move added has no entry to ask, so it counts only
 // beside one that is proven. Windows reports when a file was made instead, which proves nothing.
 function leftByLostIndex(git, top, head, branch) {
+  /* istanbul ignore next -- the Windows suite runs this; coverage is measured on Linux. */
   if (process.platform === "win32") return []
   const read = (args, input) => {
     const result = git(["-C", top, "--literal-pathspecs", ...args], CHECKOUT_TIMEOUT_MS, { GIT_NO_REPLACE_OBJECTS: "1" }, input)

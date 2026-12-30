@@ -92,7 +92,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       // Named from the first sync, not after the hour a stale checkout waits: settling only the block would leave it stuck.
       ...(alsoHeldBackWords(stuckOn) ? { checkout: stuckOn } : {}),
       ...stale,
-      ...(checkoutWarning || alsoHeldBackWords(stuckOn) ? { ahead: counts?.ahead ?? null, behind: counts?.behind ?? null } : {}),
+      ...(checkoutWarning || alsoHeldBackWords(stuckOn) ? { ahead: null, behind: null, ...counts } : {}),
       ...lastPull,
       ...oldest,
     }
