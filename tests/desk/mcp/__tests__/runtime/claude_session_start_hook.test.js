@@ -418,6 +418,16 @@ test("a foundation that cannot be read prints the boot fallback, which names no 
   assert.equal(context(result.stdout), `desk worker boot — the Desk foundation could not be read from ${missing}. Desk runs its own boot; its result comes with your first Desk tool reply, and desk:session-start explains it. The boot's instructions are for the operator's session: a child agent with a bounded brief, or a session the operator told not to boot, follows its brief and ignores them.\n\n${SHARED_COMPUTER_RULE}`)
 })
 
+test("a Node too old for Desk gets the install line, then how to stop only its own processes", () => {
+  const code = `
+    require(${JSON.stringify(path.join(plugin, "hooks/lib/node-required.cjs"))}).nodeRequiredLine = () => "Install the supported Node first.";
+    require(${JSON.stringify(hook)});
+  `
+  const result = spawnSync(process.execPath, ["-e", code], { env: scratch().env, encoding: "utf8", cwd: ROOT })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(context(result.stdout), `Install the supported Node first.\n\n${SHARED_COMPUTER_RULE}`)
+})
+
 test("a startup too long for Claude Code to show whole points to the foundation, so nothing else is cut off", () => {
   const long = path.join(ROOT, "long-fixture.cjs")
   writeFileSync(long, 'module.exports = { checks: [], startFactory: async () => true, migrationLine: async () => `\\n\\nMigrations: ${"x".repeat(4000)} end` };\n')

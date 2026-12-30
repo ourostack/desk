@@ -445,6 +445,25 @@ test("the Copilot first-prompt hook runs the boot itself and hands the agent its
   assert.deepEqual(run("copilot-boot-prompt.cjs", { cwd: desk }), {}, "no session id, no key")
 })
 
+test("a desk bound after a Copilot session's first prompt still gets the boot's line, once, and what every session is told isn't repeated", () => {
+  const { desk, env } = deskFixture("copilot-late-desk")
+  const elsewhere = path.join(path.dirname(desk), "not-yet-a-desk")
+  mkdirSync(elsewhere, { recursive: true })
+  const { DESK: _bound, ...unbound } = env
+  // Windows gives its boot line straight away; the claim it shares with the other systems is what this checks.
+  const code = `Object.defineProperty(process, "platform", { value: "win32" }); require(${JSON.stringify(path.join(plugin, "hooks", "copilot-boot-prompt.cjs"))})`
+  const prompt = (extra) => {
+    const result = spawnSync(process.execPath, ["-e", code], { input: JSON.stringify({ sessionId: "late-desk", cwd: elsewhere, prompt: "hi" }), env: { ...unbound, HOME: elsewhere, USERPROFILE: elsewhere, ...extra }, encoding: "utf8", timeout: 60_000 })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout).additionalContext ?? ""
+  }
+  const before = prompt({})
+  assert.ok(before.includes(SHARED_COMPUTER_RULE))
+  assert.ok(!before.includes(WINDOWS_BOOT_LINE))
+  assert.equal(prompt({ DESK: desk }), WINDOWS_BOOT_LINE)
+  assert.equal(prompt({ DESK: desk }), "")
+})
+
 test("a subagent's first prompt gets one short child line and no boot, and the main session start points at Plain Language", () => {
   const { desk, env } = deskFixture("copilot-child")
   const run = (script, input) => {
@@ -579,6 +598,6 @@ test("Claude Code gives every child agent the rule about a shared computer befor
   const { hookEventName, additionalContext, ...rest } = JSON.parse(result.stdout).hookSpecificOutput
   assert.deepEqual([hookEventName, rest], ["SubagentStart", {}], "it only informs")
   assert.match(additionalContext, /use its task ID, shell ID or exact process ID/u)
-  assert.match(additionalContext, /If you can't tell which is yours, leave it running/u)
+  assert.match(additionalContext, /if you can't tell whose it is, leave it running/u)
   assert.ok(Buffer.byteLength(additionalContext) < 500, "every agent reads this, so it stays short")
 })

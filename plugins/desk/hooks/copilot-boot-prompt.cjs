@@ -43,20 +43,21 @@ process.stdin.on("end", async () => {
       return;
     }
     const { SHARED_COMPUTER_RULE } = require("./lib/shared-computer.cjs");
-    // Given once, on the first prompt: Copilot weighs sessionStart lightly.
-    const everySession = `${PLAIN_LANGUAGE_POINTER}\n\n${SHARED_COMPUTER_RULE}`;
     const boot = await import("../mcp/src/runtime/startup-boot.js");
     const { copilotBootRoot } = await import("../mcp/src/util/startup-direction.js");
     const { markBootDirected } = await import("../mcp/src/runtime/copilot-session.js");
+    // Given once, on the first prompt, with or without a desk: Copilot weighs sessionStart lightly, and older builds emit no instruction
+    // update from it even when it already claimed the boot. Its claim is apart from the boot's, for a desk bound after the first prompt.
+    const everySession = markBootDirected({ sessionId, what: "lines", env: process.env }) ? `${PLAIN_LANGUAGE_POINTER}\n\n${SHARED_COMPUTER_RULE}` : "";
     const sessionFolder = typeof cwd === "string" && cwd.length > 0 ? cwd : process.cwd();
     const key = boot.bootKey({ sessionId });
     if (key === null || !boot.autoBootEnabled(process.env) || copilotBootRoot({ env: process.env, sessionFolder }) === null) {
-      answer(sessionId, markBootDirected({ sessionId, env: process.env }) ? everySession : null);
+      answer(sessionId, everySession);
       return;
     }
     if (process.platform === "win32") {
       // A hook that starts the boot holds the host's pipe open for as long as the boot runs; the Desk server starts it instead.
-      answer(sessionId, markBootDirected({ sessionId, env: process.env }) ? `${boot.WINDOWS_BOOT_LINE}\n\n${everySession}` : null);
+      answer(sessionId, [markBootDirected({ sessionId, env: process.env }) ? boot.WINDOWS_BOOT_LINE : "", everySession].filter(Boolean).join("\n\n"));
       return;
     }
     const { paths } = boot.startBoot({ key, folder: sessionFolder, sessionId, env: process.env });
@@ -70,11 +71,9 @@ process.stdin.on("end", async () => {
         pending = true;
       }
     }
-    // Deliver the Plain Language pointer and the shared-computer rule once on the first prompt too: Copilot weighs sessionStart lightly, and older builds
-    // emit no instruction update from sessionStart even when it already claimed the boot.
     const first = markBootDirected({ sessionId, env: process.env });
     if (pending && first) parts.push(boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }));
-    if (first) parts.push(everySession);
+    if (everySession) parts.push(everySession);
     answer(sessionId, parts.join("\n\n"));
   } catch {
     process.stdout.write("{}\n");

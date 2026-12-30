@@ -111,6 +111,7 @@ test("a session start gives the foundation when only that is ready", { skip }, (
   assert.match(context, /^Desk's startup was still running/u)
   assert.match(context, /worker\.agent\.md/u)
   assert.ok(context.length > 3000, "carries the foundation itself")
+  assert.ok(context.includes(SHARED_COMPUTER_RULE))
 })
 
 test("a resumed Claude session learns which Desk tools changed when the rest of its start is late", { skip }, (t) => {
@@ -118,6 +119,7 @@ test("a resumed Claude session learns which Desk tools changed when the rest of 
   const context = JSON.parse(run("claude", "SessionStart", { session_id: SESSION, source: "resume", cwd: home }).stdout).hookSpecificOutput.additionalContext
   assert.match(context, /^Before using a Desk tool you loaded earlier.*\n\nDesk's startup was still running/u)
   assert.ok(context.length > 3000, "carries the foundation too")
+  assert.ok(context.includes(SHARED_COMPUTER_RULE))
 })
 
 test("a session start waits for a Node that has already claimed the boot's result", { skip }, (t) => {

@@ -159,6 +159,25 @@ test("a Node install warning leaves Copilot settings untouched", () => {
   assert.equal(readFileSync(settings, "utf8"), original)
 })
 
+test("a Copilot session whose foundation can't be read is still told how to stop only its own processes", () => {
+  const home = path.join(ROOT, "no-foundation")
+  mkdirSync(home, { recursive: true })
+  const code = `
+    const fs = require("node:fs"), read = fs.readFileSync;
+    fs.readFileSync = (file, ...rest) => { if (/using-desk.SKILL\\.md$/u.test(String(file))) throw new Error("unreadable"); return read(file, ...rest); };
+    require(${JSON.stringify(path.join(plugin, "hooks/copilot-session-start.cjs"))});
+  `
+  const result = spawnSync(process.execPath, ["-e", code], {
+    input: JSON.stringify({ sessionId: "no-foundation", cwd: ROOT }),
+    env: { HOME: home, XDG_STATE_HOME: path.join(home, "state"), PATH: process.env.PATH, DESK_AUTO_BOOT: "0" },
+    encoding: "utf8", timeout: 10000,
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const text = JSON.parse(result.stdout).additionalContext
+  assert.match(text, /foundation could not be read/u)
+  assert.ok(text.endsWith(SHARED_COMPUTER_RULE))
+})
+
 test("the plugin registers only Desk's own boundary hooks for Copilot", () => {
   const hooks = JSON.parse(readFileSync(path.join(plugin, "hooks", "copilot-hooks.json"), "utf8")).hooks
   const commands = (event) => hooks[event].map((entry) => entry.bash)

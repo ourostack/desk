@@ -72,7 +72,7 @@ function run(shell, command, environment) {
 const claudeCommandFor = () => claudeCommand.split("${CLAUDE_PLUGIN_ROOT}").join(plugin.split(path.sep).join("/"))
 const copilotCommandFor = (field) => copilotStart[field].split("${PLUGIN_ROOT}").join(plugin)
 
-function assertNodeMessage(t, label, result, { shape, install }) {
+function assertNodeMessage(t, label, result, { shape, install, powershell = false }) {
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stderr.trim(), "", `${label} wrote to stderr`)
   const payload = JSON.parse(result.stdout)
@@ -88,7 +88,7 @@ function assertNodeMessage(t, label, result, { shape, install }) {
   assert.ok(context.includes(install) && context.indexOf(install) < context.indexOf("Desk needs"), `${label} names ${install} before what Desk needs: ${context}`)
   assert.ok(context.includes(RESTART), `${label} says a new session is needed`)
   // The PowerShell command holds its whole text itself, and leaves the rule out.
-  if (!/powershell|pwsh/iu.test(label)) assert.ok(context.endsWith(SHARED_COMPUTER_RULE), `${label} ends with the rule in lib/shared-computer.cjs, word for word`)
+  assert.equal(context.endsWith(SHARED_COMPUTER_RULE), !powershell, `${label}: only the shell script's text ends with the rule in lib/shared-computer.cjs, word for word`)
   t.diagnostic(`${label}: ${result.ms.toFixed(0)} ms (whole shell process)`)
   t.diagnostic(`${label} context: ${context}`)
 }
@@ -109,7 +109,7 @@ test("Copilot on macOS or Linux with no node: the registered bash sessionStart c
 
 test("Copilot on Windows with no node: the registered PowerShell sessionStart command names the winget install and that a new session is needed", { skip: SHELLS.powershell ? NOTHING_FOUND_ON_WINDOWS : "no PowerShell here" }, (t) => {
   const empty = mkdtempSync(path.join(ROOT, "empty-path-"))
-  assertNodeMessage(t, `copilot via ${path.basename(SHELLS.powershell)}`, run(SHELLS.powershell, copilotCommandFor("powershell"), env(empty)), { shape: "copilot", install: WINGET })
+  assertNodeMessage(t, `copilot via ${path.basename(SHELLS.powershell)}`, run(SHELLS.powershell, copilotCommandFor("powershell"), env(empty)), { shape: "copilot", install: WINGET, powershell: true })
 })
 
 test("with node on PATH, each guarded command runs Desk's Node hook as before", (t) => {
@@ -212,7 +212,7 @@ test("with no node and nvm installed, the shell message says to install through 
 test("with no node and nvm-windows installed, the PowerShell message says to install and use a version through nvm", { skip: SHELLS.powershell ? NOTHING_FOUND_ON_WINDOWS : "no PowerShell here" }, (t) => {
   const empty = mkdtempSync(path.join(ROOT, "empty-path-"))
   const result = run(SHELLS.powershell, copilotCommandFor("powershell"), env(empty, { NVM_HOME: "C:\\nvm" }))
-  assertNodeMessage(t, "copilot with nvm-windows", result, { shape: "copilot", install: NVM_WINDOWS })
+  assertNodeMessage(t, "copilot with nvm-windows", result, { shape: "copilot", install: NVM_WINDOWS, powershell: true })
 })
 
 // ---- a node.exe installed but not on this session's PATH ----
@@ -243,7 +243,7 @@ test("Windows with node.exe under ProgramFiles but not on PATH: the shell messag
   assert.equal(result.stderr.trim(), "")
   const payload = JSON.parse(result.stdout)
   assert.deepEqual(Object.keys(payload), ["additionalContext"])
-  assert.equal(payload.additionalContext, FOUND(forwardSlashes(node)))
+  assert.equal(payload.additionalContext, `${FOUND(forwardSlashes(node))} ${SHARED_COMPUTER_RULE}`)
   assert.doesNotMatch(payload.additionalContext, /winget|nvm install/u)
 })
 
@@ -253,7 +253,7 @@ test("Windows with an fnm node under LOCALAPPDATA but not on PATH: the shell mes
   const emptyProgramFiles = mkdtempSync(path.join(ROOT, "empty-program-files-"))
   const result = windowsShellHook(env(SHELLS.pathWithoutNode, { OS: "Windows_NT", ProgramFiles: emptyProgramFiles, LOCALAPPDATA: localAppData }))
   assert.equal(result.status, 0, result.stderr)
-  assert.equal(JSON.parse(result.stdout).additionalContext, FOUND(forwardSlashes(node)))
+  assert.equal(JSON.parse(result.stdout).additionalContext, `${FOUND(forwardSlashes(node))} ${SHARED_COMPUTER_RULE}`)
 })
 
 test("Windows with node.exe only on the registry's current PATH: the shell message reads it from there and says nothing needs installing", { skip: SHELLS.bash ? NOTHING_FOUND_ON_WINDOWS : "no bash here" }, () => {
@@ -266,7 +266,7 @@ test("Windows with node.exe only on the registry's current PATH: the shell messa
   chmodSync(path.join(bin, "reg"), 0o755)
   const result = windowsShellHook(env(`${forwardSlashes(bin)}${path.delimiter}${SHELLS.pathWithoutNode}`, { OS: "Windows_NT", ProgramFiles: emptyProgramFiles, LOCALAPPDATA: emptyProgramFiles, USERPROFILE: home }))
   assert.equal(result.status, 0, result.stderr)
-  assert.equal(JSON.parse(result.stdout).additionalContext, FOUND(forwardSlashes(node)))
+  assert.equal(JSON.parse(result.stdout).additionalContext, `${FOUND(forwardSlashes(node))} ${SHARED_COMPUTER_RULE}`)
 })
 
 test("Windows with no node where the check looks: the shell message keeps the winget install", { skip: SHELLS.bash ? NOTHING_FOUND_ON_WINDOWS : "no bash here" }, (t) => {

@@ -253,6 +253,11 @@ test("the boot direction is claimed once per session id, before or after the ses
   assert.equal(readCopilotSession({ env: { ...env, COPILOT_AGENT_SESSION_ID: "boot-new" } }).folder, folder)
   assert.equal(markBootDirected({ sessionId: "boot-new", env }), true)
   assert.equal(markBootDirected({ sessionId: "boot-new", env }), false)
+  // What every session is told has a claim of its own, which a resume clears too.
+  const lines = { sessionId: "boot-new", what: "lines", env }
+  assert.deepEqual([markBootDirected(lines), markBootDirected(lines)], [true, false])
+  recordCopilotSession({ sessionId: "boot-new", folder, source: "resume", env })
+  assert.equal(markBootDirected(lines), true)
   // Resuming a session that never claimed is harmless.
   assert.equal(recordCopilotSession({ sessionId: "boot-fresh-resume", folder, source: "resume", env }), true)
 
