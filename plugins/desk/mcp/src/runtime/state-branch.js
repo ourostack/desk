@@ -31,7 +31,7 @@ export function isStateBranchName(value) {
 }
 
 /** Run one git command in `cwd` without blocking. Never rejects: a missing git or a failed command is `{ ok: false }`. */
-export function runGit({ cwd, args, execFileImpl = execFile, env = process.env }) {
+export function runGit({ cwd, args, execFileImpl = execFile, env = process.env, timeoutMs = 15_000 }) {
   // Branch and ref questions on a plain checkout are answered from `.git`; a process costs 100-250 ms on a loaded machine.
   const quick = execFileImpl === execFile && env === process.env ? fastGitAnswer(cwd, args) : null
   if (quick !== null) return Promise.resolve({ ok: quick.status === 0, stdout: String(quick.stdout).trim(), stderr: "" })
@@ -41,7 +41,7 @@ export function runGit({ cwd, args, execFileImpl = execFile, env = process.env }
     execFileImpl("git", ["-C", cwd, ...args], {
       encoding: "utf8",
       env: childEnv,
-      timeout: 15000,
+      timeout: timeoutMs,
       windowsHide: true,
       maxBuffer: 16 * 1024 * 1024,
     }, (error, stdout, stderr) => {
@@ -49,6 +49,7 @@ export function runGit({ cwd, args, execFileImpl = execFile, env = process.env }
         ok: !error,
         stdout: String(stdout ?? "").trim(),
         stderr: String(stderr ?? "").trim() || (error ? error.message : ""),
+        ...(error?.killed ? { timedOut: true } : {}),
       })
     })
   })

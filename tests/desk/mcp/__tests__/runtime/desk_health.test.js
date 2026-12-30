@@ -8,10 +8,12 @@ import assert from "node:assert/strict"
 import { execFile, execFileSync } from "node:child_process"
 import { existsSync, promises as fs, readFileSync } from "node:fs"
 import * as path from "node:path"
+import { fileURLToPath } from "node:url"
 
 import { mkTempRoot } from "../_temp_roots.js"
 import { lastStartPath, resolveDeskStateDir, writeLastStart } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { runGit } from "../../../../../plugins/desk/mcp/src/runtime/state-branch.js"
+import { lesson_add } from "../../../../../plugins/desk/mcp/src/tools/lesson.js"
 
 const moduleUrl = new URL("../../../../../plugins/desk/mcp/src/runtime/desk-health.js", import.meta.url)
 async function load() {
@@ -149,23 +151,103 @@ test("a linked worktree's branch is read through its .git file", async () => {
 // ---------------------------------------------------------------------------
 
 test("a background fetch taking 60 seconds still fast-forwards the desk", async () => {
+  const { base, env } = await fixture()
+  const { root, upstream } = await repository(base)
+  await advanceUpstream(base, upstream)
+  const preload = path.join(base, "slow-fetch.cjs")
+  const timeoutsFile = path.join(base, "timeouts")
+  await fs.writeFile(preload, `
+    const child = require("node:child_process")
+    const execFile = child.execFile
+    child.execFile = (command, args, options, callback) => {
+      require("node:fs").appendFileSync(process.env.TEST_TIMEOUTS, options.timeout + "\\n")
+      if (args[2] === "fetch" && options.timeout < 60_000) return callback(new Error("timed out"), "", "")
+      return execFile(command, args, options, callback)
+    }
+    require("node:module").syncBuiltinESMExports()
+  `)
+  const script = new URL("../../../../../plugins/desk/hooks/boot-checks.cjs", import.meta.url)
+  const output = execFileSync(process.execPath, ["--require", preload, fileURLToPath(script), "--fast-forward", root], {
+    env: { ...env, TEST_TIMEOUTS: timeoutsFile }, encoding: "utf8",
+  })
+  assert.deepEqual(JSON.parse(output), { result: "fast_forwarded", commits: 1 })
+  assert.equal(git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "origin/main"))
+  const timeouts = (await fs.readFile(timeoutsFile, "utf8")).trim().split("\n").map(Number)
+  assert.ok(timeouts.length > 0)
+  assert.ok(timeouts.every((timeout) => timeout === 300_000))
+})
+
+test("a hung background fetch is stopped and recorded without updating the desk", async () => {
+  const { fastForwardStateBranch } = await load()
+  const { base, env, stateDir } = await fixture()
+  const { root, upstream } = await repository(base)
+  await advanceUpstream(base, upstream)
+  const before = git(root, "rev-parse", "HEAD")
+  let child
+  let killed = false
+  const hangFetch = (command, args, options, callback) => {
+    if (!args.includes("fetch")) return execFile(command, args, options, callback)
+    child = execFile(process.execPath, ["-e", "setInterval(() => {}, 1000)"], options, (error, stdout, stderr) => {
+      killed = error?.killed === true
+      callback(error, stdout, stderr)
+    })
+    return child
+  }
+  const result = await fastForwardStateBranch({
+    env, root, background: true, timeoutMs: 500,
+    git: (options) => runGit({ ...options, execFileImpl: hangFetch }),
+  })
+  assert.deepEqual(result, { result: "skipped", reason: "fetch_failed" })
+  assert.equal(killed, true)
+  assert.notEqual(child.signalCode, null)
+  assert.equal(git(root, "rev-parse", "HEAD"), before)
+  assert.match(readFileSync(path.join(stateDir, "repairs.log"), "utf8"), /background state-branch update: git fetch timed out/u)
+})
+
+test("background skips expected missing upstreams but records timed-out probes and failed HEAD reads", async () => {
+  const { fastForwardStateBranch } = await load()
+  const { base, env, stateDir } = await fixture()
+  const { root } = await repository(base)
+  git(root, "branch", "--unset-upstream")
+  assert.deepEqual(await fastForwardStateBranch({ env, root, background: true }), { result: "skipped", reason: "no_upstream" })
+  const log = path.join(stateDir, "repairs.log")
+  assert.equal(existsSync(log), false)
+  const timedOut = (options) => options.args[0] === "symbolic-ref"
+    ? Promise.resolve({ ok: false, timedOut: true, stdout: "", stderr: "private detail" })
+    : runGit(options)
+  assert.deepEqual(await fastForwardStateBranch({ env, root, background: true, git: timedOut }), { result: "skipped", reason: "not_on_state_branch" })
+  assert.match(readFileSync(log, "utf8"), /git symbolic-ref timed out/u)
+  assert.doesNotMatch(readFileSync(log, "utf8"), /private detail/u)
+  const failHead = (options) => options.args.includes("--verify")
+    ? Promise.resolve({ ok: false, stdout: "", stderr: "" })
+    : runGit(options)
+  assert.deepEqual(await fastForwardStateBranch({ env, root, background: true, git: failHead }), { result: "skipped", reason: "head_unavailable" })
+  assert.match(readFileSync(log, "utf8"), /git rev-parse failed/u)
+})
+
+test("personal lesson keeps the short Git limit while waiting for a fresh desk", async () => {
   const { fastForwardStateBranch } = await load()
   const { base, env } = await fixture()
   const { root, upstream } = await repository(base)
   await advanceUpstream(base, upstream)
+  const before = git(root, "rev-parse", "HEAD")
   const timeouts = []
-  const slowFetch = (command, args, options, callback) => {
-    timeouts.push(options.timeout)
-    if (args.includes("fetch") && options.timeout < 60_000) {
-      callback(new Error("timed out"), "", "")
-    } else {
-      execFile(command, args, options, callback)
-    }
-  }
-  const gitWithSlowFetch = (options) => runGit({ ...options, execFileImpl: slowFetch })
-  assert.deepEqual(await fastForwardStateBranch({ env, root, background: true, git: gitWithSlowFetch }), { result: "fast_forwarded", commits: 1 })
-  assert.equal(git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "origin/main"))
-  assert.ok(timeouts.every((timeout) => timeout === 300_000))
+  const limitedGit = (options) => runGit({
+    ...options,
+    execFileImpl: (command, args, opts, callback) => {
+      timeouts.push(opts.timeout)
+      if (args.includes("fetch") && opts.timeout < 60_000) return callback(new Error("timed out"), "", "")
+      return execFile(command, args, opts, callback)
+    },
+  })
+  await lesson_add({
+    deskRoot: root, env, input: { scope: "personal", topic: "Example", body: "A lesson." },
+    personOf: async () => ({ status: "ok", personPrefix: "" }), schedulePush: () => {},
+    fastForward: (options) => fastForwardStateBranch({ ...options, git: limitedGit }),
+  })
+  assert.ok(timeouts.length > 0)
+  assert.ok(timeouts.every((timeout) => timeout === 15_000))
+  assert.equal(git(root, "rev-parse", "HEAD"), before)
 })
 
 test("a clean state branch behind its upstream is fetched and fast-forwarded, and the repair is logged", async () => {

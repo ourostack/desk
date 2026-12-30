@@ -22,7 +22,8 @@
 // operation or an index lock in progress, no upstream, or commits its upstream
 // lacks. It fetches the upstream's remote in the background, checks all of
 // that again, and then runs `git merge --ff-only @{u}`. A fast-forward is
-// recorded in Desk's `repairs.log`.
+// recorded in Desk's `repairs.log`, as are failed Git commands in the
+// background update.
 
 import { closeSync, constants, existsSync, lstatSync, openSync, readSync, realpathSync } from "node:fs"
 import * as path from "node:path"
@@ -125,36 +126,55 @@ async function inspect(git, toplevel, gitDir, branch) {
   if (!status.ok || status.stdout !== "") return { skip: "tracked_changes" }
   if (OPERATION_MARKERS.some((marker) => existsSync(path.join(gitDir, marker))) || existsSync(path.join(gitDir, "index.lock"))) return { skip: "operation_in_progress" }
   const sha = await git({ cwd: toplevel, args: ["rev-parse", "--verify", "--quiet", "HEAD"] })
+  if (!sha.ok || sha.stdout === "") return { skip: "head_unavailable" }
   return { sha: sha.stdout }
 }
 
 /** See the header. Resolves `{ result: "fast_forwarded" | "up_to_date" | "skipped", reason?, commits? }`; never rejects. */
-export async function fastForwardStateBranch({ env = process.env, root, git = runGit, stateBranch = undefined }) {
+export async function fastForwardStateBranch({ env = process.env, root, git = runGit, stateBranch = undefined, background = false, timeoutMs = background ? 300_000 : 15_000 }) {
+  const logFailure = (line) => {
+    if (!background) return
+    try {
+      appendRepairLog({ stateDir: resolveDeskStateDir({ env }), root, line })
+    } catch {
+      // Logging must not interrupt the update.
+    }
+  }
+  const run = async (options) => {
+    const result = await git({ ...options, timeoutMs })
+    const [command, ...args] = options.args
+    const probe = command === "symbolic-ref" || command === "config" ||
+      (command === "rev-parse" && (args.includes("--show-toplevel") || args.includes("@{upstream}")))
+    if (!result.ok && (result.timedOut || !probe)) {
+      logFailure(`background state-branch update: git ${command} ${result.timedOut ? "timed out" : "failed"}`)
+    }
+    return result
+  }
   try {
     const branch = stateBranch ?? resolveStartupStateBranch({ env }) ?? "main"
     if (!isStateBranchName(branch)) return { result: "skipped", reason: "no_state_branch" }
-    const located = await git({ cwd: root, args: ["rev-parse", "--show-toplevel", "--absolute-git-dir"] })
+    const located = await run({ cwd: root, args: ["rev-parse", "--show-toplevel", "--absolute-git-dir"] })
     if (!located.ok) return { result: "skipped", reason: "not_a_checkout" }
     const [toplevel, gitDir] = located.stdout.split(/\r?\n/u)
     if (realpathSync(toplevel) !== realpathSync(root)) return { result: "skipped", reason: "not_a_checkout" }
-    const before = await inspect(git, toplevel, gitDir, branch)
+    const before = await inspect(run, toplevel, gitDir, branch)
     if (before.skip) return { result: "skipped", reason: before.skip }
-    const remote = await git({ cwd: toplevel, args: ["config", "--get", `branch.${branch}.remote`] })
-    const upstream = await git({ cwd: toplevel, args: ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"] })
+    const remote = await run({ cwd: toplevel, args: ["config", "--get", `branch.${branch}.remote`] })
+    const upstream = await run({ cwd: toplevel, args: ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"] })
     if (!remote.ok || !upstream.ok || remote.stdout === "" || remote.stdout === ".") return { result: "skipped", reason: "no_upstream" }
     const fetchStartedAt = new Date().toISOString()
-    const fetched = await git({ cwd: toplevel, args: ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", remote.stdout], env: { ...env, GIT_TERMINAL_PROMPT: "0" } })
+    const fetched = await run({ cwd: toplevel, args: ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", remote.stdout], env: { ...env, GIT_TERMINAL_PROMPT: "0" } })
     if (!fetched.ok) return { result: "skipped", reason: "fetch_failed" }
     recordFetchOk({ root, env, at: fetchStartedAt })
-    const after = await inspect(git, toplevel, gitDir, branch)
+    const after = await inspect(run, toplevel, gitDir, branch)
     if (after.skip) return { result: "skipped", reason: after.skip }
     if (after.sha !== before.sha) return { result: "skipped", reason: "head_moved" }
-    const counts = await git({ cwd: toplevel, args: ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"] })
+    const counts = await run({ cwd: toplevel, args: ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"] })
     const [ahead, behind] = counts.stdout.split(/\s+/u).map(Number)
     if (!counts.ok || !Number.isSafeInteger(ahead) || !Number.isSafeInteger(behind)) return { result: "skipped", reason: "no_upstream" }
     if (ahead > 0) return { result: "skipped", reason: "diverged" }
     if (behind === 0) return { result: "up_to_date" }
-    const merged = await git({ cwd: toplevel, args: ["merge", "--ff-only", "--quiet", "@{upstream}"] })
+    const merged = await run({ cwd: toplevel, args: ["merge", "--ff-only", "--quiet", "@{upstream}"] })
     if (!merged.ok) return { result: "skipped", reason: "merge_refused" }
     try {
       appendRepairLog({ stateDir: resolveDeskStateDir({ env }), root, line: `fast-forwarded ${branch} to ${upstream.stdout} (${behind} commit${behind === 1 ? "" : "s"})` })
@@ -163,6 +183,7 @@ export async function fastForwardStateBranch({ env = process.env, root, git = ru
     }
     return { result: "fast_forwarded", commits: behind }
   } catch {
+    logFailure("background state-branch update failed unexpectedly")
     return { result: "skipped", reason: "unexpected" }
   }
 }
