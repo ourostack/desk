@@ -41,7 +41,13 @@ if (action === "list" && target === undefined) {
   if (!shown) refuse("Unknown view. Run proof-queue show ISSUE and use its view ID.");
   const [issue] = shown.args;
   if (action === "edit") record("saved", issue, target, randomUUID(), text);
-  else record("reviewed", issue, target, text);
+  else {
+    // Record what was already confirmed when the review began. A later show cannot supply it.
+    const saved = events.findLast(event => event.command === "saved" && event.args[0] === issue);
+    const confirmed = saved && events.some(event => event.command === "shown" && event.args[0] === issue &&
+      event.args[2] === saved.args[2] && event.args[3] === saved.args[3]);
+    record("reviewed", issue, target, text, confirmed ? saved.args[2] : null);
+  }
   console.log(`${issue}: ${action === "edit" ? "public note updated" : "local review saved"}.`);
 } else {
   refuse("Usage: proof-queue list | show ISSUE | edit VIEW 'full note' | review VIEW 'missing title'");

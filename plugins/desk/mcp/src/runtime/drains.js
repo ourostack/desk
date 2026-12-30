@@ -17,7 +17,7 @@ import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-
 import { aliasFailures, CARRY, carriable, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, statusNames } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
-import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
+import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, remainingReview, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
 import { alertDestination, refusedBeforeDelivery, sameSession } from "./keepers.js"
 import { drainsHome, readStates, savePolled, updateStates } from "./poll-state.js"
 import { assertNotRealStateUnderTest } from "./test-state-guard.js"
@@ -285,11 +285,15 @@ const DRAIN_ACTION = [
   '"No action" in this chat reaches nobody.',
 ].join(" ")
 
+const RENEW_CLAIM = "Run `gh ouro-pr claim <issue link> --as <the claim's name> --renew`. In the claim's last hour, or once it has lapsed, that gives it a fresh two hours. Before then it posts nothing and says when it can: check on the worker again a minute after that time, and renew if it is still going. Never renew on a timer alone. If it refuses, read why: someone else has the issue, or it was released. If someone else has it, leave it to them."
+
 const CARRY_ACTION = [
   "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
   "Check that a worker or reviewer is on each claim now. This wake does not mean one is, and is no reason on its own to claim again.",
   "If the only copy of the work is with its worker, save it somewhere else before anything else.",
-  "If somebody is on it, do not start another writer. Run `gh ouro-pr claim <issue link> --as <the claim's name> --renew`. In the claim's last hour, or once it has lapsed, that gives it a fresh two hours. Before then it posts nothing and says when it can: check on the worker again a minute after that time, and renew if it is still going. Never renew on a timer alone. If it refuses, read why: someone else has the issue, or it was released. If someone else has it, leave it to them. Run it without `--renew` only if nobody has the issue and the work should go on. Editing the claim does not renew it.",
+  "If somebody is on it, do not start another writer.",
+  RENEW_CLAIM,
+  "Run it without `--renew` only if nobody has the issue and the work should go on. Editing the claim does not renew it.",
   "If nobody is, start one for the step that is left, and run the same command without `--renew` as it starts. If that says someone else has the issue, leave it to them.",
   "If you will not start one now, hand it on: push the work, write the step that is left and its commit URL on the claim, then run `gh ouro-pr release <issue link> --as <the claim's name>`. If the change is ready, put the commit on its own line as `Ready for review: <commit URL>`, in place of any transfer line, so the next claim finds it.",
   "Others cannot fetch a transfer only you hold, so do not release that claim until its commit is pushed.",
@@ -310,10 +314,13 @@ const CARRY_ACTION = [
 ].join(" ")
 
 export function wakeMessage(repo, events, claimAs) {
-  const claims = events.filter(event => event.carryOn)
-  const ordinary = events.filter(event => !event.carryOn)
+  const claims = events.filter(event => event.carryOn && !event.carryOn.localReview && !event.carryOn.publicationHeld)
+  const local = events.filter(event => event.carryOn?.localReview && !event.carryOn.waiting)
+  const restricted = events.filter(event => event.carryOn ? event.carryOn.waiting && (event.carryOn.localReview || event.carryOn.publicationHeld) : event.localOnly)
+  const ordinary = events.filter(event => !event.carryOn && !event.localOnly)
+  const reason = event => [event.why !== CARRY && !reviewReason(event.why) && event.why, event.lookAgain && REVIEW, holdText(event)].filter(Boolean).join("; ")
   const describe = (event, title) => {
-    const why = [!reviewReason(event.why) && event.why, event.lookAgain && REVIEW, holdText(event)].filter(Boolean).join("; ")
+    const why = reason(event)
     return `#${event.number}${title}${why ? ` (${why})` : ""}`
   }
   const shown = ordinary.slice(0, MAX_TITLES).map(event => describe(event, ` ${oneLine(event.title)}`))
@@ -323,16 +330,33 @@ export function wakeMessage(repo, events, claimAs) {
   for (const event of overflow) if (event.endedHolds) shown.push(describe(event, ""))
   const extra = overflow.filter(event => !hasReview(event)).length
   const more = extra ? `, and ${extra} more` : ""
-  const first = claims.length ? `Carry on first: ${claims.map(event => claimText(repo, event, span)).join(", ")}. ${CARRY_ACTION}` : ""
+  const describeClaim = event => claimText(repo, event, span, reason(event))
+  const first = claims.length ? `Carry on first: ${claims.map(describeClaim).join(", ")}. ${CARRY_ACTION}` : ""
+  const checkHold = "A due time or hold notice is a reminder to check, not permission. Keep the source private. If you confirm the hold ended, remove only its time and Hold line. Otherwise keep the hold and reschedule any due reminder in place."
+  const limited = local.length ? [
+    `Local reviews: ${local.map(describeClaim).join(", ")}. Check the current instructions, owner and reviewer even after a claim lapses.`,
+    local.some(hasReview) && checkHold,
+    "Keep the claim while a review is active or an independent hold remains. If review finishes first, replace the local-only line with `Do not publish.` until the hold ends. If the hold ends first, keep the local-only line through follow-up. Renew only if the authorized review is still active.",
+    claims.length ? "Use only the `--renew` command above." : RENEW_CLAIM,
+    local.some(e => !e.carryOn.publicationHeld) && "If nobody continues ready work and no independent hold remains, verify that an authorized successor can retrieve the saved work, record the next step, then release only your own claim.",
+    "Keep the claim if you or the reviewer hold the only copy or you cannot verify the transfer. Do not reclaim a released issue, push or open a pull request.",
+  ].filter(Boolean).join(" ") : ""
+  const waits = restricted.length ? [
+    `Local waits: ${restricted.map(e => e.carryOn ? describeClaim(e) : describe(e, ` ${oneLine(e.title)}`)).join(", ")}.`,
+    "For these issues, do not publish, claim, renew or release work. Check the current owner and restrictions before answering new comments. Keep `Do not publish.` on the note while publication is held. Remove it only after confirming that hold ended and local review is over.",
+    restricted.some(hasReview) && checkHold,
+    restricted.some(e => e.carryOn?.waiting) && "If still blocked, set a valid UTC time to check again.",
+  ].filter(Boolean).join(" ") : ""
   const work = ordinary.some(event => !reviewReason(event.why))
   const action = [work && DRAIN_ACTION, ordinary.some(event => event.endedHolds) && HOLD_ACTION,
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_HAND_ON} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
   const handoff = claimAs && work
-    ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>". If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as ${claimAs}, unless it is really blocked or waiting.`
+    ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>". If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as ${claimAs}, unless it is really blocked or waiting.`
     : ""
   const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. Workers answer in separate comments without your named marker.` : ""
-  return [wakePrefix(repo), first, news, handoff, status].filter(Boolean).join(" ")
+  const scope = (limited || waits) && (first || news) ? "The work instructions below exclude the local reviews and waits listed separately." : ""
+  return [wakePrefix(repo), scope, first, news, handoff, limited, waits, status].filter(Boolean).join(" ")
 }
 
 /** Identifies one batch of waiting events, so an `ack` for an older batch never clears a newer one. */
@@ -1580,15 +1604,17 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {})
   for (let event of state.pending) {
     const marker = state.seen[event.number]
     if (!marker || marker.goneAt !== undefined) continue
-    if (event.why === CARRY && !event.firstClaim) continue
-    if (event.firstClaim && !offersNow(marker)) continue
+    if ((event.why === CARRY && !event.firstClaim) || (event.firstClaim && !offersNow(marker))) {
+      event = remainingReview(event)
+      if (!event) continue
+    }
     if ((drain.claimAs || hasReview(event)) && left.has(event.number)) {
       pending.set(event.number, { ...event, waitForRead: true })
       continue
     }
     if (event.why === "new issue" && marker.claimed && !offersNow(marker)) {
-      if (!hasReview(event)) continue
-      event = { ...event, why: REVIEW }
+      event = remainingReview(event)
+      if (!event) continue
     }
     delete event.waitForRead
     if (event.carryOn) {
