@@ -291,9 +291,16 @@
           "code": "kickoff-not-object",
           "means": "kickoff was present but not an object, or toolArgs were unreadable, so the hook left the call unchanged.",
           "fix": "Pass kickoff as an object with model and mode fields."
+        },
+        {
+          "code": "check-could-not-run",
+          "means": "There is no node on PATH, it is too old, the check crashed or Desk's files are gone. The call goes ahead without the check, and the note says which.",
+          "fix": "Tell the person once, with the repair the note names, and carry on."
         }
       ],
-      "uses": ["skill:desk:fleet-stewardship"]
+      "uses": [
+        "skill:desk:fleet-stewardship"
+      ]
     },
     {
       "id": "hook:desk copilot preToolUse copilot-durable-files.cjs",
@@ -330,6 +337,11 @@
           "code": "input-too-large",
           "means": "The preToolUse payload exceeded 256 KiB, so stderr reports input_too_large and the call is left unchanged.",
           "fix": "Send a smaller tool call or record durable notes directly through task_update log or desk_save."
+        },
+        {
+          "code": "check-could-not-run",
+          "means": "There is no node on PATH, it is too old, the check crashed or Desk's files are gone. The call goes ahead without the check, and the note says which.",
+          "fix": "Tell the person once, with the repair the note names, and carry on."
         }
       ],
       "uses": [
@@ -845,6 +857,11 @@
           "code": "input-too-large",
           "means": "The preToolUse payload exceeded 256 KiB, so stderr reports input_too_large and the call is left unchanged.",
           "fix": "Split the shell command into smaller calls."
+        },
+        {
+          "code": "check-could-not-run",
+          "means": "There is no node on PATH, it is too old, the check crashed or Desk's files are gone. The call goes ahead without the check, and the note says which.",
+          "fix": "Tell the person once, with the repair the note names, and carry on."
         }
       ],
       "uses": []

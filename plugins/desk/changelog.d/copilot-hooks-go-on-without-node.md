@@ -1,0 +1,1 @@
+In Copilot, a Desk check that can't run before a tool call no longer refuses the call with only "hook errored". The call goes ahead, and the session is told why the check didn't run (no Node.js, one that's too old, a crash, or Desk's files removed) and how to fix it. Refusals Desk makes on purpose still refuse.
