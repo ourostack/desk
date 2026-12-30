@@ -1,0 +1,1 @@
+When the same job keeps failing, agents put today's result right, fix what the failures share, and remove the old pieces that caught failures once a normal run comes right. Before, they fixed the cause but also gave every future failure an owner and kept every piece that chased them.

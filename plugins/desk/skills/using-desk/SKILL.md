@@ -55,7 +55,7 @@ Ship by worktree branch and PR; never pin a commit (`git-hygiene`).
 
 ## Durable context
 
-Durable state lives on `main` in the desk or product repo, never in host memory or folders (`interaction-style`). Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); secrets, the human's passwords too, go in the vault unasked. One outcome is one task, set with task_focus (`task-lifecycle`).
+Durable state lives on `main` in the desk or product repo, never in host memory or folders (`interaction-style`). Fix wrong notes on sight (cards: `task_update` `correct`). Secrets and customer data stay outside Git (`session-resumption`); secrets, the human's passwords too, go in the vault unasked; scripts fetch granted ones. One outcome is one task, set with task_focus (`task-lifecycle`).
 
 ## Child agents
 
