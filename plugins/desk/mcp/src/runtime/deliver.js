@@ -3709,6 +3709,22 @@ function oldCopies(git, top, head, target, files) {
   return held ? [...found].filter(([file, entry]) => !held.get(file).some(({ sha }) => sha === entry.sha) && keptWhole(git, top, file, entry)) : []
 }
 
+// Which of these files are staged just as a repair from this commit had already saved them under refs/desk/abandoned-index/.
+// A repair that then failed left that staging where it was, so finishing it loses nothing.
+function savedStaging(git, top, head, files) {
+  const saved = new Set()
+  if (!files.length) return saved
+  const kept = lines(git(["for-each-ref", "--format=%(parent) %(objectname)", "refs/desk/abandoned-index/"]).stdout).map(line => line.split(" "))
+  for (const [parent, id] of kept) {
+    if (parent !== head) continue
+    const read = git(["-C", top, "--literal-pathspecs", "diff-index", "--cached", "--no-renames", "--name-only", "-z", id, "--", ...files])
+    if (read.status !== 0 || read.error || read.signal) continue
+    const differs = new Set(read.stdout.split("\0"))
+    for (const file of files) if (!differs.has(file)) saved.add(file)
+  }
+  return saved
+}
+
 // read-tree names only its first refusal. Look at both sides of the index: a staged
 // edit can differ from HEAD even when the working file has been put back, and a
 // path already staged at the target needs no checkout, even with a newer draft.
@@ -3739,8 +3755,11 @@ function checkoutObstacles(git, head, target, earlier = [], inWay = {}) {
     const newer = incomingEntries(git, version.target, target, { GIT_NO_REPLACE_OBJECTS: "1" })
     if (!otherStaging || !newer) return null
     removed.set(version, [...staged].filter(file => version.entries.has(file) && !otherStaging.has(file) && !onDisk(path.join(top, file))))
+    const put = [...newer.keys()].filter(file => staged.has(file) && version.entries.has(file) && otherStaging.has(file) && !incoming.has(file))
+    const wrote = finishedPaths(git, top, put, version.entries)
+    const saved = savedStaging(git, top, head, put)
     for (const [file, entry] of newer) {
-      if (!staged.has(file) || !version.entries.has(file) || otherStaging.has(file)) continue
+      if (!staged.has(file) || !version.entries.has(file) || (otherStaging.has(file) && !(saved.has(file) && wrote?.has(file)))) continue
       if (!incoming.has(file)) undone.add(file)
       incoming.set(file, entry)
     }

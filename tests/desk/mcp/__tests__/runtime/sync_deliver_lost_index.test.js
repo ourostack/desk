@@ -321,7 +321,7 @@ for (const change of ["renamed", "deleted"]) test(`#4384: a file the lost update
 })
 
 test("#4384: a file deleted between Desk's two comparisons stays deleted beside one the update never wrote", { skip: noChangeTimes }, async () => {
-  const { desk } = await lostIndex({ written: ["changed.md", "added.md", "edited.md"], extra: ["never/here.md"] })
+  const { desk } = await lostIndex({ written: ["changed.md", "added.md", "edited.md"], extra: ["zz/here.md"] })
   let deleted = false
   const spawnGit = (cmd, args, opts) => {
     const result = spawnSync(cmd, args, opts)
@@ -334,7 +334,7 @@ test("#4384: a file deleted between Desk's two comparisons stays deleted beside 
   catchUpBehind({ root: desk, spawnGit })
   assert.ok(deleted)
   assert.deepEqual(status(desk), ["D  added.md"])
-  assert.equal(await read(desk, "never/here.md"), "added\n")
+  assert.equal(await read(desk, "zz/here.md"), "added\n")
 })
 
 test("#4384: words Git leaves out when it stores a file survive a lost index, and Git's own forms move on", { skip: noChangeTimes }, async () => {
@@ -359,7 +359,8 @@ test("#4384: words Git leaves out when it stores a file survive a lost index, an
 const bytes = root => fs.readFile(path.join(root, ".git/index"))
 const recovers = args => args.includes("read-tree") && args.includes("-u")
 for (const when of ["before", "after"]) for (const what of ["switched", "saved"]) test(`#4384: a branch ${what} just ${when} the recovery writes its files keeps its own index and files`, { skip: noChangeTimes }, async () => {
-  const { desk } = await lostIndex({ written: ["changed.md"], removed: false })
+  // The update stopped before it wrote anything, so Desk can tell that nobody deleted added.md.
+  const { desk } = await lostIndex({ written: [], removed: false })
   await write(desk, "staged.md", "staged on purpose\n")
   git(desk, ["add", "--", "staged.md"])
   git(desk, ["branch", "other"])
