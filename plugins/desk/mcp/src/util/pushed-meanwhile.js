@@ -122,7 +122,7 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
     // A version this branch made before it merged somebody's change to the file lacks that change, so it can't stand for this branch any more.
     const current = ({ commit }) => {
       const fork = git(["merge-base", commit, base === "" ? onto : base]).stdout.trim()
-      return fork === base || lineOf(treeLines(spawnGit, top, fork, [file]) ?? [], file) === lineOf(start, file)
+      return fork === base || lineOf(treeLines(spawnGit, top, fork, [file]), file) === lineOf(start, file)
     }
     // A note counts for the branch that made it, also after an amend or a rebase that kept a change to the file, and for a branch that grew from it.
     // One made during a merge counts only while that merge is under way or once it is finished: after an abort, the merged text is gone from here.
@@ -156,7 +156,6 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
     if (version === lineOf(held, file)) return own && !ours
     // A version from before `took` is somebody's undo.
     if (!ours || version === undefined) return true
-    if (took.commit === "") return false
     const before = git(["--literal-pathspecs", "log", "--full-history", "-m", "-1", "--format=%H", `--find-object=${version.split(/[ \t]/u)[1]}`, took.commit, "--", file])
     return before.status !== 0 || before.stdout.trim() !== ""
   })
