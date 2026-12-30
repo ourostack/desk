@@ -309,6 +309,8 @@ for (const fresh of [true, false]) test(`#4384: an upstream revert leaves nothin
 
 for (const change of ["renamed", "deleted"]) test(`#4384: a file the lost update added and somebody ${change} since is committed that way`, { skip: noChangeTimes }, async () => {
   const { desk } = await lostIndex({ written: ["changed.md", "added.md", "edited.md", "untouched.md"] })
+  // What an earlier recovery put back at another commit says nothing about this one.
+  await write(desk, ".git/desk-files-put-back", JSON.stringify({ head: git(desk, ["rev-parse", "HEAD~1"]).trim(), files: [["added.md", null]] }))
   await fs.rename(path.join(desk, "added.md"), path.join(desk, "renamed.md"))
   if (change === "renamed") git(desk, ["add", "--", "renamed.md"])
   else await fs.unlink(path.join(desk, "renamed.md"))
@@ -467,4 +469,25 @@ test("#4384: an ignored file where a lost update still has to write stays, and i
   assert.equal(catchUpBehind({ root: desk }).state, "current")
   assert.equal(await read(desk, "shape"), "added\n")
   assert.deepEqual(status(desk), [])
+})
+
+test("#4384: after a switch interrupts the recovery, a file edited since is kept as an edit and the rest moves on", { skip: noChangeTimes }, async () => {
+  const { desk } = await lostIndex({ written: [], removed: false })
+  git(desk, ["branch", "other"])
+  let moved = false
+  catchUpBehind({ root: desk, spawnGit: (cmd, args, opts) => {
+    if (!moved && recovers(args)) {
+      moved = true
+      git(desk, ["symbolic-ref", "HEAD", "refs/heads/other"])
+    }
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.ok(moved)
+  git(desk, ["symbolic-ref", "HEAD", "refs/heads/main"])
+  await write(desk, "edited.md", "my draft\n")
+  catchUpBehind({ root: desk })
+  assert.deepEqual(status(desk), [" M edited.md"])
+  assert.equal(await read(desk, "edited.md"), "my draft\n")
+  assert.equal(await read(desk, "added.md"), "added\n")
+  assert.ok(!existsSync(path.join(desk, ".git/desk-files-put-back")))
 })

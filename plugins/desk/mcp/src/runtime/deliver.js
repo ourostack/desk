@@ -4164,7 +4164,7 @@ function unchangedSince(top, file, at) {
 // A missing file can be either, so this needs a sign: its folder hasn't changed since before the move, or the move stopped before it
 // got that far. Git makes a move's deletions first and then writes its files in path order, unless it writes several at once, so a
 // later file that is already there means the order proves nothing. A file Desk saw a moment ago, or that is staged under another name, was there.
-function neverWritten(git, top, { left, staged }, untouched, seen) {
+function neverWritten(git, top, { left, staged }, untouched, seen, putBack) {
   const place = ({ file, head }) => Buffer.from(`${head.mode === "0" ? "0" : "1"}${file}`)
   const before = (one, other) => Buffer.compare(place(one), place(other)) < 0
   const stat = file => onDisk(path.join(top, file))
@@ -4179,7 +4179,7 @@ function neverWritten(git, top, { left, staged }, untouched, seen) {
     const { file, at, head } = item
     const stopped = left.some(other => other.at === at && untouched.has(other.file) && before(other, item) &&
       !left.some(later => later.at === at && written.has(later.file) && before(other, later)))
-    if (seen.has(file) || renamed.has(head.sha) || !(stopped || unchangedSince(top, file, at))) theirs.add(file)
+    if (seen.has(file) || renamed.has(head.sha) || !(stopped || putBack.get(file) === null || unchangedSince(top, file, at))) theirs.add(file)
     // Somebody's file where its folder belongs keeps it from being written.
     else if (parentPaths(file).every(parent => !stat(parent) || stat(parent).isDirectory?.() || untouched.has(parent))) never.add(file)
   }
@@ -4198,6 +4198,23 @@ function indexSettledAt(index) {
 
 function settleIndex(index, commit) {
   try { writeMove(settledFile(index), `${commit}\n`) } catch { /* The next sync looks again. */ }
+}
+
+// The files a recovery put back when the checkout changed branch under it, each with its new change time, or null where there was no file.
+// Without this the next look would take Desk's own writing for an edit.
+const putBackFile = index => path.join(path.dirname(index), "desk-files-put-back")
+
+function filesPutBack(index, head) {
+  try {
+    const note = JSON.parse(readFileSync(putBackFile(index), "utf8"))
+    return new Map(note.head === head ? note.files : [])
+  } catch { return new Map() }
+}
+
+function notePutBack(index, top, head, files) {
+  try {
+    writeMove(putBackFile(index), JSON.stringify({ head, files: files.map(file => [file, onDisk(path.join(top, file))?.ctimeMs ?? null]) }))
+  } catch { /* The next look keeps these files as they are. */ }
 }
 
 // Installs what that lost index held. The one it replaces is kept under refs/desk/abandoned-index/ first. A file somebody has edited
@@ -4234,15 +4251,16 @@ function finishLostIndex({ git, index, branch, head, target }) {
     const now = leftByLostIndex(run, top, head, branch, onDisk(index).mtimeMs)
     if (!now) return stopped("Git could not compare what is staged with earlier updates", files)
     const { left } = now
+    const putBack = filesPutBack(index, head)
     const still = left.filter(({ file, at, old }) => {
       const stat = old.mode === "0" ? null : onDisk(path.join(top, file))
-      return stat && Math.floor(stat.ctimeMs / 1000) < at
+      return stat && (Math.floor(stat.ctimeMs / 1000) < at || stat.ctimeMs === putBack.get(file))
     })
     const whole = new Set()
     const untouched = finishedPaths(git, top, still.map(({ file }) => file), new Map(still.map(({ file, old }) => [file, old])), whole)
     // Git can store two texts the same, so a file that only stores the same may hold words of its own.
     for (const { file, old } of untouched ? still : []) if (untouched.has(file) && !whole.has(file) && !keptWhole(git, top, file, old)) untouched.delete(file)
-    const missing = untouched && neverWritten(git, top, now, untouched, seen)
+    const missing = untouched && neverWritten(git, top, now, untouched, seen, putBack)
     if (!missing) return stopped("Git could not compare the files", files)
     for (const file of missing.never) untouched.add(file)
     const matches = left.filter(({ file }) => !untouched.has(file) && !missing.theirs.has(file)).map(({ file, head: entry }) => ({ file, ...entry }))
@@ -4272,11 +4290,14 @@ function finishLostIndex({ git, index, branch, head, target }) {
         writeFileSync(prepared, original)
         renameWithRetry(prepared, index)
       }
+      if (switched && before && back.status === 0) notePutBack(index, top, head, [...untouched])
       return back.status === 0 ? moved : stopped("the checkout changed branch meanwhile and Git could not put these files back", [...untouched])
     }
     if (!here()) return goBack(false)
     renameWithRetry(prepared, index)
-    return here() ? null : goBack(true)
+    if (!here()) return goBack(true)
+    if (putBack.size) removeWithRetry(putBackFile(index), { force: true })
+    return null
   } catch (error) {
     // The next sync tries again.
     return stopped(`of an error (${error.code ?? error.message})`, files)
