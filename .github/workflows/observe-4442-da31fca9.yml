@@ -1,0 +1,49 @@
+name: Independent release observation 4442 da31fca9
+on:
+  push:
+    branches:
+      - probe/observe-4442-da31fca9
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 3.2.1633
+            revision: 26441adaf3959ee4b1d78d6ad2a70267ed858e35
+          - version: 3.2.1634
+            revision: 2d73e4f87b7b1e5dee65bd005559915e09e6280e
+    steps:
+      - name: Acquire public probe and one public release
+        shell: bash
+        env:
+          RELEASE_REVISION: ${{ matrix.revision }}
+        run: |
+          set -euo pipefail
+          printf 'probe=%s ref=%s release=%s\n' "$GITHUB_SHA" "$GITHUB_REF" "$RELEASE_REVISION"
+          node --version
+          git init -q "$RUNNER_TEMP/observer-source"
+          git -C "$RUNNER_TEMP/observer-source" remote add origin https://github.com/ourostack/desk.git
+          git -C "$RUNNER_TEMP/observer-source" fetch -q --depth=1 origin "$GITHUB_SHA"
+          git -C "$RUNNER_TEMP/observer-source" checkout -q --detach FETCH_HEAD
+          git init -q "$RUNNER_TEMP/observer-release"
+          git -C "$RUNNER_TEMP/observer-release" remote add origin https://github.com/ourostack/desk.git
+          git -C "$RUNNER_TEMP/observer-release" fetch -q --depth=1 origin "$RELEASE_REVISION"
+          git -C "$RUNNER_TEMP/observer-release" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/observer-release" rev-parse HEAD)" = "$RELEASE_REVISION"
+          cd "$RUNNER_TEMP/observer-release/plugins/desk/mcp"
+          if ! node -e "require.resolve('@modelcontextprotocol/sdk'); require.resolve('gray-matter')"; then
+            npm ci --omit=dev --ignore-scripts --no-audit --no-fund --quiet
+          fi
+      - name: Exercise released public entry points with synthetic data
+        shell: bash
+        env:
+          OBSERVER_VERSION: ${{ matrix.version }}
+          OBSERVER_REVISION: ${{ matrix.revision }}
+        run: |
+          set -euo pipefail
+          node "$RUNNER_TEMP/observer-source/.github/probes/observe-4442-da31fca9.cjs" "$RUNNER_TEMP/observer-release" "$RUNNER_TEMP/observer-cases"
