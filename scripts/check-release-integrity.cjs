@@ -172,7 +172,17 @@ function checkFragmentRelease({ git, repoRoot, base, dir, name, version }) {
   if (added.length === 0) {
     problems.push(`${name}: files under ${dir}/ changed since ${base}; add a changelog fragment, ${fragmentDir}/<short-slug>.md, that says what changed`);
   }
+  let mainBase = null;
+  try {
+    git(["merge-base", "--is-ancestor", "origin/main", "HEAD"]);
+    mainBase = git(["merge-base", base, "origin/main"]).trim();
+  } catch {
+    // Main is unavailable or has not been merged into this branch.
+  }
   for (const file of changed("DM")) {
+    if (mainBase && !existsAt({ git, ref: "HEAD", file }) && !existsAt({ git, ref: "origin/main", file }) &&
+        existsAt({ git, ref: mainBase, file }) &&
+        git(["rev-parse", `${base}:${file}`]).trim() === git(["rev-parse", `${mainBase}:${file}`]).trim()) continue;
     problems.push(`${name}: ${file} is a pending fragment from another merged change; leave it alone, because only the release removes fragments when it folds them into the changelog`);
   }
   return problems;
