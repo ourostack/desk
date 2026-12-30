@@ -399,8 +399,7 @@ function main() {
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
     // on main, and a plain phone-number change under a standing go stalled in 13 of 90 against 49 of 180. Trials of the first half alone
     // used a faulty rig, so they can't justify dropping the second.
-    // #4076: asked for a bug hunt, agents still waited for a go in all 13 misses of three 12-round runs. "For new work, end with
-    // "Say go..."" came long before the sentence that exempted hunts, so the exemption sits here, right before that line.
+    // #4076: asked for a bug hunt, agents sometimes waited for a second go, so the exemption and the "Say go" rule stay side by side.
     /A passing idea, start request, target access or no reply channel isn't go; a plain ask in a standing go or to review, hunt or drain is\. For other new work, end with "Say go and I'll start on <outcome>\.", then stop without edits\./u,
     /Use plain chat, no question forms/u,
     /own routine choices and scoped work to done/u,
