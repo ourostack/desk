@@ -179,7 +179,7 @@ export function watchGitHead(gitDir, options, listener) {
 /**
  * Build a session. `deps` carries everything index.js resolved or was given:
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
- * replaceStalled (`{ afterMs, ask(), keep(waiting) }` when the idle proxy can replace a server stuck starting: after that long in one step, a reply asks it to; before that, a reply asks it to keep this server until the start ends and every tool turned away has been called again; otherwise null),
+ * replaceStalled (`{ afterMs, ask(), keep(waiting) }` when the idle proxy can replace a server stuck starting: after that long in one step of the first start, a reply asks it to. Before that long in any step, a call turned away asks it to keep this server until that tool is called again, and desk_status until the start ends. Otherwise null),
  * args, authorityProviders, readinessStateHome, deskStateDir, git, watch, timers, stderr, notifyToolsChanged, launcher.
  */
 function switchFailureReason(snapshot) {
@@ -449,7 +449,7 @@ export function createDeskSession(deps) {
     deps.replaceStalled.keep(false)
   }
 
-  // A step past this server's own limit is stuck: a new server is the way out, so it isn't kept.
+  // A step past this server's own limit counts as stuck, so nothing asks to keep the server: it is replaced at once in the first start, and by the usual idle stop later on.
   function stepOverdue() {
     return context.phase !== null && Date.now() - Date.parse(context.phase.since) >= deps.replaceStalled.afterMs
   }
@@ -1170,7 +1170,8 @@ export function createDeskSession(deps) {
   }
 
   function cancelled(name) {
-    if (context.phase !== null) keepForRetry(name)
+    // The host may have given up only because Desk wasn't ready, even before the start began.
+    keepForRetry(name)
     return jsonResult({
       status: "degraded", state: admission.snapshot().state, tool: name, code: "cancelled",
       summary: `${name} was cancelled before dispatch.`,

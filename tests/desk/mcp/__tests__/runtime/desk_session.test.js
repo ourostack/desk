@@ -1608,6 +1608,18 @@ test("under the idle proxy a call refused while a failed start is tried again ke
   assert.deepEqual(kept, [true, false])
 })
 
+test("under the idle proxy a call the host gave up on before the start began keeps the server too (#4199)", async (t) => {
+  const kept = []
+  const { session } = await makeSession(t, { replaceStalled: { afterMs: 120_000, ask() {}, keep: (waiting) => { kept.push(waiting) } } })
+  const abort = new AbortController()
+  abort.abort()
+  assert.equal(payload(await session.callTool({ name: "task_update", input: harbor, signal: abort.signal })).code, "cancelled")
+  await session.start()
+  assert.deepEqual(kept, [true])
+  await session.callTool({ name: "task_update", input: harbor })
+  assert.deepEqual(kept, [true, false])
+})
+
 test("under the idle proxy a call the host gave up on during the start keeps the server too (#4199)", async (t) => {
   const { session, kept, finish, ready } = await heldSession(t)
   const abort = new AbortController()
