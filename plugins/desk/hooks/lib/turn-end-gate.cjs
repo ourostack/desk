@@ -837,7 +837,7 @@ async function checkTurnEnd({ host, payload, env = process.env, now = Date.now, 
     : (noOpenJob || verdict.ok) && declaration?.ending?.kind === "waiting" && entry.session_wait.state === "unknown"
       ? { key: `unrecorded ${declaration.at}`, text: `Record your wait again if it still holds. Desk could not record it: ${judge(declaration.ending, {}, declaration.at, true).why}. Call task_focus with a turn_end object. Answer the new message first, and keep this note out of your reply.` }
       : null;
-  const done = result => ({ ...result, wait });
+  const done = result => ({ ...result, ...(wait ? { wait } : {}) });
   if (noOpenJob) {
     const res = record(env, entry);
     return res.ok ? done({ status: "no_open_job" }) : { ...failure(res.code), ...(s.target ? { card: s.target } : {}) };

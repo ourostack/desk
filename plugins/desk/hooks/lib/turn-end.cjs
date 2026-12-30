@@ -30,7 +30,7 @@ function unjudgedNote(card, diagnostic) {
 // Every ending replaces the note the one before it left, so the agent is never told about a card it has since dealt with. What the gate says
 // about a recorded wait goes separately, because a background turn can end before any prompt has carried it. A turn end
 // the gate doesn't judge, such as a child agent's, leaves the note alone.
-function leaveNote(env, session, { diagnostic, note = null, wait, card = null, status }, endedAt) {
+function leaveNote(env, session, { diagnostic, note = null, wait = diagnostic ? undefined : null, card = null, status }, endedAt) {
   if (status === "excluded") return;
   setNote(env, session, note ?? (card && diagnostic ? unjudgedNote(card, diagnostic) : null), { once: note ? null : diagnostic ?? null, endedAt, wait });
 }
