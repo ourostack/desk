@@ -6405,6 +6405,16 @@ function replied(sessionId, model = setup.model, home = process.env.COPILOT_HOME
   return { ok: true, session: sessionId, expected: setup }
 }
 
+test("a hold that calls the drain unarchived leaves its session in place and starts no successor", async () => {
+  const w = await world([issue(1, "2026-11-13T01:00:00Z")])
+  await w.poll()
+  w.issues.push(issue(2, "2026-11-13T03:00:00Z", "New thing"))
+  w.refuse = "held: issue-list-incomplete: the plain list did not confirm the exact local, unarchived drain"
+  await w.poll()
+  assert.equal(w.state().pending.length, 1)
+  assert.equal(w.state().targetGone, undefined)
+})
+
 test("a drain whose session is archived starts a successor and sends its wakes there, keeping the waiting events", async () => {
   const w = await world([issue(1, "2026-11-13T01:00:00Z")])
   await w.poll()
