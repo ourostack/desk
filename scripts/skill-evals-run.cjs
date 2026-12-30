@@ -1806,6 +1806,25 @@ function jsonObjects(text) {
   return { objects, parseError };
 }
 
+// A judge sometimes writes one check's id as "id":"x":"" and everything else correctly (#4457). The verdict without that empty string, or
+// null when the reply has any other fault. Other text beside it could be a ruling taken back, so the verdict has to be the whole reply.
+function verdictWithoutStrayValue(text) {
+  const reply = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/u, "$1");
+  const slip = /([{,]\s*"id"\s*:\s*("[^"\\]+"))\s*:\s*""(?=\s*[,}])/gu;
+  if ([...reply.matchAll(slip)].length !== 1) return null;
+  // The slip becomes a field of its own, so the parsed reply shows which object it was in.
+  const mark = "stray value after id";
+  try {
+    const verdict = JSON.parse(reply.replace(slip, `$1,"${mark}":$2`));
+    const slipped = verdict.checks.find((check) => Object.hasOwn(check, mark));
+    if (slipped[mark] !== slipped.id) return null;
+    delete slipped[mark];
+    return verdict;
+  } catch {
+    return null; // Not one JSON object, or the slip isn't on one of its checks.
+  }
+}
+
 // Why this object is not a complete verdict on the case, or null when it is one.
 function verdictProblem(verdict, expected) {
   const returned = Array.isArray(verdict.checks) ? verdict.checks : [];
@@ -1820,9 +1839,20 @@ function onlyRepeats(verdict, complete) {
   return Array.isArray(verdict.checks) && verdict.checks.every((check) => complete.checks.some(({ id, passed }) => id === check?.id && passed === check.passed));
 }
 
-// A judge may close its JSON too early and then give it in full. That unfinished start is no second verdict unless a ruling differs (#4353).
+// A reply that can be read as written is. Only one that can't is read again without a stray value after a check's id.
 function parseVerdict(text, testCase) {
   const { objects, parseError } = jsonObjects(text);
+  try {
+    return readVerdict(objects, parseError, testCase);
+  } catch (error) {
+    const mended = verdictWithoutStrayValue(text);
+    if (mended === null) throw error;
+    return readVerdict([mended], null, testCase);
+  }
+}
+
+// A judge may close its JSON too early and then give it in full. That unfinished start is no second verdict unless a ruling differs (#4353).
+function readVerdict(objects, parseError, testCase) {
   // A ruling written on its own, or left behind by a verdict that never closed, still has to agree with the complete one.
   const verdicts = objects.flatMap((object) => Object.hasOwn(object, "checks") ? [object] : Object.hasOwn(object, "id") && Object.hasOwn(object, "passed") ? [{ checks: [object] }] : []);
   if (!objects.some((object) => Object.hasOwn(object, "checks"))) {
