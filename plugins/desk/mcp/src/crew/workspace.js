@@ -863,9 +863,9 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
     try {
       moveToBase(git, ["merge", "--quiet", "--ff-only", `origin/${base}`], base, "fetch")
     } catch (error) {
-      if (!(error instanceof HeldBack)) throw error
+      if (!(error instanceof Failed)) throw error
       // It merged, so this must not read as a failed write.
-      return { commit, unfetched: error.message, first: error.first }
+      return { commit, unfetched: error.message, first: error.first ?? `Fix what stopped Git from updating this copy of the workspace (${error.message})` }
     }
     return { commit: commit ?? git(["rev-parse", "HEAD"]).stdout, ours }
   } catch (error) {
@@ -885,8 +885,8 @@ function failedResult(result, error, extra = "") {
 // words); `next` is the person's next step.
 const notConfirmed = (result, base, missing, what, next) => ({ ...result, state: "failed", stage: "verify", reason: `${base} does not hold ${missing.join(", ")}`, message: `Check what the team's ${base} branch holds, then run the same command again. Not confirmed: GitHub says the pull request ${result.pr} merged, but that branch does not have ${what}. ${next}` })
 
-// GitHub merged the pull request, and this clone could not fetch the default branch to read it back, or was left as it
-// was because of a file in the way. `git pull` would replace that file, so moving it comes first. Git's own words go in
+// GitHub merged the pull request, and this clone could not fetch the default branch to read it back, or could not be
+// updated. What stopped it (`first`) comes before updating, because `git pull` would replace a file in the way. Git's own words go in
 // `reason`, not in the message a person reads.
 const unconfirmedResult = (result, landed, state, done, next) => {
   const lead = landed.first ? `${landed.first}. Then update this copy and check its status.` : "Update this copy of the workspace and check its status once the network is back."

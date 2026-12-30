@@ -73,6 +73,23 @@ test("a teammate's file that lands with the merge leaves the ignored file alone,
   assert.equal(bareGit(repo.bare, ["show", "main:local.env"]), THEIRS.trim())
 })
 
+test("a merge this copy can't take in afterwards still counts as published, and says what stopped it", async () => {
+  const repo = await teamRepo(CIT_SHAPED)
+  const fake = fakeGh(repo.bare)
+  let merged = false
+  const gh = async (args, options) => {
+    const answer = await fake.gh(args, options)
+    if (args[0] === "pr" && args[1] === "merge" && answer.code === 0) merged = true
+    return answer
+  }
+  const spawnGit = (cmd, args, options) => (merged && args.includes("--ff-only") ? { status: 1, stdout: "", stderr: "fatal: Unable to create '.git/index.lock': File exists." } : repo.spawnGit(cmd, args, options))
+  const result = await start(repo, { gh, spawnGit })
+  assert.equal(result.state, "published", result.message)
+  assert.equal(result.confirmed, false)
+  assert.match(result.message, /^Fix what stopped Git .*index\.lock.*so the change is in effect/u)
+  assert.doesNotMatch(result.message, /network|Not in effect/u)
+})
+
 // Git in which, before each of the run's pushes to main, a teammate pushes that content (null: the push is refused).
 function racedGit(repo, pushes) {
   const waiting = [...pushes]
