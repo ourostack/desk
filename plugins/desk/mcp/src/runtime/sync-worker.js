@@ -483,15 +483,12 @@ export function updateSyncStatus(root, env, patch, file = syncStatusPath({ root,
     const changes = typeof patch === "function" ? patch(current) : patch
     next = { ...stored, ...changes }
     // A new push, fetch or list of obstacles does not make a blocked checkout younger.
-    if (localChanges(changes.checkout)) {
+    if (stuck(changes.checkout)) {
       const previous = stuck(current.checkout) ? current.checkout.since : null
       const since = changes.checkout.since ?? previous
-      next.checkout = { ...changes.checkout, since: Number.isFinite(Date.parse(since)) ? since : new Date().toISOString() }
-    } else if (gitTimedOut(changes.checkout)) {
-      const since = changes.checkout.since ?? current.checkout?.since
-      const worker = changes.checkout.worker_at ?? current.checkout?.worker_at
+      const worker = gitTimedOut(changes.checkout) ? changes.checkout.worker_at ?? current.checkout?.worker_at : null
       next.checkout = { ...changes.checkout, since: Number.isFinite(Date.parse(since)) ? since : new Date().toISOString(), ...(worker ? { worker_at: worker } : {}) }
-    } else if (localChanges(current.checkout) && (changes.checkout?.reason === "moved" || changes.checkout?.state === "other_branch")) {
+    } else if (stuck(current.checkout) && (changes.checkout?.reason === "moved" || changes.checkout?.state === "other_branch")) {
       // A competing save or branch switch says nothing about the original blocked files.
       next.checkout = current.checkout
     }

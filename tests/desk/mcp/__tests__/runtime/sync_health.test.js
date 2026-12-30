@@ -138,6 +138,10 @@ test("#4384: the first status names the blocked desk, lag, time and paths beside
   assert.equal(git(root, ["ls-files", "--stage"]), index)
   assert.equal(await fs.readFile(path.join(root, "mine.md"), "utf8"), "unstaged draft\n")
   const since = readSyncStatus({ root, env }).checkout.since
+  const held = readSyncStatus({ root, env }).checkout
+  updateSyncStatus(root, env, { checkout: { state: "behind", reason: "index_unverified", detail: "interrupted index update" } })
+  updateSyncStatus(root, env, { checkout: { ...held, since: undefined } })
+  assert.equal(readSyncStatus({ root, env }).checkout.since, since)
   const full = await desk_status({ deskRoot: root, env })
   const compact = compactStatus({ ...ready, sync: full.sync })
   assert.equal(compact.state, "degraded")
