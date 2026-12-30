@@ -1647,24 +1647,156 @@ test("an amend after a save whose answer was cut off doesn't stop the next save"
   await published(fixture, "3\n")
 })
 
-for (const [what, older] of [["the note an earlier Desk left", true], ["a reflog Git gave no answer for", false]]) test(`${what} doesn't stop a save from a new branch`, async () => {
+test("a note that an earlier Desk left doesn't stop a save from a new branch", async () => {
   const fixture = await diverged({ "a.md": "a\n" })
-  const { worktree, write, show, save } = fixture
+  const { worktree } = fixture
   await published(fixture, "1\n")
-  if (older) {
-    const folder = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), "desk-published")
-    for (const name of await fs.readdir(folder)) {
-      const { published: { from, ...last } } = JSON.parse(await fs.readFile(path.join(folder, name), "utf8"))
-      await fs.writeFile(path.join(folder, name), JSON.stringify({ published: last }))
-    }
+  const folder = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), "desk-published")
+  for (const name of await fs.readdir(folder)) {
+    const { published: [last] } = JSON.parse(await fs.readFile(path.join(folder, name), "utf8"))
+    await fs.writeFile(path.join(folder, name), JSON.stringify({ published: last }))
   }
   git(worktree, ["switch", "-qc", "next"])
-  await write("a.md", "2\n")
-  const unread = (command, args, options) => args.includes("--walk-reflogs") ? { status: null, stdout: null, stderr: null } : spawnSync(command, args, options)
-  const answer = await save(["a.md"], older ? {} : { spawnGit: unread })
-  assert.equal(answer.status, "committed", JSON.stringify(answer))
-  assert.equal(show("a.md"), "2")
+  await published(fixture, "2\n")
   await published(fixture, "3\n")
+})
+
+const byHand = async ({ worktree, write }, text) => {
+  await write("a.md", text)
+  git(worktree, ["commit", "-qam", "By hand"])
+}
+const stands = async ({ write, save, show }, text, theirs) => {
+  await write("a.md", text)
+  refused(await save(["a.md"]), "a.md")
+  assert.equal(show("a.md"), theirs)
+}
+
+for (const [kind, start] of kinds) for (const whose of ["its own", "somebody's"]) for (const reset of [true, false]) test(`on ${kind}, a revert of ${whose} edit ${reset ? "stands after a reset to before that" : "it took in doesn't stop a save"}`, posix, async () => {
+  const fixture = await start({ "a.md": "a\n" })
+  const { root, worktree, write, save } = fixture
+  const pushText = async (text) => { git(root, ["pull", "-q", "origin", "main"]); await push(root, (theirs) => theirs("a.md", text)) }
+  if (whose === "its own") {
+    await byHand(fixture, "a\nX\n")
+    await pushText("a\nX\n")
+  } else {
+    await pushText("a\nX\n")
+    await write("a.md", "a\nmine\n")
+    follow(refused(await save(["a.md"]), "a.md"))
+  }
+  const edited = git(worktree, ["rev-parse", "HEAD"])
+  await pushText("a\n")
+  takeIn(worktree)
+  await published(fixture, "a\nok\n")
+  if (!reset) return published(fixture, "a\nok\nmore\n")
+  git(worktree, ["reset", "-q", "--hard", edited])
+  await stands(fixture, "a\nX\nb\n", "a\nok")
+})
+
+for (const first of [published, byHand]) for (const then of [amend, byHand]) for (const reset of [true, false]) test(`${then === amend ? "an amend" : "a commit"} ${reset ? "after a reset to before an undo doesn't hide it" : "on top of an undo doesn't stop a save"}, with the first text ${first === published ? "saved" : "committed by hand"}`, async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { worktree, pushLatest } = fixture
+  await first(fixture, "1\n")
+  await published(fixture, "1\nbad\n")
+  const bad = git(worktree, ["rev-parse", "HEAD"])
+  await pushLatest((theirs) => theirs("a.md", "1\n"))
+  takeIn(worktree)
+  await published(fixture, "1\nok\n")
+  if (reset) git(worktree, ["reset", "-q", "--hard", bad])
+  await then(fixture, reset ? "1\nbad\nb\n" : "1\nok\nb\n")
+  if (reset) await stands(fixture, "1\nbad\nb\nc\n", "1\nok")
+  else await published(fixture, "1\nok\nb\nc\n")
+})
+
+for (const how of ["an amend", "an amend of another file", "a reset"]) test(`${how} after this branch put its own text back over an undo ${how === "a reset" ? "to before that doesn't hide the undo" : "doesn't stop a save"}`, posix, async () => {
+  const fixture = await diverged({ "a.md": "a\n", "b.md": "b\n" })
+  const { worktree, write, save, pushLatest } = fixture
+  await published(fixture, "1\n")
+  const first = git(worktree, ["rev-parse", "HEAD"])
+  await pushLatest((theirs) => theirs("a.md", "a\n"))
+  await write("a.md", "1\nmine\n")
+  follow(refused(await save(["a.md"]), "a.md"))
+  await published(fixture, "1\n")
+  if (how === "an amend of another file") {
+    await write("b.md", "forgotten\n")
+    git(worktree, ["commit", "-qa", "--amend", "-m", "Amended"])
+    return published(fixture, "1\n3\n")
+  }
+  await published(fixture, "1\n2\n")
+  if (how === "an amend") {
+    await amend(fixture, "1\n2 amended\n")
+    return published(fixture, "1\n2 amended\n3\n")
+  }
+  git(worktree, ["reset", "-q", "--hard", first])
+  await stands(fixture, "1\n3\n", "1\n2")
+})
+
+for (const [kind, start] of kinds) for (const [what, text] of [["reworded", "title\nstatus: final\nowner\n"], ["partly removed", "title\nstatus: draft\n"], ["added to", "title\nstatus: draft\nowner\nmore\n"]]) for (const theirs of [false, true]) test(`on ${kind}, text ${what} after \`git reset --soft\` undid its save ${theirs ? "doesn't hide a push" : "is saved"}`, async () => {
+  const fixture = await start({ "a.md": "title\nstatus: a\n" })
+  const { root, worktree } = fixture
+  await published(fixture, "title\nstatus: draft\nowner\n")
+  git(worktree, ["reset", "-q", "--soft", "HEAD~1"])
+  if (!theirs) return published(fixture, text)
+  git(root, ["pull", "-q", "origin", "main"])
+  await push(root, (write) => write("a.md", "title\nstatus: a\n"))
+  await stands(fixture, text, "title\nstatus: a")
+})
+
+for (const squashed of [true, false]) test(`two saves undone one by one with \`git reset --soft\`${squashed ? " and committed as one" : ""} don't stop the next save`, async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { worktree } = fixture
+  await published(fixture, "1\n")
+  await published(fixture, "2\n")
+  for (const _ of [1, 2]) git(worktree, ["reset", "-q", "--soft", "HEAD~1"])
+  if (squashed) git(worktree, ["commit", "-qm", "Both"])
+  await published(fixture, "3\n")
+})
+
+test("a rebase of this branch's saves doesn't stop the next one", async () => {
+  const fixture = await diverged({ "a.md": "a\n", "b.md": "b\n" })
+  const { worktree, pushLatest } = fixture
+  await pushLatest((theirs) => theirs("b.md", "theirs\n"))
+  await published(fixture, "1\n")
+  git(worktree, ["commit", "-q", "--allow-empty", "-m", "Later"])
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["rebase", "-q", "--reapply-cherry-picks", "origin/main~1"])
+  await published(fixture, "2\n")
+})
+
+for (const keep of ["1\n", "dropped\n"]) test(`somebody's edit that their merge ${keep === "1\n" ? "dropped doesn't stop" : "kept stops"} a save of work that lands in order`, async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { root, worktree, write, save } = fixture
+  git(root, ["branch", "older"])
+  for (const text of ["1\n", "2\n", "3\n"]) await byHand(fixture, text)
+  await push(root, (theirs) => theirs("a.md", "1\n"))
+  git(root, ["switch", "-q", "older"])
+  await fs.writeFile(path.join(root, "a.md"), "dropped\n")
+  git(root, ["commit", "-qam", "Dropped"])
+  spawnSync("git", ["-C", root, "merge", "-q", "main"])
+  await fs.writeFile(path.join(root, "a.md"), keep)
+  git(root, ["commit", "-qam", "Merge"])
+  git(root, ["push", "-q", "origin", "HEAD:main"])
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["merge", "-q", "-X", "ours", "-m", "Merge", "origin/main"])
+  git(root, ["switch", "-q", "main"])
+  git(root, ["pull", "-q", "origin", "main"])
+  await push(root, (theirs) => theirs("a.md", "2\n"))
+  if (keep === "1\n") return published(fixture, "3\nmore\n")
+  await write("a.md", "3\nmore\n")
+  refused(await save(["a.md"]), "a.md")
+})
+
+for (const reset of [true, false]) test(`a new branch ${reset ? "reset to before a save doesn't publish over it" : "that amends a save goes on from it"}`, async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { worktree } = fixture
+  await published(fixture, "a\nsaved\n")
+  git(worktree, ["switch", "-qc", "next"])
+  if (!reset) {
+    await amend(fixture, "a\nsaved, amended\n")
+    return published(fixture, "a\nsaved, amended\nb\n")
+  }
+  git(worktree, ["reset", "-q", "--hard", "HEAD~1"])
+  await byHand(fixture, "a\nb\n")
+  await stands(fixture, "a\nb\nc\n", "a\nsaved")
 })
 
 test("a save whose answer was cut off doesn't stop the next one after the default branch was rewritten without it", async () => {
