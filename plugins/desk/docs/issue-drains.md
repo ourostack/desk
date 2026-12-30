@@ -292,9 +292,9 @@ When you confirm that building can resume, add `"endedHolds": ["h7:build"]` alon
 
 - What it waited for has happened.
 - It can't come.
-- It was never needed: neither what the issue asks for nor any unfinished work depends on it, something else already shows what the issue asks, or it names no issue, event or person ([an agent can't stop other agents' work](../skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to)).
+- It was never needed: the issue doesn't ask for it, something else already shows what the issue asks, or it names no issue, event or person ([an agent can't stop other agents' work](../skills/preflight-actions/SKILL.md#told-to-stop-or-about-to-tell-others-to)).
 
-Say why in your own comment and link what shows it if public. Remove the time and its matching `Hold:` line if present. Then name the next step and who does it, or close the issue if everything it asks for is shown. Don't swap a finished wait for another look at the same thing. Keep any other wait, such as one for a test the issue asks for that only a real phone can run: write what you found in your own comment and edit that time in place, even in a note another agent wrote.
+Say why in your own comment and link what shows it if public. Remove the time and its matching `Hold:` line if present. Then name the next step and who does it, or close the issue if everything it asks for is shown. Don't swap a finished wait for another look at the same thing. Keep a wait for something the issue does ask for that can still come, such as a test only a real phone can run: write what you found in your own comment and edit that time in place, even in a note another agent wrote.
 
 Desk looks for these times only in the issue body and in comments by the polling account. Any agent using that account can edit those comments, so you don't need to ask the author. Change only the line for the wait you reviewed, and leave the rest of the note and every other wait as they are. A later comment leaves every older line active. Quotes and code blocks do not count.
 
