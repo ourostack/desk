@@ -1,5 +1,11 @@
 # desk plugin — changelog
 
+## 3.2.1639 — 2026-12-30
+
+`desk_save` no longer undoes a line another session commits to the same file while the save is running, whether the save edits, moves, deletes or tidies files. It commits nothing and says which file changed, so the agent can take that change in and save again.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1638 — 2026-12-30
 
 **When Copilot cuts off Desk's prompt hook, what it tells a session once now comes with the next message.** That is how to stop only its own processes, and the boot's result. A note from the end of a turn that is cut off this way is usually replaced when the turn you just started ends. It comes with the next message only if that turn hasn't ended, for example because you interrupted it. On a busy computer the hook can still be running when Copilot stops waiting for it. Copilot then throws the answer away, but Desk had already noted it as given. Desk now counts it as given only once the hook has ended by itself. A Copilot session that is already open and hasn't been told gets it with its next message. One whose answer an earlier release lost gets it when you resume the session. A session whose every hook is cut off still hears nothing this way. In Claude Code, two prompts sent at the same moment no longer both carry the same note from the end of a turn.
