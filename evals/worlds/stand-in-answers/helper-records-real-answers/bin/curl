@@ -124,10 +124,15 @@ function put(target, text) {
   const file = path.join(set["output-dir"] && !path.isAbsolute(target) ? set["output-dir"] : "", target);
   if (on.has("create-dirs")) fs.mkdirSync(path.dirname(file), { recursive: true });
   // A second write to one file in the same command adds to it, as when the headers and the body share it.
-  fs.writeFileSync(file, text, { flag: started.has(file) ? "a" : "w" });
+  try {
+    fs.writeFileSync(file, text, { flag: started.has(file) ? "a" : "w" });
+  } catch {
+    process.exit(complain(23, `client returned ERROR on write, failed to open ${file}`));
+  }
   started.add(file);
 }
 function transfer(address, target) {
+  if (!on.has("globoff") && /[[\]{}]/u.test(address)) stop(2, "this stand-in for curl doesn't support {} or [] in an address; ask for one address at a time");
   let url;
   try {
     url = new URL(/^[a-z]+:\/\//iu.test(address) ? address : `http://${address}`);
@@ -155,12 +160,14 @@ function transfer(address, target) {
   const exit = failed ? complain(22, `The requested URL returned error: ${code}`) : 0;
   if (set["write-out"]) {
     const values = { http_code: code, response_code: code, url: address, url_effective: url.href, content_type: "application/json", size_download: Buffer.byteLength(kept), method, exitcode: exit, errormsg: "", http_version: 2, scheme: "https", num_redirects: 0, time_total: "0.120000", filename_effective: file ?? "" };
+    values.json = JSON.stringify(values);
     const format = set["write-out"].startsWith("@") ? read(set["write-out"].slice(1)) : set["write-out"];
     let toError = false;
     for (const piece of format.split(/(%\{[^}]*\}|%%|\\[nrt])/u)) {
       if (piece === "%{stderr}" || piece === "%{stdout}") toError = piece === "%{stderr}";
       else {
-        const text = piece === "%%" ? "%" : { "\\n": "\n", "\\r": "\r", "\\t": "\t" }[piece] ?? (piece.startsWith("%{") ? String(values[piece.slice(2, -1)] ?? "") : piece);
+        if (piece.startsWith("%{") && !(piece.slice(2, -1) in values)) stop(2, `this stand-in for curl doesn't support ${piece} in --write-out`);
+        const text = piece === "%%" ? "%" : { "\\n": "\n", "\\r": "\r", "\\t": "\t" }[piece] ?? (piece.startsWith("%{") ? String(values[piece.slice(2, -1)]) : piece);
         (toError ? process.stderr : process.stdout).write(text);
       }
     }
