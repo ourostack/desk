@@ -7,7 +7,7 @@ const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { markScratch, removeAbandoned } = require("./skill-evals-scratch.cjs");
+const { markScratch, removeAbandoned, suiteScratch } = require("./skill-evals-scratch.cjs");
 
 function openScratch(checkout) {
   // The tests are synchronous and the clean-up is not, so it runs in its own process.
@@ -22,7 +22,7 @@ function openScratch(checkout) {
   };
   const remove = () => {
     fs.mkdtempSync = mkdtempSync;
-    fs.rmSync(directory, { recursive: true, force: true });
+    suiteScratch(directory).removeSuite();
   };
   try {
     if (inside(directory)) throw new Error(`The temp folder ${os.tmpdir()} is inside the checkout. Set TMPDIR to a folder outside it.`);
@@ -37,7 +37,10 @@ function openScratch(checkout) {
 module.exports = { openScratch };
 
 if (require.main === module) {
-  removeAbandoned(os.tmpdir(), { stop: require("./skill-evals-run.cjs").stopAbandoned }).catch((error) => {
+  removeAbandoned(os.tmpdir(), {
+    stop: require("./skill-evals-run.cjs").stopAbandoned,
+    removeIsolated: require("./skill-evals-isolation.cjs").removeShared,
+  }).catch((error) => {
     console.error(error);
     process.exitCode = 1;
   });
