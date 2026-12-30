@@ -179,9 +179,9 @@ test("when the wait and a removal both fail, both errors are thrown, the wait's 
 
 test("a session helper returns the exit code with the stderr that arrives after the exit (#4320)", async () => {
   const root = await mkTempRoot("desk-session-late-stderr-")
-  // The server answers once this child is running; the child writes only when the server's exit closes its input.
+  // The server answers once this child is running; the child writes only when the server's exit closes its input. Detached, because Windows ends an ordinary child with its parent.
   const late = "process.stdin.on('end',()=>process.stderr.write('the last line')).resume();process.stdout.write('ready')"
-  const stub = `const child=require('child_process').spawn(process.execPath,['-e',${JSON.stringify(late)}],{stdio:['pipe','pipe','inherit']});child.stdout.once('data',()=>{process.stdin.setEncoding('utf8');let b='';process.stdin.on('data',c=>{b+=c;let i;while((i=b.indexOf('\\n'))>=0){const l=b.slice(0,i);b=b.slice(i+1);if(!l.trim())continue;const m=JSON.parse(l);if(m.id!==undefined)process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{}})+'\\n')}});process.stdin.on('end',()=>process.exit(1))})`
+  const stub = `const child=require('child_process').spawn(process.execPath,['-e',${JSON.stringify(late)}],{detached:true,windowsHide:true,stdio:['pipe','pipe','inherit']});child.stdout.once('data',()=>{process.stdin.setEncoding('utf8');let b='';process.stdin.on('data',c=>{b+=c;let i;while((i=b.indexOf('\\n'))>=0){const l=b.slice(0,i);b=b.slice(i+1);if(!l.trim())continue;const m=JSON.parse(l);if(m.id!==undefined)process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{}})+'\\n')}});process.stdin.on('end',()=>process.exit(1))})`
   const session = await openSession({ command: process.execPath, args: ["-e", stub], cwd: root, env: osEnv({ HOME: path.join(root, "home") }), timeoutMs: 60000 })
   const { code } = await session.close()
   assert.equal(code, 1)
