@@ -25,17 +25,17 @@ const appOf = ({ redirectUri }) => {
 // Only Claude has really been connected here. An app stops being untried once someone has signed in and saved from it, and can connect once
 // `redirects` lets it in.
 const otherApps = ({ PUBLIC_URL }) =>
-  `<h2>Using another app?</h2><p>Claude is the only app we've connected ourselves so far. We haven't tried these, but they may work with Desk's address, <code>${escapeHtml(PUBLIC_URL)}/mcp</code>:</p>` +
-  `<ul><li><strong>ChatGPT, on the web.</strong> OpenAI's help lists this only for Business, Enterprise and Edu, and you may need to be an admin. Open <a href="https://chatgpt.com/plugins">Plugins</a>, press <strong>+</strong>, then <strong>Add custom MCP server</strong>. Enter a name and Desk's address, choose <strong>OAuth</strong>, accept the warning and press <strong>Create as a plugin</strong>. Install it and sign in. In a chat, type <strong>@</strong> and pick it.</li>` +
-  `<li><strong>VS Code.</strong> Add Desk's address as an MCP server. Some other apps on your computer may connect the same way.</li></ul>` +
-  `<p>Gemini, Perplexity, Mistral, Grok and other apps on the web can't connect yet.</p><p>If yours can't, a free Claude account is enough to use Desk.</p>`;
+  `<h2>Using another app?</h2><p>We've only tried Claude so far. These two may work, with Desk's address: <code>${escapeHtml(PUBLIC_URL)}/mcp</code></p>` +
+  `<ul><li><strong>ChatGPT, on the web.</strong> OpenAI's help says you can add Desk only on a Business, Enterprise or Edu plan. On Business you must be an admin or owner. On Enterprise or Edu, an admin can give you permission. Open <a href="https://chatgpt.com/plugins">Plugins</a>, press <strong>+</strong>, then <strong>Add custom MCP server</strong>. Enter a name and Desk's address, choose <strong>OAuth</strong>, accept the warning and press <strong>Create as a plugin</strong>. Install it and sign in. In a chat, type <strong>@</strong> and pick it.</li>` +
+  `<li><strong>VS Code, with Copilot.</strong> Open the Command Palette, run <strong>MCP: Add Server</strong> and choose <strong>HTTP</strong>. Enter Desk's address, name it <strong>desk</strong> and choose <strong>Global</strong>, then <strong>Copilot Global</strong>. Sign in when asked, then ask Copilot to remember something.</li></ul>` +
+  `<p>Gemini, Perplexity, Mistral, Grok and other web or phone apps can't connect yet. You can use Desk with a free Claude account instead.</p>`;
 
 export const front = (env) =>
   show(
     "Your own desk for your AI chats",
-    `<p class="ouro-lede">Ask your assistant to remember something. Find it again in a later chat.</p>` +
+    `<p class="ouro-lede">Ask your assistant to remember something. Find it again in a later chat, on any device.</p><p>Desk works with Claude, even on a free account. Using another app? See below.</p>` +
       addToClaude(env) +
-      `<p>${ONE_CONNECTOR}</p>` +
+      `<p>${ONE_CONNECTOR} On a Team or Enterprise plan, ask an owner to add Desk first.</p>` +
       `<h2>Then just ask</h2><ul><li>“Remember that the spare key is with Jo.”</li><li>“Where did I leave the spare key?”</li><li>“Forget that.”</li></ul>` +
       otherApps(env) +
       `<h2>Private by default</h2><p>Nobody else can open your desk, and we don't read it. We run the computers it's on, so please don't keep passwords there.</p><p>You can download it, move it to your own GitHub, sign out everywhere or delete it whenever you like, on <a href="${ACCOUNT}">your account page</a>.</p>`,
@@ -44,7 +44,7 @@ export const front = (env) =>
 export async function ask(request, env) {
   const oauth = env.OAUTH_PROVIDER;
   const wanted = await oauth.parseAuthRequest(request);
-  if (!redirects.allows(wanted.redirectUri)) return show("This app can't connect", `<p>${NOT_YET}.</p>`, { status: 400 });
+  if (!redirects.allows(wanted.redirectUri)) return show("This app can't connect", `<p>${NOT_YET}. You can use Desk with a free Claude account instead. <a href="/">See how</a>.</p>`, { status: 400 });
   const { handle, headers } = await oauth.beginConsent(wanted);
   return show(
     "Connect your desk",
