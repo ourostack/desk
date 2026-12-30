@@ -192,19 +192,22 @@ Boot records which unsigned deliveries it listed per host session, so a resumed 
 
 Give a temporary `HOME` only to the app under test. Keep the browser's normal `HOME` and use a fresh temporary profile. Mock Keychain calls or use a disposable Mac test account. Never test against, change or reset a person's Keychain.
 
-On macOS, Desk [warns when an edit](hooks/lib/durable-files.cjs) in Claude Code or Copilot CLI gives a Playwright or Puppeteer browser a different `HOME`. The note leaves edit permissions alone. The [Bash guard](hooks/lib/git-guard.cjs) also warns when `cat` writes such a script from a heredoc. An edit may show only the line it changes, so for an edit Desk also reads the JavaScript, TypeScript or Python file being edited, if it is 1 MB or smaller, to see which launch the line belongs to. It never runs a script and it opens no other.
+On macOS, Desk [warns when an edit](hooks/lib/durable-files.cjs) in Claude Code or Copilot CLI gives a Playwright or Puppeteer browser a different `HOME`. The note leaves edit permissions alone. The [Bash guard](hooks/lib/git-guard.cjs) also warns when `cat` writes such a script from a heredoc. An edit may show only the line it changes, so for an edit Desk also reads the JavaScript, TypeScript or Python file being edited, if it is 256 KB or smaller, and warns when the edit makes one of its launches risky. If it can't read the file, it checks only the edit's own text. It never runs a script and it opens no other file.
 
-Desk warns when it can see one of these in the script:
+Desk looks only for these:
 
 - `HOME` in an `env` object written inside the launch call: `launch` or `launchPersistentContext` on `chromium`, `firefox` or `webkit`, or `launch` on `puppeteer` or `require("puppeteer")`.
-- `process.env.HOME = …` or `os.environ["HOME"] = …` on a line above a launch. It stays quiet if the script puts the first `HOME` back before the launch, or gives it to the browser in `env`.
+- `process.env.HOME = …` or `os.environ["HOME"] = …` on a line above such a launch.
 
 Desk can't see these, so keep the browser's normal `HOME` yourself:
 
-- A command that only names the script, such as `node capture.mjs`, or that changes it another way, such as `sed -i`.
-- Launch options, or an `env`, built first and passed by name or returned by a function, including Python's `dict(os.environ, HOME=…)`.
-- `HOME` changed another way, such as `Object.assign(process.env, …)`, in another file, or further down the script than the launch.
-- A browser under another name, such as `import pptr from "puppeteer"`.
+- A command that only names the script, such as `node capture.mjs`, or that changes it another way, such as `sed -i`, `tee` or `cat >>`.
+- Launch options, or an `env`, that are passed by name or that a function or operator builds, such as `Object.assign({}, process.env, { HOME: … })`, `dict(os.environ, HOME=…)` or `os.environ | {"HOME": …}`.
+- `HOME` changed another way, such as `Object.assign(process.env, …)`, in another file, further down the script than the launch, or in only one branch of an `if` and `else`.
+- `HOME` written as `["HOME"]:` in `env`.
+- A browser under another name, such as `import pptr from "puppeteer"`, `(await import("puppeteer")).default` or `chromium?.launch()`, and `launchServer`.
+
+Desk stays quiet when it can see that the browser gets the normal `HOME`: the script saves it, gives it back above the launch, or passes it in `env`. It can still warn when it can't follow how, such as when a `restore()` function gives it back, or when `env` has `HOME: original.HOME` or `HOME: String(process.env.HOME)`. If the browser really gets the normal `HOME`, carry on.
 
 If the same Bash call immediately runs the script with Node or Python and Desk can match the literal source and filename, the first try returns the note before anything runs. The same command sent again runs. This also applies to inline Playwright and Puppeteer launches with a `HOME` override and direct inline Python calls to the Security framework's `SecItem` lookup, add, update and delete functions, even without a `HOME` override.
 

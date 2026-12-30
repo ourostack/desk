@@ -3576,12 +3576,12 @@ function interpreterInput(args, heredocs, python) {
   return { source: heredocs.at(-1)?.body };
 }
 
-// Keep quoted literals as single tokens so examples, strings and comments cannot become calls. A quote that isn't closed on its
-// line, as in a regular expression, ends there instead of hiding the rest of a file.
+// Keep quoted literals as single tokens so examples, strings and comments cannot become calls. A regular
+// expression is one token too, and a quote that isn't closed on its line ends there, so neither hides the rest of a file.
 function scriptTokens(source, python) {
   const pattern = python
     ? /#[^\n]*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|\w+|\S/gu
-    : /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|[\w$]+|\S/gu;
+    : /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|(?=\/)(?<=(?:^|[(,=:[!&|?{};>]|return)\s*)\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/[a-z]*|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|[\w$]+|\S/gu;
   return (source.match(pattern) ?? []).filter((t) => python ? !t.startsWith("#") : !/^\/[/*]/u.test(t));
 }
 
@@ -3632,21 +3632,30 @@ function callsNativeKeychain(tokens) {
   return false;
 }
 
-// What `tokens[start]` onward gives HOME: "inherited" (whatever HOME is by then), "real" (the one the script started with) or
-// "other". An operator after either makes a new path.
-const INHERITED_HOMES = [
+const HOME_FORMS = [
   /^process \. env \. HOME(?= |$)/u, /^process \. env \[ ["']HOME["'] \]/u, /^(?:os \. )?homedir \( \)/u,
-  /^os \. environ \[ ["']HOME["'] \]/u, /^os \. environ \. get \( ["']HOME["'] \)/u,
+  /^os \. environ \[ ["']HOME["'] \]/u, /^os \. (?:environ \. get|getenv) \( ["']HOME["'] (?:, ["']["'] )?\)/u,
+  /^os \. path \. expanduser \( ["']~["'] \)/u,
 ];
-function homeValue(tokens, start, home, saved) {
-  const text = tokens.slice(start, start + 8).join(" ");
-  const inherited = INHERITED_HOMES.map((form) => text.match(form)?.[0]).find(Boolean);
-  const real = saved.has(tokens[start]) || (home && (tokens[start] === `"${home}"` || tokens[start] === `'${home}'`));
-  if (!inherited && !real) return "other";
-  let next = start + (inherited ? inherited.split(" ").length : 1);
-  if (tokens[next] === "!") next++;
-  if (/^(?:[-+*/%.[(?|&=<>]|`[\s\S]*|or|and)$/u.test(tokens[next] ?? "")) return "other";
-  return inherited ? "inherited" : "real";
+const NAME = /^[A-Za-z_$][\w$]*$/u;
+
+// What the value at `start` makes HOME: "inherited" (whatever it is by then), "real" (the one the script started with), "name"
+// (a name this check can't follow) or "other". `real ?? ""` counts as `real`; any other operator makes a new value.
+function homeValue(tokens, start, { home, saved, made }, inEnv = false) {
+  const text = tokens.slice(start, start + 10).join(" ");
+  const inherited = HOME_FORMS.map((form) => text.match(form)?.[0]).find(Boolean);
+  const user = text.match(/^os \. userInfo \( \) \. homedir(?= |$)/u)?.[0];
+  let kind = inherited ? "inherited" : "real";
+  let next = start + (inherited ?? user ?? "").split(" ").length;
+  if (!inherited && !user && !(home && (tokens[start] === `"${home}"` || tokens[start] === `'${home}'`))) {
+    if (!NAME.test(tokens[start] ?? "")) return "other";
+    while (tokens[next] === "." && NAME.test(tokens[next + 1] ?? "")) next += 2;
+    if (next === start + 1 && made.has(tokens[start])) return "other";
+    kind = next === start + 1 && saved.has(tokens[start]) ? "real" : "name";
+  }
+  if (tokens[next] === "!" && tokens[next + 1] !== "=") next++;
+  if (/^[?|]$/u.test(tokens[next] ?? "") && tokens[next + 1] === tokens[next]) return kind;
+  return /^(?:[-+*/%.[(?|&=<>]|`[\s\S]*)$/u.test(tokens[next] ?? "") || (inEnv && tokens[next] === "if") ? "other" : kind;
 }
 
 // `process.env.HOME` or `os.environ["HOME"]` ending at `i`: the index it starts at.
@@ -3656,76 +3665,124 @@ function homeVariableStart(tokens, i) {
   return match ? i + 1 - match[1].split(" ").length : -1;
 }
 
-// Where the browser in `<browser>.launch(` with its bracket at `i` is named, or -1 for any other call.
-function browserLaunchStart(tokens, i, doubles) {
-  if (tokens[i] !== "(" || tokens[i - 2] !== ".") return -1;
-  const browser = tokens[i - 3];
-  if (/^(?:chromium|firefox|webkit)$/u.test(browser)) {
-    return /^(?:launch|launchPersistentContext|launch_persistent_context)$/u.test(tokens[i - 1]) && !doubles.has(browser) ? i - 3 : -1;
+// Names that save HOME before the script changes it and serve only to give it back. One used anywhere else may be a parameter
+// or a second variable that happens to share the name.
+function savedHomes(tokens, home) {
+  const saved = new Set();
+  const none = { home, saved: new Set(), made: new Set() };
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i + 1] !== "=" || tokens[i + 2] === "=") continue;
+    if (homeVariableStart(tokens, i) >= 0) {
+      if (homeValue(tokens, i + 2, none) !== "inherited") break;
+      continue;
+    }
+    if (!["inherited", "real"].includes(homeValue(tokens, i + 2, none))) continue;
+    // `const real: string | undefined = process.env.HOME`
+    let at = i;
+    while (/^(?:string|str|undefined|\||:)$/u.test(tokens[at])) at--;
+    if (!NAME.test(tokens[at]) || tokens[at - 1] === ".") continue;
+    const gives = (j) => (tokens[j - 1] === ":" && /^["']?HOME["']?$/u.test(tokens[j - 2])) ||
+      (tokens[j - 1] === "=" && homeVariableStart(tokens, j - 2) >= 0) ||
+      (tokens[j] === "HOME" && (tokens[j + 1] === ":" || (/^[{,]$/u.test(tokens[j - 1]) && /^[,}]$/u.test(tokens[j + 1]))));
+    if (tokens.every((token, j) => token !== tokens[at] || j === at || tokens[j - 1] === "." || gives(j))) saved.add(tokens[at]);
   }
-  if (tokens[i - 1] !== "launch") return -1;
-  if (browser === "puppeteer") return doubles.has(browser) ? -1 : i - 3;
-  return /^require \( ["']puppeteer(?:-core)?["'] \)$/u.test(tokens.slice(Math.max(0, i - 6), i - 2).join(" ")) ? i - 6 : -1;
+  return saved;
 }
 
-function overridesBrowserHome(tokens, prefixOverride, home, before = []) {
-  // Ignore unchanged tokens on either side of an edit. A second copy of an existing launch is still a new call.
-  let start = 0;
-  let end = tokens.length;
-  while (start < end && tokens[start] === before[start]) start++;
-  if (start === end) return false;
-  let oldEnd = before.length;
-  while (oldEnd > start && end > start && tokens[end - 1] === before[oldEnd - 1]) { end--; oldEnd--; }
-  const changed = (from, to) => from < end && to >= start;
+// Whether the bracket at `i` opens `<browser>.launch(`.
+function opensBrowser(tokens, i, doubles) {
+  if (tokens[i] !== "(" || tokens[i - 2] !== ".") return false;
+  const browser = tokens[i - 3];
+  if (/^(?:chromium|firefox|webkit)$/u.test(browser)) {
+    return /^(?:launch|launchPersistentContext|launch_persistent_context)$/u.test(tokens[i - 1]) && !doubles.has(browser);
+  }
+  if (tokens[i - 1] !== "launch") return false;
+  if (browser === "puppeteer") return !doubles.has(browser);
+  return /^require \( ["']puppeteer(?:-core)?["'] \)$/u.test(tokens.slice(Math.max(0, i - 6), i - 2).join(" "));
+}
 
-  // Follow launch → options → env, so an app's spawn options in the same script don't count. Read the script from top to
-  // bottom for its own HOME, so putting the first one back before the launch counts too.
+// The browser launches in a script that get another HOME, each as its own source.
+function riskyLaunches(tokens, prefixOverride, home) {
+  // Follow launch → options → env, so an app's spawn options in the same script don't count. Read from top to bottom for the
+  // script's own HOME: `own` is what a browser launched here would inherit.
+  const risky = [];
   const scopes = [];
   const launches = [];
   const doubles = new Set();
-  const saved = new Set();
-  let own = { override: prefixOverride, changed: false };
+  const names = { home, saved: savedHomes(tokens, home), made: new Set() };
+  let own = { override: prefixOverride, script: false };
+  let everSet = false;
   for (let i = 0; i < tokens.length; i++) {
     const word = tokens[i];
-    const scope = scopes.at(-1);
-    const launchStart = browserLaunchStart(tokens, i, doubles);
+    const scope = scopes.at(-1)?.kind;
+    const launch = launches.at(-1);
+    const from = homeVariableStart(tokens, i);
+    if (/^del(?:ete)?$/u.test(tokens[from - 1])) own = { override: false, script: true };
     if (tokens[i + 1] === "=" && !["=", ">"].includes(tokens[i + 2])) {
       if (["{", "Mock", "MagicMock"].includes(tokens[i + 2])) doubles.add(word);
-      const from = homeVariableStart(tokens, i);
-      const value = homeValue(tokens, i + 2, home, saved);
       if (from >= 0) {
-        if (value !== "inherited") own = { override: value === "other", changed: changed(from, i + 2) };
-      } else if (tokens[i - 1] !== ".") {
-        if (value === "real" || (value === "inherited" && !own.override)) saved.add(word);
-        else saved.delete(word);
+        const value = homeValue(tokens, i + 2, names);
+        // After a script changes HOME, giving it a plain name is how it puts the first one back.
+        if (value !== "inherited") own = { override: value === "other" || (value === "name" && !everSet), script: true };
+        everSet ||= own.override;
+      } else if (word === "env" && tokens[i - 1] === "." && tokens[i - 2] === "process") {
+        own = { override: false, script: true };
+      } else {
+        const value = homeValue(tokens, i + 2, names);
+        if ((value === "inherited" && own.override) || (value === "other" && /^["'`]/u.test(tokens[i + 2] ?? ""))) names.made.add(word);
       }
     }
-    if (/^del(?:ete)?$/u.test(tokens[homeVariableStart(tokens, i) - 1])) own = { override: false, changed: false };
-    if (launchStart >= 0) {
-      scopes.push("launch");
-      launches.push({ start: launchStart, ...own });
+    if (opensBrowser(tokens, i, doubles)) {
+      scopes.push({ kind: "launch" });
+      launches.push({ start: i - 3, ...own });
     } else if (word === "{" && (scope === "options" || scope === "launch") &&
         /^(?:env|"env"|'env')$/u.test(tokens[i - 2]) && [":", "="].includes(tokens[i - 1])) {
-      scopes.push("env");
+      scopes.push({ kind: "env" });
+      // A script's own HOME reaches the browser only through a copy of its environment.
+      if (launch.script) launch.override = false;
     } else if (word === "{" || word === "[" || word === "(") {
-      scopes.push(scope === "launch" && word === "{" ? "options" : "other");
+      // What a test's clean-up or an event handler does to HOME hasn't happened by the next line.
+      const later = word === "(" && /^(?:after|afterEach|afterAll|on|once|onTestFinished|teardown)$/u.test(tokens[i - 1]);
+      scopes.push({ kind: scope === "launch" && word === "{" ? "options" : "other", own, later });
     } else if (word === "}" || word === "]" || word === ")") {
-      if (scopes.pop() === "launch") {
-        const launch = launches.pop();
-        if (launch.override && (launch.changed || changed(launch.start, i))) return true;
+      const closed = scopes.pop();
+      if (closed?.kind === "launch") {
+        launches.pop();
+        if (launch.override) risky.push(tokens.slice(launch.start, i).join(" "));
+      } else if (closed?.later || (closed?.own && word === "}" && tokens[i + 1] === "else")) own = closed.own;
+    } else if ((scope === "options" || scope === "launch") && launch.script && /^(?:env|"env"|'env')$/u.test(word)) {
+      // An `env` made elsewhere may hold the real HOME.
+      if ([",", "}"].includes(tokens[i + 1]) ||
+          ([":", "="].includes(tokens[i + 1]) && !/^(?:\{|(?:process \. env|os \. environ) [,})])/u.test(tokens.slice(i + 2, i + 6).join(" ")))) {
+        launch.override = false;
       }
+    } else if (scope === "env" && [",", "}"].includes(tokens[i + 1]) && /^(?:process \. env|os \. environ)$/u.test(tokens.slice(i - 2, i + 1).join(" ")) &&
+        [".", "*"].includes(tokens[i - 3])) {
+      launch.override = own.override;
     } else if (scope === "env" && /^(?:HOME|"HOME"|'HOME')$/u.test(word) && tokens[i + 1] === ":") {
-      const value = homeValue(tokens, i + 2, home, saved);
-      if (value !== "inherited") Object.assign(launches.at(-1), { override: value === "other", changed: false });
+      const value = homeValue(tokens, i + 2, names, true);
+      launch.override = value === "inherited" ? own.override : value !== "real";
     } else if (scope === "env" && word === "HOME" && ["{", ","].includes(tokens[i - 1]) && [",", "}"].includes(tokens[i + 1])) {
-      Object.assign(launches.at(-1), { override: !saved.has("HOME"), changed: false });
+      launch.override = !names.saved.has("HOME");
     }
   }
-  return false;
+  return risky;
 }
 
+// Whether a script has a launch with another HOME that wasn't there, or wasn't risky, before. A second copy counts as new.
+function overridesBrowserHome(tokens, prefixOverride, home, before = []) {
+  const known = riskyLaunches(before, prefixOverride, home);
+  return riskyLaunches(tokens, prefixOverride, home).some((launch) => {
+    const at = known.indexOf(launch);
+    if (at >= 0) known.splice(at, 1);
+    return at < 0;
+  });
+}
+
+const SCRIPT_FILE = /\.(?:[cm]?[jt]sx?|py)$/u;
+
 function browserScriptNote(file, source, home, { prefixOverride = false, before } = {}) {
-  if (typeof file !== "string" || !/\.(?:[cm]?[jt]s|py)$/u.test(file)) return;
+  if (typeof file !== "string" || !SCRIPT_FILE.test(file)) return;
   const python = file.endsWith(".py");
   const previous = typeof before === "string" ? scriptTokens(before, python) : [];
   if (overridesBrowserHome(scriptTokens(source, python), prefixOverride, home, previous)) return BROWSER_HOME_NOTE;
@@ -3938,6 +3995,7 @@ function main(argv = process.argv.slice(2), stdin = process.stdin, stdout = proc
 module.exports = {
   main,
   decide,
+  SCRIPT_FILE,
   browserScriptNote,
   FORCE_PUSH_FIRST_SENTENCE,
   HELD_FIRST_TRY,

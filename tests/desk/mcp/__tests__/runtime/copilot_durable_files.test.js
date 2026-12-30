@@ -185,7 +185,7 @@ test("a one-line Mac edit stays quiet when the HOME is the app's, the browser's 
 test("a Mac edit follows every change of one call, and leaves a folder, a large file and a broken call alone", async () => {
   const cwd = await mkTempRoot("capture-edit-")
   writeFileSync(path.join(cwd, "capture.mjs"), capture("  headless: true,"))
-  writeFileSync(path.join(cwd, "large.mjs"), capture("  headless: true,") + " ".repeat(1024 * 1024))
+  writeFileSync(path.join(cwd, "large.mjs"), capture("  headless: true,") + " ".repeat(256 * 1024))
   mkdirSync(path.join(cwd, "folder.mjs"))
   const ask = (tool_name, file, input) => decide({ cwd, tool_name, tool_input: { file_path: file, ...input } }, { platform: "darwin", homeDir: "/fixture/home" })
   const note = (out) => out.hookSpecificOutput?.additionalContext ?? ""
@@ -197,6 +197,154 @@ test("a Mac edit follows every change of one call, and leaves a folder, a large 
   assert.deepEqual(await ask("MultiEdit", "capture.mjs", { edits: "HOME launch" }), {})
   const moved = `*** Begin Patch\n*** Update File: capture.mjs\n*** Move to: proof.mjs\n@@\n const quoted = /["']/u\n+// first\n@@\n-  headless: true,\n+  env: { HOME: home },\n*** End Patch`
   assert.match((await decide({ cwd, toolName: "apply_patch", toolArgs: moved }, { platform: "darwin" })).additionalContext, /Leave HOME as it is/u)
+})
+
+const warned = /Leave HOME as it is/u
+const quiet = { Edit: "", MultiEdit: "", edit: "", apply_patch: "" }
+const spoil = `process.env.HOME = scratch\nspawn("app")\n`
+const saved = `const real = process.env.HOME\n${spoil}`
+
+test("a Mac edit that uses what the file already has above it stays quiet", async () => {
+  const launch = "const browser = await chromium.launch()"
+  const risky = "process.env.HOME = scratch; chromium.launch()"
+  for (const [source, after] of [
+    [`${saved}// capture\n`, `process.env.HOME = real\n${launch}`],
+    [`${saved}// capture\n`, "const browser = await puppeteer.launch({ env: { ...process.env, HOME: real } })"],
+    ["const real = process.env.HOME\n// capture\n", "const browser = await chromium.launch({ env: { ...process.env, HOME: real } })"],
+    ["const chromium = { launch() {} }\n// capture\n", risky],
+    ["const example = `\n// capture\n`\n", risky],
+  ]) assert.deepEqual(await editNotes(source, "// capture", after), quiet, `${source}${after}`)
+})
+
+test("Mac edits above and below a launch that already had another HOME stay quiet", async () => {
+  const cwd = await mkTempRoot("capture-edit-")
+  const source = `import x from "x"\nprocess.env.HOME = scratch\nconst browser = await chromium.launch()\nconst t = "title"\nlog("a")\n`
+  writeFileSync(path.join(cwd, "capture.mjs"), source.replace("process", `log("b")\nprocess`))
+  const first = { old_string: `import x from "x"`, new_string: `import y from "y"` }
+  const last = { old_string: `const t = "title"`, new_string: `const t = "launch title"` }
+  const patch = (body) => ({ cwd, toolName: "apply_patch", toolArgs: `*** Begin Patch\n*** Update File: capture.mjs\n@@\n${body}\n*** End Patch` })
+  for (const payload of [
+    { cwd, tool_name: "MultiEdit", tool_input: { file_path: "capture.mjs", edits: [first, last] } },
+    { cwd, tool_name: "Edit", tool_input: { file_path: "capture.mjs", old_string: "log(", new_string: "launchLog(", replace_all: true } },
+    patch(`-import x from "x"\n+import y from "y"\n log("b")\n process.env.HOME = scratch\n const browser = await chromium.launch()\n-const t = "title"\n+const t = "launch title"`),
+    patch(`-import x from "x"\n+import y from "y"\n@@\n-const t = "title"\n+const t = "launch title"`),
+  ]) assert.deepEqual(await decide(payload, { platform: "darwin" }), {}, JSON.stringify(payload))
+})
+
+test("a Mac edit that takes the first HOME away from a launch warns", async () => {
+  const named = "const home = process.env.HOME\nchromium.launch({ env: { ...process.env, HOME: home } })\n"
+  const passed = "chromium.launch({\n  env: { ...process.env, HOME: process.env.HOME },\n})\n"
+  for (const [source, before, after, options] of [
+    [`${saved}process.env.HOME = real\nchromium.launch()\n`, "process.env.HOME = real", ""],
+    [`${saved}process.env.HOME = real\nchromium.launch()\n`, "process.env.HOME = real", "// HOME is left alone"],
+    [named, "const home = process.env.HOME", `const home = "./tmp"`],
+    ["const real = process.env.HOME\nprocess.env.HOME = real\nchromium.launch()\n", "process.env.HOME = real", `process.env.HOME = real + "/scratch"`],
+    ["process.env.HOME = process.env.HOME\nchromium.launch()\n", "process.env.HOME = process.env.HOME", `process.env.HOME = process.env.HOME + "/scratch"`],
+    [passed, ": process.env.HOME", ": scratch", { patch: "@@\n-  env: { ...process.env, HOME: process.env.HOME },\n+  env: { ...process.env, HOME: scratch }," }],
+    ["const real = process.env.HOME\nchromium.launch({ env: { HOME: real } })\n", ": real }", ": scratch }", { patch: "@@\n-chromium.launch({ env: { HOME: real } })\n+chromium.launch({ env: { HOME: scratch } })" }],
+    [`${saved}chromium.launch({\n  env: { ...process.env, HOME: real },\n})\n`, "  env: { ...process.env, HOME: real },", "  headless: true,"],
+  ]) {
+    for (const [tool, note] of Object.entries(await editNotes(source, before, after, options))) assert.match(note, warned, `${tool}: ${before} -> ${after}`)
+  }
+})
+
+test("Mac patches change the lines the host would", async () => {
+  const cwd = await mkTempRoot("capture-edit-")
+  const ask = async (source, body, file = "capture.mjs") => {
+    writeFileSync(path.join(cwd, file), source)
+    const toolArgs = `*** Begin Patch\n*** Update File: ${file}\n${body}\n*** End Patch`
+    return (await decide({ cwd, toolName: "apply_patch", toolArgs }, { platform: "darwin" })).additionalContext ?? ""
+  }
+  const env = "  env: { ...process.env },\n"
+  const headless = "  headless: true,\n"
+  const swap = "-  headless: true,\n+  env: { HOME: home },"
+  const twice = `function app() {\n${headless}}\nfunction shoot() {\n  chromium.launch({\n${headless}  })\n}\n`
+  for (const [source, body, file] of [
+    // The same old line is in an earlier spawn.
+    [`spawn("app", [], {\n${env}})\nconst a = 1\nchromium.launch({\n${env}})\n`, "@@\n-const a = 1\n+const a = 2\n@@\n-  env: { ...process.env },\n+  env: { ...process.env, HOME: home },"],
+    [twice, `@@ function shoot() {\n@@\n${swap}`],
+    [`// see function shoot() { below\n${twice}`, `@@ function shoot() {\n${swap}`],
+    [`chromium.launch({\n${headless}})\n`, "@@ chromium.launch({\n+  env: { HOME: home },"],
+    ["process.env.HOME = scratch\n", "@@\n+const browser = await chromium.launch()"],
+    ["chromium.launch({  \n  headless: true,  \n})\n", `@@\n${swap}`],
+    [`chromium.launch({\n${headless}})\n`, `*** Move to: capture.mjs\n@@\n${swap}`, "capture.txt"],
+  ]) assert.match(await ask(source, body, file), warned, body)
+  assert.equal(await ask(`chromium.launch({\n${headless}})\nconst a = 1\nspawn("app", [], {\n${headless}})\n`, `@@\n-const a = 1\n+const a = 2\n@@\n${swap}`), "")
+})
+
+test("a Mac edit replaces every match when asked, reads Windows line ends, and doesn't wait on a pipe", async () => {
+  const cwd = await mkTempRoot("capture-edit-")
+  const file = path.join(cwd, "capture.mjs")
+  const change = { old_string: "  on: 1,", new_string: "  env: { HOME: home }," }
+  const ask = async (tool_name, tool_input) => (await decide({ cwd, tool_name, tool_input: { file_path: file, ...tool_input } }, { platform: "darwin" })).hookSpecificOutput?.additionalContext ?? ""
+  writeFileSync(file, "spawn({\n  on: 1,\n})\nchromium.launch({\n  on: 1,\n})\n")
+  assert.match(await ask("Edit", { ...change, replace_all: true }), warned)
+  assert.match(await ask("MultiEdit", { edits: [{ ...change, replace_all: true }] }), warned)
+  assert.equal(await ask("Edit", change), "")
+  writeFileSync(file, "chromium.launch({\r\n  on: 1,\r\n  slowMo: 0,\r\n})\r\n")
+  for (const end of ["\r\n", "\n"]) assert.match(await ask("Edit", { old_string: `  on: 1,${end}  slowMo: 0,`, new_string: "  env: { HOME: home }," }), warned)
+  if (process.platform === "win32") return
+  const pipe = path.join(cwd, "pipe.mjs")
+  assert.equal(spawnSync("mkfifo", [pipe]).status, 0)
+  const payload = { cwd, tool_name: "Edit", tool_input: { file_path: pipe, ...change } }
+  const hook = `require(${JSON.stringify(path.join(plugin, "hooks/lib/durable-files.cjs"))}).decide(${JSON.stringify(payload)}, { platform: "darwin" }).then((out) => console.log(JSON.stringify(out)))`
+  // 60 s is only so that a hook that waits on the pipe fails this test instead of hanging it: chosen 2026-12-30, a guess.
+  const run = spawnSync(process.execPath, ["-e", hook], { encoding: "utf8", timeout: 60000 })
+  assert.equal(run.stdout.trim(), "{}", run.stderr)
+})
+
+test("a Mac script that gives the browser the first HOME stays quiet, however it was saved", async () => {
+  const back = (save, value = "real") => `${save}\n${spoil}process.env.HOME = ${value}\nchromium.launch()\n`
+  const python = (save, first = "real") => `${save}\nos.environ["HOME"] = scratch\nrun()\nos.environ["HOME"] = ${first}\np.chromium.launch()\n`
+  const copy = "const original = { ...process.env }"
+  for (const [file, content] of [
+    ["a.ts", back("const real: string = process.env.HOME")],
+    ["a.ts", back("const real: string | undefined = process.env.HOME")],
+    ["a.mjs", back("const { HOME } = process.env", "HOME")],
+    ["a.mjs", back("const { HOME: real } = process.env")],
+    ["a.mjs", back(copy, "original.HOME")],
+    ["a.mjs", `${copy}\n${spoil}process.env = original\nchromium.launch()\n`],
+    ["a.mjs", back(`const real = process.env.HOME || ""`)],
+    ["a.mjs", back("const real = process.env.HOME ?? os.homedir()")],
+    ["a.mjs", "process.env.HOME = process.env.HOME || os.homedir()\nchromium.launch()\n"],
+    ["a.mjs", back("this.real = process.env.HOME", "this.real")],
+    ["a.mjs", back("const saved = { HOME: process.env.HOME }", "saved.HOME")],
+    ["a.mjs", back("", "os.userInfo().homedir")],
+    ["a.mjs", `const browserEnv = { ...process.env }\n${spoil}chromium.launch({ env: browserEnv })\n`],
+    ["a.mjs", `${copy}\n${spoil}chromium.launch({ env: { ...original } })\n`],
+    ["a.mjs", `if (process.argv[2] === "app") { process.env.HOME = scratch; runApp() } else { chromium.launch() }`],
+    ["a.mjs", "chromium.launch({ env: { HOME: scratch, ...process.env } })"],
+    ["a.mjs", `chromium.launch({ env: { ...process.env, HOME: process.env.HOME ?? "" } })`],
+    ["a.py", python(`real = os.getenv("HOME")`)],
+    ["a.py", python(`real = os.environ.get("HOME", "")`)],
+    ["a.py", python(`real = os.path.expanduser("~")`)],
+    ["a.py", python(`real = os.environ.pop("HOME")`)],
+    ["a.py", python(`real: str = os.environ["HOME"]`)],
+    ["a.py", python(`real, x = os.environ["HOME"], 1`)],
+    ["a.py", `p.chromium.launch(env={**os.environ, "HOME": os.getenv("HOME")})`],
+    ["a.py", `p.chromium.launch(env={**os.environ, "HOME": os.path.expanduser("~")})`],
+  ]) assert.deepEqual(await decide({ tool_name: "Write", tool_input: { file_path: file, content } }, { platform: "darwin" }), {}, content)
+})
+
+test("a Mac script warns when a name that held the first HOME means something else, or a restore comes too late", async () => {
+  const home = "const home = process.env.HOME\n"
+  const launch = "chromium.launch({ env: { ...process.env, HOME: home } })"
+  for (const [file, content] of [
+    ["a.mjs", `${home}async function shoot(home) { await ${launch} }\nshoot("./tmp")\n`],
+    ["a.mjs", `${home}for (const home of ["./a"]) ${launch}\n`],
+    ["a.mjs", `${home}{ const { home } = await fixture(); ${launch} }\n`],
+    ["a.ts", `${home}{ const home: string = "./tmp"; ${launch} }\n`],
+    ["a.mjs", `let home = process.env.HOME\nhome = "./tmp"\n${launch}\n`],
+    ["a.py", `real = os.environ["HOME"]\np.chromium.launch(env={"HOME": real if keep else scratch})\n`],
+    ["a.mjs", `${saved}process.env.HOME = path.join(real, "scratch")\nchromium.launch()\n`],
+    ["a.mjs", saved + "process.env.HOME = `${real}/scratch`\nchromium.launch()\n"],
+    ["a.mjs", `${saved}process.env.HOME = real.replace("a", "b")\nchromium.launch()\n`],
+    ["a.mjs", `const real = process.env.HOME\nbeforeEach(() => { process.env.HOME = scratch })\nafterEach(() => { process.env.HOME = real })\ntest("x", async () => { await chromium.launch() })\n`],
+    ["a.mjs", "const q = /[/*]/\nprocess.env.HOME = scratch\nchromium.launch()\n"],
+    ["a.mjs", String.raw`const q = s.replace(/https?:\/\//, ""); process.env.HOME = scratch` + "\nchromium.launch()\n"],
+    ["a.tsx", "process.env.HOME = scratch\nchromium.launch()\n"],
+    ["a.jsx", "puppeteer.launch({ env: { HOME: scratch } })\n"],
+  ]) assert.match((await decide({ tool_name: "Write", tool_input: { file_path: file, content } }, { platform: "darwin" })).hookSpecificOutput?.additionalContext ?? "", warned, content)
 })
 
 test("Mac edit advice stays quiet on comment-only replacements and inherited Python HOME", async () => {
