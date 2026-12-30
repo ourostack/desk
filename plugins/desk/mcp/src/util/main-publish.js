@@ -444,7 +444,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         const changed = previous.find(line => /\/(?:merged-)?task\.md$/u.test(line) && !knownCards.has(line))
         if (changed) return movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries })
       }
-      if (guarded.length > 0 && (lane || requireUnchanged)) {
+      if (guarded.length > 0) {
         const held = treeLines(spawnGit, top, "HEAD", guarded)
         const known = readToolCommits(top)
         const newer = guarded.filter((file) => {
