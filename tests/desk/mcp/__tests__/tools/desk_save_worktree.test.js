@@ -1515,6 +1515,22 @@ for (const [kind, start] of kinds) for (const how of ["a merge", "the steps of a
   assert.equal(show("a.md"), "1\nok")
 })
 
+test("an undo of an amended save stands after a reset to the amended commit", async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { worktree, write, show, save, pushLatest } = fixture
+  await published(fixture, "1\n")
+  await published(fixture, "1\nbad\n")
+  await amend(fixture, "1\nbad, amended\n")
+  const amended = git(worktree, ["rev-parse", "HEAD"])
+  await pushLatest((theirs) => theirs("a.md", "1\n"))
+  takeIn(worktree)
+  await published(fixture, "1\nok\n")
+  git(worktree, ["reset", "-q", "--hard", amended])
+  await write("a.md", "1\nbad, amended\nmore\n")
+  refused(await save(["a.md"]), "a.md")
+  assert.equal(show("a.md"), "1\nok")
+})
+
 for (const [kind, start] of kinds) test(`on ${kind}, a merge that undid its save stands after a reset to that save`, async () => {
   const fixture = await start({ "a.md": "a\n" })
   const { root, worktree, write, show, save } = fixture
@@ -1624,10 +1640,11 @@ test("an amend after a save whose answer was cut off doesn't stop the next save"
   const { worktree, write, show, save } = fixture
   await write("a.md", "1\n")
   git(worktree, ["commit", "-qam", "Mine"])
+  await write("a.md", "2\n")
   assert.notEqual((await save(["a.md"], { spawnGit: cutOffAnswer(true) })).status, "committed")
-  assert.equal(show("a.md"), "1")
-  await amend(fixture, "1 amended\n")
-  await published(fixture, "2\n")
+  assert.equal(show("a.md"), "2")
+  await amend(fixture, "2 amended\n")
+  await published(fixture, "3\n")
 })
 
 test("a save that finds no history of what was pushed publishes nothing", async () => {
