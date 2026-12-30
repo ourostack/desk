@@ -6,6 +6,7 @@ import Database from "../../../../../plugins/desk/mcp/src/db/sqlite.js"
 import { main } from "../../../../../plugins/desk/mcp/index.js"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { createStatusDiagnostics, finishStatusFixture } from "./_status_diagnostics.js"
+import { sessionClosed } from "./_session_closed.js"
 
 // Linux counts nanoseconds spent runnable but waiting for a CPU in the second field.
 // Read on the answering thread so a worker's wait never counts against this call.
@@ -85,7 +86,7 @@ handle.session.callTool = async (request) => {
 }
 const childrenAtClose = await finishStatusFixture({
   children,
-  close: () => handle.closed,
+  close: () => sessionClosed(handle),
   publish: diagnostics.enabled ? () => new Promise((resolve, reject) => {
     process.send({ type: "diagnostics", trace: diagnostics.snapshot() }, (error) => error ? reject(error) : resolve())
   }) : null,

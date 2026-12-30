@@ -1,10 +1,25 @@
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import childProcess from "node:child_process";
 import { absoluteRoot, confinedPath, nonblank, overlaps, pathIdentities, readRegular, relativeName, requireCondition, hashString } from "./core.mjs";
 
 const roleRoots = { subject: "actor", held_out: "checker", canonical_fixture_input: "canonical" };
 const privateEnvironment = new Set(["CONFIG_FILE", "EVAL_SUBJECT_SNAPSHOT", "CHECKER_CANARY_TOKEN"]);
+
+function gitTraceEvents(trace) {
+  const events = [];
+  // Trace2 also includes argv, paths and config values. Retain only internal phase names and timings.
+  for (const line of String(trace ?? "").slice(-65536).split("\n").slice(-64)) {
+    let value;
+    try { value = JSON.parse(line); } catch { continue; }
+    if (!value || !["version", "start", "cmd_name", "region_enter", "region_leave", "child_start", "child_exit", "exit", "atexit", "error"].includes(value.event)) continue;
+    const event = { event: value.event };
+    for (const key of ["category", "label", "child_class"]) if (typeof value[key] === "string" && /^[a-zA-Z0-9_.:-]{1,80}$/.test(value[key])) event[key] = value[key];
+    for (const key of ["t_abs", "t_rel"]) if (typeof value[key] === "number" && Number.isFinite(value[key]) && value[key] >= 0) event[key] = value[key];
+    events.push(event);
+  }
+  return events.slice(-16);
+}
 
 export async function materializeFixture({ manifest, fixtureId, sourceRoot, roots, actorEnvironment = {}, gitIdentity }) {
   requireCondition(manifest?.schemaVersion === 1 && Array.isArray(manifest.fixtures), "INVALID_MANIFEST", "Expected a versioned fixture manifest");
@@ -51,7 +66,23 @@ export async function materializeFixture({ manifest, fixtureId, sourceRoot, root
     GIT_COMMITTER_NAME: gitIdentity.committerName, GIT_COMMITTER_EMAIL: gitIdentity.committerEmail,
     GIT_AUTHOR_DATE: "2000-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z",
   };
-  const git = args => execFileSync("git", ["-C", actorRoot, "-c", "core.hooksPath=/dev/null", ...args], { env: gitEnvironment, encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const git = args => {
+    const phase = args[0] === "-c" ? "commit" : args[0];
+    const traceInit = phase === "init";
+    const started = performance.now();
+    try {
+      // Keep raw Trace2 out of stderr, which execFileSync includes in nonzero-exit messages.
+      return childProcess.execFileSync("git", ["-C", actorRoot, "-c", "core.hooksPath=/dev/null", ...args], {
+        env: traceInit ? { ...gitEnvironment, GIT_TRACE2_EVENT: "3" } : gitEnvironment,
+        encoding: "utf8", timeout: 10000, maxBuffer: 1024 * 1024,
+        stdio: traceInit ? ["ignore", "pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
+      }).trim();
+    } catch (error) {
+      error.fixtureGit = { phase, elapsedMs: Math.round(performance.now() - started), traceEvents: traceInit ? gitTraceEvents(error.output?.[3]) : [] };
+      error.message += `\nFixture Git failure (cause not established): ${JSON.stringify(error.fixtureGit)}. Rerun the failing offline test and compare these phase timings.`;
+      throw error;
+    }
+  };
   git(["init", "--initial-branch=fixture", "--template="]);
   git(["config", "user.name", gitIdentity.committerName]);
   git(["config", "user.email", gitIdentity.committerEmail]);

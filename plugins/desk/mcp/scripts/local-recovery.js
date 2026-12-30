@@ -355,10 +355,10 @@ function requestedLogTexts({ log, correct }) {
 }
 
 // How often `held` has `text` as Desk writes it: a call's `log` opens a dated entry and a correction starts a line, so another entry that quotes either doesn't count.
-const OPENS_ENTRY = /(?:^|\n)## \d{4}-\d\d-\d\d \d\d:\d\d\n\n(?:Child session: [\w.:-]+\n\n)?$/u
+const OPENS_ENTRY = /(?:^|\n)## \d{4}-\d\d-\d\d \d\d:\d\d\n\n(?:<!-- desk-log-id: [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12} -->\n\n)?(?:Child session: [\w.:-]+\n\n)?$/u
 function writtenByDesk(held, text, opens) {
   const parts = held.split(text)
-  return parts.slice(1).filter((after, index) => opens.test(parts[index].slice(-200)) && /^[^\S\n]*(?:\n|$)/u.test(after)).length
+  return parts.slice(1).filter((after, index) => opens.test(parts[index].slice(-300)) && /^[^\S\n]*(?:\n|$)/u.test(after)).length
 }
 
 // Whether the log at `head` holds each requested text more often than at `before`. `asWritten` is for a file that differs from `head`: this call's entry could be the part that isn't committed, so only text written as Desk writes it counts, and `log` is the call's own `log` text. The working file can't show this: a clean filter can
