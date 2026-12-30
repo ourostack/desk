@@ -137,6 +137,8 @@ for (const kind of ["task", "track"]) {
     assert.equal(injected, true)
     assert.equal(result.commit?.status, "failed")
     assert.match(result.commit.reason, /linked card.*changed/iu)
+    assert.equal(result.commit.route_around.held, true)
+    assert.match(result.next, /not committed.*route_around\.steps/u)
     const committed = spawnSync("git", ["show", "HEAD:shared.md"], { cwd: f.root, encoding: "utf8" })
     assert.doesNotMatch(committed.stdout, /other work during move/u)
     assert.match(await fs.readFile(f.kept, "utf8"), /other work during move/u)
@@ -190,6 +192,7 @@ test("task rename leaves another writer's index lock alone", async () => {
   const result = await moveTaskWith(task_update, { deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
   assert.equal(injected, true)
   assert.equal(result.commit?.status, "failed")
+  assert.equal(result.commit.route_around.held, true)
   assert.equal(await fs.readFile(lock, "utf8"), "other writer")
 })
 

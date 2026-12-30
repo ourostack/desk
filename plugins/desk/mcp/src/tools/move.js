@@ -472,7 +472,7 @@ function stageLinkedCards({ root, linkedCards, spawnGit }) {
       return !entry || entry.stage !== "0" || entry.mode !== linked.entry.mode || entry.sha !== linked.entry.sha
     })) return false
     copyFileSync(index, temp)
-    const temporaryGit = (command, args, options) => spawnGit(command, args, { ...options, env: { ...process.env, ...options?.env, GIT_INDEX_FILE: temp } })
+    const temporaryGit = (command, args, options) => spawnGit(command, args, { ...options, windowsHide: true, env: { ...process.env, ...options?.env, GIT_INDEX_FILE: temp } })
     const staged = temporaryGit("git", ["-C", root, "add", "--sparse", "--", ...paths],
       { encoding: "utf8", windowsHide: true, timeout: 30_000 })
     if (staged.status !== 0) return false
@@ -516,6 +516,11 @@ function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot
   if (!isGitRepository(root, spawnGit)) return {}
   const folders = movedDirs.map((p) => relPath(root, p))
   const relPaths = [...new Set([...folders, ...writtenFiles.map((p) => relPath(root, p))])]
+  // Nothing was dispatched, so nothing landed.
+  const notCommitted = (reason) => ({ commit: commitFailure({ root, paths: relPaths, message, committed: { ok: false, stderr: reason, readback: "absent" }, deskRoot }) })
+  if (!stageLinkedCards({ root, linkedCards, spawnGit })) {
+    return notCommitted("Desk could not safely stage the linked card: its staged version may have changed, the index may be locked, or Git failed")
+  }
   const target = defaultBranchForPublication(root, spawnGit)
   const entries = target === null || linkedCards.length > 0 ? indexEntries(root, relPaths, spawnGit) : null
   if (linkedCards.length > 0) {
@@ -526,7 +531,7 @@ function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot
         { input: linked.text, encoding: "utf8", windowsHide: true, timeout: 30_000 })
       const entry = entries?.find((item) => item.path === rel)
       if (prefix === null || hash.status !== 0 || !entry || entry.stage !== "0" || entry.sha !== hash.stdout.trim()) {
-        return { commit: { status: "failed", reason: "The linked card changed while the move was being saved. Nothing was committed; inspect Git status and preserve the other work before saving." } }
+        return notCommitted("The linked card changed while the move was being saved")
       }
     }
   }
@@ -1223,9 +1228,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     files: writtenFiles.filter(file => (!mergedCard || file !== destFile) && (linked === null || file !== linked.file)),
     spawnGit,
   })
-  const linkedCards = linked === null ? [] : [linked]
-  const stagedLinked = stageLinkedCards({ root: effectiveRoot, linkedCards, spawnGit })
-  const { commit, published } = !stagedLinked ? { commit: { status: "failed", reason: "Desk could not safely stage the linked card: its staged version may have changed, the index may be locked, or Git failed. Nothing was committed; inspect Git status and preserve the other work before saving." } } : commitMove({
+  const { commit, published } = commitMove({
     root: effectiveRoot,
     movedDirs: restore ? restore.moves.flatMap(({ file, dest }) => [path.join(effectiveRoot, file), path.join(effectiveRoot, dest)]) : [srcDir, destDir],
     unarchive,
@@ -1234,7 +1237,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     message: `task_update: ${slug} → ${toTrack}`,
     spawnGit,
     deskRoot,
-    linkedCards,
+    linkedCards: linked === null ? [] : [linked],
   })
   const receipt = published === undefined ? null : deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, published,
     note: "Desk committed the move and queued a background push.", publishedNote: "Desk published the move to the remote's default branch." })
@@ -1262,10 +1265,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   if (cited.left.length > 0) result.citations_not_repointed = cited.left.map((entry) => ({ ...entry, file: shownPath(entry.file) }))
   if (nameNote !== undefined) result.name_note = nameNote
   if (mergeNote !== undefined) result.merge_note = mergeNote
-  if (commit) {
-    result.commit = hideNames([track, slug])(commit)
-    if (!commit.route_around) result.next = "Leave the files as they are and inspect Git status before saving."
-  }
+  if (commit) result.commit = hideNames([track, slug])(commit)
   if (intoTask === undefined && srcCard.data.status === "paused" && shownPauseReason(srcCard.data.pause_reason) === undefined)
     result.pause_note = pauseNote("the card has no reason for the pause", { track: toTrack, slug: toSlug, resume: resumeStatus(srcCard.data, readCommittedCard(destFile, spawnGit)) })
   // The held focus follows the card it names (a merge follows into the card that keeps the job); with nothing
@@ -1368,8 +1368,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   }
   const writtenFiles = [...taskFiles, ...[...linkedTargets.values()].map(({ file }) => file)]
   stageWrites({ root: effectiveRoot, files: taskFiles.filter(file => ![...linkedTargets.values()].some(linked => linked.file === file)), spawnGit })
-  const stagedLinked = stageLinkedCards({ root: effectiveRoot, linkedCards: [...linkedTargets.values()], spawnGit })
-  const { commit } = !stagedLinked ? { commit: { status: "failed", reason: "Desk could not safely stage the linked card: its staged version may have changed, the index may be locked, or Git failed. Nothing was committed; inspect Git status and preserve the other work before saving." } } : commitMove({
+  const { commit } = commitMove({
     root: effectiveRoot,
     movedDirs: [srcDir, destDir],
     writtenFiles,
@@ -1400,10 +1399,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   }
   noteUnread(result, unread, "rename", "mentions of the old path")
   if (nameNote !== undefined) result.name_note = nameNote
-  if (commit) {
-    result.commit = hideNames([track])(commit)
-    if (!commit.route_around) result.next = "Leave the files as they are and inspect Git status before saving."
-  }
+  if (commit) result.commit = hideNames([track])(commit)
   const current = statusContext.focus?.get() ?? null
   if (current !== null && current.track === track) statusContext.focus.set({ track: to, slug: current.slug })
   return withNext(result)
