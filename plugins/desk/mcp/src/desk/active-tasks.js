@@ -61,8 +61,8 @@ export function nextStepOf(content) {
 }
 
 const BLOCKER_LABELS = "(?:blockers?|waiting on|blocked on|blocked by)"
-export const BLOCKER_LINE = new RegExp(`^(?:\\*\\*${BLOCKER_LABELS}:?\\*\\*:?|${BLOCKER_LABELS}:)[ \\t]*(.*)$`, "iu")
-export const BLOCKER_HEADING = new RegExp(`^#{1,6}[ \\t]+${BLOCKER_LABELS}[ \\t]*:?[ \\t]*$`, "iu")
+const BLOCKER_LINE = new RegExp(`^(?:\\*\\*${BLOCKER_LABELS}:?\\*\\*:?|${BLOCKER_LABELS}:)[ \\t]*(.*)$`, "iu")
+const BLOCKER_HEADING = new RegExp(`^#{1,6}[ \\t]+${BLOCKER_LABELS}[ \\t]*:?[ \\t]*$`, "iu")
 const LIST_MARKER = /^(?:[-*+]|\d+[.)])\s+/u
 const NOTHING = /^(?:none|n\/a|na|nil|no blockers?|nothing|-|—)\.?$/iu
 

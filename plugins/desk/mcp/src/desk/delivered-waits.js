@@ -4,10 +4,9 @@
 // Only facts are listed: when the issue closed, and by what or after which merged pull requests. Whether that meets the card's conditions is for
 // the worker to read, so nothing here changes a card. An issue closed with no merged change behind it isn't listed: that shows no delivery.
 // Out of reach here: a wait on a pull request alone and a bare number on a card without exactly one GitHub repository (the reply that opens the
-// card, ../tools/settled-links.js, covers both), a merge over an hour after a close by hand, mentions before the newest 50, and a card whose plain words named the
-// pull request before it merged ("Evaluate #51"): the next update of any kind takes that one off.
+// card, ../tools/settled-links.js, covers both), a merge over an hour after a close by hand, and mentions before the newest 50.
 
-import { BLOCKER_HEADING, BLOCKER_LINE, blockerOf, stepsOf } from "./active-tasks.js"
+import { blockerOf, stepsOf } from "./active-tasks.js"
 import { linksIn } from "./card-links.js"
 import { LABEL_LINE, withoutFences } from "./card-text.js"
 
@@ -19,29 +18,32 @@ const BUDGET_MS = 30_000
 // Somebody closing an issue by hand can be a little ahead of the merge.
 const CLOSED_EARLY_MS = 60 * 60_000
 
-export const DELIVERED_FIX = "What these cards wait for may be done. After what the operator asked for, take each card you or an earlier session of yours worked on. Take another only when neither your host's list of sessions nor the card's `log.md` shows somebody at work on it. For each, read the changes below and the issue's last comments against the card's own conditions. A pull request that only mentions the issue may have delivered nothing. Then use task_update: end only the wait that was met, keep every condition that wasn't, and name each change listed for the card in a `note`, with what it did for the task. That takes the card off this list. Finish the card only when all its conditions are met. A closed issue doesn't show that a checkout or other copy the card names is safe to remove. If somebody else is at work on the card, message them instead."
+export const DELIVERED_FIX = "What these cards wait for may be done. After what the operator asked for, take each card you or an earlier session of yours worked on. Take another only when neither your host's list of sessions nor an entry from the last day in the card shows somebody at work on it. For each, read the changes below and the issue's last comments against the card's own conditions. A pull request that only mentions the issue may have delivered nothing. Then use task_update: end only the wait that was met, keep every condition that wasn't, and add a `note` that starts with `Read` and names each change listed for the card, such as `Read acme/widgets#51: it ran the seal check.` That takes the card off this list. Finish the card only when all its conditions are met. A closed issue doesn't show that a checkout or other copy the card names is safe to remove. If somebody else is at work on the card, message them instead."
 
 const keyOf = ({ owner, name, number }) => `${owner}/${name}#${number}`.toLowerCase()
 
 const introduces = (text) => /:\**$/u.test(text)
-// The card's sentences without fenced code, each with the headings it stands under, the sentence that introduces its list ("Wait for these:"),
-// whether it belongs to the next step or a blocker, and the day of a dated entry.
+// The card's sentences without fenced code, each with the headings it stands under, what introduces it ("Wait for these:", for the list or the
+// paragraph below it and for a list under one of its items), whether it belongs to the next step, and the day of a dated entry.
 function sentencesOf(body) {
   const found = []
-  let path = [], headings = 0, lead = null, open = null
+  let path = [], headings = 0, lead = null, nested = null, open = null
   const close = () => {
     if (open === null) return
-    const { item, step, day, text } = open
-    const blocker = BLOCKER_LINE.test(text) || path.some(({ name }) => BLOCKER_HEADING.test(`# ${name}`)) || (item && lead?.blocker === true)
-    const parts = text.split(/(?<=[.;!?])\s+/u).map((part) => ({ text: part, path, headings, lead: item ? lead : null, step: step || (item && lead?.step === true), blocker, day }))
+    const { indent, step: own = false, day, text } = open
+    const by = open.led ? (nested ?? lead) : null
+    const step = own || by?.step === true
+    const parts = text.split(/(?<=[.;!?])\s+/u).map((part) => ({ text: part, path, headings, lead: by?.text ?? "", step, day }))
     found.push(...parts)
-    const last = parts.at(-1)
-    if (!item) lead = introduces(last.text) ? last : null
+    const last = parts.at(-1).text
+    const next = introduces(last) ? { text: `${by?.text ?? ""} ${last}`, step, indent } : null
+    if (indent === undefined) [lead, nested] = [next, null]
+    else nested = next ?? nested
     open = null
   }
   for (const line of withoutFences(body).split("\n")) {
     const [, marks, name] = /^(#{1,6})\s+(.*)$/u.exec(line) ?? []
-    const [, marker, words] = /^\s*([-*+]|\d+[.)])\s+(.*)$/u.exec(line) ?? []
+    const [, space, words] = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/u.exec(line) ?? []
     if (marks !== undefined) {
       close()
       path = [...path.filter(({ level }) => level < marks.length), { level: marks.length, name }]
@@ -49,13 +51,15 @@ function sentencesOf(body) {
       open = { text: name }
       close()
       lead = null
-    } else if (marker !== undefined) {
+    } else if (words !== undefined) {
       close()
-      open = { item: true, text: words, day: /^\**(\d{4}-\d\d-\d\d)\b/u.exec(words)?.[1] }
+      if (nested !== null && space.length <= nested.indent) nested = null
+      open = { led: true, indent: space.length, text: words, day: /^\**(\d{4}-\d\d-\d\d)\b/u.exec(words)?.[1] }
     } else if (line.trim() === "") close()
     else {
-      if (LABEL_LINE.test(line) || line.startsWith("|")) close()
-      if (open === null) open = { step: /^\*\*Next step:\*\*/u.test(line), text: line.trim() }
+      const starts = LABEL_LINE.test(line) || line.startsWith("|")
+      if (starts) close()
+      if (open === null) open = { led: !starts, step: /^\*\*Next step:\*\*/u.test(line), text: line.trim() }
       else open.text += ` ${line.trim()}`
     }
   }
@@ -63,25 +67,29 @@ function sentencesOf(body) {
   return found
 }
 
-// What stands above the card's first section, and a section that says what the task is, name the issues the task is for. The words that set another
-// issue apart ("unlike #13, #14") don't, and neither do a list or a part of the section they introduce.
-const PURPOSE = /^(?:outcome|goal|summary|task|issue|request|scope)s?\b/iu
-const ASIDE = /\b(?:unlike|out of scope|see also|similar to|compared? (?:to|with)|not part of)\b/iu
+// What stands above the card's first section, and a section that says what the task is, name the issues the task is for. An issue set apart
+// ("unlike #13 and #14", "#40 is out of scope") isn't one, nor is what a heading or a label such as "Out of scope:" introduces.
+const PURPOSE = /^(?:(?:outcome|goal|summary|task|issue|request|scope)\b|(?:outcomes|goals|tasks|issues|requests)\W*$)/iu
 const NOT_PURPOSE = /^(?:notes?|resources?|related|references?|background|history)\b/iu
-const SET_APART = [/[^,;(]*\b(?:is|are)\s+(?:out of scope|not part of)\b[^,;)]*/giu, new RegExp(String.raw`${ASIDE.source}[^,;)]*(?:\)?(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)(?:\[|https:|[\w.-]*/?[\w.-]*#\d)[^,;)]*)*`, "giu")]
+const ASIDE = /\b(?:unlike|out of scope|see also|similar to|compared? (?:to|with)|not part of)\b/iu
+const ASIDE_LEAD = new RegExp(`${ASIDE.source}[^,;]*:\\**$`, "iu")
+const REF = String.raw`(?:\[[^\]\n]*\]\([^)\s]*\)|https://github\.com/[\w./-]*\d|[\w./-]*#\d+)`
+const AND = String.raw`(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)`
+const SET_APART = [
+  new RegExp(String.raw`(?:${REF}\s+and\s+)?${REF}\s+(?:is|are)\s+(?:out of scope|not part of)\b`, "giu"),
+  // "Unlike #10, #12 needs no valve" sets only #10 apart: a list goes on only as far as a comma or the end.
+  new RegExp(String.raw`${ASIDE.source}(?:(?!${REF})[^,;()])*\(?${REF}(?:${AND}${REF})*(?=\s*(?:[,;.)]|$))|${ASIDE.source}(?:(?!${REF})[^,;()])*\(?${REF}(?:\s+(?:and|or)\s+${REF})*`, "giu"),
+]
 const withoutAsides = (text) => SET_APART.reduce((left, aside) => left.replace(aside, " "), text)
 function purpose(sentences) {
   const says = ({ path, headings }) => headings === 0 || (headings === 1 && path[0].level === 1) || path.some(({ level, name }, index) => PURPOSE.test(name) && (level > 1 || path.length === 1) && !path.slice(index + 1).some((part) => NOT_PURPOSE.test(part.name) || ASIDE.test(part.name)))
-  return sentences.filter((sentence) => !sentence.step && sentence.day === undefined && says(sentence) && (sentence.lead === null || introduces(withoutAsides(sentence.lead.text)))).map(({ text }) => withoutAsides(text))
+  return sentences.filter((sentence) => !sentence.step && sentence.day === undefined && says(sentence) && !ASIDE_LEAD.test(sentence.lead)).map(({ text }) => withoutAsides(text))
 }
 
-// "Not blocked on #12, but waiting for #15" waits on #15 only. Words such as "after" say a wait in the next step, but not in a note of what happened.
-const WAITING = /\b(?:waits?|waiting|awaiting|blocked|pending|depends on)\b/iu
-const NEXT_WAITING = new RegExp(String.raw`${WAITING.source}|\b(?:after|once|until|when)\b`, "iu")
-const NOT_WAITING = /\b(?:no longer|not|never|stopped|end(?:s|ed)|met|don['’]t|needn['’]t)\s+(?:(?:need to|the|that|this|its)\s+)*(?:waits?|waiting|blocked|pending)\b[^,;]*/giu
-const waitsIn = (text, step) => (step ? NEXT_WAITING : WAITING).exec(text.replace(NOT_WAITING, (words) => " ".repeat(words.length)))
-const introducesWaits = ({ lead, step }) => lead !== null && waitsIn(lead.text, step) !== null
-const nextWaits = (sentences) => sentences.filter((sentence) => sentence.step && (introducesWaits(sentence) || waitsIn(sentence.text, true) !== null)).map(({ text }) => text.replace(NOT_WAITING, ""))
+// "Not blocked on #12, but waiting for #15" waits on #15 only.
+const WAITING = /\b(?:after|once|until|when|waits?|waiting|awaiting|blocked|pending|depends on)\b/iu
+const NOT_WAITING = /\b(?:no longer|not|never|stopped|don['’]t|needn['’]t)\s+(?:need to\s+)?(?:wait|waiting|blocked|pending)\b[^,;]*/giu
+const nextWaits = (sentences) => sentences.filter(({ step }) => step).map(({ text, lead }) => [text, lead].map((words) => words.replace(NOT_WAITING, ""))).filter((words) => words.some((part) => WAITING.test(part))).map(([text]) => text)
 
 /** The issues or pull requests an open card is for or waits on, as links: those that say what the task is, then those in its blocker, its pause reason, its blocked steps and its next step's waits. */
 export function waitedLinks({ body, repos, pause = "" }) {
@@ -90,15 +98,10 @@ export function waitedLinks({ body, repos, pause = "" }) {
   return linksIn([...purpose(sentences), blockerOf(body) ?? "", pause, ...reasons, ...nextWaits(sentences)].join("\n"), repos, body).links
 }
 
-// The card's words that can say a change was read: all but its blocker and what a sentence says from its first waiting word on, since a card can
-// name the pull request it waits for. An entry dated after the issue closed can't be waiting for that change any more.
-function readWords(sentences, closed) {
-  return sentences.map((sentence) => {
-    if (sentence.day > closed.slice(0, 10)) return sentence.text
-    if (sentence.blocker || introducesWaits(sentence)) return ""
-    return sentence.text.slice(0, waitsIn(sentence.text, sentence.step)?.index)
-  }).join("\n")
-}
+// What the card's dated entries say was read, as DELIVERED_FIX asks: "- 2026-11-04: Read acme/widgets#51: it ran the seal check." Any other words can
+// name a change that is still waited for. An entry has its writer's own date, which can be a day behind the time the issue closed.
+const DAY_MS = 24 * 60 * 60_000
+const readSince = (sentences, at) => sentences.filter(({ day }) => Date.parse(day) >= at - 2 * DAY_MS).map(({ text }) => /^\W*\d{4}-\d\d-\d\d\W+read\b(.*?)(?::\s|$)/iu.exec(text)?.[1] ?? "").join("\n")
 
 // One request for up to 100 links. A link GitHub can't show makes gh exit 1 with the others' answers still on stdout; `missed` says an answer is missing for another reason.
 async function ask(links, fields, runner, timeoutMs) {
@@ -166,8 +169,8 @@ function names(text, change, issueRepo) {
 
 /**
  * `{ count, issues: [{ card, issue, closed, closed_by | named_by }], fix }` for the open cards (`[{ card, created, updated, body, repos, pause }]`) with
- * an issue that closed after they were written, those untouched longest first, or null. A card is done with an issue once it has been updated since and
- * names every change shown for it, outside the words that say it waits: a card can name the pull request it waits for.
+ * an issue that closed after they were written, those untouched longest first, or null. A card is done with an issue once its dated
+ * entries say every change shown for it was read.
  */
 export function deliveredWaits(cards, landed) {
   const issues = []
@@ -178,8 +181,8 @@ export function deliveredWaits(cards, landed) {
       const changes = Object.values(by).flat()
       const at = Date.parse(closed)
       if (changes.length === 0 || at < entry.created) continue
-      const read = readWords(sentences, closed)
-      if (entry.updated >= at && changes.slice(0, CHANGES_SHOWN).every((change) => names(read, change, `${link.owner}/${link.name}`))) continue
+      const read = readSince(sentences, at)
+      if (changes.slice(0, CHANGES_SHOWN).every((change) => names(read, change, `${link.owner}/${link.name}`))) continue
       issues.push({ card: entry.card, issue: `${link.owner}/${link.name}#${link.number}`, closed: `${closed.slice(0, 16)}Z`, ...by })
     }
   }
