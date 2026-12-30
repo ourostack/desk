@@ -1,0 +1,1 @@
+**An agent that re-runs a check now also tells an issue what failed.** `pr-feedback-on-own-pr` said to re-run a failure that wasn't the change's fault and log it in the agent's own notes, so the next agent met the same fault with nothing to go on. It now says to add the failed run to the open issue that covers it, or to file one when there is none.
