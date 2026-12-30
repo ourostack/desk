@@ -313,10 +313,12 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * `requireUnchanged` refuses when the default branch has changed any of the paths since `cardBase`, unless `carried(file, commit)` says that what is
  * published here already holds that commit's change to the file.
  * `movedFolders` names the source and destination of a move. Check both trees, including cards added only on the remote.
+ * `linkedBefore` has the entries (`mode sha\tpath`, from the checkout's top) that the files a moved card links to had before the move. Such a file
+ * is checked like a card, wherever it is.
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, logs }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, linkedBefore = [], logs }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -361,7 +363,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   // Only the source can be removed. A staged deletion can hide a still-occupied destination on disk.
   const beforeMove = folders && treeLines(spawnGit, top, cardBase, [folders[0]])
   if (beforeMove === null) return fail(relPaths, "the move is still staged", `git ls-tree failed while reading task cards at ${cardBase}`, `git -C ${root} status`, "nothing was published; compare the staged move with the default branch before retrying")
-  const knownCards = folders && new Set([...beforeMove, ...wanted])
+  const knownCards = folders && new Set([...beforeMove, ...linkedBefore, ...wanted])
+  const linkedPaths = new Set(linkedBefore.map((line) => detailsAndPath(line)[1]))
   // The fetch lands in a ref only this call knows: fetching straight into the shared tracking ref fails when another publisher moves
   // that ref between the fetch's read of it and its update ("is at X but expected Y").
   const fetchedRef = `refs/desk/publish-fetch/${path.basename(indexFile)}`
@@ -388,7 +391,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (changedThere !== undefined || (requireUnchanged && baseline === null && !same(previous, wanted)))
         return { ...fail(relPaths, "the changes remain staged", `the remote files differ from the original checkout${changedThere === undefined ? " or Git returned no readable base tree" : `: ${changedThere}`}`, `git -C ${root} diff HEAD ${remoteRef}`, "preserve the staged files and reconcile the differences before retrying"), changedThere, onto }
       if (folders) {
-        const changed = previous.find(line => /\/(?:merged-)?task\.md$/u.test(line) && !knownCards.has(line))
+        const changed = previous.find(line => (/\/(?:merged-)?task\.md$/u.test(line) || linkedPaths.has(detailsAndPath(line)[1])) && !knownCards.has(line))
         if (changed) return movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries })
       }
       if (guarded.length > 0) {

@@ -264,7 +264,9 @@ function admittedRoute(git, paths, expected, message, move) {
 // Git updates a copy of the current index, so even unrelated work staged during preflight survives.
 // The lock names this process, so the next writer clears it if Desk is stopped here.
 // `waits` lets a first move wait for a writer that holds the lock briefly. Any other write is told about a held lock at once.
-async function stageLocked(git, before, expected, update, waits) {
+// After a wait, `recheck` throws when what the caller read before it no longer holds.
+// Answers null when a path in `git.scope` holds neither its `before` entry nor its `expected` one: another writer staged it.
+export async function stageLocked(git, before, expected, update, waits, recheck = assertGitState) {
   const index = readGit(git.root, ["rev-parse", "--path-format=absolute", "--git-path", "index"], git.spawnGit).replace(/\r?\n$/u, "")
   if (!path.isAbsolute(index)) return null
   const lock = `${index}.lock`, prepared = `${index}.desk-${process.pid}`
@@ -286,7 +288,7 @@ async function stageLocked(git, before, expected, update, waits) {
   try {
     if (waited) {
       if (operationAnswer(git.spawnGit, git.root)) return refusal
-      assertGitState(git)
+      recheck(git)
     }
     if (!indexCovered(indexEntries(git.root, git.scope, git.spawnGit), before, expected)) return null
     if (existsSync(index)) copyIndex(index, prepared)
