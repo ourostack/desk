@@ -173,6 +173,24 @@ for (const host of ["copilot", "claude"]) {
     await fs.appendFile(f.payload.transcriptPath ?? f.payload.transcript_path, "{half a line\n")
     assert.deepEqual(await checkTurnEnd(f), { status: "unavailable", diagnostic: "transcript_unreadable", card: "desk-plugin/keep-moving" })
     assert.deepEqual((await ledger(ctx)).map(e => [e.card, e.ending]), [["desk-plugin/keep-moving", { kind: "unverified", why: "Desk could not judge this ending (transcript_unreadable)" }]])
+    assert.match((await ledger(ctx))[0].detail, /^line \d+ \(byte \d+\) is not JSON \(SyntaxError\)$/u)
+  }))
+  test(`${host}: the ledger says why a transcript was unreadable, and never quotes it`, () => scratch(async ctx => {
+    const f = await fixture(ctx, host, { reply: "More soon." })
+    const log = f.payload.transcriptPath ?? f.payload.transcript_path
+    const original = await fs.readFile(log)
+    const lines = original.toString("utf8").split("\n").filter(Boolean).length
+    await fs.appendFile(log, "null\n")
+    assert.equal((await checkTurnEnd(f)).diagnostic, "transcript_unreadable")
+    await fs.writeFile(log, Buffer.concat([original, Buffer.from([0xff, 0x0a])]))
+    assert.equal((await checkTurnEnd(f)).diagnostic, "transcript_unreadable")
+    await fs.writeFile(log, Buffer.concat([original, Buffer.from('{"secret":"do-not-quote"')]))
+    assert.equal((await checkTurnEnd(f)).diagnostic, "transcript_unreadable")
+    const details = (await ledger(ctx)).map(e => e.detail)
+    assert.match(details[0], new RegExp(`^line ${lines + 1} \\(byte ${original.length}\\) broke the gate \\(TypeError at .*turn-end-gate\\.cjs:\\d+:\\d+\\)?$`, "u"))
+    assert.equal(details[1], `line ${lines + 1} (byte ${original.length}) is not UTF-8`)
+    assert.equal(details[2], `line ${lines + 1} (byte ${original.length}) is not JSON (SyntaxError); it is the last line and has no line ending`)
+    assert.ok(details.every(d => !d.includes("do-not-quote") && !d.includes(ctx.base)))
   }))
   test(`${host}: an ending Desk can't judge before it finds a card is in the ledger with no card, and its reader doesn't count it`, () => scratch(async ctx => {
     const f = await fixture(ctx, host, { reply: "More soon." })
