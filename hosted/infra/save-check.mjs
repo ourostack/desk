@@ -59,6 +59,8 @@ async function github(path, body) {
         signal: AbortSignal.timeout(30_000),
       });
       const text = await answer.text();
+      // gh replaces its token every few hours, and the one before stops working.
+      if (answer.status === 401) token = undefined;
       if ([401, 403, 408, 429].includes(answer.status) || answer.status >= 500) throw new Error(`HTTP ${answer.status}`);
       silentSince = undefined;
       if (!answer.ok) throw Object.assign(new Error(`GitHub answered HTTP ${answer.status}`), { answered: true });

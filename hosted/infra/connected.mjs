@@ -7,6 +7,8 @@
 
 // What the log holds from the last `minutes`, desk contents never included.
 const LIMIT = 2_000;
+// The container of the Crew that save-check.mjs uses. A container keeps its id from one start to the next.
+const CHECK_CREW = "ef18de06084857f282d3ad1bad7fba47912f01cdb16ae0334a48ad3eaef0a75f";
 const read = async (needle, minutes) => {
   const now = Date.now();
   const r = await fetch("https://api.cloudflare.com/client/v4/accounts/4b157323bc7b08c0f6b0dc9c23b1e2b1/workers/observability/telemetry/query", {
@@ -17,17 +19,15 @@ const read = async (needle, minutes) => {
   if (!j.success || !Array.isArray(j.result?.events?.events)) throw new Error(`log read answered HTTP ${r.status}`);
   // The answer does not say when there was more, and what was left out could be a person.
   if (j.result.events.events.length >= LIMIT) throw new Error(`more than ${LIMIT} log lines have "${needle}"`);
-  return j.result.events.events.map((e) => ({ at: e.timestamp, place: e.$metadata?.trigger ?? "", text: e.$metadata?.message ?? "" }));
+  return j.result.events.events.map((e) => ({ at: e.timestamp, container: e.$containers?.container?.id, text: e.$metadata?.message ?? "" }));
 };
 try {
-  const [calls, ...crews] = await Promise.all([read("request POST /mcp", 15), ...["listening on 8080 for", "Container exited", "Desk started for sam"].map((n) => read(n, 720))]);
+  const [calls, ...crews] = await Promise.all([read("request POST /mcp", 15), ...["listening on 8080 for", "Container exited"].map((n) => read(n, 720))]);
   const people = calls.filter((c) => c.text.includes("POST /mcp 20") && !c.text.includes('ua="hosted-desk-check"'));
-  // Containers up for a Crew: one says so when it starts, and the made-up Crew's then says it is for sam.
   const up = new Set();
   for (const e of crews.flat().sort((a, b) => a.at - b.at)) {
-    if (/started for/.test(e.text) && !/started for sam$/.test(e.text)) continue;
-    up.delete(e.place);
-    if (/listening on 8080 for/.test(e.text) && /crew\.ouro\.bot\/mcp/.test(e.text)) up.add(e.place);
+    up.delete(e.container);
+    if (/listening on 8080 for/.test(e.text) && /crew\.ouro\.bot\/mcp/.test(e.text) && e.container !== CHECK_CREW) up.add(e.container);
   }
   console.log(`${calls.length} calls in 15 minutes, ${people.length} by people, ${up.size} Crews up`);
   if (people.length || up.size) {

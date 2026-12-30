@@ -42,8 +42,10 @@ async function cutOff(t, after, { health = awake, mcp = awake, args = [], lastGo
   writeFileSync(join(home, "github.mjs"), github(saved, silent));
   const answer = mcp === works ? works(saved) : mcp;
   const calls = [];
+  const agents = new Set();
   const server = createServer((request, response) => {
     calls.push(`${request.method} ${request.url}${request.headers["x-desk-check-if-quiet"] ? " if quiet" : ""}`);
+    if (request.url === "/mcp") agents.add(request.headers["user-agent"]);
     if (request.method === "DELETE") return response.writeHead(204).end();
     if (request.url === "/token") return response.end(JSON.stringify({ access_token: "made-up" }));
     if (request.url === "/mcp" && request.method === "GET") return after(response);
@@ -58,13 +60,14 @@ async function cutOff(t, after, { health = awake, mcp = awake, args = [], lastGo
   writeFileSync(join(home, ".ouro", "probe-hosted-check.json"), JSON.stringify({ url, clientInformation: { client_id: "c" }, tokens: { refresh_token: "r" } }));
   writeFileSync(join(home, ".ouro", "hosted-check-crew.json"), JSON.stringify({ url }));
   if (lastGood) writeFileSync(join(home, ".ouro", "hosted-desk-check.last-good"), "");
-  writeFileSync(join(home, "gh"), "#!/bin/sh\necho made-up\n");
+  // The first token gh gives has just been replaced.
+  writeFileSync(join(home, "gh"), `#!/bin/sh\n[ -e "${home}/asked" ] && echo made-up || echo replaced\necho > "${home}/asked"\n`);
   chmodSync(join(home, "gh"), 0o755);
   const child = spawn(process.execPath, ["--import", join(home, "github.mjs"), SCRIPT, ...args], { env: { ...process.env, ...env, HOME: home, PATH: `${home}:${process.env.PATH}` } });
   let said = "";
   child.stdout.on("data", (chunk) => (said += chunk));
   const code = await new Promise((resolve) => child.on("close", resolve));
-  return { said, code, calls };
+  return { said, code, calls, agents };
 }
 
 test("a check that a desk people use cuts off says it was busy, not that hosted Desk is down", async (t) => {
@@ -110,7 +113,7 @@ test("a desk that turns away some of 24 calls sent at once is down", async (t) =
   assert.equal(code, 1);
 });
 
-test("GitHub not answering for a while only makes the check wait", { timeout: 90_000 }, async (t) => {
+test("GitHub not answering for a while, or refusing a token that was just replaced, only makes the check wait", { timeout: 90_000 }, async (t) => {
   const { said, code, calls } = await cutOff(t, awake, { mcp: works, silent: 3 });
   assert.match(said, /^OK hosted Desk signed in, saved/);
   assert.equal(code, 0);
@@ -128,4 +131,14 @@ test("a desk that fails while GitHub is silent is down at once", { timeout: 60_0
   const { said, code } = await cutOff(t, awake, { mcp: (response) => response.writeHead(503).end(), silent: Infinity });
   assert.match(said, /^DOWN desk-not-working: /);
   assert.equal(code, 1);
+});
+
+test("a version put back gets longer to connect too, and the desk knows the check by name", { timeout: 60_000 }, async (t) => {
+  let connections = 0;
+  const mcp = (response, message) => setTimeout(() => {
+    response.writeHead(message.method === "initialize" ? 200 : 503, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }));
+  }, message.method === "initialize" && ++connections === 1 ? 11_000 : 0);
+  const { said, agents } = await cutOff(t, awake, { mcp, env: { DESK_CHECK_CALL_MS: "30000" } });
+  assert.match(said, /^DOWN desk-not-working: .*HTTP 503/, "it got past the slow connection to the call that fails");
+  assert.deepEqual([...agents], ["hosted-desk-check"]);
 });

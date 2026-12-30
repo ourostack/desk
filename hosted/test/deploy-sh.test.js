@@ -15,9 +15,12 @@ const FAKES = {
 case "$*" in
   *"deployments status"*) echo "{\\"versions\\":[{\\"version_id\\":\\"$(cat "$STATE/$worker")\\",\\"percentage\\":100}]}";;
   *"versions upload"*) [ "$FAIL" = "upload $worker" ] && exit 1; echo "Worker Version ID: new";;
-  *"versions deploy"*) case "$*" in *new@*) [ "$FAIL" = "deploy $worker" ] && exit 1; echo new > "$STATE/$worker";; *) exit 1;; esac;;
+  *"versions deploy"*) case "$*" in *new@*) [ "$FAIL" = "deploy $worker" ] && exit 1; if [ "$FAIL" = dropped ] && [ ! -e "$STATE/dropped" ]; then echo > "$STATE/dropped"; exit 1; fi; echo new > "$STATE/$worker";; *) exit 1;; esac;;
   *"rollback old"*) [ "$FAIL" = stuck ] && exit 1; echo old > "$STATE/$worker"; echo "restored $worker" >> "$STATE/log";;
 esac`,
+  // At "own", the version from before has a check of its own that knows how long a call may take.
+  git: `case "$*" in "show old:"*) [ "$FAIL" = own ] && echo "// the old check, with DESK_CHECK_CALL_MS"; exit;; esac
+PATH="\${PATH#*:}" exec git "$@"`,
   npm: "exit 0",
   gh: `case "$*" in *statuses*) echo recorded >> "$STATE/log";; *) cat > /dev/null; [ "$FAIL" = record ] && exit 1; echo 7;; esac`,
   // The gateway's signing key is made inside its background job, so a health check that answers at once stops the job while it is still
@@ -32,9 +35,9 @@ runs=$(cat "$STATE/$worker"); case "$url" in *crew*) [ "$FAIL" = address ] && ru
 printf 'x-desk-version: %s\\r\\n' "$runs"`,
   node: `case "$*" in
   *src/main.js*) echo > "$STATE/started";;
-  *save-check.mjs*"--version old"*) echo "checked old, $DESK_CHECK_CALL_MS ms a call" >> "$STATE/log"; case "$FAIL" in both) exit 1;; silent) exit 78;; esac;;
+  *save-check.mjs*"--version old"*) grep -q "the old check" "$1" && echo "with its own check" >> "$STATE/log"; echo "checked old, $DESK_CHECK_CALL_MS ms a call" >> "$STATE/log"; case "$FAIL" in both) exit 1;; silent) exit 78;; esac;;
   *connected.mjs*) echo asked >> "$STATE/log"; case "$FAIL" in connected) exit 75;; leaves) [ "$(grep -c asked "$STATE/log")" -ge 3 ] || exit 75;; esac;;
-  *save-check.mjs*) echo "checked new" >> "$STATE/log"; case "$FAIL" in check|both|stuck) exit 1;; silent) exit 78;; busy) [ "$(grep -c "checked new" "$STATE/log")" = 3 ] || exit 75;; esac;;
+  *save-check.mjs*) echo "checked new" >> "$STATE/log"; case "$FAIL" in check|own|both|stuck) exit 1;; silent) exit 78;; busy) [ "$(grep -c "checked new" "$STATE/log")" = 3 ] || exit 75;; esac;;
 esac`,
 };
 
@@ -56,6 +59,11 @@ test("a version that passes its check stays", (t) => {
   assert.deepEqual({ hooks, desk, log }, { hooks: "new", desk: "new", log: ["checked new", "recorded"] });
 });
 
+test("a connection dropped while switching is tried again", (t) => {
+  const { status, stderr, hooks, desk } = deploy(t, "dropped");
+  assert.deepEqual({ status, hooks, desk }, { status: 0, hooks: "new", desk: "new" }, stderr);
+});
+
 test("a record GitHub refuses leaves the checked version live, and says how to make it", (t) => {
   const { status, stderr, desk, log } = deploy(t, "record");
   assert.deepEqual({ status, desk, log }, { status: 0, desk: "new", log: ["checked new"] });
@@ -74,6 +82,7 @@ for (const [fail, says, log] of [
   ["deploy desk", "rolled-back:", ["restored hooks", "checked old, 180000 ms a call"]],
   ["address", "rolled-back:", ["restored desk", "restored hooks", "checked old, 180000 ms a call"]],
   ["check", "rolled-back:", ["checked new", "restored desk", "restored hooks", "checked old, 180000 ms a call"]],
+  ["own", "rolled-back:", ["checked new", "restored desk", "restored hooks", "with its own check", "checked old, 180000 ms a call"]],
   ["silent", "rolled-back-unchecked:", ["checked new", "restored desk", "restored hooks", "checked old, 180000 ms a call"]],
   ["both", "rolled-back-and-down:", ["checked new", "restored desk", "restored hooks", "checked old, 180000 ms a call"]],
 ]) {

@@ -82,6 +82,11 @@
           "fix": "Once gh api user answers, run hosted/infra/save-check.mjs --real, then deploy again."
         },
         {
+          "code": "not-switched",
+          "means": "Cloudflare did not take the new version of a Worker in 3 tries, so anything already changed goes back; exit 1.",
+          "fix": "Read wrangler's error above, check that this machine reaches api.cloudflare.com, and deploy again."
+        },
+        {
           "code": "someone-is-connected",
           "means": "For 20 minutes someone was using hosted Desk, or its log could not be read, so the next Worker was not changed, and anything already changed goes back; exit 1.",
           "fix": "Run node hosted/infra/connected.mjs to see which, and deploy again once it says nobody connected."

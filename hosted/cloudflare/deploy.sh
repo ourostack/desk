@@ -20,9 +20,14 @@ serving() { wrangler deployments status --json --config "$1" | jq -er '.versions
 # ship <wrangler config> <address that names the live version>...
 ship() {
   wrangler versions upload --config "$1" --tag "${version:0:12}" --message "$(git log -1 --format=%s | cut -c1-100)" --var "DESK_VERSION:$version" | tee "$build/upload.txt"
-  # The upload can take minutes, and it is the next line that can cut someone off.
-  quiet
-  wrangler versions deploy "$(sed -n 's/^Worker Version ID: //p' "$build/upload.txt")@100%" --config "$1" -y
+  # One dropped connection must not undo the deploy, and asking for the same version twice changes nothing.
+  for try in 1 2 3; do
+    # The upload can take minutes, and it is the next line that can cut someone off.
+    quiet
+    if wrangler versions deploy "$(sed -n 's/^Worker Version ID: //p' "$build/upload.txt")@100%" --config "$1" -y; then break; fi
+    [ "$try" != 3 ] || { echo "not-switched: Cloudflare did not take the new version in 3 tries" >&2; exit 1; }
+    sleep 10
+  done
   for address in "${@:2}"; do
     for _ in $(seq 60); do
       if [ "$(live "$address")" = "$version" ]; then echo "$address runs $version"; continue 2; fi
