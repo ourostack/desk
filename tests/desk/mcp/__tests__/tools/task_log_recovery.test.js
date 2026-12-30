@@ -272,6 +272,23 @@ test("commits that change nothing net are moved onto a base that has moved on", 
   assert.equal(git(root, ["rev-parse", "HEAD"]), newer)
 })
 
+test("#4284: an ignored file the base would replace stays, and the checkout is not moved onto that base", async (t) => {
+  const { root, base } = await aheadOfBase(t)
+  git(root, ["revert", "--no-edit", "HEAD"])
+  const held = git(root, ["rev-parse", "HEAD"])
+  git(root, ["checkout", "-q", "--detach", base])
+  await fs.writeFile(path.join(root, "newer.md"), "Newer.\n")
+  git(root, ["add", "newer.md"])
+  git(root, ["commit", "-qm", "Newer"])
+  const newer = git(root, ["rev-parse", "HEAD"])
+  git(root, ["checkout", "-q", "-B", "main", held])
+  await fs.writeFile(path.join(root, ".git/info/exclude"), "/newer.md\n")
+  await fs.writeFile(path.join(root, "newer.md"), "Personal.\n")
+  assertPublishedContentBase(root, { policy_commit: newer, policy_sha256: policySha(root) }, "task_update")
+  assert.equal(git(root, ["rev-parse", "HEAD"]), held)
+  assert.equal(await fs.readFile(path.join(root, "newer.md"), "utf8"), "Personal.\n")
+})
+
 // Another writer's squash puts HEAD's bytes, and newer ones, on the upstream, which then moves past the base the session was admitted at.
 function publishElsewhere(root, files) {
   const held = git(root, ["rev-parse", "HEAD"])

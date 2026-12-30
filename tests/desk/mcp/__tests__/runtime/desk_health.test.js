@@ -168,7 +168,7 @@ for (const withUpstream of [false, true]) test(`an unborn desk ${withUpstream ? 
     env, root, background: true,
     git: (options) => { calls.push(options.args); return runGit(options) },
   })
-  assert.deepEqual(result, { result: "skipped", reason: withUpstream ? "head_unborn" : "no_upstream" })
+  assert.deepEqual(result, { result: "skipped", reason: "no_upstream" })
   assert.equal(calls.some((args) => args[0] === "fetch" || args[0] === "merge"), false)
   assert.equal(await fs.readFile(path.join(root, "AGENTS.md"), "utf8"), "# Notes\n")
   assert.equal(existsSync(path.join(stateDir, "repairs.log")), false)
@@ -189,20 +189,29 @@ test("an unborn desk without an upstream replaces an older personal lesson", asy
   assert.equal(existsSync(path.join(stateDir, "repairs.log")), false)
 })
 
-test("an unborn desk with a configured upstream does not replace an older personal lesson", async () => {
-  const { base, env } = await fixture()
+test("a desk cloned from an empty repository replaces an older personal lesson", async () => {
+  const { fastForwardStateBranch } = await load()
+  const { base, env, stateDir } = await fixture()
+  const upstream = path.join(base, "empty.git")
   const root = path.join(base, "empty")
-  execFileSync("git", ["init", "-q", "-b", "main", root])
-  git(root, "remote", "add", "origin", path.join(base, "not-fetched.git"))
-  git(root, "config", "branch.main.remote", "origin")
-  git(root, "config", "branch.main.merge", "refs/heads/main")
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", upstream])
+  execFileSync("git", ["clone", "-q", upstream, root], { stdio: "ignore" })
   const agents = "# Notes\n\n## Lessons\n\n- **Example.** Old wording. (2026-01-01)\n"
   await fs.writeFile(path.join(root, "AGENTS.md"), agents)
+  const calls = []
+  const result = await fastForwardStateBranch({
+    env, root, background: true,
+    git: (options) => { calls.push(options.args); return runGit(options) },
+  })
   await lesson_add({
     deskRoot: root, env, input: { scope: "personal", topic: "Example", body: "New wording." },
     personOf: async () => ({ status: "ok", personPrefix: "" }), schedulePush: () => {},
   })
-  assert.equal(await fs.readFile(path.join(root, "AGENTS.md"), "utf8"), agents)
+  assert.doesNotMatch(await fs.readFile(path.join(root, "AGENTS.md"), "utf8"), /Old wording/u)
+  assert.match(await fs.readFile(path.join(root, "LESSONS.md"), "utf8"), /New wording/u)
+  assert.deepEqual(result, { result: "skipped", reason: "no_upstream" })
+  assert.equal(calls.some((args) => args[0] === "fetch" || args[0] === "merge"), false)
+  assert.equal(existsSync(path.join(stateDir, "repairs.log")), false)
 })
 
 test("an unborn desk with a failed or timed-out ref probe stays unchanged and records the failure", async () => {
@@ -287,6 +296,22 @@ test("a hung background fetch is stopped and recorded without updating the desk"
   assert.notEqual(child.signalCode, null)
   assert.equal(git(root, "rev-parse", "HEAD"), before)
   assert.match(readFileSync(path.join(stateDir, "repairs.log"), "utf8"), /background state-branch update: git fetch timed out/u)
+})
+
+test("a background update records a check for files in the way that Git could not answer", async () => {
+  const { fastForwardStateBranch } = await load()
+  const { base, env, stateDir } = await fixture()
+  const { root, upstream } = await repository(base)
+  await advanceUpstream(base, upstream)
+  const before = git(root, "rev-parse", "HEAD")
+  const loseUpstream = async (options) => {
+    const result = await runGit(options)
+    if (options.args[0] === "rev-list") git(root, "update-ref", "-d", "refs/remotes/origin/main")
+    return result
+  }
+  assert.deepEqual(await fastForwardStateBranch({ env, root, background: true, git: loseUpstream }), { result: "skipped", reason: "files_in_way" })
+  assert.equal(git(root, "rev-parse", "HEAD"), before)
+  assert.match(readFileSync(path.join(stateDir, "repairs.log"), "utf8"), /the check for files in the way failed/u)
 })
 
 test("background skips expected missing upstreams but records timed-out probes and failed HEAD reads", async () => {
@@ -378,6 +403,23 @@ test("a dirty, diverged, busy or off-branch checkout is never touched", async ()
   assert.deepEqual(await fastForwardStateBranch({ env, root }), { result: "skipped", reason: "diverged" })
   assert.equal(head(), local, "a diverged branch keeps its commits")
   assert.notEqual(local, start)
+})
+
+test("#4284: an ignored file in the way stops the fast-forward unless it already is the incoming one", async () => {
+  const { fastForwardStateBranch } = await load()
+  const { base, env } = await fixture()
+  const { root, upstream } = await repository(base)
+  await advanceUpstream(base, upstream)
+  git(root, "fetch", "-q")
+  const incoming = git(root, "diff", "--name-only", "HEAD", "origin/main")
+  const start = git(root, "rev-parse", "HEAD")
+  await fs.writeFile(path.join(root, ".git", "info", "exclude"), `/${incoming}\n`)
+  await fs.writeFile(path.join(root, incoming), "personal\n")
+  assert.deepEqual(await fastForwardStateBranch({ env, root }), { result: "skipped", reason: "files_in_way" })
+  assert.equal(readFileSync(path.join(root, incoming), "utf8"), "personal\n")
+  assert.equal(git(root, "rev-parse", "HEAD"), start)
+  await fs.writeFile(path.join(root, incoming), "0\n")
+  assert.deepEqual(await fastForwardStateBranch({ env, root }), { result: "fast_forwarded", commits: 1 })
 })
 
 test("no upstream, a failed fetch, another state branch, a subfolder and a non-checkout are skipped with a reason", async () => {

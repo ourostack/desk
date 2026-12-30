@@ -115,6 +115,21 @@ test("a refused fast-forward commits the published save locally without overwrit
   assert.equal(await fs.readFile(path.join(worktree, "unrelated.md"), "utf8"), "local edit\n")
 })
 
+test("#4284: a published save leaves an ignored file where the branch would bring in another", async () => {
+  const { root, worktree } = await fixture()
+  await fs.writeFile(path.join(root, "clash.md"), "incoming\n")
+  git(root, ["add", "clash.md"])
+  git(root, ["commit", "-qm", "Incoming file"])
+  git(root, ["push", "-q", "origin", "main"])
+  await fs.writeFile(path.join(root, ".git/info/exclude"), "/clash.md\n")
+  await fs.writeFile(path.join(worktree, "clash.md"), "personal\n")
+  const result = await save(worktree, "proof", { schedulePush() {} })
+  assert.equal(result.desk_pushed, true)
+  assert.equal(result.checkout.reason, "local_changes")
+  assert.deepEqual(result.checkout.paths, ["clash.md"])
+  assert.equal(await fs.readFile(path.join(worktree, "clash.md"), "utf8"), "personal\n")
+})
+
 test("a refused local commit reports publication separately and keeps the captured save staged", async () => {
   const { worktree } = await fixture({ diverged: true })
   const refuseCommit = (command, args, options) => args.includes("write-tree") && options.env?.GIT_INDEX_FILE?.includes("desk-finish-")
