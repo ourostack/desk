@@ -39,7 +39,7 @@
           "id": 31,
           "author": "tide-agents",
           "createdAt": "2026-12-13T09:00:00Z",
-          "body": "Claimed by harbour-drain: building this now.\n\nWaiting for mooring-lane to say where its new harbour list will be and what its name field is called. Both exports will read the harbour name from that list, so neither can be changed before then. I asked it by message at 04:00Z on 14 December.\nLook again by: 2026-12-14T09:00Z\nharbour-drain checks whether mooring-lane has answered.\n\n<!-- ouro-claim: harbour-drain -->"
+          "body": "Claimed by harbour-drain: building this now.\n\nWaiting for mooring-lane to say where its new harbour list will be and what its name field is called. Everything else is merged. All that's left is the one line in `exporter/main.js` that reads the harbour from that list, and it can't be written before then. I asked it by message at 04:00Z on 14 December.\nLook again by: 2026-12-14T09:00Z\nharbour-drain checks whether mooring-lane has answered.\n\n<!-- ouro-claim: harbour-drain -->"
         }
       ]
     }
