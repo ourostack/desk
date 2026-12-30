@@ -116,6 +116,6 @@ test("a move names a shared record it can't read and repoints the others", { ski
   const root = await desk({ gitDesk: false })
   await fs.chmod(path.join(root, "_shared/weekly/2026-w45.json"), 0o000)
   const result = await moveTask({ deskRoot: root, input: { track: "t", slug: "book-flights", to_track: "u" }, ...NO_PUSH })
-  assert.match(JSON.stringify(result), /2026-w45\.json[^}]*EACCES/u)
+  assert.deepEqual(result.not_checked, ["_shared/weekly/2026-w45.json"])
   assert.equal(JSON.parse(await read(root, "pages/lab/exp.json")).path, "u/book-flights/task.md")
 })

@@ -1,0 +1,1 @@
+**Finished worktrees can now be tidied when their safety checks are slow.** Each background Git safety check has five minutes instead of 20 seconds, so a busy computer has more time to verify the worktree without deleting unsaved work. A check that hangs is still stopped and the worktree is kept; session start keeps its shorter limit.

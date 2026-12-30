@@ -156,6 +156,16 @@ async function standingAuthorityLines(sessionFolder) {
   }
 }
 
+// How to keep Desk's own saves from being pushed, or that they already are kept (mcp/src/runtime/push-hold.js).
+async function pushHoldSection(sessionId) {
+  try {
+    const { pushHoldLine } = await import("../mcp/src/runtime/push-hold.js");
+    return pushHoldLine(process.env, sessionId);
+  } catch {
+    return "";
+  }
+}
+
 // Starts the session's boot at once (it runs detached, in the background) and hands over its result when it finishes inside the hook's
 // budget. Copilot runs the first-prompt hook before this one on a new session, which has usually started it and delivered it already;
 // then this adds nothing. A resumed session boots afresh. A result that is not ready is left for the next message or the first Desk tool
@@ -197,9 +207,11 @@ async function startupDirection() {
     const { runBootChecks, migrationLine } = require("./lib/boot-checks.cjs");
     // Desk's own migration Detect blocks run alongside the boot checks, and
     // add one line only when a migration is pending.
+    // Copilot gives the session id on stdin only, and the checks look for this session's push hold by it.
+    const env = session.sessionId ? { ...process.env, COPILOT_AGENT_SESSION_ID: session.sessionId } : process.env;
     const optional = Promise.all([
-      runBootChecks({ host: "copilot", env: process.env, sessionFolder }),
-      migrationLine({ host: "copilot", env: process.env, sessionFolder }),
+      runBootChecks({ host: "copilot", env, sessionFolder }),
+      migrationLine({ host: "copilot", env, sessionFolder }),
     ]);
     // The awaits below must not leave a rejection here unhandled (it would end the hook with no output); the race still
     // rejects into this function's catch, as before.
@@ -218,7 +230,7 @@ async function startupDirection() {
     const standingText = standingLine || standing.deskOnly;
     const probe = String(standingText).split("\n")[3]?.replace(/^[-*\s]+/u, "").slice(0, 60);
     const granted = Boolean(probe) && bootText.includes(probe);
-    return [direction, bootText, granted ? "" : standingText, ...(lines ?? [])].filter(Boolean).join("\n\n");
+    return [direction, bootText, granted ? "" : standingText, await pushHoldSection(session.sessionId), ...(lines ?? [])].filter(Boolean).join("\n\n");
   } catch {
     return `Desk startup: Desk could not resolve its root in this hook, so the hook did not start the boot. Desk starts it with your first Desk tool reply; desk_status reports the root Desk actually bound. ${BOOT_STAND_DOWN}`;
   }
@@ -236,6 +248,11 @@ function plainLanguagePointer() {
   try { return `${require("./lib/child-agent.cjs").PLAIN_LANGUAGE_POINTER}\n\n`; } catch { return ""; }
 }
 
+// How to stop only this session's own processes, with its blank line; a copy of the hook without the library adds nothing.
+function sharedComputerRule() {
+  try { return `${require("./lib/shared-computer.cjs").SHARED_COMPUTER_RULE}\n\n`; } catch { return ""; }
+}
+
 function emit(additionalContext) {
   // The host waits for this process to end, not for its output: once the output is written, nothing left running (a
   // check past its budget, a migration block being stopped) may hold it for long. Cancelled children get a moment to close
@@ -247,18 +264,18 @@ function emit(additionalContext) {
 (async () => {
   // A headless evaluator session gets no startup output and starts nothing (mcp/src/factory/headless-flag.cjs); a missing rule file falls back to the same exact comparison.
   try { if (require("../mcp/src/factory/headless-flag.cjs").isHeadlessFactorySession(process.env)) return; } catch { const v = String(process.env.DESK_FACTORY_HEADLESS ?? ""); if (v !== "" && v !== "0") return; }
-  // A Node older than Desk needs, with no newer one installed: say what to install and that a new session is needed, and nothing else.
+  // A Node older than Desk needs, with no newer one installed: say what to install and that a new session is needed.
   let nodeRequired = "";
   try { nodeRequired = require("./lib/node-required.cjs").nodeRequiredLine(); } catch { /* a check that cannot load never blocks the session */ }
   if (nodeRequired) {
-    emit(nodeRequired);
+    emit(`${nodeRequired}\n\n${sharedComputerRule()}`.trimEnd());
     return;
   }
   const memory = await nativeMemoryLine();
   const settings = await hostSettingLines();
   // When the rest is late, the agent gets this much (session-start.sh).
   try {
-    require("./lib/staged-answer.cjs").answerSoFar(JSON.stringify({ additionalContext: `Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${[BOOT_STAND_DOWN, settings, memory].filter(Boolean).join("\n\n")}\n\n${plainLanguagePointer()}${workerPointer}\n\n${foundationText()}\n\nDesk RFC: ${rfcPath}` }));
+    require("./lib/staged-answer.cjs").answerSoFar(JSON.stringify({ additionalContext: `Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${[BOOT_STAND_DOWN, settings, memory].filter(Boolean).join("\n\n")}\n\n${plainLanguagePointer()}${sharedComputerRule()}${workerPointer}\n\n${foundationText()}\n\nDesk RFC: ${rfcPath}` }));
   } catch { /* The whole answer names a foundation that can't be read. */ }
   try {
     const foundation = foundationText();
@@ -266,9 +283,9 @@ function emit(additionalContext) {
     // The startup line leads, as in the Claude hook: a host that keeps only a preview of a long context still shows the boot imperative.
     // The boot names the RFC itself; the foundation's pointer to it needs a line only when the boot has not arrived.
     const rfcLine = direction.includes("Desk RFC:") ? "" : `\n\nDesk RFC: ${rfcPath}`;
-    const output = `${direction}${settings ? `\n\n${settings}` : ""}${memory ? `\n\n${memory}` : ""}\n\n${plainLanguagePointer()}${workerPointer}\n\n${foundation}${rfcLine}`;
+    const output = `${direction}${settings ? `\n\n${settings}` : ""}${memory ? `\n\n${memory}` : ""}\n\n${plainLanguagePointer()}${sharedComputerRule()}${workerPointer}\n\n${foundation}${rfcLine}`;
     emit(output);
   } catch {
-    emit([settings, memory, `desk worker boot — the Desk foundation could not be read from ${foundationPath}. Desk runs its own boot; its result comes with your first Desk tool reply, and desk:session-start explains it. ${BOOT_STAND_DOWN}`].filter(Boolean).join("\n\n"));
+    emit([settings, memory, `desk worker boot — the Desk foundation could not be read from ${foundationPath}. Desk runs its own boot; its result comes with your first Desk tool reply, and desk:session-start explains it. ${BOOT_STAND_DOWN}`, sharedComputerRule().trimEnd()].filter(Boolean).join("\n\n"));
   }
 })();

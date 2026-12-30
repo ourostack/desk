@@ -43,7 +43,6 @@ const USAGE = `Usage: node evals/boot-acceptance/run.mjs --out-dir <dir> [option
   --runs <n>            runs per scenario, default 2
   --host claude|copilot which agent CLI runs the scenarios, default claude (copilot: see README "Copilot host")
   --model <name>        default haiku on claude, ${COPILOT_DEFAULT_MODEL} on copilot
-  --budget <usd>        per-run --max-budget-usd, default 1 (claude only; copilot has no dollar cap)
   --timeout-min <n>     kill one claude call (and its process group) after n minutes, default 15
   --worktree <checkout> load desk, superpowers and plain-language from that checkout's plugins/
   --plugin-dir <dir>    load exactly this folder of plugins (overrides --worktree)
@@ -58,7 +57,7 @@ const USAGE = `Usage: node evals/boot-acceptance/run.mjs --out-dir <dir> [option
 `
 
 export function parseArgs(argv) {
-  const args = { scenario: "all", runs: 2, host: "claude", model: undefined, budget: "1", timeoutMin: 15, keepFixtures: false, copilotBind: "project", copilotUseGhToken: false, outsideDesk: false }
+  const args = { scenario: "all", runs: 2, host: "claude", model: undefined, timeoutMin: 15, keepFixtures: false, copilotBind: "project", copilotUseGhToken: false, outsideDesk: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === "--scenario") args.scenario = argv[++i]
@@ -66,7 +65,6 @@ export function parseArgs(argv) {
     else if (a === "--out-dir") args.outDir = argv[++i]
     else if (a === "--host") args.host = argv[++i]
     else if (a === "--model") args.model = argv[++i]
-    else if (a === "--budget") args.budget = argv[++i]
     else if (a === "--worktree") args.worktree = argv[++i]
     else if (a === "--plugin-dir") args.pluginDir = argv[++i]
     else if (a === "--timeout-min") args.timeoutMin = Number(argv[++i])
@@ -360,7 +358,6 @@ async function runInTemp({ scenario, runIndex, args, worktreeRoot, sharedCacheDi
       "--model", args.model,
       "--output-format", "stream-json",
       "--verbose",
-      "--max-budget-usd", args.budget,
       "--permission-mode", "bypassPermissions",
       "--plugin-dir", pluginDir,
     ]
