@@ -13,7 +13,7 @@ const LEDGER_FILES = 20
 
 // The turn-end hook runs in its own process, so an ending it could not judge leaves its reason in the turn-end ledger, not here.
 // Returns the newest ledger record for `code` among the most recently written session ledgers, or null.
-export function lastTurnEndRecord(code, env) {
+function lastTurnEndRecord(code, env) {
   const why = `Desk could not judge this ending (${code})`
   const dir = endingsDir(env)
   let files
