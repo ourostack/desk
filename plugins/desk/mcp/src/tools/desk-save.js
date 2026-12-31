@@ -268,11 +268,10 @@ const stagedSteps = (root, name, entries) => entries === null
   : entries.map((entry) => ({ step: `Git also holds a staged version of ${entry.path} that is nowhere else. This prints it. Copy it somewhere outside the desk if you need it, because the next save of that file replaces it.`, argv: ["git", "-C", root, "cat-file", "-p", entry.sha] }))
 
 // `name` is what is in the way of files in `theirs`, and `clash` says that the caller's own save put it there.
-function inTheWaySteps(root, name, theirs, clash, since, spawnGit) {
+function inTheWaySteps(root, name, theirs, clash, spawnGit) {
   const changed = theirs.filter((file) => file === name || file.startsWith(`${name}/`))
   const why = changed.length === 1 && changed[0] === name && !clash && !entryOnDisk(path.join(root, name))?.isDirectory() ? `this checkout has its own ${name}, which Git has no copy of` : `${name} can't be both a file and a folder`
-  // An old version another commit left in history isn't the caller's to keep.
-  const staged = onlyStaged(root, name, spawnGit)?.filter((entry) => !since?.indexed.has(entry.path)) ?? null
+  const staged = onlyStaged(root, name, spawnGit)
   return [
     { step: `Another commit changed ${changed.join(", ")}, and ${why}. Move everything of yours at ${name} to another name outside it, or delete it if you don't need it.` },
     ...stagedSteps(root, name, staged),
@@ -310,7 +309,7 @@ function overtaken({ root, theirs: found, base, now, moves, staged, listing, sur
   } else if (since.behind.length > 0) {
     steps.push(behindStep(root, since.behind, "Whichever you choose below, run this first. Those commits also changed", " you didn't"))
   }
-  steps.push(...roots.flatMap((name) => inTheWaySteps(root, name, theirs, clashing.includes(name), since, spawnGit)))
+  steps.push(...roots.flatMap((name) => inTheWaySteps(root, name, theirs, clashing.includes(name), spawnGit)))
   if (settled.length > 0) {
     steps.push({ step: `Another commit already left ${settled.join(", ")} the way you wanted, so nothing is left to do there.${mergeable.length > 0 || roots.length > 0 ? "" : " If you were saving anything else, make the same desk_save call again."}` })
   }
@@ -411,18 +410,17 @@ function callersChanges({ root, prefix, base, listing, waiting, staged, spawnGit
 }
 
 // The files in `listing` that commits between `base` and `now` changed and that need something from the caller. `changed`, beyond `theirs`, hold a version the next save would put over one of those commits, or lost a change of the caller's to them,
-// and `lost` is the second kind alone. `behind` are only out of date here. `replaced` is every file this checkout holds as one of those commits left it, `current` those it holds as HEAD does, `ahead` those edited here on top of HEAD's version, `keptOut` what is in the way of a file they added, `occupied` the same for each file they changed, by that file, `indexed` those whose index entry is in history, `untracked` those in neither the index nor HEAD, `withdrawn` those standing on disk as one of those commits left them and a later one no longer does, a deletion included, unless the caller passed that text (`supplied`), with whether its index entry can be replaced without losing a version held nowhere else, `tracked` those in the index, `missing` those HEAD holds that aren't on disk, where the index holds nothing that isn't in history, and `flagged` those on disk and changed here that Git was told not to look at.
+// and `lost` is the second kind alone. `behind` are only out of date here. `replaced` is every file this checkout holds as one of those commits left it, `current` those it holds as HEAD does, `ahead` those edited here on top of HEAD's version, `keptOut` what is in the way of a file they added, `occupied` the same for each file they changed, by that file, `untracked` those in neither the index nor HEAD, `withdrawn` those standing on disk as one of those commits left them and a later one no longer does, a deletion included, unless the caller passed that text (`supplied`), with whether its index entry can be replaced without losing a version held nowhere else, `tracked` those in the index, `missing` those HEAD holds that aren't on disk, where the index holds nothing that isn't in history, and `flagged` those on disk and changed here that Git was told not to look at.
 // `done` is every file that already stands, here and in HEAD, as the caller wanted it, whoever committed it. `kept` says whether a file on disk is still the one the caller had. Null when Git fails.
 function othersInListing({ root, base, now, listing, staged, sure, had, removing, untracking, kept, supplied = new Map(), theirs = [], spawnGit }) {
   const standing = standingSince(root, listing, base, now, spawnGit)
   if (standing === null) return null
-  const [changed, behind, lost, replaced, current, ahead, keptOut, finished, untracked, tracked, missing, indexed, withdrawn, flagged, occupied] = [[], [], [], new Set(), new Set(), new Set(), new Set(), new Set(), new Set(), new Set(), new Set(), new Set(), new Map(), new Map(), new Map()]
+  const [changed, behind, lost, replaced, current, ahead, keptOut, finished, untracked, tracked, missing, withdrawn, flagged, occupied] = [[], [], [], new Set(), new Set(), new Set(), new Set(), new Set(), new Set(), new Set(), new Set(), new Map(), new Map(), new Map()]
   for (const [file, { base: was, head, index, disk, versions, keptOut: inTheWay, flags }] of standing) {
     if (head === was && [...versions].every((version) => version === was)) continue
     const committed = (held) => held !== null && (held === was || held === head || versions.has(held))
     const [same, untouched] = [index === head && disk === head, index === was && disk === was]
     if (same) current.add(file)
-    if (committed(index)) indexed.add(file)
     if (index === head && !committed(disk)) ahead.add(file)
     if (disk === "" && head !== "" && (index === "" || committed(index))) missing.add(file)
     if (flags !== undefined && disk !== "") flagged.set(file, flags)
@@ -452,7 +450,7 @@ function othersInListing({ root, base, now, listing, staged, sure, had, removing
     }
   }
   const beyond = (files) => files.filter((file) => !theirs.includes(file))
-  return { changed: beyond(changed), behind: beyond(behind), lost, replaced, current, ahead, keptOut, untracked, tracked, missing, indexed, withdrawn, flagged, occupied, done: finished }
+  return { changed: beyond(changed), behind: beyond(behind), lost, replaced, current, ahead, keptOut, untracked, tracked, missing, withdrawn, flagged, occupied, done: finished }
 }
 
 // What a save that committed still has to say: the files other commits changed since `base` that this checkout doesn't hold as HEAD does, where the next save would undo those commits (#4438), with the steps that end it.
@@ -479,7 +477,7 @@ function outOfDate({ root, base, had, removing, untracking, kept, spawnGit, race
   if (stale.length === 0) return null
   const steps = [
     ...(behind.length > 0 ? [behindStep(root, behind, "Run this. Other commits changed")] : []),
-    ...[...new Set(changed.map(blocked).filter((name) => name !== undefined))].flatMap((name) => inTheWaySteps(root, name, changed, false, since, spawnGit)),
+    ...[...new Set(changed.map(blocked).filter((name) => name !== undefined))].flatMap((name) => inTheWaySteps(root, name, changed, false, spawnGit)),
     ...(missing.length > 0 ? [{ step: `Another commit changed ${missing.join(", ")}, but ${missing.length === 1 ? "it's" : "they're"} missing here, and the next save would delete that change too. Run this to bring ${missing.length === 1 ? "it" : "them"} back. If the deletion was meant, delete ${missing.length === 1 ? "it" : "them"} again after reading what changed.`, argv: ["git", "-C", root, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...missing.map(literalPath)] }] : []),
     ...edited.filter((file) => since.flagged.has(file)).flatMap((file) => watchSteps(root, file, since.flagged.get(file))),
     ...(edited.length > 0 ? [{ step: `${edited.join(", ")} changed here as well, and that change isn't saved. It may be another session's, so keep it. Read what the other commit did, and take it into the file before anyone saves it, or that save undoes it.`, argv: ["git", "-C", root, ...(base === "" ? ["log", "-p", "--reverse", now] : ["diff", base, now]), "--", ...edited.map(literalPath)] }] : []),

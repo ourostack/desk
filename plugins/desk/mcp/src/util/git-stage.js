@@ -548,13 +548,16 @@ function fileAbove(root, file, base, spawnGit) {
   return null
 }
 
-/** The index entries at `name` whose text is neither in HEAD nor on disk at their path, as `{ path, sha }`. A nested repository keeps its own commits, so it isn't one. Null when Git cannot say. */
+/** The index entries at `name` whose text is neither on disk at their path nor held there by any commit HEAD has, as `{ path, sha }`. A nested repository keeps its own commits, so it isn't one. Null when Git cannot say. */
 export function onlyStaged(root, name, spawnGit) {
   const [entries, held] = [entriesAt(root, [literalPath(name)], spawnGit), treeEntries(root, "HEAD", [name], spawnGit)]
   const hashes = entries && diskHashes(root, entries.map((entry) => entry.path), spawnGit)
   if ([entries, held, hashes].includes(null)) return null
   const saved = new Set(held)
-  return entries.filter((entry) => entry.mode !== "160000" && !saved.has(`${entry.mode} ${entry.sha}\t${entry.path}`) && hashes.get(entry.path) !== entry.sha)
+  const left = entries.filter((entry) => entry.mode !== "160000" && !saved.has(`${entry.mode} ${entry.sha}\t${entry.path}`) && hashes.get(entry.path) !== entry.sha)
+  if (left.length === 0) return left
+  const versions = versionsSince(root, [literalPath(name)], "", "HEAD", spawnGit)
+  return versions && left.filter((entry) => !versions.get(entry.path)?.has(`${entry.mode} ${entry.sha}`))
 }
 
 /** The folders of `files` that `now` holds as a file and `base` didn't, or null when Git cannot say. */

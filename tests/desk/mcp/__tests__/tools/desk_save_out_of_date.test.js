@@ -339,16 +339,22 @@ for (const refused of [false, true]) {
   })
 }
 
-for (const refused of [false, true]) {
-  test(`when Git can't list what is staged there, the steps of a ${refused ? "refused" : "finished"} save leave it alone`, async () => {
+for (const [refused, what, fails] of [false, true].flatMap((refused) => [
+  [refused, "list what is staged there", (args) => args.includes("ls-files") && args.includes("-s") && args.at(-1) === "notes/sub"],
+  [refused, "read history to list what is staged there", (args) => args.at(-2) === "rev-list" && args.at(-1) === "HEAD"],
+])) {
+  test(`when Git can't ${what}, the steps of a ${refused ? "refused" : "finished"} save leave it alone`, async () => {
     const root = await deskHolding({ ...DESK, "notes/sub/c.md": "base\n", "notes/sub/d.md": "base\n", "notes/sub/e.md": "base\n" })
     write(root, { "notes/a.md": "base\nour line\n", "notes/sub/d.md": "only staged\n" })
     git(root, ["add", "notes/sub/d.md"])
+    // Desk reads a plain index itself. With this set it asks Git, whose answer can fail.
+    git(root, ["config", "core.sparseCheckout", "false"])
     inPlaceOf(root, "notes/sub", { "notes/sub": MINE })
     const { spawn } = failing({ when: makesCommit, land: () => landElsewhere(root, { "notes/sub/c.md": THEIRS, ...(refused ? { "notes/a.md": THEIRS } : {}) }) })
     const paths = ["notes/a.md", ...(refused ? ["notes/sub/c.md"] : [])]
-    const answer = await withSpawn((command, args, options) => (args?.includes("ls-files") && args.includes("-s") && args.at(-1) === ":(literal)notes/sub" ? FAILED : spawn(command, args, options)), () => save(root, { paths }))
+    const answer = await withSpawn((command, args, options) => (args !== undefined && fails(args) ? FAILED : spawn(command, args, options)), () => save(root, { paths }))
     assert.equal(answer.status, refused ? "commit_failed" : "committed", JSON.stringify(answer))
+    assert.match(JSON.stringify(answer), /Git couldn't list what is staged at notes\/sub/u)
     renameSync(path.join(root, "notes/sub"), path.join(root, "moved"))
     for (const step of refused ? answer.commit.route_around.steps : answer.out_of_date.steps) runStep(root, step)
     assert.equal(await onDisk(root, "notes/sub/c.md"), THEIRS)
@@ -393,4 +399,21 @@ test("giving up a file that replaced a folder keeps a version of another file th
   assert.equal(git(root, ["show", ":notes/sub/d.md"]), "only staged")
   await save(root, { paths: ["notes"] })
   assert.equal(git(root, ["show", "HEAD:notes/sub/d.md"]), "base")
+})
+
+test("giving up a file that replaced a folder never calls a version history holds the only one", async () => {
+  const root = await deskHolding({ ...DESK, "notes/sub/c.md": "base\n", "notes/sub/d.md": "base\n", "notes/sub/e.md": "first\n" })
+  write(root, { "notes/sub/e.md": "second\n" })
+  assert.ok(commitHere(root, ["add", "notes/sub/e.md"]))
+  write(root, { "notes/sub/e.md": "first\n" })
+  git(root, ["add", "notes/sub/e.md"])
+  inPlaceOf(root, "notes/sub", { "notes/sub": MINE })
+  const { spawn } = failing({ when: makesCommit, land: () => landElsewhere(root, { "notes/sub/c.md": THEIRS, "notes/sub/d.md": THEIRS }) })
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/sub/c.md"] }))
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.doesNotMatch(JSON.stringify(answer), /nowhere else/u)
+  renameSync(path.join(root, "notes/sub"), path.join(root, "moved"))
+  for (const step of answer.commit.route_around.steps) runStep(root, step)
+  await save(root, { paths: ["notes"] })
+  assert.deepEqual(["c", "d", "e"].map((name) => git(root, ["show", `HEAD:notes/sub/${name}.md`])), [THEIRS.trim(), THEIRS.trim(), "second"])
 })
