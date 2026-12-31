@@ -897,6 +897,21 @@ for (const command of ["ad app create", "ad sp create", "ad app credential reset
     };
     await assert.rejects(context.go({}, { runner }), /may have been created.*Check before running this again/s);
   });
+
+  test(`a clear ${command} refusal keeps its reason without an uncertainty warning`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    const runner = async (cmd, args, options) => {
+      if (args.slice(0, command.split(" ").length).join(" ") === command) {
+        throw Object.assign(new Error(`az ${command} failed: ERROR: Bad Request`), { stderr: "ERROR: Bad Request" });
+      }
+      return context.fake.runner(cmd, args, options);
+    };
+    await assert.rejects(context.go({}, { runner }), (error) => {
+      assert.match(error.message, /Bad Request/);
+      assert.doesNotMatch(error.message, /may have been created/);
+      return true;
+    });
+  });
 }
 
 test("m3: one action at a time, and seeding still runs when the Apple step stops", async (t) => {
