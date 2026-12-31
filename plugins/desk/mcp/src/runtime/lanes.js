@@ -45,20 +45,24 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
   if (platform === "win32") return { processes: [], cwdReadable: false, unreadable: [] }
   const procPids = async () => (await readDir("/proc").catch(() => [])).filter((name) => /^\d+$/u.test(name)).map(Number)
   const before = platform === "linux" ? await procPids() : []
-  const ps = await run("ps", ["-axo", "pid=,ppid=,uid=,rss=,command="])
+  const ps = await run("ps", ["-axo", "pid=,ppid=,uid=,rss=,command="], { raw: true })
   if (!ps.ok) throw new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem: `no lane was judged: ps refused to list this host's processes and said ${ps.stderr || "nothing"}`, fix: "Run ps -axo pid=,ppid=,uid=,rss=,command= yourself to see why it fails, then run lanes plan again." })
   const incomplete = (problem) => new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem, fix: "Run lanes plan again when this host's process list can be read." })
-  if (!ps.stdout.trim()) throw incomplete("no lane was judged: ps returned an empty process list")
+  const table = String(ps.stdout)
+  if (!table.trim()) throw incomplete("no lane was judged: ps returned an empty process list")
+  // ps ends every row with a newline. Part of a row could pass for something else: `codex-server` cut to `codex` is an agent.
+  if (!table.endsWith("\n")) throw incomplete("no lane was judged: the process list from ps stops partway through a row")
+  const rows = table.split("\n").map((line) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)(?:\s+(.*))?$/su.exec(line)).filter(Boolean)
   let missed = []
   if (platform === "linux") {
     const after = new Set(await procPids())
     if (!before.length || !after.size) throw incomplete("no lane was judged: /proc did not provide a process list")
     // On a busy Linux host ps can stop early and still exit 0. A process in /proc both before and after must be in its
     // list, unless this user may not look at it (hidepid=1): ps skips those too. Others start and end all the time.
-    const listed = new Set(ps.stdout.split("\n").map((line) => Number(/^\s*(\d+)\s+\d+\s+\d+\s+\d+\s/u.exec(line)?.[1])))
+    const listed = new Set(rows.map((row) => Number(row[1])))
     missed = [...after].filter((pid) => !listed.has(pid))
     for (const pid of missed.filter((each) => before.includes(each))) {
-      if (await readDir(`/proc/${pid}`).then(() => true, () => false)) throw incomplete(`no lane was judged: ps left out process ${pid}, which /proc shows was running throughout`)
+      if (await readDir(`/proc/${pid}`).then(() => true, (error) => !["ENOENT", "ESRCH", "EPERM", "EACCES"].includes(error.code))) throw incomplete(`no lane was judged: ps left out process ${pid}, which /proc shows was running throughout`)
     }
   }
   const cwds = new Map()
@@ -77,9 +81,7 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
     }
   }
   const processes = []
-  for (const line of ps.stdout.split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/su.exec(line)
-    if (!match) continue
+  for (const match of rows) {
     const pid = Number(match[1])
     if (pid === self) continue
     let cwd = cwds.get(pid) ?? null
@@ -90,7 +92,7 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
       const fds = (await readDir(`/proc/${pid}/fd`).catch(lost)) ?? []
       open = (await Promise.all(fds.map((fd) => readLink(`/proc/${pid}/fd/${fd}`).catch(() => null)))).filter((file) => file?.startsWith("/"))
     } else if (cwd === null) failed.add(pid)
-    processes.push({ pid, ppid: Number(match[2]), uid: Number(match[3]), rssKb: Number(match[4]), command: match[5], cwd, files: open })
+    processes.push({ pid, ppid: Number(match[2]), uid: Number(match[3]), rssKb: Number(match[4]), command: match[5] ?? "", cwd, files: open })
   }
   const mine = processes.filter((proc) => proc.uid === uid && failed.has(proc.pid))
   // A process that has exited since ps has no working folder to read; only one still alive is unknown.
@@ -108,7 +110,7 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
 /**
  * Two process tables `settle` apart, keeping only the processes in both: a short-lived process, such as a Git status an
  * app polls in every worktree, is not working in a lane. Something that persists still counts, also when its command
- * changed or was cut short, or when it had just started and the first list `missed` it.
+ * changed, or when it had just started and the first list `missed` it.
  */
 export async function steadyProcesses(list, settle) {
   const first = await list()

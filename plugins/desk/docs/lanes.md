@@ -23,7 +23,7 @@ A lane no card names holds, whatever its pull request says. Its agent records `w
 
 **Then nothing in it may be unsaved:**
 
-- **Its processes.** Exactly one agent session runs in the worktree. No other process works in it or has a file open there (desk #2931). That rules out a dev server, an editor or a drain target. A process whose folders can't be read holds every lane. On Linux, `ps` can stop early and still report success, so its list is compared with `/proc`; if it left a running process out, no lane is judged and you run the plan again. An empty list is refused on macOS too.
+- **Its processes.** Exactly one agent session runs in the worktree. No other process works in it or has a file open there (desk #2931). That rules out a dev server, an editor or a drain target. A process whose folders can't be read holds every lane. On Linux, `ps` can stop early and still report success, so its list is compared with `/proc`; if it left a running process out, no lane is judged and you run the plan again. A list that is empty or stops partway through a row is refused on macOS too.
 - **Its Git state:**
   - no merge, rebase, cherry-pick, revert or bisect is in progress;
   - `git fetch` succeeded;

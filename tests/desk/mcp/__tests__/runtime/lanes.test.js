@@ -312,7 +312,7 @@ test("lanes plan still reads the keeper's default desks with a retired card rest
 })
 
 test("the host process table pairs each process with its working folder and open files, from one lsof on macOS and /proc on Linux", async () => {
-  const table = "  10     1   501  2048 /u/bin/claude --keep-open\n  11    10   501    16 /bin/bash -c x\n  12     1     0     8 /usr/sbin/root-daemon\n  13     1   501     8 /exited\n  99     1   501     8 node drains.js\nnot a row"
+  const table = "  10     1   501  2048 /u/bin/claude --keep-open\n  11    10   501    16 /bin/bash -c x\n  12     1     0     8 /usr/sbin/root-daemon\n  13     1   501     8 /exited\n  99     1   501     8 node drains.js\nnot a row\n"
   const lsofCalls = []
   const run = async (file, args) => {
     if (file === "lsof") { lsofCalls.push(args); return { ok: true, stdout: "n/orphan\np10\nfcwd\nn/w/repo-lane\nf5\nn/w/repo-lane/a.log\np11\nfcwd\nn/w\nnstray\np13" } }
@@ -342,7 +342,7 @@ test("the host process table pairs each process with its working folder and open
   assert.deepEqual(linux.processes.map((proc) => [proc.pid, proc.cwd, proc.files]), [[10, "/w/repo-lane", ["/dev/null", "/w/repo-lane/a.log"]], [11, "/w", []], [12, "/", []], [13, null, []]])
   assert.deepEqual(linux.unreadable, [{ pid: 13, command: "/exited" }])
   assert.deepEqual(await listLaneProcesses({ platform: "win32", run }), { processes: [], cwdReadable: false, unreadable: [] })
-  const readable = await listLaneProcesses({ platform: "darwin", uid: 501, run: async (file, args) => (file === "lsof" ? { ok: true, stdout: "p10\nfcwd\nn/w" } : { ok: true, stdout: "  10     1   501     8 claude" }) })
+  const readable = await listLaneProcesses({ platform: "darwin", uid: 501, run: async (file, args) => (file === "lsof" ? { ok: true, stdout: "p10\nfcwd\nn/w" } : { ok: true, stdout: "  10     1   501     8 claude\n" }) })
   assert.deepEqual(readable.unreadable, [])
 })
 
@@ -471,12 +471,12 @@ test("a process seen only once, like a Git status an app polls in each worktree,
 
 test("lanes plan refuses an empty or shortened successful Linux process list in either read", async () => {
   const whole = "1 0 501 1 init\n10 1 501 1 claude\n51 1 501 1 node server.js"
-  for (const cut of ["", "1 0 501 1 init\n10 1 501 1 claude"]) {
+  for (const cut of ["", "1 0 501 1 init\n10 1 501 1 claude\n"]) {
     for (const shortRead of [0, 1]) {
       let reads = 0
       const list = () => listLaneProcesses({
         platform: "linux", uid: 501, self: 99,
-        run: async () => ({ ok: true, stdout: reads++ === shortRead ? cut : whole, stderr: "" }),
+        run: async () => ({ ok: true, stdout: reads++ === shortRead ? cut : `${whole}\n`, stderr: "" }),
         readDir: async (dir) => dir === "/proc" ? ["1", "10", "51"] : [],
         readLink: async (file) => file === "/proc/10/cwd" || file === "/proc/51/cwd" ? WT : "/",
       })
@@ -489,7 +489,7 @@ test("whole Linux process lists retain a persistent lane worker", async () => {
   const table = "1 0 501 1 init\n10 1 501 1 claude\n90000 1 501 1 node server.js"
   const list = () => listLaneProcesses({
     platform: "linux", uid: 501, self: 99,
-    run: async () => ({ ok: true, stdout: table, stderr: "" }),
+    run: async () => ({ ok: true, stdout: `${table}\n`, stderr: "" }),
     readDir: async (dir) => dir === "/proc" ? ["1", "10", "90000"] : [],
     readLink: async (file) => file === "/proc/10/cwd" || file === "/proc/90000/cwd" ? WT : "/",
   })
@@ -502,7 +502,7 @@ test("whole Linux process lists retain a persistent lane worker", async () => {
 test("whole Linux lists let a finished idle lane end", async () => {
   const list = () => listLaneProcesses({
     platform: "linux", uid: 501, self: 99,
-    run: async () => ({ ok: true, stdout: "1 0 501 1 init\n10 1 501 1 claude", stderr: "" }),
+    run: async () => ({ ok: true, stdout: "1 0 501 1 init\n10 1 501 1 claude\n", stderr: "" }),
     readDir: async (dir) => dir === "/proc" ? ["1", "10"] : [],
     readLink: async (file) => file === "/proc/10/cwd" ? WT : "/",
   })
@@ -514,7 +514,7 @@ test("Linux processes that start or end during a read don't stop the plan", asyn
   const proc = [["1", "10", "40"], ["1", "10", "51"]]
   const { processes } = await listLaneProcesses({
     platform: "linux", uid: 501, self: 99,
-    run: async () => ({ ok: true, stdout: "1 0 501 1 init\n10 1 501 1 claude\n60 1 501 1 ps", stderr: "" }),
+    run: async () => ({ ok: true, stdout: "1 0 501 1 init\n10 1 501 1 claude\n60 1 501 1 ps\n", stderr: "" }),
     readDir: async (dir) => dir === "/proc" ? proc.shift() : [],
     readLink: async () => "/",
   })
@@ -525,7 +525,7 @@ test("Linux refuses an unreadable process inventory but preserves an outright ps
   const readDir = async () => { throw error("EACCES") }
   await assert.rejects(listLaneProcesses({
     platform: "linux", readDir,
-    run: async () => ({ ok: true, stdout: "1 0 501 1 init", stderr: "" }),
+    run: async () => ({ ok: true, stdout: "1 0 501 1 init\n", stderr: "" }),
   }), /\/proc did not provide a process list/u)
   await assert.rejects(listLaneProcesses({
     platform: "linux", readDir,
@@ -538,16 +538,40 @@ test("Linux refuses when either look at /proc fails", async () => {
     let looks = 0
     await assert.rejects(listLaneProcesses({
       platform: "linux", uid: 501,
-      run: async () => ({ ok: true, stdout: "1 0 501 1 init", stderr: "" }),
+      run: async () => ({ ok: true, stdout: "1 0 501 1 init\n", stderr: "" }),
       readDir: async () => { if (looks++ === failing) throw error("EACCES"); return ["1"] },
     }), /\/proc did not provide a process list/u)
+  }
+})
+
+test("lanes plan refuses a process list that stops partway through a row, which could pass for an agent", async () => {
+  for (const platform of ["linux", "darwin"]) {
+    await assert.rejects(listLaneProcesses({
+      platform, uid: 501,
+      run: async () => ({ ok: true, stdout: "1 0 501 1 init\n51 1 501 1 /opt/codex", stderr: "" }),
+      readDir: async (dir) => dir === "/proc" ? ["1", "51"] : [],
+      readLink: async () => WT,
+    }), /the process list from ps stops partway through a row/u)
+  }
+})
+
+test("Linux refuses when it can't tell why a process ps left out won't open", async () => {
+  for (const [code, refused] of [["EMFILE", true], ["ENOMEM", true], ["EPERM", false], ["EACCES", false], ["ENOENT", false], ["ESRCH", false]]) {
+    const listing = listLaneProcesses({
+      platform: "linux", uid: 501,
+      run: async () => ({ ok: true, stdout: "10 1 501 1 claude\n", stderr: "" }),
+      readDir: async (dir) => { if (dir === "/proc/51") throw error(code); return dir === "/proc" ? ["10", "51"] : [] },
+      readLink: async () => WT,
+    })
+    if (refused) await assert.rejects(listing, /ps left out process 51/u, code)
+    else assert.deepEqual((await listing).processes.map(({ pid }) => pid), [10], code)
   }
 })
 
 test("Linux judges when /proc names a process this user may not look at", async () => {
   const { processes } = await listLaneProcesses({
     platform: "linux", uid: 501,
-    run: async () => ({ ok: true, stdout: "10 1 501 1 claude", stderr: "" }),
+    run: async () => ({ ok: true, stdout: "10 1 501 1 claude\n", stderr: "" }),
     readDir: async (dir) => { if (dir === "/proc/1") throw error("EPERM"); return dir === "/proc" ? ["1", "10"] : [] },
     readLink: async () => WT,
   })
@@ -559,7 +583,7 @@ test("a Linux process that exits while its folders are read holds nothing, unles
     const looks = [["10", "51"], ["10", "51"], last]
     const result = await listLaneProcesses({
       platform: "linux", uid: 501,
-      run: async () => ({ ok: true, stdout: "10 1 501 1 claude\n51 1 501 1 node server.js", stderr: "" }),
+      run: async () => ({ ok: true, stdout: "10 1 501 1 claude\n51 1 501 1 node server.js\n", stderr: "" }),
       readDir: async (dir) => { if (dir === "/proc") return looks.shift(); if (dir === "/proc/51/fd") throw error("EACCES"); return [] },
       readLink: async () => WT,
     })
@@ -567,22 +591,21 @@ test("a Linux process that exits while its folders are read holds nothing, unles
   }
 })
 
-test("a worker in both Linux reads holds its lane when its row is cut, its title changes, it holds a line separator, or the first list missed it", async () => {
+test("a worker in both Linux reads holds its lane when its title changes, it holds a line separator, its command is blank, or the first list missed it", async () => {
   const base = "1 0 501 1 init\n10 1 501 1 claude"
   const row = (command) => `${base}\n51 1 501 1 ${command}`
   const all = ["1", "10", "51"]
   for (const [first, second, firstLook = all] of [
-    [row("node ser"), row("node server.js")],
-    [row("node server.js"), row("node ser")],
     [row("node server.js"), row("vite")],
     [row("node -e a\u2028b"), row("node -e a\u2028b")],
+    [row("   "), row("   ")],
     [base, row("node server.js"), ["1", "10"]],
   ]) {
     const tables = [first, second]
     const looks = [firstLook, all, all, all]
     const list = () => listLaneProcesses({
       platform: "linux", uid: 501, self: 99,
-      run: async () => ({ ok: true, stdout: tables.shift(), stderr: "" }),
+      run: async () => ({ ok: true, stdout: `${tables.shift()}\n`, stderr: "" }),
       readDir: async (dir) => dir === "/proc" ? looks.shift() : [],
       readLink: async (file) => file === "/proc/10/cwd" || file === "/proc/51/cwd" ? WT : "/",
     })
@@ -596,7 +619,7 @@ test("Linux keeps an unreadable live process without trusting another ps list", 
   const calls = []
   const result = await listLaneProcesses({
     platform: "linux", uid: 501,
-    run: async (file, args) => { calls.push([file, args]); return { ok: true, stdout: "51 1 501 1 node server.js", stderr: "" } },
+    run: async (file, args) => { calls.push([file, args]); return { ok: true, stdout: "51 1 501 1 node server.js\n", stderr: "" } },
     readDir: async (dir) => {
       if (dir === "/proc") return ["51"]
       throw error("EACCES")
@@ -617,7 +640,7 @@ test("lanes plan reports an unverifiable Linux process list without printing a p
     io: { stdout: { write: (chunk) => { out += chunk } }, stderr: { write: (chunk) => { err += chunk } } },
     lanes: { ...deps, listProcesses: () => listLaneProcesses({
       platform: "linux", uid: 501,
-      run: async () => ({ ok: true, stdout: "1 0 501 1 init", stderr: "" }),
+      run: async () => ({ ok: true, stdout: "1 0 501 1 init\n", stderr: "" }),
       readDir: async () => ["1", "10"],
     }) },
   })
