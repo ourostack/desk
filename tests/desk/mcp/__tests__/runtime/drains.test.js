@@ -5781,7 +5781,7 @@ test("cause freshness preserves the entire deferred set and the previous full re
   assert.deepEqual(partial.deferred, [1, 2, 3, 4])
   assert.deepEqual(partial.causes.map(c => c.number), [1, 2, 3, 4, 5])
   assert.match(out.status.join("\n"), /last ok poll .*causes: stale.*deferred #1, #2, #3, #4/u)
-  w.api.changedIssues = async () => ({ issues: [{ ...issue(1, T(2)), state: "closed" }, issue(6, T(40)), { number: 8, pull_request: {} }] })
+  w.api.changedIssues = async () => ({ issues: [{ ...issue(1, T(2)), state: "closed" }, issue(6, T(2)), { number: 8, pull_request: {} }] })
   const delta = await w.report("poll", 120)
   assert.deepEqual(delta.deferred, [2, 3, 4])
   assert.deepEqual(delta.causes.map(c => c.number), [2, 3, 4, 5, 6])
@@ -8965,7 +8965,7 @@ const offers = {
   },
   "an unread issue stays out": async () => {
     const drain = { ...DRAIN, everySeconds: 7200 }
-    const { w } = await offerAfterSeed({ then: [NEWS, issue(6, T(40))], drain: { ...DRAIN, everySeconds: 60 } })
+    const { w } = await offerAfterSeed({ then: [NEWS, issue(6, T(3))], drain: { ...DRAIN, everySeconds: 60 } })
     w.configure(drain)
     edit(w, state => { state.pending[1].waitForRead = true })
     return offerOf(w, 3601)
