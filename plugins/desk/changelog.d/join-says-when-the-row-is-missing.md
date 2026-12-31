@@ -2,6 +2,6 @@ Joining a Crew workspace now says you haven't joined yet when your desk's pull r
 
 Running join again also recognises your desk in a repository that merges or rebases its pull requests. Before, it said nobody had recorded whose desk it was and asked you to choose another alias.
 
-When a download from GitHub fails after a merge, start and join no longer assume it was the network. They point to what Git said.
+When a download from GitHub fails after a merge, start and join no longer assume it was the network. They point to what Git said, and ask for the same command again instead of an update by hand, because Desk checks for files of yours in the way and `git pull` replaces an ignored one without a word.
 
 Desk's switch back to its own branch also stops if that branch moves while Desk checks which of your ignored files it would replace. Before, a file that arrived in that moment could still replace one.

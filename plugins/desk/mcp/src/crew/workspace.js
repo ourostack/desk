@@ -902,11 +902,9 @@ function failedResult(result, error, extra = "") {
 const notConfirmed = (result, base, missing, what, next) => ({ ...result, state: "failed", stage: "verify", reason: `${base} does not hold ${missing.join(", ")}`, message: `Check what the team's ${base} branch holds, then run the same command again. Not confirmed: GitHub says the pull request ${result.pr} merged, but that branch does not have ${what}. ${next}` })
 
 // GitHub merged the pull request, and this clone could not fetch the default branch to read it back, or could not be
-// updated. What stopped it (`first`) comes before updating, because `git pull` would replace a file in the way. Git's own words go in
-// `reason`, not in the message a person reads.
-const unconfirmedResult = (result, landed, state, done, next) => {
-  return { ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `${landed.first}. Then update this copy and check its status. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer's copy was left as it was. ${next}` }
-}
+// updated. After what stopped it (`first`), the next step is a rerun (`again`), which looks for files in the way before it updates
+// the clone: `git pull` would replace one without a word. Git's own words go in `reason`, not in the message a person reads.
+const unconfirmedResult = (result, landed, state, done, next, again = "run the same command again") => ({ ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `${landed.first}. Then ${again} to update this copy without replacing a file of yours. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer's copy was left as it was. ${next}` })
 
 // The desk's own pull request merged, and this clone couldn't take it in, so the run stopped before the roster row: the
 // person isn't on the roster yet. The rerun updates the clone itself, with the look for files in the way; an adopter's reviewed inventory is then out of date.
@@ -1360,7 +1358,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     }
     if (landed.open !== undefined) return openResult(result, landed, checkout.base, `Not joined yet: ${desk}/ is pushed, and `)
     const next = `A Desk session started in this clone writes to ${desk}/ while gh is signed in as ${identity}; Desk checks this before it reports the join as done. ${PLATFORM.about}${toolingNote}`
-    if (landed.unfetched !== undefined) return unconfirmedResult(result, landed, "joined", "Joined", next)
+    if (landed.unfetched !== undefined) return unconfirmedResult(result, landed, "joined", "Joined", next, adopting ? "review a fresh adoption preview and confirm --adopt-existing again" : undefined)
     if (adopting && (changedAdoption("HEAD") || reservationAt("HEAD") !== null || adoptionOwnershipProblem(git, desk, identity) !== null)) return { ...result, state: "failed", stage: "verify", reason: "the adopted desk, template, registry reservations or pending claims changed during the roster merge", message: "Keep onboarding open and review the current contents and authority before continuing: the registry row merged, but the adopted desk, template, registry reservations or pending claims changed during the merge." }
     // Read back: the default branch must now hold this identity's row under this alias, and the whole desk.
     const missing = [

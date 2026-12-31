@@ -502,3 +502,22 @@ for (const method of ["squash", "merge", "rebase"]) test(`an adopted desk whose 
   assert.equal(again.state, "joined", again.message)
   assert.equal(onMain(repo.bare, `${DESK}/AGENTS.md`), MINE[`${DESK}/AGENTS.md`])
 })
+
+test("an adopted desk whose roster row merged but couldn't be downloaded: the fresh preview its message asks for updates the copy", async () => {
+  const repo = await withDesk()
+  const fake = ghFor(repo)
+  let offline = false
+  const gh = async (args, options) => {
+    const answer = await fake.gh(args, options)
+    if (args[0] === "pr" && args[1] === "merge" && answer.code === 0) offline = true
+    return answer
+  }
+  const spawnGit = (cmd, args, options) => (offline && args.includes("fetch") ? { status: 128, stdout: "", stderr: "fatal: Could not resolve host" } : repo.spawnGit(cmd, args, options))
+  const result = await joinWorkspace(join(repo, { adoptExisting: (await previewOf(repo)).revision, apply: true, gh, spawnGit }))
+  assert.equal(result.state, "joined", result.message)
+  assert.equal(result.confirmed, false)
+  assert.match(result.message, /Then review a fresh adoption preview and confirm --adopt-existing again to update this copy/u)
+  const again = await joinWorkspace(join(repo, { adoptExisting: (await previewOf(repo)).revision, apply: true }))
+  assert.equal(again.state, "member", again.message)
+  assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), bareGit(repo.bare, ["rev-parse", "main"]))
+})

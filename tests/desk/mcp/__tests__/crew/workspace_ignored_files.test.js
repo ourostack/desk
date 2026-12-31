@@ -65,8 +65,7 @@ test("a teammate's file that lands with the merge leaves the ignored file alone,
   const result = await start(repo, { gh })
   assert.equal(result.state, "published", result.message)
   assert.equal(result.confirmed, false)
-  // `git pull` would replace the file, so moving it comes before updating.
-  assert.match(result.message, /^Move or rename local\.env in this copy of the workspace, .*\. Then update this copy/u)
+  assert.match(result.message, /^Move or rename local\.env in this copy of the workspace, .*\. Then run the same command again to update this copy/u)
   assert.doesNotMatch(result.message, /network/u)
   assert.equal(kept(), MINE)
   assert.ok(mainFiles(repo.bare).includes("_meta/crew.json"))
@@ -89,6 +88,42 @@ test("a merge this copy can't take in afterwards still counts as published, and 
   assert.match(result.message, /^Fix what stopped Git .*index\.lock.*so the change is in effect/u)
   assert.doesNotMatch(result.message, /network|Not in effect/u)
 })
+
+// The download that failed never said which files are in the way, so the next step has to look for them.
+for (const [command, finished, landed] of [["start", "published", "already_crew"], ["join", "joined", "member"]]) {
+  for (const [what, content] of [["another file", MINE], ["the same file", THEIRS], ["no file", null]]) {
+    test(`${command}: when the download after the merge fails, the rerun its message asks for updates the copy, with ${what} where a teammate's goes`, async () => {
+      const repo = command === "start" ? await teamRepo(CIT_SHAPED) : await startedTeamRepo()
+      const kept = content === null ? () => null : ignoredFile(repo, content)
+      const fake = fakeGh(repo.bare)
+      let offline = false
+      const gh = async (args, options) => {
+        const answer = await fake.gh(args, options)
+        if (args[0] === "pr" && args[1] === "merge" && answer.code === 0) {
+          await pushFromElsewhere(repo, { "local.env": THEIRS })
+          offline = true
+        }
+        return answer
+      }
+      const spawnGit = (cmd, args, options) => (offline && args.includes("fetch") ? { status: 128, stdout: "", stderr: "fatal: Could not resolve host" } : repo.spawnGit(cmd, args, options))
+      const run = () => (command === "start" ? start(repo, { gh, spawnGit }) : joinWorkspace({ repo: repo.clone, spawnGit, gh, identity: "newbie_example", alias: "newbie", wait: noWait, now: NOW, apply: true }))
+      const result = await run()
+      assert.equal(result.state, finished, result.message)
+      assert.match(result.message, /Then run the same command again to update this copy without replacing a file of yours\./u)
+      offline = false
+      let again = await run()
+      if (content === MINE) {
+        assert.equal(again.state, "failed", again.message)
+        assert.match(again.message, /local\.env/u)
+        assert.equal(kept(), MINE)
+        renameSync(path.join(repo.clone, "local.env"), path.join(repo.base, "kept"))
+        again = await run()
+      }
+      assert.equal(again.state, landed, again.message)
+      assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), bareGit(repo.bare, ["rev-parse", "main"]))
+    })
+  }
+}
 
 // Git in which, before each of the run's pushes to main, a teammate pushes that content (null: the push is refused).
 function racedGit(repo, pushes, put) {
