@@ -1333,16 +1333,19 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       let changed
       let behind
       let crossed
+      const sentBefore = (ours, theirs) => theirs.base_head !== ours.base_head &&
+        run(spawnGit, root, ["merge-base", "--is-ancestor", ours.base_head, theirs.base_head]).status === 0
       const observed = outcome.crew?.prepared ? { ...statusBefore, crew_delivery: outcome.crew.prepared } : statusBefore
       const after = updateSyncStatus(root, env, current => {
         const moved = checkpointMoved(current, quarantine)
-        behind = moved && outcome.state === "failed"
         crossed = moved && outcome.state === "partial"
-        if (behind && !ownReceipt) return {}
+        // A checkpoint from a newer save also says that save was sent, so it stays.
+        behind = moved && (outcome.state === "failed" || (crossed && current.quarantine !== null && sentBefore(outcome.quarantine, current.quarantine)))
+        if (behind && !crossed && !ownReceipt) return {}
         changed = outcome.crew && (changedBlock(current, observed) || !isDeepStrictEqual(current.publication, statusBefore?.publication))
         return changed ? {} : { ...deliveryPatch(current), ...(behind ? checkpointOf(current) : {}) }
       })
-      if (behind && !ownReceipt) {
+      if (behind && !crossed && !ownReceipt) {
         goAgain()
         continue
       }
