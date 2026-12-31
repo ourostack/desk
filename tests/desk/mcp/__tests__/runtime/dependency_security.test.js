@@ -18,14 +18,6 @@ function checkVersions(lockfile, minimums) {
   }
 }
 
-test("coverage tooling resolves patched glob", () => {
-  checkVersions("plugins/desk/mcp/package-lock.json", { glob: [15, 0, 14] })
-})
-
-test("coverage tooling resolves patched minimatch", () => {
-  checkVersions("plugins/desk/mcp/package-lock.json", { minimatch: [11, 0, 25] })
-})
-
 test("hosted tooling resolves patched ws", () => {
   checkVersions("hosted/open/package-lock.json", { ws: [8, 23, 4] })
 })

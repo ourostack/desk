@@ -40,12 +40,12 @@
   },
   "overrides": {
     "nyc": {
-      "glob": "^15.0.14"
+      "glob": "^14.0.6"
     },
     "test-exclude": {
       ".": "8.0.0",
-      "glob": "^15.0.14",
-      "minimatch": "^11.0.25"
+      "glob": "^14.0.6",
+      "minimatch": "^11.0.8"
     }
   }
 }

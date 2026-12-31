@@ -12,12 +12,12 @@
   },
   "package_lock": {
     "path": "plugins/desk/mcp/package-lock.json",
-    "sha256": "a81bb8947e759b908653b13c64228b2d0be8f620fa6bf236a19f18d4b22d9181",
+    "sha256": "df2178bd04d51aade2b105ac9e110421f2da0eea87bd1166db5b12d8acf5e32a",
     "prod_dependency_lock_hash": "465a2804aa5f912d228fcd7d8141960f3a3f7dc6acdbb4f42a9a790394271cb4"
   },
   "archive": {
     "file": "runtime-deps.tgz",
-    "sha256": "5257d8c74ca6d0cedeecc3f11738d74bd7ab790d8f753e281e102107dd03527b",
+    "sha256": "b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10",
     "root_entries": [
       "node_modules/",
       "package.json",
