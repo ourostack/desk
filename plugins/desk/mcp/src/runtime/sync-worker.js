@@ -1081,8 +1081,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
   }
   let fewestPending = Infinity
   let superseded = false
-  const goAgain = () => {
-    superseded = true
+  const goAgain = (settledByOther = true) => {
+    superseded = settledByOther
     // A new checkpoint is progress.
     fewestPending = Infinity
   }
@@ -1284,20 +1284,34 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     if (!unreadable) {
       let changed
       let behind
+      let unsettled
+      const isIn = (ours, theirs) => run(spawnGit, root, ["merge-base", "--is-ancestor", ours, `${theirs}`]).status === 0
       const observed = outcome.crew?.prepared ? { ...statusBefore, crew_delivery: outcome.crew.prepared } : statusBefore
       const after = updateSyncStatus(root, env, current => {
-        // Two workers can publish one after the other and record it the other way round.
-        behind = checkpointMoved(current, quarantine) && (outcome.state === "failed" || (outcome.state === "partial" &&
-          run(spawnGit, root, ["merge-base", "--is-ancestor", outcome.quarantine.base_head, `${current.quarantine?.base_head}`]).status === 0))
+        const theirs = current.quarantine
+        behind = outcome.state === "failed" && checkpointMoved(current, quarantine)
+        unsettled = false
+        if (outcome.state === "partial" && checkpointMoved(current, quarantine)) {
+          // Two workers can publish one after the other and record it the other way round. The later push knows what is withheld, and the
+          // later save knows what was sent. Unless one worker has both, keep the later save's record and ask the guard again.
+          const ours = outcome.quarantine
+          const pushedLater = theirs !== null && isIn(ours.remote_tip, theirs.remote_tip)
+          behind = theirs === null || (theirs.base_head === ours.base_head ? pushedLater : isIn(ours.base_head, theirs.base_head))
+          unsettled = behind !== pushedLater
+        }
         if (behind && !ownReceipt) return {}
         changed = outcome.crew && (changedBlock(current, observed) || !isDeepStrictEqual(current.publication, statusBefore?.publication))
         return changed ? {} : { ...deliveryPatch(current), ...(behind ? checkpointOf(current) : {}) }
       })
       if (behind && !ownReceipt) {
-        goAgain()
+        goAgain(!unsettled)
         continue
       }
       settledPublication = null
+      if (unsettled) {
+        goAgain(false)
+        continue
+      }
       if (changed) {
         if (after.blocked) return { result: "blocked", reason: after.reason, unpushed: after.unpushed, preserved: true }
         continue
@@ -1545,7 +1559,8 @@ async function runPushWorkerLoop(options) {
     if (result?.result === "blocked" && !["pending_unreadable", "deadline"].includes(result.reason)) delivery.ageAfterBlock()
     // Pending checks may outlive the network retry budget. Keep qualifying them without arming any merge trigger early.
     // What a busy machine cut off is saved again here, so it does not wait for the next write. A log that cannot be staged usually waits for somebody else's text, so it gets one more look.
-    const saveAgain = attempt < delays.length && !result?.preserved && (unsaved.saves || unsaved.logs === "commit_failed" || (unsaved.logs === "stage_failed" && attempt === 0))
+    // Another worker's record says nothing about them.
+    const saveAgain = attempt < delays.length && (unsaved.saves || unsaved.logs === "commit_failed" || (unsaved.logs === "stage_failed" && attempt === 0))
     if (!saveAgain && (result?.result !== "blocked" || result.preserved)) return result
     const pending = result.reason === "publication_blocked" && readSyncStatus({ root: options.root, env })?.publication?.pending_checks === true
     if (!saveAgain && !pending && (!RETRYABLE.has(result.reason) || attempt >= delays.length)) return result
