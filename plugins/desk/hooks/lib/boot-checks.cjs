@@ -161,8 +161,10 @@ async function clearNodeStatus(file) {
 // (`startRepair`). The launcher finds a compatible Node and re-executes the
 // repair in it.
 async function launchRepair(root, env, spawnImpl = spawn) {
-  await launchCommand([process.execPath, REPAIR_ENTRY_POINT, "--repair", root], env, spawnImpl);
+  await launchCommand(repairCommand(root), env, spawnImpl);
 }
+
+const repairCommand = (root) => [process.execPath, REPAIR_ENTRY_POINT, "--repair", root];
 
 // A command that runs `script` and its arguments in a compatible Node,
 // through the `--compatible` launcher started in this (possibly old) Node.
@@ -318,6 +320,17 @@ const validRepair = (repair) => Array.isArray(repair?.command) && repair.command
  * that carries a secret's value is redacted (mcp/src/util/redact.js); if the
  * redaction cannot load, the line is withheld rather than shown unredacted.
  */
+// Decides whether to start the filer for a failure, and says which in the block's own `file:` line.
+async function loadFilerGate(env) {
+  const shouldLaunchFiler = await import("../../mcp/src/runtime/filer-throttle.js").then((mod) => mod.shouldLaunchFiler, () => () => true);
+  const held = await import("../../mcp/src/runtime/push-hold.js").then((mod) => mod.pushesHeld(env), () => false);
+  return (mechanism, signature) => {
+    if (held) return { launch: false, held, file: "not filed: this session holds Desk's pushes" };
+    const launch = shouldLaunchFiler({ env, mechanism, signature });
+    return { launch, held, file: launch ? "filing in background" : "filing already queued (within the last hour)" };
+  };
+}
+
 async function runBootChecks(options = {}) {
   const {
     checks: registry = checks, totalBudgetMs = TOTAL_BUDGET_MS, checkBudgets = {}, launchRepair: startRepair = launchCommand,
@@ -352,7 +365,7 @@ async function runBootChecks(options = {}) {
   // argv -- falling back to the raw text it could not redact would defeat
   // the fix this function exists for.
   const argvSafeReason = await loadArgvSafeReason().then((mod) => mod.argvSafeReason, () => () => "reason unavailable (redactor not loaded)");
-  const shouldLaunchFiler = await import("../../mcp/src/runtime/filer-throttle.js").then((mod) => mod.shouldLaunchFiler, () => () => true);
+  const filerGate = await loadFilerGate(env);
   // Queued the way every check's repair is: a fileProblem
   // closure that only builds the repair command (compatibleCommand,
   // synchronous), returns `file: "filing in background"`, and lets the
@@ -360,9 +373,9 @@ async function runBootChecks(options = {}) {
   // detached launch -- never inline, never on this check's own budget.
   const indexDriftFileProblem = async ({ reason }) => {
     const safeReason = argvSafeReason(reason);
-    const launch = shouldLaunchFiler({ env, mechanism: "index-drift", signature: safeReason });
+    const { launch, file } = filerGate("index-drift", safeReason);
     if (launch) repairs.push(compatibleCommand(DESK_PROBLEM_SCRIPT, "--mechanism", "index-drift", "--reason", safeReason || "unknown", "--host", options.host || "unknown", "--fix-attempt", INDEX_DRIFT_FIX_ATTEMPT));
-    return { file: launch ? "filing in background" : "filing already queued (within the last hour)" };
+    return { file };
   };
   for (const check of registry) {
     let budget = Math.min(checkBudgets[check.id] ?? check.budgetMs, remaining());
@@ -407,15 +420,15 @@ async function runBootChecks(options = {}) {
     if (outcome.failed) {
       const reason = oneLine(outcome.error?.message ?? String(outcome.error ?? "unknown error"));
       const safeReason = argvSafeReason(reason);
-      const launch = shouldLaunchFiler({ env, mechanism: check.id, signature: safeReason });
+      const { launch, held, file } = filerGate(check.id, safeReason);
       lines.push(formatDeskProblem({
         mechanism: check.id,
         symptom: "the check failed internally at startup",
         broke: reason,
         means: `Desk's "${check.id}" boot check could not report its status this session`,
         fix: "not fixable automatically -- the check itself needs investigation",
-        file: launch ? "filing in background" : "filing already queued (within the last hour)",
-        tell: `Desk's "${check.id}" boot check failed internally this session (${reason}). Filing this now so it gets fixed.`,
+        file,
+        tell: `Desk's "${check.id}" boot check failed internally this session (${reason}). ${held ? "It wasn't reported, because this session sends nothing." : "Filing this now so it gets fixed."}`,
       }));
       if (launch) repairs.push(compatibleCommand(DESK_PROBLEM_SCRIPT, "--mechanism", check.id, "--reason", safeReason, "--host", options.host || "unknown", "--fix-attempt", BOOT_CHECK_FIX_ATTEMPT));
       continue;
@@ -463,18 +476,17 @@ async function migrationLine({ host, env = process.env, sessionFolder, budgetMs,
     // fixed, unrevealing string, never toward the raw reason it could not
     // redact.
     const argvSafeReason = await loadArgvSafeReason().then((mod) => mod.argvSafeReason, () => () => "reason unavailable (redactor not loaded)");
-    const shouldLaunchFiler = await import("../../mcp/src/runtime/filer-throttle.js").then((mod) => mod.shouldLaunchFiler, () => () => true);
+    const filerGate = await loadFilerGate(env);
     const cwd = host === "copilot" ? sessionFolder || process.cwd() : env.CLAUDE_PROJECT_DIR || process.cwd();
     return await startupMigrationLine({
       pluginRoot, env, cwd, budgetMs, host, quietWhenUnchecked: true,
       fileProblem: async ({ reason }) => {
         const safeReason = argvSafeReason(reason);
-        if (!shouldLaunchFiler({ env, mechanism: "pending-migrations", signature: safeReason })) {
-          return { file: "filing already queued (within the last hour)" };
-        }
+        const { launch, file } = filerGate("pending-migrations", safeReason);
+        if (!launch) return { file };
         try {
           await startRepair(compatibleCommand(DESK_PROBLEM_SCRIPT, "--mechanism", "pending-migrations", "--reason", safeReason || "unknown", "--host", host || "unknown", "--fix-attempt", MIGRATIONS_FIX_ATTEMPT), env);
-          return { file: "filing in background" };
+          return { file };
         } catch {
           return { file: "not filed: filer_unavailable" };
         }
@@ -584,7 +596,7 @@ function main(argv = process.argv.slice(2)) {
   const run = command === "--compatible" && root
     ? runCompatible(root, argv.slice(2))
     : command === "--fast-forward" && root
-    ? import("../../mcp/src/runtime/desk-health.js").then(({ fastForwardStateBranch }) => fastForwardStateBranch({ env: process.env, root }))
+    ? import("../../mcp/src/runtime/desk-health.js").then(({ fastForwardStateBranch }) => fastForwardStateBranch({ env: process.env, root, background: true }))
     : command === "--repair" && root
     ? startRepair(root)
     : command === "--ack" && root && id && digest && canonicalEvidence
@@ -603,6 +615,6 @@ function main(argv = process.argv.slice(2)) {
 module.exports = {
   checks, deskHealthCheck, workspaceTidyCheck,
   runBootChecks, boundRoot, migrationLine, launchCommand,
-  runRepair, startRepair, launchRepair, runCompatible, compatibleCommand, acknowledgeRepair, reportPath, readReport, TOTAL_BUDGET_MS, REPAIR_NODE_ENV,
+  runRepair, startRepair, launchRepair, repairCommand, runCompatible, compatibleCommand, acknowledgeRepair, reportPath, readReport, TOTAL_BUDGET_MS, REPAIR_NODE_ENV,
   timing, main,
 };

@@ -7,16 +7,20 @@ if (require("./lib/current-release.cjs").delegate(__filename)) return;
 // Copilot userPromptSubmitted: hands the model the session boot's result as context beside the message. Copilot weighs sessionStart
 // context lightly (boot acceptance rounds F and G), and it runs this hook before sessionStart on a new session, so this hook starts
 // the boot itself (mcp/src/runtime/startup-boot.js), waits for it within its budget and delivers it once; the sessionStart hook and
-// the first Desk tool reply deliver it when it was not ready here. A folder that resolves to no usable desk, a boot already delivered
-// and any failure answer `{}`; it always exits 0. It also hands over the note the session's last turn left at its end (lib/turn-end-note.cjs).
+// the first Desk tool reply deliver it when it was not ready here. In a folder that resolves to no usable desk, or with the boot turned off, the first prompt
+// gets only the lines every session needs. A boot already delivered and any failure answer `{}`; it always exits 0. It also hands over the note the session's last turn left at its end (lib/turn-end-note.cjs).
 
 // The hook's limit is 11 s (copilot-hooks.json); the boot takes 3 to 10 s on a busy machine and has a 15 s budget of its own, so a slow one finishes later and is delivered then.
 // The wait ends this long after the hook's process started, so a slow Node start shortens the wait instead of overrunning the limit.
 const WAIT_UNTIL_MS = 8000;
 
+// Everything given once is held while this hook runs and counts as given only when it has ended well (mcp/src/runtime/given-once.cjs), so
+// what a hook that Copilot stops at its limit gave comes with the next prompt. A turn that ends in between still replaces its own note.
+const HOLD = { hold: true };
+
 function answer(sessionId, context = null) {
   let note = null;
-  try { note = require("./lib/turn-end-note.cjs").takeNote(process.env, sessionId); } catch { /* A note is never worth a failed prompt. */ }
+  try { note = require("./lib/turn-end-note.cjs").takeNote(process.env, sessionId, HOLD); } catch { /* A note is never worth a failed prompt. */ }
   const parts = [context, note].filter(Boolean);
   process.stdout.write(parts.length === 0 ? "{}\n" : `${JSON.stringify({ additionalContext: parts.join("\n\n") })}\n`);
 }
@@ -38,42 +42,47 @@ process.stdin.on("end", async () => {
     // A subagent's brief is its instruction: it gets one short line, once, and no boot of its own.
     const { PLAIN_LANGUAGE_POINTER, CHILD_AGENT_LINE, isChildAgentInput } = require("./lib/child-agent.cjs");
     if (isChildAgentInput(payload)) {
-      const { markBootDirected: claimChild } = await import("../mcp/src/runtime/copilot-session.js");
-      process.stdout.write(claimChild({ sessionId, env: process.env }) ? `${JSON.stringify({ additionalContext: CHILD_AGENT_LINE })}\n` : "{}\n");
+      const { markBootDirected: tellOnce } = await import("../mcp/src/runtime/copilot-session.js");
+      process.stdout.write(tellOnce({ sessionId, env: process.env, ...HOLD }) ? `${JSON.stringify({ additionalContext: CHILD_AGENT_LINE })}\n` : "{}\n");
       return;
     }
+    const { SHARED_COMPUTER_RULE } = require("./lib/shared-computer.cjs");
     const boot = await import("../mcp/src/runtime/startup-boot.js");
     const { copilotBootRoot } = await import("../mcp/src/util/startup-direction.js");
     const { markBootDirected } = await import("../mcp/src/runtime/copilot-session.js");
+    // Given once, on the first prompt, with or without a desk: Copilot weighs sessionStart lightly, and older builds emit no instruction
+    // update from it even when it already claimed the boot. Its claim is apart from the boot's, for a desk bound after the first prompt.
+    const once = (what) => markBootDirected({ sessionId, what, env: process.env, ...HOLD });
+    const everySession = () => once("lines") ? `${PLAIN_LANGUAGE_POINTER}\n\n${SHARED_COMPUTER_RULE}` : "";
     const sessionFolder = typeof cwd === "string" && cwd.length > 0 ? cwd : process.cwd();
     const key = boot.bootKey({ sessionId });
     if (key === null || !boot.autoBootEnabled(process.env) || copilotBootRoot({ env: process.env, sessionFolder }) === null) {
-      answer(sessionId);
+      answer(sessionId, everySession());
       return;
     }
     if (process.platform === "win32") {
       // A hook that starts the boot holds the host's pipe open for as long as the boot runs; the Desk server starts it instead.
-      answer(sessionId, markBootDirected({ sessionId, env: process.env }) ? `${boot.WINDOWS_BOOT_LINE}\n\n${PLAIN_LANGUAGE_POINTER}` : null);
+      answer(sessionId, [once("boot") ? boot.WINDOWS_BOOT_LINE : "", everySession()].filter(Boolean).join("\n\n"));
       return;
     }
-    const { paths } = boot.startBoot({ key, folder: sessionFolder, sessionId, env: process.env });
+    const { paths, state } = boot.startBoot({ key, folder: sessionFolder, sessionId, env: process.env });
     const parts = [];
-    let pending = false;
+    let notice = "";
     if (paths !== null && !boot.wasDelivered(paths)) {
       const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, WAIT_UNTIL_MS - performance.now()) });
-      if (result.boot !== null) {
-        if (boot.claimDelivery(paths)) parts.push(boot.bootContext({ boot: result.boot }).text);
+      if (result.reason === "ended" || (state === "already" && (payload.source === "resume" || !boot.promptCanDeliver(paths)))) {
+        notice = boot.CHECK_BOOT_LINE;
+      } else if (result.boot !== null) {
+        if (boot.claimDelivery(paths, HOLD)) parts.push(boot.bootContext({ boot: result.boot }).text);
       } else if (result.reason === "running") {
-        pending = true;
+        notice = boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) });
       }
     }
-    // Deliver the Plain Language pointer once on the first prompt too: Copilot weighs sessionStart lightly, and older builds
-    // emit no instruction update from sessionStart even when it already claimed the boot.
-    const first = markBootDirected({ sessionId, env: process.env });
-    if (pending && first) parts.push(boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }));
-    if (first) parts.push(PLAIN_LANGUAGE_POINTER);
-    answer(sessionId, parts.join("\n\n"));
+    const first = once("boot");
+    if (notice && first) parts.push(notice);
+    answer(sessionId, [...parts, everySession()].filter(Boolean).join("\n\n"));
   } catch {
+    try { require("../mcp/src/runtime/given-once.cjs").letGo(); } catch { /* It is offered again only if this hook ends badly. */ }
     process.stdout.write("{}\n");
   }
 });

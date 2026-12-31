@@ -7,7 +7,9 @@
 // Every distinct failure is filed; none is held back by a count. The issue is labelled `tool-friction` and carries a
 // fingerprint marker (a hash of the tool and the normalized title). The repo's open issues are read for it first; a match
 // gets the new evidence as a comment and the result is `known` with its URL, so a repeat never opens a duplicate. A closed
-// issue does not match: the failure came back, so it is filed again. Account: `chooseAccount`'s own pick (never a managed
+// issue does not match: the failure came back, so it is filed again. One closed as a duplicate sends the evidence to the open
+// issue that covers it, in whichever `ourostack` repo that is. A filed issue comes back with the open issues closest to
+// it in meaning, for the agent to read: the marker finds only the same title, and the list never holds a filing back. Account: `chooseAccount`'s own pick (never a managed
 // login, never one that cannot see the repo).
 //
 // `src/factory/**` imports only `node:` built-ins and other `src/factory/` files.
@@ -34,6 +36,11 @@ const MARKER_PREFIX = "<!-- desk-tool-issue: "
 const MAX_TITLE = 256
 const MAX_BODY = 65000
 
+// GitHub allows 10 of these searches a minute on an account many agents share, so a refused or slow one means no list.
+const CLOSEST = 5
+const CLOSEST_FROM_REPO = 3
+const CLOSEST_TIMEOUT_MS = 15000
+
 const isOwnedTool = (name) => typeof name === "string" && Object.hasOwn(OWNED_TOOLS, name)
 
 /** `ownedToolFor(name) -> string | null`: the owned tool a `plugin` value names; Desk's own parts (`desk-web`, `desk_status`) are Desk. */
@@ -45,9 +52,38 @@ export const ownedToolFor = (name) => {
 /** `toolIssueFingerprint(tool, title) -> string`: the 32 hex the issue's marker carries. */
 export const toolIssueFingerprint = (tool, title) => createHash("sha256").update(`${tool}\n${normalizeTitle(title)}`).digest("hex").slice(0, 32)
 
+/** `openCoveringIssue(client, { repo, fingerprint })`: where an earlier filing of this failure went when it was closed as a duplicate, or `undefined`. */
+async function openCoveringIssue(client, { repo, fingerprint }) {
+  try {
+    const covering = await client.coveringIssue(fingerprint)
+    return covering?.repo.split("/")[0] === repo.split("/")[0] ? covering : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * `closestOpenIssues(client, { repo, title }) -> [{ title, url }]`: GitHub's first five for the title across the organization,
+ * then up to three in all from `repo`, whose covering issue often ranks below another repository's. Empty when the search fails.
+ */
+async function closestOpenIssues(client, { repo, title }) {
+  // A quote, a bracket or OR turns the search by meaning off, a colon can make a word a filter, and a query much past 200 characters is refused.
+  const words = title.replace(/[^\p{L}\p{N}_\s'.,/#-]|(?<!\S)-+|\b(?:AND|OR|NOT)\b/gu, " ").split(/\s+/u).filter(Boolean).join(" ").slice(0, 180)
+  if (words === "") return []
+  try {
+    const found = await client.searchOpen(words)
+    const first = found.slice(0, CLOSEST)
+    const own = found.filter((issue) => issue.url?.startsWith(`https://github.com/${repo}/issues/`)).slice(0, CLOSEST_FROM_REPO)
+    return [...new Set([...first, ...own])].map((issue) => ({ title: issue.title, url: issue.url }))
+  } catch {
+    return []
+  }
+}
+
 /**
  * `fileToolIssue(env, { tool, title, body, runner, now }) -> { result, repo?, url?, body? }`. `result` is `filed`, `known`
- * (both with `url`; `known` means the open issue got the new evidence as a comment), or `not_filed` with `reason` (`unknown_tool`, `invalid_title`, `invalid_body`,
+ * (both with `url`; `known` means the open issue got the new evidence as a comment, and `filed` has `closest`, the open issues
+ * nearest to it, when the search found any), or `not_filed` with `reason` (`unknown_tool`, `invalid_title`, `invalid_body`,
  * `no_suitable_account`, or the issues client's code) and, once the text is valid, a paste-ready `body`.
  * Never throws for a filing failure.
  */
@@ -73,7 +109,15 @@ export async function fileToolIssue(env, { tool, title, body, runner = ghRunner(
       await client.createComment(existing.number, `The same failure again:\n\n${body.trimEnd()}`)
       return { result: "known", repo, url: existing.url }
     }
-    return { repo, ...await fileOnce(client, { title: title.trim(), body: text, labels: ["bug", LABEL] }, known) }
+    const covering = await openCoveringIssue(client, { repo, fingerprint })
+    if (covering !== undefined) {
+      await issuesClient({ runner, repo: covering.repo, token }).createComment(covering.number, `The same failure again:\n\n${body.trimEnd()}`)
+      return { result: "known", repo: covering.repo, url: covering.url }
+    }
+    // Asked before filing, so the new issue can't be in its own list.
+    const closest = await closestOpenIssues(issuesClient({ runner, repo, token, timeoutMs: CLOSEST_TIMEOUT_MS }), { repo, title })
+    const filed = await fileOnce(client, { title: title.trim(), body: text, labels: ["bug", LABEL] }, known)
+    return { repo, ...filed, ...(filed.result === "filed" && closest.length > 0 ? { closest } : {}) }
   } catch (error) {
     if (typeof error.code === "string") return { result: "not_filed", reason: error.code, repo, body: pasteReady }
     throw error

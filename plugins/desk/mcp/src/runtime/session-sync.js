@@ -7,11 +7,12 @@
 // `syncWorkspace` never throws. Every Git call is bounded by a timeout and runs with `GIT_TERMINAL_PROMPT=0`;
 // `spawnGit` is an injectable seam over `spawnSync`, for tests only.
 
-import { spawn, spawnSync } from "node:child_process"
+import { spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
+import { spawnGitAsync } from "./spawn-git-async.js"
 import { deskFailure } from "./desk-failure.js"
-import { blockDelivered, caughtUpStatus, clearLogsPending, crewSyncAdvice, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
+import { adoptMarkedEntries, blockDelivered, caughtUpStatus, clearLogsPending, commitPendingLogs, crewSyncAdvice, gitTimedOut, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, heldBackWarning, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -19,7 +20,9 @@ import { catchUpBehind, classifyPullFailure, undeliveredCommits, upstreamOf } fr
 import { hasActionableSave } from "./unmerged-saves.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { applyPublicationMode, publicationDeferred, withPublicationMode } from "./publication-mode.js"
-import { commitWaitingLogs } from "./append-lane.js"
+import { waitingLogs } from "./append-lane.js"
+import { hasWaitingSaves } from "./waiting-saves.js"
+import { deliveryIsPublication } from "../util/main-publish.js"
 import { axCli } from "./ax-cli.js"
 import { isHosted } from "./hosted.js"
 
@@ -48,34 +51,6 @@ function run(spawnGit, root, args, timeoutMs) {
     timeout: timeoutMs,
     // The async fetch cannot answer the identity lookup's synchronous reads (each answered nothing and still cost three processes), so it runs on the plain environment.
     env: spawnGit === spawnGitAsync ? gitEnv() : remoteIdentityEnv({ root, args, env: gitEnv(), spawn: spawnGit }),
-  })
-}
-
-/**
- * `spawnSync`'s result shape, without blocking the event loop: the fetch is the one network call here and can take
- * seconds, and boot's own network checks run while it does. A timeout ends the child with SIGTERM, as `spawnSync` does.
- */
-export function spawnGitAsync(command, args, { timeout, env, spawnImpl = spawn }) {
-  return new Promise((resolve) => {
-    const stdout = []
-    const stderr = []
-    let timedOut = false
-    const child = spawnImpl(command, args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
-    const timer = setTimeout(() => {
-      timedOut = true
-      child.kill("SIGTERM")
-    }, timeout)
-    child.stdout.on("data", (chunk) => stdout.push(chunk))
-    child.stderr.on("data", (chunk) => stderr.push(chunk))
-    child.on("error", (error) => {
-      clearTimeout(timer)
-      resolve({ status: null, signal: null, stdout: "", stderr: "", error })
-    })
-    child.on("close", (status, signal) => {
-      clearTimeout(timer)
-      const result = { status, signal, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") }
-      resolve(timedOut ? { ...result, error: Object.assign(Object.assign(new Error("Run it again: git timed out"), { code: "session_sync_run_it_again_git_timed" }), { code: "ETIMEDOUT" }) } : result)
-    })
   })
 }
 
@@ -129,8 +104,8 @@ function syncFailure({ cause, root, remote, reason, paths, checkout }) {
       fix: null,
     },
     local_changes: {
-      probably: "files the remote also changed are modified or untracked in this checkout, so it was left where it was instead of overwriting them",
-      look: `run ${git("status")} to see them`,
+      probably: "files the remote also changed are modified, untracked or ignored in this checkout, so it was left where it was instead of overwriting them",
+      look: `run ${git("status", "--ignored")} to see them`,
       keepWorking: `nothing of yours was touched, and the next sync catches the checkout up once those files are committed or moved; ${bug}; ${delivery}`,
       fix: null,
     },
@@ -141,6 +116,12 @@ function syncFailure({ cause, root, remote, reason, paths, checkout }) {
       fix: checkout.fix,
     },
     publication_unverified: crewSyncAdvice(checkout.detail, checkout.recovery?.token),
+    git_timed_out: {
+      probably: checkout.detail,
+      look: "call desk_doctor, which says when this desk's Git upkeep has stopped",
+      keepWorking: deferred ?? "a background worker tries again with much more time and your own files were not touched; until it finishes, files read from this checkout may be out of date",
+      fix: null,
+    },
     moved: {
       probably: "the checkout or its fetched branch changed during sync",
       look: `run ${git("status")} before continuing`,
@@ -164,6 +145,9 @@ function unresolved({ root, reason, cause, failed, paths = [], spawnGit, timeout
   const diagnostic = syncFailure({ cause, root, remote, reason, paths, checkout })
   return { state: "unresolved", reason, diagnostic, cause, remote, error, conflicted: paths }
 }
+
+// Long enough for the two questions about history a worker asks first, at up to ten minutes each.
+const WORKER_SHARED_MS = 30 * 60_000
 
 // Desk roots whose waiting task logs this process has already looked for once.
 const logsChecked = new Set()
@@ -196,35 +180,64 @@ async function syncCheckout(options) {
   // Task log entries a server wrote and never committed (one that ended before its push worker committed them, or an older
   // Desk that committed them in-process) are committed first, so the pull carries them and the delivery below pushes them.
   // Only when a log was written here since, or this is the process's first pull: a whole-tree Git call is not paid on every pull.
+  let logs = "empty"
   if (!logsChecked.has(options.root) || logsMayBePending({ root: options.root, env: options.env })) {
     logsChecked.add(options.root)
-    if (["committed", "empty"].includes(commitWaitingLogs(options.root))) clearLogsPending({ root: options.root, env: options.env })
+    adoptMarkedEntries({ root: options.root, env: options.env })
+    logs = commitPendingLogs({ root: options.root, env: options.env })
+    if (["committed", "empty"].includes(logs) && waitingLogs(options.root).length === 0) clearLogsPending({ root: options.root, env: options.env })
   }
-  const { checkout, ...result } = await runSync(options)
+  let synced = await runSync(options)
+  // Desk's own waiting entries can be all that is in the way: nothing marked them, or their commit was cut off a moment ago.
+  // Once they are committed the pull goes on, and the delivery below joins them with the remote's. A checkout that publishes each
+  // entry through a pull request is left alone: an attempt cut off there may already have opened one.
+  if (synced.cause === "local_changes" && !deliveryIsPublication(options.root)) {
+    logs = commitPendingLogs({ root: options.root, env: options.env })
+    if (logs === "committed") synced = await runSync(options)
+  }
+  const { checkout, ...result } = synced
   // `desk_status` reads this back, so its health word carries a failed sync the way boot's does.
   const recorded = recordPullOutcome({ root: options.root, env: options.env, result, checkout })
-  const warning = !result.nothingToSync && staleCheckoutWarning({ root: options.root, env: options.env, recorded })
+  const warning = !result.nothingToSync && heldBackWarning({ root: options.root, env: options.env, recorded })
   if (warning) result.checkout_warning = warning
-  return withDelivery(options, result)
+  // Whatever could not be committed now is the worker's to finish, which waits longer for a busy machine.
+  return withDelivery(options, result, !["committed", "empty"].includes(logs) || hasWaitingSaves(options) || finishesLater(options, result, recorded))
 }
 
-function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spawnSync, scheduleDelivery = schedulePush }, { pending, ...result }) {
-  if (result.nothingToSync !== undefined) return result
+// Only the worker waits long enough for a slow ancestry answer. Several sessions start at once on a busy machine, so they share one worker.
+function finishesLater({ root, env, now = Date.now }, result, recorded) {
+  if (!gitTimedOut(recorded?.checkout) || OFFLINE.has(result.cause) || publicationDeferred(env)) return false
+  let mine
+  updateSyncStatus(root, env, (current) => {
+    mine = gitTimedOut(current.checkout) && !(now() - Date.parse(current.checkout.worker_at) < WORKER_SHARED_MS)
+    return mine ? { checkout: { ...current.checkout, worker_at: new Date(now()).toISOString() } } : {}
+  })
+  return mine
+}
+
+function withDelivery({ root, env = process.env, now = Date.now, spawnGit = spawnSync, scheduleDelivery = schedulePush }, { pending, ...result }, unsaved) {
+  const start = () => scheduleDelivery({ root, env, debounceMs: 0 })
+  if (result.nothingToSync !== undefined) {
+    if (unsaved && !publicationDeferred(env)) start()
+    return result
+  }
   // Nothing the remote lacks: the checkout is exactly at its upstream, which two file reads can say without starting Git.
   const refs = spawnGit === spawnSync ? readUpstreamRefs(root) : null
   const offline = result.state === "unresolved" && OFFLINE.has(result.cause)
   const canDeliver = !offline && !publicationDeferred(env)
   // A save fetched main already holds, or one waiting unconflicted past ten minutes, is settled by the worker now rather than waiting for the next write.
-  const waiting = () => hasActionableSave({ root, env, now, spawnGit })
+  const waiting = () => unsaved || hasActionableSave({ root, env, now, spawnGit })
   if (result.cause === "publication_unverified" || (refs !== null && refs.head === refs.target)) {
-    if (canDeliver && waiting()) scheduleDelivery({ root, env, debounceMs: 0 })
+    if (canDeliver && waiting()) start()
     return result
   }
   const recorded = readSyncStatus({ root, env })
   // This summary runs outside the sync budget, even after a failed fetch. Only the worker may fetch missing blobs here.
   const left = pending ?? undeliveredCommits({ root, spawnGit, localOnly: true, delivered: Array.isArray(recorded?.delivered) ? recorded.delivered : [] })
-  const scheduled = canDeliver && (left === null || left.length > 0 || waiting())
-    ? scheduleDelivery({ root, env, debounceMs: 0 }) : "skipped"
+  // Git too slow to say what is unsent is the same slow Git that stopped the checkout, and `unsaved` has already counted that worker.
+  const unknown = left === null && result.cause !== "git_timed_out"
+  const scheduled = canDeliver && (unknown || left?.length > 0 || waiting())
+    ? start() : "skipped"
   if (left === null || left.length === 0) return result
   const blocked = recorded?.blocked === true && !blockDelivered({ root, spawnGit, recorded, pending: left })
   const reason = blocked ? recorded.reason ?? null : offline ? result.cause : null
@@ -327,10 +340,14 @@ async function runSync({
   const delivered = Array.isArray(recorded?.delivered) ? recorded.delivered : []
   const after = refs === null ? null : { ...refs, originalAncestor: ready?.original === true && ready.head === refs.head && ready.target === refs.target }
   const moved = catchUpBehind({ root, env, spawnGit, known: after, delivered })
-  if (moved.pending) return { state: "synced", pending: moved.recovery.commits }
+  if (moved.pending) {
+    updateSyncStatus(root, env, current => gitTimedOut(current.checkout) ? { checkout: null } : {})
+    return { state: "synced", pending: moved.recovery.commits }
+  }
   if (moved.state === "caught_up") updateSyncStatus(root, env, current => caughtUpStatus(current, moved, recorded))
   const problem = {
     moved: { reason: "checkout_changed", cause: "moved" },
+    git_timed_out: { reason: "git_timed_out", cause: "git_timed_out" },
     index_unverified: { reason: "checkout_index_unverified", cause: "index_unverified" },
     publication_unverified: { reason: "publication_unverified", cause: "publication_unverified" },
     local_changes: { reason: "local_changes_in_the_way", cause: "local_changes" },
@@ -364,7 +381,7 @@ export async function runSessionSyncCli({ argv = process.argv.slice(2), env = pr
       name: "session-sync.js",
       summary: "Sync the desk with its remote; print the diagnostic when the sync does not resolve. Always exits 0 for a sync outcome.",
       effect: "private",
-      output: "nothing when synced, else the diagnostic block",
+      output: "nothing when synced, else the diagnostic block and what keeps this checkout behind",
       flags: {
         root: { type: "string", description: "The desk to sync; the DESK env var when left out." },
         publication: { type: "string", description: "How commits reach the remote; `deferred` leaves the push for later." },
@@ -378,7 +395,7 @@ export async function runSessionSyncCli({ argv = process.argv.slice(2), env = pr
           return {}
         }
         const result = await syncFn({ root, env })
-        if (result.state === "unresolved") lines = `${result.diagnostic}\n`
+        lines = [result.state === "unresolved" && result.diagnostic, result.checkout_warning].filter(Boolean).map((said) => `${said}\n`).join("")
         return {}
       },
     }),

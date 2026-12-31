@@ -1,7 +1,115 @@
 "use strict";
 
 const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { removeWithRetry } = require("../plugins/desk/mcp/src/util/remove-retry.js");
+const { readProcessStartSync } = require("../plugins/desk/mcp/src/readiness/process-start.js");
+
+const marker = ".skill-eval-runner.json";
+const removing = ".removing";
+
+const knownStart = /^(?:linux:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:\d+|darwin:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z)$/u;
+
+function validStart(start) {
+  return typeof start === "string" && knownStart.test(start);
+}
+
+function processStart(pid) {
+  const start = readProcessStartSync(pid);
+  return validStart(start) ? start : null;
+}
+
+function markScratch(directory, isolated) {
+  const start = processStart(process.pid);
+  if (start === null) return;
+  const pending = path.join(directory, `${marker}.tmp`);
+  try {
+    fs.writeFileSync(pending, JSON.stringify({ pid: process.pid, start, isolated }), { flag: "wx", mode: 0o600 });
+    /* istanbul ignore next -- macOS only: the macOS checks job runs the walls. */
+    if (isolated && process.platform === "darwin" && require("node:child_process").spawnSync("/bin/chmod", ["-N", pending]).status !== 0) return fs.unlinkSync(pending);
+    fs.renameSync(pending, path.join(directory, marker));
+  } catch (error) {
+    fs.rmSync(pending, { force: true });
+    throw error;
+  }
+}
+
+/** A temp folder for this process alone. It goes when the process ends, or at a later run's start if the process was stopped. */
+function processScratch(prefix) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  process.once("exit", () => removeMarked(directory, { recursive: true, force: true }));
+  markScratch(directory, false);
+  return directory;
+}
+
+function contains(directory, target) {
+  const relative = path.relative(directory, target);
+  return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
+}
+
+/** Everything in a scratch folder but its owner record. */
+function contents(directory) {
+  return fs.readdirSync(directory).filter((name) => name !== marker).map((name) => path.join(directory, name));
+}
+
+// The owner record goes last, so a removal stopped partway leaves a folder the next run still recognises. Deleting the record and then
+// the empty folder can be stopped between the two, so by then the folder has a name that says it only needs an rmdir.
+function removeMarked(directory, options) {
+  const emptied = `${directory}${removing}`;
+  if (!fs.existsSync(directory) && fs.existsSync(emptied)) return fs.rmSync(emptied, options);
+  if (!fs.existsSync(path.join(directory, marker))) return fs.rmSync(directory, options);
+  for (const entry of contents(directory)) fs.rmSync(entry, options);
+  fs.renameSync(directory, emptied);
+  fs.unlinkSync(path.join(emptied, marker));
+  fs.rmdirSync(emptied);
+}
+
+function removeEmptied(directory) {
+  if (!directory.endsWith(removing)) return false;
+  try {
+    fs.rmdirSync(directory);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Only complete, owned records are eligible. An unreadable identity or a permission refusal is not evidence of death.
+async function removeAbandoned(root, { stop, removeIsolated, keep = null, startOf = processStart, kill = process.kill } = {}) {
+  let entries;
+  try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith("skill-eval-")) continue;
+    const directory = path.join(root, entry.name);
+    if (removeEmptied(directory)) continue;
+    try {
+      const folder = fs.lstatSync(directory);
+      const file = fs.lstatSync(path.join(directory, marker));
+      if (!folder.isDirectory() || !file.isFile() || folder.uid !== process.getuid() || file.uid !== process.getuid()) continue;
+      if (keep !== null && contains(fs.realpathSync(directory), fs.realpathSync(keep))) continue;
+      const record = JSON.parse(fs.readFileSync(path.join(directory, marker), "utf8"));
+      if (!Number.isSafeInteger(record.pid) || record.pid <= 0 || !validStart(record.start) || typeof record.isolated !== "boolean") continue;
+      let dead = false;
+      try {
+        kill(record.pid, 0);
+        const start = startOf(record.pid);
+        // Linux and macOS write a start differently, so only two in the same form can show a reused pid.
+        dead = validStart(start) && start.split(":", 1)[0] === record.start.split(":", 1)[0] && start !== record.start;
+      } catch (error) {
+        dead = error.code === "ESRCH";
+      }
+      if (!dead) continue;
+      await stop(directory, record.isolated);
+      const current = fs.lstatSync(directory);
+      if (current.dev !== folder.dev || current.ino !== folder.ino) continue;
+      if (record.isolated) removeIsolated(directory);
+      else suiteScratch(directory).removeSuite();
+    } catch (error) {
+      if (!error.syscall && !(error instanceof SyntaxError)) throw error;
+    }
+  }
+}
 
 // Remove cases promptly, but never spend another case's runtime budget waiting out a busy file.
 function suiteScratch(root) {
@@ -19,7 +127,7 @@ function suiteScratch(root) {
       fs.rmSync(child, options);
       deferred.delete(child);
     }
-    fs.rmSync(directory, options);
+    removeMarked(directory, options);
   }
   function removeSuite() {
     // One retry budget for the entire suite, not a fresh budget at every level of a recursive fs.rm.
@@ -33,4 +141,4 @@ function suiteScratch(root) {
   return { removeCase, removeSuite };
 }
 
-module.exports = { suiteScratch };
+module.exports = { contents, markScratch, processScratch, removeAbandoned, removeMarked, suiteScratch };

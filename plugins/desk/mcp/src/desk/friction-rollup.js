@@ -4,7 +4,7 @@
 //
 // Also exports `frictionBacklogSummary`, the cheap offline summary `desk_status` embeds with zero network calls.
 
-import { promises as fs, constants as fsConstants, readFileSync } from "node:fs"
+import { promises as fs, constants as fsConstants, lstatSync, readFileSync } from "node:fs"
 import * as path from "node:path"
 import { createHash } from "node:crypto"
 import { spawnSync } from "node:child_process"
@@ -13,7 +13,8 @@ import { DEFAULT_DRAIN_THRESHOLDS, readDrainConfig } from "./improvement-authori
 import { OWNED_TOOLS, ownedToolFor } from "../factory/tool-issue-file.js"
 import { ghRunner } from "../factory/flush.js"
 import { deskRelativePath } from "../util/paths.js"
-import { isGitRepository } from "../util/git-stage.js"
+import { headHoldsStaged, isGitRepository } from "../util/git-stage.js"
+import { placeNames } from "./record-place.js"
 import { stageAndCommitFiles, stagingAllowed } from "../tools/_card-commit.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { slugify } from "../util/fm.js"
@@ -420,15 +421,27 @@ async function defaultGraphqlRunner({ owner, repo, query, env, runGh }) {
   const res = await gh(["api", "graphql", "-f", `query=${query}`, "-F", `owner=${owner}`, "-F", `name=${repo}`], { timeoutMs: 30_000 })
   if (res.spawnError === "ENOENT") return { ok: false, code: "gh_missing" }
   if (res.timedOut === true) return { ok: false, code: "timeout" }
+  let parsed = null
   try {
-    const parsed = JSON.parse(String(res.stdout ?? ""))
+    parsed = JSON.parse(String(res.stdout ?? ""))
     if (parsed && typeof parsed === "object" && parsed.data?.repository) {
       return { ok: true, data: parsed.data, errors: parsed.errors ?? [] }
     }
   } catch {
     // fall through to failure code
   }
+  const failureCode = graphqlFailureCode(parsed, res.stderr)
+  if (failureCode) return { ok: false, code: failureCode }
   return { ok: false, code: res.code !== 0 ? "gh_failed" : "unexpected_answer" }
+}
+
+// Name the two failures a caller acts on differently: a rate limit (stop asking GitHub, call again after it resets)
+// and a repository this gh sign-in cannot see (another account owns it). Everything else stays gh_failed.
+function graphqlFailureCode(parsed, stderr) {
+  const said = `${JSON.stringify(Array.isArray(parsed?.errors) ? parsed.errors : [])} ${String(stderr)}`
+  if (/"type":"RATE_LIMIT|\brate limit\b/iu.test(said)) return "rate_limited"
+  if (/Could not resolve to a Repository\b/u.test(said)) return "repo_not_found"
+  return null
 }
 
 const VALID_PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9]\d{0,8}$/u
@@ -443,20 +456,27 @@ export async function reconcileGithubRefs(refs, { env = process.env, graphqlRunn
   const states = new Map()
   const errors = []
   let queriesRun = 0
+  let rateLimited = false
 
   for (const [repoKey, group] of byRepo.entries()) {
     const allNumbers = [...group.numbers].sort((a, b) => a - b)
     for (let offset = 0; offset < allNumbers.length; offset += batchSize) {
       const chunk = allNumbers.slice(offset, offset + batchSize)
-      const query = buildBatchGraphqlQuery(chunk)
-      queriesRun += 1
       let response
-      try {
-        response = await graphqlRunner({ owner: group.owner, repo: group.repo, fullRepo: group.fullRepo, numbers: chunk, query, env, ...(runGh ? { runGh } : {}) })
-      } catch {
-        response = { ok: false, code: "gh_failed" }
+      // Once GitHub says the limit is spent, every further query fails the same way and only pushes the reset back.
+      if (rateLimited) {
+        response = { ok: false, code: "rate_limited" }
+      } else {
+        const query = buildBatchGraphqlQuery(chunk)
+        queriesRun += 1
+        try {
+          response = await graphqlRunner({ owner: group.owner, repo: group.repo, fullRepo: group.fullRepo, numbers: chunk, query, env, ...(runGh ? { runGh } : {}) })
+        } catch {
+          response = { ok: false, code: "gh_failed" }
+        }
       }
       if (!response?.ok || !response.data?.repository) {
+        if (response?.code === "rate_limited") rateLimited = true
         errors.push({ repo: group.fullRepo, code: response?.code ?? "gh_failed" })
         for (const num of chunk) states.set(`${repoKey}#${num}`, { state: "unknown", resolved: false, url: null, merged_pr_url: null })
         continue
@@ -901,22 +921,33 @@ export async function archiveFrictionEntries({
     if (!abs.startsWith(base + path.sep)) {
       return { status: "refused", result: "invalid_location", archived_count: 0, modified_paths: [] }
     }
-    absFilesToTouch.push({ rel, abs })
+    const companions = OWN_FILE.test(rel) && lstatSync(abs, { throwIfNoEntry: false })?.isFile()
+      ? ["friction", "lesson"].flatMap(kind => placeNames(abs, kind).map(name => path.join(path.dirname(abs), name)))
+      : []
+    for (const file of companions) {
+      const stat = lstatSync(file)
+      const dest = path.join(path.dirname(file), "_archive", path.basename(file))
+      if (!stat.isFile() || stat.nlink !== 1 || lstatSync(dest, { throwIfNoEntry: false })) {
+        return { status: "refused", result: "dirty_friction_file", archived_count: 0, modified_paths: [] }
+      }
+    }
+    absFilesToTouch.push({ rel, abs, companions })
   }
 
   const isGit = commit && isGitRepository(deskRoot, spawnGit)
   if (isGit) {
-    for (const { abs } of absFilesToTouch) {
-      if (!stagingAllowed(abs, spawnGit)) {
+    for (const { abs, companions } of absFilesToTouch) {
+      if (!stagingAllowed(abs, spawnGit) || companions.some(file => !stagingAllowed(file, spawnGit) || !headHoldsStaged(path.dirname(file), [path.basename(file)], spawnGit))) {
         return { status: "refused", result: "dirty_friction_file", archived_count: 0, modified_paths: [] }
       }
     }
   }
 
   const modifiedRelPaths = new Set(extraCommitPaths)
+  const movedPlaces = []
   let archivedCount = 0
 
-  for (const { rel, abs } of absFilesToTouch) {
+  for (const { rel, abs, companions } of absFilesToTouch) {
     const read = await readRegularFileBounded(abs, DEFAULT_MAX_FILE_BYTES)
     if (!read.ok) continue
     const wanted = new Map(byFile.get(rel).map((target) => [target.hash, target]))
@@ -939,6 +970,11 @@ export async function archiveFrictionEntries({
         throw error
       }
       updateFileSync(dest, (text) => settled(text, moved[0]), { newestWins: true })
+      for (const file of companions) {
+        const target = path.join(archive, path.basename(file))
+        renameWithRetry(file, target)
+        movedPlaces.push(posixRel(deskRoot, file), posixRel(deskRoot, target))
+      }
       modifiedRelPaths.add(posixRel(deskRoot, dest))
     } else {
       // An older log with many entries. Each gets its own archive file first, so stopping halfway leaves an entry in both places, never in neither.
@@ -966,7 +1002,7 @@ export async function archiveFrictionEntries({
   if (!isGit) {
     return { status: "archived", archived_count: archivedCount, modified_paths: relList, commit: "not_git" }
   }
-  const commitErr = stageAndCommitFiles(deskRoot, relList, commitMessage, spawnGit, deskRoot)
+  const commitErr = stageAndCommitFiles(deskRoot, [...relList, ...movedPlaces], commitMessage, spawnGit, deskRoot)
   if (commitErr) {
     return { status: "archived", archived_count: archivedCount, modified_paths: relList, commit: commitErr }
   }

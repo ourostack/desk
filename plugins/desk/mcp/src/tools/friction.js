@@ -28,6 +28,7 @@ import { deskRelativePath, resolveWriteTarget, personPrefix } from "../util/path
 import { publicationDeferred, withPublicationMode } from "../runtime/publication-mode.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
 import { stageAndCommitFile, writeCardCommitted, cardCommitMessage } from "./_card-commit.js"
+import { chatPlace, savePlace } from "../desk/record-place.js"
 import { unfinishedNext } from "../util/route-around.js"
 import { cardKey, openImprovement } from "../desk/improvement-cards.js"
 import { frictionFileName } from "../desk/friction-rollup.js"
@@ -105,7 +106,7 @@ async function fingerprintIfReady(env, deskRoot, card) {
 // the card's title from fixed words, or for a lesson from its owner and topic; the card holds the key (which carries the
 // fingerprint), the plugin, the signal and the evidence jobs as pointers, and nothing of the note. The result names the
 // card it opened or found, by key and desk-relative path, so the caller can point at it.
-async function openCard({ deskRoot, person, card, fingerprint, lesson, now, commitCard, spawnGit, schedulePush }) {
+async function openCard({ deskRoot, person, card, fingerprint, lesson, now, commitCard, spawnGit, schedulePush, env }) {
   if (fingerprint === null) return { improvement: "factory_state_unavailable" }
   const prefix = deskRelativePath(deskRoot, personPrefix(deskRoot, person))
   const key = cardKey("friction_candidate", fingerprint)
@@ -113,6 +114,7 @@ async function openCard({ deskRoot, person, card, fingerprint, lesson, now, comm
   try {
     const { result, commit, route_around: routeAround } = await commitCard({
       deskRoot,
+      env,
       personPrefix: prefix,
       message: (written) => cardCommitMessage("friction", written.file_name ?? "set_aside"),
       spawnGit,
@@ -173,7 +175,8 @@ async function openCard({ deskRoot, person, card, fingerprint, lesson, now, comm
  * name) becomes `<home>`, each other machine path `<path>` and each email address `<email>`, and the result's `rewrote` says what
  * changed. Text that looks like it holds a credential is shown first (`friction_add_looks_like_a_credential`, nothing saved), and
  * the same call again files it. Desk's own parts also keep the improvement card; the other
- * tools get the issue alone. The result gains `issue` ("filed" | "known"), `issue_url` and `repo`. A `plugin` that names no
+ * tools get the issue alone. The result gains `issue` ("filed" | "known"), `issue_url` and `repo`; a filed one also gains
+ * `closest_issues`, the open issues nearest to it, and `closest_next`, which asks what is new about it. A `plugin` that names no
  * owned tool gains `issue: "unknown_tool"` and `issue_next`, which names the argument that files it. A filing that fails
  * writes the entry (with the paste-ready text), then throws `friction_add_issue_not_filed`. `error_code` reports and a
  * `fileIssue` of `null` (a caller that must not file, such as lesson_add) file nothing. Deferred publication keeps
@@ -280,11 +283,13 @@ async function recordFriction({ deskRoot, input, person = null, search, env = pr
   const text = `${entry.trimEnd()}\n`
   const title = values.theme || card?.title || body.trimStart().split("\n")[0]
   const filePath = path.join(folder, frictionFileName(text, { date: today(), title }))
-  updateFileSync(filePath, (there) => there === null ? text : null, { mode: 0o666 })
+  const place = await chatPlace(env, deskRoot)
+  const added = updateFileSync(filePath, (there) => there === null ? text : null, { mode: 0o666 })
+  const companions = added === null ? [] : savePlace(place, filePath, lesson ? "lesson" : "friction")
   const stage = isGitRepository(folder, spawnGit)
 
   const commit = stage
-    ? stageAndCommitFile(filePath, `friction_add: ${values.plugin ?? "desk-plugin"}`, spawnGit, deskRoot)
+    ? stageAndCommitFile(filePath, `friction_add: ${values.plugin ?? "desk-plugin"}`, spawnGit, deskRoot, companions)
     : undefined
   if (stage && !commit) schedulePush({ root: deskRoot })
 
@@ -308,6 +313,10 @@ async function recordFriction({ deskRoot, input, person = null, search, env = pr
     result.status = "filed"
     if (!keepsCard) result.url = issue.url
   }
+  if (issue?.closest) {
+    result.closest_issues = issue.closest
+    result.closest_next = `Your issue is filed. What's new about it? One of these open issues may already cover it, so read any that looks close before you move on. If one covers it, comment there with whatever yours adds, then close yours: gh issue close ${issue.url} --duplicate-of <that issue's link>. If none does, leave yours open. Sharing a topic isn't enough: it has to be the same problem.`
+  }
   if (card !== null && !reporting && fileIssue !== null && tool === null) {
     result.issue = "unknown_tool"
     result.issue_next = `Not filed as an issue: Desk does not know a tool called \`${card.plugin}\`. Pass \`plugin\` as one of ${Object.keys(OWNED_TOOLS).join(", ")} to file it on that tool's repo.`
@@ -315,7 +324,7 @@ async function recordFriction({ deskRoot, input, person = null, search, env = pr
   if (rewrote !== null && !deferred) result.rewrote = rewrote
   if (commit) result.commit = commit
   if (keepsCard) {
-    const opened = await openCard({ deskRoot, person, card, fingerprint, lesson, now, commitCard, spawnGit, schedulePush })
+    const opened = await openCard({ deskRoot, person, card, fingerprint, lesson, now, commitCard, spawnGit, schedulePush, env })
     // A card whose commit did not finish says what to do first, as the answer's first key (#623).
     result = opened.next === undefined ? { ...result, ...opened } : { next: opened.next, ...result, ...opened }
   }

@@ -34,7 +34,7 @@ const PLUGIN_FOLDER = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
 // Desk runs the session boot itself (runtime/startup-boot.js), so the agent is told what it will receive, never a command to run.
 // A child agent with a bounded brief (dispatched with a scoped outcome, authority and return contract) is not the root operator's
 // session, even when it receives this same startup text: the boot's instructions are not its brief, and Desk's tools work without
-// them (desk_status needs no boot, and desk-web's browser_command and browser_context never read the desk). One sentence, because
+// them (desk_status needs no boot, and browser_command and browser_context never read the desk). One sentence, because
 // a child that had to guess between "follow the boot" and "follow my brief" stopped and blocked its parent.
 export const BOOT_STAND_DOWN = "The boot's instructions are for the operator's session: a child agent with a bounded brief, or a session the operator told not to boot, follows its brief and ignores them."
 
@@ -78,6 +78,7 @@ export function resolveStartupRoot(options) {
   } catch (error) {
     if (error.code === DESK_ROOT_NOT_FOUND) return { root: null }
     if (error.code === DESK_ROOT_UNAVAILABLE) return { root: null, unavailable: { path: error.path, source: error.source, message: error.message } }
+    if (error.code === "project_unopenable") return { root: null, unopenable: error.message }
     return { root: null, error: error.message }
   }
 }
@@ -101,6 +102,7 @@ function composeStartupDirection(bound) {
       : "restore the desk there, or rebind with desk:first-run-bootstrap"
     return `Desk startup: Desk cannot use the desk it is bound to (${bound.unavailable.message}) desk_status reports root_unavailable with the fix (${remedy}), and Desk recovers in place once the folder exists. ${START}`
   }
+  if (bound?.unopenable) return `Desk startup: no desk is bound. ${bound.unopenable} ${START}`
   if (!root) return DESK_SETUP_DIRECTION
   return `Desk startup: $DESK is ${root} (${sourceLabel(bound.source)}). ${START} An overlay that launches Desk with its own root binds that root instead; desk_status reports the root Desk actually bound; use it if they differ.`
 }
@@ -180,7 +182,7 @@ function formatDeskList(desks, homeDir) {
 
 function homeRepoDirection(bound, sessionFolder, env, homeDir) {
   if (typeof sessionFolder !== "string" || sessionFolder.trim() === "") return null
-  if (bound.error || bound.unavailable || bound.source === "host-project") return null
+  if (bound.error || bound.unavailable || bound.unopenable || bound.source === "host-project") return null
   const gitRoot = gitTopLevel(sessionFolder)
   if (gitRoot === null) return null
   if (isInsideDesk(sessionFolder)) return null

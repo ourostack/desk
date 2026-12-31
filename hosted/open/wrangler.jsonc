@@ -3,6 +3,8 @@
 //   KEY          random; turns email and network addresses into codes that can't be read back
 //   OUR_PEOPLE   comma-separated addresses and @domains that are ours: counted apart, and never news
 //   NEWS_SECRET  signs what is sent to NEWS_URL
+//   CHECK_ADDRESS              the address our own sign-up check uses (sign-up-check.mjs), which is never counted
+//   CHECK_KEY                  random; the check shows with it that it is ours, and nobody else can ask about its address
 //   GITHUB_SECRET, GITHUB_KEY  the client secret and private key of the GitHub App GITHUB_APP
 {
   "name": "ouro-desk-open",
@@ -23,12 +25,14 @@
   "vars": {
     "PUBLIC_URL": "https://my.ouro.bot",
     // "ours" lets only OUR_PEOPLE make a desk; "open" lets anyone.
-    "SIGN_UPS": "ours",
+    "SIGN_UPS": "open",
     // Where a sign-in may be sent, besides ChatGPT and the person's own computer, which are always allowed.
     "CALLBACKS": "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://vscode.dev/redirect,https://insiders.vscode.dev/redirect",
     "ENTRA_URL": "https://ourobot.ciamlogin.com/de8841c3-7799-4523-bbad-44f8a2426eaa",
     "ENTRA_TENANT": "de8841c3-7799-4523-bbad-44f8a2426eaa",
     "ENTRA_CLIENT": "9c18eb1b-53f4-49cd-a8d5-cffeed13d7ea",
+    // The app Microsoft names when it asks whether someone new may sign up.
+    "ENTRA_NEWCOMERS": "48ef37a0-866e-4f10-b626-8d0dfa6f3278",
     "GITHUB_URL": "https://github.com",
     "GITHUB_API": "https://api.github.com",
     "GITHUB_APP": "desk-by-ouro",
@@ -40,5 +44,6 @@
   "artifacts": [{ "binding": "ARTIFACTS", "namespace": "desks" }],
   "d1_databases": [{ "binding": "DB", "database_name": "ouro-desk-open", "database_id": "c7111b90-f827-4d97-95cb-c4d6f8909a2c", "migrations_dir": "migrations" }],
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "8a6342c074de43ecb02bbcd2dc976f9a" }],
+  "version_metadata": { "binding": "VERSION" },
   "triggers": { "crons": ["*/5 * * * *"] }
 }

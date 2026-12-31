@@ -419,7 +419,7 @@ test("Claude hook and MCP configuration stay plugin-relative and non-manual", ()
   assert.equal(hooks.hooks.SessionStart[0].matcher, "startup|resume|clear|compact")
   assert.equal(
     hooks.hooks.SessionStart[0].hooks[0].command,
-    'if command -v node >/dev/null 2>&1; then node "${CLAUDE_PLUGIN_ROOT}/hooks/claude-session-start.cjs" "${CLAUDE_PLUGIN_ROOT}/skills/using-desk/SKILL.md"; else desk_host=claude; . "${CLAUDE_PLUGIN_ROOT}/hooks/node-missing.sh"; fi',
+    'if command -v node >/dev/null 2>&1; then desk_host=claude; desk_root="${CLAUDE_PLUGIN_ROOT}"; if [ -r "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh" ]; then . "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh"; fi; else desk_host=claude; . "${CLAUDE_PLUGIN_ROOT}/hooks/node-missing.sh"; fi',
   )
   // Desk starts through its cross-platform bootstrap, found through the host-expanded plugin root or the working directory.
   const desk = mcp.mcpServers.desk
@@ -450,7 +450,7 @@ test("Claude SessionStart injects the full Desk foundation once without scanning
   assert.equal(countOccurrences(startup, foundation), 1)
   for (const phrase of [
     "Within the human's intent",
-    "the agent owns execution",
+    "own execution, verification and recovery",
     "Never be silently confused",
   ]) {
     assert.equal(countOccurrences(startup, phrase), 1)

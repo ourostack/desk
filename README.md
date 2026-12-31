@@ -14,7 +14,7 @@
 
 [desk.ouroboros.bot](https://desk.ouroboros.bot) · [ouroboros.bot/desk](https://ouroboros.bot/desk/) · [The factory](https://ourostack.github.io/factory/) · [More from Ouro](https://github.com/ourostack)
 
-**Status:** the plugin, with your desk in a Git repository, is stable and in daily use. The hosted connector for Claude ([hosted/open](hosted/open/README.md)) is in beta and not open for sign-ups yet. Desk ships through releases: the `release` branch holds the newest stable release, and installed copies of Desk update from it. `main` also carries merged changes that are not released yet.
+**Status:** the plugin, with your desk in a Git repository, is stable and in daily use. For the hosted connector for Claude, see [Hosted Desk](https://my.ouro.bot/). Desk ships through releases: the `release` branch holds the newest stable release, and installed copies of Desk update from it. `main` also carries merged changes that are not released yet.
 
 **To set up, give your agent the link to [SETUP.md](SETUP.md) and say "set this up".**
 
@@ -58,6 +58,8 @@ Treat your desk (or your team's Crew workspace) as your **home repo**: start eve
 - **From your home repo:** your host automatically loads your `AGENTS.md` / `CLAUDE.md`, personal preferences, skills, and durable task state, and one session can work across any number of code repositories (cloning, opening isolated worktrees, running checks, and opening pull requests) without losing continuity.
 - **From a code repository directly:** your host loads only that code repository's instructions and pins the session to one branch, so you lose home-repo context and cross-repo continuity.
 - **Self-correcting nudge:** when a session opens inside a non-desk Git repository while you already have a desk or Crew workspace on the machine, Desk adds one gentle startup note pointing back to your home repo (without blocking intentional single-repo work; silence it with `DESK_HOME_REPO_NUDGE=0` or `{"home_repo_nudge": false}` in `_meta/desk.json`).
+
+**Who can read a record's origin?** Anyone who can read the Git repository, including its history. Desk saves [separate origin files](plugins/desk/README.md#where-a-record-came-from) with a time and opaque names for the chat and machine, not their actual identifiers. Those names can link records. They do not restrict who sees the records.
 
 ## Plugins
 
@@ -124,7 +126,7 @@ Agency checks the branch for changes. Claude Code updates when the plugin versio
 
 Desk releases from `main`. A pull request that changes Desk adds a changelog fragment under [`plugins/desk/changelog.d/`](plugins/desk/changelog.d/README.md) and leaves Desk’s version and changelog alone so parallel pull requests do not conflict. The [Desk release workflow](.github/workflows/desk-release.yml) builds the newest [verified commit](docs/ci.md), bumps the version on every release surface and folds its fragments into `plugins/desk/CHANGELOG.md`. A stable release moves `release` to that checked commit. In the same push, `main` either advances to it or records it as a second parent, keeping newer changes and their fragments pending.
 
-The job that installs dependencies and checks the release holds only a read token. A separate job runs no npm or repository script, verifies that the checked commit changes only release surfaces and fragments and pushes it with Git hooks disabled. After publication, the workflow comments `Released in Desk <version>` on every pull request the release carries and adds a `released` label. Desk's done-gate requires that label for pull requests [delivered by a release](.desk/delivery.json). Other plugins bump their version in the pull request and ship on merge.
+The job that installs dependencies and checks the release holds only a read token. A separate job runs no npm or repository script, verifies that the checked commit changes only release surfaces and fragments and pushes it with Git hooks disabled. After publication, the workflow comments `Released in Desk <version>` on every pull request the release carries and adds a `released` label. For pull requests [delivered by a release](.desk/delivery.json), Desk looks for that label when a task is finished. Without it, the task still moves to `done`, and its card lists the missing delivery in `evidence_gaps`. Other plugins bump their version in the pull request and ship on merge.
 
 </details>
 

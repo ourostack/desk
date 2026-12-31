@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
-import childProcess, { execFileSync, spawnSync } from "node:child_process"
-import { EventEmitter } from "node:events"
+import childProcess, { execFileSync, spawn, spawnSync } from "node:child_process"
+import { EventEmitter, once } from "node:events"
 import fs, { readFileSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { join } from "node:path"
@@ -13,7 +13,7 @@ import { preserveCrewDrafts } from "../../../../../plugins/desk/mcp/src/runtime/
 import { readSyncStatus, syncStatusPath, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 function draftRef(result) {
   assert.equal(result.code, 1, result.output)
-  assert.match(result.output, /writer.*reserve.*since \d{4}-\d\d-\d\dT/iu)
+  assert.match(result.output, /writer.*reserve.*first saved this exact edit at \d{4}-\d\d-\d\dT/iu)
   const ref = result.output.match(/refs\/desk\/crew-recovery\/drafts-[0-9a-f]+/u)?.[0]
   assert.ok(ref, result.output)
   return ref
@@ -59,6 +59,90 @@ for (const staged of [true, false]) test(`a ${staged ? "staged" : "working"} dra
   assert.equal(git(root, "rev-parse", "HEAD"), head)
 })
 
+test("an author who closed the file but is still working stops Crew recovery, without a guessed edit age (#3826)", async t => {
+  const { root, env, recover, head } = await mixedSquash()
+  const file = join(root, mine)
+  const script = `const fs = require("node:fs"), file = process.argv[1]
+    const save = text => { fs.writeFileSync(file, text); fs.utimesSync(file, 1e9, 1e9); process.send("saved") }
+    process.on("message", save)
+    save("Still working")`
+  const author = spawn(process.execPath, ["-e", script, file], { cwd: env.HOME, stdio: ["ignore", "inherit", "inherit", "ipc"] })
+  t.after(async () => {
+    const closed = once(author, "close")
+    author.kill()
+    await closed
+  })
+  await once(author, "message")
+  const started = Math.floor(Date.now() / 1000) * 1000
+  // Recovery's Git calls inherit the process environment.
+  const inherited = process.env.GIT_COMMITTER_DATE
+  process.env.GIT_COMMITTER_DATE = "2001-01-01T00:00:00Z"
+  const held = await pushCli(root, env, { recover }).finally(() => {
+    if (inherited === undefined) delete process.env.GIT_COMMITTER_DATE
+    else process.env.GIT_COMMITTER_DATE = inherited
+  })
+  const ref = draftRef(held)
+  assert.ok(held.output.includes(`${JSON.stringify(mine)} (unstaged; unverified file time 2001-09-09T01:46:40.000Z;`), held.output)
+  assert.doesNotMatch(held.output, /(?:modified|unchanged) since/u)
+  const seen = Date.parse(held.output.match(/exact edit at (\S+Z)/u)[1])
+  assert.ok(seen >= started && seen <= Date.now(), held.output)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  author.send("Saved after the check")
+  await once(author, "message")
+  assert.equal(readFileSync(file, "utf8"), "Saved after the check")
+  assert.equal(git(root, "show", `${ref}:${mine}`), "Still working")
+  assert.notEqual(draftRef(await pushCli(root, env, { recover })), ref)
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+})
+
+test("a retry reports when Desk first saved the same Crew edits, whatever the index and file times say (#3826)", async () => {
+  const { root, env, recover } = await mixedSquash()
+  write(root, mine, "Staged")
+  git(root, "add", "--", mine)
+  write(root, mine, "Working")
+  const ref = draftRef(await pushCli(root, env, { recover }))
+  // Stand in for a copy Desk made earlier: the same trees and parent with an older date.
+  const earlier = execFileSync("git", ["-C", root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", `${ref}^{tree}`, "-p", `${ref}~1`, "-m", "Earlier"],
+    { encoding: "utf8", env: { ...process.env, GIT_COMMITTER_DATE: "2020-02-03T04:05:06Z" } }).trim()
+  git(root, "update-ref", ref, earlier)
+  const now = new Date(Math.floor(Date.now() / 1000) * 1000)
+  fs.utimesSync(join(root, mine), now, now)
+  fs.utimesSync(join(root, ".git/index"), now, now)
+  const retry = await pushCli(root, env, { recover })
+  assert.equal(draftRef(retry), ref)
+  assert.ok(retry.output.includes(`${JSON.stringify(mine)} (staged and unstaged; unverified file time ${now.toISOString()}; Desk first saved this exact edit at 2020-02-03T04:05:06.000Z)`), retry.output)
+  // Someone else's edit starts a new backup, but this edit is no newer for it.
+  write(root, shared, "Another author")
+  const both = await pushCli(root, env, { recover })
+  assert.notEqual(draftRef(both), ref)
+  const saved = [...both.output.matchAll(/"([^"]+)" \([^)]*first saved this exact edit at (\S+Z)\)/gu)].map(([, file, at]) => [file, at.startsWith("2020-")])
+  assert.deepEqual(Object.fromEntries(saved), { [mine]: true, [shared]: false })
+  write(root, mine, "Working again")
+  const changed = await pushCli(root, env, { recover })
+  draftRef(changed)
+  assert.doesNotMatch(changed.output, /at 2020-/u)
+})
+
+test("Desk gives no first-saved time it cannot establish, and still names the verified backup (#3826)", async () => {
+  const { root } = await mixedSquash()
+  git(root, "config", "core.autocrlf", "false")
+  save(root, mine, "Same bytes\r\n")
+  const head = git(root, "rev-parse", "HEAD")
+  write(root, ".git/info/attributes", `${mine} text eol=crlf\n`)
+  write(root, mine, "Same bytes\r\n")
+  write(root, shared, "Working")
+  const preserve = () => preserveCrewDrafts({ top: root, head, git: runner(spawnSync, root), current: () => true,
+    status: git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no") })
+  const times = ({ detail }) => Object.fromEntries([...detail.matchAll(/"([^"]+)" \([^)]*; Desk ([^)]+)\)/gu)].map(([, file, text]) => [file, text.replace(/ at .*/u, "")]))
+  const unknown = "cannot tell when it first saved this edit"
+  const first = preserve()
+  assert.deepEqual(times(first), { [shared]: "first saved this exact edit", [mine]: unknown })
+  write(root, `.git/refs/desk/crew-recovery/drafts-${"0".repeat(64)}`, `${"1".repeat(40)}\n`)
+  const damaged = preserve()
+  assert.equal(damaged.drafts?.ref, first.drafts.ref, damaged.detail)
+  assert.deepEqual(times(damaged), { [shared]: unknown, [mine]: unknown })
+})
+
 test("a staged-only status cannot hide working bytes normalized by a clean filter (#3826)", async () => {
   const { root, env, recover, head } = await mixedSquash()
   write(root, ".git/info/attributes", `${mine} text eol=lf\n`)
@@ -98,12 +182,37 @@ test("retries reuse only a verified copy of the same Crew draft layers (#3826)",
 
 test("a staged deletion never adopts the untracked replacement as a Crew draft (#3826)", async () => {
   const { root, env, recover, head } = await mixedSquash()
-  git(root, "update-index", "--force-remove", "--", mine)
+  git(root, "rm", "-q", "--", mine)
   write(root, mine, "Private replacement")
-  const ref = draftRef(await pushCli(root, env, { recover }))
+  const result = await pushCli(root, env, { recover })
+  const ref = draftRef(result)
+  assert.match(result.output, /untracked replacement.*not included.*checkout/iu)
   for (const revision of [ref, `${ref}~1`]) assert.equal(git(root, "ls-tree", revision, "--", mine), "")
   assert.equal(git(root, "rev-parse", "HEAD"), head)
   assert.equal(readFileSync(join(root, mine), "utf8"), "Private replacement")
+})
+
+test("files marked with git add -N are copied as working drafts, even over a staged deletion (#4025)", async () => {
+  const notes = "_shared/notes.md"
+  const { root, env, recover, head } = await mixedSquash([notes])
+  git(root, "rm", "-q", "--", mine, notes)
+  write(root, mine, "Written again")
+  write(root, notes, "Marked, then gone")
+  write(root, "new.md", "Never committed")
+  git(root, "add", "-N", "--", mine, notes, "new.md")
+  fs.unlinkSync(join(root, notes))
+  const before = git(root, "status", "--porcelain", "--no-renames", "-uno")
+  assert.equal(before, `DD ${notes}\nDA ${mine}\n A new.md`)
+  const result = await pushCli(root, env, { recover })
+  const ref = draftRef(result)
+  for (const file of [mine, notes, "new.md"]) assert.ok(result.output.includes(file), result.output)
+  assert.doesNotMatch(result.output, /not included in the backup/u)
+  assert.equal(git(root, "ls-tree", `${ref}~1`, "--", mine, notes, "new.md"), "")
+  assert.equal(git(root, "ls-tree", ref, "--", notes), "")
+  assert.equal(git(root, "show", `${ref}:${mine}`), "Written again")
+  assert.equal(git(root, "show", `${ref}:new.md`), "Never committed")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "status", "--porcelain", "--no-renames", "-uno"), before)
 })
 
 test("Crew draft readback preserves links, executable mode and missing working paths in a SHA-256 repository (#3826)", async t => {
@@ -137,9 +246,11 @@ test("Crew draft readback preserves links, executable mode and missing working p
 test("invalid Crew reports and paths through non-directories never qualify for backup (#3826)", async () => {
   const { root, head } = await mixedSquash()
   const run = runner(spawnSync, root)
-  for (const status of [` M ${mine}`, " M ../outside\0", ` M ${mine}/child\0`, " M desks/red\0"]) {
+  for (const [status, named] of [[` M ${mine}`, "the Git index or status report"], [" M ../outside\0", '"../outside" (Git status " M"'],
+    [`UU ${mine}\0`, `${JSON.stringify(mine)} (Git status "UU"`], [` M ${mine}/child\0`, "child"], [" M desks/red\0", "desks/red"]]) {
     const held = preserveCrewDrafts({ top: root, head, git: run, status, current: () => true })
     assert.match(held.detail, /could not verify the tracked edits/u)
+    assert.ok(held.detail.includes(named), held.detail)
     assert.equal(held.drafts, undefined)
   }
   assert.equal(git(root, "for-each-ref", "refs/desk/crew-recovery"), "")

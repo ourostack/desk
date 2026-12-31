@@ -14,6 +14,7 @@
 import { scan } from "../tools/task-body.js"
 import { isDerivable } from "./step-delivery.js"
 import { findPullRequests } from "../tools/delivery-gate.js"
+import { extractMarkdownLinks } from "../util/markdown-links.cjs"
 
 const STEP_STATES = ["pending", "in progress", "blocked", "in review", "merged", "delivered", "dropped"]
 const DERIVED_STATES = ["in review", "merged", "delivered"]
@@ -181,6 +182,52 @@ export function readyOf(rows) {
   return rows.filter((row) => row.state === "pending" && row.depends_on.every((id) => SETTLED.includes(known.get(id).state))).map((row) => row.id)
 }
 
+// Evidence may change during refresh. Only apply a delivery check to the exact reference it checked.
+export function stepAdvice(rows, { deliveredCards, blocks }) {
+  const known = byId(rows)
+  const unconfirmed = (row) => {
+    if (row.state === "delivered" && blocks.get(row.id) === row.evidence) return true
+    return row.state !== "dropped" && TASK_REF.test(row.evidence) &&
+      (row.state !== "delivered" || deliveredCards.get(row.id) !== row.evidence)
+  }
+  const ready = new Set(readyOf(rows))
+  const waiting = []
+  for (const row of rows) {
+    if (row.state !== "pending") continue
+    if (unconfirmed(row) || row.depends_on.some((id) => unconfirmed(known.get(id)))) {
+      ready.delete(row.id)
+      continue
+    }
+    if (ready.has(row.id)) continue
+    const open = row.depends_on.filter((id) => !SETTLED.includes(known.get(id).state))
+    if (open.every((id) => known.get(id).state === "merged")) {
+      waiting.push({ step: row.id, merged: open })
+    }
+  }
+  return { ready, waiting }
+}
+
+/** Match step names in prose and link labels, not destinations or titles. */
+export function nextStepGaps(advice, nextStep) {
+  if (advice.ready.size === 0 && advice.waiting.length === 0) return null
+  const text = nextStep ?? ""
+  let prose = ""
+  let from = 0
+  for (const { start, uses } of extractMarkdownLinks(text).links) {
+    prose += text.slice(from, start)
+    from = uses[0].end
+  }
+  prose += text.slice(from)
+  const named = new Set(prose.toLowerCase().replace(/\bhttps?:\/\/[^\s<>`]+/gu, " ").match(/[a-z0-9-]+/gu))
+  const ready = [...advice.ready].filter((id) => !named.has(id))
+  const waiting = advice.waiting.filter(({ step }) => !named.has(step))
+  if (ready.length === 0 && waiting.length === 0) return null
+  return {
+    ...(ready.length > 0 && { ready }),
+    ...(waiting.length > 0 && { waiting_for_delivery: waiting }),
+  }
+}
+
 /** A compact summary for boot and desk_status: the steps that count (not dropped), how many are delivered, what is ready, how many are moving (in progress, in review or merged), what is blocked and why. */
 export function summarizeSteps(rows) {
   const counted = rows.filter((row) => row.state !== "dropped")
@@ -259,9 +306,18 @@ function withNewTable({ lines, fenced }, rows) {
   return [...before, ...(before.length > 0 ? [""] : []), ...newTable(rows), ...(after.length > 0 ? ["", ...after] : [""])]
 }
 
+// A step's repo as the card spells it: `owner/name` and `name` are the same repo unless Desk knows the card's under another owner. A repo that fits none of the card's, or more than one, stays as given.
+function cardRepoName(repo, repos, prVerdict) {
+  if (repo === null || repos.includes(repo)) return repo
+  const wanted = repo.toLowerCase()
+  const same = /^[^/]+\/[^/]+$/u.test(repo) ? (name) => prVerdict(name, repo) === "match" : (name) => name.toLowerCase().split("/").at(-1) === wanted
+  const fits = [...new Set(repos.filter(same))]
+  return fits.length === 1 ? fits[0] : repo
+}
+
 /**
  * The body with one step row added or changed, and what it said: `{ body, row, blocked, ready, notes, reopened }`, where `notes` say what would make the row more use to its readers, `reopened` is the note for a settled step this call moved (or null), and `blocked` lists the
- * dependents a drop blocked and `ready` the steps this change made ready. `repos` is the card's repo names; `prVerdict(repo, prRepo)` says "match", "mismatch" or "unknown" for a PR's `owner/name` against a repo of the card. Refuses, naming the row
+ * dependents a drop blocked and `ready` the steps this change made ready. `repos` is the card's repo names; `prVerdict(repo, prRepo)` says "match", "other_owner", "mismatch" or "unknown" for a PR's `owner/name` against a repo of the card. Refuses, naming the row
  * and changing nothing, only for a step Desk cannot place in a table it can read back, or one that isn't in the state the caller said it `expect`s.
  */
 export function applyStep(body, input, tool, repos, prVerdict) {
@@ -324,6 +380,7 @@ export function applyStep(body, input, tool, repos, prVerdict) {
   const depends = input.depends_on === undefined ? existing?.depends_on ?? [] : names(input.depends_on, "depends_on")
   let repo = existing?.repo ?? null
   if (input.repo !== undefined) repo = NONE.test(String(input.repo).trim()) ? null : String(input.repo).trim()
+  repo = cardRepoName(repo, repos, prVerdict)
   if (repo !== null && repo !== existing?.repo && !repos.includes(repo)) notes.push(`Add ${JSON.stringify(repo)} to the card's \`frontmatter.repos\` if this work happens there: ${named} names it, and the card lists ${repos.join(", ") || "no repos"}.`)
   // A PR outside the step's repo is usually a copied link (the match `done-evidence.js` makes for done evidence: the repo's recorded name or its clone's remotes). A repo with no GitHub identity Desk can match says nothing.
   if (repo !== null && (given !== "" || repo !== existing?.repo) && !waits) {

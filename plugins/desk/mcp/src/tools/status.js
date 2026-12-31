@@ -8,9 +8,13 @@ import { factoryStatusAsync } from "./factory-context.js"
 import { pullStillFailing } from "../runtime/health.js"
 import { readUpstreamRefs } from "../runtime/fast-refs.js"
 import { crewCountSource } from "../runtime/unmerged-saves.js"
-import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, staleCheckoutWarning, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
+import { aheadBehindCountsAsync, blockDeliveredAsync, hasRemoteConfiguredAsync, overdueSaveAsync, readFetchOkAt, readSyncStatus, replayRetryState, retrySaves, staleCheckoutWarning, stillHeldBackAsync, waitForStatusGitReads, warmStatusGitReads, WORKTREE_SYNC } from "../runtime/sync-worker.js"
+import { replayDiagnostic, scrubPublicGitText } from "../runtime/argv-safe-reason.js"
 import { blockingEntriesFor } from "../runtime/admission-isolation.js"
+import { alsoHeldBackWords, heldBackFiles, recentOldCopies } from "../runtime/checkout-words.js"
+import { hookRefusedFix } from "../runtime/pr-publication.js"
 import { rootStatus } from "../runtime/status-root.js"
+import { savesStillWaiting } from "../runtime/waiting-saves.js"
 
 
 // desk_status's inputs are read elsewhere: `detail` where the answer is shaped for the caller (runtime/desk-session.js, which
@@ -44,9 +48,14 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     ? { last_pull: recorded.last_pull }
     : {}
   const sloBreaches = recorded?.publication_slo_breaches > 0 ? { publication_slo_breaches: recorded.publication_slo_breaches } : {}
-  const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded })
-  const stale = checkoutWarning ? { checkout: recorded.checkout, checkout_warning: checkoutWarning } : {}
-  const overdue = await overdueSaveAsync({ root: deskRoot, env, signal })
+  const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
+  // Only the files still in the way get named.
+  const stuckOn = await stillHeldBackAsync({ root: deskRoot, checkout: recorded?.checkout, signal })
+  const checkoutWarning = staleCheckoutWarning({ root: deskRoot, env, recorded: { ...recorded, checkout: stuckOn }, counts })
+  const stale = checkoutWarning ? { checkout: stuckOn, checkout_warning: checkoutWarning } : {}
+  const oldCopies = recentOldCopies(recorded?.old_copies)
+  const settled = oldCopies.length ? { old_copies: oldCopies } : {}
+  const overdue = await overdueSaveAsync({ root: deskRoot, env, signal, blocked: recorded?.blocked ? recorded.reason : null })
   const oldest = overdue ? { oldest_unpublished: overdue } : {}
   const delivery = recorded?.crew_delivery
   const countMatches = source => {
@@ -66,30 +75,43 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
       ...(blocking.length > 0 ? { blocking } : {}),
       ...(recorded.partial_delivery === true ? { partial_delivery: true } : {}),
       unpushed: !delivery || countMatches(recorded.blocked_count_source) ? recorded.unpushed ?? null : null,
+      ...(recorded.reason === "replay_failed" ? {
+        ...(recorded.replay_safe_error === recorded.error && typeof recorded.error === "string" && recorded.error.trim() !== ""
+          ? { error: scrubPublicGitText(recorded.error) }
+          : replayDiagnostic(recorded.error) ? { error: replayDiagnostic(recorded.error) } : {}),
+        retry_state: replayRetryState({ root: deskRoot, env, failedAt: recorded.at }),
+      } : {}),
       ...(recorded.reason === "publication_blocked" || recorded.reason === "admission_blocked"
         ? { error: recorded.error ?? null, ...(recorded.reason === "publication_blocked" ? { publication: recorded.publication ?? null } : {}) }
         : ["pending_unreadable", "publication_unverified"].includes(recorded.reason) && typeof recorded.error === "string" && recorded.error.trim() !== ""
           ? { error: recorded.error }
+          : recorded.reason === "hook_refused" ? { fix: hookRefusedFix(deskRoot) }
           : {}),
       ...sloBreaches,
+      ...settled,
+      // Named from the first sync, not after the hour a stale checkout waits: settling only the block would leave it stuck.
+      ...(alsoHeldBackWords(stuckOn) ? { checkout: stuckOn } : {}),
       ...stale,
+      ...(checkoutWarning || alsoHeldBackWords(stuckOn) ? { ahead: null, behind: null, ...counts } : {}),
       ...lastPull,
       ...oldest,
     }
   }
-  const counts = await aheadBehindCountsAsync({ root: deskRoot, signal })
   // A merge receipt can arrive before the worker knows which saves it skipped.
   const verified = delivery && recorded.checkout?.state === "behind" && recorded.unpushed === 0 && countMatches(recorded.checkout.counted)
+  const heldBack = !delivery && counts?.behind > 0 && heldBackFiles(stuckOn) ? stuckOn : null
   return {
     blocked: false,
     ...(verified ? { checkout: { state: "behind", reason: recorded.checkout.reason }, unpushed: recorded.unpushed }
-      : delivery ? { unpushed: null } : {}),
+      : delivery ? { unpushed: null }
+      : heldBack ? { checkout: heldBack } : {}),
     ahead: counts?.ahead ?? 0,
     behind: counts?.behind ?? 0,
     last_push_at: recorded?.last_push_at ?? null,
     ...(recorded?.publication ? { publication: recorded.publication } : {}),
     ...sloBreaches,
-    ...(counts?.behind === 0 && recorded?.checkout?.reason !== "index_unverified" ? {} : stale),
+    ...settled,
+    ...stale,
     ...lastPull,
     ...oldest,
   }
@@ -130,8 +152,11 @@ export async function waitForStatusInspection(signal, { callSettleMs = STATUS_CA
 }
 
 export function desk_status(request) {
-  const call = statusCall(request)
-  const { signal } = request
+  return trackStatusCall(request.signal, statusCall(request))
+}
+
+/** The same retirement barrier covers the independent log check's file reads. */
+export function trackStatusCall(signal, call) {
   if (signal !== undefined) {
     const calls = statusCalls.get(signal) ?? new Set()
     statusCalls.set(signal, calls)
@@ -153,6 +178,8 @@ async function statusCall({ deskRoot, person, statusContext = {}, signal, env = 
   const search = await (stage ? stage("search_status", () => searchStatus(statusContext.search)) : searchStatus(statusContext.search))
   const factoryOptions = { env, deskRoot: root.valid ? root.path : null, signal }
   const backlogPrefix = root.valid ? deskRelativePath(root.path, personPrefix(root.path, person)) : ""
+  const waitingSaves = root.valid && !statusContext.root?.worktree ? savesStillWaiting({ root: root.path, env }) : []
+  if (waitingSaves.length > 0) (statusContext.retrySaves ?? retrySaves)({ root: root.path, env })
   const readSync = () => syncStatus({ deskRoot: root.path, env, signal, worktree: statusContext.root?.worktree })
 
   return {
@@ -167,6 +194,7 @@ async function statusCall({ deskRoot, person, statusContext = {}, signal, env = 
     friction_backlog: root.valid ? await (stage ? stage("friction_backlog", () => frictionBacklogSummary({ deskRoot: root.path, personPrefix: backlogPrefix, signal })) : frictionBacklogSummary({ deskRoot: root.path, personPrefix: backlogPrefix, signal })) : null,
     factory: await (stage ? stage("factory_status", () => factoryStatusAsync(factoryOptions)) : factoryStatusAsync(factoryOptions)),
     sync: root.valid ? await (stage ? stage("sync_status", readSync) : readSync()) : null,
+    ...(waitingSaves.length > 0 ? { waiting_saves: waitingSaves } : {}),
     summary: summaryFor({ root, activation, search }),
   }
 }

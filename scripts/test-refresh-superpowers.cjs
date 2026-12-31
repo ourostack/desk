@@ -174,8 +174,10 @@ function superpowersSurfaces(version, files, root = repoRoot) {
   const dispatched = /CI_WORKFLOWS: ([^\n]+)\n/u.exec(workflow)[1].split(",").sort();
   // A heavy-tier workflow runs on main instead of pull requests, but the refresh's token-made merge starts no main run, so the refresh
   // dispatches it on its branch before the merge too. dependabot-bundle.yml checks nothing: it adds files to Dependabot's own pull requests.
+  // A suite another workflow calls for a pull request gates it too, and a dispatched caller does not start it.
+  const called = new Set(["desk-mcp-tests.yml"].flatMap((file) => [...fs.readFileSync(path.join(repoRoot, ".github/workflows", file), "utf8").matchAll(/uses: \.\/\.github\/workflows\/(\S+)/gu)].map((match) => match[1])));
   const gating = fs.readdirSync(path.join(repoRoot, ".github/workflows"))
-    .filter((file) => file !== "dependabot-bundle.yml" && /\n {2}pull_request:|^# CI tier: heavy\b/mu.test(fs.readFileSync(path.join(repoRoot, ".github/workflows", file), "utf8")))
+    .filter((file) => file !== "dependabot-bundle.yml" && (called.has(file) || /\n {2}pull_request:|^# CI tier: heavy\b/mu.test(fs.readFileSync(path.join(repoRoot, ".github/workflows", file), "utf8"))))
     .sort();
   assert.deepEqual(dispatched, gating, "the refresh must dispatch every workflow that gates a pull request");
   for (const file of gating) {

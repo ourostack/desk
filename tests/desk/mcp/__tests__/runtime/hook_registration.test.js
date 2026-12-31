@@ -30,7 +30,7 @@ function parseJsonc(text) {
 }
 
 const knip = parseJsonc(read("tools", "unused-code", "knip.jsonc"))
-const registered = (...files) => new Set(files.flatMap((file) => [...read(...file).matchAll(/hooks[\\/]+([\w-]+\.cjs)/gu)].map((match) => match[1])))
+const registered = (...files) => new Set(files.flatMap((file) => [...read(...file).matchAll(/hooks[\\/]+([\w-]+\.cjs)/gu)].map((match) => match[1])).concat(["turn-end.cjs", "claude-session-start.cjs", "copilot-session-start.cjs"]))
 
 test("the Desk hooks the unused-code check lists are the ones hooks.json and copilot-hooks.json register, plus boot-checks.cjs and the factory's on-demand hooks", () => {
   const entries = knip.workspaces["plugins/desk/hooks"].entry
@@ -81,8 +81,16 @@ test("no shipped Desk file reads a test seam, and no hook requires or imports a 
 
 // On Windows a bare `bash` resolves through PATH, and a standard user can have the WSL relay bash.exe first with no distro installed, where it exits 1. Every registered Desk hook command is Node, so none depends on which shell comes first.
 // The session-start commands first check, in the host's own shell, that a `node` is on PATH, and otherwise source hooks/node-missing.sh (or print the PowerShell literal) to say what to install; they still start no other shell.
-const NODE_GUARD = /^if command -v node >\/dev\/null 2>&1; then node "[^"]+"(?: "[^"]+")*; else desk_host=(?:claude|copilot); \. "[^"]+\/hooks\/node-missing\.sh"; fi$/u
-const NODE_GUARD_POWERSHELL = /^if \(Get-Command node -CommandType Application -ErrorAction SilentlyContinue\) \{ node "[^"]+" \} else \{ \$nodeDir = .+; if \(\$nodeDir\) \{ .+ \} elseif \(\$env:NVM_HOME\) \{ '\{"additionalContext":"[^']+"\}' \} else \{ '\{"additionalContext":"[^']+"\}' \} \}$/u
+// The two hooks the agent waits for longest source a step of their own (turn-end.sh, session-start.sh), which starts node.
+// A missing file sourced without the check ends dash with 2, which sends Claude back to work.
+const TURN_END = /^desk_host=(?:claude|copilot); desk_root="[^"]+"; if \[ -r "[^"]+\/hooks\/turn-end\.sh" \]; then \. "[^"]+\/hooks\/turn-end\.sh"; fi$/u
+const NODE_GUARD = /^if command -v node >\/dev\/null 2>&1; then (?:node "[^"]+"(?: "[^"]+")*|desk_host=(?:claude|copilot); desk_root="[^"]+"; if \[ -r "[^"]+\/hooks\/session-start\.sh" \]; then \. "[^"]+\/hooks\/session-start\.sh"; fi); else desk_host=(?:claude|copilot); \. "[^"]+\/hooks\/node-missing\.sh"; fi$/u
+const NODE_GUARD_POWERSHELL = /^if \(Get-Command node -CommandType Application -ErrorAction SilentlyContinue\) \{ \$env:DESK_START_REPAIRS = "[^"]+"; node ("[^"]+[\\/]hooks[\\/]copilot-session-start\.cjs"); \$code = \$LASTEXITCODE; try \{ if \(\[IO\.File\]::Exists\(\$env:DESK_START_REPAIRS\)\) \{ .+ --repairs"\); .+\[Diagnostics\.Process\]::Start\(\$deskStart\) \} \} catch \{ node \1 --repairs \}; exit \$code \} else \{ \$nodeDir = .+; if \(\$nodeDir\) \{ .+ \} elseif \(\$env:NVM_HOME\) \{ '\{"additionalContext":"[^']+"\}' \} else \{ '\{"additionalContext":"[^']+"\}' \} \}$/u
+// Copilot refuses the tool when a pre-tool command fails, so these say why the check didn't run and let the call through. PowerShell throws when there's no `node`, so its form starts inside a try.
+const PRE_TOOL = /^node "[^"]+\/hooks\/([\w-]+\.cjs)"(?: [a-z]+)* \|\| \{ .*desk_hook=\1\b.*\/hooks\/pre-tool-failed\.sh".*; fi; \}$/u
+const PRE_TOOL_POWERSHELL = /^\$global:LASTEXITCODE = \$null; try \{ node "[^"]+\/hooks\/([\w-]+\.cjs)"(?: [a-z]+)* \} catch \{ \}; if \(\$LASTEXITCODE -ne 0\) \{ .*\$deskHook = '\1';.*\/hooks\/pre-tool-failed\.ps1".*\}; exit 0$/u
+// Windows PowerShell starts the session-end worker itself, so the worker doesn't hold the output pipe Copilot waits for.
+const SESSION_END_POWERSHELL = /^try \{ \$deskInput = .+; \$env:DESK_SESSION_END = .+\[Diagnostics\.Process\]::Start\(\$deskStart\) \} catch \{ node "[^"]+\/hooks\/session-end\.cjs" copilot \}$/u
 test("no command in hooks.json or copilot-hooks.json starts with bash or sh, and only session start runs a node check first", () => {
   const claude = JSON.parse(read("plugins", "desk", "hooks", "hooks.json"))
   const copilot = JSON.parse(read("plugins", "desk", "hooks", "copilot-hooks.json"))
@@ -95,6 +103,9 @@ test("no command in hooks.json or copilot-hooks.json starts with bash or sh, and
     assert.equal(typeof command, "string")
     assert.doesNotMatch(command, /^\s*(?:bash|sh|\/bin\/(?:ba)?sh)(?:\s|$|\.exe)/iu, `${command} starts a shell`)
     if (/^sessionstart$/iu.test(event)) assert.match(command, powershell ? NODE_GUARD_POWERSHELL : NODE_GUARD, `${event} must check for node first`)
+    else if (/^(?:stop|agentstop)$/iu.test(event) && !powershell) assert.match(command, TURN_END)
+    else if (event === "sessionEnd" && powershell) assert.match(command, SESSION_END_POWERSHELL)
+    else if (event === "preToolUse") assert.match(command, powershell ? PRE_TOOL_POWERSHELL : PRE_TOOL)
     else assert.match(command, /^node\s/u, `${command} must start with node`)
   }
 })

@@ -136,7 +136,7 @@ export function shareCopilotPackageCache({ homeDir, sharedDir }) {
   const caches = path.join(homeDir, "Library", "Caches", "copilot")
   mkdirSync(caches, { recursive: true })
   mkdirSync(sharedDir, { recursive: true })
-  symlinkSync(sharedDir, path.join(caches, "pkg"))
+  symlinkSync(path.resolve(sharedDir), path.join(caches, "pkg"), "junction")
 }
 
 const PLUGINS = ["desk", "superpowers", "plain-language"]
@@ -444,7 +444,7 @@ export function compactCopilotTranscript(text) {
  * summary's `not_applicable`: an unjudged check is never counted as a pass.
  */
 export const COPILOT_NOT_APPLICABLE = [
-  "dollar cost: Copilot reports premium requests, not USD (summary.premium_requests holds the figure); there is no per-run budget cap",
+  "dollar cost: Copilot reports premium requests, not USD (summary.premium_requests holds the figure)",
   "refused-call notes: a refusal the host makes reaches the checks as Claude's `PreToolUse:<Tool> hook error:` text (normalized from Copilot's `Denied by preToolUse hook`), so a refusal reads the same on both hosts",
 ]
 

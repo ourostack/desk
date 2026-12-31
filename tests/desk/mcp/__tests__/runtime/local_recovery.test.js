@@ -10,6 +10,7 @@ import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { runAdmissionJob } from "../../../../../plugins/desk/mcp/src/runtime/admission-worker.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { standingAuthorityLine } from "../../../../../plugins/desk/mcp/src/runtime/standing-authority.js"
+import { sessionClosed } from "./_session_closed.js"
 import { statusObservedSince } from "./_status_observation.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -75,7 +76,7 @@ async function launch(options) {
       while (handle.admission.running && Date.now() < settleBy) await handle.admission.idle({ waitMs: settleBy - Date.now() })
       assert.equal(handle.admission.running, false, "fixture admission must settle before the session closes")
       toServer.end()
-      await handle.closed
+      await sessionClosed(handle)
     },
   }
 }
@@ -279,7 +280,7 @@ test("state-branch options cannot override undeclared branch policy", async () =
 
 // A fake server that answers every request, after `statusDelayMs` for desk_status, and answers task_update after `updateDelayMs`
 // (never, when it is null). It records each task_update it receives and applies an effect before answering.
-function fakeServer(root, { statusDelayMs = 0, updateDelayMs = null, onDispatch, onStatus, result = { status: "nothing_to_commit" } }) {
+function fakeServer(root, { statusDelayMs = 0, updateDelayMs = null, onDispatch, onStatus, tool = "task_update", result = { status: "nothing_to_commit" } }) {
   return async () => {
     const toServer = new PassThrough()
     const fromServer = new PassThrough()
@@ -287,7 +288,7 @@ function fakeServer(root, { statusDelayMs = 0, updateDelayMs = null, onDispatch,
     toServer.on("data", (chunk) => {
       const request = JSON.parse(chunk.toString())
       if (!request.id) return
-      if (request.method === "tools/list") return reply(request.id, { tools: [{ name: "task_update" }] }, 0)
+      if (request.method === "tools/list") return reply(request.id, { tools: [{ name: tool }] }, 0)
       if (request.params?.name === "desk_status") {
         onStatus?.()
         return reply(request.id, { content: [{ type: "text", text: JSON.stringify({
@@ -295,7 +296,7 @@ function fakeServer(root, { statusDelayMs = 0, updateDelayMs = null, onDispatch,
         sync: "no remote configured",
         }) }] }, statusDelayMs)
       }
-      if (request.params?.name === "task_update") {
+      if (request.params?.name === tool) {
         onDispatch()
         writeFileSync(path.join(root, "applied.txt"), "effect before answer")
         if (updateDelayMs !== null) reply(request.id, { content: [{ type: "text", text: JSON.stringify(result) }] }, updateDelayMs)
@@ -394,6 +395,61 @@ for (const [operation, value, expected] of [
     assert.doesNotMatch(JSON.stringify(result.report), /PRIVATE_CONTENT_SENTINEL/u)
   })
 }
+
+for (const file of [undefined, "notes.md"]) for (const [other, change, expected] of [
+  ["commits elsewhere", (root) => writeFileSync(path.join(root, "work/other.md"), "other\n"), "observed"],
+  ["merges unrelated work", (root) => {
+    git(root, "checkout", "-q", "-b", "side", "HEAD^")
+    writeFileSync(path.join(root, "side.md"), "side\n")
+    git(root, "add", "side.md")
+    git(root, "commit", "-m", "side")
+    git(root, "checkout", "-q", "main")
+    git(root, "merge", "--no-ff", "--no-edit", "side")
+    writeFileSync(path.join(root, "work/other.md"), "other\n")
+  }, "observed"],
+  ["replaces it", (root, to) => writeFileSync(path.join(root, to), "an unrelated card\n"), "unknown"],
+  ["moves it away", (root, to) => renameSync(path.join(root, to), path.join(root, "work/elsewhere.md")), "unknown"],
+  ["puts it back", (root, to, from) => { mkdirSync(path.dirname(path.join(root, from)), { recursive: true }); renameSync(path.join(root, to), path.join(root, from)) }, "unknown"],
+]) test(`an archived ${file ? "file" : "task"} reads ${expected} when another session then ${other}`, async () => {
+  const root = fixture()
+  writeFileSync(path.join(root, "work/one/notes.md"), "notes\n")
+  git(root, "add", ".")
+  git(root, "commit", "-m", "notes")
+  const from = file ? "work/one/notes.md" : "work/one/task.md"
+  const to = file ? "work/one/_archive/notes.md" : "work/_archive/one/task.md"
+  const launcher = async (options) => {
+    const session = await launch(options)
+    const seen = new PassThrough()
+    session.output.on("data", (chunk) => {
+      if (chunk.toString().includes('\\"archived\\"')) {
+        change(root, to, from)
+        git(root, "add", "-A", "work")
+        git(root, "commit", "-m", "Another session's work")
+      }
+      seen.write(chunk)
+    })
+    return { ...session, output: seen }
+  }
+  const { report } = await recover(root, { track: "work", slug: "one", ...(file ? { file } : { outcome: "cancelled" }) }, [], launcher, "task_archive")
+  assert.equal(report.result?.status, "archived", JSON.stringify(report))
+  assert.equal(git(root, "log", "-1", "--format=%s"), "Another session's work")
+  assert.equal(report.effects.commit, expected, JSON.stringify(report))
+})
+
+for (const file of [undefined, "notes.md"]) test(`archiving a ${file ? "file" : "card"} that Git never tracked reads observed`, async () => {
+  const root = fixture()
+  const seed = file ? "work/one/notes.md" : "work/one/seed.md"
+  writeFileSync(path.join(root, seed), "text\n")
+  if (!file) {
+    git(root, "rm", "-q", "--cached", "work/one/task.md")
+    git(root, "add", seed)
+    git(root, "commit", "-m", "card not committed yet")
+  }
+  const { report, exitCode } = await recover(root, { track: "work", slug: "one", ...(file ? { file } : { outcome: "cancelled" }) }, [], launch, "task_archive")
+  assert.equal(report.result?.status, "archived", JSON.stringify(report))
+  assert.equal(report.effects.commit, "observed", JSON.stringify(report))
+  assert.equal(exitCode, 0)
+})
 
 test("person authority denial preserves card and HEAD", async () => {
   const root = fixture()
@@ -722,8 +778,9 @@ function commitCard(root) {
   git(root, "add", "work/one/task.md")
   git(root, "commit", "-m", "card")
 }
-async function mixed(during, answer = MIXED, extra = []) {
+async function mixed(during, answer = MIXED, extra = [], before = () => {}) {
   const root = fixture()
+  before(root)
   const cardCommit = () => git(root, "log", "-1", "--format=%H", "--", "work/one/task.md")
   const seedCard = cardCommit()
   const stamped = answer === MIXED ? { ...answer } : answer // clone only the shared MIXED constant; keep a test's own object identity
@@ -739,7 +796,7 @@ async function mixed(during, answer = MIXED, extra = []) {
   })
   return { root, ...result }
 }
-const writeLog = (root) => writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n")
+const writeLog = (root) => writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n`)
 
 test("a retained push failure does not override this log's actual worker dispatch", async () => {
   const { report } = await mixed(writeLog, { status: "logged", path: "work/one/log.md", commit: "queued", desk_push_blocked: "push_not_started", committer: "background_worker" })
@@ -749,7 +806,7 @@ test("a retained push failure does not override this log's actual worker dispatc
 
 test("a committed log with a failed card reports the card failure, keeps the log, and is not resent", async () => {
   const commitLog = (root) => {
-    writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n\ncommitted by the fixture\n")
+    writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n\ncommitted by the fixture\n`)
     git(root, "add", "work/one/log.md")
     git(root, "commit", "-m", "log")
   }
@@ -769,7 +826,7 @@ test("a card-only worktree-check failure with a committed log is not a card comm
   // commits the log. HEAD moves because of the log alone; recovery must read that as incomplete card publication, never a card write.
   const logCommittedCardOnDisk = (root) => {
     writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: processing\n---\n\n# One\n\nnext step stays on disk\n") // edited, never committed
-    writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\n## entry\n\ncommitted by the fixture\n")
+    writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n\ncommitted by the fixture\n`)
     git(root, "add", "work/one/log.md")
     git(root, "commit", "-m", "log")
   }
@@ -856,6 +913,152 @@ test("a verified branch PR and the new committed log agree on successful worktre
   assert.equal(exitCode, 0)
 })
 
+// A clean filter that keeps blank lines and headings and drops the entry's text on its way into Git.
+function dropsEntryText(root) {
+  git(root, "config", "filter.striptext.clean", `node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write(d.split(String.fromCharCode(10)).filter(l=>!l||l[0]==='#').join(String.fromCharCode(10))))"`)
+  writeFileSync(path.join(root, ".gitattributes"), "work/one/log.md filter=striptext\n")
+}
+function swapsLetters(root) {
+  for (const way of ["clean", "smudge"]) git(root, "config", `filter.swap.${way}`, "tr a-zA-Z n-za-mN-ZA-M")
+  writeFileSync(path.join(root, ".gitattributes"), "work/one/log.md filter=swap\n")
+}
+function dropsNewWording(root) {
+  git(root, "config", "filter.dropnow.clean", `node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>process.stdout.write(d.split(String.fromCharCode(10)).filter(l=>!l.startsWith('- Now')).join(String.fromCharCode(10))))"`)
+  writeFileSync(path.join(root, ".gitattributes"), "work/one/log.md filter=dropnow\n")
+}
+const correction = { track: "work", slug: "one", correct: [{ wrong: "The API listens on 4410.", right: "It listens on 4700.", checked: "config" }] }
+for (const [name, value, text, answer] of [
+  ["a log entry", logOnly, logOnly.log, { status: "logged", path: "work/one/log.md" }],
+  ["a log entry beside a card change", { ...logOnly, status: "processing" }, logOnly.log, { status: "updated", log: { path: "work/one/log.md" } }],
+  ["a correction", correction, "- Was: The API listens on 4410.\n- Now: It listens on 4700. (checked: config)", { status: "updated", log: { path: "work/one/log.md" } }],
+]) for (const [when, prepare, expected] of [
+  ["reached HEAD", () => {}, "observed"],
+  ["was dropped by a clean filter", dropsEntryText, "unknown"],
+  ["was encrypted by a filter that a checkout reverses", swapsLetters, "observed"],
+  ...(name === "a correction" ? [["lost its new wording to a clean filter", dropsNewWording, "unknown"]] : []),
+  ["was already there before the call", (root, log) => { writeFileSync(path.join(root, "work/one/log.md"), log); git(root, "add", "."); git(root, "commit", "-m", "older") }, "unknown"],
+]) test(`${name} published from a worktree reads ${expected} when it ${when}`, async () => {
+  const root = fixture()
+  const log = `# Log\n\n## 2026-12-28 12:00\n\n${text}\n`
+  prepare(root, log)
+  const reply = { ...answer, desk_root: root, desk_pushed: true }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const { report, exitCode } = await runRecovery({
+    argv: args(root), env: env(), cwd: root, input: input(value),
+    launch: fakeServer(root, { onDispatch: () => {
+      writeFileSync(path.join(root, "work/one/log.md"), log)
+      commitCard(root)
+      git(root, "add", "-A", "work", ...(when.includes("filter") ? [".gitattributes"] : []))
+      git(root, "commit", "--allow-empty", "-m", "log")
+      const head = git(root, "rev-parse", "HEAD")
+      Object.assign(reply, { desk_commit: head, desk_pr: { url: "https://github.example/example/desk/pull/1", head } })
+    }, updateDelayMs: 0, result: reply }),
+  })
+  assert.equal(report.effects.log, expected, JSON.stringify(report))
+  assert.equal(exitCode, expected === "observed" ? 0 : 2)
+  if (expected === "unknown") {
+    assert.equal(report.code, "log_evidence_unknown")
+    assert.match(report.readback, /entry at work\/one\/log\.md .*Do not resend/u)
+  }
+})
+
+// `git` for the recovery's own reads: `failing` maps a shell pattern of its arguments to what happens instead.
+function gitThat(root, failing) {
+  if (Object.keys(failing).length === 0) return env()
+  const bin = path.join(root, ".git", "shim")
+  mkdirSync(bin)
+  const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
+  const cases = Object.entries(failing).map(([pattern, answer]) => `  ${pattern}) ${answer} ;;`).join("\n")
+  writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in\n${cases}\nesac\nexec "${real}" "$@"\n`, { mode: 0o755 })
+  return { ...env(), PATH: `${bin}${path.delimiter}${process.env.PATH}` }
+}
+const needsShell = { skip: process.platform === "win32" && "The stand-in git is a shell script" }
+
+for (const [name, options, result, failing] of [
+  ["an archive whose answer names no path", {}, {}, {}],
+  ["an archive whose answer names a live path", {}, { path: "work/one/task.md" }, {}],
+  ["an archive that no commit shows", {}, { path: "work/_archive/two/task.md" }, {}],
+  ["an archive when Git can't read the history", needsShell, { path: "work/_archive/one/task.md" }, { "*full-history*": "exit 1" }],
+  ["an archive when Git is cut off reading what a commit holds", needsShell, { path: "work/_archive/one/task.md" }, { "*--quiet*:./*": "kill -9 $$" }],
+]) test(`${name} reads unknown`, options, async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const { report, exitCode } = await runRecovery({
+    argv: args(root, "task_archive"), env: gitThat(root, failing), cwd: root, input: input({ track: "work", slug: "one", outcome: "cancelled" }),
+    launch: fakeServer(root, { tool: "task_archive", onDispatch: () => {
+      mkdirSync(path.join(root, "work/_archive"))
+      git(root, "mv", "work/one", "work/_archive/one")
+      git(root, "commit", "-m", "archive")
+    }, updateDelayMs: 0, result: { status: "archived", ...result } }),
+  })
+  assert.equal(report.effects.commit, "unknown", JSON.stringify(report))
+  assert.equal(report.code, "commit_not_observed")
+  assert.equal(exitCode, 2)
+})
+
+const corrected = "- Was: The API listens on 4410.\n- Now: It listens on 4700. (checked: config)"
+for (const [name, options, value, { text = logOnly.log, answer = { path: "work/one/log.md" }, failing = {}, expected = "unknown" }] of [
+  ["a correction sent as JSON text", {}, { ...correction, correct: JSON.stringify(correction.correct) }, { text: corrected, expected: "observed" }],
+  ["an entry beside a correction that isn't JSON", {}, { ...logOnly, correct: "not JSON" }, { expected: "observed" }],
+  ["an entry beside a correction with a part missing", {}, { ...logOnly, correct: [{ wrong: "Old." }] }, { expected: "observed" }],
+  ["an entry whose answer names no log", {}, logOnly, { answer: null }],
+  ["an entry when Git can't read the log's text", needsShell, logOnly, { failing: { "*cat-file*": "exit 1" } }],
+  ["an entry when Git is cut off finding the log", needsShell, logOnly, { failing: { "*--quiet*:./*": "kill -9 $$" } }],
+]) test(`${name}, published from a worktree, reads ${expected}`, options, async () => {
+  const root = fixture()
+  const reply = { status: "updated", desk_root: root, desk_pushed: true, ...(answer && { log: answer }) }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const { report, exitCode } = await runRecovery({
+    argv: args(root), env: gitThat(root, failing), cwd: root, input: input(value),
+    launch: fakeServer(root, { onDispatch: () => {
+      writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## 2026-12-28 12:00\n\n${text}\n`)
+      git(root, "add", "work")
+      git(root, "commit", "-m", "log")
+      const head = git(root, "rev-parse", "HEAD")
+      Object.assign(reply, { desk_commit: head, desk_pr: { url: "https://github.example/example/desk/pull/1", head } })
+    }, updateDelayMs: 0, result: reply }),
+  })
+  assert.equal(report.effects.log, expected, JSON.stringify(report))
+  assert.equal(exitCode, expected === "observed" ? 0 : 2)
+  if (expected === "unknown") assert.match(report.readback, answer === null ? /^The entry at the task's log\.md was/u : /^The entry at work\/one\/log\.md was/u)
+})
+
+for (const [read, failing] of [["finding the log", (before) => ({ [`*--quiet*${before}:./*`]: "kill -9 $$" })], ["reading its text", (before) => ({ [`*cat-file*${before}:./*`]: "exit 1" })]]) test(`an old entry isn't taken for the new one when only ${read} in the commit before the call fails`, needsShell, async () => {
+  const root = fixture()
+  writeFileSync(path.join(root, "work/one/log.md"), `# Log\n\n## 2026-12-28 12:00\n\n${logOnly.log}\n`)
+  git(root, "add", "work")
+  git(root, "commit", "-m", "older")
+  const before = git(root, "rev-parse", "HEAD")
+  const reply = { status: "logged", path: "work/one/log.md", desk_root: root, desk_pushed: true }
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const { report, exitCode } = await runRecovery({
+    argv: args(root), env: gitThat(root, failing(before)), cwd: root, input: input(logOnly),
+    launch: fakeServer(root, { onDispatch: () => {
+      git(root, "commit", "--allow-empty", "-m", "nothing of the entry")
+      const head = git(root, "rev-parse", "HEAD")
+      Object.assign(reply, { desk_commit: head, desk_pr: { url: "https://github.example/example/desk/pull/1", head } })
+    }, updateDelayMs: 0, result: reply }),
+  })
+  assert.equal(report.effects.log, "unknown", JSON.stringify(report))
+  assert.equal(exitCode, 2)
+})
+
+test("an archive that left its source behind isn't confirmed when only the read of the source is cut off", needsShell, async () => {
+  const root = fixture()
+  const { runRecovery } = await import("../../../../../plugins/desk/mcp/scripts/local-recovery.js")
+  const { report, exitCode } = await runRecovery({
+    argv: args(root, "task_archive"), env: gitThat(root, { "*--quiet*:./work/one": "kill -9 $$" }), cwd: root, input: input({ track: "work", slug: "one", outcome: "cancelled" }),
+    launch: fakeServer(root, { tool: "task_archive", onDispatch: () => {
+      mkdirSync(path.join(root, "work/_archive/one"), { recursive: true })
+      writeFileSync(path.join(root, "work/_archive/one/task.md"), "Copied, not moved.\n")
+      git(root, "add", "work")
+      git(root, "commit", "-m", "copy")
+    }, updateDelayMs: 0, result: { status: "archived", path: "work/_archive/one/task.md" } }),
+  })
+  assert.equal(report.effects.commit, "unknown", JSON.stringify(report))
+  assert.equal(exitCode, 2)
+})
+
 test("mixed update, log still pending after the card commit: card observed, log queued, exit 2", async () => {
   const { report, exitCode } = await mixed((root) => { commitCard(root); writeLog(root) })
   assert.equal(report.effects.commit, "observed")
@@ -918,7 +1121,7 @@ for (const flag of ["--assume-unchanged", "--skip-worktree"]) {
 // The log lives in a directory literally named "[ab]"; an unrelated dirty file matches that name as a glob.
 const globFixture = (root) => {
   mkdirSync(path.join(root, "work/[ab]"), { recursive: true })
-  writeFileSync(path.join(root, "work/[ab]/log.md"), "# Log\n\n## entry\n")
+  writeFileSync(path.join(root, "work/[ab]/log.md"), `# Log\n\n## entry\n\n${logOnly.log}\n`)
 }
 const globAnswer = { ...MIXED, log: { path: "work/[ab]/log.md", commit: "queued" } }
 const dirtyGlobMatch = (root) => {
@@ -1143,22 +1346,108 @@ test("deferred publication commits a clean log locally and schedules no push", a
   assert.match(git(root, "show", "HEAD:work/one/log.md"), /stale index/u)
 })
 
-test("a log that was already dirty still queues, so Desk never commits foreign bytes", async () => {
-  const root = fixture()
-  const headBefore = git(root, "rev-parse", "HEAD")
-  // Someone else's uncommitted draft at the log path, there before Desk's own entry.
-  writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\n## 2000-01-01 00:00\n\nnot Desk's bytes\n")
+test("a deferred log entry reads observed when the desk is a subfolder of its repository", async () => {
+  const top = fixture()
+  const root = path.join(top, "desk")
+  mkdirSync(path.join(root, "work", "one"), { recursive: true })
+  writeFileSync(path.join(root, "work", "one", "task.md"), "---\nname: One\nstatus: drafting\n---\n\n# One\n")
+  git(top, "add", ".")
+  git(top, "commit", "-m", "A desk in a subfolder")
   const result = await recover(root, logOnly, ["--publication", "deferred"])
-  assert.equal(result.report.queued.committer, "next_session_start")
-  assert.equal(result.report.result.desk_push, "deferred")
-  assert.equal(result.report.effects.log, "queued", JSON.stringify(result.report))
-  assert.equal(result.report.code, "commit_queued")
-  assert.match(result.report.readback, /no background commit is scheduled/u)
-  assert.match(result.report.result.desk_note, /no background commit/iu)
-  assert.doesNotMatch(result.report.result.desk_note, /within a few seconds|pushes once/u)
-  assert.equal(git(root, "rev-parse", "HEAD"), headBefore)
-  // The foreign draft is left where it was, never committed.
-  assert.notEqual(git(root, "status", "--porcelain", "--", "work/one/log.md"), "")
+  assert.equal(result.report.effects.log, "observed", JSON.stringify(result.report))
+  assert.equal(result.exitCode, 0)
+  assert.match(git(top, "show", "HEAD:desk/work/one/log.md"), /stale index/u)
+})
+
+for (const [suffix, extra] of [
+  ["", {}],
+  [" with a literal identity marker", { log: `<!-- desk-log-id: 11111111-1111-4111-8111-111111111111 -->\n\n${logOnly.log}` }],
+  [" with a long child session", { child_session: `child-${"x".repeat(122)}` }],
+]) {
+  test(`an entry added to a log that already held a draft is reported committed, and the draft stays out of the commit${suffix}`, async () => {
+    const root = fixture()
+    const headBefore = git(root, "rev-parse", "HEAD")
+    // Someone else's uncommitted draft at the log path, there before Desk's own entry.
+    writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\n## 2000-01-01 00:00\n\nnot Desk's bytes\n")
+    const result = await recover(root, { ...logOnly, ...extra }, ["--publication", "deferred"])
+    assert.equal(result.report.effects.log, "observed", JSON.stringify(result.report))
+    assert.equal(result.report.code, "tool_completed")
+    assert.equal(result.exitCode, 0)
+    assert.equal(result.report.queued, undefined)
+    assert.match(result.report.readback, /committed locally.*That file may also hold other text that is still uncommitted/u)
+    assert.notEqual(git(root, "rev-parse", "HEAD"), headBefore)
+    const committed = git(root, "show", "HEAD:work/one/log.md")
+    assert.match(committed, /stale index/u)
+    assert.doesNotMatch(committed, /not Desk's bytes/u)
+    assert.match(readFileSync(path.join(root, "work/one/log.md"), "utf8"), /not Desk's bytes[\s\S]*stale index/u)
+  })
+}
+
+for (const [name, value, draft] of [
+  ["a correction without a log", { correct: [{ wrong: " One\r\ntwo (a+b). ", right: "Three.\nFour.", checked: " the config " }] }],
+  ["a correction beside someone's draft", { correct: { wrong: "One", right: "Two", checked: "the config" } }, true],
+  ["a very long log with a dated heading, special characters and half an emoji", { log: `Read (a+b).\n\n## 2026-01-01 00:00\n\n${"word ".repeat(12000)}\ud83d`, correct: { wrong: "One", right: "Two", checked: "the config" } }],
+  ["a correction as JSON text, with a log and a child session", { log: "  Read the config.\r\nIt changed. ", child_session: "child-1", correct: '[{"wrong":"One","right":"Two","checked":"the config"}]' }],
+]) {
+  test(`${name} is reported observed when its log entry is committed`, async () => {
+    const root = fixture()
+    writeFileSync(path.join(root, "work/one/task.md"), "---\nname: One\nstatus: drafting\n---\n\nOne\ntwo (a+b).\n")
+    git(root, "commit", "-am", "card")
+    if (draft) writeFileSync(path.join(root, "work/one/log.md"), "# Log: work/one\n\n## 2000-01-01 00:00\n\nnot Desk's bytes\n")
+    const { report, exitCode } = await recover(root, { track: "work", slug: "one", ...value }, ["--publication", "deferred"])
+    assert.equal(report.effects.log, "observed", JSON.stringify(report))
+    assert.equal(report.effects.commit, "observed")
+    assert.equal(exitCode, 0)
+    assert.match(git(root, "show", "HEAD:work/one/log.md"), /Corrected the card\./u)
+  })
+}
+
+for (const [name, earlier, other = "another entry"] of [
+  ["another entry", ""],
+  ["the same words from an earlier entry", `\n## 2026-01-01 00:00\n\n${logOnly.log}\n`],
+  ["another entry that quotes the words", "", `The report says:\n\n${logOnly.log}`],
+  ["another entry that starts with the words", "", `${logOnly.log} That was wrong.`],
+]) {
+  test(`a committed-log claim is unknown when the new HEAD holds only ${name}`, async () => {
+    const answer = { status: "logged", path: "work/one/log.md", commit: "committed", committer: "this_session", desk_push: "deferred" }
+    const commitLog = (root, text) => {
+      writeFileSync(path.join(root, "work/one/log.md"), text)
+      git(root, "add", "work/one/log.md")
+      git(root, "commit", "-m", "log")
+    }
+    const { report, exitCode } = await mixed((root) => {
+      commitLog(root, `# Log\n${earlier}\n## 2026-01-01 00:00\n\n${other}\n`)
+      writeFileSync(path.join(root, "work/one/log.md"), `# Log\n${earlier}\n## 2026-01-01 00:00\n\n${other}\n\n## 2026-01-01 00:00\n\n${logOnly.log}\n`)
+    }, answer, ["--publication", "deferred"], (root) => commitLog(root, `# Log\n${earlier}`))
+    assert.equal(report.effects.log, "unknown", JSON.stringify(report))
+    assert.equal(exitCode, 2)
+  })
+}
+
+for (const [name, code, answer] of [
+  ["log-only update", "commit_not_observed", { status: "logged", path: "work/one/log.md", commit: "queued" }],
+  ["combined update", "log_evidence_unknown", { ...MIXED }],
+]) {
+  test(`a ${name}'s entry that another writer wiped is unknown, though the file matches the new HEAD`, async () => {
+    const { report, exitCode } = await mixed((root) => {
+      writeFileSync(path.join(root, "work/one/log.md"), "# Log\n\nan earlier entry\n")
+      git(root, "add", "work/one/log.md")
+      commitCard(root)
+    }, answer, ["--publication", "deferred"])
+    assert.equal(report.effects.log, "unknown", JSON.stringify(report))
+    assert.equal(report.code, code)
+    assert.equal(exitCode, 2)
+  })
+}
+
+test("a deferred entry Desk could not commit is left for a later session", async () => {
+  const answer = { status: "logged", path: "work/one/log.md", commit: "queued", committer: "next_session_start", desk_push: "deferred" }
+  const { report, exitCode } = await mixed(writeLog, answer, ["--publication", "deferred"])
+  assert.equal(report.queued.committer, "next_session_start")
+  assert.equal(report.effects.log, "queued", JSON.stringify(report))
+  assert.equal(report.code, "commit_queued")
+  assert.match(report.readback, /no background commit is scheduled/u)
+  assert.equal(exitCode, 2)
 })
 
 test("a detached HEAD refuses the whole deferred write at admission, so nothing is written or lost", async () => {

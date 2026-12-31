@@ -1,5 +1,5 @@
 // Moving a desk to its owner's own GitHub, and back. They make an empty private repository there and choose it for "Desk by Ouro", which can open only what they choose.
-import { count } from "./accounts.js";
+import { count, visited } from "./accounts.js";
 import { askGithub, chosen } from "./github.js";
 import { ACCOUNT, back, button, escapeHtml, form, go, show } from "./html.js";
 import { byPerson, toSignIn, whoIsHere } from "./signin.js";
@@ -88,6 +88,8 @@ export async function move(env, person, github) {
   const moved = await env.DESK.getByName(person.id).move(github).catch((error) => { console.error(error); return null; });
   if (moved?.stays) return show("Nothing moved", `<p>${stays(github ? "to another one" : "back to us", moved.read, moved.stays === "whole")}</p>${form(ACCOUNT, [], (moved.read ? "" : button("Choose it on GitHub", "github")) + back)}`, { status: 409 });
   await count(env, person.ours, moved ? (github ? "moved_to_github" : "moved_back") : "move_failed");
+  // A desk that was just moved is in use, so the five-minute job looks there.
+  if (moved) await visited(env, person).catch(console.error);
   if (moved) return go(`${ACCOUNT}?${github ? "moved" : "back"}${moved.read ? "" : "&behind"}`);
   return show("Nothing moved", `<p>Your desk is still where it was, with everything on it. ${moved === false ? "That repository isn't empty any more." : `Something went wrong on the way${github ? " to GitHub" : ""}.`}</p>${form(ACCOUNT, [], (github ? again : button("Try again", "ours")) + back)}`, { status: moved === false ? 409 : 503 });
 }

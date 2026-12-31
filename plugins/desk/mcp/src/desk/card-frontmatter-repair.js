@@ -9,6 +9,7 @@
 // Conflicting repeated keys, non-mapping headers, BOMs and Git merge conflicts
 // are left untouched and reported plainly.
 
+import { isUtf8 } from "node:buffer"
 import { spawnSync } from "node:child_process"
 import { readdirSync, readFileSync } from "node:fs"
 import * as path from "node:path"
@@ -176,12 +177,13 @@ export function findRepeatedKeyCards(deskRoot, { person = null, matter = loadGra
     const trackDir = path.join(scanRoot, track)
     for (const slug of listDirs(trackDir)) {
       const file = path.join(trackDir, slug, "task.md")
-      let rawText
+      let bytes
       try {
-        rawText = readFileSync(file, "utf8")
+        bytes = readFileSync(file)
       } catch {
         continue
       }
+      const rawText = bytes.toString("utf8")
       try {
         matter(rawText, {})
       } catch (error) {
@@ -191,7 +193,7 @@ export function findRepeatedKeyCards(deskRoot, { person = null, matter = loadGra
             relPath: path.relative(deskRoot, file).split(path.sep).join("/"),
             displayPath: redactedRelPath(deskRoot, file),
             handle: folderHandle("task", deskRoot, path.dirname(file)),
-            rawText,
+            rawText: isUtf8(bytes) ? rawText : null,
           })
         }
       }
@@ -227,6 +229,10 @@ export async function repairRepeatedKeyCards({
   const repaired = []
   const skipped = []
   for (const card of cards) {
+    if (card.rawText === null) {
+      skipped.push({ path: card.displayPath, handle: card.handle, reason: "The card is not valid UTF-8. Open it in its original encoding and save it as UTF-8 before repairing it." })
+      continue
+    }
     if (onGit && hasUnmergedPath(path.dirname(card.file), [path.basename(card.file)], spawnGit)) {
       skipped.push({ path: card.displayPath, handle: card.handle, reason: "file has an unresolved Git merge conflict" })
       continue

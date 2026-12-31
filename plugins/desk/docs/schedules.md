@@ -74,25 +74,43 @@ Only a recorded delivery returns `ok: true`, `changed: true` and the exact `id` 
 
 Check the delivery history and `schedule status`. **Do not resend the held alert or run its callback.** A hold is about one delivery, not the schedule. The first poll reserves a notice for `alertSession` or the keeper, naming the schedule and its last confirmed send. If there is no distinct owner, `schedule status` asks for one. A missing or uncertain receipt never triggers another notice.
 
-`when` continues on its normal interval. An unchanged report or a quiet check sends nothing. A new report gets its own due time, occurrence, queue prefix and `done` command. Use that exact command: neither its receipt nor the owner's spends the held alert. If the saved check time is missing or contradicts the report, the first poll starts a new check interval. An ungated schedule has no new finding to distinguish.
+`when` continues on its normal interval, or sooner after a check that [couldn't look](#gating-a-schedule-with-when), and `schedule status` gives that check's reason. An unchanged report or a quiet check sends nothing. A new report gets its own due time, occurrence, queue prefix and `done` command. Use that exact command: neither its receipt nor the owner's spends the held alert. If the saved check time is missing or contradicts the report, the first poll starts a new check interval. An ungated schedule has no new finding to distinguish.
 
 For an ordinary `when` check, print one finding per line and keep its text stable. While an alert is held, Desk sends only new nonempty lines together in one prompt. If A was held, then the gate prints A and B, only B goes out. B alone does not send again. `alertOnly` still exposes just one sanitized line. Switching modes does not turn an earlier notification into an instruction. Desk does not interpret lists or changing deadlines inside a line.
 
 If the old report is missing, the first check establishes a baseline. The follow-up record lives under ` held: <name>` (with a leading space) in the same state file. It keeps each finding's identity across restarts and quiet checks. Retirement moves that record to ` retired: <name>`. Late receipts still belong to their own findings. They cannot move the last confirmed send backwards or settle a later held alert, which gets its own owner notice.
 
-A refused receipt is not proof the send failed. For an uncertain **follow-up**, check the recipient's history. Only if you confirm it never arrived, run that follow-up's exact `done` command with `--error "not delivered"` to release just its findings for another check. Never use the original held alert's command.
+A refused receipt is not proof the send failed. For an uncertain **follow-up**, check the recipient's history. If Shepherd recorded a late landing, [authorize its receipt](#confirm-one-finding-that-landed-late). Only if you confirm it never arrived, run that follow-up's exact `done` command with `--error "not delivered"` to release just its findings for another check. Never use the original held alert's command.
 
 If the [launcher](issue-drains.md#a-runner-that-needs-no-checkout) discards a poll before printing it, Desk can recover the unsent findings and notices. It checks the owner again before sending. If the destination changed, the old message stays withdrawn and the next check can offer the finding to the new destination. A missing reply alone never permits another send.
 
+### Confirm one finding that landed late
+
+Use `schedule status` on the runner's home, even if the original alert was retired. Match the finding's occurrence to the original `remote` entry in `shepherd wakes status --json`. It must be `landed` with `no current offer authorizes this receipt`. Use its full `offerId`, not the finding's wake ID. Keep the output private.
+
+```sh
+node <state>/ouroboros-skills/desk/drains/run.mjs schedule confirm --occurrence <full-occurrence> --offer <original-offerId>
+```
+
+Use the original poll's `--config` and `--state` overrides. This requires a local Shepherd with check-only schedule receipts. Without that support, the command refuses and the finding stays held. A regular poll cannot confirm the finding.
+
+Desk uses the Shepherd that Housesitter installed, or else the `shepherd` command on `PATH` or in `~/.local/bin`, which is where `shepherd install --cli` puts it. To choose another, set `DESK_DRAINS_SHEPHERD` to the full path of its `bin/shepherd.mjs` or of its installed command. A refusal names the Shepherd Desk found and its version.
+
+If you lost the reply, run the same command again. A finding that offer already confirmed answers `"changed": false`. If the first run was cut off, the repeat can be refused even though the receipt was recorded: `schedule status` lists the finding only while it still needs confirming.
+
+Desk matches the saved finding, destination and callback when Shepherd checks the landing. Only Shepherd can check the original session without sending and run the pinned callback on a fresh match. Desk never queues a replacement or runs the callback itself.
+
+Check both status reports again. The finding should no longer need confirmation and the landing should leave Shepherd's open offers. If either side cannot verify the offer, leave it held. Do not replay the message or run `done` yourself.
+
 ### Give up one legacy run without delivery credit
 
-Use this only to abandon a waiting gated run whose landing Shepherd recorded but whose old 16-character wake key cannot prove a receipt. **The message landed. Do not resend it or run its callback.** The original release must be absent and Desk must explicitly record `receipt: "missing"`. Earlier records that omit `receipt` stay held. Polls and upgrades leave this decision to you.
+Use this only to abandon a waiting gated run whose landing Shepherd recorded but whose old 16-character wake key cannot prove a receipt. **The message landed. Do not resend it or run its callback.** The original release must be absent. Polls and upgrades leave this decision to you.
 
-1. Use the updated Desk and local Shepherd on the runner's home. Run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule status` and `shepherd wakes status --json`. Pass the original poll's `--config` and `--state` overrides to every Desk command. Find the original `remote` entry with `phase: "landed"` and its blocked copies. Check the name, session and due time. Treat the output as private.
-2. Run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule retire --occurrence <full-occurrence> --offer <original-offerId>` with those same overrides. Use the original UUID, never the wake key or a blocked copy's ID.
+1. Use the updated Desk and [local Shepherd](#confirm-one-finding-that-landed-late) on the runner's home. Run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule status` and `shepherd wakes status --json`. Pass the original poll's `--config` and `--state` overrides to every Desk command. Find the original `remote` entry with `phase: "landed"` and its blocked copies. Check the name, session and due time. Treat the output as private.
+2. For `receipt: "missing"`, run `node <state>/ouroboros-skills/desk/drains/run.mjs schedule retire --occurrence <full-occurrence> --offer <original-offerId>` with those same overrides. If `schedule status` says the record omits `receipt`, add `--omitted-receipt` to that command and any retry. This flag requires the field to be absent; it never substitutes a receipt. Use the original UUID, never the wake key or a blocked copy's ID.
 3. Check `schedule status` again for the next gate check. Retirement gives the old run no delivery credit. It schedules a fresh check one interval later, respecting any cooldown from a newer confirmed delivery. A newer finding keeps its own receipt and is not offered again by retirement. The result says `missing-legacy-proof`. Only `schedule ack` can issue a receipt.
 
-Desk and Shepherd check the exact outstanding debt, destination, cached message and release callbacks. The old key cannot establish the history of earlier edits. A receipt, a changed offer or an attempted replacement stops the operation. If interrupted, repeat the same retirement command. Shepherd's `retirements` shows `prepared` until both sides finish. A retry cannot spend a later run or move the check a second time.
+Desk and Shepherd check the exact outstanding debt, destination, cached message and release callbacks. The old key cannot establish the history of earlier edits. A receipt, a changed offer or an attempted replacement stops the operation. If a follow-up record exists, Desk must be able to verify it before retiring the run, so an earlier finding cannot go out twice. If interrupted, repeat the same retirement command. Shepherd's `retirements` shows `prepared` until both sides finish. A retry cannot spend a later run or move the check a second time.
 
 ## When the session is archived or deleted
 
@@ -125,7 +143,8 @@ A safety net that wakes a session every N minutes spends a full model turn even 
 | --- | --- |
 | 0 | Offers the prompt with the command's stdout, trimmed and cut at 2048 characters, appended as `Why now: …`. Empty output adds nothing. |
 | 1 (with empty stderr) | Skips quietly: nothing is sent, status records `skipped (when: nothing to do)` and the time, and the gate runs again one interval on. |
-| 1 with stderr, anything else, a timeout, or a command that cannot start | Offers the prompt with a `Note:` saying the gate failed and why (the exit code, the timeout, the start error and the first line of its stderr), so a broken gate never silences a safety net. |
+| 75 with stderr | For a gate that couldn't read what it checks, such as when GitHub refuses. Nothing is sent, status records `couldn't look, so nothing was sent` with the first line of stderr, and the gate runs again in 5 minutes, or one interval on if that's sooner. Desk never escalates this, so a gate that keeps being refused must exit another way once that has gone on too long. |
+| 1 with stderr, 75 without it, anything else, a timeout, or a command that cannot start | Offers the prompt with a `Note:` saying the gate failed and why (the exit code, the timeout, the start error and the first line of its stderr), so a broken gate never silences a safety net. |
 
 `schedule status` shows the gate's last result on the schedule's line, such as `last gate: skipped (when: nothing to do) 3m ago`. A gate can pass or fail before the runner sends anything. Only a successful receipt updates `last sent`.
 
@@ -143,6 +162,15 @@ Add a [Shepherd wake runner](https://github.com/ourostack/shepherd#wakes) to `ru
 
 `shepherd wakes` shows the runner's status. Use `schedule status` for the full list.
 
+## Running the same schedules on several hosts
+
+Give every runner the same claims folder with `--claims <folder>` on `schedule poll`. Each wake's `done` command carries the flag, so the acknowledgement records into the same folder. Leave the flag out on a single host: without it nothing below applies.
+
+- **One runner per due run.** The first runner to offer a due run claims it in `schedule-claims.json` in that folder. The others stand down, and `schedule status` says `claimed by another runner since <time>`. A runner that stops polling gives the claim up after two check intervals or an hour, whichever is longer, and another runner then checks the schedule afresh.
+- **The claim records the delivery first.** An acknowledgement writes the delivery into the claim before the runner's own state. If the runner's own record of the receipt is lost, its next poll takes the delivery from the claim and sends nothing again. The other runners count their next run from the same delivery.
+- **No stale reports.** A runner retrying an unconfirmed gated offer runs the `when` check again once the offer is one check interval old, instead of resending the old `Why now:` text. A new report gets a new wake id.
+- **A blocked destination reaches every runner.** If the destination is archived or deleted and no owner can be told, every runner's `errors` and `schedule status` name the schedule, the session and the fix.
+
 ## When a session has no Desk tools
 
 A Copilot runtime can come up without Desk's plugin in two ways: the app starts it on its own with no plugins, or Agency skips `desk@release` because GitHub rate-limited its version lookup (HTTP 403), which a reboot that resumes many sessions at once can cause; Agency then keeps the other plugins from their cached copies but not Desk. Sessions it serves then have no `desk-*` tools, hooks or boot text, and nothing inside such a session can say so. `node <state>/ouroboros-skills/desk/drains/run.mjs runtimes status` lists those runtimes by pid and says how to recover: resume each affected session through Agency after the GitHub quota resets (`gh api rate_limit`), which starts its runtime with Desk's plugin, or start a new session. Waiting does not bring the tools back, and the Copilot app never needs restarting for this.
@@ -159,9 +187,9 @@ Alert from schedule "<name>" (occurrence <occurrence>, due <nextAt>). <reason> T
 | --- | --- |
 | Has no `when` gate | `It is due.` |
 | Its gate exits 0 | `Gate checked at <time>. The condition may have changed. Condition: <line>.`, where `<line>` is the first non-empty line of the gate's stdout, NFKC-normalized, with everything outside printable ASCII (control characters, ANSI codes) and the characters `` ` `` `<` `>` `[` `]` `\|` `*` `_` `!` removed, whitespace collapsed and cut at 160 characters ending in `...`. If nothing is left, the condition reads `Condition: (the gate gave no reason).` |
-| Its gate exits 1 with stderr, exits anything else, times out or cannot run | `Gate attempt finished at <time>. The gate could not be evaluated (<kind>); its output is withheld.`, where `<kind>` is `exit <n>`, `timeout` or `error`. |
+| Its gate exits 1 with stderr, exits 75 without it, exits anything else, times out or cannot run | `Gate attempt finished at <time>. The gate could not be evaluated (<kind>); its output is withheld.`, where `<kind>` is `exit <n>`, `timeout` or `error`. |
 
-A gate that exits 1 with empty stderr still skips quietly. The wake carries `"alertOnly": true`, and its `replaces` is the template's stem, `Alert from schedule "<name>"`, so a runner takes back an older alert still queued in the session. The wake `id`, `occurrence`, `nextAt`, the ack and the owner alert when the session is archived work as for any schedule. `schedule status` keeps the gate's full result on this machine and marks the schedule `alert only`. Without `alertOnly`, or with `false`, the wake uses the regular prompt.
+A gate that exits 1 with empty stderr, or 75 with a reason on stderr, still sends nothing. The wake carries `"alertOnly": true`, and its `replaces` is the template's stem, `Alert from schedule "<name>"`, so a runner takes back an older alert still queued in the session. The wake `id`, `occurrence`, `nextAt`, the ack and the owner alert when the session is archived work as for any schedule. `schedule status` keeps the gate's full result on this machine and marks the schedule `alert only`. Without `alertOnly`, or with `false`, the wake uses the regular prompt.
 
 The check time is when the attempt finished, in UTC, even if the gate failed. If the clock moves backward during the check, the alert says `Gate check time unknown` instead of giving a timestamp. A retry keeps the original report, even if its deadline has passed. While delivery is unconfirmed, `schedule status` marks the report stale after one check interval (`whenEveryMinutes`, otherwise `everyMinutes`) or says the check time is unknown. This measures the report's age; Desk does not interpret deadlines in gate text.
 

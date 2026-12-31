@@ -41,8 +41,8 @@
   },
   {
     "file": "desk-save.js",
-    "match": "return { status: \"failed\", reason, route_around: commitRoute({ root: deskRoot, paths: rels",
-    "reason": "notCommitted's route sits under commit; desk_save's export leads its answer with withNext"
+    "match": "({ status: \"failed\", reason, route_around: route })",
+    "reason": "a failed commit's route sits under commit; desk_save's export leads its answer with withNext"
   },
   {
     "file": "shared-write.js",
@@ -58,10 +58,5 @@
     "file": "task.js",
     "match": "reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute",
     "reason": "task_update's conflicted-card commit route, which task_update leads with next (#887)"
-  },
-  {
-    "file": "track.js",
-    "match": "if (!staged.ok) return { status: \"failed\", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: [basename]",
-    "reason": "stageAndCommitTrackCard's stage failure; track_create and track_update carry it under commit and lead with withNext"
   }
 ]

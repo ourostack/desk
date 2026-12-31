@@ -80,7 +80,11 @@ export class Desk extends DurableObject {
   #token = null;
   #copies = 0;
   #copied = 0;
+  // When the last look at GitHub that ended had begun.
   #looked = 0;
+  #sending = false;
+  // Those who wait for something that what goes on now may do before it ends.
+  #soon = new Set();
   #behind = 0;
   #ringing = false;
   // While it is first taken in part, and `part` isn't set yet.
@@ -179,9 +183,12 @@ export class Desk extends DurableObject {
 
   /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet, `held` names saves whose text was lost, and `filling` says how many notes there can't be searched yet. `told` is what was left for `me` there and isn't done, and `likes`, only from a place of their own, how they like things. */
   async search({ words = "", note, status = "", known, root = "", shared, me }) {
-    // A save that is being sent doesn't hold this up.
-    if (this.#fact("open") !== "1" || this.#fact("indexed") !== (await this.repo.head()) || (this.#due() && !(await this.#goesOn())) || (known && !this.#fact("github") && !(await this.repo.has(known)))) await this.#next(() => this.#ready(known));
-    if (this.#fact("github") && Date.now() - this.#looked > RETRY) await this.#next(() => this.#look());
+    // A save that is being sent doesn't hold this up, because Desk looked just before it.
+    const ready = async () => this.#fact("open") === "1" && this.#fact("indexed") === (await this.repo.head()) && (!this.#due() || (await this.#goesOn())) && (!known || this.#fact("github") || (await this.repo.has(known)));
+    if (!(await ready())) await this.#sooner(ready, () => this.#ready(known));
+    const asked = Date.now();
+    const seen = () => !this.#fact("github") || this.#sending || asked - this.#looked <= RETRY;
+    if (!seen()) await this.#sooner(seen, () => this.#look());
     const part = Boolean(this.#fact("part"));
     if (note && this.#due(pathOf(note.normalize("NFC"), root))) await this.#next(() => this.#fill(pathOf(note.normalize("NFC"), root)));
     const long = this.sql.exec(`SELECT name, title FROM notes WHERE ${HERE} AND version = ?2 LIMIT 10`, root, TOO_LONG).toArray().map(this.#shown(root));
@@ -277,6 +284,14 @@ export class Desk extends DurableObject {
       await this.#ready();
       return { reached: (await this.#look()) && (await this.#send()), part: Boolean(this.#fact("part")), outgrown: this.#outgrown() };
     });
+  }
+
+  /** Takes in what changed on their GitHub with nobody asking. False when it couldn't be reached. */
+  catchUp() {
+    return this.#next(async () => {
+      await this.#ready();
+      return this.#look();
+    }, () => this.#behind > 0);
   }
 
   /** Keeps the desk in the repository `github` from now on, or with us again when that is null. All of it is there before anything changes. Answers `{ read }`, which is false when the old repository couldn't be read for what changed there, or false when the new one has something else in it. With `stays` it is too big and nothing moved, and that says whether "part" or the "whole" of it is here. */
@@ -379,6 +394,17 @@ export class Desk extends DurableObject {
     this.#line = turn.catch(() => {});
     return turn;
   }
+
+  // Waits for a turn to do `work`, or only until `done` says that what goes on before it has done it.
+  #sooner(done, work) {
+    return new Promise((resolve, reject) => {
+      const look = async () => { if (await done()) resolve(); };
+      this.#soon.add(look);
+      this.#next(async () => (await done()) || work()).then(resolve, reject).finally(() => this.#soon.delete(look));
+    });
+  }
+  // A check that fails is made again in its own turn.
+  #tell = () => Promise.allSettled([...this.#soon].map((look) => look()));
 
   #fact(name, value) {
     if (value === undefined) return this.sql.exec("SELECT value FROM facts WHERE name = ?", name).toArray()[0]?.value ?? null;
@@ -527,7 +553,7 @@ export class Desk extends DurableObject {
 
   // On GitHub they can change their notes from anywhere, so this takes what changed there. False when it can't be reached: the desk still works from here.
   async #look() {
-    this.#looked = Date.now();
+    const began = Date.now();
     try {
       const remote = await this.#remote();
       const there = (await this.repo.refs(remote)).get(MAIN) ?? null;
@@ -541,12 +567,18 @@ export class Desk extends DurableObject {
       else if (this.#fact("part") && there === (await this.repo.head()) && this.#fact("open") === "1") {
         const last = this.#fact("whole_tried") ?? this.#fact("tried");
         if (!remote.part && Date.now() - last >= DAY && !this.#hurry() && !this.#copies && !this.#due()) {
+          // A search only waits for what changed there, which is here by now.
+          this.#looked = began;
+          await this.#tell();
           await this.#tryWhole(remote);
         } else if (this.repo.count() > Number(this.#fact("part")) + OLD) await this.#restore();
       }
       return true;
     } catch (error) {
       return this.#failed("look", error);
+    } finally {
+      this.#looked = began;
+      await this.#tell();
     }
   }
 
@@ -956,6 +988,8 @@ export class Desk extends DurableObject {
 
   // True when the repository has every commit we could make. A save without its text waits separately.
   async #send() {
+    // No search waits for a push, so what changed there comes first.
+    if (this.#fact("github") && this.#fact("sent") !== (await this.repo.head()) && Date.now() - this.#looked > RETRY) await this.#look();
     const head = await this.repo.head();
     if (this.#fact("sent") !== head) {
       const push = async () => {
@@ -963,7 +997,9 @@ export class Desk extends DurableObject {
         const refill = !from && this.#fact("github") ? await this.#refillBase() : undefined;
         this.#fact("sent", await this.repo.push(await this.#remote(), { from, refill }));
       };
+      this.#sending = true;
       try {
+        await this.#tell();
         for (let tries = 1; ; tries += 1) {
           const error = await push().then(() => null, (refused) => refused);
           if (!error) break;
@@ -979,6 +1015,8 @@ export class Desk extends DurableObject {
         }
       } catch (error) {
         return this.#failed("push", error);
+      } finally {
+        this.#sending = false;
       }
     }
     this.sql.exec("DELETE FROM held WHERE sending = 1");

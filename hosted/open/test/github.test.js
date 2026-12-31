@@ -25,12 +25,14 @@ async function choose(web, name) {
   const page = await web.visit(`${service.url}/github`);
   return page.html.includes(`Use ${name}`) ? web.press(page, `Use ${name}`) : page;
 }
-async function moved(name, notes = [{ title: "Spare key", text: "With Jo." }]) {
+async function moved(name, notes = [{ title: "Spare key", text: "With Jo." }], unused = 0) {
   const who = person();
   const desk = await connect(service, who);
   for (const note of notes) assert.ok(!(await desk.save(note)).isError);
   const repository = service.github.make(name);
   const { web } = await open(who);
+  // The days since Claude last opened it.
+  if (unused) await service.rows(`UPDATE accounts SET last = '${new Date(Date.now() - unused * 86_400_000).toISOString().slice(0, 10)}'`);
   const done = await web.press(await choose(web, name), "Move it");
   assert.match(done.html, /Your desk is on GitHub now/);
   return { who, desk, repository, web, page: done };
@@ -81,6 +83,14 @@ test("a desk moves to its owner's GitHub with all its history, and Claude saves 
   const changed = await sam.save({ note: later.note, version: stale.version, text: "The 11 o'clock one." });
   assert.ok(!changed.isError, changed.text);
   assert.equal(git(repository.at, "show", "main:photo.txt"), "not a note", "what isn't a note stays");
+});
+
+test("a moved desk takes in what changed on GitHub with nobody asking", async (t) => {
+  const { desk, repository } = await moved("sam/quiet", undefined, 20);
+  edit(t, repository, add("notes/shoes.md", "# Shoes\n\nSize 43.\n"));
+  await service.tick();
+  service.github.state.down = true;
+  assert.match((await desk.search({ words: "shoes" })).text, /Size 43/);
 });
 
 test("a repository with something else in it, a public one, and someone else's are never used", async (t) => {
@@ -1381,7 +1391,7 @@ test("a few early stops leave a desk whole and two late stops leave it in part o
   await finds(desk, "potoroo", "lynx", "pika", "Alpaca");
 });
 
-test("a save interrupts a stalled daily history download and lands once on the partial desk", { timeout: 60_000 }, async (t) => {
+test("a stalled daily history download holds up no search, and a save interrupts it and lands once on the partial desk", { timeout: 60_000 }, async (t) => {
   const { desk, repository } = await big(t, "sam/stalled-history", 2, { files: 0 });
   assert.match((await desk.save({ title: "Start", text: "A tamandua." })).text, /^Saved\./);
   await service.stop();
@@ -1401,6 +1411,7 @@ test("a save interrupts a stalled daily history download and lands once on the p
   };
   const search = desk.search({ words: "tamandua" });
   await within(10, began.promise);
+  assert.match((await within(10, search)).text, /# Start/, "a search doesn't wait for the history");
   const saved = await within(10, desk.save({ title: "Now", text: "A mara." }));
   assert.match(saved.text, /^Saved\./);
   assert.match((await within(10, search)).text, /tamandua/);

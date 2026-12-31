@@ -71,7 +71,7 @@ function github({
   topLevel = null,
   lockedParents = [],
   mergeBase = parentCommit,
-  lockedFiles = [],
+  lockedChange = {},
 } = {}) {
   return {
     repository() {
@@ -94,10 +94,6 @@ function github({
       return { sha: release && ref === release.tag_name ? releaseCandidate : candidate };
     },
     compare(_repository, base, head) {
-      if (head === lockedCommit) {
-        assert.equal(base, lockedParents[0], "the locked commit's own change is compared with its parent");
-        return { status: "ahead", files: lockedFiles };
-      }
       assert.equal(base, lockedCommit);
       if (release && head === releaseCandidate) {
         return { status: releaseCompareStatus, merge_base_commit: { sha: mergeBase } };
@@ -111,9 +107,16 @@ function github({
       assert.equal(ref, candidate);
       return topLevel;
     },
-    tree() {
-      return new Map(["skills/example/SKILL.md", ...Object.keys(files)]
-        .map((file) => [file, { type: "blob", mode: "100644" }]));
+    tree(_repository, ref) {
+      const entries = new Map(["skills/example/SKILL.md", ...Object.keys(files)]
+        .map((file) => [file, { type: "blob", mode: "100644", sha: "a" }]));
+      if (ref === lockedCommit) {
+        for (const [file, entry] of Object.entries(lockedChange)) {
+          if (entry === null) entries.delete(file);
+          else entries.set(file, { type: "blob", mode: "100644", sha: "a", ...entry });
+        }
+      }
+      return entries;
     },
     file(_repository, sourcePath, ref) {
       assert.equal(ref, candidate);
@@ -445,7 +448,7 @@ function releaseLine(options = {}) {
 }
 
 {
-  const result = inspectSource(source(), releaseLine({ lockedFiles: [{ filename: "docs/RELEASE-NOTES.md" }] }));
+  const result = inspectSource(source(), releaseLine({ lockedChange: { "docs/RELEASE-NOTES.md": {} } }));
   assert.equal(result.classification, "candidate-no-selected-payload-change");
   assert.equal(result.ancestry, "ahead");
   assert.equal(result.ancestry_basis, "release-line");
@@ -454,12 +457,13 @@ function releaseLine(options = {}) {
   assert.equal(result.tracking.release_considered.ancestry_basis, "release-line");
 }
 
-for (const [lockedFile, expected] of [
-  [{ filename: "skills/example/SKILL.md" }, /touches vendored path skills\/example\/SKILL\.md/u],
-  [{ filename: "skills/example/references/new.md" }, /touches vendored path skills\/example\/references\/new\.md/u],
-  [{ filename: "docs/moved.md", previous_filename: "skills/example/SKILL.md" }, /touches vendored path skills\/example\/SKILL\.md/u],
+for (const [lockedChange, expected] of [
+  [{ "skills/example/SKILL.md": { sha: "b" } }, /touches vendored path skills\/example\/SKILL\.md/u],
+  [{ "skills/example/SKILL.md": { mode: "100755" } }, /touches vendored path skills\/example\/SKILL\.md/u],
+  [{ "skills/example/references/new.md": {} }, /touches vendored path skills\/example\/references\/new\.md/u],
+  [{ "docs/moved.md": {}, "skills/example/SKILL.md": null }, /touches vendored path skills\/example\/SKILL\.md/u],
 ]) {
-  const result = inspectSource(source(), releaseLine({ lockedFiles: [lockedFile] }));
+  const result = inspectSource(source(), releaseLine({ lockedChange }));
   assert.equal(result.classification, "blocked");
   assert.equal(result.ancestry, "diverged");
   assert.equal(result.ancestry_basis, "compare");
@@ -486,16 +490,20 @@ for (const [lockedFile, expected] of [
 }
 
 {
-  const truncated = Array.from({ length: 300 }, (_, index) => ({ filename: `docs/file-${index}.md` }));
-  const result = inspectSource(source(), releaseLine({ lockedFiles: truncated }));
-  assert.equal(result.classification, "blocked");
-  assert.match(result.reason, /could not be listed completely/u);
+  // GitHub's compare lists at most 300 changed files, and Ouro UI's v1.3.1416 release commit changed more (#4000).
+  const large = Object.fromEntries(Array.from({ length: 1000 }, (_, index) => [`docs/file-${index}.md`, {}]));
+  const result = inspectSource(source(), releaseLine({ lockedChange: large }));
+  assert.equal(result.classification, "candidate-no-selected-payload-change");
+  assert.equal(result.ancestry_basis, "release-line");
+  const hidden = inspectSource(source(), releaseLine({ lockedChange: { ...large, "skills/example/SKILL.md": { sha: "b" } } }));
+  assert.equal(hidden.classification, "blocked");
+  assert.match(hidden.reason, /touches vendored path skills\/example\/SKILL\.md/u);
 }
 
 {
   const result = inspectSource(source(), releaseLine({
     actualContent: "changed",
-    lockedFiles: [{ filename: "docs/RELEASE-NOTES.md" }],
+    lockedChange: { "docs/RELEASE-NOTES.md": {} },
   }));
   assert.equal(result.classification, "needs-human-approval");
   assert.equal(result.ancestry_basis, "release-line");
@@ -1014,6 +1022,56 @@ if (process.platform !== "win32") {
   assert.throws(() => main(["--ref"], { stdout: { write() {} } }), /unknown or incomplete argument: --ref/u);
 }
 
+
+{
+  // #4228: Ouro Current moves the Ouro UI pins, so a changed copy needs a person only once a release has waited a day.
+  const now = "2026-01-02T12:00:00Z";
+  const locked = (overrides) => ({ ...source(), repository: "ourostack/ouro-ui", ...overrides });
+  const check = (lockedSource, releases, options = {}) => {
+    const client = github({
+      actualContent: "changed", candidate: candidateCommit, fullName: lockedSource.repository,
+      release: { tag_name: releases[0][0], html_url: "https://example.test/release" }, ...options,
+    });
+    const shas = new Map(releases.map(([tag, , sha]) => [tag, sha]));
+    const { commit } = client;
+    client.commit = (repository, ref) => (shas.has(ref) ? { sha: shas.get(ref) } : commit(repository, ref));
+    client.publishedReleases = () => releases.map(([tag_name, published_at]) => ({ tag_name, published_at }));
+    const { before = { LICENSE: "a" }, after = { LICENSE: "a" } } = options;
+    const { tree } = client;
+    client.tree = (repository, ref) => new Map([
+      ...tree(repository, ref),
+      ...Object.entries(ref === lockedCommit ? before : after).map(([name, sha]) => [name, { type: "blob", mode: "100644", sha }]),
+    ]);
+    const result = inspectSource(lockedSource, client, Date.parse(now));
+    return options.reason ? `${result.classification}: ${result.reason}` : result.classification;
+  };
+  const newest = ["v3", "2026-01-02T11:30:00Z", candidateCommit];
+  const between = (publishedAt) => ["v2", publishedAt, "4".repeat(40)];
+  const taken = ["v1", "2025-12-30T12:00:00Z", lockedCommit];
+  assert.equal(check(locked(), [newest, taken]), "update-scheduled");
+  assert.equal(check(locked(), [newest, between("2026-01-01T12:00:01Z"), taken]), "update-scheduled");
+  assert.equal(check(locked(), [newest, between("2026-01-01T12:00:00Z"), taken]), "needs-human-approval", "a newer release doesn't hide one that waited a day");
+  assert.equal(check(locked(), [newest, between(undefined), taken]), "needs-human-approval", "an unreadable date");
+  assert.equal(check(locked(), [newest]), "needs-human-approval", "the locked release isn't listed");
+  assert.equal(check(source(), [newest, taken]), "needs-human-approval", "nothing moves another repository's pin");
+  assert.equal(check(locked(), [newest, taken, between("2026-01-01T06:00:00Z")]), "needs-human-approval", "an overdue release listed below the locked one");
+  const terms = (name) => `needs-human-approval: forward candidate changes upstream license files (${name}); review their terms`;
+  const added = (name) => ({ after: { LICENSE: "a", [name]: "b" }, reason: true });
+  for (const name of [
+    "NOTICE", "NOTICES", "COPYING", "COPYRIGHT", "PATENTS", "UNLICENSE", "LICENCE", "LICENSE-APACHE", "LICENSES.txt", "MIT-LICENSE",
+    "THIRD-PARTY-NOTICES.txt", "THIRD_PARTY_LICENSES", "LICENSES/MIT.txt", "licenses/mit.txt", "skills/NOTICE", "skills/example/LICENSE.md",
+  ]) {
+    // A new file in a vendored skill's folder is copied too, so the stub has to serve its content.
+    assert.equal(check(locked(), [newest, taken], { ...added(name), files: { [name]: "terms" }, lockedChange: { [name]: null } }), terms(name), name);
+  }
+  assert.equal(check(locked(), [newest, taken], { after: { LICENSE: "b" }, reason: true }), terms("LICENSE"), "changed");
+  assert.equal(check(locked(), [newest, taken], { before: { LICENSE: "a", NOTICE: "b" }, reason: true }), terms("NOTICE"), "removed");
+  assert.equal(check(locked(), [newest, between("2026-01-01T06:00:00Z"), taken], added("NOTICE")), terms("NOTICE"), "overdue");
+  assert.equal(check(locked(), [newest, taken], { ...added("NOTICE"), actualContent: "locked" }), terms("NOTICE"), "no copied file changed");
+  for (const name of ["docs/NOTICE", "site/public/fonts/LICENSE.txt", "license-check.js", "noticeboard.md"]) {
+    assert.equal(check(locked(), [newest, taken], { ...added(name), reason: false }), "update-scheduled", name);
+  }
+}
 
 {
   // The check only helps if something runs it: a daily workflow keeps one issue open while it exits 1 or 2.

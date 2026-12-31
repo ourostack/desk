@@ -17,6 +17,8 @@ import { blockedWords } from "./deliver.js"
 import { unsignedLines } from "../desk/unsigned-deliveries.js"
 import { memberSourceLabel } from "../desk/crew-member.js"
 import { machineDesksLine } from "../desk/machine-desks.js"
+import { unpushedLines } from "../desk/unpushed-work.js"
+import { deliveredLines } from "../desk/delivered-waits.js"
 
 // The AGENTS.md reader lives in its own dependency-free module so the hosted front door can use it too.
 export { AGENTS_MD_CAP_BYTES, readAgentsMd } from "./agents-md.js"
@@ -39,6 +41,7 @@ const FAILURE_WORDS = {
   unreachable: "remote unreachable",
   auth_failed: "remote refused this host's credentials",
   deadline: "git timed out",
+  git_timed_out: "a local Git command did not answer in time, so the checkout was not moved",
   local_changes: "files the remote also changed are modified or untracked here, so the checkout was not moved",
 }
 
@@ -56,7 +59,7 @@ export function syncSummary({ sync, timedOut = false, lastSyncAt = null, checkou
   if (timedOut) return `sync pending: it did not finish within the boot's time budget; effects unknown; verify with direct Git${stale}`
   if (sync === null || sync === undefined) return failed("it did not run") + stale
   const unpushed = unpushedText(sync.unpushed)
-  if (checkoutWarning && (sync.state !== "unresolved" || sync.cause === "local_changes" || sync.cause === "index_unverified")) return `${checkoutWarning}${unpushed}`
+  if (checkoutWarning && (sync.state !== "unresolved" || sync.cause === "local_changes" || sync.cause === "index_unverified" || sync.cause === "git_timed_out")) return `${checkoutWarning}${unpushed}`
   if (sync.state === "unresolved") {
     const paths = sync.cause === "local_changes" && Array.isArray(sync.conflicted) && sync.conflicted.length > 0 ? ` (in the way: ${sync.conflicted.join(", ")})` : ""
     return `${failed(FAILURE_WORDS[sync.cause] ?? "the fetch did not complete")}${paths}${unpushed}${stale}`
@@ -155,7 +158,9 @@ function stepLines(task) {
 // What Desk's own access check found for the active account, in words that claim nothing the check did not show.
 const ACCESS_FINDINGS = {
   store_not_visible: "could not see the repository",
-  auth_failed: "failed to sign in",
+  auth_failed: "got no token from gh, so it never reached GitHub",
+  auth_unverified: "stopped before checking push access because gh reported a login problem",
+  token_refused: "sent a token that GitHub refused (HTTP 401)",
   forking_disabled: "found forking disabled",
   managed_account: "found a managed account",
 }
@@ -179,6 +184,11 @@ export function pushRoute(entry) {
   return `push as ${entry.account}${via}. The active gh account is ${active}; Desk routes this repo's pushes through ${fork ? "the fork" : entry.account} and ${checked}.`
 }
 
+export function pushCheckSummary(entry) {
+  const checked = (entry.accounts ?? []).map(({ account, reason, route }) => `${account}: ${ACCESS_FINDINGS[reason] ?? reason ?? route}`)
+  return [entry.result, ...checked].join("; ")
+}
+
 // The one push-route line for a repo of a task, or null when there is nothing to say (no GitHub remote, or a check that
 // has not finished). It is the whole route: where to push, which account, and what never to do, so no second
 // instruction repeats it.
@@ -199,7 +209,7 @@ function pushNote(entry) {
   }
   if (entry.result === "not_a_github_repo") return null
   if (entry.result === "pending") return `${store}: push route not checked in time. Only if you come to push there, call task_focus again: it checks every account.`
-  return `${store}: push access is unknown (${entry.result}). Only if you come to push there, call task_focus again: it checks every account.`
+  return `${store}: push access is unknown (${pushCheckSummary(entry)}). Only if you come to push there, call task_focus again: it checks every account.`
 }
 
 // A `--task-only` run has no task list to print the routes on, so they get their own section: every route, even a direct push by the active account.
@@ -228,15 +238,21 @@ function pushNotesByTask(accounts) {
   return byTask
 }
 
+function checkoutEvidence({ checkout_evidence: counts }) {
+  return counts ? `; evidence files for missing checkouts here: ${counts.verified} verified, ${counts.missing} missing, ${counts.unknown} unknown` : ""
+}
+
+const taskName = (track, task) => `${track.desk ? `${track.desk}/` : ""}${track.track}/${task.slug}`
+
 function taskLines(track, task, pushNotes) {
-  const named = `${track.desk ? `${track.desk}/` : ""}${track.track}/${task.slug}`
+  const named = taskName(track, task)
   const title = typeof task.title === "string" && task.title !== task.slug ? ` "${task.title}"` : ""
   const hidden = /redacted/u.test(named) ? ` (handle ${task.handle})` : ""
   const updated = typeof task.updated === "string" ? ` (updated ${task.updated.slice(0, 10)})` : ""
   const push = [...(pushNotes.get(taskKey(track.desk, track.track, task.slug)) ?? [])].map((note) => `  push: ${note}`)
   // A next step or blocker that says the thing lives only on another machine gets ELSEWHERE_NOTE (elsewhere-note.js, shared with the clone guard).
   const elsewhere = saysElsewhere(task) ? [`  ${ELSEWHERE_NOTE}`] : []
-  const cleanup = task.cleanup_due_count > 0 ? [`  cleanup due: ${task.cleanup_due_count}`] : []
+  const cleanup = task.cleanup_due_count > 0 ? [`  cleanup due: ${task.cleanup_due_count}${checkoutEvidence(task)}`] : []
   const large = task.card_kb > 0 ? [`  card is ${task.card_kb} KB; move history into its iteration folder (task_update replace_section) so boot can read all of it`] : []
   const scratch = typeof task.scratch_fix === "string" ? [`  ${task.scratch_fix}`] : []
   return [`- ${named}${title}${updated}${hidden}`, ...stepLines(task), ...large, ...cleanup, ...scratch, ...elsewhere, ...push]
@@ -359,12 +375,29 @@ function taskSection(result, lines) {
   } else if (hidden > 0) lines.push("", `...and ${hidden} more active tasks (\`desk_status\` lists them)`)
 }
 
-// One line when any card has resource rows due for cleanup (over every card boot read and this machine's cleanup index, not only the tasks shown), then a line for each finished or archived card, which has no task line; nothing when none are due.
+// A card waiting only for cleanup can fall outside the short active-task listing above.
 function cleanupLines(result) {
   const cleanup = result.active_tasks?.cleanup
-  if (cleanup === undefined) return []
+  const tracks = result.active_tasks?.tracks ?? []
+  const review = tracks.flatMap(track => track.tasks
+    .filter(task => task.cleanup_review && task.steps?.delivered === task.steps?.total)
+    .map(task => taskName(track, task)))
+  const lines = []
+  if (review.length) {
+    lines.push("", `Review ${review.slice(0, TASKS_SHOWN_CAP).join(", ")} (${review.length} in desk_status with { detail: true }). If only cleanup remains, save the proof or its location. Use task_update to record retained-with-trigger with owner, reason and review_on, and close verified work with delivery evidence.`)
+  }
+  if (cleanup === undefined) return lines
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`
-  return ["", `Cleanup due: ${plural(cleanup.items, "item")} on ${plural(cleanup.cards, "card")} (see the task lines)`, ...cleanup.finished.map((entry) => `- ${entry.card} (finished): ${entry.due} due`), ...(cleanup.more > 0 ? [`- and ${cleanup.more} more finished ${cleanup.more === 1 ? "card" : "cards"}`] : [])]
+  lines.push("", `Cleanup due: ${plural(cleanup.items, "item")} on ${plural(cleanup.cards, "card")} (see the task lines)`)
+  for (const entry of cleanup.finished) {
+    const target = `archived_track: ${entry.archived_track}, archived_task: ${entry.archived_task}`
+    lines.push(`- ${entry.card} (task_update with ${target}): ${entry.due} due${checkoutEvidence(entry)}`)
+  }
+  if (cleanup.more > 0) lines.push(`- and ${cleanup.more} more finished ${cleanup.more === 1 ? "card" : "cards"}`)
+  if (cleanup.finished.some(item => item.checkout_evidence) || tracks.some(track => track.tasks.some(task => task.checkout_evidence))) {
+    lines.push("Check missing checkouts on the owning host, including Git registration. Record the readback and what happened to the evidence.")
+  }
+  return lines
 }
 
 // Every card that waits for a hold, over all the cards boot read: the task list shows only a few, and a parked card is seldom among them.
@@ -454,6 +487,8 @@ export function formatBootText(result) {
   for (const line of pendingSummaries) lines.push(`- ${line}`)
   for (const line of pendingRest) lines.push(line.startsWith("auth: ") ? `- warning: ${line.slice("auth: ".length)}` : `- pending (not finished in time, carry it): ${line}`)
   lines.push(...notesLines(result.notes))
+  if (result.check_waiting_logs) lines.push("A log needed attention at startup. Call desk_ready to check it before you edit the log.")
+  for (const conflict of result.desk_log_conflicts ?? []) lines.push(`- ${conflict.status === "unknown" ? "Log check unavailable" : "Waiting log"}: ${conflict.reason}`)
   // A save is not done until it is on main: any still waiting in a publication pull request past ten minutes gets its own heading.
   if ((result.unmerged_saves ?? []).length === 0 && result.unmerged_warnings) lines.push("", "## Unmerged saves", "", `- ${result.unmerged_warnings}`)
   else if (result.unmerged_warnings) lines.push("", `- ${result.unmerged_warnings}`)
@@ -464,7 +499,10 @@ export function formatBootText(result) {
   if (result.task_only === true) middle.push(...routeSection(result.push_accounts))
   else taskSection(result, middle)
   if (result.task_only !== true) middle.push(...holdLines(result))
+  const only = result.task?.status === "resolved" ? result.task.task : null
+  middle.push(...deliveredLines(result.delivered_waits, only && [only.desk && `desks/${only.desk}`, only.track, only.slug].filter(Boolean).join("/")))
   middle.push(...cleanupLines(result))
+  middle.push(...unpushedLines(result.unpushed_commits ?? []))
   middle.push(...unsignedLines(result.unsigned_deliveries))
   if ((result.open_prs ?? []).length > 0) middle.push("", "Open pull requests:", ...result.open_prs.map(prLine))
   if ((result.repo_states ?? []).length > 0) middle.push("", "Repos of open tasks:", ...result.repo_states.map(repoLine))

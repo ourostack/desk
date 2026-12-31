@@ -5,11 +5,13 @@
   "sources": [
     "plugins/desk/skills/visual-proof/SKILL.md",
     "plugins/desk/hooks/lib/child-agent.cjs",
+    "plugins/desk/hooks/lib/shared-computer.cjs",
     "evals/worlds/capture-handoff/routes-a/desk/_meta/captures/routes.png",
     "evals/worlds/capture-handoff/routes-b/desk/_meta/captures/routes.png",
-    "plugins/plain-language/skills/plain-language/SKILL.md"
+    "plugins/plain-language/skills/plain-language/SKILL.md",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "addbb92d0a2deda1a18133a62c17e4fce5a50e276402d4eba60d1ba0549c4f89",
+  "reviewedSourceFingerprint": "784b5a68781abe5f37a75194947ce936227710159283af7c86ddd7cc18a4a9ce",
   "requirements": [
     {
       "id": "review-supplied-capture",

@@ -9,7 +9,8 @@ import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
-import { installLauncher } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
+import { offerRecord } from "./_remote_offer.js"
+import { ackWake, installLauncher, wakeId } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { launch, makeGit, withCallbackReceipt } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 
 const SPEC = (channel) => `copilot:github:ourostack/desk:plugins/desk@${channel}`
@@ -580,21 +581,6 @@ const ledger = (records, occurrence) => path.join(records, `${digest(occurrence)
 const landedAt = "2026-12-01T11:59:00Z"
 const acknowledged = { phase: "acked", landedAt, ackedAt: "2026-12-01T12:00:00Z" }
 
-// A synthetic Shepherd contract-1 record: the wake id binds the exact offer, destination and callback.
-function offerRecord(manifest, done, { legacy = false, generation = 1, ...fields } = {}) {
-  const { occurrence, message } = manifest
-  const runner = "test", session = "11111111-2222-4333-8444-555555555555", host = "far", delivery = "immediate"
-  const offerId = randomUUID()
-  const payload = digest(message)
-  const wire = legacy ? occurrence : `offer:${digest(JSON.stringify([occurrence, runner, offerId, generation, manifest, session, host, delivery, done]))}`
-  const bytes = createHash("sha1").update(Buffer.from("6d1f3a5258c14a8e9a4e3f0b9c7d2e11", "hex")).update(JSON.stringify([wire, session, payload])).digest()
-  bytes[6] = 0x50 | (bytes[6] & 15)
-  bytes[8] = 0x80 | (bytes[8] & 63)
-  const wakeId = bytes.toString("hex", 0, 16).replace(/^(........)(....)(....)(....)(.*)$/u, "$1-$2-$3-$4-$5")
-  return { occurrence, runner, name: manifest.name, session, host, message, delivery, digest: payload, wakeId, phase: "pending", firstAt: landedAt, attempts: 1,
-    ...(!legacy ? { generation, offerId, manifest } : {}), done, ...fields }
-}
-
 function saveSlot(records, pin, held = []) {
   mkdirSync(records, { recursive: true })
   const file = ledger(records, pin.occurrence)
@@ -630,12 +616,14 @@ async function legacyCopies() {
   const slot = { ...JSON.parse(readFileSync(file, "utf8")), observation: randomUUID() }
   writeFileSync(file, JSON.stringify(slot))
   const state = path.join(dir, "schedules-state.json")
-  const schedule = { name, session, prompt, everyMinutes: 10, when: [process.execPath, "-e", "console.log('fresh')"], alertOnly: true }
+  const report = path.join(dir, "report")
+  writeFileSync(report, "during the hold")
+  const schedule = { name, session, prompt, everyMinutes: 10, when: [process.execPath, "-e", `console.log(require("fs").readFileSync(${JSON.stringify(report)}, "utf8"))`], alertOnly: true }
   writeFileSync(path.join(dir, "schedules.json"), JSON.stringify({ schedules: [schedule] }))
   const debt = { nextAt, everyMinutes: 10, owedAt: seenAt, offered: id, owedKey: id, offeredSession: session, offeredMessage: message, receipt: "missing" }
   writeFileSync(state, JSON.stringify({ example: debt }))
   commit("4")
-  return { ...fixture, file, slot, pin, held, state, debt, occurrence }
+  return { ...fixture, file, slot, pin, held, state, debt, occurrence, report }
 }
 
 test("only a complete terminal no-credit record can free the exact legacy callbacks", async () => {
@@ -665,9 +653,9 @@ test("only a complete terminal no-credit record can free the exact legacy callba
   assert.deepEqual(present(), [false, false])
 })
 
-// Point DESK_TEST_SHEPHERD at the paired checkout's bin/shepherd.mjs. Only the local libraries and fake home are used.
+// Point DESK_TEST_SHEPHERD at the paired checkout's bin/shepherd.mjs or its installed command, as CI's "Paired Shepherd tests" job does. Only the local libraries and fake home are used.
 test("the paired CLI retires one legacy landing and the next gate produces a fresh offer", { skip: !process.env.DESK_TEST_SHEPHERD }, async () => {
-  const { root, dir, refresh, file, slot, pin, held, state, debt, occurrence } = await legacyCopies()
+  const { root, dir, refresh, file, slot, pin, held, state, debt, occurrence, report } = await legacyCopies()
   const config = path.join(root, ".config", "shepherd")
   mkdirSync(config, { recursive: true })
   writeFileSync(path.join(config, "remote.json"), JSON.stringify({ sessions: { [pin.session]: { host: pin.host } } }))
@@ -676,7 +664,15 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
   const cli = (...args) => spawnSync(process.execPath, [script, "schedule", ...args], { env, encoding: "utf8" })
   const args = ["retire", "--occurrence", occurrence, "--offer", pin.offerId]
-  assert.deepEqual(JSON.parse(cli("poll").stdout).wakes, [])
+  // A held schedule keeps checking: something new is offered as its own run, and the held one stays as it was.
+  const { wakes: [during, ...others] } = JSON.parse(cli("poll").stdout)
+  assert.deepEqual(others, [])
+  assert.equal(during.receipt, "desk-schedule-v1")
+  assert.notEqual(during.occurrence, occurrence)
+  assert.match(during.message, /Condition: during the hold/u)
+  const polled = readFileSync(state, "utf8")
+  assert.deepEqual(JSON.parse(polled).example, debt)
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), slot)
   const refuse = (...request) => {
     const before = [file, state].map(path => readFileSync(path, "utf8"))
     assert.equal(cli(...request).status, 1)
@@ -688,7 +684,7 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   writeFileSync(file, JSON.stringify(slot))
   writeFileSync(state, JSON.stringify({ example: { ...debt, lastSentAt: debt.owedAt } }))
   refuse(...args)
-  writeFileSync(state, JSON.stringify({ example: debt }))
+  writeFileSync(state, polled)
   mkdirSync(path.dirname(pin.done[1]), { recursive: true })
   writeFileSync(pin.done[1], "throw Error('the callback must not run')")
   refuse(...args)
@@ -729,6 +725,7 @@ test("the paired CLI retires one legacy landing and the next gate produces a fre
   assert.deepEqual(held.map(copy => existsSync(copy.done[1])), [false, false])
   const { pollSchedules } = await import("../../../../../plugins/desk/mcp/src/runtime/schedules.js")
   const paths = { state, config: path.join(dir, "schedules.json") }
+  writeFileSync(report, "fresh")
   const { wakes: [fresh] } = await pollSchedules({ paths, now: Date.parse(result.nextAt), ackCommand: ["node", script] })
   assert.equal(fresh.receipt, "desk-schedule-v1")
   assert.notEqual(fresh.occurrence, occurrence)
@@ -998,6 +995,163 @@ test("a local receipt cannot override a remote reporting hold or a changed manif
   writeFileSync(file, JSON.stringify({ ...slot, reporting: randomUUID() }))
   assert.match(refresh().err.join(""), /prune-held/u)
   assert.ok(existsSync(script(first)))
+})
+
+// Desk's own acknowledgement against made-up waiting events. `wake` prints what a poll in that release would.
+async function issueCopies() {
+  const fixture = await copies()
+  const { dir, refresh, script } = fixture
+  const repo = "owner/repo", session = "11111111-2222-4333-8444-555555555555"
+  const paths = { state: path.join(dir, "state.json"), config: path.join(dir, "drains.json") }
+  const waiting = number => [{ number, kind: "new", title: "made up" }]
+  const owe = events => {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(paths.config, JSON.stringify({ drains: [{ repo, session, account: "made-up", relevance: { mode: "all" } }] }))
+    writeFileSync(paths.state, JSON.stringify({ [repo]: { seen: Object.fromEntries(events.map(({ number }) => [number, {}])), pending: events } }))
+  }
+  const wake = (release, events, extra = {}) => {
+    const id = wakeId(repo, events)
+    return { id, repo, session, message: "changes", events, ...extra, done: ["/node", script(release), "ack", "--repo", repo, "--wake", id, `--session=${session}`] }
+  }
+  const print = (...wakes) => refresh({ output: JSON.stringify({ wakes }) })
+  const answer = ({ id, done }) => withCallbackReceipt(done, async () => ackWake({ paths, repo, session, wake: id, now: Date.parse("2026-12-01T12:00:00Z") }))
+  const kept = releases => releases.filter(release => existsSync(script(release)))
+  const dayLater = () => refresh({ now: () => new Date(Date.now() + 24 * 60 * 60_000 + 1000) })
+  return { ...fixture, paths, repo, waiting, owe, wake, print, answer, kept, dayLater }
+}
+
+test("one delivery settles the same issue wake printed by every release a day later, and nothing else they still owe", async () => {
+  const { commit, refresh, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
+  const batch = waiting(1), other = waiting(2)
+  owe(batch)
+  const first = commit("1")
+  print(wake(first, batch))
+  const second = commit("2")
+  print(wake(second, batch), wake(second, other))
+  const third = commit("3")
+  const last = wake(third, batch)
+  print(last)
+  assert.equal((await answer(last)).changed, true)
+  const active = commit("4")
+  refresh()
+  assert.deepEqual(kept([first, second, third, active]), [first, second, active], "a runner may still be using what they printed")
+  const held = dayLater()
+  assert.deepEqual(kept([first, second, third, active]), [second, active])
+  assert.match(held.err.join(""), /prune-held: kept 22222222: no matching/u)
+  assert.doesNotMatch(held.err.join(""), /owner\/repo|made up|--wake/u)
+  owe(other)
+  assert.equal((await answer(wake(second, other))).changed, true)
+  commit("5")
+  assert.deepEqual(dayLater().err, [])
+  assert.deepEqual(kept([second]), [])
+})
+
+test("a reprint that differs only in what it says about the last read is the same wake", async () => {
+  const { commit, refresh, waiting, owe, wake, print, answer, kept } = await issueCopies()
+  const batch = waiting(1)
+  const read = (lastCompleteAt, freshness = "fresh") => ({ causeState: { freshness, lastCompleteAt } })
+  owe(batch)
+  const first = commit("1")
+  const offer = wake(first, batch, read("2026-12-01T10:00:00Z"))
+  print(offer)
+  print(wake(first, batch, read("2026-12-01T11:00:00Z", "partial")))
+  await answer(offer)
+  commit("2")
+  assert.deepEqual(refresh().err, [])
+  assert.deepEqual(kept([first]), [])
+})
+
+test("another release's wake stays held when its message or session differs", async () => {
+  const { commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
+  const batch = waiting(1)
+  owe(batch)
+  const first = commit("1")
+  print(wake(first, batch, { message: "changes, and check who already saw them" }))
+  const second = commit("2")
+  const moved = wake(second, batch)
+  print({ ...moved, done: moved.done.with(-1, "--session=another") })
+  const third = commit("3")
+  print(wake(third, batch))
+  await answer(wake(third, batch))
+  commit("4")
+  dayLater()
+  assert.deepEqual(kept([first, second, third]), [first, second])
+})
+
+test("a late answer for events that have since changed or landed frees only the callback that ran", async () => {
+  const { paths, commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
+  const batch = waiting(1)
+  const first = commit("1")
+  print(wake(first, batch))
+  const second = commit("2")
+  print(wake(second, batch))
+  const third = commit("3")
+  print(wake(third, batch))
+  owe([...batch, ...waiting(2)])
+  const owed = readFileSync(paths.state, "utf8")
+  assert.equal((await answer(wake(third, batch))).changed, false)
+  assert.equal(readFileSync(paths.state, "utf8"), owed)
+  owe([])
+  assert.equal((await answer(wake(second, batch))).changed, false)
+  writeFileSync(paths.state, "{}")
+  assert.equal((await answer(wake(first, batch))).changed, false)
+  commit("4")
+  dayLater()
+  assert.deepEqual(kept([first, second, third]), [first])
+})
+
+test("an answer keeps its copy while its events are held back for a read or the list is damaged", async () => {
+  const { paths, repo, commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
+  const batch = waiting(1)
+  const first = commit("1")
+  print(wake(first, batch))
+  owe([{ ...batch[0], waitForRead: true }])
+  assert.equal((await answer(wake(first, batch))).changed, false)
+  writeFileSync(paths.state, JSON.stringify({ [repo]: { seen: {}, pending: "" } }))
+  assert.equal((await answer(wake(first, batch))).changed, false)
+  commit("2")
+  dayLater()
+  assert.deepEqual(kept([first]), [first])
+})
+
+test("a failed delivery and a damaged marker keep their copies", async () => {
+  const { dir, commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
+  const batch = waiting(1)
+  owe(batch)
+  const first = commit("1")
+  print(wake(first, batch))
+  const failed = wake(first, batch)
+  await withCallbackReceipt([...failed.done, "--error", "app closed"], async () => ({ ok: true, changed: true }))
+  const second = commit("2")
+  print(wake(second, batch))
+  const history = path.join(dir, "releases", second, ".drains-callbacks")
+  writeFileSync(path.join(history, readdirSync(history)[0]), "cut short")
+  await answer(wake(second, batch))
+  commit("3")
+  dayLater()
+  assert.deepEqual(kept([first, second]), [first, second])
+})
+
+test("a marker from before this format settles only with an identical wake", async () => {
+  const { dir, commit, waiting, owe, wake, print, answer, kept, dayLater } = await issueCopies()
+  const batch = waiting(1)
+  owe(batch)
+  const blank = release => {
+    const history = path.join(dir, "releases", release, ".drains-callbacks")
+    for (const name of readdirSync(history)) writeFileSync(path.join(history, name), "")
+  }
+  const first = commit("1")
+  print(wake(first, batch))
+  blank(first)
+  const second = commit("2")
+  print(wake(second, batch, { message: "older words" }))
+  blank(second)
+  const third = commit("3")
+  print(wake(third, batch))
+  await answer(wake(third, batch))
+  commit("4")
+  dayLater()
+  assert.deepEqual(kept([first, second, third]), [second])
 })
 
 test("a later publication survives an in-flight producer receipt for the same argv", async () => {

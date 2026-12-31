@@ -20,12 +20,13 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { setTimeout as sleep } from "node:timers/promises"
 import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
+import { commit, mkShared } from "./_sync_delivery.js"
 import {
   runSessionSyncCli,
-  spawnGitAsync,
   syncWorkspace,
 } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 import { prepareRuntime } from "../../../../../plugins/desk/mcp/src/runtime/bootstrap.js"
 import { ensureBootDependencies } from "../../../../../plugins/desk/mcp/src/runtime/boot-dependencies.js"
 import { deliveryPaths, protectedArchivePaths, removeWorktree, replay, runner } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
@@ -195,8 +196,10 @@ test("session start commits a task log entry an earlier server left uncommitted,
   await fs.mkdir(path.join(cloneA, "track", "work"), { recursive: true })
   await writeAndCommit(cloneA, "track/work/task.md", "card\n", "card")
   git(cloneA, ["push", "-q", "origin", "main"])
-  // What an older Desk left when its server ended inside the quiet window: the entry written, its commit never made.
-  await fs.writeFile(path.join(cloneA, "track", "work", "log.md"), "## 2026-11-15 16:00\n\nRuling: keep it.\n")
+  // What a server left when it ended inside the quiet window: the entry recorded and written, its commit never made.
+  const entry = "## 2026-11-15 16:00\n\nRuling: keep it.\n"
+  recordLogEntry(cloneA, "track/work/log.md", [entry])
+  await fs.writeFile(path.join(cloneA, "track", "work", "log.md"), entry)
   const scheduled = []
   const result = await syncWorkspace({ scheduleDelivery: (options) => scheduled.push(options), root: cloneA, env })
   assert.equal(git(cloneA, ["log", "-1", "--format=%s"]).trim(), "task_update: log track/work")
@@ -357,6 +360,33 @@ test("runSessionSyncCli prints the diagnostic block for an unresolved result", a
   assert.match(io.out[0], /^Desk problem: session-sync/u)
 })
 
+test("#4384: runSessionSyncCli names what keeps the checkout behind, at once and an hour later", async () => {
+  const { desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "note.md", "one\n", "one")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["pull", "-q", "--ff-only"])
+  await commit(elsewhere, "note.md", "two\n", "two")
+  git(elsewhere, ["push", "-q"])
+  await fs.writeFile(path.join(desk, "note.md"), "my draft\n")
+  const run = async () => {
+    const io = fakeIo()
+    await runSessionSyncCli({ argv: ["--root", desk], env: process.env, io, syncFn: options => syncWorkspace({ ...options, scheduleDelivery: () => null }) })
+    return io.out.join("")
+  }
+  const deskLag = `Desk ${path.basename(desk)} is 1 commit behind the last fetched origin/main.`
+  const said = since => `Local changes have blocked updates since ${since}: note.md.`
+  const first = await run()
+  assert.ok(first.includes(deskLag), first)
+  assert.ok(first.includes(said(readSyncStatus({ root: desk, env: process.env }).checkout.since)), first)
+  const since = new Date(Date.now() - 3_601_000).toISOString()
+  updateSyncStatus(desk, process.env, current => ({ checkout: { ...current.checkout, since } }))
+  const later = await run()
+  assert.ok(later.includes(deskLag), later)
+  assert.ok(later.includes(said(since)), later)
+  await fs.writeFile(path.join(desk, "note.md"), "one\n")
+  assert.equal(await run(), "")
+})
+
 // ---------------------------------------------------------------------------
 // scripts/session-sync.js — the one-line CLI entry point itself, run for
 // real as a subprocess (the same pattern scripts/tidy-status.js's own test
@@ -386,7 +416,8 @@ test("installed session sync publishes an archive once the last upstream reader 
     import { renameSync, writeFileSync } from "node:fs"
     import { basename } from "node:path"
     if (basename(process.argv[1]) === "file-desk-problem.js") process.exit(0)
-    if (basename(process.argv[1]) === "sync-push.js") {
+    // On Windows the worker waits for its turn as sync-push-turn.js, and then becomes sync-push.js in the same process.
+    if (["sync-push.js", "sync-push-turn.js"].includes(basename(process.argv[1]))) {
       const receipt = process.env.WORKER_EXIT
       process.on("exit", code => {
         writeFileSync(receipt + ".tmp", String(code))
@@ -540,18 +571,6 @@ test("syncWorkspace: a slow pull leaves the event loop running", async () => {
   }
   assert.ok(ticks >= 5, `the event loop ran during the pull (${ticks} ticks)`)
   assert.ok(existsSync(path.join(cloneB, "more.md")))
-})
-
-test("spawnGitAsync: spawnSync's result shape for an exit, a timeout and a spawn failure", async () => {
-  const done = await spawnGitAsync(process.execPath, ["-e", "process.stdout.write('out'); process.stderr.write('err'); process.exit(3)"], { timeout: 10000 })
-  assert.deepEqual(done, { status: 3, signal: null, stdout: "out", stderr: "err" })
-  const slow = await spawnGitAsync(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { timeout: 50 })
-  assert.equal(slow.status, null)
-  assert.equal(slow.signal, "SIGTERM")
-  assert.equal(slow.error.code, "ETIMEDOUT")
-  const missing = await spawnGitAsync(path.join(os.tmpdir(), "no-such-git-binary"), [], { timeout: 1000 })
-  assert.equal(missing.status, null)
-  assert.equal(missing.error.code, "ENOENT")
 })
 
 test("syncWorkspace reports sync_deadline_exceeded when the budget runs out during the fetch", async () => {

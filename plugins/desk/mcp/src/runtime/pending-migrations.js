@@ -35,13 +35,15 @@
 // and imports nothing outside Node's built-ins, because the hooks run in
 // whatever Node the host puts first on PATH.
 
-import { accessSync, constants, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { execFile as execFileChild, spawn as spawnChild, spawnSync } from "node:child_process"
 import * as os from "node:os"
 import * as path from "node:path"
 import { diffStagedPaths, formatDeskProblem, formatIndexDriftProblem, snapshotStagedPaths } from "./index-drift.js"
 import { isWslRelay, resolveBash } from "../util/bash.js"
 import { isGitRepository } from "../util/git-stage.js"
+import { folderProblem } from "../util/folder-problem.js"
+import { windowsTaskkill } from "./spawn-git-async.js"
 import { axCli } from "./ax-cli.js"
 
 // All Detect blocks together, plus any Safety check and Migrate the hook runs,
@@ -127,7 +129,7 @@ export function readMigrations(pluginRoot) {
  * exists), bash failed to start, or the WSL relay answered with its own error
  * instead of running the block (a distro-less relay exits 1, which a Detect would
  * otherwise read as "not needed"). When the block could not start because of `cwd`, `unavailable` comes with `folderProblem`
- * (see `folderProblem` below): Node reports a missing folder with the same ENOENT as a missing bash, and installing bash would not help. `timedOut` means the block ran out of time, and then its
+ * (see `folderProblem`): Node reports a missing folder with the same ENOENT as a missing bash, and installing bash would not help. `timedOut` means the block ran out of time, and then its
  * whole process group is killed, so a `node` it started does not outlive it. On Windows the tree is ended with taskkill instead; when that is not
  * confirmed within `treeBudgetMs`, the timed-out result also carries `cleanup: "unqualified"`. It resolves in every case and never rejects.
  * Each stream stops growing once it reaches `outputChars`: the hooks keep a
@@ -143,14 +145,6 @@ const WINDOWS_TREE_BUDGET_MS = 30_000
 // A hook that only reads (Detect blocks) may not wait on that: the session start hook has 10 s in all. It stops waiting this long after
 // a block timed out and reports it as not checked, while taskkill carries on ending the tree on its own.
 const DETECT_TREE_WAIT_MS = 1_000
-
-function windowsTaskkill() {
-  const root = ["systemroot", "windir"].map((name) => {
-    const key = Object.keys(process.env).find((candidate) => candidate.toLowerCase() === name)
-    return key === undefined ? "" : process.env[key].trim()
-  }).find((value) => path.win32.isAbsolute(value)) ?? "C:\\Windows"
-  return path.win32.join(root, "System32", "taskkill.exe")
-}
 
 export function runBlock(block, { env, cwd, timeoutMs, outputChars = OUTPUT_MAX_CHARS * 4, spawn = spawnChild, execFile = execFileChild, platform = process.platform, bash = resolveBash({ platform }), treeBudgetMs = WINDOWS_TREE_BUDGET_MS, treeWaitMs = treeBudgetMs }) {
   return new Promise((resolve) => {
@@ -418,18 +412,6 @@ export async function pendingMigrations({
     pending.push({ id, state: "ran", report: oneLine(migrate.stdout).slice(0, OUTPUT_MAX_CHARS), announce: oneLine(blocks.Announce) })
   }
   return pending
-}
-
-/** What stops a block from starting in `folder`, or null when nothing does or no folder is named. */
-function folderProblem(folder) {
-  if (typeof folder !== "string") return null
-  try {
-    if (!statSync(folder).isDirectory()) return "is not a folder any more"
-    accessSync(folder, constants.X_OK)
-    return null
-  } catch (error) {
-    return error.code === "ENOENT" ? "is missing" : "cannot be opened"
-  }
 }
 
 function folderReason(folder, problem) {

@@ -4,9 +4,10 @@
 // `configured` is DESK_REDIRECTS: comma-separated exact URLs. Unset or blank,
 // it is DEFAULT_REDIRECTS; set, it replaces all of them. Two kinds of redirect are allowed whatever it
 // says: loopback over http on any port (native and command-line clients pick
-// a free port each time), and ChatGPT's per-connector callback, whose last
-// segment differs for every ChatGPT connector, so listing them would need a
-// redeploy for each one.
+// a free port each time), and ChatGPT's callbacks. ChatGPT uses its one fixed
+// address with a server that names itself in its answers (RFC 9207), as ours
+// do, and otherwise a per-connector one whose last segment always differs
+// (https://developers.openai.com/plugins/build/auth#redirect-url).
 
 // Claude's callbacks, and VS Code's web relays, which VS Code registers
 // alongside its loopback redirects; it is refused unless every one is allowed.
@@ -19,7 +20,7 @@ export const DEFAULT_REDIRECTS = Object.freeze([
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1"]);
 // Matched on the raw string, so nothing a URL parser would normalize (a dot
 // segment, an encoded character, a default port) can slip through.
-const CHATGPT_CALLBACK = /^https:\/\/chatgpt\.com\/connector\/oauth\/[A-Za-z0-9_-]+$/;
+const CHATGPT_CALLBACK = /^https:\/\/chatgpt\.com\/(?:connector_platform_oauth_redirect|connector\/oauth\/[A-Za-z0-9_-]+)$/;
 
 function isLoopback(uri) {
   let url;

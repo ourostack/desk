@@ -1,6 +1,6 @@
 {
   "name": "desk",
-  "version": "3.2.1591",
+  "version": "3.2.1638",
   "author": {
     "name": "ourostack",
     "url": "https://github.com/ourostack/desk"
@@ -37,13 +37,13 @@
       "dependencies": {
         "superpowers": {
           "path": "../superpowers",
-          "version": "7.1.3",
+          "version": "7.1.4",
           "resolution": "flattened",
           "bundleMetadata": "plugins/desk/activation/copilot-root.flattened-bundle.json"
         },
         "plain-language": {
           "path": "../plain-language",
-          "version": "0.2.21",
+          "version": "0.2.23",
           "resolution": "flattened",
           "bundleMetadata": "plugins/desk/activation/copilot-root.flattened-bundle.json"
         }

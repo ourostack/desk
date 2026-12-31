@@ -462,6 +462,34 @@ test("task_update accepts `evidence` as a JSON string, the same tolerance `front
   assert.equal(data.evidence.ref, "https://github.com/example-org/example-repo/pull/42")
 })
 
+for (const operator_words of [
+  "don't start execution yet",
+  "don't start yet",
+  "no need right now, we'll come back to this in March",
+  "hold off on this",
+  "Don’t start execution yet. We’ll come back to this in March; remind me a month before.",
+  "Don’t start execution yet but remind me in March.",
+  "Don’t start work on this yet; resume work on it in March.",
+  "Don’t start work on it yet; resume work on the guide in March.",
+  "Approved, don't start yet.",
+  "Approved — please don’t start yet",
+  "Approved and please don’t start yet",
+  "Hold off on this; unpause it in March",
+  "“Don't start execution yet.”",
+]) {
+  test(`task_update keeps the exact request to defer the task: ${operator_words}`, async () => {
+    const deskRoot = await mkTempDeskRoot()
+    const task = { track: "ops", slug: "publish-guide" }
+    await task_create({ deskRoot, input: { ...task, title: "Publish the guide", status: "processing" } })
+    const result = await task_update({ deskRoot, input: { ...task, status: "paused", pause_reason: { operator_words } } })
+    const { data } = await readFront(path.join(deskRoot, task.track, task.slug, "task.md"))
+    assert.equal(data.status, "paused")
+    assert.deepEqual(data.pause_reason, { operator_words })
+    assert.deepEqual(result.pause_reason, { operator_words })
+    assert.equal(result.pause_note, undefined)
+  })
+}
+
 test("a pause without a clear reason goes ahead, keeps what was given and says what is missing", async () => {
   const root = await mkTempDeskRoot()
   initGit(root)
@@ -485,7 +513,26 @@ test("a pause without a clear reason goes ahead, keeps what was given and says w
     [{ status: "paused", pause_reason: { operator_words: " " } }, /needs `operator_words` or one `blocker`/u],
     [{ status: "paused", pause_reason: { blocker: "waiting" } }, /needs `operator_words` or one `blocker`/u],
     [{ status: "paused", pause_reason: { blocker: { error: " " } } }, /needs `operator_words` or one `blocker`/u],
-    ...["we'll get there eventually", "Don't put this on hold", "Can you pause this video?", "Hold off on launching; keep going on the guide"]
+    ...[
+      "later",
+      "eventually",
+      "Don't start the print yet.",
+      "Don't start work on src/parser.js yet.",
+      "For the print job, don’t start it yet; keep going on the guide.",
+      "Translate this sentence: don’t start execution yet.",
+      "Don't start it yet; keep going on the guide.",
+      "Don’t start work on it yet and keep going on the guide.",
+      "Don’t start work on it yet; resume work on the guide now.",
+      "Don’t start it yet; resume work on the user guide now",
+      "Don’t start it yet; continue with the user guide now",
+      "Translate this: ‘Hello. Don't start execution yet.’",
+      'Translate this: "Hello. Don’t start execution yet."',
+      "No need right now, we'll come back to this section in March.",
+      "we'll get there eventually",
+      "Don't put this on hold",
+      "Can you pause this video?",
+      "Hold off on launching; keep going on the guide",
+    ]
       .map((words) => [{ status: "paused", pause_reason: { operator_words: words } }, /don't read as a request to pause/u, { operator_words: words }]),
     [{ status: "paused", pause_reason: { blocker: { id: "later" } } }, /blocker's `id` doesn't show anything/u, { blocker: { id: "later" } }],
     [{ status: "paused", pause_reason: { blocker: { step: "not a step" } } }, /blocker's `step` doesn't show anything/u, { blocker: { step: "not a step" } }],
@@ -605,6 +652,24 @@ test("task_update preserves a pause through notes, clears it on resume and never
   const request = { operator_words: "Pause this while I review" }
   await update({ status: "paused", pause_reason: request })
   assert.deepEqual((await readFront(file)).data.pause_reason, request)
+})
+
+test("only a current operator hold can become the cancellation record, and reopening clears it", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const card = { track: "ops", slug: "publish-guide" }
+  const file = path.join(deskRoot, card.track, card.slug, "task.md")
+  const update = change => task_update({ deskRoot, input: { ...card, ...change }, finalize: async () => {} })
+  await task_create({ deskRoot, input: { ...card, title: "Guide", status: "validating" } })
+  const pause_reason = { operator_words: "Hold off on this." }
+  await assert.rejects(update({ frontmatter: { pause_at_cancellation: pause_reason } }), /omit `pause_at_cancellation`/u)
+  await update({ status: "paused", pause_reason })
+  await update({ status: "cancelled" })
+  assert.equal((await readFront(file)).data.pause_at_cancellation.operator_words, pause_reason.operator_words)
+  await update({ status: "processing", return_reason: "changed_ask" })
+  assert.equal((await readFront(file)).data.pause_at_cancellation, undefined)
+  await update({ status: "paused", pause_reason: { blocker: { id: "BUILD-417" } } })
+  await update({ status: "cancelled" })
+  assert.equal((await readFront(file)).data.pause_at_cancellation, undefined)
 })
 
 test("task_update needs no delivery evidence for a transition to any status other than `done`, including `cancelled`", async () => {
@@ -872,12 +937,12 @@ test("task_update reports a real staging failure without losing the write, when 
     assert.equal(data.status, "processing", "the frontmatter merge is on disk despite the lock")
     assert.equal(result.commit.status, "failed", "a real `git add` failure is reported, not swallowed as a silent success")
     assert.match(result.commit.reason, /index\.lock/)
-    // The route never touches the lock. Desk captured nothing (the stage failed), so it reads, stops and is held (R2, 0972 on
-    // #625); the stop step says task_update commits the card once the lock is gone.
-    assert.equal(result.commit.route_around.held, true)
-    assert.equal(result.commit.route_around.steps.some((step) => step.tool), false)
-    assert.match(result.commit.route_around.steps.at(-1).step, /task_update for t\/book-flights/u)
-    assert.equal(JSON.stringify(result.commit.route_around).includes("index.lock"), false)
+    // Nobody owns this empty lock, so the route waits for it to go and then saves the card as it is on disk (#4101). No step touches the lock.
+    const { held, steps } = result.commit.route_around
+    assert.equal(held, undefined)
+    assert.deepEqual(steps.filter((step) => step.tool).map((step) => [step.tool, step.arguments.paths]), [["desk_save", ["t/book-flights/task.md"]]])
+    assert.equal(JSON.stringify(steps.map((step) => [step.argv, step.arguments])).includes("index.lock"), false)
+    assert.equal(await fs.readFile(lockPath, "utf8"), "")
   } finally {
     await fs.rm(lockPath, { force: true })
   }

@@ -5,10 +5,14 @@
 // `spawnGit` (over `spawnSync`) and `schedulePush` are test seams; real callers never pass them.
 
 import { spawnSync } from "node:child_process"
+import { rmSync } from "node:fs"
 import * as path from "node:path"
 import { isGitRepository, hasUnstagedWork, headHoldsStaged, keepsUnstagedWork, indexLockHeld, stagePaths, commitPaths, yieldsGitLock } from "../util/git-stage.js"
 import { schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { changedNames, readsWorktreeNames } from "../util/read-only-git.js"
 import { commitFailure, commitRoute } from "../util/route-around.js"
+import { chatPlace, savePlace } from "../desk/record-place.js"
+import { pendingImprovementPlace, queuePlace } from "../runtime/improvement-places.js"
 
 const GIT_TIMEOUT_MS = 10_000
 const CARD_FOLDER = "improvement"
@@ -31,8 +35,8 @@ export function stagingAllowed(filePath, spawnGit) {
  * failure ever throws away the write: it comes back as the return value, which the caller attaches to its result
  * under `commit` only on failure. Undefined on success.
  */
-export function stageAndCommitFile(filePath, message, spawnGit, deskRoot) {
-  return stageAndCommitFiles(path.dirname(filePath), [path.basename(filePath)], message, spawnGit, deskRoot)
+export function stageAndCommitFile(filePath, message, spawnGit, deskRoot, companions = []) {
+  return stageAndCommitFiles(path.dirname(filePath), [path.basename(filePath), ...companions], message, spawnGit, deskRoot)
 }
 
 /** `stageAndCommitFile` for several files in one folder (`names` relative to `dir`), in one commit. A change another call's commit took along is committed too. `deskRoot` is the root a success schedules its push for; a route publishes exactly it. */
@@ -41,7 +45,7 @@ export function stageAndCommitFiles(dir, names, message, spawnGit, deskRoot = di
   const committed = staged.ok ? commitPaths(dir, names, message, spawnGit) : staged
   if (committed.ok || committed.inHead || ((staged.ok || !hasUnstagedWork(dir, names, spawnGit)) && headHoldsStaged(dir, names, spawnGit))) return undefined
   if (staged.ok) return commitFailure({ root: dir, paths: names, message, committed, deskRoot })
-  return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: names, message, readback: "absent", deskRoot }) }
+  return { status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths: names, message, readback: "absent", deskRoot, reason: staged.stderr }) }
 }
 
 /** The fixed commit message for a card: `improvement: <verb> <card file name>`; never any title text. `verb` is a short lowercase word. */
@@ -54,15 +58,15 @@ const posix = (rel) => rel.split(path.sep).join("/")
 const CARD_NAME = /^[a-z_]+--[0-9a-f]{12}\.md$/u
 const SET_ASIDE_NAME = /^[^/]+\.[0-9a-f]{6}$/u
 
-function git(spawnGit, root, args) {
-  return spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS })
+function git(spawnGit, root, args, env = process.env) {
+  return spawnGit("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env })
 }
 
 // The files under `folder` that hold unstaged or staged changes or are untracked; null when Git cannot say.
 function dirtyUnder(spawnGit, root, folder) {
   const found = []
   for (const args of [["diff", "--name-only", "-z", "--relative", "--", folder], ["diff", "--cached", "--name-only", "-z", "--relative", "--", folder], ["ls-files", "--others", "--exclude-standard", "-z", "--", folder]]) {
-    const run = git(spawnGit, root, args)
+    const run = readsWorktreeNames(args) ? changedNames(args, (read, env) => git(spawnGit, root, read, env)) : git(spawnGit, root, args)
     if (run.status !== 0) return null
     for (const name of run.stdout.split("\0")) if (name !== "" && !found.includes(name)) found.push(name)
   }
@@ -116,14 +120,19 @@ function reportedPaths(deskRoot, folder, result) {
  * index lock stages nothing and gives `deferred`, so a person's write in the same desk is never held up; the next write
  * commits the card.
  */
-export async function writeCardCommitted({ deskRoot, personPrefix = "", write, message, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function writeCardCommitted({ deskRoot, personPrefix = "", write, message, spawnGit = spawnSync, schedulePush = schedulePushDefault, env }) {
   const folder = posix(path.join(personPrefix, "_meta", CARD_FOLDER))
   const written = await write()
   const { file, set_aside_files: moved, ...rest } = written
   const result = typeof file === "string" ? { ...rest, file_name: path.basename(file) } : rest
   const reported = path.isAbsolute(deskRoot) ? reportedPaths(deskRoot, folder, written) : null
   if (reported === null) return { result, commit: "unsafe_path", left_alone: 0 }
-  if (!isGitRepository(deskRoot, spawnGit)) return { result, commit: reported.length === 0 ? "no_files" : "not_git", left_alone: 0 }
+  const onGit = isGitRepository(deskRoot, spawnGit)
+  if (env && result.result === "opened" && file) {
+    const place = await chatPlace(env, deskRoot)
+    for (const name of savePlace(place, file, "improvement", { queue: onGit ? queuePlace : undefined })) reported.push(`${folder}/${name}`)
+  }
+  if (!onGit) return { result, commit: reported.length === 0 ? "no_files" : "not_git", left_alone: 0 }
   const textOf = () => (typeof message === "function" ? message(result) : message)
   const dirty = dirtyUnder(spawnGit, deskRoot, folder)
   // Git could not say which files changed: the route covers exactly the files this write reported, and only those.
@@ -131,7 +140,12 @@ export async function writeCardCommitted({ deskRoot, personPrefix = "", write, m
     if (reported.length === 0) return { result, commit: "no_files", left_alone: 0 }
     return { result, commit: "stage_failed", left_alone: 0, route_around: commitRoute({ root: deskRoot, paths: reported, message: textOf(), readback: "absent" }) }
   }
-  const stage = dirty.filter((rel) => isCardOutput(folder, rel, reported))
+  const pending = new Map()
+  for (const rel of dirty) {
+    const receipt = pendingImprovementPlace(path.join(deskRoot, rel))
+    if (receipt) pending.set(rel, receipt)
+  }
+  const stage = dirty.filter((rel) => pending.has(rel) || isCardOutput(folder, rel, reported))
   const leftAlone = dirty.length - stage.length
   if (stage.length === 0) return { result, commit: reported.length === 0 ? "no_files" : "no_change", left_alone: leftAlone }
   const text = textOf()
@@ -144,6 +158,7 @@ export async function writeCardCommitted({ deskRoot, personPrefix = "", write, m
     const code = committed.readback === "absent" ? "commit_failed" : "commit_unknown"
     return { result, commit: code, left_alone: leftAlone, route_around: commitFailure({ root: deskRoot, paths: stage, message: text, committed }).route_around }
   }
+  for (const receipt of pending.values()) rmSync(receipt, { force: true })
   schedulePush({ root: deskRoot })
   return { result, commit: "committed", left_alone: leftAlone }
 }

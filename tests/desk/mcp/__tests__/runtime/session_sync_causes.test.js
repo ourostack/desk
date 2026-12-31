@@ -101,7 +101,7 @@ test("an uncommitted edit to a file the remote also changed is left alone, and n
   assert.equal(result.state, "unresolved")
   assert.equal(result.cause, "local_changes")
   assert.deepEqual(result.conflicted, ["seed.md"])
-  assert.match(result.diagnostic, /status` to see them/u)
+  assert.match(result.diagnostic, /status --ignored` to see them/u)
   assert.equal(await fs.readFile(path.join(root, "seed.md"), "utf8"), "seed\nfrom local\n")
   assert.equal(git(root, ["rev-parse", "HEAD"]), before)
   assert.equal(git(root, ["stash", "list"]), "")
@@ -134,6 +134,7 @@ for (const [name, failure, cause, tell] of [
   ["an unknown SSH host key", { status: 128, stderr: "Host key verification failed.\nfatal: Could not read from remote repository.\n" }, "auth_failed", /refused this host's credentials/u],
   ["a local permission error", { status: 128, stderr: "fatal: unable to access '/home/u/.config/git/config': Permission denied\n" }, "other", /fetch` to see git's own answer/u],
   ["an HTTPS URL that cannot be reached", { status: 128, stderr: "fatal: unable to access 'https://github.com/o/r.git/': Failed to connect to github.com port 443\n" }, "unreachable", /could not be reached/u],
+  ["a server that fails partway", { status: 128, stderr: "error: RPC failed; HTTP 500 curl 22 The requested URL returned error: 500\nfatal: the remote end hung up unexpectedly\n" }, "unreachable", /could not be reached/u],
   ["a DNS failure", { status: 128, stderr: "fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com\n" }, "unreachable", /could not be reached/u],
   ["a diverged history", { status: 1, stderr: "hint: You have divergent branches\nfatal: Need to specify how to reconcile divergent branches.\n" }, "diverged", /fetch` to see git's own answer/u],
   ["an unknown failure", { status: 1, stderr: "something new and strange\n" }, "other", /fetch` to see git's own answer/u],

@@ -210,9 +210,19 @@
       ]
     },
     {
+      "id": "cli:drains schedule confirm",
+      "group": "drains-schedule",
+      "when": "Authorizing Shepherd to check one landed follow-up without another send, even after the original alert was retired",
+      "effect": "write",
+      "errors": [
+        { "code": "schedule-confirm-unavailable", "means": "The local Shepherd cannot check this landing without a send", "fix": "Use Shepherd with check-only schedule receipts on the runner's home and repeat the command" },
+        { "code": "desk-schedule-confirm-held", "means": "The landing does not match one outstanding finding", "fix": "Compare schedule status and shepherd wakes status --json with the original poll paths and leave the finding held." }
+      ]
+    },
+    {
       "id": "cli:drains schedule retire",
       "group": "drains-schedule",
-      "when": "Abandoning a stuck gated alert whose original release is gone so the next interval can check the gate afresh",
+      "when": "Giving up a landed gated alert without credit when its release is gone. Add --omitted-receipt only if schedule status says the receipt field is absent.",
       "effect": "write",
       "errors": [
         { "code": "desk-schedule-retire-ids", "means": "The occurrence or original offer ID is incomplete", "fix": "Copy the full occurrence and the landed offerId from shepherd wakes status --json" },
@@ -265,7 +275,7 @@
       "when": "A dry run listing which lanes on this host are finished, by a done card their desk pushed, and could end, and why every other lane is held",
       "effect": "read",
       "errors": [
-        { "code": "process-list-failed", "means": "ps refused to list this host's processes, so no lane was judged", "fix": "Run the ps command the message names yourself to see why, then plan again" }
+        { "code": "process-list-failed", "means": "Desk could not verify that ps listed all running processes on Linux or macOS, so no lane was judged", "fix": "Follow the message's instruction, then plan again" }
       ]
     },
     {
@@ -824,6 +834,16 @@
         { "code": "private-view-dir-in-git", "means": "The view folder sits inside a Git work tree, where the task names could be committed.", "fix": "Point XDG_STATE_HOME at a folder outside every Git work tree, then run it again." },
         { "code": "private-view-visibility-unknown", "means": "This desk's visibility is not known yet, so its job IDs cannot be derived.", "fix": "Run a factory flush, then run private-view again." },
         { "code": "private-view-secret-missing", "means": "The machine secret that keys this desk's job IDs does not exist yet.", "fix": "Run a factory flush to create the secret, then start private-view once more." }
+      ]
+    },
+    {
+      "id": "cli:node plugins/desk/mcp/scripts/sync-push-turn.js",
+      "group": "desk-cli-desk-delivery",
+      "when": "Started detached by Desk's server on Windows after a save, to wait for the push before it and then push. To push by hand, use sync-push.js",
+      "effect": "consequential",
+      "confirm": "This waits for the push before it, then pushes the desk's waiting commits to its remote; go ahead?",
+      "errors": [
+        { "code": "worker-not-loaded", "means": "Desk's files were moved or removed while the push waited, so nothing was pushed and the save is only on this machine.", "fix": "Restart the session to use the Desk installed now, then run sync-push.js with --root." }
       ]
     },
     {

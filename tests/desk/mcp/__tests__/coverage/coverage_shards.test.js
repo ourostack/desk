@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
+import { createRequire } from "node:module"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import processOnSpawn from "process-on-spawn"
 import {
@@ -15,9 +16,10 @@ import {
   parseCoverageArguments,
   runCoverageCommand,
 } from "../../../../../tools/desk-build/coverage/runner.js"
-import { assignShards, loadDurations, weightOf } from "../../../../../.github/scripts/suite-shards.mjs"
+import { loadDurations, SHARD_TARGET_SECONDS, shardsNeeded, weightOf } from "../../../../../.github/scripts/suite-shards.mjs"
 import { removeTreeSync } from "../_remove_tree.js"
 
+const { load } = createRequire(import.meta.url)("js-yaml")
 const mcpRoot = fileURLToPath(new URL("../../../../../plugins/desk/mcp/", import.meta.url))
 const realRepoRoot = path.resolve(mcpRoot, "..", "..", "..")
 const sourceFile = "plugins/desk/mcp/src/covered.js"
@@ -284,17 +286,23 @@ test("a helper-only change fails its real shard for a write beside the runner's 
   assert.equal(existsSync(path.join(output, "controller-failures.jsonl")), false)
 })
 
-test("the committed weights keep every shard well under the 7-minute watchdog, and no one file fills a shard", () => {
+test("CI starts as many coverage shards as the measured test times need, and no one file fills a shard", () => {
   const weights = loadDurations(path.join(realRepoRoot, "tools", "desk-build", "config", "coverage-shards.json"))
-  const workflow = readFileSync(path.join(realRepoRoot, ".github", "workflows", "desk-mcp-tests.yml"), "utf8")
-  const total = workflow.match(/^ +shard: \[([\d, ]+)\]$/mu)[1].split(",").length
   const files = collectCoverageTestFiles({ repoRoot: realRepoRoot, offline: { selected: true } })
+  const total = shardsNeeded(files, weights)
+  const counted = spawnSync(process.execPath, [path.join(realRepoRoot, "tools", "desk-build", "scripts", "count-coverage-shards.js")], { encoding: "utf8" })
+  assert.equal(counted.status, 0, counted.stderr)
+  assert.equal(counted.stdout, `shards=${total}\nshard-list=${JSON.stringify(Array.from({ length: total }, (_, i) => i + 1))}\n`)
+  const { jobs } = load(readFileSync(path.join(realRepoRoot, ".github", "workflows", "desk-mcp-tests.yml"), "utf8"))
+  const quick = jobs["quick-checks"]
+  const count = quick.steps.find((step) => step.id === "shards")
+  assert.equal(count.run, 'node tools/desk-build/scripts/count-coverage-shards.js >> "$GITHUB_OUTPUT"')
+  assert.equal(count.if, undefined, "a skipped count would leave the matrix without a list")
+  assert.equal(quick.outputs["shard-list"], "${{ steps.shards.outputs.shard-list }}")
+  assert.equal(jobs["desk-mcp-coverage-shards"].strategy.matrix.shard, "${{ fromJSON(needs.quick-checks.outputs.shard-list) }}")
   const seconds = (file) => weightOf(file, weights)
-  // A shard's step takes about the sum of its weights (run 44651529125), so this is the slowest shard's time before the 420-second watchdog.
-  const slowest = Math.max(...assignShards(files, total, weights).map((shard) => shard.seconds))
-  assert.ok(slowest <= 240, `the slowest shard is expected to take ${Math.round(slowest)} seconds of its 420; add shards or split the slowest file`)
   const heaviest = files.reduce((worst, file) => (seconds(file) > seconds(worst) ? file : worst))
-  assert.ok(seconds(heaviest) <= 200, `${heaviest} is weighted ${seconds(heaviest)} seconds; split it so shards can balance`)
+  assert.ok(seconds(heaviest) <= SHARD_TARGET_SECONDS, `${heaviest} takes ${seconds(heaviest)} s, above the ${SHARD_TARGET_SECONDS} s a shard may take: split it`)
 })
 
 test("a shard runs only its own files, serially, and records raw coverage, timings and a manifest for the merge", (t) => {
@@ -429,6 +437,30 @@ test("the merge reports every shard's raw coverage once and applies the gate to 
   assert.match(output.stdout, /shard 1\/2: 2 test file\(s\) in 1 s\n.*shard 2\/2: 1 test file\(s\) in 1 s\ncombined report\n/su)
   assert.match(output.stderr, /report warnings/u)
   assert.match(output.stdout, /passed for 1 changed production file/u)
+})
+
+test("a failed shard still produces the coverage report and fails the gate", (t) => {
+  const fixture = fixtureRepo(t)
+  const input = writeShards(fixture, [
+    { index: 1, total: 2, status: 1, test_files: [testFiles[0], testFiles[2]] },
+    { index: 2, total: 2, test_files: [testFiles[1]] },
+  ])
+  const { result, output, invocations } = run(fixture, ["--merge", input], {
+    producer: reportProducer({ [sourceFile]: metrics(75), total: metrics(75) }),
+  })
+  assert.equal(result, 1)
+  assert.equal(invocations.length, 1)
+  assert.match(output.stdout, /combined report/u)
+  assert.match(output.stderr, /coverage shard 1\/2 finished with status 1/u)
+  assert.match(output.stderr, /coverage (?:numbers|report) may be incomplete/iu)
+  assert.match(output.stderr, /covered\.js lines coverage 75 is below 100/u)
+  assert.doesNotMatch(output.stdout, /passed for/u)
+  const fullyCovered = run(fixture, ["--merge", input], {
+    producer: reportProducer({ [sourceFile]: metrics(), total: metrics() }),
+  })
+  assert.equal(fullyCovered.result, 1)
+  assert.match(fullyCovered.output.stderr, /coverage shard 1\/2 finished with status 1/u)
+  assert.doesNotMatch(fullyCovered.output.stdout, /passed for/u)
 })
 
 test("the merge takes the newest attempt of each shard and keeps older attempts out of the report", (t) => {
@@ -708,6 +740,20 @@ test("real shards each cover part of a file, and only their merged coverage pass
   output.stderr = ""
   assert.equal(command(["--merge", shards]), 1)
   assert.match(output.stderr, /covered\.js (?:branches|lines|statements) coverage \d+(?:\.\d+)? is below 100/u)
+  write(repoRoot, "tests/desk/mcp/__tests__/right.test.js", [
+    'import { test } from "node:test"',
+    'test("held receipt", () => { throw new Error("stale receipt") })',
+    "",
+  ].join("\n"))
+  assert.equal(command(["--shard", "2/2", "--output", path.join(shards, "desk-coverage-shard-2-attempt-2")]), 1)
+  output.stdout = ""
+  output.stderr = ""
+  assert.equal(command(["--merge", shards]), 1)
+  assert.match(output.stderr, /coverage shard 2\/2 finished with status 1/u)
+  assert.match(output.stderr, /coverage (?:numbers|report) may be incomplete/iu)
+  assert.match(output.stdout, /covered\.js\s+\|[^\n]*\|\s*3\s*$/mu)
+  assert.match(output.stderr, /covered\.js (?:branches|lines|statements) coverage/u)
+  assert.match(output.stderr, /^- .*covered\.js uncovered lines: 3$/mu)
 })
 
 test("a real shard's own processinfo bookkeeping, genuinely undeletable, warns with the real leftover names and the default fs hooks", { skip: process.platform === "win32" ? "POSIX permission bits only" : false }, (t) => {
@@ -819,6 +865,11 @@ test("CI runs the merge after a failed shard, so the aggregate check fails inste
   const job = (name) => workflow.match(new RegExp(`^  ${name}:\\n(?:(?!  \\S).*\\n)*`, "mu"))?.[0] ?? ""
   const step = (block, name) => block.match(new RegExp(`^      - name: ${name}\\n(?:(?!      - ).*\\n)*`, "mu"))?.[0] ?? ""
   const merge = job("desk-mcp-tests")
+  for (const [block, name] of [[job("desk-mcp-coverage-shards"), "Run desk MCP coverage shard"], [merge, "Run desk MCP coverage gate"]]) {
+    const coverage = step(block, name)
+    assert.match(coverage, /DESK_COVERAGE_BASE_REF: \$\{\{ github\.event_name == 'pull_request' && 'HEAD\^1' \|\| inputs\.base \|\| github\.event_name == 'push' && 'HEAD~30' \|\| '' \}\}/u, "an unknown base must not leave the gate comparing main with itself")
+    assert.match(coverage, /git rev-parse --verify (?:--quiet )?HEAD\^2/u)
+  }
   assert.match(merge, /^    needs: \[quick-checks, desk-mcp-coverage-shards\]$/mu)
   // Skipped only for a docs-only pull request, which Quick checks decides and the CI gate checks.
   assert.match(merge, /^    if: \$\{\{ !cancelled\(\) && needs\.quick-checks\.outputs\.code == 'true' \}\}$/mu, "a failed shard must still reach the merge")

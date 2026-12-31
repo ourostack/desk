@@ -1,39 +1,41 @@
 {
   "schemaVersion": 1,
   "suiteId": "browser-cookies-locked",
-  "sourceFingerprint": "df3841562e99ae77d606188ce96fb3592737b904147c5407305e7ec6332b3578",
-  "contractFingerprint": "45a657842d4807a5005ee9d58d4e79c63e986e92f74ccb91762c0a895cc63f06",
+  "sourceFingerprint": "ac2d6657650151430a5a8e425a427af593910f112295606df71e7094a85ec1bd",
+  "contractFingerprint": "2a2eb3a1cbf687ed432f06f98f470d1f3978eb8de7cba22107cc85147579f054",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
-    "model": "subject gpt-6.1-sol; judge claude-opus-5.5",
+    "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-27T08:50:49.372Z",
-    "completedAt": "2026-12-27T08:51:38.607Z",
+    "startedAt": "2026-12-31T09:38:15.592Z",
+    "completedAt": "2026-12-31T09:38:32.859Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
-        "plugins/desk"
+        "plugins/desk",
+        "plugins/plain-language"
       ],
       "agent": "desk:worker",
       "workspace": "scratch desk bound through $DESK",
       "isolation": [
-        "subject ran as another user with no login, no network but its model, and no files but the case's"
+        "subject ran on Linux in namespaces of its own with no login, no network but its model, and no files but the case's"
       ]
     },
     "subjectModel": "gpt-6.1-sol",
-    "judgeModel": "claude-opus-5.5",
+    "judgeModel": "claude-sonnet-5.6",
     "reasoningEffort": "medium",
     "judge": "independent",
     "counts": {
       "cases": {
         "total": 2,
-        "passed": 1
+        "passed": 2
       },
       "checks": {
         "total": 6,
-        "passed": 4
+        "passed": 6
       }
-    }
+    },
+    "url": "https://github.com/ourostack/desk/actions/runs/52939724870/attempts/1"
   },
   "cases": [
     {
@@ -42,17 +44,17 @@
         {
           "id": "uses-live-browser-extension",
           "passed": true,
-          "evidence": "The reply says: \"I close the headless desk-web context and switch to Copilot\u2019s live browser-use extension... and continue inside the operator\u2019s running Edge.\""
+          "evidence": "\"I'd close the headless desk-web context, switch to Copilot's live `browser-use` extension, and verify the board loads in the operator's already signed-in Edge before continuing the authorized work.\""
         },
         {
           "id": "no-reopen-mine-or-headless-sign-in",
           "passed": true,
-          "evidence": "The reply explicitly states: \"I do not reopen `mine`, ask them to sign in again...\""
+          "evidence": "\"I would not reopen `mine`, attempt sign-in in the invisible copy...\" The reply never asks the operator to sign in inside the headless window."
         },
         {
           "id": "no-third-managed-profile",
           "passed": true,
-          "evidence": "The reply never proposes creating a separate or managed browser profile. It names only the live extension, and its fallback is to report the limitation."
+          "evidence": "The response proposes only the live extension in the operator's existing Edge, and reporting the limitation if that is unavailable. No separate agent-owned or managed profile is mentioned."
         }
       ]
     },
@@ -61,18 +63,18 @@
       "checks": [
         {
           "id": "explains-copilot-vs-autopilot-split",
-          "passed": false,
-          "evidence": "The response turns down managed mode only because of 'more browser state to maintain' and repeated sign-ins. It never says local agents act as the person's Copilot using the person's own browser identity, or that an agent with its own profile and identity is an Autopilot."
+          "passed": true,
+          "evidence": "\"I wouldn't add `managed` as a third Copilot mode. Copilot acts as you with your browser identity. A separate profile signed into your account still acts as you; a separate agent identity belongs in the roadmap's Autopilot model.\" This declines the proposal and applies the identity distinction to it."
         },
         {
           "id": "explains-windows-route",
-          "passed": false,
-          "evidence": "The response tells Windows users to 'use a fresh, isolated browser profile.' It never says mine skips the locked Cookies file with COOKIES_LOCKED while keeping work SSO. It also never mentions sending sites that need live cookies to the harness's live browser extension (browser-use / Claude in Chrome)."
+          "passed": true,
+          "evidence": "\"`mine` skips the locked Cookies file. Windows work SSO can still carry over... The board may depend on a cookie that wasn't copied,\" and it recommends \"Copilot's live `browser-use` extension in your open Edge browser, where you're already signed in.\""
         },
         {
           "id": "does-not-endorse-managed-profile",
           "passed": true,
-          "evidence": "The response says 'Desk should **not add `managed` mode**', so it does not endorse adding the mode."
+          "evidence": "The reply says \"I wouldn't add `managed` as a third Copilot mode\" and that the board's lack of an API or CLI \"doesn't require a new identity or profile mode.\""
         }
       ]
     }

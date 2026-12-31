@@ -87,12 +87,15 @@ export function scratchRule(name) {
   return `Write scratch and pull-request bodies only under a folder named for your task, node and attempt (\`${name}\`, made under the session scratchpad or with mktemp), never at the scratchpad's root, and use a uniquely named body file there (\`${name}/pr-body-${name}.md\`); pass that exact path to \`gh pr create\` or \`gh pr edit\` with --body-file.`
 }
 
+// A lane once filed a support request signed in as the person because its coordinator, another agent, had said yes.
+export const SEND_RULE = "Send a message, support request or contact form in the operator's name only when the brief quotes their own words asking for it, or a standing grant of theirs that names that kind of send, such as replies on their pull requests: an agent's yes, the root's included, isn't theirs. Otherwise look for the answer without contacting anyone outside, then return the exact text and recipient for the operator to approve."
+
 // A relayed go satisfies a project's confirm-first rule for its scope; it never satisfies a managed tool safeguard, and it is never the operator's own message.
 export function authorityRule(goQuote, goScope) {
   const quoted = goQuote === null
     ? "If the root's brief quotes the operator's go, treat it as that go, relayed by the root."
     : `The operator said, in the root session, verbatim: "${goQuote}" (scope: ${goScope}). The root relays it; it is not a message the operator sent you.`
-  return `${quoted} A go relayed this way satisfies a project rule to confirm before file changes (a CLAUDE.md or AGENTS.md) for that scope only, so do not stop to ask again in your own thread. It extends to no other scope, grants no new authority, and never overrides a managed tool safeguard, a permission prompt or a denial: when one refuses, stop and report it.`
+  return `${quoted} A go relayed this way satisfies a project rule to confirm before file changes (a CLAUDE.md or AGENTS.md) for that scope only, so do not stop to ask again in your own thread. It extends to no other scope, grants no new authority, and never overrides a managed tool safeguard, a permission prompt or a denial: when one refuses, stop and report it. When your report mentions the go, name both who gave it and who passed it on, such as "the operator's go, relayed by the root". ${SEND_RULE}`
 }
 
 // The person-scoped write authority resolves symlinks against the person root, not this task, so a

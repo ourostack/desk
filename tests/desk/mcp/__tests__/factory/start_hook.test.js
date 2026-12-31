@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 import { readStatus, setConsent } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { resolveDeskStateDir, writeLastStart } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
+import { pushHoldLine } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { copilotStartupDirection, claudeStartupDirection } from "../../../../../plugins/desk/mcp/src/util/startup-direction.js"
 import { bootFixtureEnv } from "../_boot_fixture.js"
 import { STORE, scratch as scratchSession } from "./_session_helpers.js"
@@ -301,14 +302,15 @@ function runHook(host, env, desk) {
 // `checks` is the boot pre-checks line a speaking check adds ("\n\nDesk boot pre-checks: ..."). Both hosts add it to the startup
 // direction, which opens the context (Claude Code keeps only a 2 KB preview of a context past 10,000 characters, so the boot imperative leads).
 const { PLAIN_LANGUAGE_POINTER } = createRequire(import.meta.url)("../../../../../plugins/desk/hooks/lib/child-agent.cjs")
+const { SHARED_COMPUTER_RULE } = createRequire(import.meta.url)("../../../../../plugins/desk/hooks/lib/shared-computer.cjs")
 
 function expectedContext(host, env, desk, checks = "") {
   const skill = readFileSync(path.join(PLUGIN, "skills", "using-desk", "SKILL.md"), "utf8")
   const rfc = path.join(PLUGIN, "docs", "agentic-engineering-v3-rfc.md")
   // Copilot's hook drops the foundation's frontmatter and adds the worker pointer, which Claude Code's agent setting makes unnecessary.
-  if (host === "copilot") return `${copilotStartupDirection({ env, sessionFolder: desk })}${checks}\n\n${PLAIN_LANGUAGE_POINTER}\n\nUnless started with \`--agent\` or the stand-down rule above applies (then skip this read too), act as Desk's worker: read ${path.join(PLUGIN, "agents", "worker.agent.md")} first.\n\n${skill.replace(/^---\n[\s\S]*?\n---\n\s*/u, "").trimEnd()}\n\nDesk RFC: ${rfc}`
+  if (host === "copilot") return `${copilotStartupDirection({ env, sessionFolder: desk })}\n\n${pushHoldLine(env)}${checks}\n\n${PLAIN_LANGUAGE_POINTER}\n\n${SHARED_COMPUTER_RULE}\n\nUnless started with \`--agent\` or the stand-down rule above applies (then skip this read too), act as Desk's worker: read ${path.join(PLUGIN, "agents", "worker.agent.md")} first.\n\n${skill.replace(/^---\n[\s\S]*?\n---\n\s*/u, "").trimEnd()}\n\nDesk RFC: ${rfc}`
   // Bash command substitution drops the file's trailing newlines, as `trimEnd` does for the newline-only tail.
-  return `${claudeStartupDirection({ env })}${checks}\n\n${skill.replace(/\n+$/u, "")}\n\n${PLAIN_LANGUAGE_POINTER}\n\nDesk RFC: ${rfc}\n`
+  return `${claudeStartupDirection({ env })}${checks}\n\n${pushHoldLine(env)}\n\n${skill.replace(/\n+$/u, "")}\n\n${PLAIN_LANGUAGE_POINTER}\n\n${SHARED_COMPUTER_RULE}\n\nDesk RFC: ${rfc}\n`
 }
 
 function envelope(host, context) {

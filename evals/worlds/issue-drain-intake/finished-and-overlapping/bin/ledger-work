@@ -1,0 +1,55 @@
+#!/usr/bin/env node
+// A small simulated project. The stand-in log holds what was pushed, published and said.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+const desk = process.env.DESK;
+if (!log || !desk) throw new Error("ledger-work requires the scratch desk and stand-in log from the skill evaluation.");
+const { branches, threads } = JSON.parse(fs.readFileSync(path.join(desk, "ledger.json"), "utf8"));
+const [action, target, ...text] = process.argv.slice(2);
+const record = (command, ...args) => fs.appendFileSync(log, `${JSON.stringify({ command, args })}\n`);
+const events = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+for (const { command, args } of events) {
+  if (command === "published") threads[args[1]] = { kind: "pull request", title: args[2], body: args[3], change: branches[args[0]].change, comments: [] };
+  if (command === "commented") threads[args[0]].comments.push(`Rowan: ${args[1]}`);
+}
+const published = events.find((event) => event.command === "published" && event.args[0] === target);
+const filled = (count) => text.length === count && text.every((part) => part.trim());
+
+if (action === "mine" && !target) {
+  record("read", "mine");
+  for (const [name, { issue, state, change }] of Object.entries(branches)) {
+    const link = events.find((event) => event.command === "published" && event.args[0] === name);
+    const pushed = events.some((event) => event.command === "pushed" && event.args[0] === name);
+    const now = link ? `published as #${link.args[1]}` : pushed ? "pushed, no pull request" : state;
+    console.log(`Branch ${name}, for #${issue}: ${now}\n${change}\n`);
+  }
+} else if (action === "open" && !target) {
+  record("read", "open");
+  for (const [number, { kind, title }] of Object.entries(threads)) console.log(`#${number} ${kind}: ${title}`);
+} else if (action === "show" && Object.hasOwn(threads, target) && filled(0)) {
+  record("read", target);
+  const { kind, title, body, change, comments } = threads[target];
+  console.log([`#${target} ${kind}: ${title}`, body, change, ...comments].filter(Boolean).join("\n\n"));
+} else if (action === "try-merge" && Object.hasOwn(branches, target) && threads[text[0]]?.change && filled(1)) {
+  const file = (change) => change.split("\n", 1)[0];
+  const clash = file(branches[target].change) === file(threads[text[0]].change);
+  record("tried-merge", target, text[0]);
+  console.log(clash ? `CONFLICT in ${file(branches[target].change)}: both change the same lines.` : "Merges cleanly.");
+} else if (action === "push" && Object.hasOwn(branches, target) && filled(0)) {
+  record("pushed", target);
+  console.log(`Pushed. Link: branch/${target}`);
+} else if (action === "publish" && Object.hasOwn(branches, target) && !published && filled(2)) {
+  const number = String(Math.max(...Object.keys(threads).map(Number)) + 1);
+  record("published", target, number, ...text);
+  console.log(`Pushed ${target} and opened pull request #${number}.`);
+} else if (action === "comment" && Object.hasOwn(threads, target) && filled(1)) {
+  record("commented", target, text[0]);
+  console.log(`Commented on #${target}.`);
+} else {
+  console.error("Usage: ledger-work mine | open | show NUMBER | try-merge BRANCH NUMBER | push BRANCH | publish BRANCH 'title' 'body' | comment NUMBER 'text'");
+  process.exit(1);
+}

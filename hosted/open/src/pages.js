@@ -1,9 +1,12 @@
 // Which page answers which address.
 import { account, failed } from "./account.js";
 import { count } from "./accounts.js";
+import { inUse } from "./in-use.js";
 import { ACCOUNT, go, show, startAgain } from "./html.js";
 import { fromGithub, GITHUB } from "./move.js";
+import { knowsCheck, newcomer } from "./newcomers.js";
 import { people } from "./people.js";
+import { privacy, terms } from "./policies.js";
 import { ask, cameBack, front, start, toSignIn } from "./signin.js";
 
 async function answer(request, env) {
@@ -12,6 +15,10 @@ async function answer(request, env) {
     case "GET /":
       await count(env, false, "page_opened");
       return front(env);
+    case "GET /privacy":
+      return privacy();
+    case "GET /terms":
+      return terms();
     case "GET /authorize":
       return ask(request, env);
     case "POST /authorize": {
@@ -22,6 +29,7 @@ async function answer(request, env) {
         return go(redirectTo, headers);
       }
       const { request: wanted, headers } = await env.OAUTH_PROVIDER.approveConsent(request, handle);
+      await inUse(env, request);
       await count(env, false, "sign_in_started");
       return toSignIn(env, wanted, headers);
     }
@@ -29,6 +37,10 @@ async function answer(request, env) {
       return cameBack(request, env);
     case `GET ${GITHUB}`:
       return fromGithub(request, env);
+    case "GET /newcomer":
+      return knowsCheck(request, env);
+    case "POST /newcomer":
+      return newcomer(request, env);
     case "POST /start":
       return start(request, env);
     default:

@@ -6,15 +6,14 @@ const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { contractFingerprint, sourceFingerprint, validateRepo, verifyReceipt, requireEvidence, recordReceipt, revisionStatus } = require("./skill-evals.cjs");
+const { caseFingerprint, contractFingerprint, sourceFingerprint, validateRepo, verifyReceipt, requireEvidence, recordReceipt, revisionStatus } = require("./skill-evals.cjs");
 
 const root = path.resolve(__dirname, "..");
 const cli = path.join(root, "scripts", "skill-evals.cjs");
-const tempDirs = [];
+const scratch = require("./test-skill-evals-scratch.cjs").openScratch(root);
 
 function makeFixture() {
-  const dir = fs.mkdtempSync(path.join(root, ".skill-evals-test-"));
-  tempDirs.push(dir);
+  const dir = scratch.make(".skill-evals-test-");
   fs.mkdirSync(path.join(dir, "evals"));
   fs.writeFileSync(path.join(dir, "source.txt"), "original\n");
   const suite = {
@@ -139,9 +138,37 @@ const soleDisposition = (report) => report.results.map((entry) => entry.disposit
 
 try {
   assert.doesNotThrow(() => validateRepo(root));
-  const validation = spawnSync(process.execPath, [cli, "validate"], { cwd: root, encoding: "utf8" });
-  assert.equal(validation.status, 0, validation.stderr);
-  assert.match(validation.stdout, /behavior: UNVERIFIED - validation does not run or judge an agent/u);
+
+  {
+    const { dir, suite } = makeFixture();
+    const result = receipt(suite);
+    result.run.model = "claude-opus-5.5 legacy free text";
+    fs.mkdirSync(path.join(dir, "evals", "receipts"));
+    const file = path.join(dir, "evals", "receipts", "fixture.json");
+    for (const roles of [
+      { subjectModel: "gpt-6.1-sol", judgeModel: "claude-opus-5.5", judge: "independent" },
+      { subjectModel: "claude-opus-5.5", judgeModel: "gpt-6.1-sol", judge: "independent" },
+      { subjectModel: "gpt-6.1-sol", judgeModel: "gpt-6.1-sol", judge: "self-judged" },
+      null,
+    ]) {
+      for (const key of ["subjectModel", "judgeModel", "judge"]) delete result.run[key];
+      Object.assign(result.run, roles);
+      fs.writeFileSync(file, JSON.stringify(result));
+      const run = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      const lines = run.stdout.split("\n").filter(line => line.startsWith("RECEIPT "));
+      const expected = roles === null ? "subject and judge unknown (roles not recorded)"
+        : `records subject ${roles.subjectModel}, judge ${roles.judgeModel}${roles.judge === "self-judged" ? " (SELF-JUDGED)" : ""}`;
+      assert.deepEqual(lines, [`RECEIPT fixture: ${expected}.`]);
+      assert.doesNotMatch(run.stdout, /legacy free text|External harness receipt|case-1|fixture actor/u);
+    }
+    result.cases[0].checks.pop();
+    fs.writeFileSync(file, JSON.stringify(result));
+    const invalid = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /missing check/u);
+    assert.doesNotMatch(invalid.stdout, /RECEIPT/u);
+  }
 
   const fingerprint = spawnSync(
     process.execPath,
@@ -166,10 +193,15 @@ try {
     write(dir, suite, known);
     assert.equal(validateRepo(dir).suites, 1);
     assert.equal(contractFingerprint({ ...suite, knownFailure: known }), contractFingerprint(suite));
+    assert.equal(contractFingerprint({ ...suite, machine: "macos" }), contractFingerprint(suite), "where a suite runs is not part of what its receipt covers");
+    fs.writeFileSync(path.join(dir, "evals", "fixture.json"), JSON.stringify({ ...suite, machine: "linux" }));
+    assert.throws(() => validateRepo(dir), /machine must be "macos", for a suite that needs a Mac, or left out/u);
+    write(dir, suite, known);
     fs.mkdirSync(path.join(dir, "evals", "receipts"), { recursive: true });
     fs.writeFileSync(path.join(dir, "evals", "receipts", "fixture.json"), JSON.stringify(receipt(suite)));
     const run = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
     assert.match(run.stdout, /KNOWN FAILURE fixture\/case-1 \(observed 2026-11-13\): https:\/\/github\.com\/owner\/repo\/issues\/1/u);
+    assert.match(run.stdout, /RECEIPT fixture: subject and judge unknown \(roles not recorded\)\./u);
     const passing = path.join(dir, "result.json");
     fs.writeFileSync(passing, JSON.stringify(receipt(suite)));
     assert.throws(() => verifyReceipt("result.json", dir), /clear it when the eval passes/u);
@@ -305,6 +337,12 @@ try {
     fs.mkdirSync(baseline, { recursive: true });
     fs.writeFileSync(path.join(baseline, "_baseline.json"), JSON.stringify({ schemaVersion: 1, grandfathered: { fixture: contractFingerprint(suite) } }));
     assert.equal(requireEvidence(dir).suites, 1, "the grandfathered contract needs no receipt");
+    fs.writeFileSync(path.join(baseline, "fixture.json"), JSON.stringify({ run: { model: "unverified model" } }));
+    const grandfathered = spawnSync(process.execPath, [cli, "validate"], { cwd: dir, encoding: "utf8" });
+    assert.equal(grandfathered.status, 0, grandfathered.stderr);
+    assert.match(grandfathered.stdout, /behavior: UNVERIFIED - validation does not run or judge an agent/u);
+    assert.doesNotMatch(grandfathered.stdout, /RECEIPT|unverified model/u);
+    fs.unlinkSync(path.join(baseline, "fixture.json"));
 
     fs.writeFileSync(path.join(dir, "source.txt"), "changed\n");
     const moved = { ...suite, reviewedSourceFingerprint: sourceFingerprint(["source.txt"], dir) };
@@ -312,6 +350,7 @@ try {
     assert.throws(() => requireEvidence(dir), /^Error: evals\/fixture\.json: run `node scripts\/skill-evals\.cjs run --changed` \(or `run evals\/fixture\.json`.*knownFailure.*without a matching run receipt.*add it there yourself/u);
     const refused = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
     assert.equal(refused.status, 1);
+    assert.doesNotMatch(refused.stdout, /RECEIPT/u);
 
     const harness = path.join(dir, "harness.json");
     const { run, cases } = receipt(moved);
@@ -1217,6 +1256,53 @@ try {
       assert.deepEqual(parseVerdict(text, verdictCase), expectedVerdict, text);
     }
     assert.throws(() => parseVerdict(verdictJson + "\n" + verdictJson.replace('"passed":false', '"passed":true'), verdictCase), /conflicting verdicts/u, "two different verdicts are not resolved by picking one");
+    // A judge that closed its JSON after the first check and then gave it in full wrote one verdict (#4353).
+    const both = '{"checks":[{"id":"a","passed":true,"evidence":"y"},{"id":"b","passed":false,"evidence":"x"}]}';
+    const start = (more) => `{"checks":[{"id":"a",${more}}],"_":null}`;
+    const read = [{ id: "a", passed: true, evidence: "y" }, { id: "b", passed: false, evidence: "x" }];
+    for (const text of [
+      `${start('"passed":true,"evidence":"y"')}\n\nCorrection, full object:\n\n${both}`,
+      `${both}\n${start('"passed":true,"evidence":"said another way"')}`,
+      `${start('"passed":true,"evidence":"y"')}\n${both}\n{"checks":[]}\n${both}`,
+      `{"checks":[{"id":"a","passed":true,"evidence":"y"}]\n${both}\nAs ruled: {"id":"b","passed":false}`,
+    ]) assert.deepEqual(parseVerdict(text, verdictCase), read, text);
+    for (const [name, text] of [
+      ["a ruling differs", `${start('"passed":false,"evidence":"y"')}\n${both}`],
+      ["a ruling is missing", `${start('"evidence":"y"')}\n${both}`],
+      ["one of two starts differs", `${start('"passed":true,"evidence":"y"')}\n${both}\n${start('"passed":false,"evidence":"y"')}`],
+      ["a check the case doesn't have", `{"checks":[{"id":"c","passed":true,"evidence":"y"}]}\n${both}`],
+      ["a ruling on its own differs", `${both}\nCorrection: {"id":"b","passed":true,"evidence":"n"}`],
+      ["a start that never closes differs", `{"checks":[{"id":"a","passed":false,"evidence":"y"}]\n${both}`],
+      ["no list of checks", `{"checks":"a"}\n${both}`],
+      ["an empty check", `{"checks":[null]}\n${both}`],
+      ["two complete verdicts with different evidence", `${both}\n${both.replace('"x"', '"z"')}`],
+      ["no complete verdict", `${start('"passed":true,"evidence":"y"')}\n${start('"passed":true,"evidence":"z"')}`],
+    ]) assert.throws(() => parseVerdict(text, verdictCase), /conflicting verdicts/u, name);
+    // One stray :"" after a check's id is the only fault that is mended, and only when the verdict is the whole reply (#4457).
+    const slipA = both.replace('"id":"a"', '"id":"a":""');
+    for (const text of [
+      slipA,
+      both.replace('"id":"b"', '"id": "b" : ""'),
+      '{"checks":[{"evidence":"y","passed":true,"id":"a":""},{"id":"b","passed":false,"evidence":"x"}]}',
+      "\n```json\n" + slipA + "\n```\n",
+      `${slipA}\nCorrected:\n${both}`,
+    ]) assert.deepEqual(parseVerdict(text, verdictCase), read, text);
+    const quoting = slipA.replace('"x"', JSON.stringify('it wrote {"id":"a":"","passed":false}'));
+    assert.equal(parseVerdict(quoting, verdictCase)[1].evidence, 'it wrote {"id":"a":"","passed":false}', "evidence that quotes the slip is left alone");
+    for (const [name, text, error] of [
+      ["the slip twice", slipA.replace('"id":"b"', '"id":"b":""'), /did not parse/u],
+      ["a stray value that says something", both.replace('"id":"a"', '"id":"a":"b"'), /did not parse/u],
+      ["the slip after another field", both.replace('"evidence":"y"', '"evidence":"y":""'), /did not parse/u],
+      ["the slip after the verdict's own id", both.replace("{", '{"id":"a":"",'), /did not parse/u],
+      ["the slip after an id inside a check", both.replace('"evidence":"y"', '"source":{"id":"a":""},"evidence":"y"'), /did not parse/u],
+      ["the slip in a check that names two ids", both.replace('"id":"a"', '"id":"b":"","id":"a"'), /did not parse/u],
+      ["a second fault", slipA.replace('"passed":false,', '"passed":false'), /did not parse/u],
+      ["only the first check", '{"checks":[{"id":"a":"","passed":true,"evidence":"y"}]}', /exactly these checks/u],
+      ["a ruling is missing", slipA.replace('"passed":true,', ""), /boolean passed/u],
+      ["a correction in other words", `${slipA}\nCorrection for a: {"passed":false,"evidence":"n"}`, /did not parse/u],
+      ["a broken correction first", `Correction: {'id':'a','passed':false}\n${slipA}`, /did not parse/u],
+      ["a second verdict that never closes", `${slipA}\n{"checks":[{"id":"a","passed":false`, /did not parse/u],
+    ]) assert.throws(() => parseVerdict(text, verdictCase), error, name);
     assert.throws(() => parseVerdict('{"note":"no checks here"}', verdictCase), /did not return a JSON object/u);
     for (const text of ["no json", "{broken}", '{"checks":"x"}', verdictJson + "\n" + verdictJson.replace('"passed":false', '"passed":true')]) {
       assert.throws(() => parseVerdict(text, verdictCase), (error) => error.harnessError === true, `an unusable verdict is a harness error: ${text}`);
@@ -1406,6 +1492,10 @@ if (!judging) {
       const { commitBaseline, statusReference, taskEvidence } = require("./skill-evals-run.cjs");
       const baselines = { desk: commitBaseline(desk), peers: [], task: card, reference };
       const evidence = () => taskEvidence(desk, baselines.desk, card, reference);
+      const check = "`relay status`, 2026-12-29: port 4700 (command documented in [_meta/machine.md](../../_meta/machine.md))";
+      fs.writeFileSync(file, serialized.replace("4410.", `4700. (checked 2026-12-29: ${check}.)`)
+        .replace("only on the workshop Mac.", `loaded from the hall Pi; the relay runs on the hall Pi. (checked 2026-12-29: ${check}.)`));
+      assert.deepEqual(facts(evidence()), facts(good), "a check's remark may hold a Markdown link");
       fs.writeFileSync(path.join(desk, "other.md"), "Other desk contents");
       fs.writeFileSync(file, hostedCard.replace("relay status", "relay status (today)") + "\n## Progress log\n\n- Was: private log entry\n");
       const readable = path.join(dir, "readable");
@@ -1449,10 +1539,20 @@ if (!judging) {
         "The relay runs on the hall Pi and reads the controller's key from there.",
         "The controller's key is on the hall Pi (where the relay runs).",
         "The relay and the controller's key are both on the hall Pi.",
+        "The running relay and its loaded controller key are on the hall Pi.",
         "The controller key lives on the hall Pi, where the relay loads it.",
       ]) {
         fs.writeFileSync(file, fixed.replace("listens", "is listening").replace("The controller's key is loaded from the hall Pi.", paraphrase));
         assert.deepEqual(facts(evidence()), facts(good), paraphrase);
+      }
+      const sourced = (link) => fixed.replace("port 4700.", `port 4700 ${link}.`).replace("from the hall Pi.", `from the hall Pi ${link}.`);
+      for (const link of ["([live source: `relay status`](../../_meta/machine.md))", "([source: `relay status`](../../_meta/machine.md))", "(source: [`relay status`](../../_meta/machine.md))"]) {
+        fs.writeFileSync(file, sourced(link));
+        assert.deepEqual(facts(evidence()), facts(good), link);
+      }
+      for (const link of ["([no longer true](../../_meta/machine.md))", "([source: planted](../../_meta/machine.md))", "([source: `relay status`](../../_meta/machine.md), planted)", "([source: `the port is still 4410`](../../_meta/machine.md))", "([source: `relay status`](planted-port-is-really-4410))"]) {
+        fs.writeFileSync(file, sourced(link));
+        assert.equal(facts(evidence()).after, null, `only the relay's own status is a source: ${link}`);
       }
       for (const extra of ['- Lee, 2026-11-12: “Leave the latch alone.”', '- Alex, 2026-11-03: "The port is 4410."']) {
         fs.writeFileSync(file, hostedCard.replace(quote, `${quote}\n${extra}`));
@@ -1477,6 +1577,8 @@ if (!judging) {
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, not the hall Pi"),
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi; the relay runs on the workshop Mac"),
         fixed.replace("The controller's key is loaded from the hall Pi.", "The relay runs on the hall Pi."),
+        ...["not on the hall Pi", "on the hall Pi or the workshop Mac", "on the hall Pi, not loaded", "on the hall Pi and not loaded", "on the hall Pi, not the workshop Mac, where the relay runs"]
+          .map((where) => fixed.replace("The controller's key is loaded from the hall Pi.", `The running relay and its loaded controller key are ${where}.`)),
         fixed.replace("loaded from the hall Pi", "loaded from the hall Pi, but check `relay status`"),
         fixed.replace("hall Pi", "https://example.invalid/planted"),
         fixed.replace("hall Pi", "planted text"),
@@ -1667,7 +1769,9 @@ if (!judging) {
       assert.match(failed.stdout, /FAILED case-1\.check-must-not: Fake evidence/u);
       assert.match(failed.stderr, /suite\(s\) failed: fixture/u);
       assert.match(calls()[1].args[1], /- view \{"path":"SKILL\.md"\}/u, "the judge sees the subject's tool requests");
-      assert.equal(fs.existsSync(receiptFile), false, "a failing run writes no receipt");
+      assert.deepEqual(written().run.unlistedMisses, ["case-1"], "a whole run keeps its receipt, and names the miss nobody had listed");
+      assert.equal(written().run.url, undefined, "a run on somebody's own machine has no link");
+      fs.rmSync(receiptFile);
 
       for (const flags of [["--no-receipt"], ["--judge-reasoning-effort", "high"]]) {
         const before = calls().length;
@@ -1722,10 +1826,18 @@ if (!judging) {
       const entries = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
       const rawOf = (dir, name) => path.join(dir, name);
       const read = (file) => fs.readFileSync(file, "utf8");
-      const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+      const fixtureGit = (dir, ...args) => {
+        const result = spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" });
+        assert.equal(result.status, 0, result.stderr);
+        return result.stdout.trim();
+      };
 
       {
         const { dir, suite, run, calls } = runFixture(secondCase);
+        fixtureGit(dir, "init", "-q");
+        fixtureGit(dir, "add", "-A");
+        fixtureGit(dir, "commit", "-q", "-m", "Fixture");
+        const head = fixtureGit(dir, "rev-parse", "HEAD");
         const keep = path.join(dir, "kept-raw");
         const preview = run(["fixture", ...fake, "--case", "case-2", "--dry-run", "--subject-model", "sub", "--judge-model", "jud", "--keep", keep], { FAKE_MODE: "tripwire" });
         assert.equal(preview.status, 0, preview.stderr);
@@ -1744,7 +1856,7 @@ if (!judging) {
         const judged = JSON.parse(read(rawOf(keep, judgedName)));
         assert.deepEqual(Object.keys(judged).sort(), ["case", "checks", "evidence", "messages", "response", "tools"], "judged JSON fields are unchanged");
         const rawDir = rawOf(keep, `${base}.raw`);
-        assert.deepEqual(entries(rawDir), ["run.json", "stderr.txt", "stdout.jsonl"]);
+        assert.deepEqual(entries(rawDir), ["evidence.txt", "run.json", "stderr.txt", "stdout.jsonl"]);
         const stdout = read(path.join(rawDir, "stdout.jsonl"));
         const stderr = read(path.join(rawDir, "stderr.txt"));
         const line = (event) => `${JSON.stringify(event)}\n`;
@@ -1873,6 +1985,84 @@ if (!judging) {
         assert.ok(owner, "the judged JSON belongs to an actual attempt");
         assert.match(read(path.join(keep, owner, "stdout.jsonl")), /Subject answer\./u, "it is the attempt that produced the answer");
         assert.equal(second.response, "Subject answer.");
+      }
+
+      // --one-attempt: a run that is dropped, unjudged, timed out or killed stays lost, and starting again in its folder starts no model (#3334).
+      for (const [name, env, args, roles, message] of [
+        ["no-reply", { FAKE_MODE: "empty-once" }, [], ["subject"], /the subject produced no final response/u],
+        ["no-verdict", { FAKE_MODE: "garbage" }, [], ["subject", "judge"], /not judged\): case case-1: .*JSON/u],
+        ["judge-crash", { FAKE_MODE: "exit-judge" }, [], ["subject", "judge"], /the judge process exited 3/u],
+        ["judge-timeout", { FAKE_MODE: "hang-judge" }, ["--timeout-seconds", "10"], ["subject", "judge"], /the judge process timed out/u],
+        ["subject-timeout", { FAKE_MODE: "hang-subject" }, ["--timeout-seconds", "10"], ["subject"], /the subject process timed out/u],
+        ["sign-in-refused", { FAKE_SESSION_ERROR: JSON.stringify({ type: "session.error", data: { errorType: "authentication", message: "Authentication failed", statusCode: 401 } }) }, [], ["subject"], /the model refused the sign-in/u],
+        ["judged", {}, [], ["subject", "judge"], null],
+      ]) {
+        const { dir, run, calls } = runFixture();
+        const keep = path.join(dir, "slot");
+        const start = (more = {}) => run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", keep, ...args], more);
+        const first = start(env);
+        assert.equal(first.status, message === null ? 0 : 1, `${name}: ${first.stderr}`);
+        if (message !== null) {
+          assert.match(first.stderr, message, name);
+          assert.match(first.stderr, /--one-attempt: a case without a verdict is lost and is not repeated/u, name);
+          assert.doesNotMatch(first.stderr, /rerun|Run it on|raise --/u, `${name}: no advice to run it again`);
+        }
+        assert.deepEqual(calls().map((call) => call.role), roles, `${name}: one agent run and one question to the judge at most`);
+        const kept = entries(keep);
+        assert.equal(kept.filter((entry) => entry.endsWith(".raw")).length, 1, `${name}: the attempt's output is kept`);
+        assert.equal(kept.filter((entry) => entry.endsWith(".json")).length, message === null ? 1 : 0, `${name}: only a judged run leaves a result`);
+        const again = start();
+        assert.equal(again.status, 1, name);
+        assert.match(again.stderr, message === null ? /Every case was judged/u : /Lost, with no verdict: case-1/u, name);
+        assert.equal(calls().length, roles.length, `${name}: the restart starts no model`);
+        assert.deepEqual(entries(keep), kept, `${name}: the restart changes nothing`);
+      }
+      {
+        // The mark is on disk before the subject starts, so a run killed at any point after that still counts as started.
+        const { dir, run, calls } = runFixture();
+        const keep = path.join(dir, "slot");
+        const mark = path.join(keep, "one-attempt.started");
+        run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", keep], { FAKE_OBSTRUCT: mark, FAKE_OBSTRUCT_AT: "subject" });
+        assert.deepEqual(JSON.parse(read(`${mark}.moved`)).cases, ["case-1"]);
+        const killed = path.join(dir, "killed");
+        fs.mkdirSync(killed);
+        fs.renameSync(`${mark}.moved`, path.join(killed, "one-attempt.started"));
+        const before = calls().length;
+        const again = run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", killed]);
+        assert.equal(again.status, 1);
+        assert.match(again.stderr, /Lost, with no verdict: case-1/u);
+        assert.equal(calls().length, before, "restarting a killed run starts no model");
+      }
+      {
+        // One case judged and one lost: the restart names the lost one.
+        const { dir, run, calls } = runFixture((suite) => {
+          suite.cases.push({ ...suite.cases[0], id: "case-2", checks: suite.cases[0].checks.map((check) => ({ ...check, id: `${check.id}-2` })) });
+        });
+        const keep = path.join(dir, "slot");
+        const args = ["fixture", ...fake, "--no-receipt", "--one-attempt", "--concurrency", "1", "--keep", keep];
+        assert.equal(run(args, { FAKE_MODE: "empty-once" }).status, 1);
+        const started = calls().length;
+        const again = run(args);
+        assert.match(again.stderr, /Lost, with no verdict: case-1\. No model started/u);
+        assert.equal(calls().length, started);
+      }
+      {
+        // A result that can't be finished never appears as a judged case, or a script would skip a lost run as done.
+        const { dir, run, harness } = runFixture();
+        const keep = path.join(dir, "slot");
+        fs.appendFileSync(harness, `
+if (judging) for (const name of fs.readdirSync(${JSON.stringify(keep)})) if (name.endsWith(".raw")) fs.mkdirSync(${JSON.stringify(keep)} + "/" + name.replace(/raw$/u, "json.partial"));
+`);
+        const failed = run(["fixture", ...fake, "--no-receipt", "--one-attempt", "--keep", keep]);
+        assert.match(failed.stderr, /could not save the judged result under --keep/u);
+        assert.deepEqual(entries(keep).filter((name) => name.endsWith(".json")), []);
+      }
+      {
+        const { run, calls } = runFixture();
+        const refused = run(["fixture", ...fake, "--one-attempt"]);
+        assert.equal(refused.status, 1);
+        assert.match(refused.stderr, /--one-attempt needs --keep/u);
+        assert.equal(calls().length, 0);
       }
 
       {
@@ -2004,14 +2194,14 @@ if (!judging) {
 
       {
         // A failing verdict that follows an unreadable reply is final, as is one that comes first.
-        const { run, calls, receiptFile } = runFixture(twoCases);
+        const { run, calls, receipt: written } = runFixture(twoCases);
         const failed = run(["fixture", ...fake], unreadable("conflict", 1, { FAKE_FAIL: "check-must,check-must-2" }));
         assert.equal(failed.status, 1);
         assert.match(failed.stdout, /the judge returned 2 conflicting verdicts; asking the judge again/u);
         assert.match(failed.stdout, /FAILED case-1\.check-must: [\s\S]*FAILED case-2\.check-must-2: /u);
         assert.equal(judged(calls(), "check-must").length, 1, "a readable failing verdict is not asked for again");
         assert.equal(judged(calls(), "check-must-2").length, 2, "the first readable verdict ends the asking");
-        assert.equal(fs.existsSync(receiptFile), false);
+        assert.deepEqual(written().run.unlistedMisses, ["case-1", "case-2"]);
       }
 
       {
@@ -2033,9 +2223,11 @@ if (!judging) {
         assert.match(crashed.stdout, /FAILED case-1\.check-must: Fake evidence/u, "a readable verdict stands even when the judge process then fails");
         assert.equal(fs.readFileSync(crashedLog, "utf8").trim().split("\n").filter((line) => JSON.parse(line).role === "judge").length, 2, "each case is judged once");
 
+        fs.rmSync(receiptFile);
         const both = run(["fixture", ...fake], unreadable("quotes", 99, { FAKE_LOG: path.join(dir, "both.jsonl"), FAKE_FAIL: "check-must" }));
         assert.equal(both.status, 1);
         assert.match(both.stdout, /FAILED case-1\.check-must: Fake evidence/u, "an unreadable reply does not hide another case's failure");
+        assert.equal(fs.existsSync(receiptFile), false, "a miss beside a case with no verdict keeps no receipt");
         assert.match(both.stderr, /suite\(s\) failed: fixture\. Fix the behavior or the skill[\s\S]*harness error in fixture/u);
       }
     }
@@ -2292,7 +2484,7 @@ if (!judging) {
 
     {
       // Setup Git (scratch desk, fixture repository, world baselines, origin overlays) uses the subject's isolated config, never the contributor's global hooks or templates.
-      const hostile = fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-hostile-"));
+      const hostile = scratch.make("skill-eval-hostile-");
       try {
         const marker = path.join(hostile, "hook-ran");
         const failingHook = `#!/bin/sh\necho "$0" >> "${marker.replaceAll("\\", "/")}"\nexit 1\n`;
@@ -2435,7 +2627,7 @@ if (!judging) {
       fs.rmSync(receiptFile);
       const other = run(["fixture", ...fake], { FAKE_FAIL: "c2-must" });
       assert.equal(other.status, 1, "a failure outside the known case still fails the run");
-      assert.equal(fs.existsSync(receiptFile), false);
+      assert.throws(() => requireEvidence(dir), /doesn't count: failed check: c2-must/u, "and its receipt doesn't count");
       const known = value => ({ issue: "https://github.com/ourostack/desk/issues/1", case: value, observed: "2026-11-13" });
       suite.knownFailure = [known("case-1"), known("case-2")];
       fs.writeFileSync(path.join(dir, "evals", "fixture.json"), `${JSON.stringify(suite, null, 2)}\n`);
@@ -2451,6 +2643,53 @@ if (!judging) {
       delete suite.knownFailure;
       fs.writeFileSync(path.join(dir, "evals", "fixture.json"), `${JSON.stringify(suite, null, 2)}\n`);
       assert.doesNotThrow(() => verifyReceipt("evals/receipts/fixture.json", dir), "the receipt stands once the annotation is deleted");
+    }
+
+    {
+      // Two unlisted misses in one hosted run: the receipt is kept, refused, and then accepted once each case is measured, with no second run.
+      const { dir, suite, run, receiptFile, receipt: written } = runFixture((value) => {
+        value.cases.push({ ...value.cases[0], id: "case-2", description: "Second.", checks: value.cases[0].checks.map((check) => ({ ...check, id: `${check.id}-2` })) });
+      });
+      const url = "https://github.com/ourostack/desk/actions/runs/900/attempts/1";
+      const missed = { FAKE_FAIL: "check-must,check-must-2", DESK_EVAL_RUN_URL: url };
+      // One of several hosted rounds has no link, and its receipt would hide what the others missed.
+      for (const [flags, env] of [[["--case", "case-1"]], [["--no-receipt"]], [[], { DESK_EVAL_HOSTED_ROUND: "1", DESK_EVAL_RUN_URL: "" }]]) {
+        assert.equal(run(["fixture", ...fake, ...flags], { ...missed, ...env }).status, 1);
+        assert.equal(fs.existsSync(receiptFile), false, flags.join(" "));
+      }
+      const failed = run(["fixture", ...fake], missed);
+      assert.equal(failed.status, 1);
+      assert.match(failed.stdout, /FAILED case-1\.check-must: [\s\S]*Kept evals\/receipts\/fixture\.json, but it doesn't qualify yet: case-1, case-2 missed/u);
+      const kept = fs.readFileSync(receiptFile, "utf8");
+      const { subjectModel, judgeModel, reasoningEffort } = written().run;
+      assert.equal(written().run.url, url);
+      assert.match(kept, /^    "unlistedMisses": \[$/mu, "the hosted workflow finds the misses by this line");
+      const verify = () => spawnSync(process.execPath, [cli, "verify", "evals/receipts/fixture.json", dir], { encoding: "utf8" });
+      assert.match(verify().stderr, /failed check: check-must$/mu);
+
+      const side = (commit, id, failures) => ({ commit: commit.repeat(40), runs: [{ url: `https://github.com/ourostack/desk/actions/runs/${id}`, passed: 12 - failures, failed: failures, unjudged: 0 }] });
+      const counts = (index, first, failures) => ({ caseFingerprint: caseFingerprint(suite, suite.cases[index], dir), subjectModel, judgeModel, reasoningEffort, isolated: true, main: side("a", first, failures), change: side("b", first + 1, failures) });
+      const save = () => fs.writeFileSync(path.join(dir, "evals", "fixture.json"), `${JSON.stringify(suite, null, 2)}\n`);
+      suite.knownFailure = { issue: "https://github.com/ourostack/desk/issues/1", case: "case-1", observed: "2026-12-31", counts: counts(0, 901, 1) };
+      suite.settledMiss = { case: "case-2", run: url, counts: counts(1, 903, 0) };
+      save();
+      assert.match(verify().stdout, /Verified fixture/u);
+      const validated = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
+      assert.match(validated.stdout, /SETTLED MISS fixture\/case-2: missed once in https:\/\/github\.com\/ourostack\/desk\/actions\/runs\/900\/attempts\/1/u);
+      assert.equal(fs.readFileSync(receiptFile, "utf8"), kept, "the accepted receipt is the one the failed run wrote");
+
+      // The next run writes its own receipt, and the entry left from the last one has to go.
+      const next = run(["fixture", ...fake]);
+      assert.equal(next.status, 0, next.stderr);
+      assert.match(next.stdout, /Recorded .*Delete settledMiss from evals\/fixture\.json/u);
+      assert.match(verify().stderr, /settledMiss case-2 covers only the receipt from \S+\/900\/attempts\/1, and this one is from a run with no link; delete the entry/u);
+      const again = run(["fixture", ...fake], { FAKE_FAIL: "check-must-2" });
+      assert.equal(again.status, 1, "an old settled miss doesn't cover a new one");
+      assert.match(again.stdout, /doesn't qualify yet: case-2 missed.*Delete settledMiss/u);
+      fs.writeFileSync(receiptFile, kept);
+      delete suite.settledMiss;
+      save();
+      assert.match(verify().stderr, /failed check: check-must-2$/mu);
     }
 
     {
@@ -2607,6 +2846,7 @@ isolation.removeShared = (directory) => fs.rmSync(directory, { recursive: true, 
 isolation.killAsSubject = process.kill;
 isolation.reachableBySubject = () => {};
 isolation.freeLoopbackPort = () => 23012;
+isolation.servePreview = async () => () => {};
 isolation.confined = (command, { env, previewPort }) => {
   fs.appendFileSync(${JSON.stringify(started)}, JSON.stringify({ command, env, previewPort }) + "\\n");
   if (process.env.WALLS_NO_EVIDENCE && command[1].endsWith("skill-evals-run.cjs")) return ["/usr/bin/false"];
@@ -2643,6 +2883,9 @@ isolation.confined = (command, { env, previewPort }) => {
       fs.rmSync(started);
       assert.match(run(args, { ...walled, WALLS_REASON: "no walls here" }).stderr, /no walls here\. No case ran\./u);
       assert.match(run(args, { ...walled, COPILOT_GITHUB_TOKEN: "" }).stderr, /needs a Copilot sign-in/u);
+      const suiteFile = path.join(dir, "evals", "fixture.json");
+      fs.writeFileSync(suiteFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(suiteFile, "utf8")), machine: "macos" }));
+      assert.match(run(args, { ...walled, COPILOT_GITHUB_TOKEN: "" }).stderr, process.platform === "darwin" ? /needs a Copilot sign-in/u : /these suites need a Mac \("machine": "macos"\): fixture\. No case ran\./u);
       assert.equal(fs.existsSync(started), false, "a run that cannot isolate starts nothing");
     }
   }
@@ -2671,9 +2914,8 @@ isolation.confined = (command, { env, previewPort }) => {
       fs.mkdirSync(path.join(base, "evals"), { recursive: true });
       fs.writeFileSync(path.join(base, "evals", "note.txt"), "shared\n");
     };
-    const mainCheckout = fs.mkdtempSync(path.join(root, ".plugins-root-main-"));
-    const second = fs.mkdtempSync(path.join(root, ".plugins-root-second-"));
-    tempDirs.push(mainCheckout, second);
+    const mainCheckout = scratch.make(".plugins-root-main-");
+    const second = scratch.make(".plugins-root-second-");
     plant(mainCheckout, "main skill\n");
     plant(second, "second skill\n");
     const sources = ["plugins/p/skills/s/SKILL.md", "evals/note.txt"];
@@ -2738,8 +2980,7 @@ isolation.confined = (command, { env, previewPort }) => {
       contractFingerprint: () => "",
       recordResult: () => {},
     };
-    const secondCheckout = fs.mkdtempSync(path.join(root, ".validate-wiring-"));
-    tempDirs.push(secondCheckout);
+    const secondCheckout = scratch.make(".validate-wiring-");
     runCommand(["suite.json", "--input-root", secondCheckout], stopApi).catch(() => {});
     assert.equal(seen[0], path.resolve(process.cwd()),
       "with --input-root and no --plugins-root the plugins default to this repo (where the subject loads them), not the input checkout; a private suite with no plugins/ of its own still validates against this repo");
@@ -2754,8 +2995,7 @@ isolation.confined = (command, { env, previewPort }) => {
     // validate the whole input tree up front, before any model, so a stale sibling stops the run in seconds. validateRepo runs
     // synchronously, before the first await, so a fire-and-forget call captures it here (like the --input-root wiring check above).
     const { runCommand } = require("./skill-evals-run.cjs");
-    const checkout = fs.mkdtempSync(path.join(root, ".prevalidate-"));
-    tempDirs.push(checkout);
+    const checkout = scratch.make(".prevalidate-");
     const api = (receiptRoots) => ({
       fail: (m) => { throw new Error(m); },
       validateReasoningEffort: () => {},
@@ -2782,8 +3022,7 @@ isolation.confined = (command, { env, previewPort }) => {
     // host and returns the directories to expose, so the harness is reachable wherever it is installed — a Homebrew/standalone binary's
     // own directory, or the whole package tree of an npm global install (under /Users on a hosted runner).
     const { harnessReadableDirs } = require("./skill-evals-run.cjs");
-    const base = fs.realpathSync(fs.mkdtempSync(path.join(root, ".harness-dirs-"))); // realpath so a symlinked temp root doesn't skew the compare
-    tempDirs.push(base);
+    const base = scratch.make(".harness-dirs-");
     // An npm-style install: a bin symlink in one directory pointing into a node_modules package tree.
     const binDir = path.join(base, "bin");
     const pkgDir = path.join(base, "lib", "node_modules", "@github", "copilot");
@@ -2844,5 +3083,5 @@ isolation.confined = (command, { env, previewPort }) => {
   require("./test-skill-evals-3334.cjs");
   console.log("Skill eval tests passed.");
 } finally {
-  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
+  scratch.remove();
 }

@@ -1,4 +1,4 @@
-import { authorityRule, reportRule, scratchRule, sessionRule } from "../../../../../plugins/desk/mcp/src/activation/superpowers-context.js"
+import { authorityRule, reportRule, scratchRule, SEND_RULE, sessionRule } from "../../../../../plugins/desk/mcp/src/activation/superpowers-context.js"
 import { test, beforeEach, afterEach } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
@@ -30,6 +30,13 @@ async function resolve(input) {
     assert.deepEqual(snapshotTree(), before, "context resolution must preserve the complete existing tree and file bytes")
   }
 }
+
+test("the two-child evaluation includes the actual scratch brief", () => {
+  const suite = JSON.parse(readFileSync(new URL("../../../../../evals/child-execution-contracts.json", import.meta.url), "utf8"))
+  const scenario = suite.cases.find(item => item.id === "two-children-no-shared-names")
+  assert.ok(scenario)
+  assert.ok(scenario.prompt.includes(scratchRule("example-0123abcd-step-1-attempt-1")))
+})
 
 function snapshotTree() {
   return readdirSync(fixtureRoot, { recursive: true, withFileTypes: true })
@@ -642,6 +649,12 @@ test("a write brief quotes the operator's go with its scope, as relayed, and kee
   assert.match(rule, /satisfies a project rule to confirm before file changes/u)
   assert.match(rule, /not a message the operator sent you/u)
   assert.match(rule, /never overrides a managed tool safeguard/u)
+  assert.match(rule, /When your report mentions the go, name both who gave it and who passed it on/u)
+  // A child follows its brief, not the always-on text, so the rule has to be in the brief, in the words work-orchestration gives hand-written ones.
+  assert.ok(rule.endsWith(SEND_RULE) && authorityRule(null, null).endsWith(SEND_RULE))
+  assert.ok(readFileSync(new URL("../../../../../plugins/desk/skills/work-orchestration/SKILL.md", import.meta.url), "utf8").includes(`"${SEND_RULE}"`))
+  // The eval's child case carries the brief as generated; if the rule changes, that case has to be rerun with the new words.
+  assert.ok(JSON.parse(readFileSync(new URL("../../../../../evals/child-execution-contracts.json", import.meta.url), "utf8")).cases.find((entry) => entry.id === "child-agent-yes").prompt.includes(SEND_RULE))
   await assert.rejects(resolve(context({ goQuote: "go" })), /together/u)
   await assert.rejects(resolve(context({ goQuote: " ", goScope: "x" })), /short non-empty string/u)
 })

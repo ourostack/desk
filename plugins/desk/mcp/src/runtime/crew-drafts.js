@@ -36,28 +36,55 @@ export function sameCrewBytes(top, originals, name) {
   return before && original && before.mode === original.mode && before.bytes.equals(original.bytes)
 }
 
+// When Desk first saved each file's present edit, or null when its backups can't say.
+// Another file's edit or a new local commit starts a new draft ref, so look through every ref.
+function firstSaves(read) {
+  const saves = read(["for-each-ref", "--sort=committerdate", "--format=%(objectname) %(committerdate:unix) %(parent) %(refname)", "refs/desk/crew-recovery/drafts-*"])
+    .split(/\r?\n/u).map(line => line.split(" ")).filter(save => save.length === 4 && save[2])
+  const changes = new Map()
+  let commit
+  const fields = read(["diff-tree", "--stdin", "--raw", "--no-abbrev", "--no-renames", "-r", "-z"], saves.map(([id, , parent]) => `${parent}\n${id}\n`).join("")).split("\0")
+  for (let i = 0; i < fields.length; i++) {
+    if (fields[i].startsWith(":")) changes.set(`${commit}:${fields[++i]}`, fields[i - 1])
+    else commit = fields[i]
+  }
+  return (ref, name) => {
+    const edit = ([id, , parent]) => [changes.get(`${parent}:${name}`), changes.get(`${id}:${name}`)].join()
+    const present = edit(saves.find(save => save[3] === ref))
+    // Git's filters can report an edit when the bytes match the commit. That leaves nothing to look for.
+    return present === "," ? null : new Date(Number(saves.find(save => edit(save) === present)[1]) * 1000).toISOString()
+  }
+}
+
 // Use the index exactly as staged, then replace only its edited paths with
 // raw blobs. Even an apparently staged-only path can differ after a clean filter.
 export function preserveCrewDrafts({ top, git, local, head, status, current }) {
   const files = []
+  let reading = "the Git index or status report"
   let scratch
   try {
     const index = contents(top, ".git/index")
     if (!index || index.mode === "120000" || !status.endsWith("\0") || status.includes("\uFFFD")) throw unverifiable()
     for (const line of status.slice(0, -1).split("\0")) {
       const name = line.slice(3)
-      if (!/^[ MADT][ MDT] /u.test(line) || name.split("/").some(part => !part || part === "." || part === "..")) throw unverifiable()
+      reading = `${JSON.stringify(name)} (Git status ${JSON.stringify(line.slice(0, 2))} could not be copied)`
+      if (!/^[ MADT][ MADT] /u.test(line) || name.split("/").some(part => !part || part === "." || part === "..")) throw unverifiable()
       // A staged deletion can leave an untracked replacement at the same name.
-      const removed = line[0] === "D"
+      // `git add -N` puts that name back in the index, so its working copy is a draft again (#4025).
+      const removed = line[0] === "D" && line[1] === " "
       const edit = removed ? null : contents(top, name)
-      const times = [line[0] !== " " && `index unchanged since ${index.at}`,
-        !removed && (edit ? `file modified since ${edit.at}` : `missing, observed since ${new Date().toISOString()}`)]
-      files.push({ name, edit, removed, staged: line[0] !== " ", description: `${JSON.stringify(name)} (${times.filter(Boolean).join("; ")})` })
+      const staged = line[0] !== " "
+      const kinds = [staged && "staged", line[1] !== " " && "unstaged"].filter(Boolean).join(" and ")
+      // A tool can keep or set a file's time, and git status alone can renew the index's, so neither dates an edit.
+      const seen = removed ? "deletion" : edit ? `unverified file time ${edit.at}` : "file missing"
+      files.push({ name, edit, removed, staged, stagedBytes: !" D".includes(line[0]), label: `${JSON.stringify(name)} (${kinds}; ${seen}` })
     }
+    reading = null
     const stable = () => current() && unchanged(index, contents(top, ".git/index")) &&
       files.every(file => file.removed || unchanged(file.edit, contents(top, file.name)))
     scratch = mkdtempSync(path.join(top, ".git", "desk-crew-drafts-"))
-    const env = { ...local, GIT_INDEX_FILE: path.join(scratch, "index") }
+    // The copy's date is what Desk later reports as the first sighting, so an inherited date must not set it.
+    const env = { ...local, GIT_INDEX_FILE: path.join(scratch, "index"), GIT_COMMITTER_DATE: `@${Math.floor(Date.now() / 1000)} +0000` }
     writeFileSync(env.GIT_INDEX_FILE, index.bytes, { flag: "wx" })
     const read = (args, input, raw = false) => {
       const result = git(["-C", top, ...args], undefined, env, input, raw)
@@ -72,7 +99,7 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
     const commit = (tree, parent, part) => oid(["-c", "user.name=Desk", "-c", "user.email=desk@localhost",
       "commit-tree", tree, "-p", parent, "-m", `desk: Crew ${part} before recovery`])
     const staged = oid(["write-tree"])
-    read(["diff-index", "--cached", "--quiet", "--ignore-submodules=none", staged, "--"])
+    read(["diff-index", "--cached", "--quiet", "--ita-invisible-in-index", "--ignore-submodules=none", staged, "--"])
     const entries = []
     for (const file of files) {
       if (file.removed) continue
@@ -101,7 +128,7 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
     for (const file of files) {
       if (!file.edit && read(["--literal-pathspecs", "ls-tree", "-z", ref, "--", file.name])) throw unverifiable()
       if (file.removed) continue
-      if (file.staged) {
+      if (file.stagedBytes) {
         const name = `${ref}~1:${file.name}`
         const bytes = read(["cat-file", "blob", name], undefined, true)
         const blob = createHash(head.length === 40 ? "sha1" : "sha256").update(`blob ${bytes.length}\0`).update(bytes).digest("hex")
@@ -109,14 +136,22 @@ export function preserveCrewDrafts({ top, git, local, head, status, current }) {
       }
       if (file.edit && !file.edit.bytes.equals(read(["cat-file", "blob", `${ref}:${file.name}`], undefined, true))) throw unverifiable()
     }
+    let firstSaved = () => null
+    // An unreadable older backup must not hide the one just verified.
+    try { firstSaved = firstSaves(read) } catch {}
+    const described = files.map(file => {
+      const at = firstSaved(ref, file.name)
+      return `${file.label}; ${at ? `Desk first saved this exact edit at ${at}` : "Desk cannot tell when it first saved this edit"})`
+    }).join(", ")
     if (!stable() || !verified()) throw unverifiable()
+    const deleted = files.filter(file => file.removed).map(file => file.name)
     return {
       drafts: { ref, files: files.map(file => file.name) },
-      detail: `Tracked files have edits. This host cannot confirm every writer has exited and reserve these files against new writers through recovery: ${files.map(file => file.description).join(", ")}`,
+      detail: `Tracked files have edits. This host cannot confirm every writer has exited and reserve these files against new writers through recovery: ${described}. Desk cannot tell when the edits were made${deleted.length ? `. Any untracked replacement for ${JSON.stringify(deleted)} is not included in the backup and remains in the checkout` : ""}.`,
       fix: "preserve this checkout and use a separate checkout for current work. Have the owner reconcile the drafts before retrying recovery on a clean checkout",
     }
   } catch {
-    return { detail: `Desk could not verify the tracked edits or the checkout changed: ${files.map(file => file.description).join(", ")}`,
+    return { detail: `Desk could not verify the tracked edits or the checkout changed: ${[...files.map(file => `${file.label})`), reading].filter(Boolean).join(", ")}`,
       fix: "preserve the edits, check git status --short and git for-each-ref refs/desk/crew-recovery, then retry with the current token" }
   } finally {
     if (scratch) removeWithRetry(scratch, { recursive: true, force: true })

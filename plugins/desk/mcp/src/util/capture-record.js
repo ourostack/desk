@@ -1,8 +1,9 @@
-// The record of a card commit Desk could not finish: what the call meant to commit (the HEAD and branch it read, the captured
+// The record of a commit Desk could not finish: what the call meant to commit (the HEAD and branch it read, the captured
 // entries, the paths and the message), kept in Desk's own state folder under `pending-captures/<id>.json`. Only Desk writes it.
 // A route names the record by its id, so a card's change is finished only from a record Desk wrote, never from bytes or entries
 // a caller supplies on the command line (the card guard lets such a finish through, so this is what keeps it to Desk's own changes).
-// A record is removed once its commit is proven landed, and a record older than a week is pruned when the next one is written.
+// The background worker finishes the change by itself (`runtime/waiting-saves.js`) and marks the record settled, so a route that names it
+// still reads back `committed`. The route's own finish removes it. A record older than a week is pruned when the next one is written.
 
 import { randomUUID } from "node:crypto"
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
@@ -29,25 +30,55 @@ function pruneOld(dir, now) {
   }
 }
 
-/** Writes the record of a captured change and returns its id. Throws when the state folder cannot be written. */
-export function writeCaptureRecord({ stateDir, root, paths, message, capture, now = Date.now() }) {
+/** Writes the record of a captured change and returns its id; `id` replaces the record this call already wrote. `capture.wrote` lists the entries an archive itself changed, and `capture.found` those a retry found committed in the moved folder. Throws when the state folder cannot be written. */
+export function writeCaptureRecord({ stateDir, root, paths, message, capture, deskRoot = root, id = null, now = Date.now() }) {
   assertNotRealStateUnderTest(stateDir)
   mkdirSync(dirOf(stateDir), { recursive: true, mode: 0o700 })
-  pruneOld(dirOf(stateDir), now)
-  const id = randomUUID()
-  const record = { schema_version: 1, id, root, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, created: new Date(now).toISOString() }
-  const file = fileOf(stateDir, id)
+  if (id === null) pruneOld(dirOf(stateDir), now)
+  id ??= randomUUID()
+  const record = { schema_version: 1, id, root, desk_root: deskRoot, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, found: capture.found, created: new Date(now).toISOString() }
+  replaceRecord(stateDir, record)
+  return id
+}
+
+function replaceRecord(stateDir, record) {
+  const file = fileOf(stateDir, record.id)
   const temporary = `${file}.${process.pid}.tmp`
   writeFileSync(temporary, `${JSON.stringify(record)}\n`, { mode: 0o600, flag: "wx" })
   renameWithRetry(temporary, file)
-  return id
+}
+
+/** The records of changes to the desk at `deskRoot` that still wait for their commit, oldest first. A record with `wrote` is left out: only `task_archive` finishes that move. */
+export function waitingCaptures({ stateDir, deskRoot }) {
+  let names
+  try {
+    names = readdirSync(dirOf(stateDir))
+  } catch {
+    return []
+  }
+  return names.filter((name) => name.endsWith(".json"))
+    .map((name) => readCaptureRecord({ stateDir, id: name.slice(0, -".json".length) }).record)
+    .filter((record) => record !== undefined && record.wrote === undefined && record.settled === undefined && (record.desk_root ?? record.root) === deskRoot)
+    .sort((a, b) => Date.parse(a.created) - Date.parse(b.created))
+}
+
+/** Marks a record as needing no commit any more. It stays readable, because an agent may still be following a route that names it. */
+export function settleCapture({ stateDir, record, now = Date.now() }) {
+  replaceRecord(stateDir, { ...record, settled: new Date(now).toISOString() })
+}
+
+/** Keeps what a person has been told about this record, so it is said once. */
+export function noteTold({ stateDir, record, told }) {
+  replaceRecord(stateDir, { ...record, told })
 }
 
 const isText = (value) => typeof value === "string" && value.length > 0
 const isRecord = (record) => record !== null && typeof record === "object" && record.schema_version === 1 && ID.test(record.id ?? "") &&
   isText(record.root) && Array.isArray(record.paths) && record.paths.length > 0 && record.paths.every(isText) &&
-  typeof record.message === "string" && isText(record.before) && isText(record.branch) &&
-  Array.isArray(record.expected) && record.expected.every(isText)
+  typeof record.message === "string" && typeof record.before === "string" && isText(record.branch) &&
+  Array.isArray(record.expected) && record.expected.every(isText) &&
+  (record.wrote === undefined || (Array.isArray(record.wrote) && record.wrote.every(isText) && isText(record.created))) &&
+  (record.found === undefined || (Array.isArray(record.found) && record.found.every(isText)))
 
 /** The record for `id`: `{ record }`, or `{ error }` saying why Desk cannot use it. */
 export function readCaptureRecord({ stateDir, id }) {
@@ -65,6 +96,38 @@ export function readCaptureRecord({ stateDir, id }) {
     return { code: "capture_record_unreadable", error: "Check that Desk's record of this change can be read: Desk's record of this change is unreadable" }
   }
   return isRecord(record) && record.id === id ? { record } : { code: "capture_record_malformed", error: "Remove the malformed record of this change, then run it again: Desk's record of this change is malformed" }
+}
+
+/** Every record of what archiving `source` to `destination` in the checkout `root` wrote, newest first. */
+export function archiveCaptureRecords({ stateDir, root, source, destination }) {
+  let names
+  try {
+    names = readdirSync(dirOf(stateDir))
+  } catch {
+    return []
+  }
+  return names.filter((name) => name.endsWith(".json")).map((name) => readCaptureRecord({ stateDir, id: name.slice(0, -5) }).record)
+    .filter((record) => record?.wrote && record.root === root && record.paths[0] === source && record.paths[1] === destination)
+    .sort((a, b) => b.created.localeCompare(a.created))
+}
+
+/** The newest of those records that `usable` accepts; else null. */
+export function archiveCaptureRecord({ usable, ...move }) {
+  return archiveCaptureRecords(move).find(usable) ?? null
+}
+
+/** What the archives recorded in the checkout `root` wrote to `file`: `[{ was, before, sha }]`, `was` its path in the commit `before`, which differs only for a file in the folder that moved. */
+export function archiveWrites({ stateDir, root, file }) {
+  let names
+  try {
+    names = readdirSync(dirOf(stateDir))
+  } catch {
+    return []
+  }
+  return names.filter((name) => name.endsWith(".json")).map((name) => readCaptureRecord({ stateDir, id: name.slice(0, -5) }).record)
+    .filter((record) => record?.wrote && record.root === root)
+    .flatMap((record) => record.wrote.filter((line) => line.slice(line.indexOf("\t") + 1) === file)
+      .map((line) => ({ was: file.startsWith(`${record.paths[1]}/`) ? `${record.paths[0]}${file.slice(record.paths[1].length)}` : file, before: record.before, sha: line.split(/[ \t]/u)[1] })))
 }
 
 /** Removes the record for `id`, a valid id Desk issued; a missing record is already removed. */

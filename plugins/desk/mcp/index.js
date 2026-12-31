@@ -28,6 +28,7 @@ import {
   resolveStartupStateBranch,
 } from "./src/runtime/startup-resolve.js"
 import {
+  findWrongCacheFile,
   importRuntimeServer,
   inspectRuntimeDependencyPack,
 } from "./src/runtime/bootstrap.js"
@@ -38,6 +39,7 @@ import { importInChunks } from "./src/runtime/chunked-import.js"
 import { watchCopilotSessionRecord } from "./src/runtime/copilot-session.js"
 import { createDeskSession, LAUNCHER_READ_ONLY_CODES } from "./src/runtime/desk-session.js"
 import { startFrontDoor } from "./src/runtime/front-door.js"
+import { replaceAfterMs } from "./src/runtime/status-compact.js"
 import { withStartupBoot } from "./src/runtime/startup-boot.js"
 import { hostedInstructions, isHosted, withHostedStartup } from "./src/runtime/hosted.js"
 import { resolveDeskStateDir, resolveReadinessStateHome } from "./src/runtime/last-start.js"
@@ -179,9 +181,14 @@ export async function main({
   const handoffToken = env.DESK_FOCUS_HANDOFF_TOKEN
   const proxied = handoffChannel && handoffToken && env.DESK_MCP_LAUNCH_CWD
   if (proxied) cwd = env.DESK_MCP_LAUNCH_CWD
+  // The proxy says how many stuck servers it has replaced; an older one that cannot replace any says nothing.
+  const stalls = proxied && hasText(env.DESK_MCP_STALLS) ? Number(env.DESK_MCP_STALLS) : null
+  const owed = stalls !== null && hasText(env.DESK_MCP_OWED) ? JSON.parse(env.DESK_MCP_OWED) : null
   const launch = { cwd, launchBinding: proxied ? env.DESK_MCP_LAUNCH_BINDING : undefined }
   delete env.DESK_MCP_LAUNCH_BINDING
   delete env.DESK_MCP_LAUNCH_CWD
+  delete env.DESK_MCP_STALLS
+  delete env.DESK_MCP_OWED
   delete env.DESK_FOCUS_HANDOFF_TOKEN
   // The tools find the installed plugin (its hooks and the plugins beside it) through DESK_PLUGIN_ROOT. Claude's launcher sets it; Copilot's config passes no environment, and the server's code runs from a source mirror with no `hooks/` beside it, so every host gets this entrypoint's own plugin folder here.
   if (!hasText(env.DESK_PLUGIN_ROOT)) env.DESK_PLUGIN_ROOT = path.resolve(mcpRoot, "..")
@@ -283,6 +290,12 @@ export async function main({
     stderr,
     notifyToolsChanged: () => frontDoor?.notifyToolsChanged(),
     launcher,
+    replaceStalled: stalls === null ? null : {
+      afterMs: replaceAfterMs(stalls),
+      owed,
+      ask: (owed) => handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "stalled", owed }, () => {}),
+      keep: (until, owed) => handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "starting", waiting: until > 0, until, owed }, () => {}),
+    },
     resumedBinding: launch.launchBinding ? JSON.parse(launch.launchBinding) : null,
     rememberBinding: (binding) => {
       if (binding === launch.launchBinding) return
@@ -391,6 +404,8 @@ export async function main({
   // The host's input failing ends the session the same way its ending does: nothing can arrive on it again.
   const closed = frontDoor.closed.catch((error) => stderr.write(`[desk-mcp] the host's input failed (${describeError(error)}); closing the session\n`)).then(async () => {
     clearTimeout(kickoff)
+    // A busy server can wake to find its input closed and the proxy's question for its focus both waiting: answer before the listener goes (#4115).
+    await new Promise((resolve) => setImmediate(resolve))
     stopHandoff()
     stopRecordWatch()
     let deadline
@@ -503,7 +518,8 @@ async function loadRuntime({ activation, env, mcpRoot, offload, preflight, runti
       ? await runtimeImporter({ env, mcpRoot, runtimeCacheDir, sourceIdentity })
       : await importPreparedRuntime({ mcpRoot, prepared })
   } catch (error) {
-    return restoreFailedOutcome({ inspection, job: { restoreError: error }, mcpRoot, runtimeCacheDir, env })
+    const wrongCacheFile = prepared === null ? null : findWrongCacheFile(prepared)
+    return restoreFailedOutcome({ inspection, job: { restoreError: error }, mcpRoot, runtimeCacheDir, env, wrongCacheFile })
   }
   const importedRuntime = runtimeServer._deskRuntime ?? {
     runtime_cache_dir: runtimeCacheDir,
@@ -565,13 +581,14 @@ function inspectionFailedOutcome({ mcpRoot, runtimeCacheDir, env }) {
   }))
 }
 
-function restoreFailedOutcome({ inspection, job, mcpRoot, runtimeCacheDir, env }) {
+function restoreFailedOutcome({ inspection, job, mcpRoot, runtimeCacheDir, env, wrongCacheFile = job.restoreError?.wrong_cache_file }) {
   const error = job.restoreError
   return runtimeOutcome(runtimeDiagnostic({
     inspection: inspection ?? startupFailureInspection({ mcpRoot, reason: "runtime_restore_failed" }),
     reason: "runtime_restore_failed",
     runtimeCacheDir,
     env,
+    wrongCacheFile,
   }), error)
 }
 
@@ -773,6 +790,7 @@ function runtimeDiagnostic({
   pathsChecked = [],
   runtimeCacheDir,
   env,
+  wrongCacheFile,
 }) {
   const runtime = inspection.runtime ?? inspection
   return createRuntimeDiagnostic({
@@ -783,6 +801,7 @@ function runtimeDiagnostic({
     pathsChecked: [...(runtime.paths_checked ?? []), ...pathsChecked],
     runtimeCachePath: runtimeCacheDir ?? env.DESK_RUNTIME_CACHE_DIR ?? null,
     supportMatrixPath: runtime.support_matrix_path ?? null,
+    wrongCacheFile,
   })
 }
 

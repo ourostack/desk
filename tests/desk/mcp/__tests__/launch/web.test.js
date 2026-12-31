@@ -14,6 +14,7 @@ import * as path from "node:path"
 import { PassThrough } from "node:stream"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
+import { OLD_WEB_LAUNCHER } from "./_old_web_launcher.js"
 import { different } from "../_file_identity.js"
 import { NO_POSIX_MODES, isWindows } from "../_platform.js"
 import { fakeDriver, PASSWORD } from "./_auth_fixtures.js"
@@ -344,7 +345,7 @@ for (const browser of ["fresh", "mine"]) {
       const told = await open()
       assert.equal(told.isError, true)
       assert.equal(told.structuredContent.code, "browser_home_unsafe")
-      assert.match(text(told), /^Make the same call again to open the browser anyway\. desk-web's HOME has no keychain folder.*restart desk-web with the Mac account's normal HOME/u)
+      assert.match(text(told), /^Make the same call again to open the browser anyway\. Desk's HOME has no keychain folder.*restart Desk with the Mac account's normal HOME/u)
       assert.ok(!text(told).includes(home))
       assert.deepEqual(calls(), [])
       assert.deepEqual(native.calls, [])
@@ -828,6 +829,7 @@ test("mine open on macOS warns when the browser did not load copied sign-ins, an
       native.context.cookies = async () => [{ domain: "github.com", name: "logged_in", value: "SECRET_VALUE" }]
       const partly = await open()
       assert.match(partly.sessionWarning, /^SESSION_MAY_BE_MISSING: 1 of 2 saved cookies did not load in the copy/)
+      assert.match(partly.sessionWarning, /A work account can still be signed in without them\. Open the page before deciding it is signed out/)
       assert.match(partly.note, /GitHub uses whatever account carried in the copied profile \(see sessionWarning/)
       assert.doesNotMatch(JSON.stringify(partly), /SECRET_VALUE|user_session/)
       native.context.cookies = async () => ["user_session", "logged_in"].map((name) => ({ domain: "github.com", name, value: "x" }))
@@ -931,7 +933,7 @@ test("debugging that can write a signed-in browser to a log is named once before
   const fixture = await setup()
   makeProfile(path.join(fixture.profiles, "edge"))
   const env = fixture.options.env
-  const shipped = JSON.parse(fs.readFileSync(path.join(repoRoot, "plugins", "desk", ".mcp.claude-codex.json"), "utf8")).mcpServers["desk-web"].args
+  const shipped = ["-e", OLD_WEB_LAUNCHER]
   const flags = (execArgv, inspectorActive = false) => ({ runtimeStateReader: () => ({ execArgv, inspectorActive }) })
   for (const [extra, named] of [
     [{ env: { ...env, NODE_OPTIONS: "--require SECRET_VALUE.js" } }, "NODE_OPTIONS"],
@@ -944,10 +946,9 @@ test("debugging that can write a signed-in browser to a log is named once before
     [flags([], true), "an attached Node inspector"],
     [flags(["-e", shipped[1] + ";SECRET_VALUE"]), "-e"],
     [flags(["--no-warnings", ...shipped]), "--no-warnings, -e"],
-    [{ ...flags(shipped), pluginRoot: await mkTempRoot("desk-web-noconfig-") }, "-e"],
   ]) {
     const told = await openToldOnce(extra, fixture)
-    assert.ok(told.includes(`desk-web is running with ${named}, which can write pages and cookies to a log or a debugger.`), told)
+    assert.ok(told.includes(`Desk is running with ${named}, which can write pages and cookies to a log or a debugger.`), told)
     assert.equal(told.includes("SECRET_VALUE"), false)
   }
 })
@@ -962,7 +963,7 @@ test("this process's own options count, even when the supplied environment is cl
 test("mine opens without a note under Desk's own launcher, test flags and debugging that is switched off", async () => {
   const { options, profiles } = await setup()
   makeProfile(path.join(profiles, "edge"))
-  const shipped = JSON.parse(fs.readFileSync(path.join(repoRoot, "plugins", "desk", ".mcp.claude-codex.json"), "utf8")).mcpServers["desk-web"].args
+  const shipped = ["-e", OLD_WEB_LAUNCHER]
   for (const [execArgv, PWDEBUG] of [[shipped, ""], [["--test", "--test-name-pattern=synthetic"], "0"], [[], "false"]]) {
     const controller = web.createController({ ...options, env: { ...options.env, PWDEBUG }, runtimeStateReader: () => ({ execArgv, inspectorActive: false }) })
     const opened = await controller.call("browser_context", { action: "open", browser: "mine" })
@@ -2499,7 +2500,7 @@ function server(options) {
     waiting.set(id, resolve)
     stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n")
   })
-  return { stdin, signals, done, request, received, exitCode: () => exitCode }
+  return { stdin, stdout, signals, done, request, received, exitCode: () => exitCode }
 }
 
 test("the MCP transport preserves safe error codes and rejects spoofed exception fields", async (t) => {
@@ -2543,6 +2544,66 @@ test("the MCP server answers the handshake, lists the tools and runs calls", asy
   s.stdin.end()
   await s.done
   assert.equal(fs.existsSync(path.join(tmp, `desk-browser-${contextId}`)), false, "ending the server closes its browsers")
+})
+
+test("when Desk goes away during a slow call, its lost answer does not keep the browser open", async () => {
+  const { options, tmp } = await setup()
+  const s = server(options)
+  await s.request("tools/call", { name: "browser_context", arguments: { action: "open" } })
+  s.request("tools/call", { name: "browser_context", arguments: { action: "open" } })
+  s.stdout.destroy(new Error("write EPIPE"))
+  s.stdin.end()
+  await s.done
+  assert.deepEqual(fs.readdirSync(tmp).filter((name) => name.startsWith("desk-browser-")), [])
+})
+
+test("debugging in the Desk process that passes the answers on is named before mine opens", async () => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const s = server(options)
+  const relay = (params) => s.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/desk/relay", params }) + "\n")
+  const open = () => s.request("tools/call", { name: "browser_context", arguments: { action: "open", browser: "mine" } })
+  relay({ debugging: ["--require"] })
+  const told = await open()
+  assert.equal(told.result.structuredContent.code, "browser_debugging_on")
+  assert.match(told.result.content[0].text, /Desk is running with --require, which/u)
+  relay({ debugging: "nonsense" })
+  const opened = await open()
+  assert.equal(opened.result.isError, false)
+  const snapshot = () => s.request("tools/call", { name: "browser_command", arguments: { contextId: JSON.parse(opened.result.content[0].text).contextId, args: ["snapshot"] } })
+  assert.equal((await snapshot()).result.isError, false, "going ahead with --require holds for the open browser")
+  relay({ debugging: ["--require", "an attached Node inspector"] })
+  assert.match((await snapshot()).result.content[0].text, /Desk is running with an attached Node inspector, which/u, "but not for debugging that came on later")
+  relay({ debugging: [] })
+  assert.equal((await snapshot()).result.isError, false)
+  s.stdin.end()
+  await s.done
+})
+
+test("the server answers the handshake and lists its tools before it reads the temporary folder, and looks for left-open browsers before the first call can open one", async (t) => {
+  const { options, tmp } = await setup()
+  fs.mkdirSync(path.join(tmp, "someone-else"))
+  const reads = []
+  const { readdirSync, readFileSync } = fs
+  t.mock.method(fs, "readdirSync", (dir, ...rest) => { if (dir === tmp) reads.push("folder"); return readdirSync(dir, ...rest) })
+  t.mock.method(fs, "readFileSync", (file, ...rest) => { if (String(file).startsWith(path.join(tmp, "someone-else"))) reads.push("other"); return readFileSync(file, ...rest) })
+  const s = server(options)
+  await s.request("initialize")
+  assert.deepEqual(reads, [], "nothing was read before the handshake")
+  await s.request("tools/list")
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(reads, ["folder"], "read once the host has its tools, and only Desk's own folders in it")
+  s.stdin.end()
+  await s.done
+
+  reads.length = 0
+  const early = server(options)
+  const opened = await early.request("tools/call", { name: "browser_context", arguments: { action: "open" } })
+  assert.equal(opened.result.isError, false)
+  await early.request("tools/list")
+  early.stdin.end()
+  await early.done
+  assert.deepEqual(reads, ["folder"], "a call that comes first starts the one sweep")
 })
 
 test("a stop signal closes the server's browsers and exits", async () => {
@@ -2796,6 +2857,14 @@ test("real: Linux can click Join from browser once after an app link and on the 
         for (let tries = 0; !joined.length && tries < 50; tries++) await new Promise((resolve) => setTimeout(resolve, 50))
         assert.deepEqual(joined, ["/joined" + route], `${browser} ${route}: the new tab reached the server once`)
         joined.length = 0
+        // The server can be asked for the page before the browser lists its tab.
+        const listed = /- 1: |"index":1\b/u
+        let tabs = await run("tab-list")
+        for (let tries = 0; !listed.test(tabs) && tries < 50; tries++) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          tabs = await run("tab-list")
+        }
+        assert.match(tabs, listed, `${browser} ${route}: the new tab is listed`)
         await run("tab-close", "1")
       }
       json(await controller.call("browser_context", { action: "close", contextId }))

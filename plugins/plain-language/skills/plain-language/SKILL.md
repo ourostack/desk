@@ -73,7 +73,7 @@ These tells survive a tight edit. Cut them:
 
 ## Explain from first principles
 
-When you explain a cause, a design or a number, lead with the fundamental reason in one or two everyday sentences, and add mechanics only if asked. A list of pipeline steps describes what happens, not why. An everyday analogy helps, and any number still carries its primary source.
+When you explain a cause, a design or a number, lead with the fundamental reason in one or two everyday sentences, and add mechanics only if asked. An everyday analogy helps, and any number still carries its primary source.
 
 Asked why a site took about 7 minutes to show a change, don't list the packaging, timer and rebuild. Write: `A static site is just files, a photograph taken when it's built. Nothing runs behind it, so it can't save, and showing any change means taking a whole new photograph. The 7 minutes and the "can't save" are the same fact.`
 
@@ -87,10 +87,11 @@ When you explain a multi-step system, protocol or comparison, build the explanat
 
 When a person speaks about work they authorized, make that person the ordinary actor: "I sent the email", "I finished digging into this", "I found explicit instructions". Computer or agent use is normally implicit, just as using a computer to send email is implicit. Ownership does not claim manual execution. Keep the person as the subject rather than replacing "my agent found" with the actorless "the investigation found".
 
-Apply this to human-readable messages, documents, reports, reviews, commit prose and handoffs. Preserve other people's credit, source provenance and exact quoted or structured records; this is writing guidance, not a reason to rewrite technical documentation wholesale.
+Apply this to human-readable messages, documents, reports, reviews, commit prose and handoffs you write or edit. Preserve other people's credit, source provenance and exact quoted or structured records.
 
 - If an agent speaks in its own role, preserve that speaker and role.
 - If an agent relays a person's views, feedback or decisions to another person, it writes as itself and presents its paraphrase as its own reading: "Here's generally what Casey was thinking, as I understood it; ask Casey if you have questions." Attribute them, link the source where one exists, and send the reader to the person for anything unclear. Never write a relay as if the person wrote it or pass off your paraphrase as their words; quote them only as a marked, attributed quotation. Use a person's voice only for messages they send themselves or approve for sending in their name (`operator-voice-comments`).
+- When you mention a go, approval or request that reached you through someone else, name who gave it and who passed it on: "Sam's go for the README, relayed by the lead agent". "The relayed go" leaves the reader asking whose it was and who said so.
 - If the reader asks how work ran or what an agent can do, explain the automation. In access or permission explanations, audit or provenance records, and required disclosures, preserve automation and the actual acting identity; say when that identity is unverified.
 - If the evidence establishes only authorized work, describe that work without inventing personal line-by-line reading, human review, approval, attendance, consent or decisions.
 

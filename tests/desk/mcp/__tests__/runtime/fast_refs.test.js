@@ -5,16 +5,16 @@ import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { deflateSync } from "node:zlib"
 import { CHAINED_NAME, TOOL_COMMIT_ENV, hookScript, installCardGuard } from "../../../../../plugins/desk/mcp/src/desk/card-commit-guard.js"
-import { waitingLogs } from "../../../../../plugins/desk/mcp/src/runtime/append-lane.js"
 import { remoteIdentityEnv } from "../../../../../plugins/desk/mcp/src/runtime/remote-identity.js"
 import { fetchAhead, startBackgroundFetch, syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { fastGitAnswer, hasGitDir, readUpstreamRefs, stripspace } from "../../../../../plugins/desk/mcp/src/runtime/fast-refs.js"
 import { task_archive, task_create } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { commitPaths, stagePaths } from "../../../../../plugins/desk/mcp/src/util/git-stage.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const made = []
@@ -64,6 +64,8 @@ test("readUpstreamRefs reads loose and packed refs and gives up on anything unus
   writeFileSync(path.join(git, "refs/remotes/origin/main"), "")
   assert.equal(readUpstreamRefs(root), null)
   writeFileSync(path.join(git, "packed-refs"), `# pack-refs\n${B} refs/remotes/origin/main\n`)
+  assert.equal(readUpstreamRefs(root), null, "a damaged file still counts before a packed ref")
+  rmSync(path.join(git, "refs/remotes/origin/main"))
   assert.equal(readUpstreamRefs(root).target, B)
   writeFileSync(path.join(git, "HEAD"), `${A}\n`)
   assert.equal(readUpstreamRefs(root), null)
@@ -72,6 +74,40 @@ test("readUpstreamRefs reads loose and packed refs and gives up on anything unus
     const other = checkout({ config })
     assert.equal(readUpstreamRefs(other.root), null)
   }
+})
+
+test("an upstream whose folder became a branch, or can't be opened, is left to Git", (t) => {
+  const { root, git } = checkout({ config: '[remote "origin"]\n\turl = u\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/topic/one\n' })
+  const folder = path.join(git, "refs/remotes/origin/topic")
+  const one = ["rev-parse", "--verify", "-q", "refs/remotes/origin/topic/one"]
+  put(path.join(git, "packed-refs"), `${A} refs/remotes/origin/topic/one\n`)
+  assert.equal(readUpstreamRefs(root).target, A)
+  assert.equal(fastGitAnswer(root, one).stdout, `${A}\n`)
+  put(folder, `${B}\n`)
+  assert.equal(readUpstreamRefs(root), null)
+  assert.equal(fastGitAnswer(root, one), null)
+  rmSync(folder)
+  put(path.join(folder, "one"), `${B}\n`)
+  assert.equal(readUpstreamRefs(root).target, B)
+  chmodSync(folder, 0o000)
+  t.after(() => chmodSync(folder, 0o755))
+  let closed = false
+  try { readFileSync(path.join(folder, "one")) } catch { closed = true }
+  // Windows and an administrator can still read it.
+  assert.equal(readUpstreamRefs(root)?.target, closed ? undefined : B)
+})
+
+test("a linked worktree whose repository's drive is gone is left to Git, without waiting for it", () => {
+  // Windows gives a drive that isn't there as its own parent.
+  const drive = process.platform === "win32" ? [..."ZYXWVUTSRQP"].map((l) => `${l}:/`).find((d) => !existsSync(d)) : "/no-such-drive/"
+  const linked = mkTempRoot("fast-refs-gone-")
+  put(path.join(linked, ".git"), `gitdir: ${drive}repo/.git/worktrees/w\n`)
+  const answer = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { fastGitAnswer, readUpstreamRefs } from ${JSON.stringify(new URL("../../../../../plugins/desk/mcp/src/runtime/fast-refs.js", import.meta.url).href)}
+    const root = ${JSON.stringify(linked)}
+    console.log(JSON.stringify([fastGitAnswer(root, ["rev-parse", "--verify", "-q", "refs/remotes/origin/main"]), readUpstreamRefs(root)]))
+  `], { encoding: "utf8", timeout: 60_000 })
+  assert.equal(answer.stdout, "[null,null]\n", answer.stderr)
 })
 
 test("a linked worktree's HEAD and shared folder are found through its .git file", () => {
@@ -110,6 +146,11 @@ test("fastGitAnswer answers branch, commit and path questions from files", async
     assert.equal(out(["rev-parse", "--git-path", "hooks/pre-commit"]), `${path.join(git, "hooks/pre-commit")}\n`)
     assert.equal(out(["rev-parse", "--path-format=absolute", "--git-path", "HEAD", "--git-path", "config"]), `${path.join(git, "HEAD")}\n${path.join(git, "config")}\n`)
     assert.equal(fastGitAnswer(root, ["rev-parse", "--path-format=absolute", "--git-path", "HEAD", "--oops"]), null)
+    const indexPath = ["rev-parse", "--path-format=absolute", "--git-path", "index"]
+    assert.equal(out(indexPath), `${path.join(git, "index")}\n`)
+    const elsewhere = { ...process.env, GIT_INDEX_FILE: path.join(root, "other-index") }
+    assert.equal(fastGitAnswer(root, indexPath, undefined, elsewhere), null)
+    assert.equal(fastGitAnswer(root, ["rev-parse", "--git-path", "index.lock"], undefined, elsewhere).stdout, `${path.join(git, "index.lock")}\n`)
     assert.equal(out(["stripspace"], "a  \n\n\n\nb\n\n"), "a\n\nb\n")
     assert.equal(fastGitAnswer(root, ["stripspace"]), null)
     assert.equal(out(["config", "--get", "remote.origin.url"]), "https://example.com/x.git\n")
@@ -122,6 +163,84 @@ test("fastGitAnswer answers branch, commit and path questions from files", async
     assert.equal(fastGitAnswer(root, ["config", "--get", "remote.origin.url"]), null)
     writeFileSync(path.join(git, "config"), '[include]\n\tpath = x\n[remote "origin"]\n\turl = u\n')
     assert.equal(fastGitAnswer(root, ["config", "--get", "remote.origin.url"]), null)
+  })
+})
+
+test("a checkout's own refs and the remote's are answered as Git answers them, from the main checkout and a linked one", async () => {
+  await quiet(() => {
+    const root = initRepo("fast-refs-own-")
+    put(path.join(root, "a.md"), "a\n")
+    run(root, ["add", "."])
+    run(root, ["commit", "-q", "-m", "seed"])
+    const linked = path.join(mkTempRoot("fast-refs-own-linked-"), "w")
+    run(root, ["worktree", "add", "-q", "--detach", linked])
+    run(root, ["update-ref", "refs/worktree/desk-x/one", "HEAD"])
+    run(linked, ["update-ref", "refs/worktree/desk-x/two", "HEAD"])
+    run(root, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+    run(root, ["pack-refs", "--all"])
+    for (const top of [root, linked]) for (const how of ["-q", "--quiet"]) for (const name of ["refs/worktree/desk-x/one", "refs/worktree/desk-x/two", "refs/worktree/none", "refs/remotes/origin/main"]) {
+      const args = ["rev-parse", "--verify", how, name]
+      const git = spawnSync("git", ["-C", top, ...args], { encoding: "utf8" }), fast = fastGitAnswer(top, args)
+      assert.deepEqual([fast?.status, fast?.stdout], [git.status, git.stdout], `${name} in ${top === root ? "the main checkout" : "a linked one"}`)
+    }
+    assert.equal(fastGitAnswer(root, ["update-ref", "-d", "refs/worktree/none"])?.status, 0)
+    assert.equal(fastGitAnswer(root, ["update-ref", "-d", "refs/worktree/desk-x/one"]), null, "one that is there is Git's to delete")
+    // A folder, a name for another ref and the remote's HEAD are Git's to read.
+    run(root, ["symbolic-ref", "refs/worktree/desk-x/link", "refs/heads/main"])
+    for (const name of ["refs/worktree/desk-x", "refs/worktree/desk-x/link", "refs/worktree/../heads/main", "refs/remotes/origin/HEAD"])
+      assert.equal(fastGitAnswer(root, ["rev-parse", "--verify", "-q", name]), null, name)
+  })
+})
+
+test("a branch in any form is read as Git reads it, or left to Git, with an older packed value beside it or not", async () => {
+  await quiet(() => {
+    for (const packed of [false, true]) {
+      const root = initRepo("fast-refs-form-"), linked = path.join(mkTempRoot("fast-refs-form-linked-"), "w"), refs = ["refs/remotes/origin/main", "refs/heads/other"]
+      run(root, ["commit", "-q", "--allow-empty", "-m", "old"])
+      for (const ref of refs) run(root, ["update-ref", ref, "HEAD"])
+      if (packed) run(root, ["pack-refs", "--all"])
+      run(root, ["commit", "-q", "--allow-empty", "-m", "new"])
+      run(root, ["update-ref", "refs/remotes/origin/trunk", "HEAD"])
+      run(root, ["worktree", "add", "-q", "--detach", linked])
+      const now = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout
+      for (const [form, text] of [["no file"], ["plain", now], ["symbolic", "ref: refs/remotes/origin/trunk\n"], ["empty", ""], ["damaged", "not a commit\n"], ["a folder"]]) for (const ref of refs) {
+        const file = path.join(root, ".git", ref)
+        rmSync(file, { force: true })
+        if (text !== undefined) put(file, text)
+        if (form === "a folder") mkdirSync(file, { recursive: true })
+        for (const top of [root, linked]) {
+          const args = ["rev-parse", "--verify", "-q", ref], fast = fastGitAnswer(top, args)
+          if (form === "plain" || (form === "no file" && packed)) assert.notEqual(fast, null, "an ordinary ref needs no Git")
+          if (fast === null) continue
+          const real = spawnSync("git", ["-C", top, ...args], { encoding: "utf8" })
+          assert.deepEqual([fast.status, fast.stdout], [real.status, real.stdout], `${ref}, ${form}, ${packed}`)
+        }
+      }
+    }
+  })
+})
+
+test("bytes Git already keeps aren't written again, and get the date a second write gives them", async () => {
+  await quiet(() => {
+    const root = initRepo("fast-refs-kept-"), bytes = "kept\r\ntwice\n"
+    put(path.join(root, "a.md"), "a\n")
+    run(root, ["add", "."])
+    const plain = ["hash-object", "-w", "--stdin"], named = ["hash-object", "-w", "--path", "t/log.md", "--stdin"]
+    for (const args of [plain, named]) assert.equal(fastGitAnswer(root, args, bytes), null, "the first write is Git's")
+    const sha = spawnSync("git", ["-C", root, ...plain], { encoding: "utf8", input: bytes }).stdout
+    const kept = path.join(root, ".git/objects", sha.slice(0, 2), sha.trim().slice(2)), old = new Date("2020-01-01T00:00:00Z")
+    for (const args of [plain, named]) {
+      utimesSync(kept, old, old)
+      assert.equal(fastGitAnswer(root, args, bytes)?.stdout, sha)
+      assert.ok(statSync(kept).mtimeMs > Date.now() - 60000)
+    }
+    // Rules for the file's name can change what Git stores.
+    put(path.join(root, ".gitattributes"), "*.md text\n")
+    assert.equal(fastGitAnswer(root, named, bytes), null)
+    assert.equal(fastGitAnswer(root, plain, bytes, { GIT_OBJECT_DIRECTORY: path.join(root, "elsewhere") }), null)
+    chmodSync(kept, 0o644)
+    writeFileSync(kept, "damaged")
+    assert.equal(fastGitAnswer(root, plain, bytes), null)
   })
 })
 
@@ -160,6 +279,9 @@ test("a checkout Git must be asked about is left to Git", async () => {
     assert.equal(fastGitAnswer(other.root, ["rev-parse", "HEAD"]), null)
     delete process.env.GIT_DIR
     assert.equal(fastGitAnswer(other.root, ["rev-parse", "HEAD"]).stdout, `${A}\n`)
+    const away = checkout({ config: "[extensions]\n\trefstorage = files:///elsewhere\n" })
+    for (const args of [["rev-parse", "HEAD"], ["rev-parse", "--verify", "-q", "refs/worktree/desk-x/one"], ["update-ref", "-d", "refs/worktree/desk-x/one"]])
+      assert.equal(fastGitAnswer(away.root, args), null, "refs kept in another folder are Git's to read")
   })
 })
 
@@ -177,6 +299,11 @@ test("a missing hook and an unset gpgSign are answered from files, any mention a
     const quietHook = ["hook", "run", "--ignore-missing", "commit-msg"]
     writeFileSync(path.join(git, "config"), "[core]\n\thooksPath = h\n")
     assert.equal(fastGitAnswer(root, quietHook), null)
+    for (const name of ["hooks", "hooks/pre-push"]) {
+      assert.equal(fastGitAnswer(root, ["rev-parse", "--git-path", name]), null, "only Git knows where core.hooksPath leads")
+      assert.equal(fastGitAnswer(root, ["rev-parse", "--path-format=absolute", "--git-path", name]), null)
+    }
+    assert.equal(fastGitAnswer(root, ["rev-parse", "--git-path", "HEAD"]).stdout, `${path.join(git, "HEAD")}\n`)
     writeFileSync(path.join(git, "config"), "[commit]\n\tgpgSign = true\n")
     assert.equal(fastGitAnswer(root, gpg), null)
     writeFileSync(path.join(git, "config"), "")
@@ -222,16 +349,96 @@ test("a missing hook and an unset gpgSign are answered from files, any mention a
   })
 })
 
+test("Git-configured hooks are left to Git while absent hooks stay fast", async () => {
+  await quiet((home) => {
+    const { root, git } = checkout()
+    const names = ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"]
+    for (const name of names) {
+      const args = ["hook", "run", "--ignore-missing", name]
+      writeFileSync(path.join(git, "config"), "")
+      assert.equal(fastGitAnswer(root, args).skipped, true)
+      writeFileSync(path.join(git, "config"), `[hook "mine"]\n\tevent = ${name}\n\tcommand = refuse\n`)
+      assert.equal(fastGitAnswer(root, args), null, `${name} configured in the repository`)
+    }
+
+    writeFileSync(path.join(git, "config"), "")
+    put(path.join(home, ".gitconfig"), '[hook "mine"]\n\tevent = post-commit\n\tcommand = refuse\n')
+    assert.equal(fastGitAnswer(root, ["hook", "run", "--ignore-missing", "post-commit"]), null)
+    writeFileSync(path.join(home, ".gitconfig"), "")
+    const env = { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "hook.mine.event", GIT_CONFIG_VALUE_0: "pre-commit" }
+    assert.equal(fastGitAnswer(root, ["hook", "run", "--ignore-missing", "pre-commit"], undefined, env), null)
+  })
+})
+
+test("whole saves respect configured Git hooks", async (t) => {
+  await quiet(async (home) => {
+    const git = (root, ...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" })
+    const run = (root, ...args) => {
+      const result = git(root, ...args)
+      assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`)
+      return result.stdout.trim()
+    }
+    const repo = () => {
+      const root = mkTempRoot("configured-hook-save-")
+      run(root, "init", "-q", "-b", "main")
+      run(root, "config", "user.name", "Test")
+      run(root, "config", "user.email", "test@example.com")
+      put(path.join(root, "card.txt"), "before\n")
+      run(root, "add", "card.txt")
+      run(root, "commit", "-q", "-m", "seed")
+      return root
+    }
+    const save = (root) => {
+      put(path.join(root, "card.txt"), "after\n")
+      assert.equal(stagePaths(root, ["card.txt"], spawnSync).ok, true)
+      return commitPaths(root, ["card.txt"], "save", spawnSync)
+    }
+    const root = repo()
+    const names = ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"]
+    for (const name of names) assert.equal(fastGitAnswer(root, ["hook", "run", "--ignore-missing", name]).skipped, true)
+    assert.equal(save(root).ok, true)
+
+    const probe = git(root, "-c", "hook.probe.event=pre-commit", "-c", "hook.probe.command=exit 37", "hook", "run", "--ignore-missing", "pre-commit")
+    if (probe.status === 0) {
+      t.skip("installed Git does not support configured hooks")
+      return
+    }
+    assert.equal(probe.status, 37, probe.stderr)
+
+    for (const scope of ["local", "global"]) {
+      const target = repo()
+      if (scope === "global") process.env.GIT_CONFIG_GLOBAL = path.join(home, ".gitconfig")
+      run(target, "config", `--${scope}`, "hook.refuse.event", "pre-commit")
+      run(target, "config", `--${scope}`, "hook.refuse.command", "echo refused >&2; exit 1")
+      const before = run(target, "rev-parse", "HEAD")
+      const result = save(target)
+      assert.equal(result.ok, false, scope)
+      assert.match(result.stderr, /refused/u)
+      assert.equal(run(target, "rev-parse", "HEAD"), before, scope)
+      assert.notEqual(git(target, "commit", "-m", "direct").status, 0)
+      assert.equal(run(target, "rev-parse", "HEAD"), before, scope)
+      if (scope === "global") {
+        run(target, "config", "--global", "--remove-section", "hook.refuse")
+      }
+    }
+
+    const target = repo()
+    for (const [i, name] of names.entries()) {
+      run(target, "config", `hook.event${i}.event`, name)
+      run(target, "config", `hook.event${i}.command`, `echo ${name} >> .git/hook-events; :`)
+    }
+    assert.equal(save(target).ok, true)
+    const events = path.join(target, ".git", "hook-events")
+    const deadline = Date.now() + 5000
+    while ((!readFileSync(events, "utf8").includes("post-commit")) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.deepEqual(readFileSync(events, "utf8").trim().split(/\r?\n/u), names)
+  })
+})
+
 test("stripspace trims, collapses and ends with one newline", () => {
   assert.equal(stripspace("\n\n  a \t\n\n\n b\n\n\n"), "  a\n\n b\n")
   assert.equal(stripspace("\n \n"), "")
-})
-
-test("waitingLogs outside a repository folder reads Git's diff and untracked lists", () => {
-  const root = mkTempRoot("fast-refs-logs-")
-  put(path.join(root, "a/log.md"), "x\n")
-  put(path.join(root, "a/task.md"), "y\n")
-  assert.deepEqual(waitingLogs(root, (_git, args) => ({ status: 0, stdout: args.includes("diff") ? "a/log.md\0" : "" })), ["a/log.md"])
 })
 
 test("a remote lookup the files cannot answer still goes to Git", () => {
@@ -879,9 +1086,14 @@ test("fastGitAnswer defers index, tree, hash-object, diff, and untracked edge ca
       removeTreeSync(realCard)
       run(root, ["checkout", "-q", "--", "t/card"])
 
+      // A Mac's disk usually takes TASK.md for task.md, so only a disk that tells them apart gets a second, untracked file here.
+      const oneFile = existsSync(path.join(root, "t/card/TASK.md"))
       put(path.join(root, "t/card/TASK.md"), "upper\n")
-      assert.equal(fastGitAnswer(root, ["ls-files", "--others", "-z", "--", "t/card"]), null)
+      const others = ["ls-files", "--others", "-z", "--", "t/card"]
+      if (oneFile) assert.equal(fastGitAnswer(root, others)?.stdout, run(root, others))
+      else assert.equal(fastGitAnswer(root, others), null)
       rmSync(path.join(root, "t/card/TASK.md"))
+      if (oneFile) run(root, ["checkout", "-q", "--", "t/card/task.md"])
 
       const fifo = path.join(root, "t/card/pipe")
       if (spawnSync("mkfifo", [fifo]).status === 0) {

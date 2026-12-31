@@ -229,17 +229,17 @@ function checkClaudePlugin({ repoRoot, methodId, errors, checked }) {
 
 function validateFactoryHooks(claude, copilot) {
   const errors = [];
-  // Session end is one command per host (session-end.cjs runs the unpushed check in one detached worker). The per-turn event registers
+  // Session end is one command per host (session-end.cjs runs the unpushed check in one detached worker, which PowerShell starts itself). The per-turn event registers
   // only the lightweight turn-end gate (turn-end.cjs): since Epoch 3 no factory hook runs at session start or after a turn.
   const sessionEnd = {
     claude: [{ hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/session-end.cjs" claude', timeout: 5 }] }],
-    copilot: [{ type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', powershell: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', timeoutSec: 3 }],
+    copilot: [{ type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', powershell: 'try { $deskInput = [IO.StreamReader]::new([Console]::OpenStandardInput()).ReadToEnd(); $env:DESK_SESSION_END = \'{\' + ([regex]::Matches($deskInput, \'"(?:cwd|reason)"\\s*:\\s*"(?:[^"\\\\]|\\\\.)*"\') -join \',\') + \'}\'; $deskStart = [Diagnostics.ProcessStartInfo]::new((Get-Command node -CommandType Application -TotalCount 1 -ErrorAction Stop).Source, "`"${PLUGIN_ROOT}/hooks/session-end.cjs`" copilot --worker"); $deskStart.UseShellExecute = $true; $deskStart.WindowStyle = \'Hidden\'; [void][Diagnostics.Process]::Start($deskStart) } catch { node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot }', timeoutSec: 3 }],
   };
   if (!sameJson(claude.hooks?.SessionEnd, sessionEnd.claude)) errors.push("factory-hooks SessionEnd must register only session-end.cjs, which runs the unpushed check (M4-6 Part 3)");
   if (!sameJson(copilot.hooks?.sessionEnd, sessionEnd.copilot)) errors.push("factory-hooks sessionEnd must register only session-end.cjs, which runs the unpushed check (M4-6 Part 3)");
   const turnEnd = {
-    claude: [{ hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.cjs" claude', timeout: 3 }] }],
-    copilot: [{ type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/turn-end.cjs" copilot', powershell: 'node "${PLUGIN_ROOT}/hooks/turn-end.cjs" copilot', timeoutSec: 3 }],
+    claude: [{ hooks: [{ type: "command", command: 'desk_host=claude; desk_root="${CLAUDE_PLUGIN_ROOT}"; if [ -r "${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.sh" ]; then . "${CLAUDE_PLUGIN_ROOT}/hooks/turn-end.sh"; fi', timeout: 10 }] }],
+    copilot: [{ type: "command", bash: 'desk_host=copilot; desk_root="${PLUGIN_ROOT}"; if [ -r "${PLUGIN_ROOT}/hooks/turn-end.sh" ]; then . "${PLUGIN_ROOT}/hooks/turn-end.sh"; fi', powershell: 'node "${PLUGIN_ROOT}/hooks/turn-end.cjs" copilot', timeoutSec: 10 }],
   };
   if (!sameJson(claude.hooks?.Stop, turnEnd.claude)) errors.push("factory-hooks Stop must register only the turn-end gate (turn-end.cjs): the factory has no per-turn hook (Epoch 3)");
   if (!sameJson(copilot.hooks?.agentStop, turnEnd.copilot)) errors.push("factory-hooks agentStop must register only the turn-end gate (turn-end.cjs): the factory has no per-turn hook (Epoch 3)");
@@ -483,7 +483,7 @@ async function checkStartupComposition({ repoRoot, mcpRoot, errors, checked }) {
     }
     for (const phrase of [
       "Within the human's intent",
-      "the agent owns execution",
+      "own execution, verification and recovery",
       "Never be silently confused",
     ]) {
       const count = countOccurrences(startup, phrase);

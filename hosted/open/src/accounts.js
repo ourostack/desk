@@ -3,6 +3,8 @@ const text = new TextEncoder();
 const day = (at = Date.now()) => new Date(at).toISOString().slice(0, 10);
 const DAY = 86_400_000;
 export const NEW_DESKS = 20;
+/** How many new people can sign in, and how many new desks can be made, in a day. README.md says what that costs at most. */
+export const NEW_A_DAY = 100;
 
 // An address as a code that only this Worker's KEY makes, so it can be compared and never read back.
 export async function code(env, value) {
@@ -34,23 +36,64 @@ export async function whoIs(env, { tid, oid, email }) {
 // A sign-in that opens a desk again is not one to delete, for the job or for whoever looks through what it kept.
 const stays = (env, tid, oid) => ["leaving WHERE tenant = ?1 AND", "kept WHERE"].map((where) => env.DB.prepare(`DELETE FROM ${where} person = ?2 AND EXISTS (SELECT 1 FROM ways_in WHERE tenant = ?1 AND person = ?2)`).bind(tid, oid));
 
-/** Makes a newcomer's desk and answers as `whoIs` does, or `{ refused }` with `closed` (sign-ups aren't open) or `busy` (too many new desks from one network today). */
+/** When the day's limits start again, in words that are right in every time zone. */
+export const placesOpen = () => {
+  const hours = Math.ceil((DAY - (Date.now() % DAY)) / 3_600_000);
+  return hours === 1 ? "within an hour" : `in about ${hours} hours`;
+};
+
+// A phone network or an office shares one address. An IPv6 home often has 256 networks of its own (a /56), so those count as one.
+function networkOf(address) {
+  const ip = address.replace(/^::ffff:(?=\d+\.)/i, "");
+  if (!ip.includes(":")) return ip;
+  const [start, end] = ip.split("::").map((half) => half.split(":").filter(Boolean));
+  const groups = [...start, ...Array(end ? 8 - start.length - end.length : 0).fill("0"), ...(end ?? [])];
+  return groups.slice(0, 4).map((group) => group.padStart(4, "0")).join("").slice(0, 14);
+}
+
+const FULL = "EXISTS (SELECT 1 FROM counts WHERE day = ?1 AND name IN ('new_person', 'desk_made') GROUP BY name HAVING sum(count) >= ?2)";
+/** Whether today's new people or new desks have reached the limit. */
+export const fullToday = async (env) => Boolean((await env.DB.prepare(`SELECT ${FULL} AS yes`).bind(day(), NEW_A_DAY).first()).yes);
+
+/** Whether someone new, `who`, may have an Ouro sign-in today: `yes`, `full` (too many from everyone) or `busy` (too many from their network). They count once a day however often they try. Checked and counted together, so many at once can't pass the limit. With `undo`, for our own sign-up check, the same work leaves nothing behind. */
+export async function admit(env, who, ip, undo = false) {
+  const [them, network] = await Promise.all([code(env, `new ${who} ${day()}`), code(env, `newcomers ${networkOf(ip)} ${day()}`)]);
+  const ends = Date.now() + DAY;
+  const counting = "EXISTS (SELECT 1 FROM limits WHERE key = ?1 AND count = 0)";
+  const [, , , , { results: [found] }] = await env.DB.batch([
+    // 0 until they are counted.
+    env.DB.prepare(`INSERT OR IGNORE INTO limits SELECT ?3, 0, ?4 WHERE NOT ${FULL} AND NOT EXISTS (SELECT 1 FROM limits WHERE key = ?5 AND count >= ?6)`).bind(day(), NEW_A_DAY, them, ends, network, NEW_DESKS),
+    env.DB.prepare(`INSERT INTO limits SELECT ?2, 1, ?3 WHERE ${counting} ON CONFLICT DO UPDATE SET count = count + 1`).bind(them, network, ends),
+    env.DB.prepare(`INSERT INTO counts SELECT ?2, 0, 'new_person', 1 WHERE ${counting} ON CONFLICT DO UPDATE SET count = count + 1`).bind(them, day()),
+    env.DB.prepare("UPDATE limits SET count = 1 WHERE key = ?").bind(them),
+    env.DB.prepare(`SELECT EXISTS (SELECT 1 FROM limits WHERE key = ?3) AS yes, ${FULL} AS full`).bind(day(), NEW_A_DAY, them),
+    ...(undo
+      ? [
+          env.DB.prepare("UPDATE counts SET count = count - 1 WHERE day = ?2 AND ours = 0 AND name = 'new_person' AND EXISTS (SELECT 1 FROM limits WHERE key = ?1)").bind(them, day()),
+          env.DB.prepare("DELETE FROM counts WHERE name = 'new_person' AND count = 0"),
+          env.DB.prepare("DELETE FROM limits WHERE key IN (?, ?)").bind(them, network),
+        ]
+      : []),
+  ]);
+  return found.yes ? "yes" : found.full ? "full" : "busy";
+}
+
+/** Makes a newcomer's desk and answers as `whoIs` does, or `{ refused }` with `closed` (sign-ups aren't open), `busy` (too many new desks from one network today) or `full` (too many from everyone). */
 export async function makeDesk(env, { tid, oid, email, ours }, request) {
   if (env.SIGN_UPS !== "open" && !ours) return { refused: "closed" };
-  // A phone network or an office shares one address, and an IPv6 home has 2^64 of them.
-  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
-  const [start, end] = ip.split("::").map((half) => half.split(":").filter(Boolean));
-  const network = ip.includes(":") ? [...start, ...Array(end ? 8 - start.length - end.length : 0).fill("0"), ...(end ?? [])].slice(0, 4).join(":") : ip;
+  const network = networkOf(request.headers.get("cf-connecting-ip") ?? "unknown");
   if ((await timesToday(env, `network ${network}`)) > NEW_DESKS) return { refused: "busy" };
   const account = crypto.randomUUID();
-  const [added] = await env.DB.batch([
-    env.DB.prepare("INSERT OR IGNORE INTO ways_in VALUES (?, ?, ?, ?)").bind(tid, oid, account, email),
+  // The limit is checked and counted with the desk itself, so many at once can't pass it.
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO ways_in SELECT ?1, ?2, ?3, ?4 WHERE (SELECT coalesce(sum(count), 0) FROM counts WHERE day = ?5 AND name = 'desk_made') < ?6").bind(tid, oid, account, email, day(), NEW_A_DAY),
     // Pressing the button twice makes one desk.
     env.DB.prepare("INSERT INTO accounts (id, ours, created, last) SELECT ?1, ?2, ?3, ?3 WHERE EXISTS (SELECT 1 FROM ways_in WHERE account = ?1)").bind(account, Number(ours), day()),
+    env.DB.prepare("INSERT INTO counts SELECT ?1, ?2, 'desk_made', 1 WHERE EXISTS (SELECT 1 FROM ways_in WHERE account = ?3) ON CONFLICT DO UPDATE SET count = count + 1").bind(day(), Number(ours), account),
     ...stays(env, tid, oid),
   ]);
-  if (added.meta.changes) await count(env, ours, "desk_made");
-  return whoIs(env, { tid, oid });
+  const made = await whoIs(env, { tid, oid });
+  return made.account ? made : { refused: "full" };
 }
 
 export const waysIn = async (env, { id }) => (await env.DB.prepare("SELECT count(*) AS n FROM ways_in WHERE account = ?").bind(id).first()).n;
