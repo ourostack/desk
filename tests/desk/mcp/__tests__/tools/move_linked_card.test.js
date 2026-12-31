@@ -320,7 +320,14 @@ for (const kind of ["task", "track"]) {
     assert.match(steps[4].step, /branch feature only\. It reaches main when/u)
     const statuses = () => published_when.argv.map(([cmd, ...args]) => spawnSync(cmd, args).status)
     assert.deepEqual(statuses(), [0, 1])
-    git("push", "-q", "origin", "feature:main")
+    // Somebody edits the track's note on the default branch before this branch is merged there.
+    git("switch", "-q", "main")
+    const note = path.join(f.root, "t", "track.md")
+    await fs.writeFile(note, (await fs.readFile(note, "utf8")).replace("Fixture body.", "Fixture body, edited."))
+    commitAll(f.root)
+    git("merge", "-q", "-m", "merge", "feature")
+    git("push", "-q", "origin", "main")
+    git("switch", "-q", "feature")
     assert.deepEqual(statuses(), [0, 0])
   })
 
@@ -431,6 +438,64 @@ test("track rename in a worktree publishes a linked card the default branch neve
   assert.equal(result.commit, undefined)
   git("fetch", "-q", "origin")
   assert.equal(git("show", "origin/main:new.md"), await fs.readFile(path.join(f.root, "new.md"), "utf8"))
+})
+
+test("task rename in a worktree publishes a linked card made anew where the default branch had taken one out", async () => {
+  const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+  const text = await fs.readFile(f.kept, "utf8")
+  const git = await onFeatureBranch(f.root)
+  git("rm", "-q", "shared.md")
+  commitAll(f.root)
+  git("push", "-q", "origin", "feature:main")
+  await fs.writeFile(f.kept, `${text}\nmade anew\n`)
+  commitAll(f.root)
+  const result = await moveTask({ deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, schedulePush: () => {} })
+  assert.equal(result.commit, undefined)
+  git("fetch", "-q", "origin")
+  assert.match(git("show", "origin/main:shared.md"), /made anew/u)
+})
+
+test("task rename in a worktree stops when Git can't say why the default branch lacks the linked card", async () => {
+  const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+  const git = await onFeatureBranch(f.root)
+  git("switch", "-q", "main")
+  git("rm", "-q", "shared.md")
+  commitAll(f.root)
+  git("push", "-q", "origin", "main")
+  const there = git("rev-parse", "main")
+  git("switch", "-q", "feature")
+  const spawnGit = (cmd, args, options) => args.includes("log") && args.includes("^HEAD") && args.at(-1) === "shared.md"
+    ? { status: null, stdout: "", stderr: "" } : spawnSync(cmd, args, options)
+  const result = await moveTaskWith(task_update, { deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
+  assert.match(result.commit?.reason ?? "", /can't tell whether somebody took it out/u)
+  git("fetch", "-q", "origin")
+  assert.equal(git("rev-parse", "origin/main"), there)
+})
+
+test("task rename in a worktree knows its own move when the push landed but was answered as rejected", async () => {
+  const f = await linkedCard({ git: true, kept: "t/job/card.md", link: () => "card.md" })
+  const git = await onFeatureBranch(f.root)
+  const other = path.join(await mkTempDeskRoot(), "other")
+  let landed = false
+  const spawnGit = (cmd, args, options) => {
+    const result = spawnSync(cmd, args, options)
+    if (landed || !args.includes("push") || result.status !== 0) return result
+    landed = true
+    git("clone", "-q", git("remote", "get-url", "origin").trim(), other)
+    const there = gitIn(other)
+    there("config", "user.email", "test@example.com")
+    there("config", "user.name", "Test")
+    appendFileSync(path.join(other, "t", "track.md"), "\nsomebody else's note\n")
+    commitAll(other)
+    there("push", "-q", "origin", "main")
+    return { ...result, status: 1, stderr: "! [rejected] main -> main (fetch first)" }
+  }
+  const result = await moveTaskWith(task_update, { deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
+  assert.equal(landed, true)
+  assert.equal(result.commit, undefined)
+  git("fetch", "-q", "origin")
+  assert.match(git("show", "origin/main:t/track.md"), /somebody else's note/u)
+  assert.equal(git("show", "origin/main:t/work/card.md"), await fs.readFile(path.join(f.root, "t", "work", "card.md"), "utf8"))
 })
 
 test("track rename commits two cards sharing one linked target", async () => {

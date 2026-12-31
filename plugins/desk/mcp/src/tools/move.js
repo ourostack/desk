@@ -488,7 +488,7 @@ async function stageLinkedCards({ root, linkedCards, spawnGit, began }) {
 
 // What to do when the folder has moved but a linked card could not be staged. The call can't be made again, because the task is already at its
 // new place, so the steps stage exactly what Desk wrote and then finish the commit.
-function linkedCardFailure({ root, relPaths, linkedCards, message, reason, target, spawnGit, deskRoot, began }) {
+function linkedCardFailure({ root, relPaths, left, linkedCards, message, reason, target, spawnGit, deskRoot, began }) {
   const failure = (route) => ({ commit: withNext({ status: "failed", reason: `Desk moved the files but did not commit the move: ${reason}`, route_around: route }) })
   const entries = indexEntries(root, relPaths, spawnGit)
   const prefix = repositoryPrefix(root, spawnGit)
@@ -515,7 +515,8 @@ function linkedCardFailure({ root, relPaths, linkedCards, message, reason, targe
   if (target !== null) {
     // Desk's push worker never publishes a commit on a worktree's own branch.
     finish.steps = finish.steps.map((item) => item.argv?.includes("--debounce-ms") ? { step: `The commit is on the branch ${branch} only. It reaches ${target} when that branch is merged.` } : item)
-    finish.published_when = { argv: [["git", "-C", root, "fetch", "--quiet", "origin", target], ["git", "-C", root, "diff", "--exit-code", "HEAD", "FETCH_HEAD", "--", ...relPaths]], expect: `after ${branch} is merged into ${target}, both exit 0 and the second prints nothing` }
+    // Others may edit the track's notes in the meantime, so only the folders that went away and the linked cards are compared.
+    finish.published_when = { argv: [["git", "-C", root, "fetch", "--quiet", "origin", target], ["git", "-C", root, "diff", "--exit-code", "HEAD", "FETCH_HEAD", "--", ...left, ...names]], expect: `after ${branch} is merged into ${target}, both exit 0 and the second prints nothing. If it prints only a later edit to the linked card, the move is there too` }
   }
   return failure(finish)
 }
@@ -536,7 +537,7 @@ async function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, de
   const relPaths = [...new Set([...folders, ...writtenFiles.map((p) => relPath(root, p))])]
   const target = defaultBranchForPublication(root, spawnGit)
   const began = linkedCards.length > 0 ? branchOf(root, spawnGit) : null
-  const notStaged = (reason) => linkedCardFailure({ root, relPaths, linkedCards, message, reason, target, spawnGit, deskRoot, began })
+  const notStaged = (reason) => linkedCardFailure({ root, relPaths, left: folders.filter((_, i) => i % 2 === 0), linkedCards, message, reason, target, spawnGit, deskRoot, began })
   const refused = await stageLinkedCards({ root, linkedCards, spawnGit, began })
   if (refused !== null) return notStaged(refused)
   const entries = target === null || linkedCards.length > 0 ? indexEntries(root, relPaths, spawnGit) : null

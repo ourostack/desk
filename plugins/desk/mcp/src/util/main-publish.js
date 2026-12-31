@@ -454,9 +454,16 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (folders) {
         const changed = previous.find(line => (/\/(?:merged-)?task\.md$/u.test(line) || linkedPaths.has(detailsAndPath(line)[1])) && !knownCards.has(line))
         if (changed) return movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries })
-        // A file the default branch never had is new, and one that is missing because this very move landed is no loss.
-        const gone = same(previous, wanted) ? undefined : [...linkedPaths].find((file) => !lineOf(previous, file) && lastChange(onto, file) !== "")
-        if (gone) return linkedCardGone({ top, relPaths, remoteRef, file: gone, commit: lastChange(onto, gone) })
+        for (const file of linkedPaths) {
+          const moved = file.startsWith(`${folders[0]}/`) ? folders[1] + file.slice(folders[0].length) : file
+          // Still there, or this very move has already landed.
+          if (lineOf(previous, file) || lineOf(previous, moved) === lineOf(wanted, moved)) continue
+          // Only a change this branch hasn't taken in counts: a file the default branch never had, or took out before this branch made it anew, is new.
+          const took = git(["--literal-pathspecs", "log", "-1", "--format=%H", onto, "^HEAD", "--", file])
+          if (took.status !== 0) return fail(relPaths, `${file} isn't on the default branch, and Desk can't tell whether somebody took it out: git log failed`, "a Git call failed or was cut off", `git -C ${root} log HEAD..${remoteRef} -- ${file}`, "nothing was published and the move is still staged; compare it with the default branch before retrying")
+          const commit = took.stdout.trim()
+          if (commit !== "") return linkedCardGone({ top, relPaths, remoteRef, file, commit })
+        }
       }
       if (guarded.length > 0) {
         const held = treeLines(spawnGit, top, "HEAD", guarded)
