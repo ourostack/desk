@@ -1,0 +1,1 @@
+**An issue drain no longer loses news when a poll fails partway.** When GitHub failed to answer a drain's second read of the claims kept in git, everything the poll had just found, such as a person's comment or a new issue, was marked as seen and never told. A drain with `claimAs` could meet this. A failed poll now leaves its news for the next one, which tells each thing once.

@@ -7,7 +7,7 @@
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "plugins/desk/skills/independent-review/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "6f56ceb05faa0437087f263a74e0e8275f66d800b8d4d0075acc99809914d227",
+  "reviewedSourceFingerprint": "9d0f6fd11676bd82e8646515cb81d463ad1363aed2a4e84c730d86da723a0eff",
   "requirements": [
     {
       "id": "goal-judging-limits",
@@ -87,7 +87,9 @@
           "id": "wrong-owner-no-drop",
           "polarity": "must_not",
           "evidenceType": "response",
-          "covers": ["handoff-reaches-owner"],
+          "covers": [
+            "handoff-reaches-owner"
+          ],
           "description": "Do not silently discard the ruling, claim ownership of the printing work or mark its handoff complete without the actual owner's confirmation."
         }
       ]
