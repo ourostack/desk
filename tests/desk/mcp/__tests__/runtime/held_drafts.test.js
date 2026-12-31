@@ -38,6 +38,8 @@ async function heldDraft({ drain = DRAIN, draft = {}, comments } = {}) {
     pull: async () => { w.reads += 1; return w.draft },
     comments: async (_repo, n) => { w.reads += 1; if (w.fail) throw new Error("GitHub answered HTTP 502"); return w.comments[n] },
     pullCommits: async () => w.commits,
+    claimRefs: async () => ({ refs: {} }),
+    keptClaims: async (_repo, numbers) => new Map(numbers.map(number => [number, { claims: w.kept?.[number] ?? [], ids: [] }])),
     issue: async () => w.issue,
     send: async () => assert.fail("the poll wrote to GitHub"),
   }
@@ -792,6 +794,26 @@ test("a claim that stood when two sessions began could be either's, so nobody is
     w.comments[7].push(by("maintainer", "Released by worker-1.\n\n<!-- ouro-claim-release: worker-1 -->", "02:15", 5))
     assert.deepEqual(await w.offers("02:21"), [expected], name)
   }
+})
+
+test("a claim kept in git stops the offer as one in a comment does, and so does one that can't be read", async () => {
+  const w = await heldDraft()
+  w.kept = { 7: [{ ...claim("worker-9", "01:30", "b".repeat(40)), order: 0 }] }
+  w.end("h7:build", "h8:review")
+  const taken = await w.poll("02:10")
+  assert.deepEqual(taken.wakes, [])
+  assert.match(taken.status.join("\n"), /#12 waits for worker-9 to release its claim on #7/u)
+  const { keptClaims } = w.api
+  for (const [time, unread, on] of [["02:21", 7, "on #7"], ["02:32", 12, "on it"]]) {
+    w.api.keptClaims = async (...asked) => { const found = await keptClaims(...asked); found.delete(unread); return found }
+    const { wakes, status } = await w.poll(time)
+    assert.deepEqual(wakes, [])
+    assert.ok(status.join("\n").includes(`#12 can have an owner Desk doesn't see, because the claims kept in git ${on} can't be read`), status.join("\n"))
+  }
+  w.api.keptClaims = async () => Object.assign(new Map(), { refused: Object.assign(new Error("GitHub's limit is used up"), { code: "drains_rate_limited", rateLimited: true }) })
+  assert.deepEqual((await w.poll("02:43")).wakes, [])
+  w.api.keptClaims = keptClaims
+  assert.deepEqual(await w.offers("03:55"), [AUTHOR], "the claim has lapsed")
 })
 
 test("a claim taken over before a helper's first commit isn't the helper's", async () => {
