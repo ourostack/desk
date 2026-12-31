@@ -703,6 +703,16 @@ test("C4: remote edit to quarantined path clears cleanly when local repair match
 
   // Locally replace forbidden marker with admissible line.
   await commitFiles(md.desk, { "desks/alice/track-a/t1/notes.md": "line 0\nfrom-local-repaired\n" }, "repair notes.md")
+  const interruptedMerge = (cmd, args, opts) => cmd === "git" && args.includes("merge-file")
+    ? { status: null, signal: "SIGTERM", stdout: "line 0\n", stderr: "", error: { code: "ETIMEDOUT" } }
+    : spawnSync(cmd, args, opts)
+  const before = bare(md.origin, ["rev-parse", "main"])
+  const interrupted = await runPushWorker({
+    root: md.desk, clock: instantClock, debounceMs: 0, retryDelaysMs: [], fileProblem() {}, spawnGit: interruptedMerge,
+  })
+  assert.equal(interrupted.reason, "conflict")
+  assert.equal(bare(md.origin, ["rev-parse", "main"]), before)
+  assert.ok(readSyncStatus({ root: md.desk, env: process.env }).quarantine.paths.includes("desks/alice/track-a/t1/notes.md"))
   const mdRes = await runPushWorker({ root: md.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })
   assert.equal(mdRes.result, "ok", `clean .md merge must clear quarantine: ${JSON.stringify(mdRes)}`)
   const mergedMd = bare(md.origin, ["show", "main:desks/alice/track-a/t1/notes.md"])
