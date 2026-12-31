@@ -70,7 +70,7 @@ const LOG_CHECK_BUDGET_MS = 500
 const WAITING_SAVES_BUDGET_MS = 60
 // A hosted Desk has no startup hook waiting on its status and a much smaller machine, so there desk_status waits for a detail that started after the call: one from before it can predate the chat's own last save.
 const HOSTED_STATUS_BUDGET_MS = 10000
-// How long one runtime status computation may run before desk_status stops waiting on it and starts another, in case it is stuck (a filesystem read that never returns, say). Slow work looks the same, so each one replaced doubles the time the next one gets: work that can finish does, however often desk_status is called (#4475).
+// How long one runtime status computation may run before desk_status stops waiting on it and starts another, in case it is stuck (a filesystem read that never returns, say). Slow work looks the same, so each one replaced doubles the time the next one gets: work that needs less than STATUS_RUN_LIMIT_MAX_MS finishes, however often desk_status is called (#4475).
 const STATUS_RUN_LIMIT_MS = 10000
 // The longest that limit grows to, however long earlier work took or the computer slept, so stuck work is still replaced.
 const STATUS_RUN_LIMIT_MAX_MS = 10 * 60_000

@@ -119,15 +119,22 @@ async function takeUp(dir, name, partial) {
 
 // Asks for the rest of a file from `from`. `from` in the answer is where its body starts: 0 when the server sends the whole file.
 async function requestFile(url, from, { fetchImpl, signal }) {
-  // The part on disk counts the file's own bytes, so the rest must not come compressed.
-  const headers = from > 0 ? { headers: { range: `bytes=${from}-`, "accept-encoding": "identity" } } : {}
-  const response = await fetchImpl(url, signal || from > 0 ? { ...(signal ? { signal } : {}), ...headers } : undefined)
+  // Uncompressed, because parts and the pinned size count the file's own bytes.
+  const headers = { "accept-encoding": "identity", ...(from > 0 ? { range: `bytes=${from}-` } : {}) }
+  const response = await fetchImpl(url, { ...(signal ? { signal } : {}), headers })
   if (from === 0 || response.status === 200) return { response, from: 0 }
   if (response.status === 206 && response.headers.get("content-range")?.startsWith(`bytes ${from}-`)) return { response, from }
   await response.body?.cancel?.().catch(() => {})
   // A part longer than the file (416), or an answer for another range: only the whole file will do.
   if (response.ok || response.status === 416) return requestFile(url, 0, { fetchImpl, signal })
   return { response, from }
+}
+
+// Whether an answer can be the whole file. A network's sign-in page or a proxy's error page also comes with status 200.
+function canBeWhole({ headers }, size) {
+  if (/^text\/html\b/iu.test(headers?.get("content-type") ?? "")) return false
+  const length = headers?.get("content-encoding") ? null : headers?.get("content-length") ?? null
+  return length === null || size === undefined || Number(length) === size
 }
 
 // The checked model file in `dir`, downloading it first when it is missing or does not match its pinned hash.
@@ -188,6 +195,10 @@ async function modelFile(dir, name, { model, fetchImpl, signal, rename }) {
   async function download(handle, hashSoFar, size) {
     const { response, from } = await requestFile(`${model.url}/${name}`, size, { fetchImpl, signal })
     if (!response.ok) throw Object.assign(new Error(`Run it again to retry the download: downloading ${name} failed with HTTP ${response.status}`), { code: "embedder_run_it_again_to_retry" })
+    if (from === 0 && !canBeWhole(response, model.sizes?.[name])) {
+      await response.body?.cancel?.().catch(() => {})
+      throw notTheFile(name)
+    }
     let hash = hashSoFar
     if (from === 0 && size > 0) {
       await handle.truncate(0)
@@ -216,6 +227,8 @@ async function modelFile(dir, name, { model, fetchImpl, signal, rename }) {
 }
 
 const mismatch = (name) => Object.assign(new Error(`Run it again to download a fresh copy: downloaded ${name} does not match its pinned hash`), { code: "embedder_run_it_again_to_download" })
+
+const notTheFile = (name) => Object.assign(new Error(`Check that this network needs no sign-in, then run it again: the answer to the request for ${name} was some other page`), { code: "embedder_check_network_sign_in" })
 
 const cutShort = (name) => Object.assign(new Error(`Run it again to go on with the download: the connection closed before all of ${name} had arrived`), { code: "embedder_run_it_again_to_go_on" })
 

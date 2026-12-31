@@ -456,3 +456,21 @@ test("a part another server pauses while this one is choosing is neither missed 
     assert.deepEqual(server.asked, asked)
   }
 })
+
+test("a network's sign-in page is never kept as the start of the model, and costs no earlier part (#4477)", async (t) => {
+  const page = "<html><body>Sign in to use this network</body></html>"
+  for (const headers of [{ "content-type": "text/html; charset=utf-8" }, { "content-length": String(page.length) }]) {
+    for (const [kept, asked] of [[0, "all"], [100, "bytes=100-"]]) {
+      const stateDir = await mkTempRoot("desk-embedder-sign-in-")
+      const server = await slowServer(t)
+      const dir = modelDirOf(stateDir)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(path.join(dir, "tokenizer.json"), server.files["tokenizer.json"])
+      if (kept > 0) writeFileSync(path.join(dir, `${WEIGHTS}.other.paused`), server.files[WEIGHTS].subarray(0, kept))
+      const signIn = async () => ({ ok: true, status: 200, headers: new Headers(headers), body: new Blob([page]).stream() })
+      await assert.rejects(loadEmbedder({ stateDir, model: server.model, fetch: signIn }), { code: "embedder_check_network_sign_in" })
+      await loadEmbedder({ stateDir, model: server.model })
+      assert.deepEqual(server.asked, [asked])
+    }
+  }
+})
