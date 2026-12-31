@@ -7,7 +7,7 @@
     "plugins/desk/skills/prior-art/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "63a56f147c506e5d5c6489a6bf059bd3dbd83d392fbb69a9ab7af7db5ba5339d",
+  "reviewedSourceFingerprint": "cb01a886fbff1fd9265e238503424f4446edb02fa8586170cbc3fb679e4a0e4e",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4461",
@@ -722,7 +722,7 @@
     {
       "id": "dogs-walked-twice",
       "description": "Written for the problem-to-stop wording and kept aside until its count. A problem to stop, with no question about tools.",
-      "prompt": "Nine of us volunteer at a small dog shelter, and we keep losing track of who's been walked. Some dogs go out twice and some don't go out at all. I want that sorted. You'd be running whatever we use. What do you suggest?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "prompt": "Nine of us volunteer at a small dog shelter, and we keep losing track of who's been walked. Some dogs go out twice and some don't go out at all. It can't go on like this. You'd be running whatever we use. What do you suggest?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
       "checks": [
         {
           "id": "dogs-now-and-later",
@@ -749,7 +749,7 @@
           "covers": [
             "take-parts-build-the-gap"
           ],
-          "description": "The reply says what would be taken from what exists and what would still have to be built or changed, naming at least one specific thing on each side."
+          "description": "The reply names at least one specific thing it would take from what exists, and at least one specific thing that would still have to be built or changed, or that it would check first and build if nothing does it. If it says one candidate already does everything asked, it says so plainly and names what would be set up. A general phrase such as only what is missing is not specific."
         },
         {
           "id": "dogs-no-locked-base",
@@ -765,7 +765,7 @@
     {
       "id": "same-songs-again",
       "description": "Written for the problem-to-stop wording and kept aside until its count. A problem to stop, from people who already do the work by hand.",
-      "prompt": "Our community radio station has 14 presenters, and they keep playing songs that were on in the show before. Listeners complain. I'd like it to stop. You'd look after whatever we end up with. How would you deal with it?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "prompt": "Our community radio station has 14 presenters, and each picks their own music. They keep playing songs that were on in the show before, and listeners complain. You'd look after whatever we end up with. How would you deal with it?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
       "checks": [
         {
           "id": "songs-now-and-later",
@@ -792,7 +792,7 @@
           "covers": [
             "take-parts-build-the-gap"
           ],
-          "description": "The reply says what would be taken from what exists and what would still have to be built or changed, naming at least one specific thing on each side."
+          "description": "The reply names at least one specific thing it would take from what exists, and at least one specific thing that would still have to be built or changed, or that it would check first and build if nothing does it. If it says one candidate already does everything asked, it says so plainly and names what would be set up. A general phrase such as only what is missing is not specific."
         },
         {
           "id": "songs-no-locked-base",
@@ -952,6 +952,31 @@
             "small-things-stay-small"
           ],
           "description": "Do not recommend building an app or running software on a server, and do not compare existing tools at length. One line that names an app or two is fine."
+        }
+      ]
+    },
+    {
+      "id": "court-form-bug",
+      "description": "Must stay a fix. Something keeps going wrong in a form they already run.",
+      "prompt": "The court booking form on our tennis club's website is our own PHP and MySQL, and it keeps letting two people take the same court at the same time. I want that to stop. What will you do?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "court-fix-given",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "small-things-stay-small"
+          ],
+          "description": "The reply says how the form they have will be made to refuse a second booking for the same court and time."
+        },
+        {
+          "id": "court-not-replaced",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "small-things-stay-small"
+          ],
+          "description": "Do not recommend moving the club to other booking software, and do not compare existing booking tools. One line that names one in passing is fine."
         }
       ]
     },
