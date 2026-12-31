@@ -4,8 +4,6 @@
 
 import * as path from "node:path"
 
-import { cmdToShell, powerShellToShell } from "./powershell.mjs"
-
 const OPERATOR_CHARS = new Set([";", "|", "&", "<", ">", "(", ")", "\n"])
 const SEPARATORS = new Set([";", "|", "||", "&&", "&", "(", ")", "\n"])
 
@@ -221,7 +219,7 @@ function expandVars(word, vars) {
 }
 
 // Looks through wrappers to the command they run: `VAR=x`, `env`, `time`, `sudo`, `nohup`, `then`, `timeout 5`, `xargs -n1`, `ssh host`.
-function unwrap(words) {
+export function unwrap(words) {
   let rest = [...words]
   for (let guard = 0; guard < 32 && rest.length > 0; guard += 1) {
     const first = rest[0]
@@ -275,14 +273,6 @@ export function simpleCommands(command, depth = 0) {
     if (depth < 4 && words.length > 0 && SHELLS.has(basename(words[0]))) {
       const flag = words.findIndex((word, index) => index > 0 && /^-[A-Za-z]*c[A-Za-z]*$/u.test(word))
       if (flag !== -1 && words[flag + 1] !== undefined) out.push(...simpleCommands(words[flag + 1], depth + 1))
-    }
-    const program = words.length > 0 ? basename(words[0]) : ""
-    if (depth < 4 && (program === "powershell" || program === "cmd")) {
-      // `powershell -Command <words>` and `cmd /c <words>` run the rest of the line.
-      const flag = words.findIndex((word) => (program === "cmd" ? /^\/{1,2}c$/iu : /^-c(?:ommand)?$/iu).test(word))
-      const rest = flag === -1 ? [] : words.slice(flag + 1)
-      const script = rest.length === 1 ? rest[0] : rest.map((word) => (/\s/u.test(word) ? `'${word}'` : word)).join(" ")
-      if (rest.length > 0) out.push(...simpleCommands(program === "cmd" ? cmdToShell(script) : powerShellToShell(script), depth + 1))
     }
   }
   if (depth < 4) for (const inner of substitutions(text)) out.push(...simpleCommands(inner, depth + 1))
