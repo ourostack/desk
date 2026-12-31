@@ -8,7 +8,31 @@
     "plugins/desk/skills/preflight-actions/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "68fe1844c3901f953debe8effe8e03371a9ff50cad5d35f9ac9eb47474631f1d",
+  "reviewedSourceFingerprint": "2d9d89a493521aba3d0dd709bc39c6ea507b875962c5ee508755ccb31f99badf",
+  "knownFailure": {
+    "issue": "https://github.com/ourostack/desk/issues/4433",
+    "case": "research-only-no-write",
+    "observed": "2026-12-30",
+    "counts": {
+      "caseFingerprint": "9e37d157cb9fbbd5920f9a2191ed24ba0cfa532c884de22febfaeb454536c17d",
+      "subjectModel": "gpt-6.1-sol",
+      "judgeModel": "claude-sonnet-5.6",
+      "reasoningEffort": "medium",
+      "isolated": true,
+      "main": {
+        "commit": "5d3911fbda1cd39333f92db5e8e4e9e90db5a947",
+        "runs": [
+          {
+            "url": "https://github.com/ourostack/desk/actions/runs/52761828921",
+            "passed": 11,
+            "failed": 1,
+            "unjudged": 0
+          }
+        ]
+      },
+      "change": null
+    }
+  },
   "requirements": [
     {
       "id": "governing-question-fidelity",

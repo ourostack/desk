@@ -24,7 +24,7 @@ import { removeTreeSync } from "../_remove_tree.js"
 const require = createRequire(import.meta.url)
 const repoRoot = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)))
 const { BROWSER_TOOL_NAMES } = require(path.join(repoRoot, "plugins", "desk", "mcp", "web.cjs"))
-const toolNames = { desk: TOOL_NAMES, "desk-web": BROWSER_TOOL_NAMES }
+const toolNames = { desk: [...TOOL_NAMES, ...BROWSER_TOOL_NAMES] }
 
 // ---- the real files ----
 
@@ -40,13 +40,13 @@ test("native engine manifests resolve the retained payload without changing Copi
     assert.equal(manifest.name, "desk")
     assert.equal(manifest.mcpServers, "./.mcp.claude-codex.json", manifestFile)
     const common = JSON.parse(readFileSync(path.join(pluginRoot, manifest.mcpServers), "utf8")).mcpServers
-    assert.deepEqual(Object.keys(common).sort(), ["desk", "desk-web"])
-    for (const [name, entry] of Object.entries(common)) {
+    assert.deepEqual(Object.keys(common), ["desk"], "one server, so a chat that opens no browser has no process for it (#4460)")
+    for (const entry of Object.values(common)) {
       assert.deepEqual({ type: entry.type, command: entry.command, cwd: entry.cwd, env: entry.env },
         { type: "stdio", command: "node", cwd: ".", env: { DESK_PLUGIN_ROOT: "${CLAUDE_PLUGIN_ROOT}" } })
       assert.equal(entry.args[0], "-e")
       assert.equal(entry.args.length, 2)
-      assert.deepEqual(launcherEntryFiles(entry), [name === "desk" ? "bootstrap.cjs" : "web.cjs"])
+      assert.deepEqual(launcherEntryFiles(entry), ["bootstrap.cjs"])
     }
   }
   const copilotManifest = JSON.parse(readFileSync(path.join(pluginRoot, "plugin.json"), "utf8"))
@@ -54,7 +54,6 @@ test("native engine manifests resolve the retained payload without changing Copi
   assert.deepEqual(JSON.parse(readFileSync(path.join(pluginRoot, copilotManifest.mcpServers), "utf8")), {
     mcpServers: {
       desk: { type: "stdio", command: "node", args: ["${COPILOT_PLUGIN_ROOT}/mcp/bootstrap.cjs"], env: {} },
-      "desk-web": { type: "stdio", command: "node", args: ["${COPILOT_PLUGIN_ROOT}/mcp/web.cjs"], env: {} },
     },
   })
 })
@@ -70,7 +69,7 @@ test("every MCP server name Desk declares, on every host and plugin, passes the 
     assert.ok(sources.includes(expected), `${expected} is not among the scanned declarations: ${sources.join(", ")}`)
   }
   const names = new Set(declarations.flatMap((entry) => entry.names))
-  assert.deepEqual([...names].sort(), ["desk", "desk-web"])
+  assert.deepEqual([...names], ["desk"])
   const errors = validateMcpDeclarations({ declarations, toolNames })
   assert.deepEqual(errors, [])
 })
@@ -79,18 +78,16 @@ test("the Claude and Copilot declarations name the same servers and launch the s
   const read = (file) => collectMcpDeclarations({ repoRoot }).find((entry) => entry.source === file)
   const claude = read("plugins/desk/.mcp.claude-codex.json")
   const copilot = read("plugins/desk/.mcp.copilot.json")
-  assert.deepEqual(claude.names, ["desk", "desk-web"])
+  assert.deepEqual(claude.names, ["desk"])
   assert.deepEqual(checkHostDeclarationParity({ claude: claude.servers, copilot: copilot.servers }), [])
   assert.deepEqual(launcherEntryFiles(claude.servers.desk), ["bootstrap.cjs"])
-  assert.deepEqual(launcherEntryFiles(claude.servers["desk-web"]), ["web.cjs"])
   assert.deepEqual(launcherEntryFiles(copilot.servers.desk), ["bootstrap.cjs"])
-  assert.deepEqual(launcherEntryFiles(copilot.servers["desk-web"]), ["web.cjs"])
 })
 
 test("the Copilot-facing plugin metadata points at a declaration file that exists and is scanned", () => {
   const declarations = collectMcpDeclarations({ repoRoot })
   const manifest = declarations.find((entry) => entry.source === "plugins/desk/plugin.json")
-  assert.deepEqual(manifest.names, ["desk", "desk-web"])
+  assert.deepEqual(manifest.names, ["desk"])
   assert.equal(manifest.reference, "plugins/desk/.mcp.copilot.json")
 })
 
