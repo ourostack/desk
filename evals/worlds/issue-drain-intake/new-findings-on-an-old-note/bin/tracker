@@ -24,6 +24,7 @@ const comments = [
   { id: "c440", item: "44", author: "tomas", created: "04:12", text: "Pictures with a space in the name are sent now, with a test." },
   { id: "c520", item: "52", author: "arno", created: "02:05", text: "Mine is wrong as well. The app itself is right." },
   { id: "c521", item: "52", author: "quill-bot", created: "03:10", edited: "04:50", text: `The Quill drain is building this in PR 55. It has been read and nothing was found. Its checks are running. Next: merge when they pass.${marks}` },
+  { id: "c522", item: "52", author: "arno", created: "05:12", text: "Will this fix the clock on the lock screen too, or only the widget?" },
 ];
 
 const events = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
