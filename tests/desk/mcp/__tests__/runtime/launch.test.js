@@ -959,7 +959,7 @@ test("publication fencing, target push rejection, concurrent desk card modificat
     now: NOW,
     env,
     spawnSyncImpl: (cmd, args, opts) => {
-      if (cmd === "git" && args.includes("push") && String(args[1] ?? "").endsWith("desk-authority")) {
+      if (cmd === "git" && args.includes("push") && args.includes("HEAD:refs/heads/main") && String(args[1] ?? "").endsWith("desk-authority")) {
         cardPushes += 1
         spawnSync(cmd, args, opts)
         return { status: null }
@@ -978,7 +978,7 @@ test("publication fencing, target push rejection, concurrent desk card modificat
     now: NOW,
     env,
     spawnSyncImpl: (cmd, args, opts) => {
-      if (cmd === "git" && args.includes("push") && String(args[1] ?? "").endsWith("desk-authority")) silent = true
+      if (cmd === "git" && args.includes("push") && args.includes("HEAD:refs/heads/main") && String(args[1] ?? "").endsWith("desk-authority")) silent = true
       return cmd === "git" && silent && ["push", "ls-remote", "fetch"].some((verb) => args.includes(verb)) ? { status: null } : spawnSync(cmd, args, opts)
     },
   })
@@ -992,7 +992,7 @@ test("publication fencing, target push rejection, concurrent desk card modificat
     now: NOW,
     env: cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ host: "copilot", workerBehavior: "wrong_output" }) }),
     spawnSyncImpl: (cmd, args, opts) => {
-      if (cmd === "git" && args.includes("push") && String(args[1] ?? "").endsWith("desk-authority")) silent = true
+      if (cmd === "git" && args.includes("push") && args.includes("HEAD:refs/heads/main") && String(args[1] ?? "").endsWith("desk-authority")) silent = true
       return cmd === "git" && silent && ["push", "ls-remote", "fetch"].some((verb) => args.includes(verb)) ? { status: null } : spawnSync(cmd, args, opts)
     },
   })
