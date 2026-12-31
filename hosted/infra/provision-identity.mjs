@@ -333,6 +333,8 @@ async function adminAccess(ctx, state) {
   try {
     await graph.token();
   } catch (error) {
+    // Only a clear refusal shows that the secret is bad.
+    if (mayHaveWorked(error)) throw error;
     // This run made the secret and waited for it: minting another would only leave this one behind (round 2, m1).
     if (error.code === "invalid_client" && ctx.created.adminSecret) throw new Error(`The ${ADMIN_APP_NAME} app's new secret is still refused; run this again in a few minutes. It stays in the keychain as ${adminKeychainService(state.tenant.id)}.`);
     if (error.code === "invalid_client") {
@@ -834,7 +836,7 @@ async function execStep(ctx, step) {
       if (makes(stepCall)) ctx.created.calls.add(key);
       if (stepCall.role) ctx.created.roles.push(stepCall.role);
     } catch (error) {
-      if (!stepCall.doneIf?.test(`${error?.message ?? ""} ${error?.stderr ?? ""}`)) throw error;
+      if (mayHaveWorked(error) || !stepCall.doneIf?.test(`${error?.message ?? ""} ${error?.stderr ?? ""}`)) throw error;
       ctx.log(`    already done: ${stepCall.args.slice(0, 4).join(" ")}`);
       last = "";
     }
