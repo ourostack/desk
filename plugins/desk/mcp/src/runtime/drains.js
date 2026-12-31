@@ -30,6 +30,8 @@ export { DRAIN_STATUS_MARKER }
 const DRAIN_LABEL_PREFIX = "drain:"
 const CROSS_REFERENCE_SLACK_MS = 120_000
 const CLAIM_SLACK_MS = 60_000
+// GitHub can stamp a comment edit a second after the issue update the same write made.
+const SAME_WRITE_MS = 2_000
 const HISTORY = 200
 /** The drain's turn: from a wake's delivery (a minute of lead, for a drain that acts before the delivery is acknowledged) to this long after. A label or state change by the polling account inside it is the drain's own work. */
 const TURN_LEAD_MS = 60_000
@@ -1684,7 +1686,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           whole = true
         }
         const unreadClaim = claims && replies.some(reply => typeof reply.body !== "string" || !isText(reply.user?.login) ||
-          !validTime(reply.updated_at) || beforeTime(issue.updated_at, reply.updated_at))
+          !validTime(reply.updated_at) || (validTime(issue.updated_at) && Date.parse(reply.updated_at) - Date.parse(issue.updated_at) > SAME_WRITE_MS))
         if (unreadClaim || (whole && issue.comments > 0 && (replies.length !== issue.comments || distinctComments(replies) !== issue.comments))) {
           throw Object.assign(new Error("Wait for GitHub to return all the issue comments on the next poll."), { code: "drains_comments_incomplete" })
         }
