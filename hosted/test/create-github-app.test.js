@@ -146,6 +146,41 @@ test("waitForInstallation gives up at its deadline and on any answer but 404", a
   await assert.rejects(waitForInstallation({ ...options, fetch: async () => Response.json({}, { status: 401 }), sleep: async () => {} }), /401/);
 });
 
+test("installation polling retries lost answers and server failures without repeating conversion", async () => {
+  let conversions = 0;
+  let checks = 0;
+  const fetch = async (url) => {
+    if (url.includes("/conversions")) {
+      conversions += 1;
+      return Response.json(CONVERSION, { status: 201 });
+    }
+    checks += 1;
+    if (checks === 1) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } });
+    return Response.json({}, { status: checks === 2 ? 503 : 200 });
+  };
+  const conversion = await convertManifestCode("abc", { fetch });
+  await waitForInstallation({ conversion, repo: "example/desk", fetch, sleep: async () => {} });
+  assert.equal(conversions, 1);
+  assert.equal(checks, 3);
+});
+
+test("an unanswered installation wait names the host and restart command", async () => {
+  let clock = 0;
+  await assert.rejects(waitForInstallation({
+    conversion: CONVERSION, repo: "example/desk", ...{ target: TARGET },
+    fetch: async (_url, { signal }) => {
+      assert.ok(signal instanceof AbortSignal);
+      throw new TypeError("fetch failed");
+    },
+    now: () => clock, timeoutMs: 10_000, sleep: async (ms) => (clock += ms),
+  }), (error) => {
+    assert.match(error.message, /api\.github\.com/);
+    assert.match(error.message, /az containerapp revision restart/);
+    assert.match(error.message, /latestReadyRevisionName/);
+    return true;
+  });
+});
+
 test("the install URL opens the App's installation page", () => {
   assert.equal(installUrl(CONVERSION), "https://github.com/apps/ouro-desk/installations/new");
 });

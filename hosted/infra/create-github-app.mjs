@@ -128,17 +128,29 @@ export const installUrl = (conversion) => `${conversion.html_url}/installations/
 
 // Resolves once the App is installed on `repo`. The gateway clones the desk at
 // start and exits if it cannot, so its revision restarts only after this.
-export async function waitForInstallation({ conversion, repo, fetch = globalThis.fetch, sleep, now = Date.now, timeoutMs = 30 * 60_000 }) {
+export async function waitForInstallation({ conversion, repo, fetch = globalThis.fetch, sleep, now = Date.now, timeoutMs = 30 * 60_000, target = TARGET }) {
   const deadline = now() + timeoutMs;
+  let unanswered = false;
   for (;;) {
+    const remaining = deadline - now();
+    if (remaining <= 0) {
+      const reason = unanswered ? "api.github.com did not give a clear answer" : `The App was not installed on ${repo}`;
+      throw coded("install-timeout", `${reason} within ${Math.round(timeoutMs / 60_000)} minutes. After confirming the App is installed on ${repo}, restart ${target.app} with: az containerapp revision restart --name ${target.app} --resource-group ${target.resourceGroup} --subscription ${target.subscription} --revision "$(az containerapp show --name ${target.app} --resource-group ${target.resourceGroup} --subscription ${target.subscription} --query properties.latestReadyRevisionName -o tsv)"`);
+    }
     const jwt = appJwt({ appId: conversion.id, privateKeyPem: conversion.pem, now: Math.floor(now() / 1000) });
-    const response = await fetch(`https://api.github.com/repos/${repo}/installation`, {
+    let response;
+    try {
+      response = await fetch(`https://api.github.com/repos/${repo}/installation`, {
       headers: { accept: "application/vnd.github+json", authorization: `Bearer ${jwt}`, "user-agent": "ouro-desk-hosted", "x-github-api-version": "2022-11-28" },
-    });
-    if (response.ok) return;
-    if (response.status !== 404) throw coded("github-refused", `GitHub answered ${response.status} when asked for the App's installation on ${repo}.`);
-    if (now() >= deadline) throw coded("install-timeout", `The App was not installed on ${repo} within ${Math.round(timeoutMs / 60_000)} minutes.`);
-    await sleep(5000);
+        signal: AbortSignal.timeout(remaining),
+      });
+    } catch {
+      unanswered = true;
+    }
+    if (response?.ok) return;
+    if (response && response.status !== 404 && (response.status < 500 || response.status >= 600)) throw coded("github-refused", `GitHub answered ${response.status} when asked for the App's installation on ${repo}.`);
+    if (response) unanswered = response.status !== 404;
+    await sleep(Math.max(0, Math.min(5000, deadline - now())));
   }
 }
 
