@@ -153,11 +153,10 @@ test("spawnGitSync answers as spawnSync does", (t) => {
 const NO_GROUPS = process.platform === "win32" && "Windows has no process groups"
 
 test("what outlives Git or ignores being asked to stop is ended too", { skip: NO_GROUPS }, async () => {
-  const stubborn = "process.on('SIGTERM', () => {}); console.log(process.pid); setInterval(() => {}, 1000)"
-  const start = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(stubborn)}], { stdio: "inherit" })`
-  for (const [then, status] of [["setInterval(() => {}, 1000)", null], ["process.exit(3)", 3]]) {
-    const stopped = spawnGitSync(process.execPath, ["-e", `${start}; ${then}`], { timeout: 5000 })
-    assert.deepEqual([stopped.status, stopped.error.code, stopped.error.message], [status, "ETIMEDOUT", `spawnSync ${process.execPath} ETIMEDOUT`])
+  const stubborn = `(trap "" TERM; sh -c 'echo $PPID'; while :; do sleep 1; done) &`
+  for (const [then, status] of [["wait", null], ["exit 3", 3]]) {
+    const stopped = spawnGitSync("sh", ["-c", `${stubborn} ${then}`], { timeout: 5000 })
+    assert.deepEqual([stopped.status, stopped.error.code, stopped.error.message], [status, "ETIMEDOUT", "spawnSync sh ETIMEDOUT"])
     const left = Number(stopped.stdout)
     assert.ok(left > 0, "it never started")
     const gone = async () => { for (;;) { try { process.kill(left, 0) } catch { return "gone" } await new Promise((resolve) => setTimeout(resolve, 20)) } }

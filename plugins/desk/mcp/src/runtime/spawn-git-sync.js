@@ -66,12 +66,12 @@ function dismissWatcher(leader) {
 
 /** `spawnSync` with text output, for a command that can wait on a server: at its `timeout` everything it started is stopped. */
 export function spawnGitSync(command, args, options, { platform = process.platform, ...helper } = {}) {
-  if (platform === "win32") return spawnThroughChild(command, args, options, helper)
+  if (platform === "win32") return answerFromChild(command, args, options, helper)
   // Node passes `detached` on for `spawnSync` too, though its documentation names it only for `spawn`.
   const lead = { encoding: "utf8", ...options, detached: true }
-  const ran = spawnSync("/bin/sh", ["-c", LEAD_GROUP, "sh", String(Math.ceil((options.timeout ?? 0) / 1000)), command, ...args], lead)
+  const ran = spawnSync("/bin/sh", ["-c", LEAD_GROUP, "sh", String(Math.ceil((options.timeout ?? 0) / 1000)), command, ...args], { ...lead, windowsHide: true })
   // The shell found no such command: let Node say so in its own words.
-  if (ran.status === 127 && ran.stderr === "") return spawnSync(command, args, lead)
+  if (ran.status === 127 && ran.stderr === "") return spawnSync(command, args, { ...lead, windowsHide: true })
   // Git can also end by itself while its connection holds on until the limit: then there is an exit code and an error.
   // Without a pid nothing started, and 0 would name this process's own group.
   if (ran.pid > 0) {
@@ -82,7 +82,7 @@ export function spawnGitSync(command, args, options, { platform = process.platfo
   return ran
 }
 
-function spawnThroughChild(command, args, { cwd, env = process.env, timeout }, { child = CHILD, allowanceMs = CHILD_ALLOWANCE_MS }) {
+function answerFromChild(command, args, { cwd, env = process.env, timeout }, { child = CHILD, allowanceMs = CHILD_ALLOWANCE_MS }) {
   const ran = spawnSync(process.execPath, [child], {
     cwd,
     input: JSON.stringify({ command, args, env, timeout }),
