@@ -22,6 +22,7 @@ export const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
 /** Where an app on the person's own computer waits for its answer. */
 export const HERE = "http://127.0.0.1:51999/answer";
 export const KEY = "made-up-key";
+export const CHECK_KEY = "made-up-check-key";
 const TENANT = "00000000-0000-4000-8000-000000000001";
 const CLIENT = "00000000-0000-4000-8000-000000000002";
 const NEWCOMERS = "00000000-0000-4000-8000-000000000003";
@@ -138,6 +139,8 @@ async function outside(store) {
     if (url.pathname.startsWith("/github/")) return hub.answer(request, url, whole, json, response);
     if (state.down && !url.pathname.endsWith("/news")) return json({}, 503);
     if (url.pathname.endsWith("/keys")) return json({ keys: [{ ...(await exportJWK(publicKey)), kid: "k", alg: "RS256", use: "sig" }] });
+    // A test can put pages of its own in place of signing in at once.
+    if (state.pages && /\/(authorize|pages\/\w+)$/.test(url.pathname)) return state.pages(url, new URLSearchParams(body), response);
     if (url.pathname.endsWith("/authorize")) {
       if (state.stuck) return response.end("Microsoft's own page, with an error");
       state.asked = Object.fromEntries(url.searchParams);
@@ -217,7 +220,7 @@ export async function startService({ signUps = "open", entry } = {}) {
   const start = async () => {
     if (child) throw new Error("The Worker is already running.");
     const since = log.length;
-    const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, ENTRA_NEWCOMERS: NEWCOMERS, NEWS_URL: `${ouro.url}/news`, KEY, OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
+    const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, ENTRA_NEWCOMERS: NEWCOMERS, NEWS_URL: `${ouro.url}/news`, KEY, CHECK_KEY, OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
     // In a file, because every program on the computer can read what a command is given.
     const settings = join(store, "settings.env");
     writeFileSync(settings, Object.entries(vars).map(([name, value]) => `${name}="${value}"\n`).join(""), { mode: 0o600 });

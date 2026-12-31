@@ -71,6 +71,19 @@ export async function admit(env, who, ip) {
   return found.yes ? "yes" : found.full ? "full" : "busy";
 }
 
+/** Does the database work `admit` does, for our own sign-up check: writes in both tables and reads the limit, and leaves nothing behind. Answers whether today is full. */
+export async function rehearse(env) {
+  const row = crypto.randomUUID();
+  const results = await env.DB.batch([
+    env.DB.prepare("INSERT INTO limits VALUES (?, 1, ?)").bind(row, Date.now() + DAY),
+    env.DB.prepare("DELETE FROM limits WHERE key = ?").bind(row),
+    env.DB.prepare("INSERT INTO counts VALUES (?, 0, ?, 1)").bind(day(), row),
+    env.DB.prepare("DELETE FROM counts WHERE name = ?").bind(row),
+    env.DB.prepare(`SELECT ${FULL} AS yes`).bind(day(), NEW_A_DAY),
+  ]);
+  return Boolean(results.at(-1).results[0].yes);
+}
+
 /** Makes a newcomer's desk and answers as `whoIs` does, or `{ refused }` with `closed` (sign-ups aren't open), `busy` (too many new desks from one network today) or `full` (too many from everyone). */
 export async function makeDesk(env, { tid, oid, email, ours }, request) {
   if (env.SIGN_UPS !== "open" && !ours) return { refused: "closed" };
