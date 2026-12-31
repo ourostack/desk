@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 import {
   APP_SECRETS,
   appManifest,
@@ -94,20 +96,40 @@ test("the conversion maps onto the Container App's secrets", () => {
   assert.throws(() => secretsFromConversion({ ...CONVERSION, pem: "" }), /pem/);
 });
 
-test("setSecrets writes every secret in one az call", async () => {
-  const calls = [];
-  const run = async (command, args) => calls.push([command, ...args]);
-  await setSecrets({ secrets: secretsFromConversion(CONVERSION), ...TARGET, run });
-  assert.deepEqual(calls, [
-    [
-      "az", "containerapp", "secret", "set", ...AZ_TARGET, "--output", "none", "--secrets",
-      "desk-app-id=424242",
-      "desk-app-client-id=Iv23liCLIENT",
-      "desk-app-client-secret=client-secret-value",
-      `desk-app-key=${CONVERSION.pem}`,
-    ],
-  ]);
-});
+for (const fails of [false, true]) {
+  test(`setSecrets uses private files and removes them after ${fails ? "failure" : "success"}`, async () => {
+    const secrets = secretsFromConversion(CONVERSION);
+    let files;
+    let directory;
+    const run = async (command, args) => {
+      assert.equal(command, "az");
+      assert.deepEqual(args.slice(0, -secrets.length), ["containerapp", "secret", "set", ...AZ_TARGET, "--output", "none", "--secrets"]);
+      files = args.slice(-secrets.length).map((arg) => {
+        assert.ok(arg.startsWith("@"));
+        return arg.slice(1);
+      });
+      directory = dirname(files[0]);
+      assert.equal(statSync(directory).mode & 0o777, 0o700);
+      for (const [index, file] of files.entries()) {
+        assert.equal(dirname(file), directory);
+        assert.equal(statSync(file).mode & 0o777, 0o600);
+        assert.equal(readFileSync(file, "utf8"), `${secrets[index].name}=${secrets[index].value}`);
+        if (secrets[index].name === "desk-app-key") assert.doesNotThrow(() => createPrivateKey(secrets[index].value.replace(/\n+$/, "")));
+      }
+      for (const { value } of secrets) assert.ok(!args.some((arg) => arg.includes(value)));
+      if (fails) throw new Error(`bad input ${CONVERSION.client_secret} ${CONVERSION.pem}`);
+    };
+    if (fails) {
+      await assert.rejects(setSecrets({ secrets, ...TARGET, run }), (error) => {
+        for (const { value } of secrets) assert.ok(!error.message.includes(value));
+        assert.ok(!error.message.includes(CONVERSION.pem.split("\n")[1]));
+        return true;
+      });
+    } else await setSecrets({ secrets, ...TARGET, run });
+    assert.ok(files.every((file) => !existsSync(file)));
+    assert.equal(existsSync(directory), false);
+  });
+}
 
 test("restartRevision restarts the latest ready revision, and refuses when there is none", async () => {
   const calls = [];
@@ -230,11 +252,11 @@ test("the /created handler refuses a wrong state before calling GitHub", async (
 test("a failed az call is reported without the secret values it carried, with how to recover the lost credentials", async () => {
   const { result, printed } = await created("code=abc&state=st4te", {
     run: async () => {
-      throw new Error("az containerapp secret set failed: (AuthorizationFailed) no access");
+      throw new Error(`az failed: ${CONVERSION.client_secret} ${CONVERSION.pem}`);
     },
   });
   assert.equal(result.ok, false);
-  assert.match(printed, /AuthorizationFailed/);
+  assert.match(printed, /answer may contain credentials/);
   assert.match(printed, /https:\/\/github\.com\/organizations\/ourostack\/settings\/apps\/ouro-desk/);
   assert.match(printed, /client secret and a new private key/);
   assert.equal(printed.includes(CONVERSION.client_secret), false);

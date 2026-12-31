@@ -137,7 +137,7 @@ Do these once, in order. They run on a machine signed in to `az` with write acce
 
 1. **Provision.** `hosted/infra/provision.sh` creates the Container App `ouro-desk-hosted` and its secrets (the App's as `unset`), mounts the App key, adds the deploy workflow's federated credential, and prints the repository variables to set. It is safe to run again and never overwrites a secret's value. Run it with `DRY_RUN=1` first to see every change it would make. Until `desk.ouro.bot` exists, run it with `DESK_PUBLIC_URL=https://<the app's Azure address>`.
 2. **Set the repository variables** it prints (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `DESK_PUBLIC_URL`) on `ourostack/desk`.
-3. **Create the GitHub App.** Do not run `create-github-app.mjs` again until it is fixed: it passes the App's secrets to `az containerapp secret set` as arguments, where any process on the machine can read them. The fix is planned for v1b-2. The App already exists for `desk.ouro.bot`, so only a fresh setup needs this step. Once fixed, run `node hosted/infra/create-github-app.mjs --public-url <DESK_PUBLIC_URL>` and open `http://127.0.0.1:8787/` in a browser signed in to GitHub as an ourostack owner. Confirm on GitHub. The script stores the App's credentials in the Container App without printing them and prints the App's install URL.
+3. **Create the GitHub App.** The App already exists for `desk.ouro.bot`, so only a fresh setup needs this step. Run `node hosted/infra/create-github-app.mjs --public-url <DESK_PUBLIC_URL>` and open `http://127.0.0.1:8787/` in a browser signed in to GitHub as an ourostack owner. Confirm on GitHub. The script passes the App's credentials to Azure CLI in private temporary files, removes them after the write, and prints the App's install URL. This secret-handling change has not been tried against a live Azure app.
 4. **Install the App** on `arimendelow/desk` only, from that URL. The script waits for the installation, restarts the app's revision so the gateway picks up the credentials, and exits.
 5. **Add DNS.** At ouro.bot's DNS (Cloudflare, DNS only), add the `CNAME` and `asuid` `TXT` records that `provision.sh` prints, then run `provision.sh` again to bind `desk.ouro.bot` with a managed certificate. This rerun keeps the app's current public URL.
 
@@ -405,7 +405,7 @@ It keeps every other secret, the Key Vault reference and the identities, as ever
 
 ### The GitHub App's credentials
 
-The App's private key never expires. To rotate it, generate a new key in the "Ouro Desk" App's settings on GitHub. No command can yet write the new key to the Container App without passing it as an argument, because `create-github-app.mjs` does exactly that. Until its fix in v1b-2, rotate the key only if it may have leaked, and treat that as a change of its own.
+The App's private key never expires. To rotate it, generate a new key in the "Ouro Desk" App's settings on GitHub. There is no command yet to write a replacement key to the Container App without passing it as an argument. Rotate the key only if it may have leaked, and treat that as a change of its own.
 
 ## Rollback
 

@@ -15,7 +15,10 @@
 // Needs `az` signed in with write access to the Container App.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { appJwt } from "../src/github-app.js";
@@ -101,7 +104,7 @@ export function secretsFromConversion(conversion) {
 }
 
 // Runs a command and resolves with its stdout. A failure names the command's
-// first three words and its stderr, never its arguments, which carry secrets.
+// first three words and its stderr, never its arguments.
 function runCommand(command, args) {
   return new Promise((resolve, reject) => {
     execFile(command, args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
@@ -114,7 +117,22 @@ function runCommand(command, args) {
 const azTarget = ({ app, resourceGroup, subscription }) => ["--name", app, "--resource-group", resourceGroup, "--subscription", subscription];
 
 export async function setSecrets({ secrets, run = runCommand, ...target }) {
-  await run("az", ["containerapp", "secret", "set", ...azTarget(target), "--output", "none", "--secrets", ...secrets.map(({ name, value }) => `${name}=${value}`)]);
+  // Azure CLI expands each @file as one secret argument; it removes trailing newlines, which PEM does not need.
+  const dir = mkdtempSync(join(tmpdir(), "desk-app-secrets-"));
+  try {
+    const files = secrets.map(({ name, value }, index) => {
+      const file = join(dir, String(index));
+      writeFileSync(file, `${name}=${value}`, { mode: 0o600, flag: "wx" });
+      return `@${file}`;
+    });
+    try {
+      await run("az", ["containerapp", "secret", "set", ...azTarget(target), "--output", "none", "--secrets", ...files]);
+    } catch {
+      throw coded("command-failed", "az containerapp secret set failed; its answer may contain credentials, so it is not shown. Check the app before trying again.");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // Secrets reach a container's environment and volumes only when it starts.
@@ -141,7 +159,7 @@ export async function waitForInstallation({ conversion, repo, fetch = globalThis
     let response;
     try {
       response = await fetch(`https://api.github.com/repos/${repo}/installation`, {
-      headers: { accept: "application/vnd.github+json", authorization: `Bearer ${jwt}`, "user-agent": "ouro-desk-hosted", "x-github-api-version": "2022-11-28" },
+        headers: { accept: "application/vnd.github+json", authorization: `Bearer ${jwt}`, "user-agent": "ouro-desk-hosted", "x-github-api-version": "2022-11-28" },
         signal: AbortSignal.timeout(remaining),
       });
     } catch {
@@ -186,9 +204,8 @@ export function createdHandler({ state, app, resourceGroup, subscription, fetch,
       // script never prints them, so they are lost. The App itself exists.
       const settings = `https://github.com/organizations/${ORG}/settings/apps/${conversion.slug}`;
       print(
-        `Failed: ${error.message}\nThe App exists, but its credentials were not stored. Open ${settings}, generate a new ` +
-          `client secret and a new private key, and set them with az containerapp secret set on ${app} ` +
-          `(desk-app-id=${conversion.id}, desk-app-client-id, desk-app-client-secret, desk-app-key).`,
+        `Failed: ${error.message}\nThe App exists, but its credentials may not have been stored. Check ${app} before trying again. ` +
+          `Open ${settings} to generate a new client secret and a new private key; store them without putting their values in command arguments.`,
       );
       return { ok: false, html: page(`<p>Failed: ${escapeHtml(error.message)}</p><p>See the terminal for how to recover.</p>`) };
     }
