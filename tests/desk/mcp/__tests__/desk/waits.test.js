@@ -33,6 +33,7 @@ test("what a card names is not what it only waits for", () => {
 
 test("the newest date counts", () => {
   assert.equal(lookAgainBy("Look again by: 2027-01-05T10:00Z\n…\n**Look again by:** 2027-01-07"), Date.parse("2027-01-07"))
+  assert.equal(lookAgainBy("Look again by: 2027-01-07\n…\nLook again by: 2027-01-05"), Date.parse("2027-01-05"), "a later comment can bring it forward")
   assert.equal(lookAgainBy("Look again soon"), null)
   const { waits } = readWait("Waits for 2027-01-05 and 2027-01-07")
   assert.equal(dateAhead(waits, Date.parse("2027-01-06")), Date.parse("2027-01-07"))

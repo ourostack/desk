@@ -60,4 +60,4 @@ Issues labelled `priority` or `fixes-main` come first, then cards with an open i
 
 ## When an agent is ended
 
-`run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when another machine has taken over, or after two hours without output. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can.
+`run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when another machine has taken over, or after two hours without output. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. Windows can't pause an agent.

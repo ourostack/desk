@@ -16,8 +16,8 @@ const plain = (text) => text
   .replace(/\*\*|`|(?<=^|\s)\*/gu, "").replace(/\s+/gu, " ").trim()
 const refsOf = (text, repo) => [...text.matchAll(REF)].flatMap(([, named, number]) => (named ?? repo) ? [`${named ?? repo}#${number}`] : [])
 
-/** The newest `Look again by:` in `text`, in milliseconds, or null. */
-export const lookAgainBy = (text) => [...plain(text).matchAll(LOOK_AGAIN)].map(timeOf).reduce((a, b) => Math.max(a, b), 0) || null
+/** The last `Look again by:` in `text`, in milliseconds, or null. */
+export const lookAgainBy = (text) => [...plain(text).matchAll(LOOK_AGAIN)].map(timeOf).at(-1) || null
 
 /**
  * `{ waits, names }`: `waits` is what `text` waits for, each `{ at }` in milliseconds or `{ ref, tag }`, or null when it names no wait Desk can read.

@@ -3,7 +3,7 @@
 // Nothing is handed out or kept for later: a worker that dies leaves its work ready, and the next look starts another one.
 import { spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, watchFile } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, watchFile, writeFileSync } from "node:fs"
 import * as net from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -53,6 +53,29 @@ function tellServe(env, id) {
   })
 }
 
+/** Sends `name` to process `root`, all it started and their process groups. `born` is when `root` started, in case its number is another's by now. */
+function signalAll(root, born, name) {
+  const rows = processes()
+  if (rows.some(([pid, , , at]) => pid === root && at !== born)) return
+  const family = new Set([root])
+  for (let size = 0; size !== family.size;) {
+    size = family.size
+    for (const [pid, parent, group] of rows) if (family.has(parent) || family.has(group)) family.add(pid)
+  }
+  for (const pid of rows.length > 0 ? family : [-root]) try { process.kill(pid, name) } catch { /* it has ended */ }
+}
+const processes = () => (spawnSync("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, maxBuffer: 1 << 26 }).stdout ?? "")
+  .split("\n").flatMap((line) => { const [, pid, parent, group, at] = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/u.exec(line) ?? []; return pid ? [[Number(pid), Number(parent), Number(group), at]] : [] })
+
+const agentFile = (env, id) => path.join(workHome(env), `${cardName(id)}.agent`)
+/** Ends the agent of a worker that was killed: nobody shows its seat any more, so the next one may start. */
+function endOrphan(env, id) {
+  if (!existsSync(agentFile(env, id))) return
+  const { pid, born } = JSON.parse(readFileSync(agentFile(env, id), "utf8"))
+  signalAll(pid, born, "SIGKILL")
+  rmSync(agentFile(env, id), { force: true })
+}
+
 const refused = (id, problem, fix = "leave it to them, or see what else is ready with work ready") => new AxError({ code: "work-refused", exit: 1, thing: id, problem, fix })
 
 /** One worker: takes `id`, runs `command` or the config's agent, and leaves it. Returns `{ code, why }`. */
@@ -61,7 +84,8 @@ export async function runWork({ id, config, command, env = process.env, out = pr
   const place = config.desks.find(({ name }) => id.startsWith(`${name}/`))
   if (!issue && !place) throw refused(id, "no desk in the config has it", "name it as <desk>/<track>/<slug> or <owner>/<repo>#<number>")
   const stale = config.staleSeconds * 1000
-  const worker = `${config.host}-${cardName(id)}-${randomBytes(2).toString("hex")}`
+  // A name with the card in it says that a seat tells whether its worker is there. Without desks there are no seats.
+  const worker = `${config.host}-${config.desks.length > 0 ? cardName(id) : cardName(id).replace("card", "alone")}-${randomBytes(2).toString("hex")}`
   const tell = tellServe(env, id)
   let shown = Date.now()
   let still = true
@@ -88,6 +112,7 @@ export async function runWork({ id, config, command, env = process.env, out = pr
     }
     const folder = path.join(workHome(env), cardName(id))
     mkdirSync(folder, { recursive: true })
+    endOrphan(env, id)
     if (issue && config.claim) {
       claim({ id, config, worker, folder, env, seat, err })
       shown = Date.now()
@@ -97,17 +122,27 @@ export async function runWork({ id, config, command, env = process.env, out = pr
     const [file, ...args] = command?.length > 0 ? command : fill(config.agent, { brief, worker, id })
     const started = Date.now()
     const child = spawn(file, args, { cwd: command?.length > 0 ? process.cwd() : folder, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true })
+    const posix = process.platform !== "win32" && child.pid !== undefined
+    const born = posix ? processes().find(([pid]) => pid === child.pid)?.[3] : null
+    if (posix) writeFileSync(agentFile(env, id), JSON.stringify({ pid: child.pid, born }))
     let heard = started
-    for (const [from, to] of [[child.stdout, out], [child.stderr, err]]) from.on("data", (data) => { heard = Date.now(); to.write(data) })
+    for (const [from, to] of [[child.stdout, out], [child.stderr, err]]) {
+      from.on("data", (data) => { heard = Date.now(); to.write(data) })
+      // A terminal that closed takes no more output. That's no reason to leave the agent alone.
+      to.on("error", () => {})
+    }
     let why = null
     let finish = () => {}
-    const signal = (name) => { try { process.kill(-child.pid, name) } catch { /* it has ended, or this is Windows, which can't pause one */ } }
+    // Windows can't pause a process.
+    const signal = (name) => { if (posix) signalAll(child.pid, born, name) }
     const stop = (reason) => {
       if (why !== null) return
       why = reason
       // One that stands still has been replaced or can't tell, so it doesn't get to run again.
-      if (still) signal("SIGKILL")
-      finish = stopTree(child, () => {}, { graceMs: MINUTE })
+      if (!posix) return void (finish = stopTree(child, () => {}, { graceMs: MINUTE }))
+      signal(still ? "SIGKILL" : "SIGTERM")
+      const late = setTimeout(signal, MINUTE, "SIGKILL")
+      finish = () => clearTimeout(late)
     }
     const pause = (on) => {
       if (still === on) return
@@ -141,9 +176,10 @@ export async function runWork({ id, config, command, env = process.env, out = pr
     for (const name of names) signals.on(name, told)
     const code = await new Promise((resolve) => child.on("error", (error) => { err.write(`${error.message}\n`); resolve(127) }).on("exit", (exit) => {
       // Whatever it started ends with it. What it still had to say comes first.
-      if (child.pid) signal("SIGKILL")
+      signal("SIGKILL")
+      rmSync(agentFile(env, id), { force: true })
       child.on("close", () => resolve(exit ?? 1))
-      setTimeout(resolve, 1000, exit ?? 1)
+      setTimeout(() => { child.stdout.destroy(); child.stderr.destroy() }, 1000).unref()
     }))
     clearInterval(beats)
     for (const name of names) signals.off(name, told)
@@ -151,7 +187,7 @@ export async function runWork({ id, config, command, env = process.env, out = pr
     end = { why, code, ms: Date.now() - started, failed: why === null && code !== 0 && Date.now() - started < MINUTE }
     return { code: why === null ? code : 1, why }
   } catch (error) {
-    end = { ...end, refused: error.shape?.problem ?? error.message, failed: error.shape === undefined }
+    end = { ...end, refused: error.shape?.problem ?? error.message, failed: error.shape?.code !== "work-refused" }
     throw error
   } finally {
     seat?.leave?.()
@@ -164,7 +200,8 @@ function claim({ id, config, worker, folder, env, seat, err }) {
   const run = (argv, values = {}) => {
     const [file, ...args] = fill(argv, { issue: id, worker, ...values })
     const done = spawnSync(file, args, { cwd: folder, env, encoding: "utf8", timeout: 5 * MINUTE, windowsHide: true })
-    return { ok: done.status === 0, said: `${done.stdout ?? ""}${done.stderr ?? ""}${done.error?.message ?? ""}`.trim() }
+    if (done.error) throw done.error
+    return { ok: done.status === 0, said: `${done.stdout ?? ""}${done.stderr ?? ""}`.trim() }
   }
   let done = run(config.claim)
   const holder = done.said.match(new RegExp(`[\\w.-]+-${cardName(id)}-[0-9a-f]{4}(?![\\w-])`, "gu"))?.find((name) => name !== worker)
@@ -205,8 +242,9 @@ export async function serveWork({ config, file, script, env = process.env, log, 
   const ended = (id, end) => {
     connected.delete(id)
     opening.delete(id)
+    if (!end) endOrphan(env, id)
     log(end?.refused ? `refused ${id}: ${end.refused}` : end?.why ? `stopped ${id}: ${end.why}` : `ended ${id}: ${end ? `exit ${end.code} after ${minutes(end.ms)}` : "its worker is gone"}`)
-    if (!end?.taken) memory[id] = { ...memory[id], had: !end?.refused, ended: Date.now(), look: end?.refused || end?.failed ? "failed" : "compare" }
+    if (!end?.taken) memory[id] = { ...memory[id], ended: Date.now(), look: end?.refused || end?.failed ? "failed" : "compare" }
     if (end?.failed) {
       quick += 1
       if (quick >= 3) openAt = Math.max(openAt, Date.now() + wait(quick - 2))
@@ -221,11 +259,11 @@ export async function serveWork({ config, file, script, env = process.env, log, 
     nextLook = read || old() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
     // Whether a worker that ended got anywhere shows once its card has been read again.
     const judge = (now, sure) => {
-      for (const [id, { look, print, ended, had, fails = 0 }] of Object.entries(memory)) {
+      for (const [id, { look, print, ended, fails = 0 }] of Object.entries(memory)) {
         // Whether an issue changed can't be told from what GitHub said before its worker ended.
         if (look === "compare" && ISSUE.test(id) && github.at < ended) continue
         const more = look === "failed" || print === now.get(id) ? fails + 1 : 0
-        if (look) memory[id] = { ended, had, ...(more > 0 && { fails: more, until: ended + wait(more) }) }
+        if (look) memory[id] = { ended, ...(more > 0 && { fails: more, until: ended + wait(more) }) }
         if (sure && !now.has(id)) delete memory[id]
       }
     }
@@ -235,6 +273,7 @@ export async function serveWork({ config, file, script, env = process.env, log, 
     queue = found.ready
     nextLook = Math.min(nextLook, Math.max(found.at, Date.now() + 1000))
     const now = found.problems.join("; ")
+    if (now) nextLook = Math.min(nextLook, Date.now() + seconds("github"))
     if (now !== problems && now) log(`couldn't read everything: ${now}`)
     problems = now
   }
@@ -255,6 +294,7 @@ export async function serveWork({ config, file, script, env = process.env, log, 
     }
     const output = openSync(path.join(home, `${cardName(id)}.log`), "a")
     spawn(command[0], command.slice(1), { env, detached: true, stdio: ["ignore", output, output], windowsHide: true }).on("error", () => {}).unref()
+    closeSync(output)
   }
   async function step() {
     stepping = true

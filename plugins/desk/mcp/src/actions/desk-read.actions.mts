@@ -92,7 +92,7 @@ export const deskReady = defineAction({
   consent: "read",
   label: "Ready queue",
   description: "List active tasks ranked by readiness.",
-  agent: "Use when choosing what to work on next: returns active non-terminal tasks ranked by readiness, prioritizing tasks that unblock other tasks, have ready steps, or are actively moving, while skipping blocked, waiting and paused tasks (unless `include_paused: true`). Read-only.",
+  agent: "Use when choosing what to work on next: returns active tasks in order: those with an open item under `## Asked for` first, then those that unblock others, have ready steps or are moving. Skips blocked, waiting and paused tasks (`include_paused: true` adds paused) and those that wait for a date still ahead. Read-only.",
   input: {
     track: field.string({ label: "Track", description: "Optional track folder name to filter the queue.", optional: true }),
     limit: field.integer({ label: "Limit", description: "Maximum number of tasks to return (1-100, default 20).", optional: true, min: 1 }),

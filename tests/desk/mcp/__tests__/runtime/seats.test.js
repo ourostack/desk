@@ -149,6 +149,18 @@ test("a push that arrived without its answer still gives the seat, and one that 
   assert.equal(session.overtaken(), null)
 })
 
+test("a push that arrives late is still this session's own", () => {
+  const { host } = shared()
+  let at = NOW
+  let held = null
+  let hold = false
+  const session = host("a", { clock: () => (at += 1000), push: (run) => { if (hold) { hold = false; held = run; return { status: 1, stdout: "", stderr: "timed out" } } held?.(); held = null; return run() } })()
+  hold = true
+  assert.equal(session.active(), null)
+  assert.equal(session.active(), true)
+  assert.equal(session.overtaken(), null)
+})
+
 test("a session whose process is gone on this host is not on the seat", () => {
   const { host } = shared()
   const gone = spawnSync(process.execPath, ["-e", ""]).pid

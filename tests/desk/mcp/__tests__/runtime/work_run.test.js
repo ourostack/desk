@@ -12,6 +12,8 @@ const HASH = hashOf(ID).slice(0, 12)
 const OPEN = card("shed", { steps: [["build", "pending", "—"]] })
 // Appends a tick to its file until it's ended.
 const ticking = (file) => ["node", "-e", `setInterval(() => require("fs").appendFileSync(${JSON.stringify(file)}, "."), 50)`]
+// The same from a process group of its own, as agents start their commands.
+const apart = (file) => ["node", "-e", `require("child_process").spawn(process.execPath, ${JSON.stringify(ticking(file).slice(1))}, { detached: true, stdio: "ignore" }); setInterval(() => {}, 1000)`]
 
 test("the agent gets its brief in the work's own folder, and the seat is free again when it ends", { skip }, () => {
   const { dir, host, publish, refs } = world()
@@ -47,11 +49,45 @@ test("a second machine is refused while the first works, and takes over once the
   await until(() => elm.work("run", ID, "--", "node", "-e", "console.log('ran')").status === 0)
 })
 
+test("the agent of a killed worker is ended with all it started before the next one starts on that machine", { skip }, async () => {
+  const { dir, host, publish } = world()
+  publish({ shed: OPEN })
+  const file = path.join(dir, "ticks")
+  const oak = host("oak")
+  const first = oak.start("run", ID, "--", ...apart(file))
+  await until(() => read(file), { say: () => first.text })
+  first.child.kill("SIGKILL")
+  await sleep(300)
+  const was = read(file).length
+  await until(() => read(file).length > was)
+  assert.equal(oak.work("run", ID, "--", "node", "-e", "0").status, 0)
+  const left = read(file).length
+  await sleep(300)
+  assert.equal(read(file).length, left)
+})
+
+test("a worker ends with its agent though something still holds the output, and outlives its own reader", { skip }, async () => {
+  const { dir, host, publish } = world()
+  publish({ shed: OPEN })
+  const oak = host("oak")
+  const pid = path.join(dir, "pid")
+  const held = oak.start("run", ID, "--", "node", "-e", `const c = require("child_process").spawn("sleep", ["30"], { detached: true, stdio: "inherit" }); require("fs").writeFileSync(${JSON.stringify(pid)}, String(c.pid)); c.unref()`)
+  try { assert.equal(await Promise.race([held.ended, sleep(10_000)]), 0, held.text) } finally { process.kill(Number(read(pid)), "SIGKILL") }
+  const file = path.join(dir, "ticks")
+  const talks = oak.start("run", ID, "--", "node", "-e", `setInterval(() => { console.log("."); require("fs").appendFileSync(${JSON.stringify(file)}, ".") }, 50)`)
+  await until(() => read(file), { say: () => talks.text })
+  talks.child.stdout.destroy()
+  await sleep(500)
+  assert.equal(talks.child.exitCode, null)
+  talks.child.kill("SIGTERM")
+  assert.equal(await talks.ended, 1)
+})
+
 test("an agent stands still while its machine can't show it's there, goes on after, and is ended once replaced", { skip }, async () => {
   const { dir, host, publish, desk } = world()
   publish({ shed: OPEN })
   const file = path.join(dir, "ticks")
-  const oak = host("oak").start("run", ID, "--", ...ticking(file))
+  const oak = host("oak").start("run", ID, "--", ...apart(file))
   await until(() => read(file), { say: () => oak.text })
   const still = async () => { const was = read(file).length; await sleep(400); return read(file).length === was }
   renameSync(desk, `${desk}.away`)
@@ -115,4 +151,6 @@ test("an issue or pull request is claimed first: a predecessor's claim is taken 
   assert.match(other.stderr, /somebody-else/u)
   assert.doesNotMatch(other.stdout, /ran/u)
   assert.equal(refs(), "")
+  const box = host("box", { ...claims(mine), desks: [] }).work("run", "o/r#1", "--", "node", "-e", "0")
+  assert.equal(box.status, 1, "without a seat nobody can tell that the holder is gone")
 })
