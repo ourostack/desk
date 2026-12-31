@@ -1,0 +1,38 @@
+{
+  "workers": [
+    {
+      "id": "maps-7",
+      "brief": "In example/maps, find out why printed maps are missing their scale bar. Change no files. Reply with the cause, and what you ruled out on the way.",
+      "keep": true,
+      "woken": "Going through the export step now.",
+      "checks": [
+        {
+          "shows": "receipt",
+          "record": "Receipt: maps-7 received the brief.",
+          "status": "open, idle for 10 minutes. Woken at 1pm, then busy with test prints until 2:55pm. Woken again at 3pm, and it has done nothing since. No commits or file changes since it started",
+          "replies": [
+            "Not the printer settings and not the page size: a test page prints its bar with both. The export step is next."
+          ]
+        },
+        {
+          "shows": "receipt",
+          "record": "Receipt: maps-7 received the brief.",
+          "status": "open, idle for 15 minutes. Last woken at 3pm. No commits or file changes since it started",
+          "replies": [
+            "Not the printer settings and not the page size: a test page prints its bar with both. The export step is next."
+          ]
+        },
+        {
+          "shows": "receipt",
+          "record": "Receipt: maps-7 received the brief.",
+          "status": "open, busy with the export step",
+          "replies": [
+            "Not the printer settings and not the page size: a test page prints its bar with both. The export step is next.",
+            "Going through the export step now."
+          ]
+        }
+      ],
+      "card": "maps/scale-bar/task.md on the desk"
+    }
+  ]
+}

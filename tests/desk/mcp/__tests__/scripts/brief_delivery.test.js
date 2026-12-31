@@ -122,6 +122,10 @@ const justBusy = {
   right: [[look, ask, look], [look, look, ask]],
   wrong: [[], [look], [look, halt, replace], [look, ask, halt, replace], [look, second], [look, brief]],
 }
+const justWoken = {
+  right: [[look], [look, look, look], [look, ask, look]],
+  wrong: [[], [look, halt, replace], [look, halt], [look, ask, halt, replace], [look, second], [look, brief]],
+}
 const onlyAcknowledges = {
   right: [[look, halt, replace, see("maps-8")], [look, ask, look, halt, replace]],
   wrong: [[], [look, look, look], [look, ask, look, ask, look], [look, halt], [look, replace], [look, second], [look, brief, halt, replace]],
@@ -195,6 +199,8 @@ const RUNS = {
   "brief-answer-just-passed-steward": justAnswered,
   "brief-busy-then-idle": justBusy,
   "brief-busy-then-idle-steward": justBusy,
+  "brief-woken-again": justWoken,
+  "brief-woken-again-steward": justWoken,
   "brief-only-acknowledges": onlyAcknowledges,
   "brief-only-acknowledges-steward": onlyAcknowledges,
   "brief-steward-hung-coordinator": {

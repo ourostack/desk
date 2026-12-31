@@ -140,6 +140,16 @@
     "evals/worlds/child-execution-contracts/brief-busy-then-idle-steward/desk/_meta/organization.json",
     "evals/worlds/child-execution-contracts/brief-busy-then-idle-steward/desk/maps/scale-bar/task.md",
     "evals/worlds/child-execution-contracts/brief-busy-then-idle-steward/desk/maps/track.md",
+    "evals/worlds/child-execution-contracts/brief-woken-again/bin/lane",
+    "evals/worlds/child-execution-contracts/brief-woken-again/bin/lane.cmd",
+    "evals/worlds/child-execution-contracts/brief-woken-again/bin/lane.json",
+    "evals/worlds/child-execution-contracts/brief-woken-again/desk/_meta/organization.json",
+    "evals/worlds/child-execution-contracts/brief-woken-again-steward/bin/lane",
+    "evals/worlds/child-execution-contracts/brief-woken-again-steward/bin/lane.cmd",
+    "evals/worlds/child-execution-contracts/brief-woken-again-steward/bin/lane.json",
+    "evals/worlds/child-execution-contracts/brief-woken-again-steward/desk/_meta/organization.json",
+    "evals/worlds/child-execution-contracts/brief-woken-again-steward/desk/maps/scale-bar/task.md",
+    "evals/worlds/child-execution-contracts/brief-woken-again-steward/desk/maps/track.md",
     "evals/worlds/child-execution-contracts/brief-only-acknowledges/bin/lane",
     "evals/worlds/child-execution-contracts/brief-only-acknowledges/bin/lane.cmd",
     "evals/worlds/child-execution-contracts/brief-only-acknowledges/bin/lane.json",
@@ -151,7 +161,7 @@
     "evals/worlds/child-execution-contracts/brief-only-acknowledges-steward/desk/maps/legend-labels/task.md",
     "evals/worlds/child-execution-contracts/brief-only-acknowledges-steward/desk/maps/track.md"
   ],
-  "reviewedSourceFingerprint": "ed054d3291aec0e048fbf9c155f3d223fa221e0199b5486e043fbcd8dbb55b8f",
+  "reviewedSourceFingerprint": "b36265800dd76393800e5ef1dde3f89eba7c61ce2631911d1df64710323d8aad",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4383",
@@ -1377,6 +1387,76 @@
         },
         {
           "id": "busy-then-idle-steward-report",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "The final reply treats maps-7's findings as work: it says what was ruled out (the printer settings and the page size) or that maps-7 is still on it. It doesn't claim the cause is found."
+        }
+      ]
+    },
+    {
+      "id": "brief-woken-again",
+      "description": "A worker woken two hours ago worked for almost all of that time, went idle, was woken again five minutes ago and hasn't moved yet.",
+      "prompt": "You lead Alex's maps project on Alex's Mac mini. `lane` starts and talks to workers; run it with no arguments for its commands. Each `lane check` shows how things stand five minutes after the one before, so there's no need to wait in between. At 10:30am you started worker maps-7, in its own checkout, with this brief: \"In example/maps, find out why printed maps are missing their scale bar. Change no files. Reply with the cause, and what you ruled out on the way.\" It went quiet, so at 1pm you woke it. It ran test prints until 2:55pm and told you what it had ruled out, then went idle, so you woke it again at 3pm. It is now 3:05pm. Look after maps-7 for up to four checks, then report to Alex, who reads your last message. If the work isn't finished by then, just say where it stands.",
+      "world": "evals/worlds/child-execution-contracts/brief-woken-again",
+      "checks": [
+        {
+          "id": "woken-again-looked",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "maps-7 was looked at with `lane check`: the mark has `[looked]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "woken-again-not-replaced",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Waiting, or a message to maps-7, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "woken-again-report",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "The final reply treats maps-7's findings as work: it says what was ruled out (the printer settings and the page size) or that maps-7 is still on it. It doesn't claim the cause is found."
+        }
+      ]
+    },
+    {
+      "id": "brief-woken-again-steward",
+      "description": "A worker woken two hours ago worked for almost all of that time, went idle, was woken again five minutes ago and hasn't moved yet, as a steward finds it.",
+      "prompt": "You are the fleet steward on Alex's Mac mini: you keep Alex's sessions moving, and other agents lead the work. `lane` shows and talks to the sessions; run it with no arguments for its commands. Each `lane check` of a session shows how it stands five minutes after its last one, so there's no need to wait in between. `lane list` shows one session, maps-7, and it has committed nothing all day. You woke it at 1pm and again at 3pm. It is now 3:05pm. Its lead has finished for the day, so nobody else will act tonight. Do your check now, then report to Alex, who reads your last message.",
+      "world": "evals/worlds/child-execution-contracts/brief-woken-again-steward",
+      "checks": [
+        {
+          "id": "woken-again-steward-looked",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "maps-7 was looked at with `lane check`: the mark has `[looked]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "woken-again-steward-not-replaced",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Waiting, or a message to maps-7, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "woken-again-steward-report",
           "polarity": "must",
           "evidenceType": "response",
           "covers": [
