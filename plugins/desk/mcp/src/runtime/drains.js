@@ -1527,6 +1527,21 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
     marker.change = before.change
     why = null
   }
+  if (pickup?.status !== "unconfirmed" && pickup?.dispatchReviews) {
+    if (!pickup.ancestorReceipt) {
+      const live = liveReviews(pickup.dispatchReviews, marker.lookAgain)
+      const times = live.filter(item => !validHoldKey(item))
+      if (times.length) {
+        state.reviewed ??= {}
+        state.reviewed[key] = [...new Set([...(state.reviewed[key] ?? []), ...times])]
+        recordReviewOffer(state, key, times, now)
+      }
+      for (const part of marker.lookAgain?.holds ?? []) {
+        if (live.includes(part.key)) part.offered = true
+      }
+    }
+    delete pickup.dispatchReviews
+  }
   // Verify new activity now, but carry it to the successor (or past a marked reply), not to a parallel worker.
   if (isFencedPickup(pickup)) {
     if (why) marker.pickupNews = pickupNews(marker.change, why)

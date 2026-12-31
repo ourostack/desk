@@ -94,6 +94,8 @@ function validRecord(record, card, policy) {
     Object.entries(record.issues).every(([number, value]) => timestamp(value?.updatedAt) && timestamp(value.offeredAt) && digest(value.owner) &&
       (value.worker === undefined || (record.schema === FENCED_SCHEMA && digest(value.worker))) &&
       (value.dispatchChange === undefined || (record.schema === FENCED_SCHEMA && digest(value.dispatchChange))) &&
+      (value.dispatchReviews === undefined || (record.schema === FENCED_SCHEMA && Array.isArray(value.dispatchReviews) &&
+        value.dispatchReviews.every(item => validHoldKey(item) || validTimes([item])))) &&
       (value.ancestorReceipt === undefined || (record.schema === FENCED_SCHEMA && value.ancestorReceipt === true && value.status !== "unconfirmed")) &&
       (value.previousOwners === undefined || (record.schema === FENCED_SCHEMA && Array.isArray(value.previousOwners) &&
         value.previousOwners.every(item => digest(item?.owner) && timestamp(item.offeredAt)))) &&
@@ -181,7 +183,7 @@ const noOffer = state => ({ state, observation: { cycle: "failed" } })
 const observerPaths = paths => ["--config", path.resolve(paths.config), "--state", path.resolve(paths.state)]
 const receiptResume = ({ drain, paths }, number) => ["poll", "--pickup-receipts", "--resume", `${drain.repo}#${number}`, ...observerPaths(paths)]
 const publicState = ({ issues, seen }, attempts, context) => Object.entries(issues).map(([number, issue]) => {
-  const { owner, news, worker, previousOwners, dispatchChange, ancestorReceipt, ...entry } = issue
+  const { owner, news, worker, previousOwners, dispatchChange, dispatchReviews, ancestorReceipt, ...entry } = issue
   const attempt = attempts[number]
   if (attempt?.receipt && owns(attempt, issue)) {
     entry.runnerSave = pending(attempt) ? "pending" : "saved"
@@ -360,7 +362,7 @@ export async function checkPickup({ drain, key, state, paths, command, env, conf
   const dispatch = successorEvent(attempt.event, seen, drain, final.reviewed?.[key], now, final.issues[key])
   if (!dispatch) throw obsolete("No review parts remain. Do not send the saved pickup.")
   if (final.issues[key].worker) {
-    const next = dispatchRecord(final, key, dispatch, now)
+    const next = dispatchRecord(final, key, dispatch)
     if (!same(final, next)) {
       signal.throwIfAborted()
       validateWrite(next, current.card, policy)
@@ -372,27 +374,18 @@ export async function checkPickup({ drain, key, state, paths, command, env, conf
     message: pickupBody(context, dispatch, attempt.token).message } }
 }
 
-function dispatchRecord(record, key, event, now) {
-  const next = structuredClone(record)
-  const entry = next.issues[key]
-  const seen = next.seen[key]
-  if (seen.pickupNews) entry.dispatchChange = seen.pickupNews.change
-  setReviews(entry, reviewKeys(event))
-  for (const part of seen.lookAgain?.holds ?? []) {
-    if (event.endedHolds?.includes(part.key)) part.offered = true
-  }
-  if (event.lookAgain) {
-    next.reviewed ??= {}
-    next.reviewed[key] = [...new Set([...(next.reviewed[key] ?? []), ...event.lookAgain])]
-    next.reviewOffers ??= {}
-    next.reviewOffers[key] = { ...next.reviewOffers[key] }
-    for (const time of event.lookAgain) next.reviewOffers[key][time] ??= now
-  }
-  return next
+function dispatchRecord(record, key, event) {
+  const { dispatchChange, dispatchReviews, ...entry } = record.issues[key]
+  const change = record.seen[key].pickupNews?.change
+  const reviews = reviewKeys(event)
+  return { ...record, issues: { ...record.issues, [key]: {
+    ...entry, ...(change && { dispatchChange: change }), ...(reviews.length && { dispatchReviews: reviews }),
+  } } }
 }
 
 /** Only a trusted runner reports the state of the exact worker it durably bound. Issue text never supplies that evidence. */
 export async function operatePickup({ drain, key, states, paths, command, env, configured, openPickup, checkIssue, signal, now, operation }) {
+  if (!validPickupOperation(operation)) throw heldBack("drains_pickup_unverified", "Pass a valid bind, posting-refused, or successor operation to the pickup check. Nothing was changed.")
   if (!drain?.pickupJournal) throw otherSettings()
   const { repo } = drain
   const state = states[repo]
@@ -481,15 +474,11 @@ export async function operatePickup({ drain, key, states, paths, command, env, c
   }
   let admitted = current
   if (!recovering) {
-    const { worker: previousWorker, news, lookAgain, endedHolds, dispatchChange, ...previous } = entry
+    const { worker: previousWorker, dispatchChange, dispatchReviews, ...previous } = entry
     const { event } = candidate
     const successor = { ...previous, owner: hash(candidate.token), offeredAt: event.seenAt,
-      ...(!reviewReason(event.why) && { news: event.why }), ...(event.lookAgain && { lookAgain: event.lookAgain }), ...(event.endedHolds && { endedHolds: event.endedHolds }),
       previousOwners: [...(entry.previousOwners ?? []), { owner: entry.owner, offeredAt: entry.offeredAt }] }
-    const { pickupNews: consumed, ...admittedSeen } = seen
-    const proposed = { ...current, issues: { ...current.issues, [key]: successor }, seen: { ...current.seen, [key]: admittedSeen } }
-    const prepared = dispatchRecord(proposed, key, event, now)
-    admitted = await swap(prepared.issues, { seen: prepared.seen, reviewed: prepared.reviewed, reviewOffers: prepared.reviewOffers })
+    admitted = await swap({ ...current.issues, [key]: successor })
   } else if (!same(await journal.read(), current)) throw retry
   guard()
   const attempts = { ...local[repo].pickupAttempts, [key]: candidate }

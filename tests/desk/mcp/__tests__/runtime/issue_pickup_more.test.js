@@ -441,6 +441,31 @@ test("a final pickup check sees a posting pause written during its issue read, e
   assert.equal((await w.poll(21, check)).errors[0]?.retryAt, new Date(at(35)).toISOString())
 })
 
+test("a late predecessor answer leaves newly queued work for a worker that never received it", async () => {
+  const { w, offer } = await pendingPickup()
+  await w.ack(offer.pickupId)
+  const op = (minute, operation) => w.poll(minute, { ...check, pickupOperation: operation })
+  const binding = { pickupId: offer.pickupId, worker: oldWorker }
+  assert.equal((await op(1, { action: "bind", ...binding })).pickupOperation?.status, "worker-bound")
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", pickupJournal: w.binding }], endedHolds: ["h7:later"] }))
+  w.set(2)
+  w.comments = [{ id: 940, user: { login: "reader" }, updated_at: at(2), body: "Please verify the latch too." },
+    { id: 941, user: { login: "maintainer" }, updated_at: at(2),
+      body: "Look again by: 2026-12-01T18:00Z\nHold: h7:later\n<!-- ouro-drain-status -->" }]
+  assert.deepEqual((await w.poll(2, receipts)).pickups, [])
+  const { pickupOperation } = await op(2, { action: "successor", ...binding, outcome: "ended-after-delivery" })
+  assert.equal(pickupOperation?.offer?.why, "comment 940")
+  assert.deepEqual(pickupOperation.offer.endedHolds, ["h7:later"])
+  await w.ack(pickupOperation.offer.pickupId)
+  w.set(3)
+  w.comments.push({ id: 942, user: { login: "maintainer" }, updated_at: at(3), body: `The original question is answered.\n${offer.answerMarker}` })
+  assert.equal((await w.poll(3, check)).pickupDispatch, undefined)
+  const offered = (await w.poll(3, { ...receipts, peer: true })).pickups
+  assert.equal(offered.length, 1)
+  assert.equal(offered[0].why, "comment 940")
+  assert.deepEqual(offered[0].endedHolds, ["h7:later"])
+})
+
 async function pendingPickup() {
   const w = await localQueue()
   await w.poll(0, receipts)
