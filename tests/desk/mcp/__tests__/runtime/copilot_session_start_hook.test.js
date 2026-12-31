@@ -26,10 +26,12 @@ function start(input, name, extraEnv = {}) {
   return { env, context: JSON.parse(result.stdout).additionalContext }
 }
 
-async function waitForFile(file, timeoutMs = 30000) {
+// A file exists before its text is in it, so wait for the whole line.
+async function waitForLine(file, timeoutMs = 30000) {
+  const written = () => existsSync(file) && readFileSync(file, "utf8").endsWith("\n")
   const deadline = Date.now() + timeoutMs
-  while (!existsSync(file) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25))
-  return existsSync(file)
+  while (!written() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25))
+  return written()
 }
 
 async function sessionStartWithRepair(kind) {
@@ -79,7 +81,7 @@ const wait = new Int32Array(new SharedArrayBuffer(4));
 while (!fs.existsSync(gate) && Date.now() < deadline) Atomics.wait(wait, 0, 0, 25);
 if (!fs.existsSync(gate)) process.exit(1);
 const args = process.argv;
-fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechanism: args[args.indexOf("--mechanism") + 1], sessionId: process.env.COPILOT_AGENT_SESSION_ID }));
+fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechanism: args[args.indexOf("--mechanism") + 1], sessionId: process.env.COPILOT_AGENT_SESSION_ID }) + "\\n");
 `)
 
   const env = bootFixtureEnv({
@@ -131,14 +133,14 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
     assert.equal(result.code, 0, stderr)
     const answer = JSON.parse(stdout)
     assert.deepEqual(Object.keys(answer), ["additionalContext"])
-    assert.equal(await waitForFile(started), true, "the repair starts")
+    assert.equal(await waitForLine(started), true, "the repair starts")
     const launches = readFileSync(started, "utf8").trim().split("\n")
     assert.equal(launches.length, 1, "the repair starts once")
     assert.equal(existsSync(finished), false, "the repair is still waiting for its gate")
     assert.doesNotThrow(() => process.kill(JSON.parse(launches[0]).pid, 0), "the repair outlives the command")
     assert.deepEqual(readdirSync(root).filter((name) => name.startsWith("desk-start-")), [], "the queue is removed once read")
     writeFileSync(gate, "")
-    assert.equal(await waitForFile(finished), true, "the repair finished after its gate opened")
+    assert.equal(await waitForLine(finished), true, "the repair finished after its gate opened")
     const repair = JSON.parse(readFileSync(finished, "utf8"))
     if (kind !== "tidy") assert.equal(repair.mechanism, kind === "migration" ? "pending-migrations" : "synthetic")
     assert.equal(repair.sessionId, `session-${kind}`, "the detached repair keeps its Copilot session identity")
@@ -147,7 +149,7 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
     writeFileSync(gate, "")
     if (!shellClosed && child.exitCode === null && child.signalCode === null) child.kill()
     if (!shellClosed) await Promise.race([closed.catch(() => {}), new Promise((resolve) => setTimeout(resolve, 5000))])
-    await waitForFile(finished, 5000)
+    await waitForLine(finished, 5000)
     if (existsSync(started) && !existsSync(finished)) {
       const { pid } = JSON.parse(readFileSync(started, "utf8").split("\n")[0])
       try { process.kill(pid, 0); process.kill(pid, "SIGTERM") } catch {}
