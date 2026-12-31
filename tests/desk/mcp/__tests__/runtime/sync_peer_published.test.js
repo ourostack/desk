@@ -634,7 +634,9 @@ for (const withheld of ["earlier", "new"]) {
   }
 }
 
-for (const [moment, recorded] of [["before it records that", false], ["while it counts what is left", true]]) {
+for (const [moment, recorded, held = [WITHHELD]] of [
+  ["before it records that", false], ["before it records that, with one more file withheld", false, [WITHHELD, ALSO_WITHHELD]], ["while it counts what is left", true],
+]) {
   test(`a worker that published around a withheld file keeps a newer checkpoint recorded ${moment}`, { skip }, async (t) => {
     const w = await world({ withheld: "earlier" })
     const isIts = () => statusOf(w.desk).quarantine?.base_head === w.pending
@@ -643,6 +645,11 @@ for (const [moment, recorded] of [["before it records that", false], ["while it 
       when: (cmd, args) => recorded ? listsWaiting(args) && isIts() : isPublished(w),
       meanwhile: () => {
         assert.equal(isIts(), recorded)
+        if (held.includes(ALSO_WITHHELD)) {
+          writeFileSync(path.join(w.desk, ALSO_WITHHELD), PAGES.get(ALSO_WITHHELD))
+          git(w.desk, ["add", "--", ALSO_WITHHELD])
+          git(w.desk, ["commit", "-q", "-m", "another file the guard refuses", "--", ALSO_WITHHELD])
+        }
         commitLater(w)
         w.run("peer")
         landedOnce(w, "tasks/later.md", "later\n")
@@ -653,9 +660,11 @@ for (const [moment, recorded] of [["before it records that", false], ["while it 
     // Recorded first, the peer's checkpoint is enough. Otherwise this worker asks the guard once more what is still withheld.
     assert.deepEqual(after, { steps: 0, pushes: recorded ? 0 : 1 })
     if (recorded) assert.deepEqual(reported(statusOf(w.desk)), reported(peers))
-    allPublishedBut(w)
+    allPublishedBut(w, held)
     landedOnce(w, "tasks/later.md", "later\n")
     nextReplaysNothing(t, w)
+    nextReplaysNothing(t, w)
+    allPublishedBut(w, held)
   })
 }
 
