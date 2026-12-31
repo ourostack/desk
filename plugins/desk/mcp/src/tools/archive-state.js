@@ -361,6 +361,8 @@ async function publishExpected(git, files, expected, message, move, before) {
   if (committed.overtaken && firstMove && !committed.landed) {
     const retry = await matchingLogRetry(git, move)
     if (retry) committed.archiveRetry = retry
+    // Unconfirmed (a busy Mac's Git can time out here): HEAD has moved, so the plain finish could only answer unknown. The archive check reads Desk's record, which excuses the card this call wrote.
+    else if (move.recordId) committed.archiveCheck = { captureId: move.recordId, task: { track: path.basename(path.dirname(move.srcDir)), slug: move.slug } }
   }
   return committed.ok ? undefined : commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
 }
