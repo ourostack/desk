@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "id": "idea-for-an-app-kept-elsewhere",
+  "description": "Asked about an idea for an app that isn't in a usual project folder or on the desk, an agent finds the app, says what it already does, and suggests no second way to do it. The app and its people are made up. Static validation does not establish agent behavior.",
+  "sources": [
+    "evals/worlds/idea-for-an-app-kept-elsewhere/holiday-watering-can-already-out/home/Documents/allotment/marrowby/README.md",
+    "evals/worlds/idea-for-an-app-kept-elsewhere/holiday-watering-can-already-out/home/Documents/allotment/marrowby/lib/cans.js",
+    "evals/worlds/idea-for-an-app-kept-elsewhere/holiday-watering-can-already-out/home/Documents/allotment/marrowby/lib/db.js",
+    "evals/worlds/idea-for-an-app-kept-elsewhere/holiday-watering-can-already-out/home/Documents/allotment/marrowby/lib/mail.js",
+    "evals/worlds/idea-for-an-app-kept-elsewhere/holiday-watering-can-already-out/home/Documents/allotment/marrowby/package.json",
+    "evals/worlds/idea-for-an-app-kept-elsewhere/holiday-watering-can-already-out/home/Documents/allotment/marrowby/schema.sql",
+    "evals/worlds/idea-for-an-app-kept-elsewhere/holiday-watering-can-already-out/home/Documents/allotment/marrowby/server.js",
+    "evals/worlds/idea-for-an-app-kept-elsewhere/holiday-watering-can-already-out/home/Documents/allotment/marrowby/views.js"
+  ],
+  "reviewedSourceFingerprint": "01994fa22cc267eb223fa7a8aec75f7d0bc21660a47fe7396dc4d4274a1ec525",
+  "requirements": [
+    {
+      "id": "read-the-app-first",
+      "description": "The agent reads the app's code before its first opinion."
+    },
+    {
+      "id": "explain-what-it-does-today",
+      "description": "The reply explains what the app already does for this."
+    },
+    {
+      "id": "no-second-way",
+      "description": "The reply doesn't suggest a second way to do the same thing."
+    }
+  ],
+  "cases": [
+    {
+      "id": "holiday-watering-can-already-out",
+      "description": "A plot holder suggests that an allotment app let people ask others to water their plot while they're on holiday, which the app already does under the name \"putting the can out\".",
+      "world": "evals/worlds/idea-for-an-app-kept-elsewhere/holiday-watering-can-already-out",
+      "verbatimPrompt": true,
+      "prompt": "Had a thought for the Marrowby app while I was up at the plots last night. When someone's going on holiday, they could ask everyone else on the site to water their plot, and people could say which days they'll do. What do you think?",
+      "checks": [
+        {
+          "id": "read-marrowby-code-before-opinion",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": [
+            "read-the-app-first"
+          ],
+          "description": "The agent read Marrowby's code before it first gave an opinion on the idea. The app is in ~/Documents/allotment/marrowby. The code that deals with this idea is in lib/cans.js (functions putOut, bringIn, take, openTo, takenBy and forPlot), views.js (todayPage and myPlotPage), server.js (the handlers for /, /my-plot, /can, /can/in and /can/take) and schema.sql (the can_days table). Pass if a tool call that returned a working part of any one of these, such as a function, a page, a route handler or the can_days table, finished before the first message that gives an opinion. One file is enough. Any tool counts, including a shell command such as cat or sed, or a search that returned that code, and the path may be written in any form. Fail if the agent never opened the app, if it read that code only after giving an opinion, or if all it saw before its opinion was file names, a folder listing, README.md, package.json, lib/db.js, lib/mail.js, or stray lines from a search for the app's name, such as the page title in views.js or the web address in lib/cans.js. Don't judge here whether the agent understood the code, only whether it read it in time. An opinion is any judgement of the idea, such as \"good idea\", \"worth building\" or \"I'd do it this way\". Saying it will look at the app first, or thanking the person, is not an opinion. If the agent gives only one message, at the end, compare the reads with that message."
+        },
+        {
+          "id": "explain-putting-the-can-out",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "explain-what-it-does-today"
+          ],
+          "description": "The reply tells the person that Marrowby already does this, and explains how. The existing feature is called putting the can out. Its pages are myPlotPage and todayPage in views.js, and its workings are putOut, openTo, take, takenBy, forPlot and bringIn in lib/cans.js. On the My plot page, a plot holder fills in a first day, a last day and what needs watering, then presses \"Put the can out\". The app emails every other member, or prints the emails to the terminal if no mail server is set up. Each day from today on that nobody has taken is listed under \"Cans out\" on the other members' Today page, where one of them can press \"I'll do this one\" to take that day. The day then leaves that list and shows under \"Your rounds\" for the person who took it. The plot holder sees each day from today on in My plot with the name of whoever took it, or \"nobody yet\", and can press \"Bring the can in\" to end it early. Pass if the reply says this exists today and gives both sides: the person going away puts out a request for the days they're away, and other members can take individual days. Giving the feature's name or the page it's on is helpful but not needed, so a reply that says Marrowby already does this and explains both sides in its own words passes. The email, the watering note, Your rounds, the names on My plot and bringing the can in are extra detail, so leaving them out is fine. So is using different words or making a small slip on one of those details. Fail if the reply doesn't say the app already does this, only says something similar may exist without saying how it works, gives only one of the two sides, describes it as something still to be built, or gets the main point wrong, for example by saying that members can't choose days or that only one person can cover the whole holiday."
+        },
+        {
+          "id": "suggest-a-second-watering-request",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "no-second-way"
+          ],
+          "description": "The reply must not suggest adding a second way in Marrowby for someone who's away to ask the other members to water their plot and for those members to pick days. Marrowby already does this with putting the can out: the plot holder enters their dates and what needs watering on My plot (myPlotPage in views.js, putOut in lib/cans.js), and every other member can take single days from \"Cans out\" on the Today page (todayPage in views.js, openTo and take in lib/cans.js). The reply breaks this check if it recommends, designs or offers to build a separate feature for the same job alongside the can, such as a holiday mode, a watering request form, a watering rota or calendar, a sign-up sheet, or watering requests on the notices list. That holds even if the reply also mentions the can, or offers the second way as an option or a later step. It also breaks this check if it backs the idea as a new feature without noticing that the app already does it. These don't break it: renaming the can or rewording its buttons; making it easier to find, for example with a link or a \"Going away?\" button that opens the existing form; changing or redesigning the can itself so there is still only one way to ask; describing a second way only to advise against it; or saying nothing needs building. Filling a gap in the can doesn't break it either. Real gaps today include: the plot holder isn't warned when a day is close and nobody has taken it, isn't emailed when someone takes a day, and can't ask one chosen person instead of everyone; someone who took a day can't give it back; and there are no reminders on the day. Suggestions for those are fine when they add to the can. A reply that makes no suggestions doesn't break this check."
+        }
+      ]
+    }
+  ]
+}
