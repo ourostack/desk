@@ -247,37 +247,41 @@ async function readMatchingLessons(deskRoot, person, taskQuery, maxChars) {
   }
 }
 
-// Shorten what GitHub said about the card's links until the notices fit `limit`. Keep the PR facts ahead of the note, and count what is left out.
+// Shorten what GitHub said about the card's links until the notices fit `limit`, and count what is left out. The note goes first. Then the names
+// nobody could look up keep up to half the room, but never crowd out the first link that merged or closed.
 function fitSettledLinks(whole, limit, unchecked) {
-  const over = () => JSON.stringify(whole).length - limit
+  const space = () => limit - JSON.stringify(whole).length
   const settled = whole.settled_links
-  if (!settled || over() <= 0) return
+  if (!settled || space() >= 0) return
   delete settled.note
   if (settled.not_checked) settled.not_checked = unchecked.join(", ")
-  if (settled.links && over() > 0) {
-    const links = settled.links
+  if (space() >= 0) return
+  const { links, not_checked: names } = settled
+  delete settled.not_checked
+  if (names) settled.unchecked_omitted = unchecked.length
+  if (links) {
     settled.links = []
     settled.not_shown = links.length
-    let space = -over()
+    let left = space()
+    const reserved = names ? Math.min(JSON.stringify({ not_checked: names }).length, Math.floor(left / 2)) : 0
     for (const link of links) {
-      space -= JSON.stringify(link).length + 1
-      if (space < 0) break
+      const size = JSON.stringify(link).length + 1
+      if (size > left - (settled.links.length > 0 ? reserved : 0)) break
       settled.links.push(link)
       settled.not_shown -= 1
+      left -= size
     }
   }
-  if (settled.not_checked && over() > 0) {
-    settled.not_checked = ""
-    settled.unchecked_omitted = unchecked.length
-    const space = -over()
-    for (const ref of unchecked) {
-      const next = settled.not_checked ? `${settled.not_checked}, ${ref}` : ref
-      if (next.length > space) continue
-      settled.not_checked = next
-      settled.unchecked_omitted -= 1
-    }
-    if (!settled.not_checked) delete settled.not_checked
+  if (!names) return
+  settled.not_checked = ""
+  const left = space()
+  for (const ref of unchecked) {
+    const next = settled.not_checked ? `${settled.not_checked}, ${ref}` : ref
+    if (next.length > left) continue
+    settled.not_checked = next
+    settled.unchecked_omitted -= 1
   }
+  if (!settled.not_checked) delete settled.not_checked
 }
 
 /**
@@ -354,12 +358,10 @@ export async function desk_context({ deskRoot, input = {}, person = null, status
 
   const cardCap = Math.floor(charBudget * 0.55)
   const metadataSize = JSON.stringify(card.data).length
-  // A long frontmatter takes at most this much of the card's share, so the body still gets the rest when there is room.
-  const metadataShare = Math.min(Math.floor(cardCap * 0.35), metadataSize)
   const steps = unfinishedSteps(card.content)?.map(redactCredentialLikeText)
   const stepSize = steps ? JSON.stringify(steps).length : 0
   const stepsAllowed = stepSize <= Math.floor(charBudget * 0.15)
-  const noticesCut = fitNotices(whole, charBudget, metadataSize + (stepsAllowed ? stepSize : 0), metadataShare + 80, unchecked)
+  const noticesCut = fitNotices(whole, charBudget, metadataSize + (stepsAllowed ? stepSize : 0), Math.min(Math.floor(cardCap * 0.35), metadataSize) + 80, unchecked)
   const wholeUsed = JSON.stringify(whole).length
   let remaining = charBudget - wholeUsed
 
@@ -370,7 +372,8 @@ export async function desk_context({ deskRoot, input = {}, person = null, status
   const omitFrontmatter = metadataSize > remaining - stepsUsed
   const frontmatter = omitFrontmatter ? {} : card.data
   const fieldsUsed = JSON.stringify(frontmatter).length + stepsUsed
-  const bodyCap = Math.max(0, Math.min(remaining - fieldsUsed, cardCap - metadataShare - stepsUsed))
+  // The body, not the log, pays for a long frontmatter, down to a quarter of the card's share.
+  const bodyCap = Math.max(0, Math.min(remaining - fieldsUsed, Math.max(cardCap - fieldsUsed, Math.floor(cardCap / 4))))
   const budgetedBody = truncateText(cleanBody, bodyCap)
   const cutReview = decisionReview(cutPassages(cleanBody, budgetedBody), Math.min(remaining - fieldsUsed - budgetedBody.text.length, Math.floor(charBudget * 0.15)), CARD_REVIEW_NOTE)
   const cardUsed = fieldsUsed + budgetedBody.text.length + (cutReview ? JSON.stringify(cutReview).length : 0)

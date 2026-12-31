@@ -198,7 +198,7 @@ function beforeEditing({ card, task, links, data, local, env }) {
     }
   }
   if (local) {
-    const resources = openResources(card.content)
+    const resources = openResources(card.content, { undecided: true })
     const slug = stores.has(repo) ? task.slug : ""
     const notice = worktreeNotice({ ...local, now: Date.now(), repo, issues, slug, resources, compare: worktreeComparison(local, task) })
     if (notice) return notice

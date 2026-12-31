@@ -322,10 +322,10 @@ const FOLDER_STALE = (where) => `stale row: ${where} is missing here, on the mac
 
 const needsFollowUp = (row) => EMPTY.test(row.terminal) || row.terminal.startsWith(PENDING) || RETAINED.test(row.terminal)
 
-/** Keep future reviews indexed even when there is nothing due today. */
-export function openResources(body, { truncated = false } = {}) {
+/** Keep future reviews indexed even when there is nothing due today. `undecided` leaves out what somebody has already decided to keep. */
+export function openResources(body, { truncated = false, undecided = false } = {}) {
   const read = readResources(body, { truncated })
-  return (read.rows ?? []).filter(needsFollowUp).map(row => canonicalIdentity(row.identity)).filter(identity => identity !== null)
+  return (read.rows ?? []).filter(row => undecided ? EMPTY.test(row.terminal) : needsFollowUp(row)).map(row => canonicalIdentity(row.identity)).filter(identity => identity !== null)
 }
 
 /** The `task_update` or `task_archive` answer fields for a card's due rows: nothing when there are none. */

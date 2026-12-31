@@ -561,16 +561,52 @@ test("the smallest context holds every notice at once, keeps the reminders whole
   assert.match(full.task.before_editing, /sample\/pumps#42/u)
   assert.equal(full.budget.truncated, false)
   const { task, budget } = await desk_context({ ...call, input: { ...input, token_budget: 200 } })
-  const { before_editing, before_handover, still_waiting, settled_links, step_runs, step_runs_not_shown, frontmatter, content } = task
+  const { before_editing, before_handover, still_waiting, settled_links, step_runs, step_runs_not_shown, unfinished_steps, frontmatter, content } = task
   assert.equal(before_handover, full.task.before_handover)
   assert.equal(still_waiting, full.task.still_waiting)
   assert.match(before_editing, /^Possible overlap\..*coordinate before editing\.$/u)
   assert.equal(settled_links.links.length + settled_links.not_shown, 1)
   assert.equal(step_runs.length + step_runs_not_shown.completed, 2)
   assert.equal(budget.truncated, true)
-  const actual = JSON.stringify({ still_waiting, before_handover, before_editing, settled_links, step_runs, step_runs_not_shown }).length + JSON.stringify(frontmatter).length + content.length
+  const actual = JSON.stringify({ still_waiting, before_handover, before_editing, settled_links, step_runs, step_runs_not_shown }).length + (JSON.stringify(unfinished_steps)?.length ?? 0) + JSON.stringify(frontmatter).length + content.length
   assert.ok(actual <= budget.char_budget, `${actual} > ${budget.char_budget}`)
   assert.equal(budget.used_chars, actual)
+})
+
+test("a short context keeps a merged pull request ahead of the names nobody could look up", async () => {
+  const names = Array.from({ length: 30 }, (_, index) => `sample/unknown#${100 + index}`)
+  const { deskRoot, input } = await cardWith(`${names.join(" ")} sample/pumps#7\n\n**Next step:** Fit it.`)
+  const gh = async () => ({ stdout: JSON.stringify({ data: { l30: { issueOrPullRequest: pull("MERGED", "2026-02-03T10:20:30Z") } } }) })
+  for (const token_budget of [200, 300]) {
+    const { task, budget } = await desk_context({ deskRoot, input: { ...input, token_budget }, gh })
+    const { links, not_shown, not_checked, unchecked_omitted } = task.settled_links
+    assert.deepEqual([links, not_shown], [["sample/pumps#7 merged 2026-02-03T10:20Z"], 0])
+    assert.equal((not_checked?.split(", ").length ?? 0) + unchecked_omitted, names.length)
+    assert.ok(unchecked_omitted > 0 && budget.used_chars <= budget.char_budget)
+  }
+})
+
+test("a long frontmatter shortens the card's body and not the log, and leaves its room to the body when it's left out", async () => {
+  const { deskRoot, file, input } = await cardWith("**Next step:** Fit it.")
+  const entries = Array.from({ length: 8 }, (_, index) => `## 2026-02-0${index + 1} 10:00\n\n${index === 5 ? "Sam said: \"Stop work on the valve.\"" : "Checked the valve. ".repeat(20)}\n`)
+  await fs.writeFile(path.join(path.dirname(file), "log.md"), entries.join("\n"))
+  const read = async (length) => {
+    await fs.writeFile(file, `---\nstatus: validating\npadding: ${"x".repeat(length)}\n---\n**Next step:** Fit it.\n\n${"Lay the pipe. ".repeat(1000)}`)
+    return desk_context({ deskRoot, input })
+  }
+  const short = await read(100)
+  assert.equal(short.log_tail.included_entries, entries.length)
+  for (const [length, included] of [[5000, entries.length], [9000, 4]]) {
+    const { log_tail, task, budget } = await read(length)
+    assert.ok(log_tail.included_entries >= included)
+    assert.match(log_tail.decision_review.entries[0].text, /Stop work/u)
+    assert.equal(task.frontmatter.padding.length, length)
+    assert.ok(task.content.length >= 2000 && task.content.length < short.task.content.length)
+    assert.ok(budget.used_chars <= budget.char_budget)
+  }
+  const { task } = await read(20000)
+  assert.equal(task.frontmatter_truncated, true)
+  assert.ok(task.content.length > 8000)
 })
 
 test("an oversized open PR pointer still leaves room for handover and reports truncation", async () => {
@@ -661,8 +697,10 @@ test("a follow-up sees another checkout on focused creation and resume, without 
   branch = "topic/other-name"
   await fs.writeFile(file, `${original}\n${resources}| branch:sample/pumps#topic/other-name | step install | - | remove | - | - |\n`)
   assert.match((await taskFocus(call)).before_editing, /resource on this card/u)
-  await fs.writeFile(file, `${original}\n${resources}| worktree:${other} | step install | - | remove | - | named transfer |\n`)
-  assert.equal((await taskFocus(call)).before_editing, undefined)
+  for (const decided of ["named transfer", "retained-with-trigger: kept for the installer", "[pending] removal"]) {
+    await fs.writeFile(file, `${original}\n${resources}| worktree:${other} | step install | - | remove | - | ${decided} |\n`)
+    assert.equal((await taskFocus(call)).before_editing, undefined, decided)
+  }
   await fs.writeFile(file, `${original}\n**Next step:** Fix https://github.com/sample/pumps/issues/17.\n`)
   branch = "work/issue-17-pump"
   const offline = async () => ({ timedOut: true, stdout: "" })
@@ -924,9 +962,10 @@ test("only an open implementation linked to this work prompts coordination, in t
   assert.match((await taskFocus(call)).before_editing, /handoff/iu)
   await fs.writeFile(file, "---\nstatus: processing\n---\n**Next step:** Fix sample/pumps#17.\n")
   const priorCalls = calls
-  const partial = await task_create({ ...call, input: { ...input, slug: "new-job", title: "New job", focus: true, body: "Fix sample/pumps#17" } })
+  const partial = await task_create({ ...call, input: { ...input, slug: "new-job", title: "New job", focus: true, body: `Fix sample/pumps#17\n\n${steps(`| fit | — | pumps | in progress | ${runUrl(5)} |`)}` } })
   assert.equal(partial.status, "created")
   assert.equal(partial.before_editing, undefined)
+  assert.equal(partial.step_runs, undefined)
   assert.equal(calls, priorCalls, "creating a card doesn't add a network round trip")
   const failed = await taskFocus({ ...call, gh: async () => { throw new Error("offline") } })
   assert.equal(failed.before_editing, undefined)
