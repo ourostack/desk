@@ -263,17 +263,20 @@ const unlistedStep = (root, listing) => ({ step: "Git couldn't list the other fi
 
 const behindStep = (root, files, lead, since = "") => ({ step: `${lead} ${files.length === 1 ? "a file" : `${files.length} files`}${since}, and this checkout still has the old version, which the next save would put back.`, argv: ["git", "-C", root, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...files.map(literalPath)] })
 
+const stagedSteps = (root, name, entries) => entries === null
+  ? [{ step: `Git couldn't list what is staged at ${name}. If this shows a staged change there, copy that version somewhere outside the desk before you save again, because the next save replaces it.`, argv: ["git", "-C", root, "diff", "--cached", "HEAD", "--", literalPath(name)] }]
+  : entries.map((entry) => ({ step: `Git also holds a staged version of ${entry.path} that is nowhere else. This prints it. Copy it somewhere outside the desk if you need it, because the next save of that file replaces it.`, argv: ["git", "-C", root, "cat-file", "-p", entry.sha] }))
+
 // `name` is what is in the way of files in `theirs`, and `clash` says that the caller's own save put it there.
 function inTheWaySteps(root, name, theirs, clash, since, spawnGit) {
   const changed = theirs.filter((file) => file === name || file.startsWith(`${name}/`))
   const why = changed.length === 1 && changed[0] === name && !clash && !entryOnDisk(path.join(root, name))?.isDirectory() ? `this checkout has its own ${name}, which Git has no copy of` : `${name} can't be both a file and a folder`
   // An old version another commit left in history isn't the caller's to keep.
-  const found = onlyStaged(root, name, spawnGit)
-  const staged = found?.filter((entry) => !since?.indexed.has(entry.path)) ?? []
+  const staged = onlyStaged(root, name, spawnGit)?.filter((entry) => !since?.indexed.has(entry.path)) ?? null
   return [
     { step: `Another commit changed ${changed.join(", ")}, and ${why}. Move everything of yours at ${name} to another name outside it, or delete it if you don't need it.` },
-    ...staged.map((entry) => ({ step: `Git also holds a staged version of ${entry.path} that is nowhere else. This prints it. Copy it somewhere outside the desk if you need it, because the next save of that file replaces it.`, argv: ["git", "-C", root, "cat-file", "-p", entry.sha] })),
-    { step: `Once nothing of yours is left at ${name}, run this to take their version. Then save yours under its new name, if it belongs on the desk.`, argv: ["git", "-C", root, "restore", "--source=HEAD", ...(found !== null && staged.length === 0 ? ["--staged"] : []), "--worktree", "--", literalPath(name)] },
+    ...stagedSteps(root, name, staged),
+    { step: `Once nothing of yours is left at ${name}, run this to take their version. Then save yours under its new name, if it belongs on the desk.`, argv: ["git", "-C", root, "restore", "--source=HEAD", ...(staged?.length === 0 ? ["--staged"] : []), "--worktree", "--", literalPath(name)] },
   ]
 }
 
@@ -352,10 +355,13 @@ function overtaken({ root, theirs: found, base, now, moves, staged, listing, sur
     "Then make the same desk_save call again."].join(" ") })
   const occupied = [...new Set(mergeable.map((file) => since?.occupied.get(file)).filter((name) => name !== undefined))]
   // Giving up what replaced a folder brings back everything that was in it.
-  const beside = occupied.flatMap((name) => {
-    const own = onlyStaged(root, name, spawnGit)?.map((entry) => entry.path)
-    return own === undefined ? [] : String(git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", name).stdout).split("\0").filter((file) => file !== "" && !own.includes(file))
-  })
+  const stagedThere = occupied.map((name) => [name, onlyStaged(root, name, spawnGit)?.filter((entry) => !theirs.includes(entry.path)) ?? null])
+  const [beside, besideStaged] = [[], []]
+  for (const [name, entries] of stagedThere) {
+    for (const file of String(git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", name).stdout).split("\0").filter((file) => file !== "" && !theirs.includes(file))) {
+      (entries?.every((entry) => entry.path !== file) ? beside : besideStaged).push(file)
+    }
+  }
   const both = [...new Set([...mergeable, ...beside, ...moves.filter((change) => change.paths.some((file) => mergeable.includes(file))).flatMap((change) => change.paths)])]
   const inHead = new Set(String(git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...both).stdout).split("\0"))
   const known = new Set([
@@ -364,9 +370,10 @@ function overtaken({ root, theirs: found, base, now, moves, staged, listing, sur
   ])
   const [restored, extra] = [both.filter((file) => known.has(file)), both.filter((file) => !known.has(file) && !outOfGit.includes(file) && onDisk(file))]
   const removed = restored.filter((file) => !inHead.has(file) && onDisk(file))
-  if (occupied.length > 0) steps.push({ step: `Or, to keep the other version instead, first move everything of yours at ${occupied.join(", ")} to another name outside it, because the next command deletes what is there.` })
+  if (occupied.length > 0) steps.push({ step: `Or, to keep the other version instead, first move everything of yours at ${occupied.join(", ")} to another name outside it, because the next command deletes what is there.` }, ...stagedThere.flatMap(([name, entries]) => stagedSteps(root, name, entries)))
   if (mergeable.length > 0) steps.push({ step: `${occupied.length > 0 ? "Then, still only to keep the other version" : "Or, to keep the other version instead"}, ${restored.length > 0 ? `run this. It discards your changes to these files${removed.length > 0 ? ` and deletes ${removed.join(", ")} from disk, which the other version doesn't have` : ""}` : "discard yours"}${extra.length > 0 ? `; then delete ${extra.join(", ")}, which the other version doesn't have` : ""}.`,
     ...(restored.length > 0 ? { argv: ["git", "-C", root, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...restored.map(literalPath)] } : {}) })
+  if (besideStaged.length > 0) steps.push({ step: `If you kept the other version, run this too. It brings ${besideStaged.join(", ")} back on disk and leaves what is staged alone. Otherwise the next save deletes ${besideStaged.length === 1 ? "it" : "them"}.`, argv: ["git", "-C", root, "restore", "--source=HEAD", "--worktree", "--", ...besideStaged.map(literalPath)] })
   // A commit that landed while these steps were being worked out can have replaced more of the caller's text.
   const later = rereads > 0 ? headOf(root, spawnGit) : now
   if (later !== null && later !== now) return overtaken({ root, theirs: found, base, now: later, moves, staged, listing, sure, had, removing, untracking, kept, supplied, spawnGit, rereads: rereads - 1 })

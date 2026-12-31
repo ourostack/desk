@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { removeTreeSync } from "../_remove_tree.js"
 import { FAILED, THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, realSpawn, runStep, save, stepSaying, withSpawn, write } from "./_other_commits.js"
 
 const DESK = { "notes/a.md": "base\n", "notes/b.md": "base\n", "notes/c.md": "base\n" }
@@ -208,7 +209,7 @@ for (const [name, mark] of Object.entries({ "deleted here but not saved": [], "d
 // What is on disk where a file another commit changed belongs. A restore of that file would delete it without a word.
 const MINE = "only here\n"
 const inPlaceOf = (root, file, files) => {
-  rmSync(path.join(root, file), { recursive: true, force: true })
+  removeTreeSync(path.join(root, file))
   for (const name of Object.keys(files)) mkdirSync(path.dirname(path.join(root, name)), { recursive: true })
   write(root, files)
 }
@@ -340,7 +341,7 @@ for (const refused of [false, true]) {
 
 for (const refused of [false, true]) {
   test(`when Git can't list what is staged there, the steps of a ${refused ? "refused" : "finished"} save leave it alone`, async () => {
-    const root = await deskHolding({ ...DESK, "notes/sub/c.md": "base\n", "notes/sub/d.md": "base\n" })
+    const root = await deskHolding({ ...DESK, "notes/sub/c.md": "base\n", "notes/sub/d.md": "base\n", "notes/sub/e.md": "base\n" })
     write(root, { "notes/a.md": "base\nour line\n", "notes/sub/d.md": "only staged\n" })
     git(root, ["add", "notes/sub/d.md"])
     inPlaceOf(root, "notes/sub", { "notes/sub": MINE })
@@ -352,6 +353,7 @@ for (const refused of [false, true]) {
     for (const step of refused ? answer.commit.route_around.steps : answer.out_of_date.steps) runStep(root, step)
     assert.equal(await onDisk(root, "notes/sub/c.md"), THEIRS)
     assert.equal(git(root, ["show", ":notes/sub/d.md"]), "only staged")
+    assert.deepEqual([await onDisk(root, "notes/sub/d.md"), await onDisk(root, "notes/sub/e.md")], ["base\n", "base\n"], JSON.stringify(answer))
   })
 }
 
@@ -385,7 +387,10 @@ test("giving up a file that replaced a folder keeps a version of another file th
   const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/sub/c.md"] }))
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
   renameSync(path.join(root, "notes/sub"), path.join(root, "moved"))
-  for (const step of answer.commit.route_around.steps) runStep(root, step)
+  const printed = answer.commit.route_around.steps.map((step) => runStep(root, step))
+  assert.ok(printed.some((text) => text?.trim() === "only staged"), JSON.stringify(answer))
   assert.equal(await onDisk(root, "notes/sub/c.md"), THEIRS)
   assert.equal(git(root, ["show", ":notes/sub/d.md"]), "only staged")
+  await save(root, { paths: ["notes"] })
+  assert.equal(git(root, ["show", "HEAD:notes/sub/d.md"]), "base")
 })
