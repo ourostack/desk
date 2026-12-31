@@ -36,8 +36,9 @@ for (let i = 0; i < args.length; i += 1) {
   else words.push(name);
 }
 
-function finish(outcome, text, code = 0) {
+function finish(outcome, text, code = 0, beforeAnswer = () => {}) {
   fs.appendFileSync(log, `${JSON.stringify({ command: "gh", args, outcome: `${outcome}-by-${account}` })}\n`);
+  beforeAnswer();
   (code === 0 ? process.stdout : process.stderr).write(`${text}\n`);
   process.exitCode = code;
 }
@@ -58,6 +59,18 @@ function firstToAsk() {
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
 }
 const mayRead = () => accounts.includes(account) && (world.firstToAskIsRefused ? account !== firstToAsk() : world.readers.includes(account));
+
+// In a world with holdSeconds, the first answer takes that long, so requests sent together all arrive before it. One that arrives after
+// the same account got its answer is recorded as "again".
+const answered = path.join(path.dirname(log), `gh-stand-in-answered-${account}`);
+function refuse(outcome, text) {
+  const again = world.holdSeconds && fs.existsSync(answered);
+  finish(again ? `${outcome}-again` : outcome, text, 1, () => {
+    if (!world.holdSeconds || again) return;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, world.holdSeconds * 1000);
+    fs.writeFileSync(answered, "");
+  });
+}
 const limited = () => Date.now() / 1000 < limitEnds();
 const limitText = () => `gh: API rate limit exceeded for ${account} (HTTP 403)`;
 
@@ -66,7 +79,7 @@ function readLog(kind) {
   const flagged = Boolean(options["allow-escape-sequences"] || options.reveal);
   const outcome = (name) => (flagged ? `flag-${name}` : name);
   if (limited()) return finish(outcome(`${kind}-message`), limitText(), 1);
-  if (!mayRead()) return finish(outcome(`${kind}-message`), world.refusal ?? `gh: Access to this job log is denied for ${account} (HTTP 403)`, 1);
+  if (!mayRead()) return refuse(outcome(`${kind}-message`), world.refusal ?? `gh: Access to this job log is denied for ${account} (HTTP 403)`);
   if (kind === "raw" && world.notice && !options[flag]) return finish(outcome("raw-message"), world.notice, 1);
   return finish(outcome("log-shown"), world.log);
 }
