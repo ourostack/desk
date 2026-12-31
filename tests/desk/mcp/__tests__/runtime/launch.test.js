@@ -985,6 +985,20 @@ test("publication fencing, target push rejection, concurrent desk card modificat
   assert.equal(cardUnsure.ok, false)
   assert.equal(cardUnsure.holdReason, "desk_publish_failed:desk_push_unconfirmed")
 
+  // The same silence as a rejection is recorded: the target could not be read, which is no sign that the worker changed it.
+  silent = false
+  const rejectionUnsure = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ host: "copilot", workerBehavior: "wrong_output" }) }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && String(args[1] ?? "").endsWith("desk-authority")) silent = true
+      return cmd === "git" && silent && ["push", "ls-remote", "fetch"].some((verb) => args.includes(verb)) ? { status: null } : spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(rejectionUnsure.target.unchanged, null)
+  assert.match(rejectionUnsure.status[0], /target repo could not be read, desk\.git blocked update not published \(desk_push_unconfirmed/u)
+
   // 3. Desk push fails after retries (conflict).
   let deskPushFails = 0
   const deskPushFail = await runLaunch({
