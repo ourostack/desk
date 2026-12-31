@@ -800,20 +800,21 @@ test("a lost Key Vault answer keeps the credential used by the saved secret on t
   const context = setup(t, { cloud });
   let lost = false;
   const runner = async (cmd, args, options) => {
-    if (!lost && args.includes("entra-client-secret-test") && args[2] === "set") {
-      cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted").passwordCredentials.unshift({ keyId: "older", secretText: "older-secret" });
-    }
     const answer = await context.fake.runner(cmd, args, options);
+    if (args.slice(0, 3).join(" ") === "ad app create" && args.includes("ouro-desk-hosted")) {
+      cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted").passwordCredentials.push({ keyId: "older", secretText: "older-secret" });
+    }
     if (!lost && args.includes("entra-client-secret-test") && args[2] === "set") {
       lost = true;
       throw Object.assign(new Error("Connection aborted"), { stderr: "Connection aborted" });
     }
     return answer;
   };
-  await assert.rejects(context.go({}, { runner }), /credential is kept/);
+  const error = await context.go({}, { runner }).catch((failure) => failure);
   const app = cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
   await context.go();
   assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === cloud.vault.secrets["entra-client-secret-test"].value));
+  assert.match(error.message, /credential is kept/);
 });
 
 test("a vault error mentioning a refusal and a lost connection keeps the credential", async (t) => {
