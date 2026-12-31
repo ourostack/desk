@@ -45,8 +45,9 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
   if (platform === "win32") return { processes: [], cwdReadable: false, unreadable: [] }
   const procPids = async () => (await readDir("/proc").catch(() => [])).filter((name) => /^\d+$/u.test(name)).map(Number)
   const before = platform === "linux" ? await procPids() : []
-  const ps = await run("ps", ["-axo", "pid=,ppid=,uid=,rss=,command="], { raw: true })
-  if (!ps.ok) throw new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem: `no lane was judged: ps refused to list this host's processes and said ${ps.stderr || "nothing"}`, fix: "Run ps -axo pid=,ppid=,uid=,rss=,command= yourself to see why it fails, then run lanes plan again." })
+  // -ww: without it, an exported COLUMNS shortens every row on Linux.
+  const ps = await run("ps", ["-axwwo", "pid=,ppid=,uid=,rss=,command="], { raw: true })
+  if (!ps.ok) throw new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem: `no lane was judged: ps refused to list this host's processes and said ${ps.stderr || "nothing"}`, fix: "Run ps -axwwo pid=,ppid=,uid=,rss=,command= yourself to see why it fails, then run lanes plan again." })
   const incomplete = (problem) => new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem, fix: "Run lanes plan again when this host's process list can be read." })
   const table = String(ps.stdout)
   if (!table.trim()) throw incomplete("no lane was judged: ps returned an empty process list")

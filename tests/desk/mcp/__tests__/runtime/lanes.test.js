@@ -3,7 +3,10 @@
 // bug is one fixture; the desk's cards are read from a real Git repository and its upstream.
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { readdir, readlink } from "node:fs/promises"
 import * as os from "node:os"
 import * as path from "node:path"
 import { removeTreeSync } from "../_remove_tree.js"
@@ -544,6 +547,36 @@ test("Linux refuses when either look at /proc fails", async () => {
   }
 })
 
+test("a worker whose command is blank holds its lane, also as the last row", async () => {
+  for (const blank of ["   ", ""]) {
+    const table = `1 0 501 1 init\n10 1 501 1 claude\n51 1 501 1${blank}\n`
+    const list = () => listLaneProcesses({
+      platform: "linux", uid: 501, self: 99,
+      run: async (file, args, { raw = false } = {}) => ({ ok: true, stdout: raw ? Buffer.from(table) : table.trim(), stderr: "" }),
+      readDir: async (dir) => dir === "/proc" ? ["1", "10", "51"] : [],
+      readLink: async (file) => file === "/proc/10/cwd" || file === "/proc/51/cwd" ? WT : "/",
+    })
+    const { end, hold } = await planLanes({ ...(await steadyProcesses(list, async () => {})), ...fakes(), cards: [DONE] })
+    assert.equal(end.length, 0)
+    assert.match(hold[0].why, /another process works in it or has a file open there \(pid 51 /u)
+  }
+})
+
+test("the real process list keeps a long command whole however narrow COLUMNS says the terminal is", async () => {
+  if (process.platform === "win32") return
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "x".repeat(300)], { stdio: "ignore" })
+  try {
+    await once(child, "spawn")
+    const { processes } = await listLaneProcesses({
+      platform: process.platform, uid: process.getuid(), readLink: readlink, readDir: readdir,
+      run: (file, args, options) => runCommand(file, args, { ...options, env: { ...process.env, COLUMNS: "40" } }),
+    })
+    assert.match(processes.find(({ pid }) => pid === child.pid).command, /x{300}$/u)
+  } finally {
+    child.kill()
+  }
+})
+
 test("lanes plan refuses a process list that stops partway through a row, which could pass for an agent", async () => {
   for (const platform of ["linux", "darwin"]) {
     await assert.rejects(listLaneProcesses({
@@ -591,14 +624,13 @@ test("a Linux process that exits while its folders are read holds nothing, unles
   }
 })
 
-test("a worker in both Linux reads holds its lane when its title changes, it holds a line separator, its command is blank, or the first list missed it", async () => {
+test("a worker in both Linux reads holds its lane when its title changes, it holds a line separator, or the first list missed it", async () => {
   const base = "1 0 501 1 init\n10 1 501 1 claude"
   const row = (command) => `${base}\n51 1 501 1 ${command}`
   const all = ["1", "10", "51"]
   for (const [first, second, firstLook = all] of [
     [row("node server.js"), row("vite")],
     [row("node -e a\u2028b"), row("node -e a\u2028b")],
-    [row("   "), row("   ")],
     [base, row("node server.js"), ["1", "10"]],
   ]) {
     const tables = [first, second]
