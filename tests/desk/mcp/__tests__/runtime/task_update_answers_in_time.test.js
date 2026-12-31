@@ -2,11 +2,12 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
 import lateAnswer from "../../../../../plugins/desk/mcp/src/runtime/late-answer.cjs"
+import { folderHandle } from "../../../../../plugins/desk/mcp/src/desk/handles.js"
 import { mkTempRoot } from "../_temp_roots.js"
 
 const BUDGET_MS = 1500
@@ -69,11 +70,11 @@ async function seeded(t) {
   return { desk, session }
 }
 
+const REAL = { ...server.TOOL_IMPLS }
 // Replaces one tool for a test, so a step inside it can be held.
 function replaceTool(t, name, impl) {
-  const original = server.TOOL_IMPLS[name]
-  server.TOOL_IMPLS[name] = impl(original)
-  t.after(() => { server.TOOL_IMPLS[name] = original })
+  server.TOOL_IMPLS[name] = impl(server.TOOL_IMPLS[name])
+  t.after(() => { server.TOOL_IMPLS[name] = REAL[name] })
 }
 
 // A finished task brought back with `return_reason` waits for the factory sync after the card is written.
@@ -97,6 +98,14 @@ function holdTheAnswer(t) {
 }
 
 const records = (desk) => readdirSync(path.join(desk.state, "late-saves")).sort()
+const saves = (desk) => records(desk).filter((name) => name.startsWith("save-"))
+// Leaves the one save as a server that died would have.
+function killed(desk, change = {}) {
+  const [name] = saves(desk)
+  const file = path.join(desk.state, "late-saves", name)
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), pid: 2 ** 30, owner: "gone", ...change }))
+}
+const until = async (ready) => { while (!ready()) await new Promise((resolve) => setTimeout(resolve, 10)) }
 const RETURN = { status: "processing", return_reason: "the fix did not hold", note: "came back today", log: "Ruling: reopen it.", body_append: "Appended once." }
 
 test("a startup check that never ends: task_update answers that nothing was written", async (t) => {
@@ -125,7 +134,6 @@ test("an earlier write that does not end holds task_update; it answers, and neve
   // Anything still queued runs before this call.
   const again = await call(session, "task_update", { log: "queued entry" })
   assert.equal(again.status, "logged", JSON.stringify(again))
-  assert.equal(again.already_saved, undefined)
   assert.equal(entries(desk, "queued entry"), 1)
   assert.equal(card(desk), before)
 })
@@ -153,7 +161,7 @@ test("resending a call after its move landed leaves the log entry and the move a
   held.open()
   const again = await call(session, "task_update", move)
   assert.equal(again.status, "already_saved", JSON.stringify(again))
-  assert.deepEqual(again.already_saved, ["log", "move"])
+  assert.equal(again.to, `${TRACK}/renamed`)
   assert.equal(again.path, `${TRACK}/renamed/task.md`)
   assert.equal(readFileSync(path.join(desk.root, TRACK, "renamed", "log.md"), "utf8").split("move then hold").length - 1, 1)
 })
@@ -168,27 +176,29 @@ test("a slow step after the card: the answer says what was saved, and sending it
   assert.match(answer.waiting_on, /factory sync/u)
   held.open()
   const again = await call(session, "task_update", RETURN)
-  assert.deepEqual(again.already_saved, ["log", "note", "body_append"], JSON.stringify(again))
+  assert.equal(again.status, "already_saved", JSON.stringify(again))
+  assert.match(again.already_saved_note, /already saved this same call/u)
   assert.equal(entries(desk, "Ruling: reopen it."), 1)
   assert.equal(bullets(desk, "came back today"), 1)
   assert.equal(bullets(desk, "Appended once."), 1)
 })
 
-test("the same call sent through another server while the first still runs adds nothing twice, and a second copy sent on purpose is kept", async (t) => {
+test("the same call sent through another server waits for the first and returns its answer, and a second copy sent on purpose is kept", async (t) => {
   const { desk, session } = await seeded(t)
   const held = await holdAfterTheCard(t, session)
   assert.equal((await call(session, "task_update", RETURN)).status, "saving")
   const next = makeSession(t, desk)
-  const again = await call(next, "task_update", { log: RETURN.log, note: RETURN.note })
-  assert.equal(again.status, "already_saved", JSON.stringify(again))
-  assert.deepEqual(again.already_saved, ["log", "note"])
-  assert.match(again.already_saved_problem, /still finishing/u)
-  assert.equal(entries(desk, "Ruling: reopen it."), 1)
-  assert.equal(bullets(desk, "came back today"), 1)
+  const waiting = await call(next, "task_update", RETURN)
+  assert.equal(waiting.status, "not_saved", JSON.stringify(waiting))
+  assert.match(waiting.waiting_on, /the same call sent earlier to finish/u)
   held.open()
-  const third = await call(next, "task_update", { log: RETURN.log })
-  assert.equal(third.already_saved, undefined, JSON.stringify(third))
-  assert.equal(entries(desk, "Ruling: reopen it."), 2)
+  const again = await call(next, "task_update", RETURN)
+  assert.equal(again.status, "already_saved", JSON.stringify(again))
+  assert.equal(entries(desk, RETURN.log), 1)
+  assert.equal(bullets(desk, RETURN.note), 1)
+  const third = await call(next, "task_update", RETURN)
+  assert.equal(third.status, "updated", JSON.stringify(third))
+  assert.equal(entries(desk, RETURN.log), 2)
 })
 
 test("sent through another server before the first call has written its text, the call waits instead of writing beside it", async (t) => {
@@ -196,57 +206,124 @@ test("sent through another server before the first call has written its text, th
   const held = gate()
   // The first call has begun, and stops just before its first write.
   replaceTool(t, "task_update", (original) => async (args) => {
-    if (args.input.log !== "one entry" || held.used) return original(args)
+    if (held.used) return original(args)
     held.used = true
-    const { saveReceipt } = args
-    const place = { deskRoot: args.deskRoot, person: args.person, input: args.input, from: `${TRACK}/${SLUG}`, to: `${TRACK}/${SLUG}`, find: async () => path.join(taskDir(desk), "task.md"), oneLine: (text) => text }
-    await saveReceipt.alreadySaved(place)
-    saveReceipt.begin("log")
+    args.saveReceipt.begin({ part: "log", file: path.join(taskDir(desk), "log.md"), id: "never written" })
     await held.promise
-    const result = await original({ ...args, saveReceipt: undefined })
-    saveReceipt.ended()
-    return result
+    args.saveReceipt.ended({ problem: "stopped before writing" })
+    throw new Error("stopped before writing")
   })
   assert.equal((await call(session, "task_update", { log: "one entry" })).status, "saving")
   const next = makeSession(t, desk)
   const waiting = await call(next, "task_update", { log: "one entry" })
   assert.equal(waiting.status, "not_saved", JSON.stringify(waiting))
-  assert.match(waiting.waiting_on, /earlier task_update with the same text/u)
+  assert.match(waiting.waiting_on, /the same call sent earlier to finish/u)
   held.open()
   const again = await call(next, "task_update", { log: "one entry" })
-  assert.deepEqual(again.already_saved, ["log"], JSON.stringify(again))
+  assert.equal(again.status, "logged", JSON.stringify(again))
   assert.equal(entries(desk, "one entry"), 1)
 })
 
-test("only the same text for the same task is left out", async (t) => {
+test("however many resends are answered late, a log, a note and an appended text are each saved once", async (t) => {
+  const { desk, session } = await seeded(t)
+  const words = { log: "Ruling: once.", note: "noted once", body_append: "Appended once." }
+  const late = holdTheAnswer(t)
+  assert.equal((await call(session, "task_update", words)).status, "saving")
+  late.open()
+  // Twice the resend times out behind another write, before its own first one, and that answer is read.
+  for (let resend = 0; resend < 2; resend += 1) {
+    const behind = gate()
+    replaceTool(t, "note", () => () => behind.promise.then(() => ({ status: "ok" })))
+    const earlier = session.callTool({ name: "note", input: {} })
+    assert.equal((await call(session, "task_update", words)).status, "not_saved")
+    behind.open()
+    await earlier
+  }
+  const again = await call(session, "task_update", words)
+  assert.equal(again.status, "already_saved", JSON.stringify(again))
+  assert.equal(entries(desk, words.log), 1)
+  assert.equal(bullets(desk, words.note), 1)
+  assert.equal(bullets(desk, words.body_append), 1)
+})
+
+test("a call that replaces the section its own text lands in keeps that text when it is sent again", async (t) => {
+  for (const input of [
+    { replace_section: { heading: "Progress log", markdown: "Rewritten." }, note: "KEEPME" },
+    { replace_section: { heading: "Findings", markdown: "Rewritten." }, body_append: "KEEPME" },
+  ]) {
+    const { desk, session } = await seeded(t)
+    await call(session, "task_update", { note: "an old note", body_append: "## Findings\n\nOld text." })
+    const late = holdTheAnswer(t)
+    const first = await call(session, "task_update", input)
+    assert.equal(first.status, "saving", JSON.stringify(first))
+    late.open()
+    assert.equal((await call(session, "task_update", input)).status, "already_saved")
+    assert.equal(bullets(desk, "KEEPME"), 1, card(desk))
+    assert.equal(bullets(desk, "Rewritten."), 1, card(desk))
+  }
+})
+
+test("sending a finished move, rename, merge or unarchive again says it is done and where the card is", async (t) => {
+  const cases = [
+    ["a rename", { to_slug: "renamed" }, `${TRACK}/renamed`],
+    ["a move", { to_track: "other" }, `other/${SLUG}`],
+    ["a merge", { into_task: "keeper" }, /^work\/keeper\/_iterations\/.*-slow$/u],
+    ["an unarchive", { unarchive: true }, `${TRACK}/${SLUG}`],
+  ]
+  for (const byHandle of [false, true]) {
+    for (const [name, fields, to] of cases) {
+      const { desk, session } = await seeded(t)
+      await session.callTool({ name: "track_create", input: { slug: "other", title: "Other", scope: "other work" } })
+      await session.callTool({ name: "task_create", input: { track: TRACK, slug: "keeper", title: "Keeper", repos: [] } })
+      let dir = taskDir(desk)
+      if (fields.unarchive) {
+        dir = path.join(desk.root, TRACK, "_archive", SLUG)
+        mkdirSync(path.dirname(dir), { recursive: true })
+        renameSync(taskDir(desk), dir)
+      }
+      const input = { ...(byHandle ? { handle: folderHandle("task", desk.root, dir) } : { track: TRACK, slug: SLUG }), ...fields }
+      const send = async () => {
+        const keepAlive = setInterval(() => {}, BUDGET_MS)
+        try { return payload(await session.callTool({ name: "task_update", input })) } finally { clearInterval(keepAlive) }
+      }
+      const late = holdTheAnswer(t)
+      const first = await send()
+      assert.equal(first.status, "saving", `${name}: ${JSON.stringify(first)}`)
+      assert.deepEqual(first.saved, { move: true })
+      late.open()
+      const again = await send()
+      assert.equal(again.status, "already_saved", `${name}: ${JSON.stringify(again)}`)
+      if (typeof to === "string") assert.equal(again.to, to)
+      else assert.match(again.to, to)
+      assert.equal(path.posix.dirname(again.path), again.to)
+    }
+  }
+})
+
+test("sending an update again after its card was archived says where the card is now", async (t) => {
+  const { desk, session } = await seeded(t)
+  const late = holdTheAnswer(t)
+  assert.equal((await call(session, "task_update", { status: "cancelled", note: "set aside for good" })).status, "saving")
+  late.open()
+  const archived = await call(session, "task_archive", {})
+  assert.equal(archived.isError, false, JSON.stringify(archived))
+  const again = await call(session, "task_update", { status: "cancelled", note: "set aside for good" })
+  assert.deepEqual([again.status, again.path], ["already_saved", `${TRACK}/_archive/${SLUG}/task.md`], JSON.stringify(again))
+  assert.equal(readFileSync(path.join(desk.root, again.path), "utf8").split("set aside for good").length - 1, 1)
+})
+
+test("only the same call is the same save", async (t) => {
   const { desk, session } = await seeded(t)
   await session.callTool({ name: "task_create", input: { track: TRACK, slug: "other", title: "Other", repos: [] } })
   const held = holdTheAnswer(t)
   assert.equal((await call(session, "task_update", { log: "shared words", body_append: "Ship it." })).status, "saving")
   held.open()
-  const elsewhere = await call(session, "task_update", { slug: "other", log: "shared words" })
-  assert.equal(elsewhere.already_saved, undefined, JSON.stringify(elsewhere))
-  const longer = await call(session, "task_update", { log: "shared words, and more" })
-  assert.equal(longer.already_saved, undefined, JSON.stringify(longer))
-  const again = await call(session, "task_update", { log: "shared words", body_append: "Ship it.", note: "new words" })
-  assert.equal(again.status, "updated", JSON.stringify(again))
-  assert.deepEqual(again.already_saved, ["log", "body_append"])
-  assert.equal(bullets(desk, "new words"), 1)
+  assert.equal((await call(session, "task_update", { slug: "other", log: "shared words" })).status, "logged")
+  assert.equal((await call(session, "task_update", { log: "shared words, and more" })).status, "logged")
+  // A new revision guard does not make it another call, since the caller may have read the card in between.
+  const again = await call(session, "task_update", { body_append: "Ship it.", log: "shared words", expected_hash: "0".repeat(64) })
+  assert.equal(again.status, "already_saved", JSON.stringify(again))
   assert.equal(bullets(desk, "Ship it."), 1)
-})
-
-test("a call that began but never wrote its text is not counted as saved", async (t) => {
-  const { desk, session } = await seeded(t)
-  const text = "part of a longer line"
-  await call(session, "task_update", { body_append: `This is ${text} already.` })
-  const dir = path.join(desk.state, "late-saves")
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(path.join(dir, "gone.json"), JSON.stringify({
-    v: 1, at: Date.now(), pid: 2 ** 30, ended: false, deskRoot: desk.root, person: "null", places: [`${TRACK}/${SLUG}`], fields: [{ field: "body_append", text, owner: null, copies: 0 }],
-  }))
-  const answer = await call(session, "task_update", { body_append: text })
-  assert.equal(answer.already_saved, undefined, JSON.stringify(answer))
-  assert.equal(card(desk).split("\n").filter((line) => line === text).length, 1)
 })
 
 test("after an answer in time, the same log sent twice is two entries and no record is left", async (t) => {
@@ -254,7 +331,6 @@ test("after an answer in time, the same log sent twice is two entries and no rec
   for (let sent = 0; sent < 2; sent += 1) {
     const answer = await call(session, "task_update", { log: "same words", note: "same note" })
     assert.equal(answer.status, "updated", JSON.stringify(answer))
-    assert.equal(answer.already_saved, undefined)
   }
   assert.equal(entries(desk, "same words"), 2)
   assert.deepEqual(records(desk), [])
@@ -265,12 +341,12 @@ test("a call cancelled after it began counts as unread, so sending it again adds
   const held = holdTheAnswer(t)
   const cancel = new AbortController()
   const first = call(session, "task_update", { log: "cancelled words" }, { signal: cancel.signal }).catch(() => {})
-  while (!readdirSync(taskDir(desk)).includes("log.md")) await new Promise((resolve) => setTimeout(resolve, 10))
+  await until(() => readdirSync(taskDir(desk)).includes("log.md"))
   cancel.abort()
   held.open()
   await first
   const again = await call(session, "task_update", { log: "cancelled words" })
-  assert.deepEqual(again.already_saved, ["log"], JSON.stringify(again))
+  assert.equal(again.status, "already_saved", JSON.stringify(again))
   assert.equal(entries(desk, "cancelled words"), 1)
 })
 
@@ -287,17 +363,17 @@ test("behind the idle proxy: a call the proxy has stopped never writes, and only
   session.updateAnswered("call-1", false)
 
   assert.equal((await call(session, "task_update", { log: "proxied words" }, { callId: 2 })).status, "logged")
-  assert.ok(records(desk).includes("call-2.json"), "kept until the proxy says the answer was passed on")
+  assert.equal(saves(desk).length, 1, "kept until the proxy says the answer was passed on")
   assert.deepEqual(told.filter(([key]) => key === "call-2").at(-1)[2], { log: true })
   session.updateAnswered("call-2", false)
   const again = await call(session, "task_update", { log: "proxied words" }, { callId: 3 })
-  assert.deepEqual(again.already_saved, ["log"], JSON.stringify(again))
+  assert.equal(again.status, "already_saved", JSON.stringify(again))
   session.updateAnswered("call-3", true)
   assert.equal((await call(session, "task_update", { log: "proxied words" }, { callId: 4 })).status, "logged")
   session.updateAnswered("call-4", true)
   session.updateAnswered("unknown", true)
   assert.equal(entries(desk, "proxied words"), 2)
-  assert.equal(records(desk).includes("call-4.json"), false)
+  assert.deepEqual(saves(desk), [])
 })
 
 test("a release that does not say when it begins to write is never reported as not saved", async (t) => {
@@ -309,4 +385,66 @@ test("a release that does not say when it begins to write is never reported as n
   assert.equal(answer.status, "saving", JSON.stringify(answer))
   assert.equal(answer.saved, undefined)
   assert.match(answer.summary, /can't tell yet what was written/u)
+})
+
+// A release that appends the log and says nothing about it.
+function olderRelease(desk, { hold, fail } = {}) {
+  const runtime = { SAVE_RECEIPT: undefined, runs: 0 }
+  runtime.callTool = async ({ name, input }) => {
+    if (name !== "task_update") return server.callTool({ deskRoot: desk.root, name, input })
+    runtime.runs += 1
+    writeFileSync(path.join(taskDir(desk), "log.md"), `${input.log}\n`, { flag: "a" })
+    await hold?.promise
+    if (fail) throw new Error("the older release failed")
+    return { content: [{ type: "text", text: JSON.stringify({ status: "logged", path: `${TRACK}/${SLUG}/log.md` }) }] }
+  }
+  return runtime
+}
+
+test("an older release that writes and then hangs is not run again for the same call", async (t) => {
+  const { desk } = await seeded(t)
+  const hold = gate()
+  const runtime = olderRelease(desk, { hold })
+  const session = makeSession(t, desk, { runtime })
+  assert.equal((await call(session, "task_update", { log: "old words" })).status, "saving")
+  const waiting = await call(session, "task_update", { log: "old words" })
+  assert.equal(waiting.status, "not_saved", JSON.stringify(waiting))
+  hold.open()
+  const result = await session.callTool({ name: "task_update", input: { track: TRACK, slug: SLUG, log: "old words" } })
+  assert.equal(payload(result).status, "logged")
+  assert.match(result.content.at(-1).text, /same call sent earlier\. Desk did not run it twice/u)
+  assert.equal(runtime.runs, 1)
+  assert.equal(entries(desk, "old words"), 1)
+})
+
+test("when the server of an older release is gone, the answer says Desk can't tell, whichever release is asked", async (t) => {
+  for (const next of ["older", "this"]) {
+    const { desk } = await seeded(t)
+    const session = makeSession(t, desk, { runtime: olderRelease(desk, { hold: gate() }) })
+    session.dispose = async () => {}
+    assert.equal((await call(session, "task_update", { log: "old words" })).status, "saving")
+    killed(desk)
+    const again = await call(makeSession(t, desk, next === "older" ? { runtime: olderRelease(desk) } : {}), "task_update", { log: "old words" })
+    assert.equal(again.status, "unknown", JSON.stringify(again))
+    assert.equal(again.isError, true)
+    assert.match(again.summary, /send only what is missing/u)
+    assert.equal(entries(desk, "old words"), 1)
+  }
+})
+
+test("an older release that fails is not run again, and one asked about this release's finished save returns it", async (t) => {
+  const { desk, session } = await seeded(t)
+  const failing = makeSession(t, desk, { runtime: olderRelease(desk, { fail: true }) })
+  await call(failing, "task_update", { log: "failed words" }).catch(() => {})
+  assert.equal((await call(failing, "task_update", { log: "failed words" })).status, "unknown")
+  assert.equal(entries(desk, "failed words"), 1)
+
+  const late = holdTheAnswer(t)
+  assert.equal((await call(session, "task_update", { log: "new words" })).status, "saving")
+  late.open()
+  await until(() => saves(desk).some((name) => JSON.parse(readFileSync(path.join(desk.state, "late-saves", name), "utf8")).complete))
+  const older = olderRelease(desk)
+  assert.equal((await call(makeSession(t, desk, { runtime: older }), "task_update", { log: "new words" })).status, "already_saved")
+  assert.equal(older.runs, 0)
+  assert.equal(entries(desk, "new words"), 1)
 })

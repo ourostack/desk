@@ -437,13 +437,13 @@ export async function main({
   return { frontDoor, session, admission: session.admission, closed }
 }
 
-// Tells the proxy where each task_update records that it has begun writing. Null when nothing can be recorded there: the proxy then never says that nothing was written.
+// Tells the proxy where each task_update records that it has begun writing. Null when nothing can be recorded there: this server then keeps its records in memory, and the proxy never says that nothing was written.
 function shareLateSaves(dir, { token, tellProxy, log }) {
   try {
     mkdirSync(dir, { recursive: true })
     accessSync(dir, constants.W_OK)
   } catch (error) {
-    log(`could not use ${dir}, so a task_update is answered only by this server: ${error.message}`)
+    log(`could not use ${dir}, so what a late task_update saved is remembered only while this server runs: ${error.message}`)
     return null
   }
   tellProxy({ op: "updates", dir })

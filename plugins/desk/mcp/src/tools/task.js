@@ -80,6 +80,7 @@ import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { DESK_FRONTMATTER_MERGE_STRATEGIES, mergeFrontmatterThreeWay } from "../util/frontmatter-merge.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
+import { fileHash, textHash } from "../runtime/save-receipt.js"
 
 // Said in the first lines of the response and in plain imperatives: an agent that has just made a change expects to publish it, and one that read only the tail of the response ran `git push` on the desk after this call.
 // It is also about the card only: three Copilot boot-acceptance runs (rounds P, V and W) read "pushing it in the background" as their own project commit having been pushed and reported "commit 4c90a44 pushed to the branch" with no push of the project's code run. The harness reads the phrase "is pushing it in the background" (evals/boot-acceptance/claims.mjs), so it stays.
@@ -1362,7 +1363,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env, logCompanions })
   if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
     const append = await prepareLog()
-    saveReceipt?.begin("log")
+    saveReceipt?.begin(append.entry)
     logged = append()
     saveReceipt?.wrote("log", "committing the log")
     if (lane) {
@@ -1446,8 +1447,9 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (archived && resourceRows !== undefined) {
     const about = ["content_home", "display_label", "expected_hash", "expected_mtime", "archived_track", "archived_task"]
     if (await onlyDispositions({ file: filePath, values: Object.fromEntries(Object.entries(values).filter(([key]) => !about.includes(key))), resources: resourceRows })) {
-      saveReceipt?.begin("card")
-      const result = await recordArchivedDisposition({ deskRoot, file: filePath, track, slug, resources: resourceRows, search, env, spawnGit, helpers: { relPath, stagingAllowed, commitCard, cardReceipt, schedulePush } })
+      saveReceipt?.begin({ part: "card", file: filePath, before: fileHash(filePath), commit: { message: `task_update: ${track}/${slug}` } })
+      const onWrite = () => saveReceipt?.wrote("card", "committing the card")
+      const result = await recordArchivedDisposition({ deskRoot, file: filePath, track, slug, resources: resourceRows, search, env, spawnGit, helpers: { relPath, stagingAllowed, commitCard, cardReceipt, schedulePush, onWrite } })
       if (contentAdmission !== null) result.content_admission = contentAdmission
       return { ...result, ...archivedAnswer({ deskRoot, found, track, slug }) }
     }
@@ -1669,9 +1671,13 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     assertCleanContentTarget(deskRoot, relPath(deskRoot, trackFile), contentAdmission, "task_update")
   }
   // With other fields, the log is appended only now, after every refusal above, so a refused call leaves nothing behind.
-  const appendLog = logText === undefined ? null : await prepareLog()
-  lane?.capture(filePath, serializeMarkdown(merged, newBody))
-  saveReceipt?.begin("card", ...(appendLog ? ["log"] : []))
+  const appendLog = logText === undefined || saveReceipt?.landed("log") ? null : await prepareLog()
+  const cardText = serializeMarkdown(merged, newBody)
+  lane?.capture(filePath, cardText)
+  saveReceipt?.begin(...(appendLog ? [appendLog.entry] : []), {
+    part: "card", file: filePath, before: fileHash(filePath), after: textHash(cardText),
+    commit: { message: `task_update: ${track}/${slug}`, card: `${track}/${slug}`, ...(statusChanged ? { track, slug, status: merged.status } : {}) },
+  })
   if (appendLog) {
     logged = appendLog(filePath)
     saveReceipt?.wrote("log", "writing the card")
@@ -1687,6 +1693,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // A status change also moves the task's row in the track card's Tasks table (`track-row.js`), committed with the card.
   const trackRow = statusChanged ? await updateTrackRow({ trackFile, slug, status: merged.status, spawnGit }) : null
   const companions = trackRow?.file ? [path.relative(path.dirname(filePath), trackFile).split(path.sep).join("/")] : []
+  if (trackRow?.file) saveReceipt?.wrote("card", "committing the card", { row: true })
   if (lane && logged) companions.push("log.md", ...logCompanions)
   const { commit, published, ref } = stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
     : conflicted ? { commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } } : {}
@@ -2380,6 +2387,27 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     await closeSession()
     releaseFromCheckout(effectiveRoot, included, spawnGit)
   }
+}
+
+/** Commits a card an earlier task_update wrote and didn't commit, with what follows from it. `commit` is what that call put in its record. */
+export async function finishCardSave({ deskRoot, person = null, file, row, commit: { message, card = null, track, slug, status }, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+  const dir = path.dirname(file)
+  const trackFile = trackCardOf(file)
+  const rowWritten = row === true || (status !== undefined && (await updateTrackRow({ trackFile, slug, status, spawnGit }))?.file !== undefined)
+  const companions = rowWritten ? [path.relative(dir, trackFile).split(path.sep).join("/")] : []
+  let answer = {}
+  if (isGitRepository(dir, spawnGit)) {
+    if (hasUnmergedPath(dir, [path.basename(file)], spawnGit)) {
+      return withNext({ commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(file, path.basename(path.dirname(trackFile)), path.basename(dir)) } })
+    }
+    const left = spawnGit("git", ["-C", dir, "--literal-pathspecs", "status", "--porcelain", "--", path.basename(file), ...companions], { windowsHide: true, encoding: "utf8", timeout: 10000 })
+    // Git's clean answer means the earlier commit went in after all.
+    const { commit, published } = left.status === 0 && left.stdout === "" ? { published: false } : commitCard(file, message, spawnGit, companions, card, deskRoot)
+    if (commit) return withNext({ commit })
+    answer = cardReceipt({ deskRoot, env, spawnGit, schedulePush, published })
+  }
+  if (TERMINAL_STATUSES.has(status)) await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status })
+  return answer
 }
 
 // The write, stage, commit and finalize helpers `task_signoff` uses, so a sign-off goes through the same path as `task_update`.

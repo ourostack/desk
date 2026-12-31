@@ -15,6 +15,23 @@ function updateKey(token, id) {
   return crypto.createHash("sha256").update(token + "\n" + JSON.stringify(id)).digest("hex").slice(0, 32);
 }
 
+function sorted(value) {
+  if (Array.isArray(value)) return value.map(sorted);
+  if (value === null || typeof value !== "object") return value;
+  return Object.keys(value).sort().map(function (name) {
+    return [name, sorted(value[name])];
+  });
+}
+
+/** The same for a call and for the same call sent again. The revision guards are left out, since a caller may read the card in between. */
+function contentKey(args) {
+  var content = {};
+  Object.keys(args || {}).forEach(function (name) {
+    if (name !== "expected_hash" && name !== "expected_mtime") content[name] = args[name];
+  });
+  return crypto.createHash("sha256").update(JSON.stringify(sorted(content))).digest("hex").slice(0, 32);
+}
+
 function callFile(dir, key) {
   return path.join(dir, key + ".json");
 }
@@ -30,15 +47,10 @@ function claim(dir, key, content) {
   }
 }
 
-/** Remembers that the caller may never have read this call's real answer. */
-function markLate(dir, key) {
-  fs.writeFileSync(path.join(dir, key + ".late"), "");
-}
-
 function notSaved(seconds, waitingOn) {
   return {
     status: "not_saved", tool: "task_update", waiting_on: waitingOn,
-    summary: "task_update: Send the call again: this call wrote nothing and will not write later. Desk stopped it after " + seconds + " seconds, waiting on " + waitingOn + "."
+    summary: "task_update: Send exactly this call again: this one wrote nothing and will not write later. Desk stopped it after " + seconds + " seconds, waiting on " + waitingOn + "."
   };
 }
 
@@ -47,9 +59,19 @@ function saving(seconds, waitingOn, saved) {
   var answer = { status: "saving", tool: "task_update" };
   if (saved) answer.saved = saved;
   answer.waiting_on = waitingOn;
-  answer.summary = "task_update: Send this same call again to finish: Desk leaves out log, note and body_append text that is already saved. It stopped waiting after " + seconds + " seconds, on " + waitingOn + ", and the call carries on while its server runs. " +
-    (saved ? "`saved` says what was written by then. If `saved.card` is true, read the card before sending `correct` or `expected_hash` again." : "Desk can't tell yet what was written, so read the card before sending `correct` or `expected_hash` again.");
+  answer.summary = "task_update: Send exactly this call again to finish: Desk treats it as this same save and never writes it twice. It stopped waiting after " + seconds + " seconds, on " + waitingOn + ", and the save carries on while its server runs. " +
+    (saved ? "`saved` says what was written by then." : "Desk can't tell yet what was written.");
   return answer;
 }
 
-module.exports = { callFile: callFile, claim: claim, markLate: markLate, notSaved: notSaved, saving: saving, updateKey: updateKey };
+/** For a call whose server can't say what it wrote. `running` when its answer may still come. */
+function cannotTell(running) {
+  return {
+    status: "unknown", tool: "task_update",
+    summary: running
+      ? "task_update: Send exactly this call again to get its answer. Desk can't tell yet whether it was saved, and won't run it a second time while it waits."
+      : "task_update: Read the card and its log.md, then send only what is missing. Desk lost this call's answer, so it can't tell what was written."
+  };
+}
+
+module.exports = { callFile: callFile, cannotTell: cannotTell, claim: claim, contentKey: contentKey, notSaved: notSaved, saving: saving, updateKey: updateKey };

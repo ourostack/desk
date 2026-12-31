@@ -32,8 +32,7 @@ test("while a commit hook holds the server, task_update is answered in time with
 
   const again = await session.call("task_update", update, { timeout: 60_000 })
   assert.equal(again.payload.status, "already_saved", JSON.stringify(again.payload))
-  assert.deepEqual(again.payload.already_saved, ["log", "note"])
-  assert.equal(again.payload.already_saved_problem, undefined)
+  assert.equal(again.payload.path, "ops/harbor-lights/task.md")
   const count = (file, text) => readFileSync(path.join(fixture.desk, "ops/harbor-lights", file), "utf8").split(text).length - 1
   assert.equal(count("log.md", update.log), 1)
   assert.equal(count("task.md", update.note), 1)

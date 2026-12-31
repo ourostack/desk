@@ -1,16 +1,18 @@
-// A `task_update` that can't finish within ANSWER_BUDGET_MS is answered with what it has saved. This receipt is how the tool says so, and how the same call sent again leaves out text already saved.
+// A `task_update` that can't finish within ANSWER_BUDGET_MS is answered with what it has saved. This receipt is how the tool says so, and how the same call sent again finishes that save instead of making a second one.
 //
-// Before its first write the tool calls `begin`, which creates the call's record in `late-saves/`, or throws when the caller has been told that nothing was written. The record holds each log, note and appended text the call is about to write and how many copies there were. Once the caller has the real answer, the record goes. If the caller was answered early (`<key>.late`) or the server died, it stays: the next call with the same text for the same task waits for that write to end and leaves the text out when there are more copies than the record counted.
+// The rule: the same call sent again is the same save. A save has one record in `late-saves/`, named after the call's content and kept until a caller has the save's complete answer. The record lists each write in order, how to tell that it landed, how to finish its commit, and the result. A call that finds a record waits for that save while it runs, and tools/task-late-save.js then returns its result or finishes it.
 //
-// The session loads this before the runtime's packages are installed, so it imports only Node: tools/task-late-save.js passes in the card helpers.
+// Each call also has a file that only its server or the idle proxy can create (late-answer.cjs), so a caller told that nothing was written is told the truth.
+//
+// The session loads this before the runtime's packages are installed, so it imports only Node.
 
-import { randomUUID } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import lateAnswer from "./late-answer.cjs"
 
-const { callFile, claim, markLate, notSaved, saving } = lateAnswer
+const { callFile, claim, contentKey, notSaved, saving } = lateAnswer
 
 // The four limits below are an agent's choices of 28 December 2026 for #4405, from no measurement beyond the one named.
 // Under the 60 seconds that common MCP clients wait for a tool call, with room for the idle proxy's own 50.
@@ -21,38 +23,19 @@ const RECORD_MS = 24 * 60 * 60 * 1000
 const OWNER_MS = 60 * 60 * 1000
 const LOOK_AGAIN_MS = 250
 
-const TEXT_FIELDS = ["log", "note", "body_append"]
-const MOVE_FIELDS = ["to_track", "to_slug", "unarchive", "allow_dirty"]
-// Fields that say where to write or guard it, so a call left with only these has nothing more to save.
-const ADDRESS_FIELDS = new Set(["track", "slug", "handle", "child_session", "display_label", "content_home", "expected_hash", "expected_mtime"])
-const LOG_ENTRY_START = /^## \d{4}-\d\d-\d\d \d\d:\d\d\n\n<!-- desk-log-id: [0-9a-f-]+ -->\n\n/mu
+// This process, whatever pid a later one gets.
+const OWNER = randomUUID()
+// Records that couldn't be written to the disk, by the file they belong in.
+const unwritten = new Map()
 
-const plain = (text) => text.replace(/\r\n/gu, "\n")
-const read = (file) => {
+export const textHash = (text) => createHash("sha256").update(text).digest("hex")
+/** The hash of the file's bytes, or null when it can't be read. */
+export function fileHash(file) {
   try {
-    return plain(readFileSync(file, "utf8"))
-  } catch {
-    return ""
-  }
-}
-const readRecord = (file) => {
-  try {
-    return JSON.parse(readFileSync(file, "utf8"))
+    return textHash(readFileSync(file))
   } catch {
     return null
   }
-}
-
-function copies(card, { field, text, owner }, oneLine) {
-  if (card === null) return 0
-  if (field === "log") {
-    const entry = `${owner === null ? "" : `Child session: ${owner}\n\n`}${text}`
-    return read(path.join(path.dirname(card), "log.md")).split(LOG_ENTRY_START).slice(1).filter((body) => body.trim() === entry).length
-  }
-  if (field === "note") return read(card).split("\n").filter((line) => /^- \d{4}-\d\d-\d\d: /u.test(line) && line.slice(14) === oneLine(text)).length
-  // Whole lines only: a short text can also be part of a longer line.
-  const literal = text.replace(/[$()*+./?[\\\]^{|}]/gu, "\\$&")
-  return [...read(card).matchAll(new RegExp(`(?<=^[ \\t]*)${literal}(?=[ \\t]*$)`, "gmu"))].length
 }
 
 function alive(pid) {
@@ -64,208 +47,191 @@ function alive(pid) {
   }
 }
 
-const same = (one, other) => one.field === other.field && one.text === other.text && one.owner === other.owner
-
-/** `input` without the fields named in `saved`. */
-function leaveOut(input, saved, to) {
-  if (saved.length === 0) return { input, saved, nothingElse: false }
-  const rest = { ...input }
-  for (const name of saved) delete rest[name]
-  if (saved.includes("log")) delete rest.child_session
-  if (saved.includes("move")) {
-    for (const name of ["handle", ...MOVE_FIELDS]) delete rest[name]
-    ;[rest.track, rest.slug] = to.split("/")
-  }
-  return { input: rest, saved, nothingElse: Object.keys(rest).every((name) => ADDRESS_FIELDS.has(name)) }
-}
+const failure = (code, message) => Object.assign(new Error(`task_update: ${message}`), { code })
 
 /**
- * `key` is the call's name in `stateDir`; with `shared`, the idle proxy may claim it too, so a call that can't create its record doesn't write.
+ * `input` is the call's arguments as the agent sent them. `key` is the call's name in `stateDir`; with `shared`, the idle proxy may claim it too, so a call that can't create its file doesn't write.
  * `report` is told the step the call waits on and what is saved, each time either changes. `signal` is the caller's own cancellation.
  */
-export function createSaveReceipt({ stateDir, key = randomUUID(), shared = false, report = () => {}, signal, now = Date.now }) {
-  const planned = new Set()
-  const written = new Set()
-  let place = null
-  let pending = []
-  let count = () => []
-  let earlier = []
-  let begun = false
+export function createSaveReceipt({ stateDir, input, key = randomUUID(), shared = false, report = () => {}, signal, now = Date.now }) {
+  let file = null
+  let prior = null
+  let kept = []
+  let record = null
+  let settled = false
   let expired = false
   let late = false
-  let closed = false
   let waiting = "Desk's startup check"
 
-  const own = callFile(stateDir, key)
-  const saved = () => planned.size === 0 ? null : Object.fromEntries([...planned].map((part) => [part, written.has(part)]))
-  const tell = () => report({ waiting_on: waiting, saved: begun ? saved() : null })
+  const saved = () => record === null || record.steps.some((step) => step.part === "unknown") ? null : Object.fromEntries(record.steps.map((step) => [step.part, step.done]))
+  const tell = () => report({ waiting_on: waiting, saved: saved() })
   const gaveUp = () => expired || signal?.aborted === true
-  const refuseLateWrite = () => Object.assign(new Error("task_update: Send the call again: its caller was already told that nothing was written, or had cancelled it."), { code: "task_update_answered_before_writing" })
-
-  const record = () => ({ v: 1, at: now(), pid: process.pid, ended: false, ...place, fields: count() })
+  const refuseLateWrite = () => failure("task_update_answered_before_writing", "Send the call again: its caller was already told that nothing was written, or had cancelled it.")
 
   function dropOldRecords() {
     for (const name of readdirSync(stateDir)) {
-      const file = path.join(stateDir, name)
+      const old = path.join(stateDir, name)
       try {
-        if (now() - statSync(file).mtimeMs > RECORD_MS) rmSync(file, { force: true })
+        if (now() - statSync(old).mtimeMs > RECORD_MS) rmSync(old, { force: true })
       } catch {
         // Another session dropped it first.
       }
     }
   }
 
-  // Records of calls whose caller may not know they saved, for this task.
-  function unheard() {
-    let names
+  function remove(name) {
     try {
-      names = readdirSync(stateDir).filter((name) => name.endsWith(".json") && name !== `${key}.json`)
+      rmSync(name, { force: true })
     } catch {
-      return []
+      // It lapses after a day.
     }
-    return names.flatMap((name) => {
-      const file = path.join(stateDir, name)
-      const found = readRecord(file)
-      if (!Array.isArray(found?.fields) || now() - found.at > RECORD_MS) return []
-      if (found.deskRoot !== place.deskRoot || found.person !== place.person || !found.places.some((one) => place.places.includes(one))) return []
-      const running = !found.ended && now() - found.at < OWNER_MS && alive(found.pid)
-      if (!existsSync(file.replace(/json$/u, "late")) && alive(found.pid)) return []
-      return [{ ...found, file, running }]
-    })
+  }
+
+  function load() {
+    let found = unwritten.get(file)
+    try {
+      found ??= JSON.parse(readFileSync(file, "utf8"))
+    } catch (error) {
+      if (error instanceof SyntaxError) remove(file)
+      return null
+    }
+    if (now() - found.at <= RECORD_MS) return found
+    forget()
+    return null
+  }
+
+  function forget() {
+    unwritten.delete(file)
+    remove(file)
+  }
+
+  const running = (one) => !one.ended && (one.owner === OWNER || (one.pid !== process.pid && now() - one.at < OWNER_MS && alive(one.pid)))
+
+  // False when another server has just taken this save.
+  function create() {
+    const aside = `${file}.${key}`
+    if (prior !== null && !unwritten.has(file)) {
+      try {
+        renameSync(file, aside)
+      } catch (error) {
+        if (error.code === "ENOENT") return false
+        // The folder can't be changed any more, so the record stays in memory.
+      }
+    }
+    try {
+      writeFileSync(file, JSON.stringify(record), { flag: "wx" })
+      unwritten.delete(file)
+    } catch (error) {
+      if (error.code === "EEXIST" && prior === null) return false
+      unwritten.set(file, record)
+    }
+    remove(aside)
+    return true
+  }
+
+  function store() {
+    try {
+      writeFileSync(`${file}.new`, JSON.stringify(record))
+      renameSync(`${file}.new`, file)
+      unwritten.delete(file)
+    } catch {
+      unwritten.set(file, record)
+    }
   }
 
   tell()
 
   return {
-    get begun() { return begun },
+    get begun() { return record !== null },
+    get prior() { return prior },
+    get steps() { return record.steps },
     step(text) {
       if (text === waiting) return
       waiting = text
       tell()
     },
 
-    /**
-     * The input without what an earlier call, answered before it finished, already saved, and the names of what was left out.
-     * `from` and `to` are the task's `track/slug` before and after the call; `find` gives the card's file for one, or null.
-     */
-    async alreadySaved({ deskRoot, person, input, from, to, find, oneLine }) {
-      place = { deskRoot, person: JSON.stringify(person ?? null), places: [...new Set([from, to])] }
-      const texts = TEXT_FIELDS.filter((field) => typeof input[field] === "string" && input[field].trim() !== "")
-        .map((field) => ({ field, text: plain(input[field]).trim(), owner: field === "log" ? input.child_session ?? null : null }))
-      const wanted = from === to ? texts : [...texts, { field: "move", text: to, owner: null }]
-      let records = wanted.length > 0 ? unheard().filter((one) => one.fields.some((field) => wanted.some((want) => same(want, field)))) : []
-      let source
-      let card
-      let left
+    /** The record of the same call sent earlier for this desk and person, once that call no longer runs, or null. */
+    async find({ deskRoot, person }) {
+      file = path.join(stateDir, `save-${textHash(JSON.stringify([deskRoot, person ?? null, contentKey(input)])).slice(0, 32)}.json`)
       for (;;) {
-        source = await find(from)
-        card = source ?? (from === to ? null : await find(to))
-        const landed = (want) => records.some((one) => one.fields.some((field) => same(want, field) &&
-          (want.field === "move" ? source === null && card !== null : copies(card, want, oneLine) > field.copies)))
-        left = leaveOut(input, wanted.filter(landed).map(({ field }) => field), to)
-        // Two calls writing the same card at once could lose one's words, so this one waits unless it has nothing left to write.
+        prior = load()
         if (gaveUp()) throw refuseLateWrite()
-        if (left.nothingElse || !records.some((one) => one.running)) break
-        this.step("an earlier task_update with the same text to finish")
+        if (prior === null || !running(prior)) break
+        this.step("the same call sent earlier to finish")
         await delay(LOOK_AGAIN_MS)
-        records = unheard().filter((one) => records.some(({ file }) => file === one.file))
       }
       this.step("reading the card and checking Git")
-      earlier = records.map((one) => ({ file: one.file, fields: one.fields.filter((field) => wanted.some((want) => same(want, field))) }))
-      pending = wanted.filter(({ field }) => !left.saved.includes(field))
-      count = () => pending.map((want) => ({ ...want, copies: want.field === "move" ? 0 : copies(card, want, oneLine) }))
-      const problem = records.map((one) => one.running ? "That call is still finishing, so its commit may not be in yet."
-        : one.ended ? one.problem : "Desk's server ended before that call finished, so its commit may be missing.").find(Boolean)
-      return { ...left, card, problem }
+      return prior
     },
 
-    /** Called before a write of `parts` ("card", "log" or "move"). Throws when the caller was told that nothing would be written. */
-    begin(...parts) {
-      if (!begun) {
-        if (gaveUp()) throw refuseLateWrite()
-        let created = true
-        try {
-          mkdirSync(stateDir, { recursive: true })
-          dropOldRecords()
-          created = claim(stateDir, key, record())
-        } catch (error) {
-          if (shared) throw Object.assign(new Error(`task_update: Make room on the disk or make ${stateDir} writable, then send the call again. Nothing was written, because Desk first notes each save there and got ${error.code}.`), { code: "task_update_record_failed" })
-          // Nobody else can claim this call, so it saves without a record.
-        }
-        if (!created) throw refuseLateWrite()
-        begun = true
+    /** This call finishes the earlier save, of which `steps` have landed. */
+    resume(steps) {
+      kept = steps.map((step) => ({ ...step, done: true }))
+    },
+    landed: (part) => kept.some((step) => step.part === part),
+
+    /** Called before a write. Throws when the caller was told that nothing would be written, or another server has this save. */
+    begin(...steps) {
+      if (record !== null) {
+        record.steps.push(...steps.map((step) => ({ ...step, done: false })))
+        store()
+        return tell()
       }
-      for (const part of parts) planned.add(part)
+      if (gaveUp()) throw refuseLateWrite()
+      let claimed = true
+      try {
+        mkdirSync(stateDir, { recursive: true })
+        dropOldRecords()
+        if (shared) claimed = claim(stateDir, key, { v: 1, at: now(), pid: process.pid })
+      } catch (error) {
+        if (shared) throw failure("task_update_record_failed", `Make room on the disk or make ${stateDir} writable, then send the call again. Nothing was written, because Desk first notes each save there and got ${error.code}.`)
+        // Nobody else can claim this call, and its record is kept in memory.
+      }
+      if (!claimed) throw refuseLateWrite()
+      record = { v: 1, id: randomUUID(), at: now(), pid: process.pid, owner: OWNER, ended: false, complete: false, steps: [...kept, ...steps.map((step) => ({ ...step, done: false }))] }
+      if (!create()) {
+        record = null
+        throw failure("task_update_saving_elsewhere", "Send exactly this call again: another Desk server is saving it, and this one wrote nothing.")
+      }
       tell()
     },
 
-    wrote(part, next) {
-      planned.add(part)
-      written.add(part)
+    /** `more` is what the record needs to finish the save from here. */
+    wrote(part, next, more = {}) {
+      Object.assign(record.steps.findLast((step) => step.part === part), more, { done: true })
       waiting = next
+      store()
       tell()
     },
 
-    /** The tool has finished writing. `problem` is what a call sent again should be told about it. */
-    ended(problem) {
-      if (!begun || closed) return
-      try {
-        const found = readRecord(own)
-        if (found === null) return
-        writeFileSync(`${own}.new`, JSON.stringify({ ...found, ended: true, ...(problem ? { problem } : {}) }))
-        renameSync(`${own}.new`, own)
-      } catch {
-        // A call sent again then waits for this process to end.
-      }
+    /** The tool has finished. `end` is `{ complete, result }`, `{ complete: false, problem }` for an error, and where the card is now. */
+    ended(end) {
+      if (record === null) return
+      Object.assign(record, end, { ended: true })
+      store()
     },
 
-    /** The tool threw. An error doesn't say what was left out, so the earlier records stay for the next try. */
-    failed(problem) {
-      earlier = []
-      this.ended(problem)
+    /** This call's answer is the last word on the earlier save. */
+    settle() {
+      settled = true
     },
 
-    /** Whether the caller got the real answer. If so, the same text sent again is meant. */
+    /** Whether the caller got the real answer. A save whose complete answer was read is over, so the same call sent again is a new one. */
     heard(yes) {
-      if (closed) return
-      if (!yes) return this.answeredLate()
+      if (!yes) late = true
       if (late) return
-      closed = true
-      try {
-        rmSync(own, { force: true })
-        for (const { file, fields: used } of earlier) {
-          const found = readRecord(file)
-          if (found === null) continue
-          found.fields = found.fields.filter((field) => !used.some((one) => same(one, field)))
-          if (found.fields.length > 0) {
-            writeFileSync(`${file}.new`, JSON.stringify(found))
-            renameSync(`${file}.new`, file)
-          } else {
-            rmSync(file, { force: true })
-            rmSync(file.replace(/json$/u, "late"), { force: true })
-          }
-        }
-      } catch {
-        // They lapse after a day.
-      }
-    },
-
-    answeredLate() {
-      late = true
-      if (!begun) return
-      try {
-        markLate(stateDir, key)
-      } catch {
-        // The record still counts once this process has ended.
-      }
+      if (record !== null && shared) remove(callFile(stateDir, key))
+      const over = record === null ? settled && prior : record.complete && record
+      if (over && load()?.id === over.id) forget()
     },
 
     /** What to answer when the time is up. From here on a call that has not begun never writes. */
     expire(budgetMs) {
       const seconds = Math.round(budgetMs / 1000)
       expired = true
-      if (!begun) return notSaved(seconds, waiting)
-      this.answeredLate()
+      if (record === null) return notSaved(seconds, waiting)
+      late = true
       return saving(seconds, waiting, saved())
     },
   }

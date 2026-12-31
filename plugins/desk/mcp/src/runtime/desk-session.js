@@ -35,6 +35,7 @@ import { checkPluginUpdate } from "./plugin-update.js"
 import { deskPluginRoot, deskVersion } from "../package-metadata.js"
 import { GATE_WAIT_MS } from "./gate-wait.js"
 import { ANSWER_BUDGET_MS, createSaveReceipt } from "./save-receipt.js"
+import lateAnswer from "./late-answer.cjs"
 import { createStaleCardLead, withStaleCardLead } from "./stale-card-lead.js"
 import { inspectStateBranch, inspectWriteBranch, writeBranchProblem, repairStateBranch, runGit, stateBranchProblem, isStateBranchName, STATE_BRANCH_REPAIR } from "./state-branch.js"
 import { removeReadinessLeftovers } from "../readiness/leftovers.js"
@@ -1111,9 +1112,29 @@ export function createDeskSession(deps) {
     }
   }
 
+  // The same task_update sent again is the same save (save-receipt.js). A release that says what it writes finishes an earlier one itself (tools/task-late-save.js); an older one is run once, and its answer is kept for the call that asks again.
+  async function saveCall(saveReceipt, run) {
+    const prior = await saveReceipt.find({ deskRoot: context.root.root, person: context.person })
+    const reports = context.runtimeServer.SAVE_RECEIPT !== undefined
+    if (prior === null ? reports : reports && prior.steps.every(({ part }) => part !== "unknown")) return run()
+    if (prior !== null) {
+      saveReceipt.settle()
+      if (!prior.complete) return jsonResult(lateAnswer.cannotTell(false), true)
+      return prior.answer ? { ...prior.answer, content: [...prior.answer.content, { type: "text", text: "This is the answer to the same call sent earlier. Desk did not run it twice." }] }
+        : jsonResult({ ...prior.result, status: "already_saved" })
+    }
+    saveReceipt.begin({ part: "unknown" })
+    let end = { complete: false }
+    try {
+      const answer = await run()
+      end = { complete: true, answer }
+      return answer
+    } finally {
+      saveReceipt.ended(end)
+    }
+  }
+
   function runtimeCall(name, input, signal, search = context.search, requestId, release, saveReceipt) {
-    // An older release writes without saying so, so from here on this call can't be told that nothing was written.
-    if (saveReceipt && context.runtimeServer.SAVE_RECEIPT === undefined) saveReceipt.begin()
     const status = statusContext(search)
     if (context.runtimeServer.logConflictFields) status.checkLogs = options => {
       // The tool has finished. Let the next operation start before waiting for optional local Git reads.
@@ -1179,6 +1200,7 @@ export function createDeskSession(deps) {
     const key = updates?.keyFor(call.callId)
     const saveReceipt = createSaveReceipt({
       stateDir: path.join(deskStateDir, "late-saves"),
+      input: call.input,
       signal: call.signal,
       ...(key === undefined ? {} : { key, shared: true, report: (progress) => updates.report(key, progress) }),
     })
@@ -1340,7 +1362,8 @@ export function createDeskSession(deps) {
         fix: `Call desk_status to verify the branch before retrying. No operation was dispatched.${serverNote(turnAway(name, sent))}`,
       }, true)
     }
-    return runtimeCall(name, input, signal, undefined, requestId, release, saveReceipt)
+    const run = () => runtimeCall(name, input, signal, undefined, requestId, release, saveReceipt)
+    return saveReceipt ? saveCall(saveReceipt, run) : run()
   }
 
   function refusal(name, requirement, input) {

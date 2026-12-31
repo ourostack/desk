@@ -588,7 +588,7 @@ test("a server that can't record its task_updates says so and leaves the idle pr
   t.after(() => session.close())
   await session.statusUntil(settled)
   assert.equal(sent.some((message) => message.op === "updates"), false)
-  assert.match(stderr.join(""), /could not use .*late-saves, so a task_update is answered only by this server/u)
+  assert.match(stderr.join(""), /could not use .*late-saves, so what a late task_update saved is remembered only while this server runs/u)
 })
 
 test("a server stuck in its first step asks the idle proxy for a new one, after the longer limit a second replacement gets (#4199)", async (t) => {

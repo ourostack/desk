@@ -32,7 +32,7 @@ import {
 } from "../util/fm.js"
 import { deskRelativePath, resolveWriteTarget, personPrefix } from "../util/paths.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
-import { isGitRepository, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges } from "../util/git-stage.js"
+import { isGitRepository, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges, headHoldsStaged } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { git, same } from "../util/cas-commit.js"
 import { commitFailure, withNext } from "../util/route-around.js"
@@ -64,7 +64,7 @@ const SKIP_DIRS = new Set(["node_modules", ".git", ".state"])
 // module so a field added to either handler's reads is a field added here
 // in the same diff. __tests__/tool_schema_parity.test.js checks these
 // against each tool's declared schema in tool-schemas.js.
-const TASK_MOVE_FIELDS = ["track", "slug", "handle", "to_track", "to_slug", "unarchive", "into_task", "allow_dirty"]
+export const TASK_MOVE_FIELDS = ["track", "slug", "handle", "to_track", "to_slug", "unarchive", "into_task", "allow_dirty"]
 // What task_update and track_update add to their own fields for a move or a rename.
 export const TASK_UPDATE_MOVE_FIELDS = TASK_MOVE_FIELDS.filter((field) => field !== "track" && field !== "slug")
 export const TRACK_UPDATE_RENAME_FIELDS = ["handle", "rename_to", "allow_dirty"]
@@ -108,16 +108,10 @@ export function taskMoveRequested(input) {
  * Everything that would stop the move is checked before either half is written, and so is the revision the caller last read, because the move itself changes the card.
  */
 export async function moveTaskWith(update, args) {
-  const { deskRoot, person = null, input, saveReceipt } = args
-  const write = async (call) => {
-    saveReceipt?.begin("move")
-    const moved = await moveTask(call)
-    saveReceipt?.wrote("move", "the update that goes with the move")
-    return moved
-  }
+  const { deskRoot, person = null, input } = args
   const { expected_hash: expectedHash, expected_mtime: expectedMtime, ...rest } = otherFields(input, TASK_MOVE_FIELDS)
   const guarded = expectedHash !== undefined || expectedMtime !== undefined
-  if (Object.keys(rest).length === 0 && !guarded) return write(args)
+  if (Object.keys(rest).length === 0 && !guarded) return moveTask(args)
   if (given(rest, ["archived_track", "archived_task"])) {
     throw Object.assign(new Error("task_update: Leave out both archive flags when moving a task. The resource update follows the moved card. To change another card, send its resource update separately. Nothing was changed."), { code: "task_update_move_archive_flags" })
   }
@@ -138,7 +132,7 @@ export async function moveTaskWith(update, args) {
       expected: parseExpectedRevision({ tool: "task_update", expectedHash, expectedMtime }),
     })
   }
-  if (Object.keys(rest).length === 0) return write(move)
+  if (Object.keys(rest).length === 0) return moveTask(move)
   const frontmatter = objectInput(rest.frontmatter, { tool: "task_update", field: "frontmatter" })
   const status = rest.status ?? frontmatter?.status
   // A namesake can already occupy another archive location at either end of the move.
@@ -163,7 +157,7 @@ export async function moveTaskWith(update, args) {
       () => update({ ...edit, schedulePush: () => "deferred" }))))
     if (updated.commit?.status) return { ...updated, next: `${updated.next} The merge has not run.` }
     try {
-      return { ...hide(await write(move)), update: updated }
+      return { ...hide(await moveTask(move)), update: updated }
     } catch (error) {
       if (error.code === "task_update_merge_interrupted") throw error
       if (!(await pathExists(planned.file)) || await pathExists(planned.destDir)) throw interruptedMerge(deskRoot, planned.destDir, error)
@@ -183,7 +177,7 @@ export async function moveTaskWith(update, args) {
       throw Object.assign(new Error(`task_update: Choose another name: a live task is already at ${shownRelPath(deskRoot, path.dirname(live))}, and the update would change it instead of the archived one. Nothing was changed.`), { code: "task_update_move_live_task_has_that_name" })
     }
   }
-  const moved = await write(move)
+  const moved = await moveTask(move)
   if (moved.commit) return { ...moved, next: `${moved.next} The accompanying update has not run.` }
   const updated = await secondHalf(() => update({ ...args, input: { ...rest, ...resourceTarget, track: toTrack, slug: toSlug } }), `task_update: Send only the update again, for the task at ${moved.to}: the move is saved.`, hide)
   return { ...moved, update: updated }
@@ -223,7 +217,7 @@ function shownPath(relative) {
   return relative.split(/[\\/]/u).map(redactName).join("/")
 }
 
-function shownRelPath(root, absPath) {
+export function shownRelPath(root, absPath) {
   return shownPath(relPath(root, absPath))
 }
 
@@ -438,6 +432,19 @@ function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, deskRoot
   const entries = indexEntries(root, relPaths, spawnGit)
   const committed = entries === null ? { ok: false, stderr: "git could not read the index", readback: "absent" } : commitIndexPaths(root, relPaths, entries, message, spawnGit)
   return committed.ok ? { published: false } : { commit: commitFailure({ root, paths: relPaths, message, committed, deskRoot }) }
+}
+
+const moveReceipt = ({ deskRoot, env, spawnGit, schedulePush, published }) => published === undefined ? null : deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, published,
+  note: "Desk committed the move and queued a background push.", publishedNote: "Desk published the move to the remote's default branch." })
+
+/** Commits a move an earlier task_update made and didn't commit. `commit` is what that call put in its record. */
+export function finishMove({ commit: toCommit, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+  const { root, movedDirs, writtenFiles, deskRoot } = toCommit
+  const paths = [...movedDirs, ...writtenFiles].map((file) => relPath(root, file))
+  // Nothing staged means the earlier commit went in after all.
+  const { commit, published } = isGitRepository(root, spawnGit) && defaultBranchForPublication(root, spawnGit) === null && headHoldsStaged(root, paths, spawnGit)
+    ? { published: false } : commitMove({ ...toCommit, spawnGit })
+  return commit ? withNext({ commit }) : moveReceipt({ deskRoot, env, spawnGit, schedulePush, published }) ?? {}
 }
 
 /**
@@ -879,7 +886,7 @@ function trueOrAbsent(tool, field, value) {
  *
  * Returns: { status, from, to, updated_files, mentions, not_checked?, not_checked_note?, name_note?, merge_note?, commit?, desk_push? }
  */
-export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, saveReceipt }) {
   const values = input ?? {}
   const { track, slug } = taskMoveSource(deskRoot, person, values)
   rejectTraversalShapedInput("task_update", "track", track)
@@ -1022,6 +1029,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     }
   }
   if (checkOnly) return { file: srcFile, destDir, staysArchived: archived && !unarchive }
+  saveReceipt?.begin({ part: "move", from: srcDir, to: destDir, card: cardName })
   const gitMerge = intoTask !== undefined && isGitRepository(effectiveRoot, spawnGit)
   if (restore) await restoreLeaves(effectiveRoot, restore, spawnGit)
   else if (gitMerge && !allowDirty) {
@@ -1116,18 +1124,19 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     files: mergedCard ? writtenFiles.filter(file => file !== destFile) : writtenFiles,
     spawnGit,
   })
-  const { commit, published } = commitMove({
+  const toCommit = {
     root: effectiveRoot,
     movedDirs: restore ? restore.moves.flatMap(({ file, dest }) => [path.join(effectiveRoot, file), path.join(effectiveRoot, dest)]) : [srcDir, destDir],
     unarchive,
     cardBase,
     writtenFiles,
     message: `task_update: ${slug} → ${toTrack}`,
-    spawnGit,
     deskRoot,
-  })
-  const receipt = published === undefined ? null : deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, published,
-    note: "Desk committed the move and queued a background push.", publishedNote: "Desk published the move to the remote's default branch." })
+  }
+  // Every file of the move is written, so from here only its commit can be missing.
+  saveReceipt?.wrote("move", "committing the move", { commit: toCommit })
+  const { commit, published } = commitMove({ ...toCommit, spawnGit })
+  const receipt = moveReceipt({ deskRoot, env, spawnGit, schedulePush, published })
 
   const mentions = await findMentions({
     root: effectiveRoot,
