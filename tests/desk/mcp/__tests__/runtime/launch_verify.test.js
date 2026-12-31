@@ -767,7 +767,7 @@ if (agent === "desk:worker") {
   assert.equal(corruptAuditRes.desk.publishError, "status_not_blocked")
   assert.equal(corruptAuditRes.desk.cardStatus, null)
   assert.equal(corruptAuditRes.target.headCommit, null)
-  assert.equal(corruptAuditRes.target.unchanged, false)
+  assert.equal(corruptAuditRes.target.unchanged, null)
 
   // Audit also handles desk.git show failure (status !== 0) cleanly -> status_not_blocked.
   const showFailAuditRes = await runLaunch({
@@ -979,6 +979,22 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
   const updatedOffsiteDone = validOffsiteDone.replace(sha, newSha)
   pushDesk(updatedOffsiteDone, "# Offsite log\n\n", "Sync offsite done to moved SHA")
 
+  const unreadableTarget = await runLaunch({
+    workspace: ws,
+    host: "copilot",
+    now: NOW + 8500,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main") {
+        return { status: 1, stdout: "", stderr: "unreachable" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(unreadableTarget.target.unchanged, null)
+  assert.equal(unreadableTarget.holdReason, "offsite_authority_changed:target_repo_unreadable")
+  assert.equal(unreadableTarget.desk.published, false)
+
   // Simulate unreadable card during pre-persist audit -> card_status_unreadable.
   const unreadablePreAudit = await runLaunch({
     workspace: ws,
@@ -992,6 +1008,7 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
       return spawnSync(cmd, args, opts)
     },
   })
+
   assert.equal(unreadablePreAudit.ok, false)
   assert.equal(unreadablePreAudit.action, "held_authority_changed")
   assert.equal(unreadablePreAudit.holdReason, "offsite_authority_changed:card_status_unreadable")
@@ -1036,4 +1053,23 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
   assert.equal(postDeskUnreadable.ok, false)
   assert.equal(postDeskUnreadable.action, "held_authority_changed")
   assert.equal(postDeskUnreadable.holdReason, "offsite_authority_changed:card_status_unreadable")
+})
+
+test("a failed Desk audit fetch never describes cached card status as live", async () => {
+  let audit = false
+  const result = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ workerBehavior: "wrong_output" }) }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main") audit = true
+      if (audit && cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "desk-authority") {
+        return { status: 1, stdout: "", stderr: "unreachable" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(result.desk.published, false)
+  assert.equal(result.desk.cardStatus, null)
+  assert.doesNotMatch(result.status.join("\n"), /live status=(?:processing|blocked|done)/u)
 })

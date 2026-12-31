@@ -1778,9 +1778,8 @@ export async function runOrgLaunch({
         env,
         spawn: spawnSyncImpl,
       })
-      const drift = !auditBefore.target.unchanged
-        ? "target_repo_changed"
-        : (auditBefore.desk.cardStatus !== "done" || auditBefore.desk.cardBlob !== cardBlobOid || auditBefore.desk.evidenceRef !== evidenceRef
+      const drift = primitives.targetProblem(auditBefore.target)
+        ?? (auditBefore.desk.cardStatus !== "done" || auditBefore.desk.cardBlob !== cardBlobOid || auditBefore.desk.evidenceRef !== evidenceRef
           ? "card_modified_concurrently"
           : (primitives.inspectObserverLog(auditBefore.desk.logText, evidenceRef) === "rejected" ? "observer_rejected_in_log" : null))
       if (drift !== null) {
@@ -1828,7 +1827,7 @@ export async function runOrgLaunch({
         spawn: spawnSyncImpl,
       })
       if (!pushed.pushed || auditAfter.desk.cardStatus !== "done" || !auditAfter.target.unchanged) {
-        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: `adopted_observer_publish_failed:${pushed.reason || "audit_mismatch"}`, owner: recordedOwner, plannedHost: resource.id, plannedFailureDomain: resource.failureDomain }))
+        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: `adopted_observer_publish_failed:${pushed.reason || primitives.targetProblem(auditAfter.target) || "audit_mismatch"}`, owner: recordedOwner, plannedHost: resource.id, plannedFailureDomain: resource.failureDomain }))
         continue
       }
       recordPlacement(resource, hostLoad, usedWorkerDomains, domainLoad)
@@ -1857,14 +1856,20 @@ export async function runOrgLaunch({
     const seatGit = (args, options) => primitives.runGit(deskClone, args, { env, spawn: spawnSyncImpl, ...options })
     const start = (card, work, blob, session) => startSeat({ seat: card, work, session, host: localHostId, deskBranch, cardBlob: blob, git: seatGit, env, spawn: spawnSyncImpl })
     // Another host may publish to the mission branch at any time, so each seat starts from its newest commit.
+    let targetReadFailure = false
     const syncTarget = () => {
-      primitives.runGit(targetClone, ["fetch", "-q", "origin", org.mission.branch], { env, spawn: spawnSyncImpl })
+      const fetched = primitives.runGit(targetClone, ["fetch", "-q", "origin", org.mission.branch], { env, spawn: spawnSyncImpl, allowFailure: true })
+      if (fetched.status !== 0) {
+        targetReadFailure = true
+        return false
+      }
       primitives.runGit(targetClone, ["checkout", "-q", "-B", org.mission.branch, `origin/${org.mission.branch}`], { env, spawn: spawnSyncImpl })
       const head = primitives.runGit(targetClone, ["rev-parse", "HEAD"], { env, spawn: spawnSyncImpl }).stdout.trim()
-      if (head === currentHeadSha) return
+      if (head === currentHeadSha) return true
       currentHeadSha = head
       currentHeadTree = primitives.runGit(targetClone, ["rev-parse", "HEAD^{tree}"], { env, spawn: spawnSyncImpl }).stdout.trim()
       currentHeadCheck = primitives.assertCleanCommitTree(targetClone, head, { env, spawn: spawnSyncImpl })
+      return true
     }
 
     // Start every missing seat in topological DAG order.
@@ -1873,6 +1878,10 @@ export async function runOrgLaunch({
       working = null
       const currentSeat = seatMap.get(role.id)
       if (currentSeat.seatStatus !== "pending") continue
+      if (targetReadFailure) {
+        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "target_repo_unreadable" }))
+        continue
+      }
       const placement = resolveRoleHost({ role, resources: org.resources, judgment: org.judgment, hostLoad, usedWorkerDomains, domainLoad })
       if (!placement.host) {
         seatMap.set(role.id, makeSeat(role, { seatStatus: "missing", holdReason: placement.reason }))
@@ -1895,7 +1904,10 @@ export async function runOrgLaunch({
         seatMap.set(role.id, makeSeat(role, { seatStatus, holdReason: working.reason === "card_changed" ? "stood_down:card_changed" : working.reason, owner: working.owner, executionHost: working.host }))
         continue
       }
-      syncTarget()
+      if (!syncTarget()) {
+        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: "target_repo_unreadable" }))
+        continue
+      }
       const roleMission = roleAsLaunchMission(org, role)
       const baselineCheck = primitives.runDeterministicCheck({
         repoDir: targetClone,
@@ -2094,8 +2106,11 @@ export async function runOrgLaunch({
         if (pushedTarget.status === 0) break
         // Another seat's work landed first: carry this seat's commits onto it and verify the result again.
         const previousHead = currentHeadSha
-        syncTarget()
-        if (currentHeadSha === previousHead) {
+        if (!syncTarget()) {
+          notPublished = "target_repo_unreadable"
+        } else if (currentHeadSha === candidateHead) {
+          break
+        } else if (currentHeadSha === previousHead) {
           notPublished = `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
         } else {
           primitives.runGit(publishClone, ["fetch", "-q", "origin", org.mission.branch], { env, spawn: spawnSyncImpl })
@@ -2238,7 +2253,6 @@ export async function runOrgLaunch({
         continue
       }
 
-      syncTarget()
       seatMap.set(role.id, makeSeat(role, {
         seatStatus: "launched",
         owner: workerSessionId,
@@ -2254,6 +2268,11 @@ export async function runOrgLaunch({
         workerPid: workerProc.pid,
         observerPid: observerResult.process.pid,
       }))
+      if (!syncTarget()) {
+        currentHeadSha = candidateHead
+        currentHeadTree = candidateTree
+        currentHeadCheck = candidateTreeCheck
+      }
     }
     working?.leave?.()
 
@@ -2303,7 +2322,7 @@ export async function runOrgLaunch({
     // An optional seat someone else is on doesn't hold up the critic: when its work lands, the chart changes and the critic looks again.
     const anyHeldOrRejected = org.executableOrder.some((r) => ["held", "rejected"].includes(seatMap.get(r.id).seatStatus))
     const anyRequiredMissing = missingSeats.some((m) => m.required)
-    const readyForCritic = allRequiredExecVerified && !anyHeldOrRejected && !anyRequiredMissing && criticPlacement.host !== null
+    const readyForCritic = !targetReadFailure && allRequiredExecVerified && !anyHeldOrRejected && !anyRequiredMissing && criticPlacement.host !== null
 
     const preCriticFingerprint = computeOrgFingerprint({
       org,
@@ -2470,9 +2489,8 @@ export async function runOrgLaunch({
           spawn: spawnSyncImpl,
         })
         const expectedUmbrellaBlob = umbrellaBlobOid === "" ? null : umbrellaBlobOid
-        const authorityDrift = !preAudit.target.unchanged
-          ? "target_repo_changed"
-          : (preAudit.desk.cardBlob !== expectedUmbrellaBlob
+        const authorityDrift = primitives.targetProblem(preAudit.target)
+          ?? (preAudit.desk.cardBlob !== expectedUmbrellaBlob
             ? "umbrella_card_modified_concurrently"
             : (inspectOrgCriticLog(preAudit.desk.logText, currentHeadSha, preCriticFingerprint).state === "rejected" ? "org_critic_rejected_in_log" : null))
 
@@ -2543,7 +2561,7 @@ export async function runOrgLaunch({
             spawn: spawnSyncImpl,
           })
           const persistedOk = pushed.pushed && postAudit.desk.cardStatus === finalStatus && postAudit.target.unchanged
-          const postPublishError = pushed.reason || (!postAudit.target.unchanged ? "target_repo_changed" : `card_status_${postAudit.desk.cardStatus}`)
+          const postPublishError = pushed.reason || primitives.targetProblem(postAudit.target) || `card_status_${postAudit.desk.cardStatus}`
           deskPublishInfo = {
             branch: deskBranch,
             published: persistedOk,
@@ -2616,6 +2634,9 @@ export async function runOrgLaunch({
     } else if (criticHoldAction !== null) {
       action = criticHoldAction
       holdReason = criticHoldReason
+    } else if (targetReadFailure) {
+      action = "held_unauditable_effect"
+      holdReason = "target_repo_unreadable"
     } else if (org.executableOrder.some((r) => seatMap.get(r.id).seatStatus === "rejected")) {
       action = "rejected_verification"
       holdReason = org.executableOrder.map((r) => seatMap.get(r.id)).find((s) => s.seatStatus === "rejected").holdReason

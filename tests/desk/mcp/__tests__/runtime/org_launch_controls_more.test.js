@@ -168,7 +168,7 @@ if (agent === "desk:observer") {
 async function launchWith({ intercept = () => null, spec = defaultOrgLaunchMission(), workerBehaviors = {}, seeded = seedPreexistingLeaderRepos(spec) }) {
   const run = await runLaunch({
     mission: spec, desk: seeded.deskBare, repo: seeded.repoBare, host: "copilot", now: NOW, pluginRoot, env: makeIsolatedEnv(makeOrgMockCli({ workerBehaviors })),
-    spawnSyncImpl: (cmd, args, opts) => intercept(cmd, args, seeded) ?? spawnSync(cmd, args, opts),
+    spawnSyncImpl: (cmd, args, opts) => intercept(cmd, args, seeded, opts) ?? spawnSync(cmd, args, opts),
   })
   return { run, seeded, seat: run.orgChart.find((s) => s.role === "parser-builder") }
 }
@@ -244,4 +244,38 @@ test("a push to the shared branch or the Desk that does not go through is report
     } })
     assert.match(seat.holdReason, reason)
   }
+})
+
+test("a failed target refresh returns completed seats and holds later work", async () => {
+  let fetches = 0
+  const { run } = await launchWith({ intercept: (cmd, args) => {
+    if (cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "target-inspect" && ++fetches >= 2) {
+      return { status: 1, stdout: "", stderr: "unreachable" }
+    }
+    return null
+  } })
+  const finished = run.orgChart.find((s) => s.role === "parser-builder")
+  assert.equal(finished.seatStatus, "launched")
+  assert.equal(finished.outcomeVerified, true)
+  assert.ok(finished.verifiedCommit)
+  assert.equal(run.ok, false)
+  assert.match(run.holdReason, /target_repo_unreadable/u)
+})
+
+test("a push reported failed but already on the branch is recorded as the seat's work", async () => {
+  let intercepted = false
+  const { run, seat } = await launchWith({ intercept: (cmd, args, _seeded, opts) => {
+    if (!intercepted && cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
+      intercepted = true
+      const pushed = spawnSync(cmd, args, opts)
+      assert.equal(pushed.status, 0)
+      return { status: 1, stdout: "", stderr: "connection lost" }
+    }
+    return null
+  } })
+  assert.equal(intercepted, true)
+  assert.equal(seat.seatStatus, "launched")
+  assert.equal(seat.outcomeVerified, true)
+  assert.equal(run.observersSpawned, 3)
+  assert.equal(run.ok, true)
 })

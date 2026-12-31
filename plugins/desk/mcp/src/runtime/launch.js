@@ -2278,10 +2278,17 @@ function ensureObserverValidatorFrontmatter(cardRaw) {
 }
 
 function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, card, expectedTargetHead, env, spawn }) {
-  const targetHeadNow = runGit(os.tmpdir(), ["ls-remote", repoRemote, `refs/heads/${targetBranch}`], { env, spawn, allowFailure: true }).stdout.split("\t")[0].trim() || null
-  const targetUnchanged = targetHeadNow === expectedTargetHead
+  const targetRead = runGit(os.tmpdir(), ["ls-remote", repoRemote, `refs/heads/${targetBranch}`], { env, spawn, allowFailure: true })
+  const targetHeadNow = targetRead.status === 0 ? targetRead.stdout.split("\t")[0].trim() || null : null
+  const targetUnchanged = targetRead.status === 0 ? targetHeadNow === expectedTargetHead : null
   const git = (args) => runGit(deskClone, args, { env, spawn, allowFailure: true })
-  git(["fetch", "-q", "origin", deskBranch])
+  const fetched = git(["fetch", "-q", "origin", deskBranch]).status === 0
+  if (!fetched) {
+    return {
+      target: { headCommit: targetHeadNow, unchanged: targetUnchanged },
+      desk: { branch: deskBranch, headCommit: null, cardStatus: null, cardBlob: null, evidenceRef: null, logText: "" },
+    }
+  }
   const live = `refs/remotes/origin/${deskBranch}`
   const deskHeadNow = git(["rev-parse", "--verify", "--quiet", live]).stdout.trim() || null
   const [track, slug] = card.split("/")
@@ -2310,6 +2317,10 @@ function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, ca
       logText: liveLog.status === 0 ? liveLog.stdout : "",
     },
   }
+}
+
+function targetProblem(target) {
+  return target.unchanged === null ? "target_repo_unreadable" : target.unchanged === false ? "target_repo_changed" : null
 }
 
 function buildResult({
@@ -2383,6 +2394,7 @@ const LAUNCH_PRIMITIVES = Object.freeze({
   ensureObserverValidatorFrontmatter,
   pushDeskUpdate,
   auditSharedStores,
+  targetProblem,
   workerMutatedShared,
   resolveSharedState,
 })
@@ -2704,9 +2716,9 @@ export async function runLaunch({
         env,
         spawn: spawnSyncImpl,
       })
-      const authorityDrift = !prePersistAudit.target.unchanged
-        ? "target_repo_changed"
-        : (prePersistAudit.desk.cardStatus !== "done"
+      const authorityDrift = targetProblem(prePersistAudit.target)
+        ?? (
+          prePersistAudit.desk.cardStatus !== "done"
           ? `card_status_${prePersistAudit.desk.cardStatus ?? "unreadable"}`
           : (prePersistAudit.desk.cardBlob !== cardBlobOid || prePersistAudit.desk.evidenceRef !== headSha
             ? "card_modified_concurrently"
@@ -2775,7 +2787,7 @@ export async function runLaunch({
       if (!persistedOk) {
         const changedAuth = offsiteDeskPush.reason === "card_modified_concurrently" || postPersistAudit.desk.cardStatus !== "done" || !postPersistAudit.target.unchanged
         const holdAction = changedAuth ? "held_authority_changed" : "held_observer_publish_failed"
-        const reason = offsiteDeskPush.reason ?? (!postPersistAudit.target.unchanged ? "target_repo_changed" : `card_status_${postPersistAudit.desk.cardStatus ?? "unreadable"}`)
+        const reason = offsiteDeskPush.reason ?? (targetProblem(postPersistAudit.target) ?? `card_status_${postPersistAudit.desk.cardStatus ?? "unreadable"}`)
         const progress = progressOf({ card: mission.card, acceptance: [] })
         return buildResult({
           ok: false,
@@ -3053,12 +3065,12 @@ export async function runLaunch({
       })
       if (unauthorizedSharedMutation) storeAudit.target.unchanged = false
       const blockedPublished = deskPush.pushed && storeAudit.desk.cardStatus === "blocked"
-      const cleanHold = blockedPublished && !unauthorizedSharedMutation
+      const cleanHold = blockedPublished && !unauthorizedSharedMutation && storeAudit.target.unchanged === true
       const auditedReason = cleanHold
         ? rejectionReason
         : (unauthorizedSharedMutation
           ? `${rejectionReason};shared_target_mutated`
-          : `${rejectionReason};desk_blocked_publish_failed:${deskPush.reason ?? "status_not_blocked"}`)
+          : `${rejectionReason};${!blockedPublished ? `desk_blocked_publish_failed:${deskPush.reason ?? "status_not_blocked"}` : targetProblem(storeAudit.target)}`)
       const progress = progressOf({ card: mission.card, acceptance: [] })
       return buildResult({
         ok: false,
@@ -3105,7 +3117,7 @@ export async function runLaunch({
         status: [
           cleanHold
             ? `${mission.card}: verification rejected (${rejectionReason}); audited target repo unchanged at ${headSha.slice(0, 12)} and desk.git task.md published as blocked`
-            : `Reconcile ${mission.card}: verification rejected (${rejectionReason}); target repo ${storeAudit.target.unchanged ? `unchanged at ${headSha.slice(0, 12)}` : `mutated (${storeAudit.target.headCommit ?? "missing"})`}, desk.git blocked update ${blockedPublished ? "published" : `not published (${deskPush.reason ?? "status_not_blocked"}, live status=${storeAudit.desk.cardStatus ?? "unknown"})`}`,
+            : `Reconcile ${mission.card}: verification rejected (${rejectionReason}); target repo ${storeAudit.target.unchanged === null ? "unreadable" : storeAudit.target.unchanged ? `unchanged at ${headSha.slice(0, 12)}` : `mutated (${storeAudit.target.headCommit ?? "missing"})`}, desk.git blocked update ${blockedPublished ? "published" : `not published (${deskPush.reason ?? "status_not_blocked"}, status=${storeAudit.desk.cardStatus ?? "unknown"})`}`,
         ],
       })
     }
@@ -3121,8 +3133,9 @@ export async function runLaunch({
       { env, spawn: spawnSyncImpl, allowFailure: true },
     )
     if (pushedTarget.status !== 0) {
-      const moved = !snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl }).split("\n").includes(`${headSha}\trefs/heads/${mission.branch}`)
-      const why = moved ? "branch_moved" : `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
+      const targetRead = runGit(os.tmpdir(), ["ls-remote", shared.repoRemote, `refs/heads/${mission.branch}`], { env, spawn: spawnSyncImpl, allowFailure: true })
+      const moved = targetRead.status === 0 && !targetRead.stdout.trim().split("\n").includes(`${headSha}\trefs/heads/${mission.branch}`)
+      const why = targetRead.status !== 0 ? "target_repo_unreadable" : moved ? "branch_moved" : `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
       const progress = progressOf({ card: mission.card, acceptance: [] })
       return buildResult({
         ok: false,
