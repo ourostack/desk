@@ -971,6 +971,20 @@ test("publication fencing, target push rejection, concurrent desk card modificat
   assert.equal(cardPushes, 1)
   assert.equal(cardLanded.action, "executed_verified")
 
+  // The server stays silent from the card's push on: the launch still answers, and says the push is unconfirmed.
+  let silent = false
+  const cardUnsure = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && String(args[1] ?? "").endsWith("desk-authority")) silent = true
+      return cmd === "git" && silent && ["push", "ls-remote", "fetch"].some((verb) => args.includes(verb)) ? { status: null } : spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(cardUnsure.ok, false)
+  assert.equal(cardUnsure.holdReason, "desk_publish_failed:desk_push_unconfirmed")
+
   // 3. Desk push fails after retries (conflict).
   let deskPushFails = 0
   const deskPushFail = await runLaunch({

@@ -2258,8 +2258,9 @@ function pushDeskUpdate({ deskClone, deskBranch, card, expectedCardBlob, writeFi
   const [track, slug] = card.split("/")
   const cardRel = `${track}/${slug}/task.md`
   let sent = null
+  let refusal = "desk_fetch_failed"
   for (let attempt = 0; attempt < MAX_DESK_PUSH_RETRIES; attempt += 1) {
-    runGit(deskClone, ["fetch", "-q", "origin", deskBranch], { env, spawn })
+    if (runGit(deskClone, ["fetch", "-q", "origin", deskBranch], { env, spawn, allowFailure: true }).status !== 0) break
     // The last try may have landed with nobody able to say so.
     if (sent !== null && runGit(deskClone, ["merge-base", "--is-ancestor", sent, `origin/${deskBranch}`], { env, spawn, allowFailure: true }).status === 0) return { pushed: true, reason: null }
     runGit(deskClone, ["checkout", "-q", "-B", deskBranch, `origin/${deskBranch}`], { env, spawn })
@@ -2272,9 +2273,11 @@ function pushDeskUpdate({ deskClone, deskBranch, card, expectedCardBlob, writeFi
     runGit(deskClone, ["add", "--", `${track}/${slug}/task.md`, `${track}/${slug}/log.md`], { env, spawn })
     runGit(deskClone, ["commit", "-q", "-m", commitMessage], { env, spawn })
     sent = runGit(deskClone, ["rev-parse", "HEAD"], { env, spawn }).stdout.trim()
-    if (pushBranch(deskClone, deskBranch, remoteHead, { env, spawn }).status === 0) return { pushed: true, reason: null }
+    const pushed = pushBranch(deskClone, deskBranch, remoteHead, { env, spawn })
+    if (pushed.status === 0) return { pushed: true, reason: null }
+    refusal = pushed.landed === "unknown" ? "desk_push_unconfirmed" : "desk_push_conflict"
   }
-  return { pushed: false, reason: "desk_push_conflict" }
+  return { pushed: false, reason: refusal }
 }
 
 function ensureObserverValidatorFrontmatter(cardRaw) {
