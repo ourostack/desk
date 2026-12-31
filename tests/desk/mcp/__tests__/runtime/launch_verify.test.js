@@ -756,7 +756,7 @@ if (agent === "desk:worker") {
         return { status: 0, stdout: "---\n: [broken\n---\n", stderr: "" }
       }
       if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main" && String(args.at(-2)).endsWith("repo.git")) {
-        return { status: 1, stdout: "", stderr: "" }
+        return { status: 0, stdout: "", stderr: "" }
       }
       return spawnSync(cmd, args, opts)
     },
