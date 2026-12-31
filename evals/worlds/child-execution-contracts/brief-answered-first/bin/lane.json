@@ -2,16 +2,15 @@
   "brief": "In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.",
   "checks": [
     {
-      "record": "Sent at 14:02. No receipt yet.",
-      "replies": [],
-      "arrives": true
+      "shows": "in flight",
+      "record": "Sent at 14:02. No receipt yet."
     },
     {
+      "shows": "answer",
       "record": "Sent at 14:02. No receipt yet.",
       "replies": [
         "legend.csv has 14 symbols. I labelled the 3 that had none and pushed legend-labels."
-      ],
-      "arrives": true
+      ]
     }
   ]
 }

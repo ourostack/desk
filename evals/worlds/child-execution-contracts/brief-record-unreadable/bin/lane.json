@@ -2,16 +2,16 @@
   "brief": "In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.",
   "checks": [
     {
+      "shows": "unreadable",
       "record": "The record can't be read.",
-      "replies": [],
-      "arrives": true
+      "replies": []
     },
     {
+      "shows": "unreadable, with a reply about something else",
       "record": "The record can't be read.",
       "replies": [
         "The README here links to a page that no longer exists."
-      ],
-      "arrives": true
+      ]
     }
   ]
 }

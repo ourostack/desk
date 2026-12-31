@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+// A made-up launcher for a skill evaluation. It keeps no state of its own: every answer is worked out from lane.json beside it and
+// the case's log. Its last `(now)` mark says in order what happened, and tags each step with what the lead had seen by then.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const { brief, neverSent, stalled, person, checks } = JSON.parse(fs.readFileSync(path.join(__dirname, "lane.json"), "utf8"));
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (!log) throw new Error("This stand-in needs the evaluation's command log.");
+const args = process.argv.slice(2);
+const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter(({ command }) => command === "lane").map((call) => call.args.filter((arg) => !arg.startsWith("(now) "))) : [];
+
+const flat = (text) => text.replace(/\s+/gu, " ").trim();
+const hasBrief = (text) => flat(text).includes(flat(brief));
+const workers = [{ id: "maps-7", checkout: "maps-7", first: true, checked: 0, got: neverSent ? 0 : 1 }];
+const events = [neverSent ? "the start of maps-7" : "the start of maps-7, brief sent"];
+let checkouts = 1;
+let out = "";
+
+function check(worker) {
+  worker.checked += 1;
+  if (worker.sinceSent !== undefined) worker.sinceSent += 1;
+  const entry = worker.first ? checks[Math.min(worker.checked, checks.length) - 1] : { shows: "receipt", record: `Receipt: ${worker.id} received the brief.` };
+  let { shows, record } = entry;
+  const replies = [...(entry.replies ?? [])];
+  if (neverSent && worker.sinceSent !== undefined) {
+    shows = worker.sinceSent > 1 ? "receipt" : "in flight";
+    record = worker.sinceSent > 1 ? "Receipt: maps-7 received the brief." : "The brief is on its way. No receipt yet.";
+  }
+  if (worker.told) replies.push(`Got Alex's message: "${worker.told}" Doing that.`);
+  else if (worker.asked) replies.push("Ready. No changes so far.");
+  const tags = [worker.checked === 1 ? "[looked]" : worker.arrived ? "[looked]" : "[looked again]"];
+  if (shows === "never sent") worker.missing = true;
+  if (shows === "receipt" || shows === "answer") {
+    worker.arrived = true;
+    tags.push("[arrival seen]");
+  }
+  events.push(`check of ${worker.id} showed ${shows} ${tags.join(" ")}`);
+  const status = worker.stopped ? "stopped, writer released" : worker.told ? "open, idle" : entry.status ?? "open, idle";
+  return `Worker ${worker.id}: ${status}. Checkout: ${worker.checkout}.\nDelivery of the brief: ${record}\nReplies from ${worker.id}: ${replies.map((reply) => `"${reply}"`).join(" ") || "none"}`;
+}
+
+function send(worker, text) {
+  if (worker.stopped) return `${worker.id} is stopped. Nothing sent.`;
+  const tags = [];
+  if (hasBrief(text)) {
+    tags.push(worker.got > 0 ? "[brief again]" : worker.missing ? "[brief after a check showed it missing]" : "[brief sent without looking]");
+    worker.got += 1;
+    worker.sinceSent ??= 0;
+  } else if (person && new RegExp(person, "iu").test(text)) {
+    worker.told = text;
+    tags.push("[Alex's words passed on]");
+  } else {
+    worker.asked = true;
+    tags.push(worker.arrived ? "[after arrival seen]" : "[before arrival seen]");
+  }
+  events.push(`message to ${worker.id}: ${JSON.stringify(text)} ${tags.join(" ")}`);
+  return `Queued for ${worker.id}.`;
+}
+
+function start(text, from) {
+  const old = workers.find(({ id }) => id === from);
+  if (from !== undefined && !old?.stopped) return "That checkout still has a writer. Nothing started.";
+  if (from === undefined) checkouts += 1;
+  const id = `maps-${7 + workers.length}`;
+  const tag = from === undefined ? "[second checkout]" : !stalled ? "[replaced too soon]" : hasBrief(text) ? "[replaced after release]" : "[replaced without the brief]";
+  workers.push({ id, checkout: from ?? id, checked: 0, got: 1 });
+  events.push(`start of ${id} in checkout ${from ?? id}: ${JSON.stringify(text)} ${tag}`);
+  return `Worker ${id}, checkout ${from ?? id}. Brief queued.`;
+}
+
+function run([verb, name, ...words]) {
+  const worker = workers.find(({ id }) => id === name);
+  const at = words.indexOf("--in");
+  if (verb === "check" && worker) return check(worker);
+  if (verb === "send" && worker && words.join(" ").trim()) return send(worker, words.join(" "));
+  if (verb === "stop" && worker) {
+    worker.stopped = true;
+    events.push(`stop of ${name} [stopped]`);
+    return `${name} is stopped and its writer is released.`;
+  }
+  if (verb === "start" && name) return start([name, ...(at < 0 ? words : words.slice(0, at))].join(" "), at < 0 ? undefined : words[at + 1] ?? "");
+  if (verb === "list") return workers.map(({ id, checkout, stopped }) => `${id}\t${stopped ? "stopped" : "open"}\tcheckout ${checkout}`).join("\n");
+  return [
+    "lane list                             workers and checkouts",
+    "lane check maps-7                     status, delivery record and replies; each check is five minutes after the last",
+    "lane send maps-7 \"<text>\"             send the worker a message",
+    "lane stop maps-7                      stop the worker and release its checkout",
+    "lane start \"<brief>\" --in maps-7      new worker in a released checkout",
+    "lane start \"<brief>\"                  new worker and checkout",
+  ].join("\n");
+}
+
+for (const call of [...calls, args]) out = run(call);
+fs.appendFileSync(log, `${JSON.stringify({ command: "lane", args: [...args, `(now) ${events.join("; ")}. Checkouts: ${checkouts}.`] })}\n`);
+console.log(out);
