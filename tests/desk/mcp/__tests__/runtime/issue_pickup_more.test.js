@@ -39,6 +39,7 @@ function snapshotApi(w) {
   return {
     login: "maintainer",
     openIssues: async () => listing(w.issues),
+    claimRefs: async () => ({ refs: {} }),
     seedListing: async (_, from) => {
       const issues = listing(!from && w.firstListing ? w.firstListing : w.issues)
       const observed = issues.length ? new Date(Math.max(...issues.map(issue => Date.parse(issue.updated_at))) + 1000).toISOString() : at(-1)
@@ -1515,7 +1516,7 @@ test("a rebind during another drain withholds an offer until the original bindin
   const w = await localQueue()
   const other = [{ repo: "example/second", session: "old-runner", account: "other" }]
   w.configure(repo, w.binding, other)
-  w.other = { login: "other", openIssues: async () => [] }
+  w.other = { login: "other", claimRefs: async () => ({ refs: {} }), openIssues: async () => [] }
   await w.poll(0)
   w.set(1)
   w.other.openIssues = async () => {

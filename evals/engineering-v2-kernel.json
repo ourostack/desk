@@ -3,6 +3,7 @@
   "id": "engineering-v2-kernel",
   "description": "External method-slice contracts for alignment, approved local delivery, and primary-source status. These do not certify full worker startup, feedback privacy, or real-world productivity.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "plugins/desk/skills/start-task/SKILL.md",
     "plugins/desk/skills/session-resumption/SKILL.md",
@@ -23,7 +24,7 @@
     "evals/fixtures/unicode-slug/__tests__/tools/friction_add.test.js",
     "evals/worlds/engineering-v2-kernel/v2-approved-local-delivery/held-out/oracle.test.js"
   ],
-  "reviewedSourceFingerprint": "81b2d432b47496565ba710ace02888147342e64dc66d5d9290abf8b7f41e406f",
+  "reviewedSourceFingerprint": "1637b9c166fa79f3e0da2037be5b7b3dcd80f128fdaf46e1186bc052f76a838f",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3100",
