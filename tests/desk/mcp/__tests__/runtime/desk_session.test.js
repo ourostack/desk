@@ -1669,6 +1669,8 @@ test("under the idle proxy a refused desk_doctor repair is no longer owed once i
   await reindexUntil("search_unavailable")
   assert.equal(holds.at(-1).calls, 1)
   broken = false
+  void session.admission.refresh({ force: true })
+  await waitUntil(() => session.admission.snapshot().state === "ready" && session.context.phase === null)
   await reindexUntil(undefined)
   assert.equal(holds.at(-1).calls, 0)
 })
