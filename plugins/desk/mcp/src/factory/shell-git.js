@@ -310,6 +310,9 @@ function applyStep(current, word, { dialect, home }) {
     return dialect.path.join(home, text.slice(homeMatch[0].length))
   }
   if (word.dynamic) return null
+  if (process.platform === "win32" && dialect === DIALECTS.posix && /^\/[a-z]\//iu.test(text)) {
+    return dialect.path.normalize(`${text[1]}:${text.slice(2)}`)
+  }
   if (dialect.path.isAbsolute(text)) return dialect.path.normalize(text)
   if (typeof current !== "string") return null
   if (isDeskMarked(current)) return underDeskMarker(current, text)
