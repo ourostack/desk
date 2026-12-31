@@ -424,7 +424,13 @@ test("start names a personal file that updating the clone would replace, whateve
         await fs.mkdir(path.dirname(path.join(clone, mine)), { recursive: true })
         await fs.writeFile(path.join(clone, mine), same ? "theirs\n" : "mine\n")
       }
-      const result = await startWorkspace({ ...startCit({ ...repo, clone }), tooling: undefined, apply: true })
+      const start = () => startWorkspace({ ...startCit({ ...repo, clone }), tooling: undefined, apply: true })
+      let result = await start()
+      if (named === undefined && !born) {
+        // The first run only brings the team's README.md, which the plan did not know of.
+        assert.match(result.message, /README\.md appeared on the default branch meanwhile/u)
+        result = await start()
+      }
       const which = JSON.stringify({ theirs, mine, repository, submodule, link, born, message: result.message })
       if (named === undefined) assert.equal(result.state, "published", which)
       else {
