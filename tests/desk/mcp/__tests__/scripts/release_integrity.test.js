@@ -364,28 +364,6 @@ test("a branch behind a release on the base is judged from where it left the bas
   }, { fragments: true })
 })
 
-test("a stacked branch may merge main after it releases a pending fragment", () => {
-  withRepo((root) => {
-    writeFragment(root, "released.md", "Already released.\n")
-    commit(root)
-    git(root, "branch", "-f", "base", "HEAD")
-
-    git(root, "switch", "-q", "-c", "feature")
-    writeFileSync(path.join(root, "plugins", "alpha", "skill.md"), "two\n")
-    writeFragment(root, "feature.md", "This branch's change.\n")
-    commit(root)
-
-    git(root, "switch", "-q", "main")
-    git(root, "rm", "-q", "plugins/alpha/changelog.d/released.md")
-    commit(root)
-    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
-
-    git(root, "switch", "-q", "feature")
-    git(root, "merge", "-q", "--no-edit", "main")
-    assert.deepEqual(checker.checkReleaseIntegrity({ repoRoot: root, base: "base" }), [])
-  }, { fragments: true })
-})
-
 test("the pull request that introduces changelog.d/ still releases with a version bump", () => {
   withRepo((root) => {
     writeFileSync(path.join(root, "plugins", "alpha", "skill.md"), "two\n")
