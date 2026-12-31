@@ -34,7 +34,7 @@ const PLUGIN_FOLDER = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
 // Desk runs the session boot itself (runtime/startup-boot.js), so the agent is told what it will receive, never a command to run.
 // A child agent with a bounded brief (dispatched with a scoped outcome, authority and return contract) is not the root operator's
 // session, even when it receives this same startup text: the boot's instructions are not its brief, and Desk's tools work without
-// them (desk_status needs no boot, and desk-web's browser_command and browser_context never read the desk). One sentence, because
+// them (desk_status needs no boot, and browser_command and browser_context never read the desk). One sentence, because
 // a child that had to guess between "follow the boot" and "follow my brief" stopped and blocked its parent.
 export const BOOT_STAND_DOWN = "The boot's instructions are for the operator's session: a child agent with a bounded brief, or a session the operator told not to boot, follows its brief and ignores them."
 

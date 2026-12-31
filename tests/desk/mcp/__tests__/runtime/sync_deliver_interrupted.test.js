@@ -1095,3 +1095,35 @@ test("#4057: the worker waits minutes for answers about history and finishes the
   assert.notEqual(status.checkout?.state, "behind")
   assert.equal(status.last_pull ?? null, null)
 })
+
+for (const doubt of ["Git can't read what the repair saved", "Git can't compare the file Desk wrote", "somebody staged another version since", "somebody staged another version since and Git can't compare the file again"]) test(`#4384: after a failed repair and an upstream revert, a staged version stays when ${doubt}`, async () => {
+  const desk = await usual()
+  repairable(desk)
+  const target = git(desk, ["rev-parse", "origin/main"]).trim()
+  const fail = intercept(args => branchUpdate(args) || (args.includes("read-tree") && args.at(-2) === target), () => ({ status: 128, stderr: "update refused" }))
+  assert.equal(catchUpBehind({ root: desk, spawnGit: fail }).reason, "moved")
+  const revert = git(desk, ["commit-tree", "HEAD^{tree}", "-p", target, "-m", "undo the update"]).trim()
+  git(desk, ["update-ref", "refs/remotes/origin/main", revert])
+  const saved = git(desk, ["for-each-ref", "--format=%(objectname)", "refs/desk/abandoned-index/"]).trim().split("\n")
+  let spawnGit = intercept(args => args.includes("diff-index") && args.some(arg => saved.includes(arg)), () => ({ status: 128, stderr: "fatal: unreadable" }))
+  let staged = "staged only\n"
+  if (doubt.includes("compare")) spawnGit = intercept(has("hash-object"), () => ({ status: 128, stderr: "fatal: unreadable" }))
+  if (doubt.startsWith("somebody")) {
+    spawnGit = spawnSync
+    staged = "staged later\n"
+    writeFileSync(path.join(desk, "later.txt"), staged)
+    const blob = git(desk, ["hash-object", "-w", "later.txt"]).trim()
+    unlinkSync(path.join(desk, "later.txt"))
+    git(desk, ["update-index", "--cacheinfo", `100644,${blob},notes/shared.md`])
+    // A backup made at another commit says nothing about this one.
+    const elsewhere = git(desk, ["commit-tree", git(desk, ["write-tree"]).trim(), "-p", target, "-m", "saved at another commit"]).trim()
+    git(desk, ["update-ref", "refs/desk/abandoned-index/0-elsewhere", elsewhere])
+  }
+  if (doubt.endsWith("again")) {
+    let compared = 0
+    spawnGit = intercept(args => args.includes("hash-object") && (compared += 1) > 1, () => ({ status: 128, stderr: "fatal: unreadable" }))
+  }
+  assert.deepEqual(catchUpBehind({ root: desk, spawnGit }), doubt.includes("compare") ? { state: "behind", reason: "moved" } : { state: "behind", reason: "local_changes", paths: ["notes/shared.md"] })
+  assert.equal(git(desk, ["show", ":notes/shared.md"]), staged)
+  assert.equal(readFileSync(path.join(desk, "notes/shared.md"), "utf8"), "incoming\n")
+})

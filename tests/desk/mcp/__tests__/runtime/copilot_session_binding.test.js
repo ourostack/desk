@@ -268,6 +268,7 @@ test("the boot direction is claimed once per session id, before or after the ses
   const claim = copilotBootClaimFile(stateDirOf(env), "boot-ro")
   mkdirSync(claim)
   assert.equal(markBootDirected({ sessionId: "boot-ro", env }), false)
+  assert.equal(markBootDirected({ sessionId: "boot-new", stateDir: "/definitely/not/tmp/desk-state" }), false, "a refused folder claims nothing and doesn't throw")
   assert.equal(recordCopilotSession({ sessionId: "boot-ro", folder, source: "resume", env }), true)
   assert.ok(readCopilotSession({ env: { ...env, COPILOT_AGENT_SESSION_ID: "boot-ro" } }))
   // The record write can fail without the claim being involved.
