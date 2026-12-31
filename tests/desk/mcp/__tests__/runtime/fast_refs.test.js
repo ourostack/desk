@@ -79,11 +79,15 @@ test("readUpstreamRefs reads loose and packed refs and gives up on anything unus
 test("an upstream whose folder became a branch, or can't be opened, is left to Git", (t) => {
   const { root, git } = checkout({ config: '[remote "origin"]\n\turl = u\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/topic/one\n' })
   const folder = path.join(git, "refs/remotes/origin/topic")
+  const one = ["rev-parse", "--verify", "-q", "refs/remotes/origin/topic/one"]
+  put(path.join(git, "packed-refs"), `${A} refs/remotes/origin/topic/one\n`)
+  assert.equal(readUpstreamRefs(root).target, A)
+  assert.equal(fastGitAnswer(root, one).stdout, `${A}\n`)
   put(folder, `${B}\n`)
   assert.equal(readUpstreamRefs(root), null)
+  assert.equal(fastGitAnswer(root, one), null)
   rmSync(folder)
   put(path.join(folder, "one"), `${B}\n`)
-  put(path.join(git, "packed-refs"), `${A} refs/remotes/origin/topic/one\n`)
   assert.equal(readUpstreamRefs(root).target, B)
   chmodSync(folder, 0o000)
   t.after(() => chmodSync(folder, 0o755))

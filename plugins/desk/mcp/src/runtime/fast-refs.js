@@ -63,13 +63,15 @@ function branchSettings(config, branch) {
   return settings
 }
 
-// A file can stand where the path has a folder, such as a branch `topic` that replaced `topic/one`.
+// Nothing is there, and nothing stands where one of its folders would be: a branch `topic` can have replaced `topic/one`,
+// and then Git finds no ref, whatever is packed.
 function absent(file) {
-  try {
-    lstatSync(file)
-    return false
-  } catch (error) {
-    return error.code === "ENOENT" || error.code === "ENOTDIR"
+  for (let at = file; ; at = path.dirname(at)) {
+    try {
+      return lstatSync(at).isDirectory() && at !== file
+    } catch (error) {
+      if (error.code !== "ENOENT") return false
+    }
   }
 }
 
