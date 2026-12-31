@@ -108,7 +108,7 @@ function keptClaims(commits) {
 }
 
 /** The claim commits of each issue, by number: its claims, and every commit's ID, oldest first. Each new text for a claim is a commit too, so an old claim can have more than a page of them after it. An issue whose claims could not be read is left out: that is never the same as having none. When GitHub's limit is why, `refused` on the answer says so. With `once`, an issue GraphQL doesn't answer for isn't asked about again over REST. */
-export async function readKeptClaims({ graphql, all, affordable, unlessRefused }, repo, numbers, once = false) {
+export async function readKeptClaims({ graphql, all, affordable, unlessRefused }, repo, numbers, once) {
   const [owner, name] = repo.split("/")
   const out = new Map()
   const keep = (number, nodes, commitOf) => {
@@ -152,7 +152,7 @@ function standingClaims(claims, comments) {
   const events = [...claims, ...releases]
   if (events.some(event => Number.isNaN(at(event)))) return []
   let held = []
-  for (const event of events.sort((a, b) => at(a) - at(b) || (a.comment.order ?? -1) - (b.comment.order ?? -1) || a.comment.id - b.comment.id || 0)) {
+  for (const event of events.sort((a, b) => at(a) - at(b) || (a.comment.order ?? -1) - (b.comment.order ?? -1) || a.comment.id - b.comment.id)) {
     const last = held.at(-1)
     if (event.release) {
       if (last?.name === event.name) held = []

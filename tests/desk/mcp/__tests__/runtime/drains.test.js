@@ -2540,6 +2540,8 @@ for (const [name, commits, id, comments = []] of [
   ["loses to a peer's commit before it in the same second", [claimPost(1, "peer", hoursOn(0)), claimPost(2, owner.claimAs, hoursOn(0))]],
   ["follows a peer's release in the same second", [claimPost(1, "peer", hoursOn(0)), releasePost(2, "peer", hoursOn(0.1)), claimPost(3, owner.claimAs, hoursOn(0.1))], 3],
   ["loses to a peer's comment before it", [claimPost(2, owner.claimAs, hoursOn(0.1))], undefined, [claimPost(1, "peer", hoursOn(0))]],
+  ["loses to a peer's comment in the same second", [claimPost(2, owner.claimAs, hoursOn(0))], undefined, [claimPost(1, "peer", hoursOn(0))]],
+  ["follows a peer's release made in the same second as its claim", [claimPost(3, owner.claimAs, hoursOn(0.1))], 3, [claimPost(1, "peer", hoursOn(0)), releasePost(2, "peer", hoursOn(0))]],
   ["keeps the issue from a peer's later comment", [claimPost(1, owner.claimAs, hoursOn(0))], 1, [claimPost(2, "peer", hoursOn(0.1))]],
   ["is over once its release is a comment", [claimPost(1, owner.claimAs, hoursOn(0))], undefined, [releasePost(2, owner.claimAs, hoursOn(0.1))]],
   ["never was, once withdrawn", [claimPost(1, owner.claimAs, hoursOn(0)), about(2, "withdraws", 1, hoursOn(0.1))]],
@@ -2629,6 +2631,17 @@ test("a pull request the drain's claim in git names doesn't wake it when its men
   source = 44
   w.issues[0].updated_at = T(4)
   assert.equal((await w.poll()).wakes[0].events[0].why, "cross-reference from acme/widgets#44")
+})
+
+test("an issue with comments whose claims in git can't be read is told as new once they can", async () => {
+  const w = await gitWorld([issue(8, T(0))], { 9: [releasePost(1, "peer", T(0))] }, { 9: [{ id: 5, body: "It also fails on Linux.", created_at: T(1), updated_at: T(1), user: { login: "reporter" } }] })
+  await w.poll()
+  const read = w.api.keptClaims
+  w.api.keptClaims = async () => new Map()
+  w.issues.push({ ...issue(9, T(1)), comments: 1 })
+  assert.deepEqual((await w.poll()).wakes, [])
+  w.api.keptClaims = read
+  assert.deepEqual((await w.poll()).wakes[0].events.map(event => [event.number, event.why]), [[9, "new issue"]])
 })
 
 test("an issue whose claims in git can't be read waits for the next poll, and the others go on", async () => {
@@ -2750,6 +2763,23 @@ test("an issue whose claim in git was listed and never read isn't offered while 
   w.api.keptClaims = read
   w.unlisted = null
   assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.number), [9])
+})
+
+for (const comments of [0, 1]) test(`an issue first seen with a claim in git while GitHub refuses claims is told once it's free (${comments} comments)`, async () => {
+  const commits = { 9: [claimPost(1, "peer", T(0))] }
+  const w = await gitWorld([issue(8, T(0))], commits, { 9: comments ? [{ id: 5, body: "It also fails on Linux.", created_at: T(1), updated_at: T(1), user: { login: "reporter" } }] : [] })
+  await w.poll()
+  const read = w.api.keptClaims
+  w.api.keptClaims = async () => new Map()
+  w.unlisted = 403
+  w.issues.push({ ...issue(9, T(1)), comments })
+  assert.deepEqual((await w.poll()).wakes, [])
+  assert.equal(w.state().seen["9"].claimed, true)
+  commits[9].push(releasePost(2, "peer", T(2)))
+  w.api.keptClaims = read
+  w.unlisted = null
+  assert.deepEqual((await w.poll()).wakes[0].events.map(event => [event.number, event.why]), [[9, "new issue"]])
+  assert.deepEqual((await w.poll()).wakes, [])
 })
 
 test("while GitHub refuses claims in git, the drain's own work stays in its wakes though its newest claim was never read", async () => {
@@ -2936,6 +2966,28 @@ test("claims in git come from one GraphQL read, over REST where that has no whol
   assert.deepEqual([...(await api.keptClaims(DRAIN.repo, [3], () => false)).keys()], [3])
   data = { data: { repository: { i4: { history: { pageInfo: { hasNextPage: false }, nodes: [null] } }, i5: null } } }
   assert.deepEqual([...(await api.keptClaims(DRAIN.repo, [4, 5])).keys()], [5], "a malformed answer is unread, and the others count")
+})
+
+test("claims in git are unread when a commit lacks its id, author, date or text, and count under its author's name when no account is known", async () => {
+  const claims = [claimPost(1, "peer", T(0)), claimPost(2, "other", T(1)), about(3, "says", 2, T(2), "newer")]
+  for (const graphql of [true, false]) {
+    let commits
+    const api = await gitApi(url => isGraphql(url) ? Response.json({ data: { repository: { i1: { history: { ...asGraphql([]), nodes: commits } } } } }) : Response.json(commits))
+    const read = async edit => {
+      commits = graphql ? asGraphql(claims).nodes : asRest(claims)
+      edit(commits[0])
+      return (await api.keptClaims(DRAIN.repo, [1], () => graphql, graphql)).get(1)?.claims.map(({ user, body }) => [user.login, body])
+    }
+    const [first, second] = [["maintainer", claims[0].body], ["maintainer", "newer"]]
+    assert.deepEqual(await read(() => {}), [first, second], "a newer text replaces its own claim's only")
+    const broken = graphql
+      ? [{ oid: "short" }, { author: null }, { committedDate: null }, { message: null }]
+      : [{ sha: "short" }, { author: null, commit: { message: "x", committer: { date: T(2) } } }, { commit: null }, { commit: { message: "x" } }, { commit: { committer: { date: T(2) } } }]
+    for (const change of broken) assert.equal(await read(commit => Object.assign(commit, change)), undefined, JSON.stringify(change))
+    commits = null
+    const unknown = graphql ? { message: "a claim", author: { name: "Somebody", user: null } } : { commit: { message: "a claim", committer: { date: T(2) }, author: { name: "Somebody" } }, author: null }
+    assert.deepEqual((await read(commit => Object.assign(commit, unknown))).at(-1), ["Somebody", "a claim"])
+  }
 })
 
 test("reading claims in git over REST stops once GitHub's limit is used up, and says so", async () => {
