@@ -121,7 +121,6 @@ function renameWakeCard(tracker, fromCard, toCard) {
 }
 
 module.exports = {
-  MAX_WAIT_MS,
   UUID,
   matchesCopilotSession,
   isScheduledWake,
