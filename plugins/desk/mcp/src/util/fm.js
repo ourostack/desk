@@ -338,18 +338,19 @@ export function patchFrontmatterFields(rawText, fields) {
  * has no pre-existing byte layout worth preserving anyway.
  */
 export async function patchMarkdownFrontmatter(filePath, fields) {
-  const raw = await readCardTextForUpdate(filePath)
+  await fs.writeFile(filePath, patchedMarkdown(await readCardTextForUpdate(filePath), filePath, fields), "utf8")
+}
+
+/** `raw`, the text of the card at `filePath`, with `fields` patched as `patchMarkdownFrontmatter` writes it. */
+export function patchedMarkdown(raw, filePath, fields) {
   const patched = patchFrontmatterFields(raw, fields)
-  if (patched !== null) {
-    await fs.writeFile(filePath, patched, "utf8")
-    return
-  }
+  if (patched !== null) return patched
   const parsed = parseCard(raw, filePath)
   const data = { ...parsed.data, ...fields }
   for (const [key, value] of Object.entries(fields)) {
     if (value === undefined) delete data[key]
   }
-  await writeMarkdown(filePath, data, parsed.content)
+  return serializeMarkdown(data, parsed.content)
 }
 
 /**

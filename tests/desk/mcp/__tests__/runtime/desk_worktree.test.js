@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import childProcess from "node:child_process"
-import { copyFileSync, existsSync, mkdirSync, promises as fs, readFileSync, writeFileSync } from "node:fs"
+import nativeFs, { copyFileSync, existsSync, mkdirSync, promises as fs, readFileSync, writeFileSync } from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 import { join } from "node:path"
 import { PassThrough } from "node:stream"
@@ -193,11 +193,13 @@ for (const race of ["none", "edit", "retry"]) test(`a linked task merge sends th
     assert.match(git(lane, "show", `:${card}`), /One change/u)
   }
   if (race !== "none") {
-    const write = fs.writeFile
-    t.mock.method(fs, "writeFile", async (file, ...args) => {
-      await write(file, ...args)
+    const link = nativeFs.linkSync
+    t.mock.method(nativeFs, "linkSync", (source, file) => {
+      link(source, file)
       if (file === join(lane, merged)) writeFileSync(file, "Another writer.\n")
     })
+    syncBuiltinESMExports()
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
   }
   const result = await call("task_update", race === "retry" ? merge : { ...merge, note: "One change.", log: "A log entry.", status: "cancelled" })
   if (race !== "none") {

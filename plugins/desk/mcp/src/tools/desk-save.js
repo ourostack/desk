@@ -28,7 +28,7 @@ import { isLiveCardPath } from "../desk/card-commit-guard.js"
 import { commitHashAnswer, headSha } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
 import { parseMarkdownText } from "../util/fm.js"
-import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, stagedSince, emptyTree, entryOnDisk, changedBetween, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, headOf, onlyStaged, standingSince, versionsSince, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, gitRepositoryState, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, stagedSince, emptyTree, entryOnDisk, changedBetween, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, headOf, onlyStaged, standingSince, versionsSince, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
 import { beforeWrite } from "../util/newer-text.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
@@ -245,6 +245,8 @@ async function writeFiles(checked, deskRoot, search) {
  * to commit" as a Git-level failure from the benign case above. On a
  * non-Git desk, or when the desk root isn't a Git repository, there is
  * nothing desk_save can do, so it reports `nothing_to_commit` too.
+ * If Git cannot answer whether the desk is a repository, it reports
+ * `commit_failed` with the reason; supplied files remain on disk.
  *
  * A task card saved here is committed as it is written, and `card_note` names it and says when it is done without evidence.
  *
@@ -679,8 +681,14 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   for (const { absolute } of checked) assertCleanContentTarget(deskRoot, path.relative(deskRoot, absolute), contentAdmission, "desk_save")
   paths.push(...files.map((file) => file.path).filter((p) => !paths.includes(p)))
 
-  if (!isGitRepository(deskRoot, spawnGit)) {
+  const repository = gitRepositoryState(deskRoot, spawnGit)
+  if (repository.state !== "git") {
     if (checked.length) await writeFiles(checked, deskRoot, search)
+    if (repository.state === "unreadable") {
+      const answer = { status: "commit_failed", commit: notCommitted(deskRoot, paths, message, repository.reason) }
+      if (contentAdmission !== null) answer.content_admission = contentAdmission
+      return answer
+    }
     return { status: "nothing_to_commit" }
   }
 
@@ -809,7 +817,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   }
   const changes = everything.filter((change) => change.paths.some((p) => saved.has(p))).map((change) => ({ ...change, paths: change.paths.map(fromDesk) }))
   const cards = savedCards(deskRoot, changes, spawnGit)
-  const committed = commitPaths(deskRoot, [...changed, ...excluded], message, spawnGit, undefined, { keepLocal: true, saves: { files: savedFiles, staged, base, listing, folders: excluded.length > 0 ? [] : listed }, keepNewer: savedFiles.filter(isLiveCardPath) })
+  const committed = commitPaths(deskRoot, [...changed, ...excluded], message, spawnGit, undefined, { keepLocal: true, saves: { files: savedFiles, staged, base, before: stagedBefore, listing, folders: excluded.length > 0 ? [] : listed }, keepNewer: savedFiles.filter(isLiveCardPath) })
   if (!committed.ok && !committed.inHead) {
     if (committed.overtaken && !committed.landed) return beaten(committed)
     // Text a commit added and a later one took back can be all that's here now, and saving again would bring it back.

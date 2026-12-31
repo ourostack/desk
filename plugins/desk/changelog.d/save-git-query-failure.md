@@ -1,0 +1,1 @@
+**A save now reports when Git cannot tell whether the desk is a repository.** Instead of saying there is nothing to commit, Desk says the commit failed and why, with steps to inspect the work. Supplied files remain on disk, staged changes stay in place, and a folder that is not a Git repository keeps its usual answer.

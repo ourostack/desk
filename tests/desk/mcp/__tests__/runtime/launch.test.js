@@ -915,6 +915,90 @@ test("publication fencing, target push rejection, concurrent desk card modificat
   assert.equal(targetPushFail.ok, false)
   assert.equal(targetPushFail.holdReason, "target_push_rejected:! [rejected] stale info")
 
+  // A push that was cut off before it reached the remote is reported as that, with nothing claimed about the remote's answer.
+  const targetPushCut = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => (cmd === "git" && args.includes("push") && args.some((a) => a.startsWith("--force-with-lease=refs/heads/main:")) ? { status: null } : spawnSync(cmd, args, opts)),
+  })
+  assert.equal(targetPushCut.holdReason, "target_push_rejected:the push did not finish, and the server did not have it when asked")
+  assert.equal(targetPushCut.target.published, false)
+
+  // When the remote can't be asked straight after, the branch itself decides: it holds the commit, or nobody can say.
+  for (const landed of [true, false]) {
+    let asks = 0
+    let sent = false
+    const unsure = await runLaunch({
+      host: "copilot",
+      now: NOW,
+      env,
+      spawnSyncImpl: (cmd, args, opts) => {
+        if (cmd === "git" && args.includes("push") && args.some((a) => a.startsWith("--force-with-lease=refs/heads/main:"))) {
+          if (landed) spawnSync(cmd, args, opts)
+          sent = true
+          return { status: null }
+        }
+        // The server stays away for one question, or for good.
+        if (cmd === "git" && sent && args.includes("ls-remote") && (asks === 0 || !landed)) return (asks += 1, { status: 128, stdout: "", stderr: "" })
+        return spawnSync(cmd, args, opts)
+      },
+    })
+    assert.equal(asks, landed ? 1 : 2)
+    assert.equal(unsure.ok, landed)
+    assert.equal(unsure.action, landed ? "executed_verified" : "held_unauditable_effect")
+    if (landed) continue
+    assert.equal(unsure.target.published, null)
+    assert.match(unsure.status[0], /^Check whether [0-9a-f]{12} reached main on .*could not be asked whether it arrived/u)
+  }
+
+  // The card's push landed and the server could not be asked: the next try finds it there.
+  let cardPushes = 0
+  const cardLanded = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && args.includes("HEAD:refs/heads/main") && String(args[1] ?? "").endsWith("desk-authority")) {
+        cardPushes += 1
+        spawnSync(cmd, args, opts)
+        return { status: null }
+      }
+      if (cmd === "git" && cardPushes > 0 && args.includes("--refs")) return { status: 128, stdout: "", stderr: "" }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(cardPushes, 1)
+  assert.equal(cardLanded.action, "executed_verified")
+
+  // The server stays silent from the card's push on: the launch still answers, and says the push is unconfirmed.
+  let silent = false
+  const cardUnsure = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && args.includes("HEAD:refs/heads/main") && String(args[1] ?? "").endsWith("desk-authority")) silent = true
+      return cmd === "git" && silent && ["push", "ls-remote", "fetch"].some((verb) => args.includes(verb)) ? { status: null } : spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(cardUnsure.ok, false)
+  assert.equal(cardUnsure.holdReason, "desk_publish_failed:desk_push_unconfirmed")
+
+  // The same silence as a rejection is recorded: the target could not be read, which is no sign that the worker changed it.
+  silent = false
+  const rejectionUnsure = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ host: "copilot", workerBehavior: "wrong_output" }) }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && args.includes("HEAD:refs/heads/main") && String(args[1] ?? "").endsWith("desk-authority")) silent = true
+      return cmd === "git" && silent && ["push", "ls-remote", "fetch"].some((verb) => args.includes(verb)) ? { status: null } : spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(rejectionUnsure.target.unchanged, null)
+  assert.match(rejectionUnsure.status[0], /target repo could not be read, desk\.git blocked update not published \(desk_push_unconfirmed/u)
+
   // 3. Desk push fails after retries (conflict).
   let deskPushFails = 0
   const deskPushFail = await runLaunch({
