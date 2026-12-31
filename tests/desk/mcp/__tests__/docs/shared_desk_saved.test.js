@@ -29,3 +29,11 @@ test("shared-desk-conventions merges a shared write on the workspace's required 
   assert.match(section, /Never merge over red/u)
   assert.match(section, /no AI attribution/u)
 })
+
+test("a cross-desk handoff names the owner and requester in the reply, including failed publication", () => {
+  const paragraph = skill.split("\n").find((line) => line.startsWith("When a member asks you to change another member's desk")) ?? ""
+  assert.match(paragraph, /commit, pull request and final reply whose desk it is and who asked/u)
+  assert.match(paragraph, /reply itself names the owner's desk or draft, what changed and whether it reached remote `main`[\s\S]+even when publication fails/u)
+  assert.match(paragraph, /keep the owner's other work and any concurrent edit/u)
+  assert.match(paragraph, /not the owner's endorsement/u)
+})
