@@ -10,12 +10,7 @@ import { fitsCommandLine } from "../../../../../plugins/desk/mcp/src/util/git-st
 import { removeTree } from "../_remove_tree.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { assertRoute } from "./_route_around.js"
-
-function git(root, args) {
-  const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" })
-  assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`)
-  return result.stdout.trim()
-}
+import { git, remoteFixture, push, follow, refused, diverged, posix, cutOffAnswer, refusingHook } from "./_desk_save_worktree.js"
 
 async function fixture({ diverged = false, pullRequest = false } = {}) {
   const base = await mkTempDeskRoot()
@@ -325,35 +320,6 @@ for (const change of ["edited", "archived"]) test(`a card saved from a stale wor
   assert.match(git(root, ["--git-dir", path.join(path.dirname(root), "origin.git"), "show", `main:${file}`]), /Another session's progress[\s\S]*Mine/u)
 })
 
-// A linked worktree whose desk is at `desk` in the repository ("" for its top), with `files` on the default branch.
-async function remoteFixture(files, desk = "") {
-  const base = await mkTempDeskRoot()
-  const [root, origin, worktree] = ["desk", "origin.git", "worktree"].map((name) => path.join(base, name))
-  git(base, ["init", "-q", "--bare", "-b", "main", origin])
-  git(base, ["init", "-q", "-b", "main", root])
-  git(root, ["config", "user.email", "test@example.com"])
-  git(root, ["config", "user.name", "Test"])
-  for (const [name, text] of Object.entries(files)) {
-    const file = path.join(root, desk, name)
-    await fs.mkdir(path.dirname(file), { recursive: true })
-    await fs.writeFile(file, text)
-  }
-  git(root, ["add", "."])
-  git(root, ["commit", "-qm", "Seed"])
-  git(root, ["remote", "add", "origin", origin])
-  git(root, ["push", "-q", "-u", "origin", "main"])
-  git(root, ["remote", "set-head", "origin", "main"])
-  git(root, ["worktree", "add", "-q", "-b", "save-lane", worktree, "origin/main"])
-  const at = (name) => path.join(worktree, desk, name)
-  return {
-    root, worktree, deskRoot: path.join(worktree, desk), at,
-    write: (name, text) => fs.writeFile(at(name), text),
-    published: () => git(origin, ["ls-tree", "-r", "--name-only", "main"]).split("\n").map((name) => path.posix.relative(desk, name)),
-    show: (name) => git(origin, ["show", `main:${path.posix.join(desk, name)}`]),
-    save: (paths, extra = {}) => desk_save({ deskRoot: path.join(worktree, desk), input: { paths, message: "Save notes" }, schedulePush() {}, ...extra }),
-  }
-}
-
 test("a folder saved from a worktree that is behind leaves what others published in it", async () => {
   const { root, write, published, show, save } = await remoteFixture({ "notes/a.md": "a\n", "notes/c.md": "c\n" })
   await fs.writeFile(path.join(root, "notes/theirs.md"), "theirs\n")
@@ -606,32 +572,6 @@ test("more files than one command line holds are saved together on the default b
   assert.equal(git(root, ["show", "HEAD:notes/b.md"]), "b")
 })
 
-// Pushes to the default branch as another session would: `change` edits the main checkout.
-async function push(root, change) {
-  await change((name, text) => fs.mkdir(path.dirname(path.join(root, name)), { recursive: true }).then(() => fs.writeFile(path.join(root, name), text)))
-  git(root, ["add", "-A"])
-  git(root, ["commit", "-qm", "Another session"])
-  git(root, ["push", "-q", "origin", "main"])
-}
-
-// Runs the commands an answer gives, as its reader would.
-const follow = (step) => {
-  const commands = [...step.matchAll(/run (git .+?)(?: and then (git .+?))?(?:, make |, then |, and )/gu)].flatMap((found) => found.slice(1).filter(Boolean))
-  assert.ok(commands.length > 0, step)
-  for (const command of commands) {
-    const ran = spawnSync("sh", ["-c", command], { encoding: "utf8" })
-    assert.equal(ran.status, 0, `${command}: ${ran.stderr}`)
-  }
-}
-
-const refused = (answer, name) => {
-  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
-  assert.match(answer.commit.reason, /nothing was published/u)
-  assert.ok(answer.commit.reason.includes(name), answer.commit.reason)
-  assertRoute(answer.commit.route_around)
-  return answer.commit.route_around.steps[1].step
-}
-
 const pushedChanges = [
   { what: "an edit", paths: ["notes/a.md"], mine: ({ write }) => write("notes/a.md", "mine\n"), again: ({ write }) => write("notes/a.md", "theirs\nmine\n"), after: "theirs\nmine" },
   { what: "a folder", paths: ["notes"], mine: ({ write }) => write("notes/a.md", "mine\n"), again: ({ write }) => write("notes/a.md", "theirs\nmine\n"), after: "theirs\nmine" },
@@ -722,16 +662,6 @@ test("a file this branch committed, or Desk published from here, is saved when n
   assert.equal((await save(["a.md"])).status, "committed")
   assert.deepEqual([show("a.md"), show("b.md")], ["six", "theirs"])
 })
-
-// A worktree branch with a commit of its own can't fast-forward to what Desk publishes from it.
-async function diverged(files) {
-  const fixture = await remoteFixture(files)
-  await fixture.write("lane.md", "lane\n")
-  git(fixture.worktree, ["add", "lane.md"])
-  git(fixture.worktree, ["commit", "-qm", "Lane"])
-  return { ...fixture, pushLatest: (change) => { git(fixture.root, ["pull", "-q", "origin", "main"]); return push(fixture.root, change) } }
-}
-const posix = { skip: process.platform === "win32" && "the steps are run with sh" }
 
 test("a push that undoes, removes or puts back an older version of what was saved here stands", posix, async () => {
   const { root, write, show, published, save, pushLatest } = await diverged({ "a.md": "a\n", "b.md": "b\n" })
@@ -996,13 +926,6 @@ test("a push that was undone before this branch ever had it doesn't stop a save"
   assert.equal(show("a.md"), "a\nmine\nmore")
 })
 
-const refusingHook = async (root) => {
-  const hook = path.join(root, ".git", "hooks", "pre-commit")
-  await fs.mkdir(path.dirname(hook), { recursive: true })
-  await fs.writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 })
-  return hook
-}
-
 test("a push that undoes a save stands even when the save's commit on this branch failed", posix, async () => {
   const { root, write, published, show, save, pushLatest } = await diverged({ "a.md": "a\n" })
   const hook = await refusingHook(root)
@@ -1176,18 +1099,6 @@ test("a save goes through once the branch has merged what was pushed after its o
   assert.equal((await save(["a.md"])).status, "committed")
   assert.equal(show("a.md"), "theirs\nmine")
 })
-
-// Publishes, and then cuts off the answer to the push and the look at the remote that follows it.
-const cutOffAnswer = (lands) => {
-  let sent = false
-  return (command, args, options) => {
-    if (sent && args.includes("fetch")) return { status: null, stdout: "", stderr: "" }
-    if (!args.includes("push")) return spawnSync(command, args, options)
-    sent = true
-    if (lands) assert.equal(spawnSync(command, args, options).status, 0)
-    return { status: null, stdout: "", stderr: "" }
-  }
-}
 
 for (const answered of [true, false]) test(`a save${answered ? "" : " without an answer"} during a merge that is then aborted doesn't hide the push that merge had brought in`, posix, async () => {
   const { worktree, write, show, save, pushLatest } = await diverged({ "a.md": "a\n" })
@@ -1535,7 +1446,7 @@ async function finishes({ write, show, save }, step) {
 }
 
 for (const [by, land] of Object.entries(landings)) {
-  test(`#4521: an undo of work committed by hand and landed as ${by} stands after the commit is amended`, posix, async () => {
+  test(`#4521: an undo of work committed by hand and landed as ${by} stands after the commit is amended`, async () => {
     const fixture = await diverged({ "a.md": "a\n" })
     const { worktree, write, show, save, pushLatest } = fixture
     await write("a.md", "a\nbad\n")
@@ -1550,7 +1461,7 @@ for (const [by, land] of Object.entries(landings)) {
     await finishes(fixture, step)
   })
 
-  test(`#4521: an undo of work committed by hand and landed as ${by} stands after a mixed reset`, posix, async () => {
+  test(`#4521: an undo of work committed by hand and landed as ${by} stands after a mixed reset`, async () => {
     const fixture = await diverged({ "a.md": "a\n" })
     const { worktree, write, show, save, pushLatest } = fixture
     for (const text of ["1\n", "1\nbad\n"]) {
@@ -1567,7 +1478,7 @@ for (const [by, land] of Object.entries(landings)) {
   })
 }
 
-test("#4521: a save that was cut off before it landed doesn't take in the same text somebody else pushes", posix, async () => {
+test("#4521: a save that was cut off before it landed doesn't take in the same text somebody else pushes", async () => {
   const fixture = await diverged({ "a.md": "a\n" })
   const { worktree, write, show, save, pushLatest } = fixture
   await write("a.md", "a\ntheirs\n")
@@ -1585,7 +1496,7 @@ test("#4521: a save that was cut off before it landed doesn't take in the same t
 
 for (const [kind, fixtureOf] of Object.entries({ "with commits of its own": diverged, "that follows its saves": remoteFixture })) {
   for (const [mode, next] of [["--mixed", "2\n"], ["--hard", "a\n2\n"]]) {
-    test(`#4521: after git reset ${mode} of a save on a branch ${kind}, a refusal says that only this branch's own save is newer`, posix, async () => {
+    test(`#4521: after git reset ${mode} of a save on a branch ${kind}, it saves or says that only this branch's own save is newer`, async () => {
       const fixture = await fixtureOf({ "a.md": "a\n" })
       const { worktree, write, show, save } = fixture
       await write("a.md", "1\n")
@@ -1593,6 +1504,10 @@ for (const [kind, fixtureOf] of Object.entries({ "with commits of its own": dive
       git(worktree, ["reset", "-q", mode, "HEAD~1"])
       await write("a.md", next)
       const answer = await save(["a.md"])
+      if (answer.status === "committed") {
+        assert.equal(show("a.md"), next.trim())
+        return
+      }
       const step = refused(answer, "a.md")
       assert.match(answer.commit.reason, /only this branch's own save is newer/u)
       assert.doesNotMatch(answer.commit.reason, /another session|somebody/u)

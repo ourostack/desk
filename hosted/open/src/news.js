@@ -81,15 +81,15 @@ export async function tellSlugger(env) {
   const spent = reached(MONEY, dollars);
   if (spent) news.push([`cost-${month}-${spent}`, "estimated_cost", Math.round(dollars)]);
   if (news.length) await env.DB.batch(news.map((one) => env.DB.prepare("INSERT OR IGNORE INTO news (name, what, number) VALUES (?, ?, ?)").bind(...one)));
-  const { results: waiting } = await env.DB.prepare("SELECT name, what, number FROM news WHERE sent = 0").all();
-  for (const one of waiting) if (await send(env, one)) await env.DB.prepare("UPDATE news SET sent = ? WHERE name = ?").bind(Date.now(), one.name).run();
+  const { results: waiting } = await env.DB.prepare("SELECT delivery, what, number FROM news WHERE sent = 0").all();
+  for (const one of waiting) if (await send(env, one)) await env.DB.prepare("UPDATE news SET sent = ? WHERE delivery = ?").bind(Date.now(), one.delivery).run();
 }
 
-async function send(env, { name, what, number }) {
+async function send(env, { delivery, what, number }) {
   const body = JSON.stringify({ what, number });
   const text = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", text.encode(env.NEWS_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const signature = new Uint8Array(await crypto.subtle.sign("HMAC", key, text.encode(body))).toHex();
-  const headers = { "content-type": "application/json", "x-desk-event": SAID[what](number), "x-desk-delivery": name, "x-hub-signature-256": `sha256=${signature}` };
+  const headers = { "content-type": "application/json", "x-desk-event": SAID[what](number), "x-desk-delivery": delivery, "x-hub-signature-256": `sha256=${signature}` };
   return fetch(env.NEWS_URL, { method: "POST", headers, body, signal: AbortSignal.timeout(10_000) }).then(({ ok }) => ok, () => false);
 }
