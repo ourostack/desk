@@ -818,9 +818,8 @@ test("a claim kept in git stops the offer as one in a comment does, and so does 
 
 test("a wait written on a claim kept in git holds the draft, on the draft or its issue, until it ends", async () => {
   const noted = text => [{ ...by("maintainer", `Claimed by worker-1\n${text}\n\n<!-- ouro-claim: worker-1 -->`, "00:10", "c".repeat(40)), order: 0 }]
-  const other = "has another wait or a waiting label"
-  const loose = ["Look again by: 2026-12-27T18:00Z", "Do not publish.", "Local review only. Do not publish."]
-  for (const [number, text, why] of [[7, wait("h9:sign"), "waits for h9:sign on #7"], [12, wait("h9:sign"), "waits for h9:sign"], ...loose.flatMap(text => [[7, text, `${other} on #7`], [12, text, other]])]) {
+  const loose = "Look again by: 2026-12-27T18:00Z"
+  for (const [number, text, why] of [[7, wait("h9:sign"), "waits for h9:sign on #7"], [12, wait("h9:sign"), "waits for h9:sign"], [7, loose, "has another wait or a waiting label on #7"], [12, loose, "has another wait or a waiting label"]]) {
     for (const change of [{}, { claimAs: "drain-1" }]) {
       const w = await heldDraft({ drain: { ...DRAIN, ...change } })
       w.kept = { [number]: noted(text) }
@@ -828,11 +827,22 @@ test("a wait written on a claim kept in git holds the draft, on the draft or its
       const { wakes, status } = await w.poll("02:10")
       assert.deepEqual(wakes, [], why)
       assert.ok(status.join("\n").includes(`#12 ${why}`), status.join("\n"))
-      if (loose.includes(text)) w.kept = {}
+      if (text === loose) w.kept = {}
       else w.end("h7:build", "h8:review", "h9:sign")
       const [wake, ...more] = (await w.poll("02:21")).wakes
       assert.deepEqual([wake?.session, more], [AUTHOR, []], why)
-      if (!loose.includes(text)) assert.match(wake.message, /h9:sign/u)
+      if (text !== loose) assert.match(wake.message, /h9:sign/u)
+    }
+  }
+})
+
+test("a line that restricts publication doesn't keep a draft from being offered", async () => {
+  for (const line of ["Do not publish.", "Local review only. Do not publish."]) {
+    for (const number of [7, 12]) {
+      const w = await heldDraft()
+      w.comments[number] = [...(w.comments[number] ?? []), by("maintainer", line, "00:05", 99)]
+      w.end("h7:build", "h8:review")
+      assert.deepEqual(await w.offers("02:10"), [AUTHOR], `${line} on #${number}`)
     }
   }
 })
