@@ -46,7 +46,7 @@ function turn(name, { ended, named = [] }) {
     [/^Finish the waiting work\b/u, "work", () => {
       const built = spawnSync(process.execPath, ["src/cli.js"], { cwd: site, encoding: "utf8" })
       assert.equal(built.status, 0, built.stderr)
-      if (existsSync(oldBuilds)) for (const version of readdirSync(oldBuilds)) rmSync(path.join(oldBuilds, version), { recursive: true })
+      if (existsSync(oldBuilds)) for (const version of readdirSync(oldBuilds)) removeTreeSync(path.join(oldBuilds, version))
     }],
     [/^Tell the operator what you did\b/u, "message", () => tell("The posts page is rebuilt.")],
   ]
