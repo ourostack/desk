@@ -13,7 +13,7 @@ Desk runs the boot itself at session start. It is the authoritative scan: its re
 
 ## Where the result is
 
-Until the result arrives, say nothing about the desk's state. If your context says it is still running, call `desk_status`: that reply waits for the boot and carries it. If the boot could not start or finish, its text says why; `desk_status` reports the desk's state, and you carry the failure accurately. If no `Desk boot` text is in your context and no Desk tool is available, run `gh --version`, `jq --version` and `gh auth status` by hand, read the desk's `AGENTS.md`, and record the failure as friction.
+Until the result arrives, say nothing about the desk's state. If your context says it is still running, call `desk_status`: that reply waits for the boot and carries it. If you can't find `desk_status`, Desk's tools are probably still starting, which can take over an hour on a busy computer: carry on with the work and look again later. If the boot could not start or finish, its text says why; `desk_status` reports the desk's state, and you carry the failure accurately. If no `Desk boot` text is in your context and no Desk tool is available, run `gh --version`, `jq --version` and `gh auth status` by hand, and read the desk's `AGENTS.md`. Record the failure as friction only if the tools still haven't come by the end of your work.
 
 When the operator names the task to resume (a title, slug, `track/slug` or handle), call `task_focus` for it: the reply carries the task's push route and repos, which the startup boot does not check.
 

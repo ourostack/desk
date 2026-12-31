@@ -77,7 +77,7 @@ process.stdin.on("end", async () => {
       }
     }
     const first = once("boot");
-    if (pending && first) parts.push(`${boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) })} ${require("./lib/staged-answer.cjs").TOOLS_LATE}`);
+    if (pending && first) parts.push(boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }));
     answer(sessionId, [...parts, everySession()].filter(Boolean).join("\n\n"));
   } catch {
     try { require("../mcp/src/runtime/given-once.cjs").letGo(); } catch { /* It is offered again only if this hook ends badly. */ }

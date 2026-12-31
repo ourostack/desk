@@ -27,6 +27,7 @@ import { sessionHost } from "./other-sessions.js"
 import { publicationArgs } from "./publication-mode.js"
 import { bootKey, serverBootKey } from "./session-key.js"
 import { assertNotRealStateUnderTest, looksLikeNodeTestRunner } from "./test-state-guard.js"
+import { TOOLS_LATE } from "./tools-late.cjs"
 import { renameWithRetry } from "../util/rename-retry.js"
 
 export { bootKey, serverBootKey }
@@ -241,12 +242,12 @@ export function bootContext({ boot, maxChars = Infinity }) {
  * What a hook says on Windows, where it starts no boot: a child it spawned would inherit the hook's own stdout pipe, and a host that
  * waits for that pipe to close would wait for the whole boot. The Desk server starts the boot with the first Desk tool reply instead.
  */
-export const WINDOWS_BOOT_LINE = "Desk's boot starts with your first Desk tool reply, and that reply carries its result. Call desk_status before you say anything about the desk's state."
+export const WINDOWS_BOOT_LINE = `Desk's boot starts with your first Desk tool reply, and that reply carries its result. Call desk_status before you say anything about the desk's state. ${TOOLS_LATE}`
 
 /** What a hook says when the boot has not finished within its time budget. */
 export function pendingBootLine({ seconds } = {}) {
   const ago = typeof seconds === "number" ? ` (it started ${seconds.toFixed(1)} s ago)` : ""
-  return `Desk's boot is still running${ago}. Call desk_status for its result (that reply waits for it and carries it) before you say anything about the desk's state; it also comes with your next message.`
+  return `Desk's boot is still running${ago}. Call desk_status for its result (that reply waits for it and carries it) before you say anything about the desk's state; it also comes with your next message. ${TOOLS_LATE}`
 }
 
 /** Seconds since the boot started, for the pending line. */
