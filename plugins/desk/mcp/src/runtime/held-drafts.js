@@ -213,7 +213,7 @@ async function readClaimHolds(api, repo, number, entry, state, { canRead, canSpe
 
 // Who gets the offer, decided from what GitHub says now. Null while a hold stands or somebody else has the work, and undefined
 // when there is no time to finish the check.
-async function recipient(api, drain, number, entry, { now, successor, canRead, state }) {
+async function recipient(api, drain, number, entry, { now, successor, canRead, state, reminderOnly }) {
   const { repo, endedHolds: ended } = drain
   const stop = why => {
     entry.stuck = why
@@ -244,7 +244,7 @@ async function recipient(api, drain, number, entry, { now, successor, canRead, s
   const still = standing(noted, ended)
   if (still) return stop(still)
   const threads = [{ comments: draftComments, on: "" }]
-  const holds = new Set([...noted.holds, ...entry.owed])
+  const holds = new Set([...noted.holds, ...(entry.owed ?? [])])
   for (const named of entry.issues) {
     let issue
     try {
@@ -268,6 +268,7 @@ async function recipient(api, drain, number, entry, { now, successor, canRead, s
     threads.push({ comments, on: ` on #${named}` })
   }
   entry.issueRestriction = issueRestriction
+  if (reminderOnly) return null
   const parts = partsToOffer(entry, [...holds].sort())
   // The author can withdraw a decline between discovery and this final read.
   if (entry.last?.unconfirmed && !parts?.passedOn) return null
@@ -381,23 +382,27 @@ export async function pollDrafts(api, drain, state, { listed, now, canRead, canS
       const { other } = withLabels(entry, number, { ...entry.waits, holds: own }, ended)
       const waiting = standing({ holds, other }, ended)
       if (entry.last?.unconfirmed && !parts?.passedOn) continue
-      if (!parts || waiting) {
+      const printed = Object.values(entry.offers ?? {}).some(({ role, printedAt }) => now - printedAt < RETRY_MS && !(parts?.passedOn && role === "author"))
+      // An issue reminder can outlive its draft offer. Recheck the same sources without reserving another delivery.
+      const reminderOnly = (!parts || printed) && (entry.last || entry.waiting) &&
+        state.pending.some(event => event.endedHolds && entry.issues.includes(event.number))
+      if ((!parts && !reminderOnly) || waiting) {
         delete entry.waiting
         release(entry)
         // Worth saying only once something that held it has ended.
         if (parts?.passedOn || parts?.holds.some(hold => ended.includes(hold))) entry.stuck = waiting
         continue
       }
-      const printed = Object.values(entry.offers ?? {}).some(({ role, printedAt }) => now - printedAt < RETRY_MS && !(parts.passedOn && role === "author"))
-      if (entry.checkAt > now || printed) continue
+      if (!reminderOnly && (entry.checkAt > now || printed)) continue
       if (!canRead(4 + 2 * Math.min(entry.issues.length, LINKED_ISSUES))) return
       if (!canSpend()) {
         entry.stuck = "waits for GitHub's allowance to refill, so that Desk can read the claims on it"
         continue
       }
       entry.triedAt = now
-      const offer = await recipient(api, drain, number, entry, { now, successor, canRead, state })
+      const offer = await recipient(api, drain, number, entry, { now, successor, canRead, state, reminderOnly })
       if (offer === undefined) return
+      if (reminderOnly) continue
       delete entry.waiting
       if (offer) saveOffer(drain.repo, number, entry, offer, now)
       else entry.checkAt = now + RETRY_MS

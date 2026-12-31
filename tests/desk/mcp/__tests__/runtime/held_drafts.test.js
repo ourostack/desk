@@ -832,6 +832,43 @@ for (const received of [true, false]) test(`repeated issue guidance tracks curre
   await again("02:15", "")
 })
 
+for (const received of [true, false]) {
+  for (const source of ["comment", "git claim"]) {
+    test(`repeated guidance follows a linked issue's ${source} after the offer is ${received ? "received" : "printed"}`, async () => {
+      const w = await heldDraft()
+      w.commits = [commit(null, "00:20")]
+      await w.heldIssue(wait("h7:build"))
+      w.end("h7:build", "h8:review")
+      const offer = (await w.poll("02:10")).wakes.find(wake => !wake.events)
+      assert.equal(offer.session, DRAIN.session)
+      if (received) w.ack(offer, "02:11")
+      const restricted = "Do not publish."
+      const review = "Local review only. Do not publish."
+      const again = async (time, line, expected = line) => {
+        const note = by("maintainer", line, time, source === "comment" ? 3 : "c".repeat(40))
+        if (source === "comment") w.comments[7] = [note]
+        else w.kept = { 7: [note] }
+        const { wakes, errors } = await w.poll(time)
+        assert.deepEqual(errors, [])
+        assert.equal(wakes.length, 1)
+        assert.ok(wakes[0].events)
+        const limit = expected ? ` ${expected}` : ""
+        assert.ok(wakes[0].message.includes(`Draft #12 already has the work for #7.${limit} It is offered to you`), time)
+      }
+      await again("02:12", restricted)
+      await again("02:13", review)
+      w.say("02:14", by("maintainer", restricted, "02:14", 6))
+      await again("02:14", review)
+      await again("02:15", "", restricted)
+      w.comments[12].pop()
+      w.changed("02:16")
+      await again("02:16", "")
+      await again("02:17", review)
+      await again("02:18", "")
+    })
+  }
+}
+
 test("when Desk couldn't read the drafts, the issue's wake says to look for one", async () => {
   for (const [name, result] of [["openPulls", "fails"], ["openPulls", "never answers"], ["comments", "fails"]]) {
     const w = await heldDraft()
