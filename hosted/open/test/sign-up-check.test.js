@@ -19,8 +19,10 @@ let service, home, graph, microsoft, settings, letters;
 // Microsoft: a page for the address, one for the code, and then what `microsoft.then` does with a newcomer whose code was right.
 const html = (response, body) => response.writeHead(200, { "content-type": "text/html" }).end(`<body>${body}</body>`);
 async function pages(url, sent, response) {
+  if (url.pathname.endsWith("/never")) return;
   if (url.pathname.endsWith("/authorize")) {
     microsoft.asked = Object.fromEntries(url.searchParams);
+    if (microsoft.opens) return microsoft.opens(response);
     return html(response, microsoft.front ?? `<form method="post" action="/pages/email">Create account <input type="email" name="email"><button>Next</button></form>`);
   }
   if (url.pathname.endsWith("/email")) {
@@ -72,6 +74,8 @@ const look = (env = {}, ...args) =>
     assert.match(said, /^[^\n]+\n$/, `one line, whatever happens: ${said}${more}`);
     done({ said, code: error?.code ?? 0 });
   }));
+const letter = (code) => ({ receivedAt: new Date().toISOString(), sender: "m", subject: "Your Ouro account verification code", text: `Account verification code: ${code}` });
+const refuses = (response) => html(response, `That code is incorrect <form method="post" action="/pages/code">Enter code <input name="code"><button>Next</button></form>`);
 const saved = () => JSON.parse(readFileSync(join(home, "state/state.json"), "utf8"));
 const kept = async () => JSON.stringify([await service.rows("SELECT * FROM counts ORDER BY name"), await service.rows("SELECT key FROM limits ORDER BY key"), await service.rows("SELECT id FROM accounts")]);
 
@@ -244,7 +248,6 @@ test("a letter an earlier look gave up on isn't held against this one", async ()
   assert.match((await look()).said, /^DOWN no-code/);
   letters = [{ receivedAt: new Date(Date.now() - 1).toISOString(), sender: "m", subject: "Your Ouro account verification code", text: "Account verification code: 11111111" }];
   writeFileSync(join(home, "letters.json"), JSON.stringify(letters));
-  const refuses = (response) => html(response, `That code is incorrect <form method="post" action="/pages/code">Enter code <input name="code"><button>Next</button></form>`);
   microsoft.lost = 1;
   microsoft.then = (address, response) => {
     if (microsoft.codes.at(-1) !== "11111111") return asksDesk(address, response);
@@ -288,6 +291,77 @@ test("Microsoft being down everywhere is DOWN, and a browser that dies here isn'
   } finally {
     service.ouro.pages = pages;
   }
+});
+
+test("a page of Microsoft's that no browser can open is DOWN, and one still loading here isn't", async () => {
+  const to = (location) => (response) => response.writeHead(302, { location }).end();
+  for (const opens of [(response) => to(`/pages/authorize?n=${Math.random()}`)(response), to("http://127.0.0.1:9/"), (response) => response.writeHead(403).end()]) {
+    microsoft.opens = opens;
+    assert.match((await look()).said, /^DOWN microsoft-error/);
+  }
+  microsoft.opens = null;
+  microsoft.front = `<script src="/pages/never"></script>`;
+  assert.match((await look()).said, /^UNREAD browser-trouble: .*still loading/);
+});
+
+test("an outage after the code outlasts another failure and a setup made again", async () => {
+  microsoft.then = errs;
+  await look();
+  microsoft.mails = false;
+  assert.match((await look()).said, /^DOWN no-code/);
+  microsoft.mails = true;
+  settings.extensions[0].id = settings.listeners[0].handler.customExtension.id = "another";
+  assert.match((await look()).said, /^DOWN no-code: .*seen at/);
+  const asked = microsoft.addresses.length;
+  assert.match((await look({ PAUSE: "600000" })).said, /^DOWN /);
+  assert.equal(microsoft.addresses.length, asked, "and it doesn't ask for a code each time");
+  writeFileSync(join(home, "state/state.json"), JSON.stringify({ ...saved(), question: { ...saved().question, since: 1 } }));
+  microsoft.then = asksDesk;
+  assert.match((await look()).said, /^OK someone new/);
+});
+
+test("a letter still on its way when a try passes isn't held against the next", async () => {
+  microsoft.lost = 1;
+  assert.match((await look()).said, /^DOWN no-code/);
+  microsoft.then = async (address, response) => {
+    if (microsoft.codes.at(-1) === "11111111") {
+      letters.unshift(letter("22222222"));
+      writeFileSync(join(home, "letters.json"), JSON.stringify(letters));
+      return refuses(response);
+    }
+    // The first try has passed, and now the old letter comes in place of the second's own.
+    if (microsoft.codes.length === 1) {
+      microsoft.lost = 1;
+      letters.unshift(letter("11111111"));
+      writeFileSync(join(home, "letters.json"), JSON.stringify(letters));
+    }
+    return asksDesk(address, response);
+  };
+  assert.match((await look({ MAIL_WAIT: "20000" })).said, /^OK someone new/);
+  assert.deepEqual(microsoft.codes.slice(1), ["11111111", "22222222"]);
+});
+
+test("a page that is slow to take the right code after an old one isn't a second refusal", async () => {
+  writeFileSync(join(home, "state/state.json"), JSON.stringify({ ...saved(), owed: Date.now() - 60_000 }));
+  microsoft.then = async (address, response) => {
+    if (microsoft.codes.length > 1) await new Promise((done) => setTimeout(done, 7_000));
+    if (microsoft.codes.length > 1) return asksDesk(address, response);
+    letters.unshift(letter("22222222"));
+    writeFileSync(join(home, "letters.json"), JSON.stringify(letters));
+    refuses(response);
+  };
+  assert.match((await look({ PAGE_WAIT: "40000" })).said, /^OK someone new/);
+});
+
+test("a look this computer slept through blames nobody", async () => {
+  microsoft.then = (address, response) => {
+    // Stopped and started again, as sleep does to it.
+    const id = Number.parseInt(readFileSync(join(home, "state/lock"), "utf8"), 10);
+    process.kill(id, "SIGSTOP");
+    setTimeout(() => { process.kill(id, "SIGCONT"); errs(address, response); }, 6_000);
+  };
+  assert.match((await look({ NAP: "4000" })).said, /^UNREAD slept/);
+  assert.ok(!saved().down);
 });
 
 test("every look prints one line, whatever its folder does", async () => {

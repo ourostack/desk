@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
 
-const say = (text) => text.replace(/\s+/g, " ").trim().slice(0, 160);
+const say = (text) => (text ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
 // A crash would exit with 1, which says DOWN.
 process.on("uncaughtException", (error) => {
   process.stdout.write(`UNREAD not-checked: this check stopped: ${say(error.message)}\n`, () => process.exit(78));
@@ -27,8 +27,17 @@ const { TENANT = vars.ENTRA_TENANT, CLIENT = vars.ENTRA_CLIENT, SERVICE = vars.P
 // How long a code may take to arrive, a page to say something, and a whole look. Shorter only in the tests.
 // A code once took 17 minutes, and each works for 30. A look right after a failed one needs two.
 const MAIL_WAIT = Number(process.env.MAIL_WAIT ?? 20 * MINUTE);
-const PAGE_WAIT = Number(process.env.PAGE_WAIT ?? 90_000);
+const PAGE_WAIT = Number(process.env.PAGE_WAIT ?? 5 * MINUTE);
 const LOOK = Number(process.env.LOOK_WAIT ?? 50 * MINUTE);
+// Time jumps when this computer sleeps, and a code runs out meanwhile, so a look that slept through some of its wait blames nobody.
+const NAP = Number(process.env.NAP ?? 2 * MINUTE);
+let awake = Date.now(), slept = false;
+const napped = () => {
+  slept ||= Date.now() - awake > NAP;
+  awake = Date.now();
+  return slept;
+};
+setInterval(napped, NAP / 10).unref();
 const STATE = join(FOLDER, "state.json");
 const LOCK = join(FOLDER, "lock");
 const README = 'See "The sign-up check" in hosted/open/README.md.';
@@ -60,7 +69,8 @@ function settings() {
 }
 const shell = async (command, ...args) => (await run("/bin/sh", ["-c", `${command} "$@"`, "sh", ...args], { timeout: MINUTE, maxBuffer: 1 << 25 })).stdout;
 
-const answers = (url) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(20_000) }).then(({ status }) => status < 500, () => false);
+// Whether a page is there for a browser to show, wherever its address leads.
+const opens = (url) => fetch(url, { signal: AbortSignal.timeout(20_000) }).then(async (answer) => answer.ok && (await answer.text()).trim() !== "").catch(() => false);
 // Desk and Microsoft can be down apart, so either one's answer will do, whatever it says.
 const online = () => Promise.any([GRAPH, SERVICE].map((url) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(20_000) }))).then(() => true, () => false);
 
@@ -222,21 +232,37 @@ async function attempt(use, { stop: stopped, known }) {
     await page.goto(start.href, { timeout: MINUTE, waitUntil: "commit" }).catch(async () => {
       const trouble = await here();
       if (trouble) throw trouble;
-      if (await answers(start.href)) throw unread("browser-trouble", "Microsoft's sign-up page answers this computer, and not its browser.");
+      if (await opens(start.href)) throw unread("browser-trouble", "Microsoft's sign-up page answers this computer, and not its browser.");
       throw failed("microsoft-error", "Microsoft's sign-up page didn't open, and this computer is online.");
     });
     // Null when the browser can't read it.
     const text = () => page.locator("body").innerText({ timeout: 10_000 }).catch(() => null);
+    const loaded = () => Promise.race([page.evaluate(() => document.readyState === "complete"), wait(10_000)]).catch(() => false);
+    // Until then a page that says a code was refused can still mean the code before.
+    let oldRefusal = 0;
+    const read = (now) => {
+      try {
+        return verdict(now);
+      } catch (error) {
+        if (error.code === "code-refused" && Date.now() < oldRefusal) return null;
+        throw error;
+      }
+    };
     // Reads the page until `done` answers something. Microsoft's pages change under us, so it goes by what they say.
     const until = async (done) => {
       for (const end = Date.now() + PAGE_WAIT; ; await wait(1_000)) {
         if (landed) return landed;
         const now = await text();
-        const said = verdict(now ?? "") ?? (await done(now ?? ""));
+        const said = read(now ?? "") ?? (await done(now ?? ""));
         if (said) return said;
         if (Date.now() < end) continue;
         const trouble = await here();
         if (trouble) throw trouble;
+        if (now === null) throw unread("browser-trouble", "The browser here lost Microsoft's page.");
+        if (!(await loaded())) {
+          if (await opens(start.href)) throw unread("browser-trouble", `Microsoft's page was still loading here after ${Math.round(PAGE_WAIT / MINUTE)} minutes.`);
+          throw failed("microsoft-error", "Microsoft's sign-up page never finished loading, and this computer is online.");
+        }
         throw failed("stuck", `Sign-up got no further than this page of Microsoft's: "${say(now)}". Open ${SERVICE} yourself and sign up. If that works, Microsoft changed its page and this check has to learn it.`);
       }
     };
@@ -249,7 +275,7 @@ async function attempt(use, { stop: stopped, known }) {
     arrived(await until(() => field.isVisible()));
     await field.fill(address);
     // A letter an earlier look gave up on can still come, and this look's own comes after it.
-    const late = state.owed && Date.now() - state.owed < 2 * 60 * MINUTE;
+    const late = state.owed && Date.now() - state.owed < 2 * 60 * MINUTE ? state.owed : null;
     const asked = (state.owed = Date.now());
     askedCode = true;
     keep();
@@ -265,9 +291,10 @@ async function attempt(use, { stop: stopped, known }) {
       return false;
     }));
     let code = await codeFrom(use, asked, most);
-    const got = () => (delete state.owed);
+    // This one's own letter came. An earlier one can still be on its way.
+    const got = () => (late ? (state.owed = late) : delete state.owed);
     if (stop) {
-      if (!late) got();
+      got();
       return { stop };
     }
     // It can have changed during a long wait for the code.
@@ -276,8 +303,7 @@ async function attempt(use, { stop: stopped, known }) {
     for (let first = true; ; first = false) {
       await page.locator("input:visible").first().fill(code);
       await page.keyboard.press("Enter");
-      // The page still shows what it said of the first code for a moment.
-      if (!first) await wait(5_000);
+      if (!first) oldRefusal = Date.now() + PAGE_WAIT / 4;
       try {
         const said = await until(() => null);
         got();
@@ -350,9 +376,11 @@ async function myTurn() {
 const down = (error) => {
   const before = lately(state.down) ? state.down : null;
   delete state.dim;
-  state.down = { at: Date.now(), since: before?.since ?? Date.now(), seen: (before?.seen ?? 0) + 1, code: error.code, sentence: error.message, after: error.after ?? false };
+  state.down = { at: Date.now(), since: before?.since ?? Date.now(), seen: (before?.seen ?? 0) + 1, code: error.code, sentence: error.message, after: Boolean(error.after || state.down?.after) };
   return finish("DOWN", error.code, error.message);
 };
+// What a confirmed outage says while nothing new is known about it.
+const stillDown = ({ code, sentence, at, since, tried = at }) => finish("DOWN", code, `${sentence} (seen at ${clock(at)} UTC, since ${clock(since)}; looked at again after ${clock(tried + PAUSE)})`);
 const cannotTell = (error) => {
   const code = error.code ?? "not-checked";
   if (askedCode) state.dim = { at: Date.now(), times: (state.dim?.times ?? 0) + 1, code, sentence: error.message };
@@ -362,7 +390,7 @@ const cannotTell = (error) => {
 async function look() {
   if (state.landed) return finish(state.landed.word, "account-made", state.landed.sentence);
   // The outage watch tells after two looks. From then on its line stands for a while, because a long outage doesn't need a new sign-up every minute.
-  if (state.down?.seen > 1 && Date.now() - state.down.at < PAUSE) return finish("DOWN", state.down.code, `${state.down.sentence} (seen at ${clock(state.down.at)} UTC, since ${clock(state.down.since)}; looked at again after ${clock(state.down.at + PAUSE)})`);
+  if (state.down?.seen > 1 && Date.now() - (state.down.tried ?? state.down.at) < PAUSE) return stillDown(state.down);
   // Trouble here that lasts would ask Microsoft for a code every minute too.
   if (state.dim?.times > 2 && Date.now() - state.dim.at < PAUSE) return finish("UNREAD", state.dim.code, `${state.dim.sentence} (seen at ${clock(state.dim.at)} UTC; looked at again after ${clock(state.dim.at + PAUSE)})`);
   const use = settings();
@@ -389,7 +417,10 @@ async function look() {
   }
   // What came before the code works, so an outage that was after it isn't over, and one before it is.
   if (last.stop?.code) throw last.stop;
-  if (last.stop && state.down?.after && known.is !== "off") throw unread("not-known-yet", `Sign-up failed after the code at ${clock(state.down.at)} UTC, and this look stopped at the code: ${last.stop}.`);
+  if (last.stop && state.down?.after && known.is !== "off") {
+    if (state.down.seen > 1) return stillDown(Object.assign(state.down, { tried: Date.now() }));
+    throw unread("not-known-yet", `Sign-up failed after the code at ${clock(state.down.at)} UTC, and this look stopped at the code: ${last.stop}.`);
+  }
   delete state.down;
   delete state.dim;
   const took = `(${((Date.now() - began) / 1000).toFixed(0)} s)`;
@@ -420,5 +451,8 @@ if (process.argv[2] === "again") {
   process.exitCode = 78;
 } else {
   setTimeout(() => cannotTell(unread("too-slow", `The look took over ${Math.round(LOOK / MINUTE)} minutes on this computer.`)), LOOK).unref();
-  await look().catch((error) => (error.failed ? down(error) : cannotTell(error)));
+  await look().catch((error) => {
+    if (!error.failed) return cannotTell(error);
+    return napped() ? cannotTell(unread("slept", "This computer slept during the look.")) : down(error);
+  });
 }
