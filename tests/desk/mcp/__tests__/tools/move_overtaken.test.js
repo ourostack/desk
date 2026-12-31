@@ -523,17 +523,22 @@ for (const [how, spoil] of [
   assert.equal(readFileSync(path.join(root, "from/job/new.md"), "utf8"), "New\n")
 })
 
-test("a citation record somebody staged a change to is left out of the move and named", async () => {
+for (const when of ["before the move", "after the check"]) test(`a citation record staged ${when} is left out of the move and named`, async () => {
   const { root } = await desk()
   const record = "_shared/record.json"
-  const result = await OPERATIONS["a task move"].run(root, racing(checked, () => {
-    writeFileSync(path.join(root, record), '{"cites": ["from/job/task.md"], "draft": true}\n')
+  const draft = '{"cites": ["from/job/task.md"], "draft": true}\n'
+  const stage = () => {
+    writeFileSync(path.join(root, record), draft)
     git(root, ["add", record])
-  }))
+  }
+  if (when === "before the move") stage()
+  const result = await OPERATIONS["a task move"].run(root, when === "before the move" ? spawnSync : racing(checked, stage))
   assert.equal(result.commit, undefined)
   assert.equal(result.citations_not_repointed[0].file, record)
   assert.match(result.citations_not_repointed[0].reason, /staged changes/u)
   assert.doesNotMatch(committed(root, record), /draft/u)
+  assert.equal(git(root, ["show", `:${record}`]), draft.trim())
+  assert.equal(readFileSync(path.join(root, record), "utf8"), draft)
   assert.equal(git(root, ["status", "--porcelain"]), `M  ${record}`)
 })
 
@@ -609,10 +614,10 @@ for (const [how, inGit, onDisk] of [["in case", "Big", "big"], ["in how an accen
   }
   const names = (root) => git(root, ["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", "HEAD"]).split("\n").filter((name) => name.endsWith("task.md") && name.normalize("NFC").toLowerCase().includes(inGit.toLowerCase()))
 
-  test(`a track rename commits a card once when Git and the disk spell its folder differently ${how}`, async (t) => {
+  for (const allow_dirty of [false, true]) test(`a track rename${allow_dirty ? " with allow_dirty" : ""} commits a card once when Git and the disk spell its folder differently ${how}`, async (t) => {
     const root = await spelledTwoWays(t)
     if (root === undefined) return
-    assert.equal((await OPERATIONS["a track rename"].run(root, spawnSync)).commit, undefined)
+    assert.equal((await OPERATIONS["a track rename"].run(root, spawnSync, { allow_dirty })).commit, undefined)
     assert.deepEqual(names(root), [`renamed/${inGit}/task.md`])
     assert.match(committed(root, `renamed/${inGit}/task.md`), /^track: renamed$/mu)
     assert.equal(git(root, ["status", "--porcelain"]), "")
@@ -626,6 +631,27 @@ for (const [how, inGit, onDisk] of [["in case", "Big", "big"], ["in how an accen
     assert.doesNotMatch(committed(root, `from/${inGit}/task.md`), /DRAFT/u)
   })
 }
+
+test("a rename cannot stage a second copy when Git sees the same accented folder as untracked", async (t) => {
+  const { root } = await desk()
+  const tracked = "from/\u00c9cole", local = "from/\u00e9cole"
+  mkdirSync(path.join(root, tracked))
+  writeFileSync(path.join(root, tracked, "task.md"), card("School"))
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "School"])
+  if (!respell(t, root, tracked, local)) return
+  if (!git(root, ["ls-files", "--others", "--exclude-standard", "--", "from"])) return t.skip("Git recognizes the alias")
+  const head = git(root, ["rev-parse", "HEAD"])
+  const before = git(root, ["ls-files", "-s"])
+  for (const allow_dirty of [false, true]) {
+    await assert.rejects(OPERATIONS["a track rename"].run(root, spawnSync, { allow_dirty }), (error) =>
+      error.code === REFUSED.code && error.message.normalize("NFC").includes(tracked) && /Nothing was moved/u.test(error.message))
+    assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+    assert.equal(git(root, ["ls-files", "-s"]), before)
+    assert.equal(readFileSync(path.join(root, local, "task.md"), "utf8"), card("School"))
+    assert.equal(existsSync(path.join(root, "renamed")), false)
+  }
+})
 
 // Git holds `from` and the disk `to`, the same name in another case. Undefined where the disk keeps the two apart.
 function respell(t, root, from, to) {

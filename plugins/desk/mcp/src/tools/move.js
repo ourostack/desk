@@ -337,10 +337,21 @@ async function folderLinkWouldChange(moved, link, destination) {
  * where Desk can tell its own entries from somebody's draft (#4039). The
  * message names only logs, from the desk's root and without a secret's value.
  */
-function assertClean({ tool, deskRoot, root, paths, what, allowDirty, spawnGit }) {
+function assertClean({ tool, deskRoot, root, paths, what, allowDirty, move, spawnGit }) {
   const shown = (rel) => shownRelPath(deskRoot, path.join(root, rel))
   if (!isGitRepository(root, spawnGit)) return
-  const changed = unstagedLogs(root, paths, spawnGit)
+  const files = unstagedFiles(root, paths, spawnGit)
+  // Git can list a tracked card as untracked under another spelling (École and école). Even `add -A` would keep both.
+  if (move && files?.length) {
+    const tracked = new Map((move.entries ?? move.before).map((entry) => [fold(entry.path), entry.path]))
+    for (const file of files) {
+      const other = tracked.get(fold(file))
+      if (other && other !== file && gitSpelling(root, file, [{ path: other }]) === other) {
+        throw refusedMeanwhile(`${tool}: Match the spelling on disk to ${shown(other)}, then run the move again: Git would save ${shown(file)} as a second copy. Nothing was moved`)
+      }
+    }
+  }
+  const changed = files?.filter((rel) => path.posix.basename(rel) === "log.md") ?? null
   const apart = changed === null ? { rel: null, only: null } : changed.map((rel) => ({ rel, only: stagedOnlyState(root, rel, spawnGit) })).find(({ only }) => only !== false)
   // Moving a folder stages its files as they are, so this change would be gone, whatever the caller allows.
   if (apart?.only === true) {
@@ -376,8 +387,6 @@ function unstagedFiles(root, paths, spawnGit) {
     { encoding: "utf8", windowsHide: true, timeout: 30_000, maxBuffer: 1 << 28 })
   return listed.status === 0 ? [...new Set(listed.stdout.split("\0"))].filter(Boolean) : null
 }
-
-const unstagedLogs = (root, paths, spawnGit) => unstagedFiles(root, paths, spawnGit)?.filter((rel) => path.posix.basename(rel) === "log.md") ?? null
 
 // The first log under `paths` with staged text that is not Desk's own (`other`), or that Git can't tell, or whose place file can't be committed with it (`place`). Null when there is none. A log whose removal is staged,
 // as an earlier move leaves at its old place, holds no text to commit.
@@ -1289,7 +1298,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   destTrackMd ??= await target([toTrack, "track.md"])
   commitOwnLog(deskRoot, srcDir, spawnGit, env)
   const move = beforeMove({ root: effectiveRoot, from: srcDir, to: destDir, cards: [srcTrackMd, destTrackMd, ...(intoTask === undefined ? [] : [path.join(path.dirname(path.dirname(destDir)), "task.md")])], allowDirty, spawnGit })
-  assertClean({ tool: "task_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
+  assertClean({ tool: "task_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, move, spawnGit })
   assertClean({
     tool: "task_update",
     deskRoot,
@@ -1526,7 +1535,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
 
   const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
   const move = beforeMove({ root: effectiveRoot, from: srcDir, to: destDir, allowDirty, spawnGit })
-  assertClean({ tool: "track_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, spawnGit })
+  assertClean({ tool: "track_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, move, spawnGit })
   assertHeldKnown({ tool: "track_update", deskRoot, move, taken: "track_update_rename_target_already_exists_at" })
   await movePath({ tool: "track_update", deskRoot, root: effectiveRoot, from: srcDir, to: destDir, allowDirty, move, spawnGit })
   const cleanup = moveReminders({ deskRoot, move, env })
