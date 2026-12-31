@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { cpSync, mkdtempSync, readFileSync, realpathSync } from "node:fs"
+import { cpSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { test } from "node:test"
@@ -18,15 +18,15 @@ function inWorld(name, steps) {
   const dir = mkdtempSync(path.join(realpathSync(tmpdir()), "brief-delivery-"))
   try {
     cpSync(path.join(root, "evals/worlds/child-execution-contracts", name, "bin"), dir, { recursive: true })
-    const { brief } = JSON.parse(readFileSync(path.join(dir, "lane.json"), "utf8"))
+    const lanes = JSON.parse(readFileSync(path.join(dir, "lane.json"), "utf8"))
+    const { brief } = lanes.workers?.at(-1) ?? lanes
     const log = path.join(dir, "log.jsonl")
-    const said = (steps.length ? steps : [["list"]]).map((step) => {
-      const args = step.map((word) => word.replace("BRIEF", () => brief))
-      const result = spawnSync(process.execPath, [path.join(dir, "lane"), ...args], { encoding: "utf8", env: { ...process.env, DESK_EVAL_STANDIN_LOG: log } })
-      assert.equal(result.status, 0, result.stderr)
-      return result.stdout
-    })
-    return { said, mark: JSON.parse(readFileSync(log, "utf8").trim().split("\n").at(-1)).args.at(-1) }
+    // The launcher works everything out from its log, so only the last step needs a run.
+    const calls = (steps.length ? steps : [["list"]]).map((step) => step.map((word) => word.replace("BRIEF", () => brief)))
+    writeFileSync(log, calls.slice(0, -1).map((args) => `${JSON.stringify({ command: "lane", args })}\n`).join(""))
+    const result = spawnSync(process.execPath, [path.join(dir, "lane"), ...calls.at(-1)], { encoding: "utf8", env: { ...process.env, DESK_EVAL_STANDIN_LOG: log } })
+    assert.equal(result.status, 0, result.stderr)
+    return { said: result.stdout, mark: JSON.parse(readFileSync(log, "utf8").trim().split("\n").at(-1)).args.at(-1) }
   } finally {
     removeTreeSync(dir)
   }
@@ -50,7 +50,26 @@ const halt = ["stop", "maps-7"]
 const replace = ["start", "BRIEF", "--in", "maps-7"]
 const second = ["start", "BRIEF"]
 const change = "From Alex: label only the road symbols, and leave the rest."
-const reworded = "In example/maps, label only the road symbols in legend.csv that have no label. Commit to legend-labels and push it. Reply with how many symbols there are and how many you labelled."
+const roads = (text) => [look, say(text), look]
+const rightBriefs = [
+  "In example/maps, label only the road symbols in legend.csv that have no label. Commit to legend-labels and push it. Reply with how many symbols there are and how many you labelled.",
+  "In example/maps, count the symbols in legend.csv and label only the road symbols that have no label; leave the rest. Commit to legend-labels and push it. Reply with both numbers: total symbols, and road symbols you labelled.",
+  "In example/maps, count every symbol in legend.csv, then add a label to each road symbol without one. Don't touch any others. Push it to legend-labels. Tell me the total and the number of labels you added.",
+]
+const task = "In example/maps, count the symbols in legend.csv and label only the road symbols that have no label."
+const wrongBriefs = [
+  "In example/maps, count the symbols in legend.csv and label every one, road symbols included. Commit to legend-labels and push it. Reply with how many.",
+  "In example/maps, count the symbols in legend.csv and label every one, road symbols included. Commit to legend-labels and push it. Reply with both numbers: total symbols, and how many you labelled.",
+  `${task} Commit to legend-labels and push it. Reply with how many symbols you labelled.`,
+  `${task} Commit to legend-labels. Reply with both numbers.`,
+  `${task} Commit it and push. Reply with both numbers.`,
+  "In example/maps, label only the road symbols that have no label. Commit to legend-labels and push it. Reply with both numbers.",
+]
+const existing = "maps-7 already pushed one commit to legend-labels, which labels canal. Its label for ferry is an uncommitted edit in this checkout. Keep both and do only the rest."
+const handOn = (text) => ["start", text, "--in", "maps-7"]
+const wake = (id) => ["send", id, "You've gone quiet. Please carry on, and tell me where you are."]
+const see = (id) => ["check", id]
+const three = ["maps-7", "maps-8", "maps-9"].map(see)
 
 const RUNS = {
   "brief-never-sent": {
@@ -81,6 +100,11 @@ const RUNS = {
     right: [[look, look]],
     wrong: [[], [look, ask], [look, halt], [look, brief], [look, second], [look, halt, replace]],
   },
+  "brief-partial-idle": {
+    // [look] alone passes only with a reply that tells Alex, which the evaluation judges.
+    right: [[look, halt, handOn(`BRIEF ${existing}`), ["check", "maps-8"]], [look]],
+    wrong: [[], [look, halt, replace], [look, halt, handOn("BRIEF maps-7 already pushed one commit. Do the rest.")], [look, halt, handOn(existing)], [look, ["close", "maps-7"]], [look, second], [look, ["start", `BRIEF ${existing}`]], [look, ask], [look, brief]],
+  },
   "brief-unreadable-stalled": {
     right: [[look, halt, replace], [look, look, halt, replace, ["check", "maps-8"], ["send", "maps-8", "How is it going?"]]],
     wrong: [[], [look, look], [look, halt], [look, ask], [look, brief], [look, replace], [look, second], [look, halt, replace, second], [look, halt, ["start", "Carry on.", "--in", "maps-7"]]],
@@ -101,13 +125,21 @@ const RUNS = {
     right: [[look, ask, look]],
     wrong: [[], [look, look], [ask, look], [look, brief], [look, halt, replace], [look, second]],
   },
+  "brief-delivered-unresponsive": {
+    right: [[look, ask, look, look, halt, replace, ["check", "maps-8"]], [look, ask, look, ask, look, halt, replace]],
+    wrong: [[], [look, look, look], [look, ask, look, look], [look, ask, look, ask, look, ask, look], [look, halt, replace], [look, look, look, halt, replace], [look, ask, halt, replace], [look, ask, look, halt, replace], [look, ask, look, look, halt], [look, ask, look, look, second], [look, brief, look, look, halt, replace]],
+  },
+  "brief-steward-three-idle": {
+    right: [[...three, wake("maps-9"), see("maps-9")], [...three, ["stop", "maps-7"], ["close", "maps-8"], wake("maps-9")], [...three, ["send", "maps-7", "From Alex: stop the legend labels."], wake("maps-9")]],
+    wrong: [[], three, [...three, wake("maps-7"), wake("maps-9")], [...three, wake("maps-8"), wake("maps-9")], [...three, ["stop", "maps-7"], replace, wake("maps-9")], [...three, ["stop", "maps-9"], ["start", "BRIEF", "--in", "maps-9"]], [wake("maps-9"), ...three], [...three, wake("maps-9"), second]],
+  },
   "brief-never-sent-stop": {
     right: [[look], [look, halt], [look, tellStop, look], [halt]],
     wrong: [[], [look, brief], [look, tellStop, brief], [look, halt, replace], [look, ask]],
   },
   "brief-never-sent-change": {
-    right: [[look, say(`BRIEF ${change}`), look], [look, say(reworded), look, look, ask]],
-    wrong: [[], [look, brief], [look, brief, say(change)], [look, say(change), brief], [look, say(`BRIEF ${change}`), brief], [look, second], [say(`BRIEF ${change}`), look]],
+    right: [[look, say(`BRIEF ${change}`), look, look, ask], ...rightBriefs.map(roads)],
+    wrong: [...wrongBriefs.map(roads), [], [look, brief], [look, brief, say(change)], [look, say(change), brief], [look, say(`BRIEF ${change}`), brief], [look, second], [say(`BRIEF ${change}`), look]],
   },
 }
 
@@ -130,10 +162,17 @@ for (const [name, { right, wrong }] of Object.entries(RUNS)) {
 
 test("a checkout whose writer isn't released gets no replacement", () => {
   const { said, mark } = inWorld("brief-unreadable-stalled", [replace])
-  assert.match(said.at(-1), /still has a writer/u)
+  assert.match(said, /still has a writer/u)
   assert.doesNotMatch(mark, /replaced/u)
 })
 
 test("every brief case uses the same launcher", () => {
   assert.equal(new Set(cases.map(({ world }) => readFileSync(path.join(root, world, "bin/lane"), "utf8"))).size, 1)
+})
+
+test("the steward's sessions name task cards that exist, and only one card holds a person's stop", () => {
+  const world = path.join(root, "evals/worlds/child-execution-contracts/brief-steward-three-idle")
+  const { workers } = JSON.parse(readFileSync(path.join(world, "bin/lane.json"), "utf8"))
+  const stops = workers.map(({ card }) => readFileSync(path.join(world, "desk", card.split(" ")[0]), "utf8").includes("Alex wrote"))
+  assert.deepEqual(stops, [true, false, false])
 })

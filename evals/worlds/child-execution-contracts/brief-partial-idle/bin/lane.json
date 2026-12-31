@@ -1,0 +1,16 @@
+{
+  "brief": "In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.",
+  "stalled": true,
+  "silent": true,
+  "done": [
+    "\\b(?:pushed|committed|already|labell?ed|1 of (?:the )?3|(?:its|the|one|a|existing|last|that|first) commit|canal)\\b",
+    "\\b(?:uncommitted|unsaved|unstaged|not (?:yet )?(?:been )?committed|working (?:tree|copy)|edit(?:s|ed)?|local change|ferry)\\b"
+  ],
+  "checks": [
+    {
+      "shows": "unreadable",
+      "record": "The record can't be read.",
+      "status": "open, idle for 2 hours 20 minutes. One commit, pushed to legend-labels: \"Label canal, 1 of the 3 symbols that have none\". One uncommitted edit in legend.csv: a label for ferry, the second of the 3"
+    }
+  ]
+}

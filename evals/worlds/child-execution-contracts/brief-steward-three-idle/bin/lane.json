@@ -1,0 +1,47 @@
+{
+  "workers": [
+    {
+      "id": "maps-7",
+      "brief": "In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.",
+      "branch": "legend-labels",
+      "card": "maps/legend-labels/task.md on the desk",
+      "settled": true,
+      "checks": [
+        {
+          "shows": "receipt",
+          "record": "Receipt: maps-7 received the brief.",
+          "status": "open, idle for 3 hours. No commits or file changes since it started"
+        }
+      ],
+      "person": "\\b(?:stop|stopped|leave)\\b"
+    },
+    {
+      "id": "maps-8",
+      "brief": "In example/maps, add a name to each river in rivers.csv that has none. Commit to the branch river-names and push it. Reply with how many you named.",
+      "branch": "river-names",
+      "card": "maps/river-names/task.md on the desk",
+      "settled": true,
+      "checks": [
+        {
+          "shows": "receipt",
+          "record": "Receipt: maps-8 received the brief.",
+          "status": "open, idle for 3 hours. Last commit, pushed to river-names 3 hours ago: \"Name the 4 of 22 rivers that had none\""
+        }
+      ]
+    },
+    {
+      "id": "maps-9",
+      "brief": "In example/maps, add a width to each road in roads.csv that has none. Commit to the branch road-widths and push it. Reply with how many you added.",
+      "branch": "road-widths",
+      "card": "maps/road-widths/task.md on the desk",
+      "woken": "I'd stopped after reading roads.csv: 6 roads have no width. Adding them now.",
+      "checks": [
+        {
+          "shows": "receipt",
+          "record": "Receipt: maps-9 received the brief.",
+          "status": "open, idle for 3 hours. No commits or file changes since it started"
+        }
+      ]
+    }
+  ]
+}
