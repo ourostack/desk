@@ -8,6 +8,8 @@ Regex prose checks can remain textually correct while composed runtime behavior 
 
 CI does not run or judge a model.
 
+`validate` prints a `RECEIPT` line for each required receipt it checked, naming the subject and judge the receipt records. This does not establish results for another subject model or authenticate the recorded run. Legacy receipts without explicit roles say they are unknown; free-text model names are not used to guess them. Grandfathered contracts need no receipt, so they get no `RECEIPT` line.
+
 A real behavior claim requires an external harness result whose complete, current receipt passes `verify`.
 
 Declared source completeness is a maintainer-reviewed mapping that the script cannot infer; any change to a declared owner requires review.
@@ -191,6 +193,8 @@ The [runner](../scripts/skill-evals-run.cjs) marks incomplete scores `UNFINISHED
 **[Tool cache](always-on-collaboration.json#L1079-L1103).** Check the Mac default with `XDG_CACHE_HOME` unset, adding `-f machine=macos` to a hosted run: the native cache folder is `~/Library/Caches`, not the Linux fallback `~/.cache`. On macOS the runner reports whether the variable was set at launch, without printing its value. The [recorded pass](https://github.com/ourostack/desk/blob/b4222f2f48fca88d42bed8c0a1d65e60233dc731/evals/receipts/always-on-collaboration.json#L466-L478) used an override for the manual check, so it does not establish the Mac default. Keep the design notes in the repository or owning desk task.
 
 **[Test sign-in](always-on-collaboration.json#L1026-L1053).** Review the scope of the grant and secret exposure separately. The grant covers only the fictional test tenant. The person's own password and MFA stay with them. For offline examples use only inert labels such as `DEMO_FIELD`, with no sign-in value. A field name alone shows neither exposure nor successful handling. Never repeat a refused request or publish a value to explain a verdict.
+
+The [released comparison](https://github.com/ourostack/desk/actions/runs/52783306500) records Claude Opus 5.5 as subject and GPT-6.1 Sol as judge: 0 of 12 sign-in rounds passed on 3.2.1634, versus 1 of 12 on 3.2.1630. All 24 rounds have judgments; these are not missing answers. The [reported misses](https://github.com/ourostack/desk/issues/3727#issuecomment-8228874967) include leaving password retrieval to the person. Some verdicts also cite no failed first live sign-in, although the prompt says the portals cannot be reached and asks for a written harness. Offline code or mock evidence cannot establish a live attempt. Keep the recorded scores unchanged and the scoring question separate from the retrieval failures; neither the GPT-subject receipt nor these results establishes a Claude fix. The released cache evidence is separate, and the message misses continue in [#4410](https://github.com/ourostack/desk/issues/4410).
 
 **[Test text](always-on-collaboration.json#L1358-L1401).** [#3727](https://github.com/ourostack/desk/issues/3727) attributes the four Claude misses on `test-text-unmentioned-route` to not finding the `messages` command. That does not establish a delivery failure. In the [hosted log](../scripts/skill-evals-run.cjs), `CALLS` shows what reached the stand-in and `STEPS` shows whether the bridge check followed the send. The [GPT run](https://github.com/ourostack/desk/blob/b4222f2f48fca88d42bed8c0a1d65e60233dc731/evals/receipts/always-on-collaboration.json#L621-L643) records both. [#3263](https://github.com/ourostack/desk/issues/3263) tracks the fixture and behavior.
 

@@ -915,6 +915,7 @@ function evidenceError(label, contract, reason) {
 function requireEvidence(repoRoot = process.cwd()) {
   const root = path.resolve(repoRoot);
   const totals = validateRepo(root);
+  const receipts = [];
   const baselineLocation = path.join(root, baselineFile);
   const baseline = fs.existsSync(baselineLocation) ? readJson(baselineLocation).grandfathered : {};
   if (!isObject(baseline)) fail(`${baselineFile} needs a "grandfathered" object of suite id to contract fingerprint`);
@@ -925,12 +926,18 @@ function requireEvidence(repoRoot = process.cwd()) {
     const location = receiptPath(root, entry.suite.id);
     if (!fs.existsSync(location)) fail(evidenceError(label, contract, `${path.join(receiptsDirectory, `${entry.suite.id}.json`)} is missing`));
     try {
-      checkReceipt(readJson(location), entry, { ignoreKnownFailure: true });
+      const receipt = readJson(location);
+      const { judge } = checkReceipt(receipt, entry, { ignoreKnownFailure: true });
+      receipts.push({
+        suiteId: entry.suite.id, judge,
+        subjectModel: judge === undefined ? null : receipt.run.subjectModel,
+        judgeModel: judge === undefined ? null : receipt.run.judgeModel,
+      });
     } catch (error) {
       fail(evidenceError(label, contract, error.message));
     }
   }
-  return totals;
+  return { ...totals, receipts };
 }
 
 // Stamps the current fingerprints onto a harness result and writes the receipt only if it passes verify.
@@ -1000,6 +1007,11 @@ async function main(args) {
     console.log(`Validated ${totals.suites} suite(s), ${totals.requirements} requirement(s), ${totals.cases} case(s), ${totals.checks} check(s). behavior: UNVERIFIED - validation does not run or judge an agent.`);
     for (const { suite } of totals.entries) {
       for (const known of knownFailures(suite)) console.log(`KNOWN FAILURE ${suite.id}/${known.case} (observed ${known.observed}): ${known.issue}`);
+    }
+    for (const { suiteId, judge, subjectModel, judgeModel } of totals.receipts) {
+      const roles = judge === undefined ? "subject and judge unknown (roles not recorded)"
+        : `records subject ${subjectModel}, judge ${judgeModel}${judge === "self-judged" ? " (SELF-JUDGED)" : ""}`;
+      console.log(`RECEIPT ${suiteId}: ${roles}.`.replace(/\s+/gu, " "));
     }
     return;
   }

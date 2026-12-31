@@ -142,6 +142,37 @@ try {
   assert.equal(validation.status, 0, validation.stderr);
   assert.match(validation.stdout, /behavior: UNVERIFIED - validation does not run or judge an agent/u);
 
+  {
+    const { dir, suite } = makeFixture();
+    const result = receipt(suite);
+    result.run.model = "claude-opus-5.5 legacy free text";
+    fs.mkdirSync(path.join(dir, "evals", "receipts"));
+    const file = path.join(dir, "evals", "receipts", "fixture.json");
+    for (const roles of [
+      { subjectModel: "gpt-6.1-sol", judgeModel: "claude-opus-5.5", judge: "independent" },
+      { subjectModel: "claude-opus-5.5", judgeModel: "gpt-6.1-sol", judge: "independent" },
+      { subjectModel: "gpt-6.1-sol", judgeModel: "gpt-6.1-sol", judge: "self-judged" },
+      null,
+    ]) {
+      for (const key of ["subjectModel", "judgeModel", "judge"]) delete result.run[key];
+      Object.assign(result.run, roles);
+      fs.writeFileSync(file, JSON.stringify(result));
+      const run = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      const lines = run.stdout.split("\n").filter(line => line.startsWith("RECEIPT "));
+      const expected = roles === null ? "subject and judge unknown (roles not recorded)"
+        : `records subject ${roles.subjectModel}, judge ${roles.judgeModel}${roles.judge === "self-judged" ? " (SELF-JUDGED)" : ""}`;
+      assert.deepEqual(lines, [`RECEIPT fixture: ${expected}.`]);
+      assert.doesNotMatch(run.stdout, /legacy free text|External harness receipt|case-1|fixture actor/u);
+    }
+    result.cases[0].checks.pop();
+    fs.writeFileSync(file, JSON.stringify(result));
+    const invalid = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /missing check/u);
+    assert.doesNotMatch(invalid.stdout, /RECEIPT/u);
+  }
+
   const fingerprint = spawnSync(
     process.execPath,
     [cli, "fingerprint", "evals/investigation-boundaries.json"],
@@ -173,6 +204,7 @@ try {
     fs.writeFileSync(path.join(dir, "evals", "receipts", "fixture.json"), JSON.stringify(receipt(suite)));
     const run = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
     assert.match(run.stdout, /KNOWN FAILURE fixture\/case-1 \(observed 2026-11-13\): https:\/\/github\.com\/owner\/repo\/issues\/1/u);
+    assert.match(run.stdout, /RECEIPT fixture: subject and judge unknown \(roles not recorded\)\./u);
     const passing = path.join(dir, "result.json");
     fs.writeFileSync(passing, JSON.stringify(receipt(suite)));
     assert.throws(() => verifyReceipt("result.json", dir), /clear it when the eval passes/u);
@@ -308,6 +340,11 @@ try {
     fs.mkdirSync(baseline, { recursive: true });
     fs.writeFileSync(path.join(baseline, "_baseline.json"), JSON.stringify({ schemaVersion: 1, grandfathered: { fixture: contractFingerprint(suite) } }));
     assert.equal(requireEvidence(dir).suites, 1, "the grandfathered contract needs no receipt");
+    fs.writeFileSync(path.join(baseline, "fixture.json"), JSON.stringify({ run: { model: "unverified model" } }));
+    const grandfathered = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
+    assert.equal(grandfathered.status, 0, grandfathered.stderr);
+    assert.doesNotMatch(grandfathered.stdout, /RECEIPT|unverified model/u);
+    fs.unlinkSync(path.join(baseline, "fixture.json"));
 
     fs.writeFileSync(path.join(dir, "source.txt"), "changed\n");
     const moved = { ...suite, reviewedSourceFingerprint: sourceFingerprint(["source.txt"], dir) };
@@ -315,6 +352,7 @@ try {
     assert.throws(() => requireEvidence(dir), /^Error: evals\/fixture\.json: run `node scripts\/skill-evals\.cjs run --changed` \(or `run evals\/fixture\.json`.*knownFailure.*without a matching run receipt.*add it there yourself/u);
     const refused = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
     assert.equal(refused.status, 1);
+    assert.doesNotMatch(refused.stdout, /RECEIPT/u);
 
     const harness = path.join(dir, "harness.json");
     const { run, cases } = receipt(moved);
