@@ -10,7 +10,8 @@ import { removeTree, removeTreeSync } from "../_remove_tree.js"
 import { drainsHome } from "../../../../../plugins/desk/mcp/src/runtime/drains.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { showSession } from "./_org_launch_helpers.js"
-import { defaultLaunchMission, overlayVerifyFiles, parseObserverReport, runLaunch, validateLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
+import { defaultLaunchMission, overlayVerifyFiles, parseObserverReport, validateLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
+import { runLaunch } from "./_run_launch.js"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(here, "../../../../..")

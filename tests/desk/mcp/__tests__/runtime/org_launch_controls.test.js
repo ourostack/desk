@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { runLaunch } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
+import { runLaunch } from "./_run_launch.js"
 import { defaultOrgLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/org-launch.js"
 import { cloneSeeded, makeIsolatedEnv, makeOrgMockCli, NOW, pluginRoot, runGit, scratch, seedPreexistingLeaderRepos } from "./_org_launch_helpers.js"
 
