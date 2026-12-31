@@ -1061,6 +1061,63 @@ test("a line that restricts publication doesn't keep a draft from being offered"
   }
 })
 
+for (const line of ["Do not publish.", "Local review only. Do not publish."]) {
+  for (const number of [7, 12]) {
+    for (const source of ["comment", "git claim"]) {
+      test(`${line} on #${number} in a ${source} follows the draft to its author, retry and successor`, async () => {
+        const w = await heldDraft()
+        await w.heldIssue(wait("h7:build"))
+        if (source === "comment") w.comments[number].push(by("maintainer", line, "00:05", 99))
+        else {
+          const note = claim("worker-1", "00:05", "e".repeat(40))
+          w.kept = { [number]: [{ ...note, body: `${note.body}\n${line}` }] }
+        }
+        w.end("h7:build")
+        assert.ok(!(await w.poll("02:09")).wakes.some(wake => wake.id.startsWith("draft-")), "a work hold still stands")
+        w.end("h7:build", "h8:review")
+        const offer = async (time, session) => {
+          const { wakes, errors } = await w.poll(time)
+          assert.deepEqual(errors, [])
+          const drafts = wakes.filter(wake => wake.id.startsWith("draft-"))
+          assert.deepEqual(drafts.map(wake => wake.session), [session])
+          const [draft] = drafts
+          assert.ok(draft.message.includes(line) && draft.message.includes(draft.id))
+          assert.match(draft.message, /local/iu)
+          assert.doesNotMatch(draft.message, /push what you have|Then claim|release your claim and comment|remove only/u)
+          assert.ok(wakes.find(wake => wake.events)?.message.includes(line))
+          return draft
+        }
+        const first = await offer("02:10", AUTHOR)
+        w.ack(first, "02:11", "the app is busy")
+        const retry = await offer("02:12", AUTHOR)
+        assert.equal(retry.id, first.id)
+        w.ack(retry, "02:13", "session archived")
+        const next = await offer("02:36", DRAIN.session)
+        assert.notEqual(next.id, first.id)
+        w.ack(next, "02:37")
+        assert.ok(!(await w.poll("02:50")).wakes.some(wake => wake.id.startsWith("draft-")))
+      })
+    }
+  }
+}
+
+test("a retry checks the current publication limits without creating a second offer", async () => {
+  const w = await heldDraft()
+  w.end("h7:build", "h8:review")
+  const [first] = (await w.poll("02:10")).wakes
+  assert.match(first.message, /push what you have/u)
+  w.ack(first, "02:11", "the app is busy")
+  w.comments[12].push(by("maintainer", "Local review only. Do not publish.", "02:11", 2))
+  w.comments[7].push(by("maintainer", "Do not publish.", "02:11", 3))
+  const [limited] = (await w.poll("02:12")).wakes
+  assert.equal(limited.id, first.id)
+  assert.match(limited.message, /Local review only\. Do not publish\./u)
+  w.ack(limited, "02:13", "the app is busy")
+  w.comments[12].pop()
+  w.comments[7].pop()
+  assert.deepEqual((await w.poll("02:14")).wakes, [first])
+})
+
 for (const number of [12, 7]) {
   test(`a hold only in git on #${number} starts one offer even when neither the draft nor the issue changed`, async () => {
     const w = await heldDraft({ draft: { body: "Fixes #7" }, comments: [] })

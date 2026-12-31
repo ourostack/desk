@@ -81,7 +81,7 @@ function rememberLabels(entry, number, { labels, holds }) {
 
 function withLabels(entry, number, waits, ended) {
   const linked = rememberLabels(entry, number, waits)
-  return { holds: waits.holds, other: waits.other || Object.values(linked).some(keys => !keys?.every(key => ended.includes(key))) }
+  return { ...waits, other: waits.other || Object.values(linked).some(keys => !keys?.every(key => ended.includes(key))) }
 }
 
 // The offer made last, whatever became of its receipt.
@@ -240,6 +240,7 @@ async function recipient(api, drain, number, entry, { now, successor, canRead, s
   if (!onDraft) return unseen("on it")
   const draftComments = [...draft.comments, ...onDraft]
   const noted = withLabels(entry, number, draftWaits(draft.pull, draftComments, api.login), ended)
+  let restriction = noted.restriction
   const still = standing(noted, ended)
   if (still) return stop(still)
   const threads = [{ comments: draftComments, on: "" }]
@@ -259,12 +260,14 @@ async function recipient(api, drain, number, entry, { now, successor, canRead, s
     const onIssue = checked.get(named)
     if (!onIssue) return unseen(`on #${named}`)
     const comments = [...await api.comments(repo, named, ALL_COMMENTS), ...onIssue]
-    const waits = withLabels(entry, named, draftWaits(issue, comments, api.login), ended)
+    const waits = withLabels(entry, named, draftWaits(issue, comments, api.login, restriction), ended)
+    restriction = waits.restriction
     const why = standing(waits, ended, ` on #${named}`)
     if (why) return stop(why)
     for (const key of waits.holds) holds.add(key)
     threads.push({ comments, on: ` on #${named}` })
   }
+  entry.restriction = restriction
   const parts = partsToOffer(entry, [...holds].sort())
   // The author can withdraw a decline between discovery and this final read.
   if (entry.last?.unconfirmed && !parts?.passedOn) return null
@@ -414,11 +417,14 @@ const WHY = {
   declined: "Its author says they can't continue, so its saved branch is offered to you.",
 }
 
-function draftMessage(repo, number, id, { reason, holds }) {
+function draftMessage(repo, number, id, { reason, holds }, restriction) {
   const lead = `Draft ${pullUrl(repo, number)}:`
   const who = WHY[reason] ?? "You worked on it last, so its saved branch is offered to you first."
   const cannot = reason ? "" : " If you can't continue, push what you have, release your claim and comment on the draft with a line that starts `Can't continue:` and says why. Desk then offers it to one other session."
-  const message = `${lead} every hold on it has ended (${holds.join(", ")}). ${who} First read the draft, the issue it names and their newest comments. Stop if somebody else has claimed it, in any words, or pushed to it, or if another wait or instruction still applies. Then claim the issue the way the repository does, continue from the pushed branch, and remove only the \`Look again by:\` and \`Hold:\` lines of those holds, wherever they still are on the draft and the issue, with any waiting label that was only for them. This is not an approval: don't mark the draft ready or merge it because of this message. The usual review and publication rules still apply.${cannot} Offer ID: ${id}.`
+  const action = restriction
+    ? `${restriction} Use a local copy of the saved branch only within that limit. Do not push, comment, change claims or labels, mark the draft ready or merge it. If you can't continue, keep your work local and tell the coordinator privately.`
+    : `Then claim the issue the way the repository does, continue from the pushed branch, and remove only the \`Look again by:\` and \`Hold:\` lines of those holds, wherever they still are on the draft and the issue, with any waiting label that was only for them. This is not an approval: don't mark the draft ready or merge it because of this message. The usual review and publication rules still apply.${cannot}`
+  const message = `${lead} these holds have ended (${holds.join(", ")}). ${who} First read the draft, the issue it names and their newest comments. Stop if somebody else has claimed it, in any words, or pushed to it, or if another wait or instruction prevents this work. ${action} Offer ID: ${id}.`
   return { replaces: lead, message }
 }
 
@@ -440,7 +446,8 @@ export function draftNote(state, events) {
   const notes = live.flatMap(([number, entry]) => {
     const named = ended.filter(issue => entry.issues?.includes(issue))
     for (const issue of named) covered.add(issue)
-    return named.length ? [` Draft #${number} already has the work for ${named.map(issue => `#${issue}`).join(", ")}. ${draftAdvice(entry)}`] : []
+    const limit = entry.restriction ? ` ${entry.restriction}` : ""
+    return named.length ? [` Draft #${number} already has the work for ${named.map(issue => `#${issue}`).join(", ")}.${limit} ${draftAdvice(entry)}`] : []
   })
   const unknown = state.drafts.syncedAt === undefined || live.some(([, { issues }]) => !issues) ? ended.filter(issue => !covered.has(issue)) : []
   if (unknown.length) notes.push(` Before you start on ${unknown.map(issue => `#${issue}`).join(", ")}, look for an open draft that already has the work: Desk couldn't read them all this time.`)
@@ -457,13 +464,13 @@ export function draftWakes(drain, state, now, configured, done) {
     current = configured()
   } catch { /* A config that can't be read right now leaves these offers to the next poll, not every wake. */ }
   if (current?.session !== drain.session || current?.account !== drain.account) return wakes
-  for (const [number, { offers, waiting: id, waits }] of due) {
+  for (const [number, { offers, waiting: id, waits, restriction }] of due) {
     const offer = offers[id]
     // While the drain's own successor starts, only an author can take a draft.
     if ((offer.role !== "author" && state.targetGone?.candidate) || standing({ holds: [...waits.holds, ...offer.holds], other: waits.other }, current.endedHolds ?? [])) continue
     offer.printedAt = now
     offer.firstAt ??= now
-    wakes.push({ id, occurrence: id, repo: drain.repo, session: offer.session, ...draftMessage(drain.repo, number, id, offer), done: done(drain.repo, id, offer.session) })
+    wakes.push({ id, occurrence: id, repo: drain.repo, session: offer.session, ...draftMessage(drain.repo, number, id, offer, restriction), done: done(drain.repo, id, offer.session) })
   }
   return wakes
 }

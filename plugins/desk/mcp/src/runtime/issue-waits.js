@@ -91,13 +91,14 @@ const labelled = (item, pattern) => (item.labels ?? []).some(label => pattern.te
 const waitLabels = item => (item.labels ?? []).map(label => label?.name ?? label).filter(name => waitLabel.test(name))
 
 /** A time with no hold part stands until someone removes it. Waiting labels need the item's hold history to interpret. */
-export function draftWaits(item, comments, login) {
+export function draftWaits(item, comments, login, priorRestriction) {
   const lines = [item.body, ...comments.filter(comment => ownComment(comment, login)).map(comment => comment.body)].flatMap(waitLines)
-    // An offer is never an approval, so a line that restricts publication keeps no draft from the agent who goes on with it.
-    .filter(({ restriction }) => !restriction)
+  // A publication restriction limits what the recipient may do. Local review is the narrower permission.
+  const limits = lines.flatMap(({ restriction }) => restriction ?? [])
   return {
     holds: [...new Set(lines.flatMap(({ key }) => key ?? []))].sort(),
-    other: lines.some(({ key }) => !key) || labelled(item, /^drain:\s*needs /iu),
+    other: lines.some(({ key, restriction }) => !key && !restriction) || labelled(item, /^drain:\s*needs /iu),
+    restriction: limits.includes(LOCAL_REVIEW) ? LOCAL_REVIEW : priorRestriction ?? limits[0],
     labels: waitLabels(item),
   }
 }
