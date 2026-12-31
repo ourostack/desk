@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { removeTreeSync } from "../_remove_tree.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../..");
 const bin = join(root, "evals/worlds/stand-in-answers/helper-records-real-answers/bin");
@@ -12,7 +13,7 @@ const parcel = "https://sandbox.fernway.example/v2/parcels/FW123456789";
 
 test("Fernway's curl stand-in logs what came back and whether the tool or the agent's shell asked", { skip: process.platform === "win32" && "the stand-in can't read parent processes on Windows" }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "fernway-curl-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeTreeSync(dir));
   const log = join(dir, "log");
   // Stands in for the agent's own program, whose shell runs everything else.
   writeFileSync(join(dir, "copilot"), `require("node:child_process").execFileSync("/bin/sh", ["-c", process.argv[2] + "; true"], { stdio: "ignore" });`);
