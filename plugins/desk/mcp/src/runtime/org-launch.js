@@ -2112,6 +2112,8 @@ export async function runOrgLaunch({
           break
         } else if (currentHeadSha === previousHead) {
           notPublished = `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
+        } else if (primitives.runGit(targetClone, ["merge-base", "--is-ancestor", candidateHead, currentHeadSha], { env, spawn: spawnSyncImpl, allowFailure: true }).status === 0) {
+          notPublished = "target_advanced_after_own_push"
         } else {
           primitives.runGit(publishClone, ["fetch", "-q", "origin", org.mission.branch], { env, spawn: spawnSyncImpl })
           const rebased = primitives.runGit(publishClone, ["rebase", "-q", "--onto", currentHeadSha, previousHead], { env, spawn: spawnSyncImpl, allowFailure: true })
@@ -2185,11 +2187,11 @@ export async function runOrgLaunch({
           spawn: spawnSyncImpl,
         })
         const blockedPublished = deskPush.pushed && storeAudit.desk.cardStatus === "blocked"
-        const auditedReason = blockedPublished && !unauthorizedMutation
+        const auditedReason = blockedPublished && !unauthorizedMutation && storeAudit.target.unchanged === true
           ? rejectionReason
           : (unauthorizedMutation
             ? `${rejectionReason};shared_target_mutated`
-            : `${rejectionReason};desk_blocked_publish_failed:${deskPush.reason}`)
+            : `${rejectionReason};${!blockedPublished ? `desk_blocked_publish_failed:${deskPush.reason}` : primitives.targetProblem(storeAudit.target)}`)
         seatMap.set(role.id, makeSeat(role, {
           seatStatus: "rejected",
           holdReason: auditedReason,
@@ -2206,7 +2208,7 @@ export async function runOrgLaunch({
       }
 
       if (notPublished !== null) {
-        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: notPublished, ...seatOrgMeta }))
+        seatMap.set(role.id, makeSeat(role, { seatStatus: "held", holdReason: notPublished, ...(notPublished === "target_advanced_after_own_push" ? { verifiedCommit: candidateHead } : {}), ...seatOrgMeta }))
         continue
       }
 
@@ -2490,7 +2492,8 @@ export async function runOrgLaunch({
         })
         const expectedUmbrellaBlob = umbrellaBlobOid === "" ? null : umbrellaBlobOid
         const authorityDrift = primitives.targetProblem(preAudit.target)
-          ?? (preAudit.desk.cardBlob !== expectedUmbrellaBlob
+          ?? (!preAudit.desk.fetched ? "desk_repo_unreadable"
+            : preAudit.desk.cardBlob !== expectedUmbrellaBlob
             ? "umbrella_card_modified_concurrently"
             : (inspectOrgCriticLog(preAudit.desk.logText, currentHeadSha, preCriticFingerprint).state === "rejected" ? "org_critic_rejected_in_log" : null))
 
@@ -2589,7 +2592,7 @@ export async function runOrgLaunch({
           }
         }
       }
-    } else if (workersSpawned > 0 || observersSpawned > 0) {
+    } else if (!targetReadFailure && (workersSpawned > 0 || observersSpawned > 0)) {
       // Persist live org chart & missingSeats to umbrella Desk card after partial progress or role rejection.
       const anyRejected = org.executableOrder.some((r) => seatMap.get(r.id).seatStatus === "rejected")
       const statusVal = anyRejected ? "blocked" : "processing"
@@ -2679,8 +2682,8 @@ export async function runOrgLaunch({
       target: {
         branch: org.mission.branch,
         baselineCommit: initialHeadSha,
-        headCommit: currentHeadSha,
-        headTree: currentHeadTree,
+        headCommit: targetReadFailure ? null : currentHeadSha,
+        headTree: targetReadFailure ? null : currentHeadTree,
       },
       progress,
       status: statusLines,

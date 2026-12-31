@@ -849,7 +849,7 @@ test("a branch that moved or vanished while the worker ran is never overwritten"
   assert.ok(theirs)
   assert.equal(moved.action, "stood_down")
   assert.equal(moved.holdReason, "branch_moved")
-  assert.equal(moved.target.published, false)
+  assert.equal(moved.target.published, null)
 
   let looks = 0
   const vanished = await runLaunch({ host: "copilot", now: NOW, env, spawnSyncImpl: (cmd, args, opts) => {

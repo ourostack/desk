@@ -247,19 +247,73 @@ test("a push to the shared branch or the Desk that does not go through is report
 })
 
 test("a failed target refresh returns completed seats and holds later work", async () => {
+  for (const failAt of [1, 2, 4]) {
+    let fetches = 0
+    const { run } = await launchWith({ intercept: (cmd, args) => {
+      if (cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "target-inspect" && ++fetches === failAt) {
+        return { status: 1, stdout: "", stderr: "unreachable" }
+      }
+      return null
+    } })
+    assert.equal(run.orgChart.find((s) => s.role === "schema-lead").outcomeVerified, true)
+    const finished = run.orgChart.find((s) => s.role === "parser-builder")
+    assert.equal(finished.outcomeVerified, failAt > 1)
+    if (failAt > 1) {
+      assert.equal(finished.seatStatus, "launched")
+      assert.ok(finished.verifiedCommit)
+    }
+    if (failAt === 4) assert.equal(run.orgChart.find((s) => s.role === "report-publisher").outcomeVerified, true)
+    assert.equal(run.ok, false)
+    assert.match(run.holdReason, /target_repo_unreadable/u)
+    assert.equal(run.target.headCommit, null)
+  }
+})
+
+test("a failed target refresh returns results even when the Desk is unreachable too", async () => {
   let fetches = 0
+  let unavailable = false
   const { run } = await launchWith({ intercept: (cmd, args) => {
-    if (cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "target-inspect" && ++fetches >= 2) {
+    if (cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "target-inspect" && ++fetches === 2) unavailable = true
+    if (unavailable && cmd === "git" && args.includes("fetch")) return { status: 1, stdout: "", stderr: "unreachable" }
+    return null
+  } })
+  assert.equal(run.orgChart.find((s) => s.role === "parser-builder").outcomeVerified, true)
+  assert.equal(run.holdReason, "target_repo_unreadable")
+})
+
+test("an unreadable Desk cannot be mistaken for an absent umbrella card", async () => {
+  let audit = false
+  const { run } = await launchWith({ intercept: (cmd, args) => {
+    if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main") audit = true
+    if (audit && cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "desk-authority") {
       return { status: 1, stdout: "", stderr: "unreachable" }
     }
     return null
   } })
-  const finished = run.orgChart.find((s) => s.role === "parser-builder")
-  assert.equal(finished.seatStatus, "launched")
-  assert.equal(finished.outcomeVerified, true)
-  assert.ok(finished.verifiedCommit)
   assert.equal(run.ok, false)
-  assert.match(run.holdReason, /target_repo_unreadable/u)
+  assert.equal(run.holdReason, "org_critic_authority_changed:desk_repo_unreadable")
+  assert.equal(run.desk.published, false)
+})
+
+test("unreadable target audits hold adopted seats and the organization critic", async () => {
+  for (const includeObserverLog of [false, true]) {
+    const spec = defaultOrgLaunchMission()
+    const seeded = seedPreexistingLeaderRepos(spec, { includeObserverLog })
+    const { run } = await launchWith({ spec, seeded, intercept: (cmd, args) => {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main") {
+        return { status: 1, stdout: "", stderr: "unreachable" }
+      }
+      return null
+    } })
+    if (includeObserverLog) {
+      assert.equal(run.holdReason, "org_critic_authority_changed:target_repo_unreadable")
+      assert.equal(run.desk.published, false)
+    } else {
+      const leader = run.orgChart.find((s) => s.role === "schema-lead")
+      assert.equal(leader.holdReason, "adopted_authority_changed:target_repo_unreadable")
+      assert.equal(leader.outcomeVerified, false)
+    }
+  }
 })
 
 test("a push reported failed but already on the branch is recorded as the seat's work", async () => {
@@ -278,4 +332,22 @@ test("a push reported failed but already on the branch is recorded as the seat's
   assert.equal(seat.outcomeVerified, true)
   assert.equal(run.observersSpawned, 3)
   assert.equal(run.ok, true)
+})
+
+test("a landed seat commit followed by another change is identified without verifying the new head", async () => {
+  let intercepted = false
+  const { run, seat } = await launchWith({ intercept: (cmd, args, seeded, opts) => {
+    if (!intercepted && cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
+      intercepted = true
+      assert.equal(spawnSync(cmd, args, opts).status, 0)
+      commitElsewhere(seeded.repoBare, "src/reconcile.js", "export const changedAfter = true\n")
+      return { status: 1, stdout: "", stderr: "connection lost" }
+    }
+    return null
+  } })
+  assert.equal(seat.seatStatus, "held")
+  assert.equal(seat.holdReason, "target_advanced_after_own_push")
+  assert.ok(seat.verifiedCommit)
+  assert.equal(seat.outcomeVerified, false)
+  assert.equal(run.ok, false)
 })

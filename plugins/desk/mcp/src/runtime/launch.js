@@ -2286,7 +2286,7 @@ function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, ca
   if (!fetched) {
     return {
       target: { headCommit: targetHeadNow, unchanged: targetUnchanged },
-      desk: { branch: deskBranch, headCommit: null, cardStatus: null, cardBlob: null, evidenceRef: null, logText: "" },
+      desk: { branch: deskBranch, fetched: false, headCommit: null, cardStatus: null, cardBlob: null, evidenceRef: null, logText: "" },
     }
   }
   const live = `refs/remotes/origin/${deskBranch}`
@@ -2310,6 +2310,7 @@ function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, ca
     target: { headCommit: targetHeadNow, unchanged: targetUnchanged },
     desk: {
       branch: deskBranch,
+      fetched: true,
       headCommit: deskHeadNow,
       cardStatus: deskCardStatus,
       cardBlob: liveCardBlob,
@@ -3134,25 +3135,28 @@ export async function runLaunch({
     )
     if (pushedTarget.status !== 0) {
       const targetRead = runGit(os.tmpdir(), ["ls-remote", shared.repoRemote, `refs/heads/${mission.branch}`], { env, spawn: spawnSyncImpl, allowFailure: true })
-      const moved = targetRead.status === 0 && !targetRead.stdout.trim().split("\n").includes(`${headSha}\trefs/heads/${mission.branch}`)
-      const why = targetRead.status !== 0 ? "target_repo_unreadable" : moved ? "branch_moved" : `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
-      const progress = progressOf({ card: mission.card, acceptance: [] })
-      return buildResult({
-        ok: false,
-        action: moved ? "stood_down" : "held_unauditable_effect",
-        holdReason: why,
-        mission,
-        roles,
-        host: hostInfo.host,
-        workspace: workspaceInfo,
-        workerSpawned: true,
-        observerSpawned: true,
-        seat: seat.record,
-        target: { branch: mission.branch, baselineCommit: headSha, candidateCommit: candidateHead, published: false },
-        verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: true, executionFacts: workerFactsSummary, outcomesVerified: false },
-        progress,
-        status: [moved ? `${mission.card}: ${mission.branch} moved past ${headSha.slice(0, 12)} while the worker ran, so nothing was published; run drains launch again to work from the new commit` : `Fix the push to ${mission.branch} on ${shared.repoRemote} (${why}), then run drains launch again`],
-      })
+      const landed = targetRead.status === 0 && targetRead.stdout.trim() === `${candidateHead}\trefs/heads/${mission.branch}`
+      if (!landed) {
+        const moved = targetRead.status === 0 && !targetRead.stdout.trim().split("\n").includes(`${headSha}\trefs/heads/${mission.branch}`)
+        const why = targetRead.status !== 0 ? "target_repo_unreadable" : moved ? "branch_moved" : `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
+        const progress = progressOf({ card: mission.card, acceptance: [] })
+        return buildResult({
+          ok: false,
+          action: moved ? "stood_down" : "held_unauditable_effect",
+          holdReason: why,
+          mission,
+          roles,
+          host: hostInfo.host,
+          workspace: workspaceInfo,
+          workerSpawned: true,
+          observerSpawned: true,
+          seat: seat.record,
+          target: { branch: mission.branch, baselineCommit: headSha, candidateCommit: candidateHead, published: targetRead.status === 0 && !moved ? false : null },
+          verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: true, executionFacts: workerFactsSummary, outcomesVerified: false },
+          progress,
+          status: [targetRead.status !== 0 ? `Reconcile ${mission.card}: the target repo is unreadable after the push; commit ${candidateHead.slice(0, 12)} may have landed. Check the branch, then run drains launch again` : moved ? `${mission.card}: ${mission.branch} moved past ${headSha.slice(0, 12)}; check whether ${candidateHead.slice(0, 12)} landed, then run drains launch again` : `Fix the push to ${mission.branch} on ${shared.repoRemote} (${why}), then run drains launch again`],
+        })
+      }
     }
 
     // Record ordinary Desk completion (status: done + standard evidence: { kind: "commit", ref, recorded_at } + log.md).
