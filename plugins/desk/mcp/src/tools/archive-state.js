@@ -20,6 +20,7 @@ import { defaultBranchLacking } from "./committed-card.js"
 import { commitFailure, commitRoute, recordCapture, withNext } from "../util/route-around.js"
 import { archiveCaptureRecord, archiveCaptureRecords, removeCaptureRecord, noteTold, settleCapture } from "../util/capture-record.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
+import { stoppable } from "../runtime/spawn-git-sync.js"
 import { parseMarkdownText } from "../util/fm.js"
 import { archivedText, archivedTrackTexts, planRetryTrackLinks, recoverLinkedFiles, retryLinkState, utf8Text } from "./archive-links.js"
 import { changedNames, readsWorktreeNames } from "../util/read-only-git.js"
@@ -29,6 +30,19 @@ function runGit(root, args, spawnGit, options = {}) {
   const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args, options.input, options.env) : null
   const call = (argv, env) => spawnGit("git", ["-C", root, ...argv], { windowsHide: true, encoding: "utf8", timeout: 10000, maxBuffer: GIT_MAX_OUTPUT, ...options, ...(env ? { env } : {}) })
   return fast ?? (readsWorktreeNames(args) ? changedNames(args, call) : call(args))
+}
+
+// What Git says about full commits and objects can't change, so one archive asks each such question once. A failure is asked again.
+// Long answers are too: a task can hold many versions of a large recording, and memory mustn't grow with them.
+const KEPT_ANSWER = 64 * 1024, KEPT_ANSWERS = 256
+const FULL = /^[0-9a-f]{40,64}$/u
+function fixedAnswer(git, args, names, ask = () => runGit(git.root, args, git.spawnGit)) {
+  if (!names.every((name) => FULL.test(name))) return ask()
+  const key = args.join("\0"), known = git.fixed.get(key)
+  if (known) return known
+  const given = ask()
+  if (!given.error && (given.status === 0 || (given.status === 1 && args[0] === "merge-base")) && !(given.stdout?.length > KEPT_ANSWER) && git.fixed.size < KEPT_ANSWERS) git.fixed.set(key, given)
+  return given
 }
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex")
@@ -76,7 +90,7 @@ async function gitContext(root, spawnGit, deskRoot = root) {
   const head = runGit(top, ["rev-parse", "--verify", "-q", "HEAD"], spawnGit)
   if (head.status !== 0 && head.status !== 1) throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: HEAD could not be qualified; nothing was moved"), { code: "task_archive_head_could_not_be_qualified" })
   return { root: top, deskRoot, logicalRoot: path.resolve(root), physicalRoot, head: head.status === 0 ? head.stdout.trim() : null, branch: branchName(top, spawnGit), scope: [],
-    fileMode: gitBoolean(top, "core.filemode", spawnGit), symlinks: gitBoolean(top, "core.symlinks", spawnGit), spawnGit }
+    fileMode: gitBoolean(top, "core.filemode", spawnGit), symlinks: gitBoolean(top, "core.symlinks", spawnGit), spawnGit, fixed: new Map() }
 }
 function headEntries(git, folder) {
   if (!git.head) return []
@@ -335,7 +349,7 @@ async function publishExpected(git, files, expected, message, move, before) {
     // or when this archive publishes exactly that version.
     const carried = (file, commit) => {
       if (move === null) return false
-      const shaAt = (at, name = file) => `${runGit(git.root, ["rev-parse", "--verify", "-q", `${at}:${name}`], git.spawnGit).stdout}`.trim()
+      const shaAt = (at, name = file) => `${fixedAnswer(git, ["rev-parse", "--verify", "-q", `${at}:${name}`], [at]).stdout}`.trim()
       const there = shaAt(commit), known = [lastShared(git, commit), ...tookCommits(git, source)].map(at => shaAt(at))
       // What the log lacks of the version it was made from, `askAboutLog` has asked about.
       if ([source, destination].some(folder => file === `${folder}/log.md`) && shaAt(textMadeFrom({ top: git.root, file, onto: commit, spawnGit: git.spawnGit })) === there) return true
@@ -400,13 +414,18 @@ const unchangedSince = (git, before, file) =>
   runGit(git.root, ["diff", "--quiet", "--no-ext-diff", "--no-textconv", before, git.head, "--", file], git.spawnGit).status === 0
 // A Git that can't answer never counts as an empty file: that would be written over somebody's text.
 function blobBytes(git, sha, how = ["blob"]) {
-  const { status, stdout } = git.spawnGit("git", ["-C", git.root, "cat-file", ...how, sha], { windowsHide: true, timeout: 10000, maxBuffer: GIT_MAX_OUTPUT })
+  const args = ["cat-file", ...how, sha], ask = () => git.spawnGit("git", ["-C", git.root, ...args], { windowsHide: true, timeout: 10000, maxBuffer: GIT_MAX_OUTPUT })
+  // With filters the bytes also follow settings, which can change.
+  const { status, stdout } = how[0] === "blob" ? fixedAnswer(git, args, [sha], ask) : ask()
   if (status !== 0) throw Object.assign(new Error("task_archive: Check that Git works in this desk, then run it again: Git gave no text for a saved version of one of the task's files, so that file was left as it is"), { code: "task_archive_git_could_not_read_a_file" })
   return stdout
 }
 // Where this branch last had the default branch's version of everything.
-const lastShared = (git, onto) => `${runGit(git.root, ["merge-base", git.head, onto], git.spawnGit).stdout}`.trim() || git.head
-const isAncestor = (git, old, commit) => runGit(git.root, ["merge-base", "--is-ancestor", old, commit], git.spawnGit).status === 0
+const lastShared = (git, name) => {
+  const onto = FULL.test(name) ? name : commitAt(git, name)
+  return `${fixedAnswer(git, ["merge-base", git.head, onto], [git.head, onto]).stdout}`.trim() || git.head
+}
+const isAncestor = (git, old, commit) => fixedAnswer(git, ["merge-base", "--is-ancestor", old, commit], [old, commit]).status === 0
 // Private refs per stopped archive and side ("head", or "main" for the default branch), for this checkout only: the commit up to which everything done in
 // the old folder is in the archived one, or was named to the person who then archived again, and as "-next" the one a retry was taking in when it stopped.
 // "-done" lists the files that retry had finished: they can have been edited since, so they aren't joined again.
@@ -501,7 +520,7 @@ async function archivedTask(git, srcDir, archiveDir) {
   const began = [...stoppedRecords(git, source, gitPath(git, archiveDir)).map(record => record.before), commitAt(git, tookRef(source, "base"))]
   const goneAt = commit => headEntries({ ...git, head: commit }, srcDir).length === 0
   const stood = commit => commit !== "" && isAncestor(git, commit, git.head) && !goneAt(commit) &&
-    !new Set(readGit(git.root, ["log", "--format=%H", "--full-history", "--diff-filter=D", `${commit}..${git.head}`, "--", source], git.spawnGit).split("\n").filter(Boolean)).values().some(goneAt)
+    !new Set(gitOutput(["log"], fixedAnswer(git, ["log", "--format=%H", "--full-history", "--diff-filter=D", `${commit}..${git.head}`, "--", source], [commit, git.head])).split("\n").filter(Boolean)).values().some(goneAt)
   const textAt = (commit, name) => {
     const [entry] = headEntries({ ...git, head: commit }, path.join(srcDir, name))
     return entry && `${blobBytes(git, entry.sha)}`
@@ -592,7 +611,7 @@ export async function takeInOldFolder({ effectiveRoot, deskRoot, srcDir, archive
   const [source, destination] = [srcDir, archiveDir].map(dir => gitPath(git, dir))
   const target = defaultBranchForPublication(git.root, spawnGit), onto = target === null ? null : `refs/remotes/origin/${target}`
   // What another machine has pushed since is only seen once it is fetched. Without an answer the archive goes by what is here, and publishing it asks again.
-  if (target !== null) spawnGit("git", ["-C", git.root, "fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${target}:${onto}`], { windowsHide: true, encoding: "utf8", timeout: 30000 })
+  if (target !== null) stoppable(spawnGit)("git", ["-C", git.root, "fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${target}:${onto}`], { windowsHide: true, encoding: "utf8", timeout: 30000 })
   const [record] = stoppedRecords(git, source, destination)
   const { task, asked } = await archivedTask(git, srcDir, archiveDir), [here, there] = [srcDir, archiveDir].map(folder => JSON.stringify(relative(deskRoot, folder)))
   if (task === "different")
@@ -852,7 +871,7 @@ export async function stoppedArchive({ effectiveRoot, srcDir, archiveDir, spawnG
   const wrote = new Set(records.flatMap(record => record.wrote)), waiting = []
   const fileOf = key => path.join(effectiveRoot, path.relative(git.physicalRoot, path.join(git.root, key)))
   const textAt = (commit, file) => {
-    const shown = runGit(git.root, ["show", `${commit}:${gitPath(git, file)}`], spawnGit)
+    const shown = fixedAnswer(git, ["show", `${commit}:${gitPath(git, file)}`], [commit])
     return shown.status === 0 ? shown.stdout : null
   }
   for (const key of new Set([...wrote].map(line => line.slice(line.indexOf("\t") + 1)))) {
@@ -917,7 +936,7 @@ export async function askAboutLog({ effectiveRoot, deskRoot, srcDir, archiveDir,
   const target = git?.head ? defaultBranchForPublication(git.root, spawnGit) : null
   if (target === null) return
   const places = [srcDir, archiveDir].map(dir => gitPath(git, path.join(dir, "log.md"))), onto = `refs/remotes/origin/${target}`
-  const show = (at, name) => `${runGit(git.root, ["show", `${at}:${name}`], spawnGit).stdout}`
+  const show = (at, name) => `${fixedAnswer(git, ["show", `${at}:${name}`], [at]).stdout}`
   // A line as it is, and with its links as the archive writes them.
   const moved = text => archivedText({ text, rel: relative(effectiveRoot, path.join(archiveDir, "log.md")), effectiveRoot, srcDir, archiveDir })
   const count = text => text.split(/\r?\n/u).filter(Boolean).reduce((lines, line) => lines.set(line, (lines.get(line) ?? 0) + 1), new Map())

@@ -53,6 +53,10 @@ function sharedComputerRule() {
   try { return `${require("./lib/shared-computer.cjs").SHARED_COMPUTER_RULE}\n\n`; } catch { return ""; }
 }
 
+function toolsLate() {
+  try { return `${require("../mcp/src/runtime/tools-late.cjs").TOOLS_LATE} `; } catch { return ""; }
+}
+
 function contextJson(additionalContext) {
   return JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } });
 }
@@ -102,12 +106,13 @@ async function bootSection() {
     const key = boot.bootKey({ folder: process.env.CLAUDE_PROJECT_DIR });
     if (key === null) return "";
     const { paths } = boot.startBoot({ key, folder, env: process.env, fresh: true });
-    if (paths === null) return "";
+    if (paths === null) return boot.BOOT_WARNING;
     const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, require("./lib/staged-answer.cjs").readyWithin(BOOT_WAIT_UNTIL_MS) - performance.now()) });
     if (result.boot !== null) {
       const context = boot.bootContext({ boot: result.boot, maxChars: BOOT_HEAD_CHARS });
       return context.whole && !(require("./lib/staged-answer.cjs").willBeRead() && boot.claimDelivery(paths)) ? "" : context.text;
     }
+    if (result.reason === "ended") return boot.CHECK_BOOT_LINE;
     return result.reason === "running" ? boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }) : "";
   } catch {
     return "";
@@ -137,7 +142,7 @@ async function bootSection() {
     const sep = pluginRoot.includes("\\") ? "\\" : "/";
     const rfc = `Desk RFC: ${pluginRoot}${sep}docs${sep}agentic-engineering-v3-rfc.md`;
     // When the rest is late, the agent gets this much (session-start.sh).
-    const soFar = (updates) => require("./lib/staged-answer.cjs").answerSoFar(contextJson(`${updates}Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${sharedComputerRule()}${rfc}\n`));
+    const soFar = (updates) => require("./lib/staged-answer.cjs").answerSoFar(contextJson(`${updates}Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${toolsLate()}${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${sharedComputerRule()}${rfc}\n`));
     soFar("");
     // Read the input first: the work below can hold up this process for longer than the read waits.
     const input = await sessionInput();

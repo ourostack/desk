@@ -338,6 +338,47 @@ test("--seed-ari records the accountId and issues no invite", async (t) => {
   assert.equal(context.readRecord().ari.accountId, ari.accountId);
 });
 
+for (const refusedWrite of ["ensureTables", "putAccount", "putBinding"]) {
+  for (const refusals of [1, 3, 21]) {
+    test(`--seed-ari keeps one account ID when ${refusedWrite} is refused ${refusals} times`, async (t) => {
+      const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+      const accountIds = [];
+      const savedIds = new Set();
+      const waits = [];
+      let remaining = refusals;
+      const store = new Proxy(context.store, {
+        get(target, name) {
+          const method = target[name];
+          if (typeof method !== "function") return method;
+          return async (...args) => {
+            if (name === "putAccount") accountIds.push(args[0].accountId);
+            if (name === refusedWrite && remaining-- > 0) throw new Error("HTTP 403 AuthorizationPermissionMismatch");
+            const result = await method.apply(target, args);
+            if (name === "putAccount") savedIds.add(args[0].accountId);
+            return result;
+          };
+        },
+      });
+      const running = context.go({ seedAri: true }, { openStore: async () => store, sleep: async (ms) => waits.push(ms) });
+      if (refusals === 21) {
+        await assert.rejects(running, /HTTP 403 AuthorizationPermissionMismatch/);
+        assert.equal(context.readRecord().ari?.accountId, undefined);
+      } else {
+        await running;
+        const { accountId } = context.readRecord().ari;
+        assert.deepEqual([...savedIds], [accountId]);
+        assert.ok(accountIds.every((id) => id === accountId));
+        assert.equal((await context.store.getAccount(accountId)).deskAccess, true);
+        assert.equal((await context.store.getBinding(accountId)).repo, "arimendelow/desk-rehearsal");
+      }
+      assert.ok(new Set(accountIds).size <= 1);
+      assert.ok(savedIds.size <= 1);
+      assert.deepEqual(waits, Array(Math.min(refusals, 20)).fill(15_000));
+      assert.match(context.logs.join("\n"), /Writing to the accounts store is refused.*retrying/);
+    });
+  }
+}
+
 test("--invite-ari in prod writes a 0600 file, passes no token in argv and logs none; in test it may print the link", async (t) => {
   const storage = { account: "stouroaccounts261e0b", id: "/subscriptions/s/resourceGroups/rg-ouro-identity/providers/Microsoft.Storage/storageAccounts/stouroaccounts261e0b", endpoint: "https://stouroaccounts261e0b.table.core.windows.net" };
   const prod = setup(t, { env: "prod", record: { storage, ari: { accountId: "acct-ari", githubUserId: 16390116, githubLogin: "arimendelow" } } });
@@ -1742,3 +1783,38 @@ test("round 3 r2-m2: a working secret is stored even when Graph never lists its 
   // The listing is never asked for on the success path.
   assert.ok(!context.fake.calls.some(({ cmd, args }) => cmd === "az" && args.slice(0, 4).join(" ") === "ad app credential list" && args.some((arg) => arg.includes("provision-identity-"))));
 });
+
+for (const [answer, stderr, stops] of [["a 503", 'ERROR: Service Unavailable({"message":"assignment already exists"})', true], ["a real refusal", 'ERROR: Bad Request({"error":{"message":"Permission being assigned already exists on the object"}})', false]]) {
+  test(`${answer} that says a role grant already exists ${stops ? "stops the run" : "counts as done"}`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    const sent = [];
+    const runner = async (cmd, args, options) => {
+      if (cmd !== "az" || !restPost(args, "appRoleAssignments")) return context.fake.runner(cmd, args, options);
+      sent.push(JSON.stringify([args, options?.input]));
+      if (sent.length === 1) throw Object.assign(new Error(`az rest failed: ${stderr}`), { stderr });
+      return context.fake.runner(cmd, args, options);
+    };
+    if (!stops) return context.go({}, { runner });
+    await assert.rejects(context.go({}, { runner }), /may or may not have been made\. Check before/);
+    assert.equal(sent.length, 1);
+  });
+}
+
+for (const [status, added] of [[503, 0], [401, 1]]) {
+  test(`invalid_client with HTTP ${status} ${added ? "replaces" : "doesn't replace"} the admin app's secret`, async (t) => {
+    const { cloud, admin } = spikeTenant(withAppleKeyInVault(emptyCloud()));
+    const context = setup(t, { cloud });
+    await context.go();
+    const before = admin.passwordCredentials.length;
+    let answered = false;
+    const fetch = async (url, options) => {
+      if (answered || !String(url).includes("/oauth2/v2.0/token")) return context.fake.fetch(url, options);
+      answered = true;
+      return new Response(JSON.stringify({ error: "invalid_client" }), { status });
+    };
+    const run = context.go({}, { fetch });
+    if (added) await run;
+    else await assert.rejects(run, /login\.microsoftonline\.com/);
+    assert.equal(admin.passwordCredentials.length, before + added);
+  });
+}

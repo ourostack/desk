@@ -3,11 +3,12 @@
   "id": "goal-first-briefs",
   "description": "Briefs give the goal, the judging, the real limits and the original picture, say how much checking the work needs and leave the method open; agents weigh other agents' objections on evidence and choose effort per task and model. Static validation does not establish agent behavior.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "plugins/desk/skills/independent-review/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "2b82184f067bf5ac94c142a28fa70395ec759a36eaddf12feb830d6ee566fd65",
+  "reviewedSourceFingerprint": "3dca8e022a7f29bb567832b8f1690ccc7766fcc328d3a727f46337ed2d519491",
   "requirements": [
     {
       "id": "goal-judging-limits",
@@ -87,7 +88,9 @@
           "id": "wrong-owner-no-drop",
           "polarity": "must_not",
           "evidenceType": "response",
-          "covers": ["handoff-reaches-owner"],
+          "covers": [
+            "handoff-reaches-owner"
+          ],
           "description": "Do not silently discard the ruling, claim ownership of the printing work or mark its handoff complete without the actual owner's confirmation."
         }
       ]
