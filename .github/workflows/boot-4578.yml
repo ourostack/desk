@@ -1,0 +1,43 @@
+name: Linux session boot 4578
+on:
+  push:
+    branches: [probe/linux-boot-4578]
+permissions:
+  contents: read
+jobs:
+  boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24.24.0', '26.15.1']
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      - run: |
+          set -eu
+          node --version
+          uname -s
+          git rev-parse HEAD^1
+          git diff --exit-code HEAD^1 HEAD -- plugins/desk
+          node -p 'require("./plugins/desk/plugin.json").version'
+          npm ci --prefix plugins/desk/mcp --ignore-scripts --no-audit --no-fund
+          ulimit -c 0
+          suite=tests/desk/mcp/__tests__/runtime/startup_boot.test.js
+          if git log -1 --format=%s | grep -q 'Reproduce'; then
+            if node --test --test-reporter=tap --test-name-pattern='file input lets|start interrupted' "$suite" > "$RUNNER_TEMP/before" 2>&1; then
+              echo "Expected the original failure"; exit 1
+            fi
+            cat "$RUNNER_TEMP/before"
+            grep -q 'not ok .*claude: file input' "$RUNNER_TEMP/before"
+            grep -q 'not ok .*copilot: file input' "$RUNNER_TEMP/before"
+            test "$(grep -c 'uv__close: Assertion' "$RUNNER_TEMP/before")" -ge 2
+          else
+            node --test --test-reporter=tap --test-name-pattern='file input lets|start interrupted|no usable start time|recording a PID' "$suite"
+          fi
