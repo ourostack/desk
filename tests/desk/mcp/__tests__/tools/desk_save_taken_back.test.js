@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { mkdirSync, rmSync } from "node:fs"
 import * as path from "node:path"
+import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { FAILED, THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, realSpawn, runStep, save, saveWhile, stepsOf, sweep, withSpawn, write } from "./_other_commits.js"
 
 const OURS = "base\nour line\n"
@@ -384,4 +385,22 @@ test("a tidy cannot credit a peer when its first staged read fails", async () =>
   assert.match(answer.commit?.reason ?? "", /could not list the staged changes/u)
   assert.equal(git(root, ["show", ":notes/a.md"]), OURS.trim())
   assert.equal(await onDisk(root, "notes/b.md"), OURS)
+})
+
+test("a peer-completed shared save still warns when search skips its name", async () => {
+  const root = await deskHolding({ "_shared/home/.keep": "" })
+  const { spawn, landed } = failing({
+    when: (args) => args.includes("add") && args.includes("--sparse"),
+    after: true,
+    land: () => assert.ok(commitHere(root)),
+  })
+  const answer = await withSpawn(spawn, () => desk_save({
+    deskRoot: root,
+    person: "tester",
+    input: { files: [{ path: "_shared/home/list.txt", content: OURS }], message: "ours" },
+    schedulePush: () => {},
+  }))
+  assert.ok(landed())
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.name_note, /Rename _shared\/home\/list\.txt/u)
 })

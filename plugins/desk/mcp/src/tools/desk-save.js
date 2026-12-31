@@ -815,6 +815,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
       const stale = outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: true })
       const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, ...commitWords(true) }) }
       answer.desk_note = [answer.desk_note, IN_HEAD_NOTE, replaced, ...(remaining.length > 0 ? [UNSAVED_NOTE] : [])].filter(Boolean).join(" ")
+      const nameNote = hiddenNameNote(checked)
+      if (nameNote !== undefined) answer.name_note = nameNote
       if (unchangedPaths.length > 0) answer.unchanged_paths = unchangedPaths
       if (remaining.length > 0) {
         answer.partial = true
@@ -854,8 +856,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     publishedNote: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }) }
   if (committed.inHead) answer.desk_note = `${answer.desk_note} ${IN_HEAD_NOTE}`
   else Object.assign(answer, cards)
-  const skipped = checked.filter((each) => each.hidden).map((each) => each.relativePath)
-  if (skipped.length > 0) answer.name_note = `Rename ${skipped.join(", ")} if others in this Crew should find it: desk_search skips the name. It finds names that end in .md and don't hold a word such as "secret" or "private".`
+  const nameNote = hiddenNameNote(checked)
+  if (nameNote !== undefined) answer.name_note = nameNote
   if (unchanged.length > 0) answer.unchanged_paths = unchanged
   if (unsaved.length > 0) {
     answer.partial = true
@@ -879,6 +881,11 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
 const IN_HEAD_NOTE = "That commit already held exactly these changes, so this save made none of its own."
 
 const peerDidChanges = (caller, since) => caller.sure && caller.had.size > 0 && [...caller.had].every((file) => since?.done.has(file))
+
+function hiddenNameNote(checked) {
+  const skipped = checked.filter((each) => each.hidden).map((each) => each.relativePath)
+  return skipped.length === 0 ? undefined : `Rename ${skipped.join(", ")} if others in this Crew should find it: desk_search skips the name. It finds names that end in .md and don't hold a word such as "secret" or "private".`
+}
 
 const UNSAVED_NOTE = "This save did not commit the paths in unsaved_paths: this checkout's Git does not track them (ignored, or not in Git), so Desk cannot show them on the remote either; verify any you need there. Screenshots and recordings in an evidence/ folder stay out of Git on purpose: link them from the card. To protect anything else, save a copy under a name no ignore rule covers (a .txt suffix, say), or ask the owner to change the ignore rule."
 
