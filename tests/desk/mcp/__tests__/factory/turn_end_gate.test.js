@@ -253,6 +253,29 @@ for (const host of ["copilot", "claude"]) {
       assert.equal((await checkTurnEnd(await fixture(ctx, host, { reply }))).status, "unverified", reply)
     }
   }))
+  test(`${host}: a refusal on every authorized account is handed over whatever words the next step needs (#4436)`, () => scratch(async ctx => {
+    await writeCrewRoster(ctx.desk, [["ari", "arimendelow"]])
+    const end = async resume => {
+      const turn_end = { kind: "blocked", on: "Ari", resume }
+      const typed = await checkTurnEnd(await fixture(ctx, host, { steps: [FOCUS_STEP, ["task_focus", { turn_end }, { ...focused(), turn_end }]], reply: "Ari has the next step." }))
+      const line = await checkTurnEnd(await fixture(ctx, host, { reply: `Ending: blocked; on: Ari; resume: ${resume}` }))
+      assert.deepEqual([typed.status, typed.note], [line.status, line.note], resume)
+      return typed
+    }
+    const refusal = 'Refused: "gh: You don\'t have permission to read this job\'s log (HTTP 403)" for paper-ci-reader and fern-personal.'
+    for (const step of ["Ari signs in with an account that may read job 7301's log", "Ari clicks Grant access in Settings", "Ari allows paper-ci-reader to read the log"]) {
+      assert.deepEqual(await end(`${refusal} ${step}`), { status: "complete" }, step)
+      assert.equal((await ledger(ctx)).at(-2).ending.resume, `${refusal} ${step}`, "the refusal is kept whole")
+    }
+    // A chore, and a chore that only calls itself a refusal, go back with advice that stays inside what the task authorizes.
+    for (const chore of ["Ari signs in to npm and pastes the token", "Refused: Ari signs in to npm and pastes the token"]) {
+      const { status, note } = await end(chore)
+      assert.equal(status, "unverified", chore)
+      assert.match(note, /with the accounts and tools this task authorizes/u)
+      assert.match(note, /If every one of those accounts was refused, start `resume:` with `Refused:/u)
+      assert.doesNotMatch(note, /host credentials|every credential|any account/u)
+    }
+  }))
   test(`${host}: done must cite something a tool of this session produced, not a typed link`, () => scratch(async ctx => {
     const steps = [["task_focus", FOCUS, focused()], ["bash", { command: "gh ouro-pr" }, `ouro-pr: opened\n${PR}`]]
     assert.equal((await checkTurnEnd(await fixture(ctx, host, { steps, reply: `Ending: done; shipped: ${PR}` }))).status, "complete")

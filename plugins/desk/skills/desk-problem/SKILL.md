@@ -58,7 +58,7 @@ An account or agent is authorized when the person, the task or a standing rule l
 
 For example, `gh api` answers a request for a coloured job log with "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway". That is only about how it's shown. `gh run view --repo <owner>/<repo> --job <job id> --log` prints the same log without the codes.
 
-When you hand work on, quote the message exactly and say which kind it is, so a message about display never becomes a ban and a real refusal arrives whole. When you inherit a stop, check it against the message it came from. If no message or person is behind it, find out before you obey it or drop it.
+When you hand work on, quote the message exactly and say which kind it is, so a message about display never becomes a ban and a real refusal arrives whole. To end a turn blocked on a refusal, start `resume` with `Refused: "<exact message>" for <accounts that asked>.`, then the step the person takes. When you inherit a stop, check it against the message it came from. If no message or person is behind it, find out before you obey it or drop it.
 
 ## Direct Git sync recovery
 

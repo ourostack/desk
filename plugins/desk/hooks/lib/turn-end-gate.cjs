@@ -53,7 +53,11 @@ const MUTATING_TOOLS = new Set([
 const TOOLABLE = /\b(?:signs?[- ]?in|logs?[- ]?in|pastes?|clicks?|run (?:this|the following) command|set (?:the|a) (?:secret|token)|add (?:the|a) (?:secret|token))\b|authorization_?request=/iu;
 const FORK_OR_PR_ACTION = /\b(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\b/giu;
 const AGENT_BEFORE_FORK_OR_PR = /\b(?:(?:I|I'll|we|we'll|the agent|the lane|lane)\s+(?:(?:can|may|will|should)\s+)?|(?:me|us|the agent|the lane)\s+to\s+)(?:(?:forks?\s+(?:the|this|a)\s+(?:repo|repository)|opens?\s+(?:the|this|a)\s+(?:pr|pull request))\s+(?:and\s+then|and|then)\s+)?$/iu;
+// A step that opens with the refusal itself: `Refused: "<exact message>" for <accounts>. <next step>`. Every account the task authorizes was refused, so only a
+// person can restart the work, whatever words their step needs ("sign in", "click"). Desk takes the agent's word for it; the ledger keeps the quote.
+const REFUSED = /^refused:[^"\u201c`]*["\u201c`].{8}/isu;
 function isToolable(resume) {
+  if (REFUSED.test(resume)) return false;
   if (TOOLABLE.test(resume)) return true;
   for (const match of resume.matchAll(FORK_OR_PR_ACTION)) {
     if (!AGENT_BEFORE_FORK_OR_PR.test(resume.slice(0, match.index))) return true;
@@ -62,7 +66,7 @@ function isToolable(resume) {
 }
 const FORM = `Ending: done; shipped: <PR or run URL or commit sha this session produced>
 Ending: waiting; on: <named event>; condition: <optional verified GitHub PR, Actions run/job, or issue URL>; wake: <automation id that save_session_automation returned>; expires: <ISO time within 7 days>; blocks: <what cannot move>
-Ending: blocked; on: <verified person from this desk or host>; resume: <exact step that restarts the work>
+Ending: blocked; on: <verified person from this desk or host>; resume: <exact step that restarts the work; after a refusal on every account the task authorizes, Refused: "<exact message>" for <accounts>. <step>>
 Ending: no ready work; checked: <where you looked for ready work>`;
 const text = value => typeof value === "string";
 const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -157,7 +161,7 @@ function judge(ending, evidence, now, structured = false) {
       };
     }
     if (!f.resume || f.resume.length < 8) return { ok: false, why: "`blocked` needs `resume:` with the exact step that restarts the work" };
-    if (isToolable(f.resume)) return { ok: false, why: "`resume:` hands the person a chore a tool can do (sign-in, token, secret, click, fork/PR, expiring auth URL, command); exhaust host credentials and local tools unread, build a deterministic tool if needed, and keep going. Block on a person only for their voice, decision, money or a credential only they hold" };
+    if (isToolable(f.resume)) return { ok: false, why: "`resume:` hands the person a chore a tool can do (sign-in, token, secret, click, fork/PR, expiring auth URL, command); do it yourself with the accounts and tools this task authorizes, build a deterministic tool if needed, and keep going. If every one of those accounts was refused, start `resume:` with `Refused: \"<exact message>\" for <accounts>.` and then the step, in any words. Otherwise block on a person only for their voice, decision, money or a credential only they hold" };
     return { ok: true, record: { kind: "blocked", on: f.on, person_source: match.source, resume: f.resume } };
   }
   if (!f.checked || f.checked.length < 8) return { ok: false, why: "`no ready work` needs `checked:` naming where you looked (the roadmap's ready list, the issue queue)" };

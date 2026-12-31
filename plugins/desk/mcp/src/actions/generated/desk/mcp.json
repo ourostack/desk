@@ -485,7 +485,7 @@
               },
               "resume": {
                 "type": "string",
-                "description": "For blocked: exact step that restarts the work."
+                "description": "For blocked: exact step that restarts the work. If every account the task authorizes was refused, start with `Refused: \"<exact message>\" for <accounts>.`"
               },
               "checked": {
                 "type": "string",
