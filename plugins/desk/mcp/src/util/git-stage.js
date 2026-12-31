@@ -85,8 +85,8 @@ const LOCK_RETRY_READS = new Set(["symbolic-ref", "rev-parse", "diff", "ls-files
 
 const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spawnSync
 
-function run(spawnGit, root, args, extra = {}) {
-  const fast = isRealGit(spawnGit) ? fastGitAnswer(root, args) : null
+function run(spawnGit, root, args, { useFast = true, ...extra } = {}) {
+  const fast = useFast && isRealGit(spawnGit) ? fastGitAnswer(root, args) : null
   if (fast !== null) return fast
   const timeout = extra.timeout ?? (spawnGit.budgeted ? COMMIT_RETRY_TIMEOUT_MS : GIT_TIMEOUT_MS)
   const once = (limit = timeout) => {
@@ -177,7 +177,7 @@ export function isGitRepository(root, spawnGit) {
 export function gitRepositoryState(root, spawnGit) {
   let result
   try {
-    result = run(spawnGit, root, ["rev-parse", "--is-inside-work-tree"], { env: { ...process.env, LC_ALL: "C", LANGUAGE: "" } })
+    result = run(spawnGit, root, ["rev-parse", "--is-inside-work-tree"], { useFast: false, env: { ...process.env, LC_ALL: "C", LANGUAGE: "" } })
   } catch (error) {
     result = { error }
   }
@@ -185,14 +185,31 @@ export function gitRepositoryState(root, spawnGit) {
   const stderr = String(result?.stderr ?? "").trim()
   if (!result?.error && !result?.signal) {
     if (result?.status === 0 && stdout === "true") return { state: "git" }
-    if ((result?.status === 0 && stdout === "false") ||
-      (result?.status === 128 && /^fatal: not a git repository(?: \(or any of the parent directories\))?:/u.test(stderr))) return { state: "not_git" }
+    if (result?.status === 0 && stdout === "false") return { state: "not_git" }
+    if (result?.status === 128 && /^fatal: not a git repository(?:(?: \(or any of the parent directories\))?:| \(or any parent up to mount point [^\r\n]+\)(?:\r?\n|$))/u.test(stderr) && !process.env.GIT_DIR) {
+      try {
+        if (!hasRepositoryEntry(root)) return { state: "not_git" }
+      } catch (error) {
+        result = { error }
+      }
+    }
   }
   const detail = result?.error
     ? `${result.error.code ? `${result.error.code}: ` : ""}${result.error.message || "Git process failed"}`
     : result?.signal ? `Git was terminated by signal ${result.signal}`
       : stderr || (result?.status === 0 ? `unexpected answer ${JSON.stringify(stdout)}` : `Git exited with status ${result?.status ?? "none"} without stderr`)
-  return { state: "unreadable", reason: `git could not tell whether this desk is a repository: ${detail}; Desk committed nothing. Check the Git state and call desk_save again.` }
+  return { state: "unreadable", reason: `git could not tell whether this desk is a repository: ${detail}; Desk committed nothing. Preserve the files on disk and read back with commit.route_around.steps step 1, then report the Git output.` }
+}
+
+// A broken gitfile or HEAD can make Git's non-repository diagnostic describe a damaged repository instead.
+function hasRepositoryEntry(root) {
+  let directory = path.resolve(root)
+  for (;;) {
+    if (lstatSync(path.join(directory, ".git"), { throwIfNoEntry: false }) !== undefined) return true
+    const parent = path.dirname(directory)
+    if (parent === directory) return false
+    directory = parent
+  }
 }
 
 /**
