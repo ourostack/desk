@@ -34,7 +34,7 @@ async function waitForLine(file, timeoutMs = 30000) {
   return written()
 }
 
-async function sessionStartWithRepair(kind) {
+async function sessionStartWithRepair(kind, before = "$PSModuleAutoLoadingPreference = 'None'; ") {
   const root = mkdtempSync(path.join(tmpdir(), `copilot-start-${kind}-`))
   const gate = path.join(root, "release-repair")
   const started = path.join(root, "repair-started.json")
@@ -107,7 +107,7 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
   // Only Windows registers the two steps; elsewhere they run one after the other, which still proves the hand-over between them.
   const queue = path.join(root, "desk-start-repairs.jsonl")
   const [shell, args] = process.platform === "win32"
-    ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `$PSModuleAutoLoadingPreference = 'None'; ${command}`]]
+    ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `${before}${command}`]]
     : ["/bin/sh", ["-c", `export DESK_START_REPAIRS="$1"; node "$2" && node "$2" --repairs`, "sh", queue, path.join(plugin, "hooks", "copilot-session-start.cjs")]]
   const child = spawn(shell, args, {
     cwd: root,
@@ -162,6 +162,9 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
 for (const kind of ["migration", "problem", "tidy"]) {
   test(`Copilot's sessionStart returns while its ${kind} repair is running, and the repair still finishes`, () => sessionStartWithRepair(kind))
 }
+
+test("Copilot's sessionStart returns while a repair is running where PowerShell's language is locked down", { skip: process.platform !== "win32" && "Windows PowerShell only" }, () =>
+  sessionStartWithRepair("migration", "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; "))
 
 test("the hook records the session folder under the session id, and the line names the same desk the server will bind", () => {
   const desk = path.join(ROOT, "a-desk")

@@ -22,6 +22,7 @@ test("each host registers exactly one session-end command, and it is session-end
   assert.deepEqual(copilot.sessionEnd.map(({ powershell, ...hook }) => hook), [
     { type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', timeoutSec: 3 },
   ])
+  // scripts/test-desk-host-manifests.cjs pins the exact PowerShell.
   assert.match(copilot.sessionEnd[0].powershell, /\/hooks\/session-end\.cjs`" copilot --worker"/u)
   assert.deepEqual(claude.SessionEnd, [
     { hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/session-end.cjs" claude', timeout: 5 }] },
