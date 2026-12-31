@@ -289,7 +289,11 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
     if (staged.includes(version)) return false
     // What a dropped commit landed there, and somebody has changed since, stays changed until the branch takes that in.
     const left = gone(file).length === 0 ? undefined : changesIn(floor.commit, onto)(file).find(among(gone(file)))
-    if (left !== undefined && left.version !== version && !(ours && !stoodBefore(version, left.commit))) return true
+    if (left !== undefined && left.version !== version && !(ours && !stoodBefore(version, left.commit))) {
+      // A new commit can take the undo in; the older commit a reset reveals cannot.
+      const tookUndo = made.some((mine) => mine.version === version && current(mine) && tips.every((tip) => !has(mine.commit, tip)))
+      if (!tookUndo) return true
+    }
     const next = lineOf(wanted, file)
     // What is saved has every line of a version that somebody has undone since, and this branch has no later version of its own without them.
     const bringsBack = () => {
