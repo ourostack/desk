@@ -630,12 +630,17 @@ export function mergeDeskText({ base, ours, theirs, oursIsNewer, readOrder, unio
 const MERGEABLE = /\.(?:md|jsonl|ndjson|log)$/iu
 
 function stageEntries(git, file) {
+  const command = "git ls-files -u"
+  const listed = git(["ls-files", "-u", "-z", "--", file])
+  if (listed.status !== 0 || listed.error || listed.signal) {
+    return { error: scrubGitFailureDetail({ command, ...replayFailureOf(listed) }) }
+  }
   const stages = {}
-  for (const entry of git(["ls-files", "-u", "-z", "--", file]).stdout.split("\0")) {
+  for (const entry of listed.stdout.split("\0")) {
     const match = /^(\d+) ([0-9a-f]+) ([123])\t/u.exec(entry)
     if (match !== null) stages[match[3]] = { mode: match[1], sha: match[2] }
   }
-  return stages
+  return { stages }
 }
 
 // True when a conflict's incoming `(mode, sha)` is a version of `file` that `range` already held
@@ -724,16 +729,20 @@ function commitOrder(git, file, onto, commit, replayed) {
 
 function resolveConflict({ git, tree, scratch, file, prefix, onto, main, replayed, commit, archivedSlug, loadParser, oldCopies }) {
   if (!file.startsWith(prefix)) return false
-  const stages = stageEntries(git, file)
+  const { stages, error } = stageEntries(git, file)
+  if (error !== undefined) return { error }
+  if (!stages[2] && !stages[3]) return false
   if (isOldCopy({ git, file, stages, main, commit })) {
     oldCopies.push({ path: file, commit })
     return git(["checkout", "--ours", "--", file]).status === 0 && git(["add", "--sparse", "--", file]).status === 0
   }
   if (!MERGEABLE.test(file)) return false
-  const read = (entry) => (entry === undefined ? null : git(["cat-file", "blob", entry.sha]).stdout)
-  const [base, ours, theirs] = [read(stages[1]) ?? "", read(stages[2]), read(stages[3])]
+  const blobs = [1, 2, 3].map(stage => stages[stage] ? git(["cat-file", "blob", stages[stage].sha]) : null)
+  const failed = blobs.find(blob => blob !== null && (blob.status !== 0 || blob.error || blob.signal))
+  if (failed) return { error: scrubGitFailureDetail({ command: "git cat-file blob", ...replayFailureOf(failed) }) }
+  const [base = "", ours, theirs] = blobs.map(blob => blob?.stdout)
   // One side deleted or moved the file and the other changed it: keep the changed copy, so no line is lost.
-  const kept = ours === null || theirs === null ? (ours ?? theirs) : null
+  const kept = ours === undefined || theirs === undefined ? (ours ?? theirs) : undefined
   if ([base, ours, theirs].some((text) => text?.includes("\0"))) return false
   const union = (b, o, t) => {
     mkdirSync(scratch, { recursive: true })
@@ -1045,7 +1054,12 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
       if (parser === null) failure = PARSER_UNAVAILABLE
       return parser
     }
-    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, onto, main, replayed, commit, archivedSlug, loadParser: forMerge, oldCopies }))
+    let unresolved = []
+    for (const file of conflicted) {
+      const resolved = resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, onto, main, replayed, commit, archivedSlug, loadParser: forMerge, oldCopies })
+      if (typeof resolved !== "boolean") return resolved
+      if (!resolved) unresolved.push(file)
+    }
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
       const empty = wt(["diff", "--cached", "--quiet"]).status === 0
