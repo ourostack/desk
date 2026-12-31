@@ -228,7 +228,9 @@ for (const [name, rel, status] of [["an open", "house/noise", "processing"], ["a
     const [found] = (await call(here, "task_create", FOLDED, env)).cards_already_there.cards
     assert.deepEqual(found.update, { track: "house", slug: "quiet-boiler", into_task: "noise" })
     const answer = await call(here, "task_update", found.update, env)
-    assert.equal((await readFront(path.join(here, "house/noise/task.md"))).data.status, "processing")
+    const { data, content } = await readFront(path.join(here, "house/noise/task.md"))
+    assert.equal(data.status, "processing")
+    assert.match(content, /Look again on Monday/u, "its own next step stays when the call has none")
     assert.match(await fs.readFile(path.join(here, "house/noise/log.md"), "utf8"), /the hall radiator is cold now/u)
     assert.ok(answer.kept_task)
     assert.equal(await exists(path.join(here, "house/quiet-boiler")), false)
@@ -242,9 +244,12 @@ test("a fold that can't finish leaves the new card live, and the same call again
   commitAll(here)
   const [found] = (await call(here, "task_create", FOLDED, env)).cards_already_there.cards
   const failMv = (command, args, options) => args.includes("mv") && args.some((arg) => String(arg).includes("quiet-boiler")) ? { status: 1, stdout: "", stderr: "busy" } : spawnSync(command, args, options)
-  await assert.rejects(TOOL_IMPLS.task_update({ deskRoot: here, input: found.update, env, spawnGit: failMv, schedulePush() {} }), /Send the same call again/u)
+  const fold = { ...found.update, next_step: "Bleed the hall radiator." }
+  await assert.rejects(TOOL_IMPLS.task_update({ deskRoot: here, input: fold, env, spawnGit: failMv, schedulePush() {} }), /Send the same call again/u)
   assert.ok(await exists(path.join(here, "house/quiet-boiler/task.md")))
-  await call(here, "task_update", found.update, env)
+  const { to } = await call(here, "task_update", fold, env)
+  assert.match((await readFront(path.join(here, "house/noise/task.md"))).content, /\*\*Next step:\*\* Bleed the hall radiator\./u)
+  assert.doesNotMatch(await fs.readFile(path.join(here, ...to.split("/"), "merged-task.md"), "utf8"), /Bleed/u, "nobody acts on a next step in the history")
   assert.equal((await fs.readFile(path.join(here, "house/noise/log.md"), "utf8")).split("the hall radiator is cold now").length, 2)
   assert.equal(await exists(path.join(here, "house/quiet-boiler")), false)
 })

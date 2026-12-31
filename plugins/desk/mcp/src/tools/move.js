@@ -151,6 +151,7 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
     ...(TERMINAL_STATUSES.has(keeper.card.data.status) && { status: "processing" }),
     ...(status !== undefined && { status }),
     ...Object.fromEntries(["step", "content_home", ...(goesBack ? ["return_reason"] : [])].filter((field) => rest[field] !== undefined).map((field) => [field, rest[field]])),
+    ...(rest.next_step !== undefined && !keeper.card.content.includes(rest.next_step) && { next_step: rest.next_step }),
     ...(!told && { log: hide(entry) }),
   }
   const stopped = (answer) => ({ ...answer, next: `${answer.next} Then send the same call again: ${hide(slug)} is still a card of its own.` })
@@ -206,7 +207,7 @@ export async function moveTaskWith(update, args) {
     if (status !== undefined) assertKnownStatus(status)
     const { kept, stopped } = await carryOver(update, args, { planned, rest, status, hide })
     if (stopped) return stopped
-    const { step: _step, status: _status, return_reason: _reason, ...own } = input
+    const { step: _step, status: _status, return_reason: _reason, next_step: _next, ...own } = input
     try {
       return { ...await moveTaskWith(update, { ...args, input: own, carried: true }), ...(kept && { kept_task: kept }) }
     } catch (error) {
