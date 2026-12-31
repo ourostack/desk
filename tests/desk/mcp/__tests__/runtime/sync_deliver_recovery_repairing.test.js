@@ -482,6 +482,87 @@ test("#4384: a version staged over an interrupted write stays staged when upstre
   assert.equal(git(desk, ["show", "HEAD:z.txt"]), "three\n")
 })
 
+for (const refused of ["checkout location", "current staging", "earlier staging"]) test(`#4384: an interrupted journal waits when Git cannot verify ${refused}, preserving work until retry`, async () => {
+  const { desk, elsewhere } = await behindBy(root => write(root, "z.txt", "two\n"))
+  const head = git(desk, ["rev-parse", "HEAD"]).trim()
+  const prior = git(desk, ["rev-parse", "origin/main"]).trim()
+  dieAt(desk, ["update-ref", "-m"], "before")
+  await fs.rm(path.join(desk, ".git/index.lock"), { force: true })
+  await commit(elsewhere, "z.txt", "three\n", "a newer edit")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  await write(desk, "mine.md", "staged by me\n")
+  git(desk, ["add", "mine.md"])
+  await write(desk, "old.txt", "my draft\n")
+  await write(desk, "untracked.md", "not staged\n")
+  const index = path.join(desk, ".git/index")
+  const before = readFileSync(index)
+  let rejected = 0
+  const result = catchUpBehind({ root: desk, spawnGit(cmd, args, opts) {
+    const comparison = args.includes("diff-index") && args.includes("--cached") && args.includes("--name-only") && !args.includes("--no-relative")
+    if (refused === "checkout location" ? args.includes("--show-toplevel") : comparison && args.includes(refused === "current staging" ? head : prior)) {
+      rejected++
+      return { status: 128, stdout: "", stderr: "refused" }
+    }
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.ok(rejected > 0)
+  assert.deepEqual(result, { state: "behind", reason: "moved" })
+  assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), head)
+  assert.deepEqual(readFileSync(index), before)
+  const marker = path.join(desk, ".git/index.desk-unfinished")
+  assert.ok(readFileSync(marker, "utf8").includes(prior))
+  const ownWork = () => {
+    assert.equal(git(desk, ["diff", "--cached", "--name-only", "--", "mine.md"]), "mine.md\n")
+    assert.equal(git(desk, ["show", ":mine.md"]), "staged by me\n")
+    assert.equal(readFileSync(path.join(desk, "mine.md"), "utf8"), "staged by me\n")
+    assert.equal(readFileSync(path.join(desk, "old.txt"), "utf8"), "my draft\n")
+    assert.equal(readFileSync(path.join(desk, "untracked.md"), "utf8"), "not staged\n")
+    assert.equal(git(desk, ["ls-files", "--", "untracked.md"]), "")
+  }
+  ownWork()
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
+  assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), git(desk, ["rev-parse", "origin/main"]).trim())
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "three\n")
+  assert.equal(staged(desk), "mine.md\n")
+  ownWork()
+  assert.ok(!existsSync(marker))
+  assert.deepEqual(await indexFiles(desk), ["index"])
+})
+
+test("#4384: a failed journal repair is current after another writer settles its staging before verification", async () => {
+  const { desk, marker } = await lateMove()
+  await write(desk, "old.txt", "my draft\n")
+  await write(desk, "untracked.md", "not staged\n")
+  let rejected = false
+  let settled = false
+  const result = catchUpBehind({ root: desk, spawnGit(cmd, args, opts) {
+    if (args.includes("commit-tree")) {
+      rejected = true
+      return { status: 128, stdout: "", stderr: "refused" }
+    }
+    if (rejected && args.includes("diff-index") && args.includes("--quiet")) {
+      assert.ok(!existsSync(path.join(desk, ".git/index.lock")))
+      git(desk, ["restore", "--staged", "--", "new.md", "old.txt", "z.txt"])
+      settled = true
+    }
+    return spawnSync(cmd, args, opts)
+  } })
+  assert.ok(rejected)
+  assert.ok(settled)
+  assert.deepEqual(result, { state: "current" })
+  assert.equal(staged(desk), "")
+  assert.ok(existsSync(marker))
+  assert.deepEqual(catchUpBehind({ root: desk }), { state: "current" })
+  assert.ok(!existsSync(marker))
+  assert.equal(readFileSync(path.join(desk, "old.txt"), "utf8"), "my draft\n")
+  assert.equal(readFileSync(path.join(desk, "untracked.md"), "utf8"), "not staged\n")
+  assert.equal(git(desk, ["ls-files", "--", "untracked.md"]), "")
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
+  assert.deepEqual(await indexFiles(desk), ["index"])
+})
+
 for (const next of ["puts the file back", "changes it again"]) test(`#4384: words Git leaves out when it stores an interrupted write are kept when upstream ${next}`, async () => {
   const { desk, elsewhere } = await mkShared()
   const publish = async text => {

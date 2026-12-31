@@ -150,6 +150,11 @@ test("#4384: an ignored script that differs from the incoming one only in its pe
     assert.deepEqual(sync.checkout.paths.toSorted(), ["out/run.sh", "run.sh"])
     assert.match(deskPushReceipt({ root: desk, env, hasPendingLocal: true }).desk_note, /(?:: |, )run\.sh/u)
   }
+  git(desk, ["config", "--unset", "core.fileMode"])
+  assert.equal(spawnSync("git", ["-C", desk, "config", "--type=bool", "core.fileMode"]).status, 1)
+  const checkout = readSyncStatus({ root: desk, env }).checkout
+  assert.deepEqual((await stillHeldBackAsync({ root: desk, checkout })).paths.toSorted(), ["out/run.sh", "run.sh"])
+  assert.deepEqual((await desk_status({ deskRoot: desk, env })).sync.checkout.paths.toSorted(), ["out/run.sh", "run.sh"])
   await fs.chmod(path.join(desk, "run.sh"), 0o644)
   assert.deepEqual((await desk_status({ deskRoot: desk, env })).sync.checkout.paths, ["out/run.sh"])
 })
