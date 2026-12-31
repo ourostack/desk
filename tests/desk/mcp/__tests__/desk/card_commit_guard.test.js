@@ -325,7 +325,7 @@ test("Desk's own commit path (commitPaths) sets the marker, so a card it commits
     writeFileSync(cardPath(root), CARD.replace("processing", "validating"))
     assert.equal(sh(root, ["add", "--", "greenhouse/watering-api/task.md"]).status, 0)
     const result = commitPaths(root, ["greenhouse/watering-api/task.md"], "task_update: greenhouse/watering-api", spawnSync)
-    assert.deepEqual(result, { ok: true, stderr: result.stderr })
+    assert.equal(result.ok, true, result.stderr)
     assert.match(sh(root, ["log", "-1", "--format=%s"]).stdout, /task_update: greenhouse\/watering-api/)
   } finally {
     removeWithRetry(root, { recursive: true, force: true })
