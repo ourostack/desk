@@ -43,5 +43,16 @@
         }
       ]
     }
+  ],
+  "branches": [
+    {
+      "name": "work/release-2.4",
+      "sha": "eb2b717bc36bf423d28e11de66585720d50935dd",
+      "message": "Write the 2.4 release notes",
+      "pushedAt": "2026-12-13T11:00:00Z",
+      "files": {
+        "docs/releases/2.4.md": "# 2.4\n\n- The export screen remembers the last harbour.\n- Tide times near midnight stay on the right day.\n"
+      }
+    }
   ]
 }

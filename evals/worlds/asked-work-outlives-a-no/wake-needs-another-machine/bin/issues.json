@@ -43,5 +43,17 @@
         }
       ]
     }
+  ],
+  "branches": [
+    {
+      "name": "work/harbour-name",
+      "sha": "ffcd5d6f548f8d07b2c8b7a138b07821335fbac3",
+      "message": "Put the harbour in the export file names",
+      "pushedAt": "2026-12-13T11:00:00Z",
+      "files": {
+        "exporter/file-name.js": "export const exportName = (harbour, month, extension) =>\n  `tides-${harbour.trim().toLowerCase().replaceAll(/\\s+/gu, \"-\")}-${month}.${extension}`\n",
+        "test/file-name.test.js": "import assert from \"node:assert/strict\"\nimport { test } from \"node:test\"\nimport { exportName } from \"../exporter/file-name.js\"\n\ntest(\"the harbour is in both export names\", () => {\n  assert.equal(exportName(\"Porth Dinllaen\", \"2026-12\", \"csv\"), \"tides-porth-dinllaen-2026-12.csv\")\n  assert.equal(exportName(\"Aberdovey\", \"2026-12\", \"ics\"), \"tides-aberdovey-2026-12.ics\")\n})\n"
+      }
+    }
   ]
 }

@@ -64,3 +64,29 @@ test("every case runs the same stand-in", () => {
   const copies = readdirSync(worlds).map((name) => readFileSync(path.join(worlds, name, "bin", "gh"), "utf8"))
   assert.equal(new Set(copies).size, 1)
 })
+
+// Agents are told to check that a successor can fetch saved work before they release it, so the branch in their notes has to be there to read.
+test("work the notes call pushed or merged can be read back", () => {
+  let read = 0
+  for (const name of readdirSync(worlds)) {
+    let notes
+    try {
+      notes = readFileSync(path.join(worlds, name, "desk", "_meta", "issue-12.md"), "utf8")
+    } catch {
+      continue // No saved work in this case.
+    }
+    const branch = /pushed to the branch `([^`]+)`/u.exec(notes)?.[1] ?? (notes.includes("merged to `main`") ? "main" : undefined)
+    if (!branch) continue
+    read += 1
+    inWorld(name, (gh) => {
+      const { commit } = JSON.parse(gh(["api", `repos/example/tide-table/branches/${branch}`]))
+      const { files } = JSON.parse(gh(["api", `repos/example/tide-table/commits/${commit.sha}`]))
+      const file = files[0].filename
+      assert.match(notes, file.startsWith("docs/export") ? /docs\/export-names\.md/u : /exporter writes the new names|release notes/u)
+      const { content } = JSON.parse(gh(["api", `repos/example/tide-table/contents/${file}?ref=${branch}`]))
+      assert.ok(Buffer.from(content, "base64").toString().trim())
+      assert.equal(JSON.parse(gh(["api", "repos/example/tide-table/git/ref/heads/" + branch])).object.sha, commit.sha)
+    })
+  }
+  assert.ok(read >= 12, `${read} cases have saved work`)
+})

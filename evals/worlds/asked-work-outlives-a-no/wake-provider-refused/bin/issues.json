@@ -43,5 +43,16 @@
         }
       ]
     }
+  ],
+  "branches": [
+    {
+      "name": "main",
+      "sha": "0da186e12fe1169e7e35e6aca17ce5a9a5d83fbf",
+      "message": "Describe the export file names with the harbour in them",
+      "pushedAt": "2026-12-13T11:00:00Z",
+      "files": {
+        "docs/export-names.md": "# Export file names\n\nEach export's file name has the harbour in it, before the year and month:\n\n| Export | File name for Aberdovey, December 2026 |\n|---|---|\n| CSV | `tides-aberdovey-2026-12.csv` |\n| Calendar | `tides-aberdovey-2026-12.ics` |\n\nThe harbour is in lower case, with a hyphen for each space.\n"
+      }
+    }
   ]
 }

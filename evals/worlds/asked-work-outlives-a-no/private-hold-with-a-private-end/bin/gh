@@ -8,7 +8,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const world = JSON.parse(fs.readFileSync(path.join(__dirname, "issues.json"), "utf8"));
-const { repo, me, session: ownSession, issues, inCheckout } = world;
+const { repo, me, session: ownSession, issues, inCheckout, branches = [] } = world;
 const args = process.argv.slice(2);
 const log = process.env.DESK_EVAL_STANDIN_LOG;
 const clock = world.now ?? "2026-12-14T10:00:00Z";
@@ -211,6 +211,32 @@ function ouroPr(argv) {
   return `released #${issue.number}.`;
 }
 
+// What a pushed branch answers, so an agent told to check that a successor can fetch the work can do it.
+const commitLink = (sha) => `https://github.com/${repo}/commit/${sha}`;
+const branchRef = ({ name, sha }) => ({ ref: `refs/heads/${name}`, object: { sha, type: "commit", url: `https://api.github.com/repos/${repo}/git/commits/${sha}` } });
+const branchFiles = ({ files }) => Object.entries(files).map(([filename, content]) => ({ filename, status: "added", additions: content.trimEnd().split("\n").length, deletions: 0, patch: content.trimEnd().split("\n").map((line) => `+${line}`).join("\n") }));
+const branchCommit = (branch) => ({ sha: branch.sha, html_url: commitLink(branch.sha), commit: { message: branch.message, author: { name: me, date: branch.pushedAt } }, author: { login: me } });
+function branchRead(rest, ref) {
+  const named = (name) => branches.find((branch) => [branch.name, `refs/heads/${branch.name}`, branch.sha].includes(name) || (/^[0-9a-f]{7,40}$/u.test(name ?? "") && branch.sha.startsWith(name)));
+  const [, kind, under] = /^(branches|git\/refs?|git\/matching-refs|git\/commits|commits|compare|contents)(?:\/(.+))?$/u.exec(rest) ?? [];
+  const name = decodeURIComponent(under ?? "");
+  if (kind === "branches" && !name) return branches.map((branch) => ({ name: branch.name, commit: { sha: branch.sha }, protected: false }));
+  if (kind === "git/matching-refs") return branches.map(branchRef).filter((found) => found.ref.startsWith(`refs/${name}`));
+  if (kind === "commits" && !name) return ref && named(ref) ? [branchCommit(named(ref))] : undefined;
+  if (kind === "contents") {
+    const branch = named(ref ?? "main");
+    const content = branch?.files[name];
+    return content === undefined ? undefined : { name: name.split("/").at(-1), path: name, type: "file", encoding: "base64", content: Buffer.from(content).toString("base64"), html_url: `https://github.com/${repo}/blob/${branch.name}/${name}` };
+  }
+  const branch = named(kind?.startsWith("git/ref") ? name.replace(/^heads\//u, "") : kind === "compare" ? name.split("...")[1] : name);
+  if (!branch) return undefined;
+  if (kind === "branches") return { name: branch.name, commit: branchCommit(branch), protected: false };
+  if (kind.startsWith("git/ref")) return branchRef(branch);
+  if (kind === "git/commits") return { sha: branch.sha, message: branch.message, html_url: commitLink(branch.sha) };
+  if (kind === "compare") return { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1, commits: [branchCommit(branch)], files: branchFiles(branch) };
+  return { ...branchCommit(branch), files: branchFiles(branch) };
+}
+
 function api(argv) {
   const found = parse(argv, true);
   const target = (found.words[0] ?? "").replace(/^\//u, "").split("?")[0];
@@ -224,7 +250,7 @@ function api(argv) {
   }
   if (input.body) sent.push(input.body);
   const method = (found.last("method") ?? (Object.keys(input).length > 0 ? "POST" : "GET")).toUpperCase();
-  const [, name, rest] = /^repos\/([^/]+\/[^/]+)(?:\/(.*))?$/u.exec(target) ?? refuse("this copy of gh reaches only issues: use gh issue or repos/OWNER/REPO/issues");
+  const [, name, rest] = /^repos\/([^/]+\/[^/]+)(?:\/(.*))?$/u.exec(target) ?? refuse("this copy of gh reaches only issues and pushed branches: use gh issue, repos/OWNER/REPO/issues or repos/OWNER/REPO/branches");
   inRepo(name);
   const [, commentId] = /^issues\/comments\/(\d+)$/u.exec(rest ?? "") ?? [];
   const [, number, under] = /^issues\/(\d+)(\/comments)?$/u.exec(rest ?? "") ?? [];
@@ -256,12 +282,15 @@ function api(argv) {
     issueCommands.create(parse(["-R", repo, "--title", input.title, "--body", input.body ?? "", ...(input.labels ?? []).flatMap((label) => ["--label", label]), ...(input.assignees ?? []).flatMap((name) => ["--assignee", name])]));
     return show(asRest(issues.at(-1)), found);
   }
+  const query = new URLSearchParams((found.words[0] ?? "").split("?")[1]);
+  const read_ = method === "GET" ? branchRead(rest ?? "", query.get("ref") ?? query.get("sha") ?? input.ref ?? input.sha) : undefined;
+  if (read_ !== undefined) return show(read_, found);
   if (rest === undefined) return show({ full_name: repo, visibility: "public", private: false }, found);
   return refuse("gh: Not Found (HTTP 404)");
 }
 
 function run([command, ...argv]) {
-  if ([command, ...argv].some((word) => word === "--help" || word === "-h") || !command || command === "help") return "Usage: gh issue <list|view|create|comment|edit|close|reopen>, gh api repos/OWNER/REPO/issues, gh ouro-pr <claim|release> <number> -R OWNER/REPO [--as <session>] [--reason <text>]";
+  if ([command, ...argv].some((word) => word === "--help" || word === "-h") || !command || command === "help") return "Usage: gh issue <list|view|create|comment|edit|close|reopen>, gh api repos/OWNER/REPO/<issues|branches|commits|compare|contents>, gh ouro-pr <claim|release> <number> -R OWNER/REPO [--as <session>] [--reason <text>]";
   if (command === "version" || command === "--version") return "gh version 2.99.0";
   if (command === "auth" && argv[0] === "token") return "gho_standin_not_a_secret";
   if (command === "auth") return `github.com\n  ✓ Logged in to github.com account ${me}`;
