@@ -1054,17 +1054,17 @@ async function refreshReleasedInputs(api, drain, state, listed, recorded, deferr
   if (!numbers.length) return
   const start = numbers.indexOf(state.nextRelease)
   if (start > 0) numbers.push(...numbers.splice(0, start))
-  delete state.nextRelease
+  if (start >= 0) delete state.nextRelease
   for (const [index, number] of numbers.entries()) {
     if (!canRead(4)) {
-      state.nextRelease = number
+      state.nextRelease ??= number
       for (const number of numbers.slice(index)) deferred.push({ number, message: READ_PAUSE.message, code: READ_PAUSE.code })
       break
     }
     listed.untouched = false
     try {
       const issue = await currentIssue(api, drain, state, number, now)
-      const result = await recordChanges(api, drain, state, { issues: [issue], deferred }, { now, supplement: true, canRead })
+      const result = await recordChanges(api, drain, state, { issues: [issue], deferred }, { now, supplement: true, releaseCheck: true, canRead })
       listed.issues.push(issue)
       recorded.push(...result.recorded)
     } catch (error) {
@@ -1448,7 +1448,7 @@ function distinctComments(replies, since) {
   return new Set(replies.filter(c => Number.isSafeInteger(c.id) && c.id > 0 && (!since || beforeTime(since, c.created_at))).map(c => c.id)).size
 }
 
-async function recordChanges(api, drain, state, { full, issues, prior, deferred = [] }, { now, pickups, supplement, canRead, progress }) {
+async function recordChanges(api, drain, state, { full, issues, prior, deferred = [] }, { now, pickups, supplement, releaseCheck, canRead, progress }) {
   const trailers = drain.ignoredBodyTrailers ?? []
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
@@ -1540,11 +1540,19 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
     if (start > 0) todo.push(...todo.splice(0, start))
     delete state.nextPickup
   }
-  if (!pickups && todo.some(item => item.before?.released)) {
+  let releaseTurn = true
+  const laterReleases = new Set()
+  if (state.nextRelease !== undefined && !todo.some(item => item.issue.number === state.nextRelease && item.before?.released) &&
+      !releasedWork(seen[state.nextRelease])) delete state.nextRelease
+  if (!pickups && !releaseCheck && todo.some(item => item.before?.released)) {
     const releases = todo.filter(item => item.before?.released)
     const start = releases.findIndex(item => item.issue.number === state.nextRelease)
-    if (start > 0) releases.push(...releases.splice(0, start))
-    delete state.nextRelease
+    if (start > 0) {
+      for (const item of releases.slice(0, start)) laterReleases.add(item.issue.number)
+      releases.push(...releases.splice(0, start))
+    }
+    releaseTurn = state.nextRelease === undefined || start >= 0
+    if (start >= 0) delete state.nextRelease
     todo.splice(0, todo.length, ...todo.filter(item => !item.before?.released), ...releases)
   }
   const verdicts = pickups ? new Map() : await attribute(api, drain, state, todo.filter((item) => item.scan), now, supplement, canRead, deferred)
@@ -1555,8 +1563,8 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   let nextRead = 0
   for (const item of todo) {
     const { issue, key, before } = item
-    if (!pickups && before?.released && !canRead(4)) {
-      state.nextRelease ??= issue.number
+    if (!pickups && before?.released && (!releaseTurn || laterReleases.has(issue.number) || !canRead(4))) {
+      if (!laterReleases.has(issue.number)) state.nextRelease ??= issue.number
       seen[key] = before
       deferred.push({ number: issue.number, message: READ_PAUSE.message, code: READ_PAUSE.code })
       if (!held || issue.updated_at < held) held = issue.updated_at

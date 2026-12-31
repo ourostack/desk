@@ -2772,7 +2772,7 @@ for (const claimAs of [undefined, owner.claimAs]) {
     assert.match(wake.message, /offers, not assignments.*Check current claims, waits and stops/u)
   })
 
-  for (const listing of ["304", "delta", "full"]) test(`slow release checks make durable progress without starving news (${claimAs ?? "unnamed"}, ${listing})`, async () => {
+  for (const listing of ["304", "delta", "partial delta", "full", "closed cursor delta", "closed cursor full"]) test(`slow release checks make durable progress without starving news (${claimAs ?? "unnamed"}, ${listing})`, async () => {
     const numbers = Array.from({ length: 100 }, (_, index) => index + 1)
     const w = await releasedWorld(claimAs, numbers)
     let elapsed = 0
@@ -2784,10 +2784,13 @@ for (const claimAs of [undefined, owner.claimAs]) {
     w.events = async () => { elapsed += 500; return [] }
     const arrival = { ...issue(1000, T(3)), state: "open", labels: [], assignees: [], comments: 0 }
     w.issues.push(arrival)
-    w.api.changedIssues = async () => ({ issues: listing === "304" ? [arrival] : w.issues })
+    w.api.openIssues = async () => w.issues.filter(row => row.state !== "closed")
+    if (listing === "partial delta") for (const row of w.issues.slice(0, 80)) row.updated_at = T(6)
+    w.api.changedIssues = async () => ({ issues: listing === "304" ? [arrival] : listing === "partial delta" ? [...w.issues.slice(0, 80), arrival] : w.issues })
     const offered = new Set()
-    for (let turn = 1; turn <= 8 && offered.size < 100; turn++) {
-      if (listing === "full") {
+    let closed
+    for (let turn = 1; turn <= 8 && offered.size < (closed ? 99 : 100); turn++) {
+      if (listing.endsWith("full")) {
         const state = w.state()
         delete state.syncedAt
         writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: state }))
@@ -2798,14 +2801,24 @@ for (const claimAs of [undefined, owner.claimAs]) {
       assert.ok(elapsed < 40_000, `the poll checkpoints inside its turn (${elapsed} ms)`)
       const events = result.wakes.flatMap(wake => wake.events)
       if (turn === 1) assert.ok(events.some(event => event.number === 1000), "release reads cannot starve unrelated news")
+      if (closed) {
+        assert.ok(events.every(event => event.number !== closed), "the closed cursor target is never offered")
+        if (turn === 2) assert.ok(events.some(event => event.number === 1001))
+      }
       for (const event of events.filter(event => event.released)) {
         assert.ok(checked.has(event.number), "every offer was verified this turn")
         offered.add(event.number)
       }
       for (const wake of result.wakes) ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, now: NOW + turn * 60_000 })
+      if (turn === 1 && listing.startsWith("closed cursor")) {
+        closed = w.state().nextRelease
+        assert.ok(closed, "the slow turn naturally checkpoints a release")
+        Object.assign(w.issues.find(row => row.number === closed), { state: "closed", updated_at: T(7) })
+        w.issues.push({ ...issue(1001, T(7)), state: "open", labels: [], assignees: [], comments: 0 })
+      }
       if (listing === "304") w.api.changedIssues = async () => ({ notModified: true })
     }
-    assert.equal(offered.size, 100, "rotation eventually offers every release")
+    assert.equal(offered.size, closed ? 99 : 100, "rotation eventually offers every remaining release")
   })
 }
 
