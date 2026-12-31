@@ -72,7 +72,7 @@ import { defaultBranchForPublication, deliveryIsPublication, finishesSavesLater,
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
-import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, showHookRefusal, undeliveredCommits, upstreamOf } from "./deliver.js"
+import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, confirmedMergedReceipts, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, showHookRefusal, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { blockedPathsOf, blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { alsoHeldBackWords, heldBackFiles, oldCopyWords, recentOldCopies } from "./checkout-words.js"
@@ -1130,15 +1130,10 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const quarantine = statusBefore?.quarantine ?? null
     if (pending.commits.length === 0) {
       // Both proofs must use the same branch pair as the pending read, even during a checkout switch.
-      const confirmedMerged = new Set(
-        (Array.isArray(statusBefore?.pending_isolations) ? statusBefore.pending_isolations : [])
-          .filter((item) =>
-            item !== null && typeof item === "object" &&
-            run(spawnGit, root, ["merge-base", "--is-ancestor", item.candidate, pending.upstream ?? "@{u}"]).status === 0 &&
-            run(spawnGit, root, ["merge-base", "--is-ancestor", item.base_head, pending.head]).status === 0,
-          )
-          .map((item) => item.candidate),
-      )
+      const confirmedMerged = new Set(confirmedMergedReceipts({
+        topGit: runner(spawnGit, root), root, env, head: pending.head, target: pending.upstream ?? "@{u}",
+        pending: statusBefore?.pending_isolations ?? [],
+      }))
       // Every local commit is already on the remote; if an earlier round could not advance the default branch
       // (a concurrent commit arrived, a file was briefly in the way, or settlement merged a PR), catch up now.
       const checkout = catchUpBehind({ root, env, spawnGit, delivered, acceptsUpstream, patient: true })
@@ -1259,19 +1254,28 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const breachReceipt = recordedPublication?.slo_exceeded === true ? recordedPublication : settledPublication
     settledPublication = null
     // Retire ONLY explicitly confirmed candidates inside the same atomic status write that persists `delivered`, `quarantine`, and partial attribution (Rules 3 & 7).
-    const deliveryPatch = (current) => ({
-      delivered: followed ? [] : deliveredWith(current, deliveredNow),
-      // An early push failure says nothing about whether the checkout caught up.
-      checkout: outcome.checkout ?? (stuck(current.checkout) ? current.checkout : null),
-      publication: recordedPublication ?? (!followed && current.publication?.source_head && isCrewWorkspace(root) ? current.publication : null),
-      ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
-      ...sloBreachPatch(current, breachReceipt),
-      ...(outcome.hook_refusal ? { hook_refusal: outcome.hook_refusal } : {}),
-      ...quarantinePatch,
-      ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
-        ? { pending_isolations: current.pending_isolations.filter((item) => !retireSet.has(item?.candidate)) }
-        : {}),
-    })
+    let preserveCheckpoint = false
+    const deliveryPatch = (current) => {
+      preserveCheckpoint = hasExplicitQuarantine && !followed && current.quarantine != null &&
+        !isDeepStrictEqual(current.quarantine, quarantine)
+      const accounted = followed || (!preserveCheckpoint && ["partial", "delivered"].includes(outcome.state) &&
+        readUpstreamRefs(root)?.head === headBeforeDeliver)
+      return {
+        delivered: followed ? [] : deliveredWith(current, deliveredNow),
+        // An early push failure says nothing about whether the checkout caught up.
+        checkout: outcome.checkout ?? (stuck(current.checkout) ? current.checkout : null),
+        publication: recordedPublication ?? (!followed && current.publication?.source_head && isCrewWorkspace(root) ? current.publication : null),
+        ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
+        ...sloBreachPatch(current, breachReceipt),
+        ...(outcome.hook_refusal ? { hook_refusal: outcome.hook_refusal } : {}),
+        // An older send can complete after the newer worker recorded what is still withheld.
+        ...(preserveCheckpoint ? {} : quarantinePatch),
+        ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
+          ? { pending_isolations: current.pending_isolations.filter((item) =>
+            !retireSet.has(item?.candidate) || (!accounted && item?.released_paths?.length > 0)) }
+          : {}),
+      }
+    }
     const unreadable = outcome.reason === "pending_unreadable"
     let observedDelivery
     if (!unreadable) {
@@ -1285,7 +1289,10 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
         if (after.blocked) return { result: "blocked", reason: after.reason, unpushed: after.unpushed, preserved: true }
         continue
       }
-      if (outcome.crew && after && (outcome.state !== "delivered" || outcome.skipped.length)) observedDelivery = JSON.parse(JSON.stringify(after))
+      if (preserveCheckpoint) continue
+      if ((outcome.crew || hasExplicitQuarantine) && after && (outcome.state !== "delivered" || outcome.skipped.length)) {
+        observedDelivery = JSON.parse(JSON.stringify(after))
+      }
     }
     if (outcome.state === "partial") {
       // If another commit arrived locally while we were publishing, run one more round to deliver it too before stopping.

@@ -118,7 +118,7 @@ for (const line of lines) {
   }
   for (const entry of treeEntries) {
     if (entry.file.endsWith(".html")) {
-      errors.push({ path: entry.file, reason: "disallowed HTML artifact in context repository" })
+      if (!config.allowHtml) errors.push({ path: entry.file, reason: "disallowed HTML artifact in context repository" })
       continue
     }
     if (config.sequentialReveal && hasHtml) continue
@@ -131,6 +131,10 @@ for (const line of lines) {
     }
   }
   if (errors.length > 0) {
+    if (config.genericRefusal) {
+      process.stderr.write("pre-push hook rejected the proposed changes\\n")
+      process.exit(1)
+    }
     if (config.truncatedPath) {
       const e = errors[0]
       process.stderr.write("publication-guard: admission: " + remoteRef + ": context admission refused ::error::" + e.path.slice(0, -1) + "\\n")
@@ -164,7 +168,7 @@ export function readGuardLog(logFile) {
   return readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
 }
 
-export async function mkCrewFixture({ prPolicy = true, pinned = false, guardFormat = "multiline" } = {}) {
+export async function mkCrewFixture({ prPolicy = true, pinned = false, guardFormat = "multiline", crew = false } = {}) {
   const origin = await mkTempRoot("desk-iso-origin-")
   bare(origin, ["init", "--bare", "-q", "--initial-branch=main"])
   const seed = await mkTempRoot("desk-iso-seed-")
@@ -178,6 +182,7 @@ export async function mkCrewFixture({ prPolicy = true, pinned = false, guardForm
   if (prPolicy) {
     seedFiles[".desk/publication.json"] = JSON.stringify({ schema_version: 1, mode: "pull-request", required_checks: ["workspace-policy"] })
   }
+  if (crew) seedFiles["_meta/crew.json"] = "{}\n"
   if (pinned) {
     seedFiles["_meta/pinned-allowlist.txt"] = "pinned-v1\n"
   }
@@ -201,7 +206,7 @@ export async function mkCrewFixture({ prPolicy = true, pinned = false, guardForm
   }
 }
 
-export function prPublicationServer(shared) {
+export function prPublicationServer(shared, { squash = false } = {}) {
   let prNumber = 0
   const prs = new Map()
   const pushes = []
@@ -238,6 +243,16 @@ export function prPublicationServer(shared) {
     if (args[0] === "pr" && args[1] === "view") {
       const target = args[2]
       const pr = [...prs.values()].find((p) => String(p.number) === target || p.url === target)
+      if (squash && pr?.state === "OPEN") {
+        const merge = bare(shared.origin, [
+          "-c", "user.name=Relay", "-c", "user.email=relay@example.com",
+          "commit-tree", `${pr.headRefOid}^{tree}`, "-p", mainOid(), "-m", `Squash pull request ${pr.number}`,
+        ]).trim()
+        bare(shared.origin, ["update-ref", "refs/heads/main", merge])
+        pr.state = "MERGED"
+        pr.mergeCommit = { oid: merge }
+        merges.push(merge)
+      }
       return { status: 0, stdout: JSON.stringify({ ...pr, baseRefOid: mainOid() }), stderr: "" }
     }
     if (args[0] === "pr" && args[1] === "close") return { status: 0, stdout: "", stderr: "" }
