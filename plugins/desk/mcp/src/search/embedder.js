@@ -2,9 +2,10 @@
 // in plain JavaScript: a text's vector is the average of its word pieces' vectors, so no neural network, native code or
 // service is needed. The model's two files are downloaded once, at a pinned revision, into the desk's state folder.
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs"
-import { copyFile, mkdir, open, readdir, rm, stat } from "node:fs/promises"
+import { closeSync, constants, createReadStream, createWriteStream, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs"
+import { mkdir, open, readdir, rm, stat, utimes } from "node:fs/promises"
 import * as path from "node:path"
+import { pipeline } from "node:stream/promises"
 import { renameWithRetryAsync, retryBusy } from "../util/rename-retry.js"
 
 const REVISION = "bf8b056651a2c21b8d2565580b8569da283cab23"
@@ -15,6 +16,8 @@ export const MODEL = Object.freeze({
     "tokenizer.json": "e67e803f624fb4d67dea1c730d06e1067e1b14d830e2c2202569e3ef0f70bb50",
     "model.safetensors": "f65d0f325faadc1e121c319e2faa41170d3fa07d8c89abd48ca5358d9a223de2",
   }),
+  // In bytes, which tells a download that was cut short from one that is wrong.
+  sizes: Object.freeze({ "tokenizer.json": 683_666, "model.safetensors": 30_236_760 }),
 })
 
 // How many word pieces' vectors stay in memory (1 KB each). Common words repeat, so embedding a whole desk rarely rereads one.
@@ -59,45 +62,59 @@ async function checked(file, expected, signal) {
 }
 
 async function removeAbandoned(dir, name) {
-  for (const part of await partsOf(dir, name, ".partial")) {
+  for (const part of await partsOf(dir, name)) {
     try {
-      if (Date.now() - part.mtimeMs > ABANDONED_MS) await rm(part.file)
+      if (!part.paused && Date.now() - part.mtimeMs > ABANDONED_MS) await rm(part.file)
     } catch { /* another session removed it first */ }
   }
 }
 
 async function removePaused(dir, name) {
-  for (const part of await partsOf(dir, name, ".paused")) await rm(part.file, { force: true }).catch(() => {})
+  await removeParts((await partsOf(dir, name)).filter((part) => part.paused))
 }
 
-// The kept parts of one model file, the longest first.
-async function partsOf(dir, name, ending) {
+async function removeParts(parts) {
+  for (const part of parts) await rm(part.file, { force: true }).catch(() => {})
+}
+
+// The parts of one model file, the longest first. One that another session renames meanwhile counts as empty.
+async function partsOf(dir, name) {
   const parts = []
   for (const entry of await readdir(dir)) {
-    if (!entry.startsWith(`${name}.`) || !entry.endsWith(ending)) continue
+    const paused = entry.endsWith(".paused")
+    if (!entry.startsWith(`${name}.`) || (!paused && !entry.endsWith(".partial"))) continue
     const file = path.join(dir, entry)
-    try {
-      const { size, mtimeMs } = await stat(file)
-      parts.push({ file, size, mtimeMs })
-    } catch { /* another session took it first */ }
+    const { size, mtimeMs } = await stat(file).catch(() => ({ size: 0, mtimeMs: Date.now() }))
+    parts.push({ file, paused, size, mtimeMs })
   }
-  return parts.sort((a, b) => b.size - a.size)
+  return parts.sort((a, b) => b.size - a.size || Number(b.paused) - Number(a.paused))
 }
 
 // Fills `partial` with the longest part an earlier server left. A paused part is taken over. One that may still be written to is
 // copied instead: whatever it holds is the start of the file, and its own server can go on with it.
+// Another session can rename or take a part at any moment, so after each miss the parts are listed again.
 async function takeUp(dir, name, partial) {
-  const [paused, others] = [await partsOf(dir, name, ".paused"), await partsOf(dir, name, ".partial")]
-  for (const part of paused) {
-    if (others[0]?.size > part.size) break
+  const tried = new Set()
+  for (;;) {
+    const parts = await partsOf(dir, name)
+    const part = parts.find(({ file }) => !tried.has(file))
+    if (!part) return
+    tried.add(part.file)
+    if (part.size === 0) continue
     try {
-      await renameWithRetryAsync(part.file, partial)
-      // What is left is shorter, so nobody needs it.
-      await removePaused(dir, name)
+      if (part.paused) {
+        // It may have been paused for days, and under its new name an old part counts as abandoned.
+        const now = new Date()
+        await utimes(part.file, now, now)
+        await renameWithRetryAsync(part.file, partial)
+        // Only those seen to be no longer than this one. A longer one may have been paused since.
+        await removeParts(parts.filter((other) => other.paused && other !== part && other.size <= part.size))
+      } else await pipeline(createReadStream(part.file), createWriteStream(partial))
       return
-    } catch { /* another session took it first */ }
+    } catch {
+      await rm(partial, { force: true })
+    }
   }
-  if (others[0]?.size > 0) await copyFile(others[0].file, partial).catch(() => rm(partial, { force: true }))
 }
 
 // Asks for the rest of a file from `from`. `from` in the answer is where its body starts: 0 when the server sends the whole file.
@@ -191,13 +208,16 @@ async function modelFile(dir, name, { model, fetchImpl, signal, rename }) {
     }
     signal?.throwIfAborted()
     if (hash.digest("hex") !== model.files[name]) {
-      keep = false
-      throw mismatch(name)
+      // A connection can close early without an error when the server never said how much was coming.
+      keep = position < model.sizes?.[name]
+      throw keep ? cutShort(name) : mismatch(name)
     }
   }
 }
 
 const mismatch = (name) => Object.assign(new Error(`Run it again to download a fresh copy: downloaded ${name} does not match its pinned hash`), { code: "embedder_run_it_again_to_download" })
+
+const cutShort = (name) => Object.assign(new Error(`Run it again to go on with the download: the connection closed before all of ${name} had arrived`), { code: "embedder_run_it_again_to_go_on" })
 
 // Leaves an unfinished part for the next server, or nothing when it is empty.
 async function pause(partial) {

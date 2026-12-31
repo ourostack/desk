@@ -1623,6 +1623,37 @@ test("under the idle proxy a full desk_status asked for during a start keeps the
   assert.equal(kept.at(-1), false)
 })
 
+test("under the idle proxy a full desk_status asked for during a start that fails keeps nothing once it has failed (#4475)", async (t) => {
+  const failing = Promise.withResolvers()
+  const { session, kept } = await heldSession(t, () => failing.promise)
+  await session.callTool({ name: "desk_status", input: { detail: true } })
+  assert.deepEqual(kept, [true, true])
+  failing.reject(new Error("the runtime is broken"))
+  await waitUntil(() => session.context.startupDone && session.context.phase === null)
+  assert.equal(kept.at(-1), false)
+})
+
+test("under the idle proxy a full desk_status given while the branch is checked again keeps nothing (#4475)", async (t) => {
+  const kept = []
+  const git = scriptedGit({ branch: "main", onRemote: true })
+  let checking = null
+  const { session } = await makeSession(t, {
+    inputs: { stateBranch: "main" }, watch: quietWatch,
+    git: async (options) => { await checking?.promise; return git(options) },
+    replaceStalled: { afterMs: 120_000, ask() {}, keep: (waiting) => { kept.push(waiting) } },
+  })
+  await session.start()
+  await waitUntil(() => session.admission.snapshot().state === "ready" && session.context.phase === null)
+  checking = Promise.withResolvers()
+  void session.admission.refresh({ force: true })
+  await waitUntil(() => session.context.phase?.name === "inspecting_state_branch")
+  const reply = payload(await session.callTool({ name: "desk_status", input: { detail: true } }))
+  assert.deepEqual([reply.state, reply.detail_pending, reply.tool], ["admitting", undefined, "desk_status"])
+  checking.resolve()
+  await waitUntil(() => session.context.phase === null)
+  assert.notEqual(kept.at(-1), true)
+})
+
 test("under the idle proxy a call refused while a failed start is tried again keeps the server, unless that try is stuck (#4199)", async (t) => {
   const again = Promise.withResolvers()
   let attempts = 0
@@ -2874,13 +2905,18 @@ async function slowStatusSession(t, work) {
       await flush()
     }
   }
+  // The clock moves in one step, as it does when the computer wakes.
+  const jump = async (ms) => {
+    ahead += ms - 1000
+    await advance(1000)
+  }
   const ask = async () => {
     const started = realNow()
     const reply = payload(await session.callTool({ name: "desk_status", input: { detail: true } }))
     assert.ok(realNow() - started < 2000, `desk_status took ${realNow() - started} ms`)
     return reply
   }
-  return { runs, advance, ask }
+  return { runs, advance, jump, ask }
 }
 
 for (const [work, every] of [[20, 12], [20, 1], [20, 19], [20, 300], [170, 12], [170, 61]]) {
@@ -2919,6 +2955,29 @@ test("desk_status still replaces stuck work after slow work, and goes back to it
   await advance(11_000)
   await ask()
   assert.equal(runs.length, again + 1)
+})
+
+test("desk_status replaces stuck work within 10 minutes, even after the computer slept during the work before it (#4475)", async (t) => {
+  let work = 8 * 3_600_000
+  const { runs, jump, ask } = await slowStatusSession(t, () => work)
+  await ask()
+  await jump(work)
+  work = Infinity
+  await ask()
+  const stuck = runs.length
+  await jump(10 * 60_000)
+  await ask()
+  assert.equal(runs.length, stuck + 1)
+})
+
+test("desk_status gives its detail within 10 minutes once work that was stuck for a long time can finish again (#4475)", async (t) => {
+  let work = Infinity
+  const { jump, ask } = await slowStatusSession(t, () => work)
+  for (let minutes = 0; minutes < 90; minutes += 5) { await ask(); await jump(5 * 60_000) }
+  work = 0
+  let reply = await ask()
+  for (let minutes = 0; reply.detail_pending && minutes < 11; minutes += 1) { await jump(60_000); reply = await ask() }
+  assert.match(reply.local_db?.state ?? "nothing", /^run /u)
 })
 
 test("a replacement status waits for its aborted owned reader to close, and shutdown waits too", async (t) => {

@@ -72,6 +72,8 @@ const WAITING_SAVES_BUDGET_MS = 60
 const HOSTED_STATUS_BUDGET_MS = 10000
 // How long one runtime status computation may run before desk_status stops waiting on it and starts another, in case it is stuck (a filesystem read that never returns, say). Slow work looks the same, so each one replaced doubles the time the next one gets: work that can finish does, however often desk_status is called (#4475).
 const STATUS_RUN_LIMIT_MS = 10000
+// The longest that limit grows to, however long earlier work took or the computer slept, so stuck work is still replaced.
+const STATUS_RUN_LIMIT_MAX_MS = 10 * 60_000
 // How many background attempts that start between a gated call's own admission check and its dispatch it joins before refusing.
 const GATE_REJOINS = 3
 const GATE_RETRY = Symbol("gate retry")
@@ -452,6 +454,11 @@ export function createDeskSession(deps) {
     deps.replaceStalled.keep(false)
   }
 
+  // Whether the runtime can work out the full desk_status detail. A start that failed leaves nothing that could.
+  function canGiveDetail() {
+    return Boolean(context.runtimeServer && context.root) && !context.resolutionFailed && launcher?.mode !== "refuse"
+  }
+
   // A step past this server's own limit counts as stuck, so a call that finds one doesn't ask to keep the server. In the first start, a refusal or desk_status asks for a new one instead.
   function stepOverdue() {
     return context.phase !== null && Date.now() - Date.parse(context.phase.since) >= deps.replaceStalled.afterMs
@@ -479,6 +486,7 @@ export function createDeskSession(deps) {
       context.phase = null
       onlyChecking = false
       askedAboutStart = false
+      if (!canGiveDetail()) detailOwed = false
       releaseHold()
     }
     // A new root can finish in the same state as the previous root, without a
@@ -1311,14 +1319,14 @@ export function createDeskSession(deps) {
     let logCheck
     if (checkingMember && context.root && !context.resolutionFailed) {
       payload = { ...payload, detail_pending: true, root: { path: context.root.root, source: context.root.source } }
-    } else if (context.runtimeServer && context.root && !context.resolutionFailed && launcher?.mode !== "refuse") {
+    } else if (canGiveDetail()) {
       // The slow search/index detail may never arrive within budget. Start a fresh, independent log check for this reply.
       logCheck = checkLogs({ root: context.root.root, env, person: context.person ?? null, siblingLogs, signal }, Math.max(0, deadline - Date.now()))
       // A computation that is still running and not yet stuck is joined; otherwise this call starts a new one. Either way the call waits only for what is left of its own budget.
       let run, joined, outcome
       do {
         const overdue = statusRun !== null && Date.now() - statusRun.started >= statusLimit
-        if (overdue) statusLimit *= 2
+        if (overdue) statusLimit = Math.min(STATUS_RUN_LIMIT_MAX_MS, 2 * statusLimit)
         run = statusRun !== null && !overdue ? statusRun : startStatusRun(input, signal)
         joined = run.seq <= arrived
         outcome = await raceWithTimer(run.promise, Math.max(0, deadline - Date.now()))
@@ -1384,7 +1392,7 @@ export function createDeskSession(deps) {
       ...(payload.detail_pending === true ? { pending: PENDING_STATUS_FIELDS.filter((field) => payload[field] === undefined) } : {}),
     }
     if (input?.detail === true && deps.replaceStalled) {
-      detailOwed = !disposed && !stepOverdue() && (payload.detail_pending === true || snapshot.state === "admitting")
+      detailOwed = !disposed && !stepOverdue() && (payload.detail_pending === true || (snapshot.state === "admitting" && detailFrom === null && payload.status_error === undefined))
       if (detailOwed) hold()
     }
     // Compact unless asked: the full payload is tens of KB, and an agent only wants "ready or not, and what do I do".
@@ -1443,12 +1451,19 @@ export function createDeskSession(deps) {
         // A runtime status that failed is an error, not a detail: served as a detail it reads as a ready answer with no root.
         if (value.isError) throw new Error(payload.message ?? value.content[0].text)
         // Room for the next one to be as slow, and the first limit again once they are quick.
-        if (statusRun === run) statusLimit = Math.max(statusRunLimitMs, 2 * (Date.now() - run.started))
+        if (statusRun === run) statusLimit = Math.min(STATUS_RUN_LIMIT_MAX_MS, Math.max(statusRunLimitMs, 2 * (Date.now() - run.started)))
         if (!disposed && run.generation === contextGeneration &&
             (lastStatusDetail === null || lastStatusDetail.seq < run.seq)) lastStatusDetail = { payload, at: run.at, seq: run.seq }
         return { payload }
       })
-      .catch((error) => ({ error }))
+      .catch((error) => {
+        // Nothing is left to lose. An abandoned run doesn't count: the one that replaced it still owes the detail.
+        if (statusRun === run) {
+          detailOwed = false
+          releaseHold()
+        }
+        return { error }
+      })
       .finally(() => {
         retainStatusReader(run)
         if (statusRun === run) statusRun = null

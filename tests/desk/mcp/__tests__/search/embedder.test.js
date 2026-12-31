@@ -4,6 +4,8 @@ import { createHash } from "node:crypto"
 import { createServer } from "node:http"
 import { once } from "node:events"
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from "node:fs"
+import fsPromises from "node:fs/promises"
+import { syncBuiltinESMExports } from "node:module"
 import * as path from "node:path"
 import { loadEmbedder, MODEL, tokenize } from "../../../../../plugins/desk/mcp/src/search/embedder.js"
 import { mkTempRoot } from "../_temp_roots.js"
@@ -289,7 +291,7 @@ test("loadEmbedder passes its AbortSignal to fetch and stops before writing when
 const modelDirOf = (stateDir) => path.join(stateDir, "embedding-model", "fixture-model-1")
 const WEIGHTS = "model.safetensors"
 
-// A local server for the made-up model. It answers `Range` as the real one does unless `ranges` is false, and sends at most `budget` bytes of the vectors per connection, then goes quiet (or, with `drop`, hangs up).
+// A local server for the made-up model. It answers `Range` as the real one does unless `ranges` is false, and sends at most `budget` bytes of the vectors per connection, then goes quiet (or, with `drop`, hangs up). With `drop: "clean"` it hangs up without ever having said how much was coming.
 async function slowServer(t, { budget = Infinity, ranges = true, drop = false } = {}) {
   const fixture = fixtureModel()
   const asked = []
@@ -301,17 +303,20 @@ async function slowServer(t, { budget = Infinity, ranges = true, drop = false } 
     const from = ranges ? Number(/^bytes=(\d+)-$/u.exec(request.headers.range ?? "")?.[1] ?? 0) : 0
     if (name === WEIGHTS) asked.push(request.headers.range ?? "all")
     if (from > 0 && from >= bytes.length) return response.writeHead(416, { "content-range": `bytes */${bytes.length}` }).end()
-    response.writeHead(from > 0 ? 206 : 200, { "content-length": bytes.length - from, ...(from > 0 ? { "content-range": `bytes ${from}-${bytes.length - 1}/${bytes.length}` } : {}) })
+    if (drop === "clean") response.useChunkedEncodingByDefault = false
+    response.writeHead(from > 0 ? 206 : 200, { ...(drop === "clean" ? { connection: "close" } : { "content-length": bytes.length - from }), ...(from > 0 ? { "content-range": `bytes ${from}-${bytes.length - 1}/${bytes.length}` } : {}) })
     if (name !== WEIGHTS || bytes.length - from <= limits.budget) return response.end(bytes.subarray(from))
     response.write(bytes.subarray(from, from + limits.budget), () => {
-      if (drop) response.destroy()
+      if (drop === "clean") response.end()
+      else if (drop) response.destroy()
       waiting.splice(0).forEach((resolve) => resolve(from + limits.budget))
     })
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
   t.after(() => { server.closeAllConnections(); server.close() })
-  const model = { ...fixture.model, url: `http://127.0.0.1:${server.address().port}` }
+  const sizes = Object.fromEntries(Object.entries(fixture.files).map(([name, bytes]) => [name, bytes.length]))
+  const model = { ...fixture.model, sizes, url: `http://127.0.0.1:${server.address().port}` }
   return { model, files: fixture.files, asked, limits, sent: () => new Promise((resolve) => waiting.push(resolve)) }
 }
 
@@ -325,7 +330,7 @@ async function untilIdleStop(stateDir, server) {
   loading.catch(() => {})
   const reached = await sent
   const dir = modelDirOf(stateDir)
-  for (const end = Date.now() + 10_000; Date.now() < end && !partsOf(dir).some((name) => statSync(path.join(dir, name)).size >= reached);) await new Promise((resolve) => setTimeout(resolve, 2))
+  for (const end = Date.now() + 10_000; Date.now() < end && !partsOf(dir).some((name) => name.endsWith(".partial") && statSync(path.join(dir, name)).size >= reached);) await new Promise((resolve) => setTimeout(resolve, 2))
   stop.abort(new Error("idle stop"))
   await assert.rejects(loading, /idle stop/u)
 }
@@ -395,4 +400,59 @@ test("a server that ignores the request for the rest sends the whole file, which
   await loadEmbedder({ stateDir, model: server.model })
   assert.deepEqual(readFileSync(path.join(dir, WEIGHTS)), server.files[WEIGHTS])
   assert.deepEqual(readdirSync(dir).sort(), [WEIGHTS, "tokenizer.json"])
+})
+
+test("a download goes on from its part however long ago that was left (#4477)", async (t) => {
+  for (const ending of ["paused", "partial"]) {
+    const stateDir = await mkTempRoot("desk-embedder-old-")
+    const server = await slowServer(t)
+    const dir = modelDirOf(stateDir)
+    mkdirSync(dir, { recursive: true })
+    const left = path.join(dir, `${WEIGHTS}.other.${ending}`)
+    writeFileSync(left, server.files[WEIGHTS].subarray(0, 100))
+    const daysAgo = Date.now() / 1000 - 3 * 86_400
+    utimesSync(left, daysAgo, daysAgo)
+    await loadEmbedder({ stateDir, model: server.model })
+    assert.deepEqual(server.asked, ["bytes=100-"], ending)
+    assert.deepEqual(readdirSync(dir).sort(), [WEIGHTS, "tokenizer.json"], ending)
+  }
+})
+
+test("a connection that closes early without an error loses nothing it sent (#4477)", async (t) => {
+  const stateDir = await mkTempRoot("desk-embedder-clean-")
+  const server = await slowServer(t, { drop: "clean" })
+  server.limits.budget = Math.ceil(server.files[WEIGHTS].length / 3)
+  for (let i = 0; i < 2; i += 1) await assert.rejects(loadEmbedder({ stateDir, model: server.model }), { code: "embedder_run_it_again_to_go_on" })
+  await loadEmbedder({ stateDir, model: server.model })
+  assert.deepEqual(server.asked, ["all", ...[1, 2].map((n) => `bytes=${n * server.limits.budget}-`)])
+})
+
+test("a part another server pauses while this one is choosing is neither missed nor removed (#4477)", async (t) => {
+  for (const [shorter, asked] of [[false, ["bytes=150-"]], [true, ["bytes=50-", "bytes=150-"]]]) {
+    const stateDir = await mkTempRoot("desk-embedder-race-")
+    const server = await slowServer(t)
+    const dir = modelDirOf(stateDir)
+    mkdirSync(dir, { recursive: true })
+    const longer = path.join(dir, `${WEIGHTS}.longer.partial`)
+    writeFileSync(longer, server.files[WEIGHTS].subarray(0, 150))
+    if (shorter) writeFileSync(path.join(dir, `${WEIGHTS}.shorter.paused`), server.files[WEIGHTS].subarray(0, 50))
+    const { stat } = fsPromises
+    const looking = t.mock.method(fsPromises, "stat", (file, ...rest) => {
+      if (file === longer && existsSync(longer)) renameSync(longer, longer.replace(/partial$/u, "paused"))
+      return stat(file, ...rest)
+    })
+    syncBuiltinESMExports()
+    try {
+      if (shorter) {
+        server.limits.budget = 10
+        await untilIdleStop(stateDir, server)
+        server.limits.budget = Infinity
+      }
+      await loadEmbedder({ stateDir, model: server.model })
+    } finally {
+      looking.mock.restore()
+      syncBuiltinESMExports()
+    }
+    assert.deepEqual(server.asked, asked)
+  }
 })
