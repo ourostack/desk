@@ -5,7 +5,7 @@
 //
 // README.md, "The sign-up check", says what it needs and what each line means. It works on what wrangler.jsonc names, unless SERVICE, TENANT and CLIENT name others.
 import { execFile } from "node:child_process";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -16,15 +16,16 @@ const MINUTE = 60_000;
 const vars = Object.fromEntries([...readFileSync(new URL("wrangler.jsonc", import.meta.url), "utf8").matchAll(/"(ENTRA_TENANT|ENTRA_CLIENT|PUBLIC_URL)": "([^"]+)"/g)].map(([, name, value]) => [name, value]));
 const { TENANT = vars.ENTRA_TENANT, CLIENT = vars.ENTRA_CLIENT, SERVICE = vars.PUBLIC_URL, GRAPH = "https://graph.microsoft.com", CHROME, FOLDER = join(homedir(), ".ouro/sign-up-check") } = process.env;
 // How long a code may take to arrive, and a whole look. Shorter only in the tests.
-const MAIL = Number(process.env.MAIL_WAIT ?? 3 * MINUTE);
-const LOOK = Number(process.env.LOOK_WAIT ?? 12 * MINUTE);
+// A code once took 17 minutes, and each works for 30.
+const MAIL_WAIT = Number(process.env.MAIL_WAIT ?? 20 * MINUTE);
+const LOOK = Number(process.env.LOOK_WAIT ?? 30 * MINUTE);
 const STATE = join(FOLDER, "state.json");
 const LOCK = join(FOLDER, "lock");
 const README = 'See "The sign-up check" in hosted/open/README.md.';
 const run = promisify(execFile);
 
-// `failed` is a newcomer's trouble. Anything else that goes wrong is this computer's, so it's UNREAD.
-const failed = (code, sentence) => Object.assign(new Error(sentence), { code, failed: true });
+// `failed` is a newcomer's trouble, and `sure` one that a second try can't change. Anything else that goes wrong is this computer's, so it's UNREAD.
+const failed = (code, sentence, sure = false) => Object.assign(new Error(sentence), { code, failed: true, sure });
 const unread = (code, sentence) => Object.assign(new Error(sentence), { code });
 
 mkdirSync(FOLDER, { recursive: true, mode: 0o700 });
@@ -40,21 +41,23 @@ function keep() {
   renameSync(`${STATE}.new`, STATE);
 }
 
+// `address` is the check's own, `letters` a command that prints the mailbox's letters since the time it's given, and `az` how to run az when it's on another computer.
 function settings() {
   try {
-    const { key, mailbox } = JSON.parse(readFileSync(join(FOLDER, "settings.json"), "utf8"));
-    if (key && /^[^@+\s]+@[^@\s]+$/.test(mailbox)) return { key, mailbox };
+    const { address, letters, az = "az" } = JSON.parse(readFileSync(join(FOLDER, "settings.json"), "utf8"));
+    if (letters && /^[^@\s]+@[^@\s]+$/.test(address)) return { address, letters, az };
   } catch {}
-  throw unread("no-settings", `${join(FOLDER, "settings.json")} needs "key" (the Worker's CHECK_KEY) and "mailbox" (an address that takes +anything).`);
+  throw unread("no-settings", `${join(FOLDER, "settings.json")} needs "address" and "letters". ${README}`);
 }
+const shell = async (command, ...args) => (await run("/bin/sh", ["-c", `${command} "$@"`, "sh", ...args], { timeout: MINUTE, maxBuffer: 1 << 25 })).stdout;
 
 /** Whether Microsoft asks Desk about each newcomer to this app: "on", "off", or "half" when only part of that is set up. */
-async function question() {
+async function question({ az }) {
   let token;
   try {
-    token = (await run("az", ["account", "get-access-token", "--tenant", TENANT, "--resource-type", "ms-graph", "--query", "accessToken", "-o", "tsv"], { timeout: MINUTE })).stdout.trim();
+    token = (await shell(az, "account", "get-access-token", "--tenant", TENANT, "--resource-type", "ms-graph", "--query", "accessToken", "-o", "tsv")).trim();
   } catch {
-    throw unread("settings-not-read", `az isn't signed in to the tenant here. Run: az login --tenant ${TENANT} --allow-no-subscriptions`);
+    throw unread("settings-not-read", `${az} gave no access to the tenant. If it isn't signed in, run there: az login --tenant ${TENANT} --allow-no-subscriptions`);
   }
   const read = async (what) => {
     const response = await fetch(`${GRAPH}/beta/identity/${what}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) }).catch(() => null);
@@ -71,11 +74,11 @@ async function question() {
 }
 
 // `newcomers.mjs` takes a moment between its two changes, so half of them is looked at again.
-async function settled() {
-  let now = await question();
+async function settled(use) {
+  let now = await question(use);
   if (now.is === "half") {
     await wait(Number(process.env.HALF_WAIT ?? MINUTE));
-    now = await question();
+    now = await question(use);
   }
   if (now.is === "half") throw failed("question-half-set-up", "Microsoft has only part of the setup for asking Desk about newcomers, so their sign-up can fail after the code. Run `node newcomers.mjs off`, then this again.");
   if (state.question?.which !== now.which) state.question = { which: now.which, since: Date.now() };
@@ -83,25 +86,28 @@ async function settled() {
   return now;
 }
 
-async function mail(...args) {
+async function lettersSince(at, { letters }) {
   try {
-    return (await run("hey", args, { timeout: MINUTE, maxBuffer: 1 << 25 })).stdout;
-  } catch {
-    throw unread("mail-not-read", "The mailbox couldn't be read. Run: hey auth status");
+    return JSON.parse(await shell(letters, new Date(at).toISOString()));
+  } catch (error) {
+    throw unread("mail-not-read", `The check's mailbox couldn't be read: ${say(String(error.stderr || error.message))}`);
   }
 }
-const SUBJECT = "account verification code";
-const letters = async () => JSON.parse(await mail("search", "--subject", SUBJECT, "--json")).data.map(({ id, topic_id: thread }) => ({ id: String(id), thread: String(thread) }));
 
-async function codeFrom(before) {
-  for (const end = Date.now() + MAIL; ; await wait(5_000)) {
-    for (const { id, thread } of await letters()) {
-      if (before.has(id)) continue;
-      const code = /(?<![\d#])\d{6,8}(?!\d)/.exec((await mail("thread", "read", thread)).replace(/<style.*?<\/style>/gs, "").replace(/<[^>]+>/g, " "))?.[0];
-      before.add(id);
-      if (code) return { id, code };
+// Microsoft's letter names the code twice, so this takes the number right after "code" and never one from a link.
+async function codeFrom(use, asked) {
+  // The mailbox's clock isn't this computer's.
+  const since = asked - MINUTE;
+  for (const end = asked + MAIL_WAIT; ; await wait(5_000)) {
+    const letter = (await lettersSince(since, use)).find(({ subject, receivedAt }) => /account verification code/i.test(subject) && Date.parse(receivedAt) > (state.letter ?? 0));
+    if (letter) {
+      const text = letter.text.replace(/<style.*?<\/style>/gis, "").replace(/<[^>]+>/g, " ");
+      const code = /code[^0-9]{0,60}?(?<![\d#])(\d{6,8})(?!\d)/i.exec(text)?.[1];
+      if (!code) throw unread("letter-not-known", `Microsoft's letter came, and the check found no code in it. ${README}`);
+      state.letter = Date.parse(letter.receivedAt);
+      return code;
     }
-    if (Date.now() > end) throw failed("no-code", `Microsoft said it sent a code, and none arrived in ${Math.round(MAIL / MINUTE)} minutes.`);
+    if (Date.now() > end) throw failed("no-code", `Microsoft said it sent a code, and none arrived in ${Math.round(MAIL_WAIT / MINUTE)} minutes.`, true);
   }
 }
 
@@ -111,8 +117,10 @@ const say = (text) => text.replace(/\s+/g, " ").trim().slice(0, 160);
 
 // What the page in front of us says about the sign-up, or null while it's still on its way.
 function verdict(text) {
-  if (/Desk's sign-up check got through/.test(text)) return { through: true, full: /on a full day/.test(text) };
+  if (/Desk's sign-up check got through/.test(text)) return { through: true };
+  if (/Desk's sign-up check met a full day/.test(text)) throw failed("full-today", "Today's places are gone, so newcomers are told to come back tomorrow. Look at how many signed up today and whether they're people.", true);
   if (/can't take new people right now/i.test(text)) throw failed("desk-refuses-newcomers", "Desk's own answer to Microsoft failed, so newcomers read \"Desk can't take new people right now\". Look at the Worker's log and its database.");
+  if (/code (didn.t work|has expired|is incorrect)|(incorrect|expired|wrong) code/i.test(text)) throw failed("code-refused", `Microsoft refused the code it had just sent: "${say(text)}".`);
   if (LIMITED.test(text)) throw unread("check-limited", "Microsoft is limiting this check. The next look tries again.");
   if (BROKEN.test(text)) throw failed("microsoft-error", `Microsoft's sign-up page shows an error${/AADSTS\d+/.exec(text) ? ` (${/AADSTS\d+/.exec(text)[0]})` : ""}: "${say(text)}". If it comes after the code, run \`node newcomers.mjs off\` once Slugger agrees.`);
   return null;
@@ -130,13 +138,16 @@ async function open() {
 }
 
 /** One newcomer. Answers how far they got. */
-async function attempt({ key, mailbox }) {
-  const part = randomBytes(6).toString("hex");
-  const address = mailbox.replace("@", `+check-${part}-${createHmac("sha256", key).update(part).digest("hex").slice(0, 20)}@`);
+async function attempt(use, first) {
+  const { address } = use;
   const ask = (path) => fetch(`${SERVICE}${path}`, { redirect: "manual", signal: AbortSignal.timeout(30_000) }).catch(() => { throw unread("desk-not-reached", `${SERVICE} couldn't be reached from here. The outage check says whether it's down.`); });
-  const knows = await ask(`/newcomer?check=${encodeURIComponent(address)}`);
+  const knows = await ask(`/newcomer?check=${createHash("sha256").update(address.toLowerCase()).digest("hex")}`);
   if (knows.status >= 500) throw failed("desk-error", `Desk answered ${knows.status} to the check's first question.`);
-  if (knows.status !== 204) throw unread("check-not-known", `Desk doesn't know this check, so a code would make a real account. Deploy hosted/open, and give the Worker the CHECK_KEY in ${join(FOLDER, "settings.json")}.`);
+  // Only matters once Microsoft asks Desk: until then the check stops before the code that makes an account.
+  const mustKnow = ({ is }) => {
+    if (is === "on" && knows.status !== 204) throw unread("check-not-known", `Desk doesn't know this check, so its code would count as a newcomer's. Deploy hosted/open, and give the Worker the address in ${join(FOLDER, "settings.json")} as CHECK_ADDRESS.`);
+  };
+  mustKnow(first);
   // Asked for by a program, the account page sends it to Desk's own sign-in address and counts nobody. A newcomer from an app gets the same address with "create".
   const front = await ask("/account");
   const to = front.headers.get("location");
@@ -146,7 +157,8 @@ async function attempt({ key, mailbox }) {
   start.searchParams.set("prompt", "create");
   const back = start.searchParams.get("redirect_uri");
 
-  const before = new Set((await letters()).map(({ id }) => id));
+  // Before a code is spent, because without the mailbox there is nothing to learn.
+  await lettersSince(Date.now(), use);
   const context = await open();
   try {
     const page = await context.newPage();
@@ -178,6 +190,7 @@ async function attempt({ key, mailbox }) {
     const field = page.locator("input[type=email]:visible,input[name=username]:visible,input[name=loginfmt]:visible").first();
     arrived(await until(() => field.isVisible(), 90_000));
     await field.fill(address);
+    const asked = Date.now();
     await page.keyboard.press("Enter");
     let presses = 0;
     const next = page.getByRole("button", { name: /^Next$/ }).first();
@@ -187,11 +200,10 @@ async function attempt({ key, mailbox }) {
       if (presses % 10 === 0 && (await next.isVisible().catch(() => false))) await next.click({ timeout: 5_000 }).catch(() => {});
       return false;
     }, 90_000));
-    const { id, code } = await codeFrom(before);
-    await mail("trash", id).catch(() => {});
-
-    const now = await settled();
-    if (now.is === "off" || state.landed) return { stopped: now.is };
+    const code = await codeFrom(use, asked);
+    const now = await settled(use);
+    if (now.is === "off" || state.landed) return { stopped: true };
+    mustKnow(now);
     await page.locator("input:visible").first().fill(code);
     await page.keyboard.press("Enter");
     const said = await until(() => null, 90_000);
@@ -256,33 +268,33 @@ async function look() {
   if (state.landed && !state.landed.until) return finish("DOWN", "account-made", state.landed.sentence);
   const use = settings();
   const began = Date.now();
-  await settled();
+  const first = await settled(use);
   const wanted = state.down ? 2 : 1;
   let passed = 0;
   let last;
   while (passed < wanted) {
     try {
-      last = await attempt(use);
+      last = await attempt(use, first);
       passed += 1;
     } catch (error) {
-      if (error.landed) return landed(error);
+      if (error.landed) return landed(use, error);
       if (!error.failed) throw error;
       note(error);
-      if (seen.length > 1 || state.down || earlier().length > 1) return down(error);
+      if (error.sure || seen.length > 1 || state.down || earlier().length > 1) return down(error);
     }
   }
   delete state.down;
   if (!seen.length && wanted > 1) state.failures = [];
   const took = `(${((Date.now() - began) / 1000).toFixed(0)} s)`;
   const once = seen.length ? ` One try failed first: ${seen[0].message}` : "";
-  if (last.stopped) return finish("OK", "", `as far as the emailed code; nothing after it was tried ${took}.${once}`);
-  return finish("OK", "", `someone new can sign up by email: Microsoft took the code and Desk let them in${last.full ? ", though today is full, so a real newcomer is told to come back" : ""}. Nothing was made ${took}.${once}`);
+  if (last.stopped) return finish("OK", "", `it only got as far as the emailed code; nothing after it was tried ${took}.${once}`);
+  return finish("OK", "", `someone new can sign up by email: Microsoft took the code and Desk has room for them. Nothing was made ${took}.${once}`);
 }
 
 // The code was taken and nobody asked Desk. That made an account, so no later look does it again until a person has looked.
-async function landed({ address }) {
+async function landed(use, { address }) {
   const before = state.question;
-  const now = await question().catch(() => null);
+  const now = await question(use).catch(() => null);
   const young = Date.now() - before.since < 10 * MINUTE;
   if (young || now?.which !== before.which) {
     state.landed = { until: Date.now() + 10 * MINUTE };

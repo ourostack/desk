@@ -1,20 +1,20 @@
 // What sign-up-check.mjs says, in a real browser, against the real Worker in Cloudflare's simulator and made-up pages of Microsoft's.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHmac } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CHECK_KEY, startService } from "./service.js";
+import { NEW_A_DAY } from "../src/accounts.js";
+import { CHECK_ADDRESS, startService } from "./service.js";
 
 const CHECK = fileURLToPath(new URL("../sign-up-check.mjs", import.meta.url));
 const CLIENT = "the-app";
 const BROKEN = "Something went wrong. AADSTS1100001: Non-retryable error has occurred.";
-let service, home, graph, microsoft, settings;
+let service, home, graph, microsoft, settings, letters;
 
 // Microsoft: a page for the address, one for the code, and then what `microsoft.then` does with a newcomer whose code was right.
 const html = (response, body) => response.writeHead(200, { "content-type": "text/html" }).end(`<body>${body}</body>`);
@@ -25,11 +25,9 @@ async function pages(url, sent, response) {
   }
   if (url.pathname.endsWith("/email")) {
     microsoft.addresses.push(sent.get("email"));
-    if (microsoft.mails) {
-      const id = microsoft.addresses.length;
-      writeFileSync(join(home, `letter-${100 + id}`), `Your code is <b>1234567${id % 10}</b>`);
-      writeFileSync(join(home, "letters.json"), JSON.stringify({ data: [{ id, topic_id: 100 + id }] }));
-    }
+    // The newest letter first, among one from somebody else and the last try's.
+    if (microsoft.mails) letters.unshift({ receivedAt: new Date().toISOString(), sender: "x", subject: "Hello", text: "Your code is 99999999" }, { receivedAt: new Date().toISOString(), sender: "m", subject: "Your Ouro account verification code", text: microsoft.letter(microsoft.addresses.length) });
+    writeFileSync(join(home, "letters.json"), JSON.stringify(letters));
     return html(response, `<form method="post" action="/pages/code">Enter code <input name="code"><button>Next</button></form>`);
   }
   microsoft.codes.push(sent.get("code"));
@@ -55,16 +53,16 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "sign-up-check-"));
   mkdirSync(join(home, "state"));
   writeFileSync(join(home, "az"), "#!/bin/sh\necho token\n", { mode: 0o755 });
-  writeFileSync(join(home, "hey"), `#!/bin/sh\n[ -e "${home}/no-mail" ] && exit 1\ncase "$1" in search) cat "${home}/letters.json" ;; thread) cat "${home}/letter-$3" ;; trash) echo "$2" >> "${home}/trashed" ;; esac\n`, { mode: 0o755 });
-  writeFileSync(join(home, "letters.json"), JSON.stringify({ data: [] }));
-  writeFileSync(join(home, "state/settings.json"), JSON.stringify({ key: CHECK_KEY, mailbox: "sam@example.com" }));
+  writeFileSync(join(home, "letters.json"), "[]");
+  writeFileSync(join(home, "state/settings.json"), JSON.stringify({ address: CHECK_ADDRESS, letters: `cat "${home}/letters.json" #` }));
+  letters = [];
   // Set up long ago, so that nothing is put down to a change just made.
   writeFileSync(join(home, "state/state.json"), JSON.stringify({ question: { which: "extension listener", since: 1 } }));
   settings = {
     extensions: [{ id: "extension", endpointConfiguration: { targetUrl: `${service.url}/newcomer` } }],
     listeners: [{ id: "listener", "@odata.type": "#microsoft.graph.onAttributeCollectionStartListener", conditions: { applications: { includeApplications: [{ appId: CLIENT }] } }, handler: { customExtension: { id: "extension" } } }],
   };
-  microsoft = { addresses: [], codes: [], mails: true, then: asksDesk };
+  microsoft = { addresses: [], codes: [], mails: true, letter: (n) => `Account verification code\n\nThe code will only work for 30 minutes.\n\nAccount verification code:\n\n1234567${n % 10}\n\n[Privacy](https://go.example/?LinkId=521839)`, then: asksDesk };
 });
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -75,7 +73,7 @@ const look = (env = {}, ...args) =>
   }));
 const kept = async () => JSON.stringify([await service.rows("SELECT * FROM counts ORDER BY name"), await service.rows("SELECT key FROM limits ORDER BY key"), await service.rows("SELECT id FROM accounts")]);
 
-test("a newcomer gets as far as Desk's answer, and nothing is made, counted or left in the mailbox", async () => {
+test("a newcomer gets as far as Desk's answer, and nothing is made or counted", async () => {
   const had = await kept();
   const { said, code } = await look();
   assert.match(said, /^OK someone new can sign up by email/);
@@ -83,13 +81,12 @@ test("a newcomer gets as far as Desk's answer, and nothing is made, counted or l
   assert.equal(microsoft.asked.prompt, "create");
   assert.equal(microsoft.asked.redirect_uri, `${service.url}/callback`);
   assert.deepEqual(microsoft.codes, ["12345671"]);
-  assert.equal(readFileSync(join(home, "trashed"), "utf8"), "1\n");
   assert.equal(await kept(), had);
 });
 
 test("when Microsoft wouldn't ask Desk, it stops before the code that makes an account", async () => {
   settings = { extensions: [], listeners: [] };
-  assert.match((await look()).said, /^OK as far as the emailed code; nothing after it was tried/);
+  assert.match((await look()).said, /^OK it only got as far as the emailed code; nothing after it was tried/);
   assert.deepEqual(microsoft.codes, []);
 });
 
@@ -127,7 +124,7 @@ test("half of Microsoft's setup is DOWN, whichever half it is", async () => {
 test("an account made without asking Desk is DOWN, and no later look makes another until someone says so", async () => {
   microsoft.then = makesAccount;
   const had = await kept();
-  for (let looks = 0; looks < 2; looks += 1) assert.match((await look()).said, /^DOWN account-made: .*sam\+check-/);
+  for (let looks = 0; looks < 2; looks += 1) assert.match((await look()).said, /^DOWN account-made: .*sign-up-check@mail\.example/);
   assert.equal(microsoft.codes.length, 1);
   assert.equal(await kept(), had, "Desk never saw it come back");
   await look({}, "again");
@@ -139,15 +136,16 @@ test("just after the setup changed, an account made is UNREAD", async () => {
   rmSync(join(home, "state/state.json"));
   microsoft.then = makesAccount;
   assert.match((await look()).said, /^UNREAD question-just-changed/);
-  assert.match((await look()).said, /^OK as far as/);
+  assert.match((await look()).said, /^OK it only got as far as/);
   assert.equal(microsoft.codes.length, 1);
 });
 
 test("no code is DOWN when the mailbox can be read, and UNREAD when it can't", async () => {
   microsoft.mails = false;
   assert.match((await look()).said, /^DOWN no-code/);
+  assert.equal(microsoft.addresses.length, 1, "a second long wait would tell nobody anything new");
   rmSync(join(home, "state/state.json"));
-  writeFileSync(join(home, "no-mail"), "");
+  rmSync(join(home, "letters.json"));
   const { said, code } = await look();
   assert.match(said, /^UNREAD mail-not-read/);
   assert.equal(code, 78);
@@ -165,15 +163,35 @@ test("Desk's own failure is DOWN", async () => {
 test("a Desk that doesn't know the check, a limit on the check and a page it doesn't know are UNREAD", async () => {
   microsoft.front = "Too many requests. Try later.";
   assert.match((await look()).said, /^UNREAD check-limited/);
-  writeFileSync(join(home, "state/settings.json"), JSON.stringify({ key: "another", mailbox: "sam@example.com" }));
+  writeFileSync(join(home, "state/settings.json"), JSON.stringify({ address: "another@mail.example", letters: "echo '[]' #" }));
   assert.match((await look()).said, /^UNREAD check-not-known/);
   assert.deepEqual(microsoft.addresses, []);
   assert.ok(!existsSync(join(home, "state/lock")));
 });
 
-test("only an address marked with the key is the check's", async () => {
-  const mark = (key) => createHmac("sha256", key).update("0123456789ab").digest("hex").slice(0, 20);
-  const title = async (key) => (await (await service.ouro.askAbout({ email: `sam+check-0123456789ab-${mark(key)}@example.com` })).json()).data.actions[0].title;
-  assert.match(await title(CHECK_KEY), /sign-up check got through/);
-  assert.equal(await title("a guess"), undefined);
+test("a day with no places left and a code Microsoft refuses are DOWN", async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  await service.rows(`INSERT INTO counts VALUES ('${today}', 0, 'new_person', ${NEW_A_DAY})`);
+  try {
+    assert.match((await look()).said, /^DOWN full-today/);
+  } finally {
+    await service.rows("DELETE FROM counts WHERE name = 'new_person'");
+  }
+  rmSync(join(home, "state/state.json"));
+  microsoft.then = (address, response) => html(response, "That code didn't work. Check the code and try again.");
+  assert.match((await look()).said, /^DOWN code-refused/);
+});
+
+test("a letter that is only HTML is read, and one without a code is UNREAD", async () => {
+  microsoft.letter = () => `<style>.c{color:#12345678}</style><p>Account verification code:</p><p class="c"><b>12345671</b></p>`;
+  assert.match((await look()).said, /^OK someone new/);
+  assert.deepEqual(microsoft.codes, ["12345671"]);
+  microsoft.letter = () => "Account verification code: see https://go.example/?LinkId=521839";
+  assert.match((await look()).said, /^UNREAD letter-not-known/);
+});
+
+test("only the check's own address is turned away as the check", async () => {
+  const title = async (email) => (await (await service.ouro.askAbout({ email })).json()).data.actions[0].title;
+  assert.match(await title(CHECK_ADDRESS.toUpperCase()), /sign-up check got through/);
+  assert.equal(await title(`x${CHECK_ADDRESS}`), undefined);
 });

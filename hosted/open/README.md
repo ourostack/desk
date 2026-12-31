@@ -54,7 +54,7 @@ So a month at the limit costs at most about $2,370. What is kept goes on costing
 | `NEWS_URL` | Where news is posted. |
 | `KEY` (secret) | Makes the codes for addresses and networks. It also signs our pages' one-hour sign-in and the invitations. Changing it forgets which addresses already have a desk, signs people out of our pages and cancels unused invitations. |
 | `OUR_PEOPLE` (secret) | Our test people: addresses, or `@domain`, comma-separated. |
-| `CHECK_KEY` (secret) | Marks the address of our own sign-up check, so that Desk neither counts it nor lets it through. Without it Desk doesn't know the check, which then stops before it enters a code. |
+| `CHECK_ADDRESS` (secret) | The address our own sign-up check uses, so that Desk neither counts it nor lets it through. Without it Desk doesn't know the check, which then says `UNREAD` once Microsoft asks Desk about newcomers. |
 | `NEWS_SECRET` (secret) | Signs the news. |
 | `GITHUB_SECRET`, `GITHUB_KEY` (secrets) | The App's client secret and private key. |
 
@@ -70,20 +70,28 @@ To start the newcomer limit in a tenant, on a Mac where `az` is signed in as its
 
 Microsoft can turn every newcomer away while the rest of Desk works, and nothing on Desk's side sees it. So `node hosted/open/sign-up-check.mjs` signs up by email the way a newcomer does: from Desk's own sign-in address, through Microsoft's page and the emailed code, to Desk's answer about whether there is room. Desk knows the check by its address, does the same database work as for anyone, and turns it away, so no account is made and nothing is counted. It doesn't try signing up with Apple, making the account, or making the desk.
 
-It needs a computer with Google Chrome, `playwright-core`, `az` signed in to the tenant (it only reads the sign-in settings), `hey` signed in to a mailbox, and `~/.ouro/sign-up-check/settings.json` with `key` (the Worker's `CHECK_KEY`) and `mailbox`. `az` there can usually change the tenant too, so run a copy of a commit you've read, never whatever is on main.
+It needs a computer with Google Chrome, `playwright-core` and `~/.ouro/sign-up-check/settings.json`:
+
+- `address`: a mailbox nobody else knows of, the same as the Worker's `CHECK_ADDRESS`. No account is ever made for it, so one address does.
+- `letters`: a command that prints that mailbox's letters since the ISO time it's given, newest first, as `[{ receivedAt, sender, subject, text }]`, and fails when it can't look.
+- `az`: how to run `az` where it's signed in to the tenant, such as `ssh other-computer az`. Leave it out when that's here. The check only reads the sign-in settings.
+
+`az` there can usually change the tenant too, so run a copy of a commit you've read, never whatever is on main.
 
 | Line | What it means and what to do |
 | --- | --- |
 | `OK someone new can sign up` | Microsoft took the code and Desk answered. |
-| `OK as far as the emailed code` | Microsoft isn't set up to ask Desk about newcomers, so entering the code would make an account. The check stops before that. |
+| `OK it only got as far as the emailed code` | Microsoft isn't set up to ask Desk about newcomers, so entering the code would make an account. The check stops before that. |
 | `DOWN microsoft-error` | Newcomers see an error on Microsoft's page. If it comes after the code, `node newcomers.mjs off` lets them in without the daily limit. |
 | `DOWN question-half-set-up` | Microsoft has only part of what `newcomers.mjs on` sets up. Run `node newcomers.mjs off`, then `on`. |
 | `DOWN desk-refuses-newcomers`, `DOWN desk-error` | Desk's own side failed. Look at the Worker's log and its database. |
-| `DOWN no-code` | Microsoft's code didn't arrive within three minutes, though the mailbox could be read. |
+| `DOWN no-code` | Microsoft's code didn't arrive within 20 minutes, though the mailbox could be read. |
+| `DOWN code-refused` | Microsoft refused the code it had just sent. |
+| `DOWN full-today` | Today's places are gone, so newcomers are told to come back tomorrow. Look at whether today's newcomers are people. |
 | `DOWN account-made` | Microsoft made an account without asking Desk, so there is no daily limit. The line names the address. Delete that one user in Entra, run `node newcomers.mjs off` and then `on`, and then `node sign-up-check.mjs again`. Until then the check enters no more codes. |
 | `UNREAD` | This computer couldn't tell, and the line says why. |
 
-A failed try is tried once more. It's `DOWN` when both fail, or when a try failed in an earlier look within 100 minutes too. During an outage it signs up again every 20 minutes and repeats its last line in between, and it says `OK` after two tries in a row pass. Its lines say how sign-up is set up, so keep them private.
+A failed try is tried once more, except when the code never came or the day is full. It's `DOWN` when both fail, or when a try failed in an earlier look within 100 minutes too. During an outage it signs up again every 20 minutes and repeats its last line in between, and it says `OK` after two tries in a row pass. Its lines say how sign-up is set up, so keep them private.
 
 ## Tests
 

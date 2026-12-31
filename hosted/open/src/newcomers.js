@@ -1,6 +1,6 @@
 // Microsoft asks here before it makes an Ouro sign-in for someone new to Desk, because it bills for each one. So a day's limit stops them before they cost anything, and never meets anyone who has a sign-in.
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { admit, code, finishedSignIn, placesOpen, rehearse } from "./accounts.js";
+import { admit, finishedSignIn, placesOpen, rehearse } from "./accounts.js";
 
 // The app Microsoft calls from, the same in every tenant.
 const MICROSOFT = "99045fe1-7639-4a75-9d4a-577b6ca3810f";
@@ -26,27 +26,24 @@ const refuse = (title, message) => say({ "@odata.type": "microsoft.graph.attribu
 const BROKEN = "Desk can't take new people right now";
 const DESK = "If you already have a desk, sign in the way you did when you made it.";
 
-// Our own check signs up as a made-up newcomer (../sign-up-check.mjs). Its address holds a random part and that part's code under CHECK_KEY, which nobody
-// else can make, all in lower case because an address can lose its capitals on the way. It is never counted and never let through.
-async function isCheck(env, address = "") {
-  const [, part, mark] = /\+check-([0-9a-f]{12})-([0-9a-f]{20})@/.exec(address.toLowerCase()) ?? [];
-  if (!part || !env.CHECK_KEY) return false;
-  return (await code({ KEY: env.CHECK_KEY }, part)).startsWith(mark);
-}
+// Our own check signs up as a newcomer whose address only we know (../sign-up-check.mjs). It is never counted and never let through.
+const isCheck = (env, address = "") => Boolean(env.CHECK_ADDRESS) && address.toLowerCase() === env.CHECK_ADDRESS.trim().toLowerCase();
 
-/** Tells the check, before it starts, that this version would know its address. */
-export const knowsCheck = async (request, env) => new Response(null, { status: (await isCheck(env, new URL(request.url).searchParams.get("check") ?? "")) ? 204 : 404 });
+/** Tells the check, before it starts, that this version would know its address. It sends the address's SHA-256, so that the address is in no log. */
+export async function knowsCheck(request, env) {
+  const mine = env.CHECK_ADDRESS && new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.CHECK_ADDRESS.trim().toLowerCase()))).toHex();
+  return new Response(null, { status: mine && new URL(request.url).searchParams.get("check") === mine ? 204 : 404 });
+}
 
 export async function newcomer(request, env) {
   // The app's id, public anyway, lets newcomers.mjs check that the deployed one is right.
   if (!(await fromMicrosoft(request, env))) return new Response(null, { status: 401, headers: { "www-authenticate": `Bearer resource="${env.ENTRA_NEWCOMERS}"` } });
   const { data } = await request.json();
   const identities = data.userSignUpInfo?.identities ?? [];
-  const checks = await Promise.all(identities.map(({ issuerAssignedId }) => isCheck(env, issuerAssignedId ?? "")));
-  if (checks.includes(true)) {
+  if (identities.some(({ issuerAssignedId }) => isCheck(env, issuerAssignedId))) {
     const full = await rehearse(env).catch((error) => console.error(error));
     if (full === undefined) return refuse(BROKEN, "Desk's sign-up check found this.");
-    return refuse(`Desk's sign-up check got through${full ? " on a full day" : ""}`, "This page is only for Desk's own check. Nothing was made or counted.");
+    return refuse(`Desk's sign-up check ${full ? "met a full day" : "got through"}`, "This page is only for Desk's own check. Nothing was made or counted.");
   }
   const who = identities.map(({ issuer, issuerAssignedId }) => `${issuer} ${issuerAssignedId}`).sort().join(" ");
   // Someone Microsoft doesn't name counts each time, so the limit still holds.
