@@ -96,7 +96,7 @@ const FORWARD = /^(commit(?! \(amend\))|checkout:|branch: Created|clone:|desk:|c
 // The commits this branch, or HEAD in this worktree, moved away from by a reset, an amend or a rebase. Only the reflog is read, not the history.
 function leftBehind(git, branch) {
   const tips = new Set()
-  for (const ref of ["HEAD", ...(branch ? [`refs/heads/${branch}`] : [])]) {
+  for (const ref of ["HEAD", `refs/heads/${branch}`]) {
     const reflog = git(["log", "--walk-reflogs", "--no-show-signature", "--format=%H %gs", ref, "--"])
     if (reflog.status !== 0) return null
     const moves = reflog.stdout.split("\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf(" ")), line.slice(line.indexOf(" ") + 1)])

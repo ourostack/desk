@@ -1506,6 +1506,35 @@ test("#4521: staging the other clone's undo after an amend takes it in before sa
   assert.equal(show("a.md"), "a\nmore")
 })
 
+for (const missing of ["HEAD reflog", "branch reflog", "dropped history"]) test(`#4521: an unreadable ${missing} refuses a save after an amend and preserves the other clone's undo`, async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { worktree, write, show, save, pushLatest } = fixture
+  await write("a.md", "a\nbad\n")
+  git(worktree, ["commit", "-qam", "Bad"])
+  await landings["its own commits"](fixture)
+  await pushLatest((theirs) => theirs("a.md", "a\n"))
+  await write("a.md", "a2\nbad\n")
+  git(worktree, ["commit", "-qa", "--amend", "-m", "Amended"])
+  await write("a.md", "a2\nbad\nmore\n")
+  let refusedReads = 0
+  const unreadable = (command, args, options) => {
+    const fails = missing === "dropped history"
+      ? args.includes("--ignore-missing") && args.includes("-c")
+      : args.includes("--walk-reflogs") && args.includes(missing === "HEAD reflog" ? "HEAD" : "refs/heads/save-lane")
+    if (fails) {
+      refusedReads += 1
+      return { status: null, stdout: "", stderr: "History unavailable" }
+    }
+    return spawnSync(command, args, options)
+  }
+  const answer = await save(["a.md"], { spawnGit: unreadable })
+  assert.ok(refusedReads > 0)
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.match(answer.commit.reason, /Git gave no history/u)
+  assert.equal(show("a.md"), "a")
+  assert.equal(await fs.readFile(path.join(worktree, "a.md"), "utf8"), "a2\nbad\nmore\n")
+})
+
 test("#4521: a save that was cut off before it landed doesn't take in the same text somebody else pushes", async () => {
   const fixture = await diverged({ "a.md": "a\n" })
   const { worktree, write, show, save, pushLatest } = fixture
