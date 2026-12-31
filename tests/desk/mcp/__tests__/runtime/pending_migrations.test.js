@@ -484,6 +484,7 @@ test("the recovery command names a runner that is on disk and defines the migrat
   const own = copy("3.2.740")
   assert.ok(migrationLine(entry, own, "linux", env).includes(`node ${shellQuote(runner(own))} run`), "a root that can run the migration keeps its own runner")
   assert.ok(migrationLine(entry, "/p", "linux", { HOME: home, XDG_CACHE_HOME: path.join(home, "none") }).includes(`node ${shellQuote(runner("/p"))} run`), "with no runner anywhere the line is unchanged")
+  assert.equal(runnableRoot("/p", "02-tidy-desk", { HOME: home, XDG_CACHE_HOME: path.join(home, "no-copies"), AGENCY_ENGINE: "unsupported" }), null, "without an Agency-supported engine the cache is not consulted")
   const lone = path.join(home, "lone")
   mkdirSync(path.join(lone, "ouroboros-skills", "desk", "release-copies", "3.2.731"), { recursive: true })
   mkdirSync(path.join(lone, "ouroboros-skills", "desk", "release-copies", "not-a-version"), { recursive: true })
