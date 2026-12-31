@@ -5,6 +5,8 @@
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 
+// As first loaded, so a `spawnSync` patched since is known for a stand-in.
+const REAL_SPAWN_SYNC = spawnSync
 const CHILD = fileURLToPath(new URL("./spawn-git-child.js", import.meta.url))
 // What the child gets on top of Git's own limit: to start on a busy machine, and to stop Git.
 const CHILD_ALLOWANCE_MS = 15_000
@@ -40,5 +42,5 @@ export function spawnGitSync(command, args, { cwd, env = process.env, timeout },
 
 /** `spawnGit`, with commands that reach a remote stopped whole at their limit. A stand-in for `spawnSync` is used as it is. */
 export function stoppable(spawnGit) {
-  return (command, args, options) => (spawnGit === spawnSync && command === "git" && reachesRemote(args) ? spawnGitSync : spawnGit)(command, args, options)
+  return (command, args, options) => (spawnGit === REAL_SPAWN_SYNC && command === "git" && reachesRemote(args) ? spawnGitSync : spawnGit)(command, args, options)
 }
