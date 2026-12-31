@@ -150,7 +150,7 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
   const wanted = {
     ...(TERMINAL_STATUSES.has(keeper.card.data.status) && { status: "processing" }),
     ...(status !== undefined && { status }),
-    ...Object.fromEntries(["step", "content_home", ...(goesBack ? ["return_reason"] : [])].filter((field) => rest[field] !== undefined).map((field) => [field, rest[field]])),
+    ...Object.fromEntries(["step", "content_home", ...(status !== undefined ? ["pause_reason"] : []), ...(goesBack ? ["return_reason"] : [])].filter((field) => rest[field] !== undefined).map((field) => [field, rest[field]])),
     ...(rest.next_step !== undefined && !keeper.card.content.includes(rest.next_step) && { next_step: rest.next_step }),
     ...(!told && { log: hide(entry) }),
   }
@@ -208,6 +208,7 @@ export async function moveTaskWith(update, args) {
     const { kept, stopped } = await carryOver(update, args, { planned, rest, status, hide })
     if (stopped) return stopped
     const { step: _step, status: _status, return_reason: _reason, next_step: _next, ...own } = input
+    if (status !== undefined) delete own.pause_reason
     try {
       return { ...await moveTaskWith(update, { ...args, input: own, carried: true }), ...(kept && { kept_task: kept }) }
     } catch (error) {
@@ -1512,7 +1513,11 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     if (!TERMINAL_STATUSES.has(srcCard.data.status) && TERMINAL_STATUSES.has(keeper.card.data.status)) {
       mergeNote = `Use task_update to reopen the task you merged into if work is left. It is ${keeper.card.data.status} and the task merged into it was still live, so nothing on the active list carries that work now.`
     }
-    destSegments = [...keeperSegments, "_iterations", `${iterationDate(srcCard.data.created)}-${slug}`]
+    // A folded card frees its name, so the same name can be folded again the same day.
+    const history = `${iterationDate(srcCard.data.created)}-${slug}`
+    let name = history
+    for (let n = 2; await pathExists(await target([...keeperSegments, "_iterations", name])); n += 1) name = `${history}-${n}`
+    destSegments = [...keeperSegments, "_iterations", name]
   } else {
     destSegments = archived && !unarchive ? [toTrack, "_archive", toSlug] : [toTrack, toSlug]
   }

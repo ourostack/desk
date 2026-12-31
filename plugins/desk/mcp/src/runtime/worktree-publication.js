@@ -452,15 +452,26 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
 export async function withWorktreePublication(root, binding, env, invoke) {
   requireSafe(!publicationDeferred(env), `Open this worktree with publication enabled: this session cannot push a pull request.${liftHoldHint(env)}`)
   const lane = prepare(root, binding, env)
-  const result = await calls.run(lane, invoke)
-  if (!lane.receipt) return { ...result, desk_root: root }
-  const { branch, url, head } = lane.receipt
-  try {
-    updateSyncStatus(root, env, { worktree_pr: lane.receipt })
-    for (const landed of lane.landed) clearCheckout({ root, env, save: { kind: "linked", head: landed } })
-  } catch {
-    // The verified receipt still belongs in this reply if status storage is unavailable.
+  const settle = () => {
+    try {
+      updateSyncStatus(root, env, { worktree_pr: lane.receipt })
+      for (const landed of lane.landed) clearCheckout({ root, env, save: { kind: "linked", head: landed } })
+    } catch {
+      // The verified receipt still belongs in this reply if status storage is unavailable.
+    }
+    return `An earlier part of this call is in pull request ${lane.receipt.url}, at ${lane.receipt.head}`
   }
+  let result
+  try { result = await calls.run(lane, invoke) } catch (error) {
+    if (lane.receipt) error.message = `${error.message} ${settle()}.`
+    throw error
+  }
+  if (!lane.receipt) return { ...result, desk_root: root }
+  const partly = settle()
+  if (result.commit?.status) return { ...result, desk_root: root, desk_pr: lane.receipt, desk_note: `${partly}; \`commit\` says what isn't there yet and what to do.` }
+  const { branch, url, head } = lane.receipt
+  // One pull request holds the whole call, so the card a task was folded into doesn't say again where its part went.
+  if (result.kept_task) result = { ...result, kept_task: Object.fromEntries(Object.entries(result.kept_task).filter(([field]) => !/^desk_(?:push|pushed|note|commit|commit_note)$/u.test(field))) }
   const { own, opened } = lane
   const notes = [`Desk pushed ${branch} for review in pull request ${url}. Check the pull request for merge status.`]
   if (own) notes.push(`That push also carried ${own === 1 ? "a commit" : `${own} commits`} of yours already on this branch.`)

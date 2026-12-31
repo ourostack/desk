@@ -113,7 +113,7 @@ function show(card, context) {
   const reached = desk.current || takesDesk({ desk, writer: session.person, env })
   let update = call
   if (!reached || card.trackArchived) {
-    const back = card.whole ? trackBackCommand({ deskRoot: desk.path, file, track, slug, from: desk.path }) : "Bring the track's folder out of _archive"
+    const back = card.whole ? trackBackCommand({ deskRoot: desk.path, file, track, slug, from: desk.path, trackLive: folds && track === made.track }) : "Bring the track's folder out of _archive"
     const written = JSON.stringify(reached ? call : { ...call, desk: undefined })
     update = `${reached ? "" : `This session can't write to the ${desk.name} desk. Give this to a session there with the person's words, or tell the person if you can't: `}${card.trackArchived ? `Its whole track is archived. ${back}. Then call` : "Call"} task_update ${written}.`
   }

@@ -233,12 +233,33 @@ test("one call from a pull request's worktree brings an archived task back and f
   assert.equal(result.desk_push, "pull_request", JSON.stringify(result))
   assert.equal(result.commit, undefined, JSON.stringify(result))
   assert.equal(provider.creates, 1)
+  assert.doesNotMatch(JSON.stringify(result.kept_task), /default branch|desk_push/u, "the pull request is said once, for the whole call")
   assert.equal(git(origin, "rev-parse", branch), git(lane, "rev-parse", "HEAD"))
   assert.match(git(origin, "show", `${branch}:track/keeper/task.md`), /^status: processing$/mu)
   assert.match(git(origin, "show", `${branch}:track/keeper/log.md`), /was folded into this task/u)
   assert.match(git(origin, "show", `${branch}:track/keeper/_iterations/2026-01-01-existing/merged-task.md`), /merged_into: keeper/u)
   assert.equal(git(origin, "ls-tree", branch, "--", card, "track/_archive/keeper/task.md"), "")
   assert.equal(git(lane, "status", "--porcelain"), "")
+})
+
+for (const stop of ["push", "error"]) test(`a fold that stops after its first push says what is in the pull request and what isn't (${stop})`, async t => {
+  const { lane, origin, call } = fixture(t)
+  git(lane, "sparse-checkout", "add", "/track/keeper/", "/track/_archive/keeper/")
+  mkdirSync(join(lane, "track/_archive/keeper"), { recursive: true })
+  writeFileSync(join(lane, "track/_archive/keeper/task.md"), readFileSync(join(lane, card), "utf8").replace("processing", "done"))
+  git(lane, "add", "track/_archive/keeper/task.md")
+  git(lane, "commit", "-qm", "Keeper")
+  let pushes = 0
+  const spawn = childProcess.spawnSync
+  const mock = t.mock.method(childProcess, "spawnSync", (command, args, opts) =>
+    stop === "push" && args?.includes("push") && ++pushes > 1 ? { status: 1, stdout: "", stderr: "refused" } : spawn(command, args, opts))
+  syncBuiltinESMExports()
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  const result = await call("task_update", { ...task, into_task: "keeper", return_reason: "It broke again", ...(stop === "error" && { step: { id: "valve", state: "someday" } }) })
+  assert.match(git(origin, "ls-tree", "-r", "--name-only", branch), /track\/keeper\/task\.md/u)
+  assert.notEqual(result.desk_pushed, true)
+  assert.match(stop === "error" ? result.message : result.desk_note, /earlier part of this call is in pull request https:/u)
+  if (stop === "push") assert.ok(result.commit?.status)
 })
 
 test("unsafe worktrees refuse before editing and a named desk cannot redirect to the primary clone", async t => {

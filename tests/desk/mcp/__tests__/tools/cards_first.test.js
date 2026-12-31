@@ -275,3 +275,42 @@ test("a finished duplicate folded into an archived card is history only: that ca
   assert.equal(answer.to, "house/_archive/noise/_iterations/2026-01-01-twin")
   assert.equal((await readFront(path.join(here, "house/_archive/noise/task.md"))).data.status, "done")
 })
+
+test("the same slug can be made and folded twice in a day, and each fold's words arrive", async () => {
+  const here = await desk()
+  const env = await registered([["home", here]])
+  await card(here, "house/noise", { title: "Boiler is quiet" })
+  const kept = []
+  for (const words of ["It woke me at two.", "It woke me at four."]) {
+    const [found] = (await call(here, "task_create", { ...NEW, body: words }, env)).cards_already_there.cards
+    kept.push((await call(here, "task_update", found.update, env)).to)
+  }
+  assert.equal(new Set(kept).size, 2)
+  for (const to of kept) assert.ok(await exists(path.join(here, ...to.split("/"), "merged-task.md")))
+  assert.match(await fs.readFile(path.join(here, "house/noise/log.md"), "utf8"), /at two[\s\S]*at four|at four[\s\S]*at two/u)
+})
+
+test("a pause sent with a fold is kept with its reason on the card that stays", async () => {
+  const here = await desk()
+  await card(here, "house/noise", { title: "Boiler is quiet" })
+  await card(here, "house/twin", { title: "Quiet boiler" })
+  const answer = await TOOL_IMPLS.task_update({ deskRoot: here, input: { track: "house", slug: "twin", into_task: "noise", status: "paused", pause_reason: { operator_words: "Leave the boiler until the spring." } } })
+  assert.match(JSON.stringify((await readFront(path.join(here, "house/noise/task.md"))).data.pause_reason), /until the spring/u)
+  assert.doesNotMatch(JSON.stringify(answer), /was not recorded|no reason/u)
+})
+
+test("a card another session makes during the look is never overwritten", async () => {
+  const here = await desk()
+  const file = path.join(here, NEW.track, NEW.slug, "task.md")
+  const during = async () => { await card(here, `${NEW.track}/${NEW.slug}`, { title: "Theirs" }) }
+  await assert.rejects(task_create({ deskRoot: here, input: NEW, cardsFirst: during }), /task already exists/u)
+  assert.match(await fs.readFile(file, "utf8"), /Theirs/u)
+})
+
+test("a card in an archived track of the new card's own name is moved out alone, since that track is live again", async () => {
+  const here = await desk()
+  const env = await registered([["home", here]])
+  await card(here, "_archive/house/noise", { title: "Boiler is quiet", status: "done" })
+  const [found] = (await call(here, "task_create", NEW, env)).cards_already_there.cards
+  assert.match(found.update, /mv _archive\/house\/noise house\/noise/u)
+})

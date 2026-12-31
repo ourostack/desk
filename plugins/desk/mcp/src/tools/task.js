@@ -990,17 +990,22 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   // precedence over naming content rules, which are business rules
   // evaluated once the target path itself is known-safe.
   const nameNote = takeName({ tool: "task_create", field: "slug", name: slug, result: validateName(slug), rename: "task_update `to_slug`", where: [track] })
-  if (await pathExists(filePath) || worktreePublication()?.listing(filePath)) {
-    throw Object.assign(new Error(
-      `task_create: Use task_update on the task that has this name if it is the same work, or choose another slug if it isn't: task already exists at ${relPath(deskRoot, filePath)}. For the same work, call task_update ${JSON.stringify({ track, slug })} with a \`log\` of what they said now; if it is done, add "status":"processing" and a \`return_reason\`.`), { code: "task_create_task_already_exists_at" })
+  const assertFree = async () => {
+    if (await pathExists(filePath) || worktreePublication()?.listing(filePath)) {
+      throw Object.assign(new Error(
+        `task_create: Use task_update on the task that has this name if it is the same work, or choose another slug if it isn't: task already exists at ${relPath(deskRoot, filePath)}. For the same work, call task_update ${JSON.stringify({ track, slug })} with a \`log\` of what they said now; if it is done, add "status":"processing" and a \`return_reason\`.`), { code: "task_create_task_already_exists_at" })
+    }
+    // A delivered task sits in the archive under its own slug; creating over it would start the job again with a clean record.
+    const archived = await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug] })
+    if (await pathExists(archived) || worktreePublication()?.listing(archived)) {
+      throw Object.assign(new Error(`task_create: Use task_update (unarchive: true) to bring it back if it is the same work, or choose another slug if it isn't: ${track}/${slug} already exists in the archive. To bring it back, call task_update ${JSON.stringify({ track, slug, unarchive: true, status: "processing", return_reason: "agent_error" })} with a \`log\` of what they said now; \`return_reason\` is "changed_ask" if they now want something different.`), { code: "task_create_true_to_bring_it_back" })
+    }
   }
-  // A delivered task sits in the archive under its own slug; creating over it would start the job again with a clean record.
-  const archived = await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug] })
-  if (await pathExists(archived) || worktreePublication()?.listing(archived)) {
-    throw Object.assign(new Error(`task_create: Use task_update (unarchive: true) to bring it back if it is the same work, or choose another slug if it isn't: ${track}/${slug} already exists in the archive. To bring it back, call task_update ${JSON.stringify({ track, slug, unarchive: true, status: "processing", return_reason: "agent_error" })} with a \`log\` of what they said now; \`return_reason\` is "changed_ask" if they now want something different.`), { code: "task_create_true_to_bring_it_back" })
-  }
+  await assertFree()
   // Only a call over MCP brings `cardsFirst`, which looks before the new card is there to be found.
   const shown = await cardsFirst?.({ deskRoot, person, input: values, env, session, signal })
+  // The look can take seconds, and another session can take the name meanwhile.
+  if (cardsFirst) await assertFree()
 
   const ts = nowIso()
   const data = {
