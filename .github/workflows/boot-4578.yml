@@ -1,0 +1,64 @@
+name: Linux session boot 4578
+on:
+  push:
+    branches: [probe/linux-boot-4578]
+permissions:
+  contents: read
+jobs:
+  boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24.24.0', '26.15.1']
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install the released plugin into fresh Claude and Copilot profiles
+        run: |
+          set -eu
+          node --version
+          uname -s
+          git rev-parse HEAD^1
+          git diff --exit-code HEAD^1 HEAD -- .claude-plugin plugins
+          git log -1 --format=%s HEAD^1
+          expected=$(node -p 'require("./plugins/desk/plugin.json").version')
+          export HOME="$RUNNER_TEMP/profiles" COPILOT_HOME="$RUNNER_TEMP/profiles/.copilot" CLAUDE_CONFIG_DIR="$RUNNER_TEMP/profiles/.claude"
+          export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 GIT_TERMINAL_PROMPT=0
+          mkdir -p "$HOME"
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/clients" @anthropic-ai/claude-code @github/copilot@1.0.130-9
+          export PATH="$RUNNER_TEMP/clients/node_modules/.bin:$PATH"
+          repo="$RUNNER_TEMP/market"
+          git init -q -b main "$repo"
+          git archive HEAD^1 -- .claude-plugin plugins | tar -xf - -C "$repo"
+          git -C "$repo" add -f .claude-plugin plugins
+          git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm "Release fixture"
+          git -C "$repo" branch release
+          export GIT_ALLOW_PROTOCOL=file GIT_CONFIG_GLOBAL="$HOME/gitconfig" GIT_CONFIG_NOSYSTEM=1
+          git config --global "url.file://$repo.insteadOf" https://github.com/ourostack/desk.git
+          cd "$HOME"
+          timeout 50 claude plugin marketplace add ourostack/desk
+          timeout 50 claude plugin install desk@ourostack
+          claudeDesk=$(timeout 30 claude plugin list --json | jq -er --arg v "$expected" '.[] | select(.id == "desk@ourostack" and .version == $v) | .installPath')
+          for name in desk superpowers plain-language; do timeout 50 copilot plugin install "$repo/plugins/$name"; done
+          copilotDesk="$COPILOT_HOME/installed-plugins/_direct/desk"
+          for root in "$claudeDesk" "$copilotDesk"; do
+            test "$(jq -r .version "$root/plugin.json")" = "$expected"
+            for file in hooks/session-start.sh hooks/claude-session-start.cjs hooks/copilot-session-start.cjs hooks/lib/claude-tool-updates.cjs hooks/copilot-boot-prompt.cjs mcp/src/runtime/startup-boot.js; do
+              cmp "$root/$file" "$repo/plugins/desk/$file"
+            done
+            npm ci --prefix "$root/mcp" --ignore-scripts --no-audit --no-fund
+          done
+          echo "Verified both installed copies of Desk $expected against the published hook files"
+          echo "INSTALLED_CLAUDE=$claudeDesk" >> "$GITHUB_ENV"
+          echo "INSTALLED_COPILOT=$copilotDesk" >> "$GITHUB_ENV"
+      - name: Read the saved step through both installed shell hooks and their own desk_status
+        run: |
+          ulimit -c 0
+          node --test --test-reporter=tap tests/desk/mcp/__tests__/runtime/probe-4578.mjs
