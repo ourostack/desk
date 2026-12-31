@@ -1,1 +1,0 @@
-Desk now sends your newer edit to a withheld file after an earlier sync sends its older version, even if that sync was interrupted. An independent edit on the remote still stops sync rather than being overwritten. The waiting count includes only saves with files still to send.
