@@ -73,7 +73,7 @@ test("a boot acceptance call ends at its time limit, with the agent it is still 
   const call = (then, detached = false) => runBinary({ binary: process.execPath, args: ["-e", agent(then, detached)], cwd: root, env: process.env, timeoutMs: 20000 })
   const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
   // On Windows, Node ends an ordinary child when it exits; only a detached one outlives its agent.
-  const [hung, gone] = await Promise.all([call(wait), call("c.unref()", windows)])
+  const [hung, gone] = await Promise.all([call(wait, windows), call("c.unref()", windows)])
   const [hungChild, goneChild] = [hung, gone].map((result) => {
     assert.equal(result.timedOut, true)
     assert.doesNotMatch(result.stdout, /ended by itself/u)
@@ -81,12 +81,13 @@ test("a boot acceptance call ends at its time limit, with the agent it is still 
     assert.ok(pid > 0, `no process number: ${result.stdout}\n${result.stderr}`)
     return pid
   })
-  // Ending an agent on Windows closes its output first, so there only its exit status shows that it ended by itself.
+  // On Windows the limit closes the agent's output whether or not it ended the agent, so there only its exit status shows that it ended by itself.
   assert.notEqual(hung.status, 0, "the limit ended nothing")
   assert.equal(gone.status, 0, "this agent exits before the limit; only what it started is left")
   // Windows can't trace a process whose parent has exited, so the test ends that one itself.
   if (windows) process.kill(goneChild)
-  for (let i = 0; i < 400 && (alive(hungChild) || alive(goneChild)); i += 1) await new Promise((resolve) => setTimeout(resolve, 50))
+  const deadline = Date.now() + 20000
+  while (Date.now() < deadline && (alive(hungChild) || alive(goneChild))) await new Promise((resolve) => setTimeout(resolve, 50))
   assert.deepEqual([alive(hungChild), alive(goneChild)], [false, false])
 })
 
