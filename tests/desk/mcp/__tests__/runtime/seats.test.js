@@ -127,6 +127,7 @@ test("a session that was replaced while it was silent learns it, and doesn't tak
   assert.equal(slept.active(), false)
   assert.equal(slept.overtaken().reason, "running_on:b")
   slept.leave()
+  now += 1000
   assert.equal(next.active(), true)
   next.leave()
   assert.equal(refs(), "")
