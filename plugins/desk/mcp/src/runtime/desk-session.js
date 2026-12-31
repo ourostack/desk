@@ -1828,7 +1828,8 @@ function rootUnavailableFix(error) {
     return `The saved desk binding ${error.activation_config} names ${missing}, which could not be validated. Restore access to that existing desk or correct the saved association through its authorized configuration; ${recheck}`
   }
   if (error?.source === "env:DESK") {
-    return `The DESK environment variable names ${missing}. Restore access to that existing desk or correct the explicit destination in the environment that launches Desk and reconnect the Desk MCP server; ${recheck}`
+    const create = error?.problem === "does not exist" ? " To start a new desk, follow desk:first-run-bootstrap, Entrance A, and choose that destination." : ""
+    return `The DESK environment variable names ${missing}. Restore access to that existing desk or correct the explicit destination in the environment that launches Desk and reconnect the Desk MCP server; ${recheck}${create}`
   }
   return `Restore access to the intended desk at ${missing} or correct the explicit destination the host passes; ${recheck}`
 }

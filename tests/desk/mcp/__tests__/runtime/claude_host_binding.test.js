@@ -358,6 +358,7 @@ test("a $DESK naming a missing folder degrades to root_unavailable with a DESK f
     assert.deepEqual(started.snapshot.diagnostic.root, { path: missing, source: "env:DESK", problem: "does not exist", activation_config: null })
     assert.match(started.snapshot.fix, /The DESK environment variable names/u)
     assert.match(started.snapshot.fix, /correct the explicit destination/u)
+    assert.match(started.snapshot.fix, /first-run-bootstrap/u)
   } finally {
     await removeTree(fixture.root)
   }

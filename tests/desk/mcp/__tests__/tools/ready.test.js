@@ -23,6 +23,15 @@ async function seedCard(root, track, slug, frontmatter, body = "") {
   await writeMarkdown(filePath, data, body)
 }
 
+test("desk_ready ranks a next step above equally situated newer work without one", async () => {
+  const root = await mkTempDeskRoot()
+  await seedCard(root, "ops", "without-next", { status: "processing", updated: "2026-12-01T00:00:02Z" })
+  await seedCard(root, "ops", "with-next", { status: "processing", updated: "2026-12-01T00:00:01Z" }, "**Next step:** Write the guide.\n")
+
+  const result = await desk_ready({ deskRoot: root })
+  assert.deepEqual(result.ready.map((item) => item.slug), ["with-next", "without-next"])
+})
+
 test("desk_ready ranks by blocking fanout, ready steps, status priority, and recency while skipping blocked/paused/waiting/terminal", async () => {
   const root = await mkTempDeskRoot()
 
