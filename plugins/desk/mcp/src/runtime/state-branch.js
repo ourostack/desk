@@ -17,6 +17,7 @@ import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
 import * as path from "node:path"
 import { fastGitAnswer } from "./fast-refs.js"
+import { spawnGitAsync } from "./spawn-git-async.js"
 
 export const STATE_BRANCH_REPAIR = "switch_state_branch"
 const OPERATION_MARKERS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply"]
@@ -37,6 +38,16 @@ export function runGit({ cwd, args, execFileImpl = execFile, env = process.env, 
   if (quick !== null) return Promise.resolve({ ok: quick.status === 0, stdout: String(quick.stdout).trim(), stderr: "", ...(includeExitCode ? { exitCode: quick.status } : {}) })
   const childEnv = { ...env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" }
   for (const name of GIT_LOCATION_VARIABLES) delete childEnv[name]
+  // A fetch has a connection process of its own, which `execFile`'s timeout leaves running.
+  if (args[0] === "fetch" && execFileImpl === execFile) {
+    return spawnGitAsync("git", ["-C", cwd, ...args], { env: childEnv, timeout: timeoutMs, windowsHide: true }).then(({ status, stdout, stderr, error }) => ({
+      ok: status === 0,
+      stdout: stdout.trim(),
+      stderr: stderr.trim() || (error?.message ?? ""),
+      ...(error?.code === "ETIMEDOUT" ? { timedOut: true } : {}),
+      ...(includeExitCode && Number.isInteger(status) ? { exitCode: status } : {}),
+    }))
+  }
   return new Promise((resolve) => {
     execFileImpl("git", ["-C", cwd, ...args], {
       encoding: "utf8",
