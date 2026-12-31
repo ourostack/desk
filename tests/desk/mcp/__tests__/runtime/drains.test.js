@@ -2822,6 +2822,80 @@ test("a new issue held back because its claims couldn't be read is judged as new
   }
 })
 
+test("what a person says on a held-back new issue wakes the drain once, whoever has the issue", async () => {
+  const waiting = claimPost(1, owner.claimAs, T(1))
+  waiting.body = waiting.body.replace("\n", "\nBlocked: the sign-in, ask Sam.\n")
+  for (const claim of [claimPost(1, "peer", T(1)), waiting]) for (const when of ["before", "during", "as access returns"]) for (const what of ["comment", "title"]) {
+    const name = `${claim === waiting ? "own" : "peer"}, ${when}, ${what}`
+    const comments = { 9: [] }
+    const w = await gitWorld([issue(8, T(0))], { 9: [claim] }, comments)
+    await w.poll()
+    w.listChanges()
+    const read = w.api.keptClaims
+    w.api.keptClaims = async () => new Map()
+    w.issues.push({ ...issue(9, T(1)), comments: 0 })
+    const speak = () => {
+      if (what === "comment") comments[9].push({ ...claimPost(20, "x", T(3)), body: "This now loses data, please look.", user: { login: "person" } })
+      w.issues[1] = { ...w.issues[1], updated_at: T(3), comments: comments[9].length, ...(what === "title" ? { title: "It loses data" } : {}) }
+    }
+    const told = []
+    const poll = async () => told.push(...(await w.poll()).wakes.flatMap(({ events }) => events.map(event => [event.number, event.why])))
+    await poll()
+    if (when === "before") speak()
+    w.unlisted = 403
+    await poll()
+    if (when === "during") speak()
+    await poll()
+    if (when === "as access returns") speak()
+    w.api.keptClaims = read
+    w.unlisted = null
+    for (let i = 0; i < 4; i++) await poll()
+    assert.deepEqual(told, [[9, what === "comment" ? `comment 20 by person` : "title or body edited"]], name)
+  }
+})
+
+test("claims that can be read while the list is still refused are judged then, and told once", async () => {
+  const taken = ouroPrPost(2, `Taken over by peer from ${owner.claimAs}: it stopped.`, "claim: peer", T(1))
+  for (const listed of [true, false]) for (const full of [true, false]) {
+    const commits = { 7: [claimPost(1, owner.claimAs, T(0))] }
+    const w = await gitWorld([claimedIssue(T(0))], commits)
+    await w.poll()
+    if (!full) w.listChanges()
+    const read = w.api.keptClaims
+    if (listed) {
+      w.api.keptClaims = async () => new Map()
+      commits[7].push(taken)
+      await w.poll()
+    }
+    w.unlisted = 403
+    await w.poll()
+    if (!listed) commits[7].push(taken)
+    w.api.keptClaims = read
+    w.issues.push({ ...issue(9, T(40)), comments: 0 })
+    const told = []
+    for (let i = 0; i < 5; i++) {
+      if (i === 3) w.unlisted = null
+      told.push(...(await w.poll()).wakes.flatMap(({ events }) => events.map(event => [event.number, event.why])))
+    }
+    assert.deepEqual(told.sort(), [[7, `comment ${shaOf(2)} by maintainer`], [9, "new issue"]], `listed ${listed}, full ${full}`)
+  }
+  const w = await gitWorld([issue(8, T(0))], { 9: [claimPost(1, "peer", T(1)), about(2, "withdraws", 1, T(2))] })
+  await w.poll()
+  const read = w.api.keptClaims
+  w.api.keptClaims = async () => new Map()
+  w.issues.push({ ...issue(9, T(1)), comments: 0 })
+  await w.poll()
+  w.unlisted = 403
+  assert.deepEqual((await w.poll()).wakes, [])
+  w.api.keptClaims = read
+  const told = []
+  for (let i = 0; i < 4; i++) {
+    if (i === 2) w.unlisted = null
+    told.push(...(await w.poll()).wakes.flatMap(({ events }) => events.map(event => [event.number, event.why])))
+  }
+  assert.deepEqual(told, [[9, "new issue"]])
+})
+
 test("a claim judged while the list is refused is read once, and a later one is noticed when the list is back", async () => {
   const commits = { 7: [claimPost(1, owner.claimAs, T(0))] }
   const w = await gitWorld([claimedIssue(T(0))], commits)
