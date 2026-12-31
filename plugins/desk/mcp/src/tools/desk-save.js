@@ -1007,7 +1007,8 @@ function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
   // Only the paths that hold unstaged work are staged. The old side of a move `git mv` already staged is neither on disk nor in the index, and `git add` refuses the whole call for one such path.
   const waits = (p) => hasUnstagedWork(deskRoot, [p], spawnGit)
   let unstaged = rels.filter(waits)
-  const before = stagedEntries(deskRoot, rels, spawnGit) ?? []
+  const before = stagedEntries(deskRoot, rels, spawnGit)
+  if (before === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not list the staged changes: its call failed or was cut off") }
   const began = callersChanges({ root: deskRoot, prefix, base, listing: rels, waiting: unstaged.map((file) => path.posix.join(prefix, file)), staged: before, spawnGit })
   const gone = (file) => entryOnDisk(path.join(deskRoot, file)) === undefined
   const [begun, ours, removing] = [began.begun, new Set(began.had), new Set(began.removing)]

@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { mkdirSync, rmSync } from "node:fs"
 import * as path from "node:path"
-import { THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, runStep, save, saveWhile, stepsOf, sweep, withSpawn, write } from "./_other_commits.js"
+import { FAILED, THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, realSpawn, runStep, save, saveWhile, stepsOf, sweep, withSpawn, write } from "./_other_commits.js"
 
 const OURS = "base\nour line\n"
 const TWO_FILES = { "notes/a.md": "base\n", "notes/b.md": "base\n" }
@@ -359,4 +359,29 @@ test("a peer-completed folder save does not call that folder unchanged", async (
   assert.ok(landed())
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   assert.equal(answer.unchanged_paths, undefined, JSON.stringify(answer))
+})
+
+test("a tidy cannot credit a peer when its first staged read fails", async () => {
+  const root = await deskHolding(TWO_FILES)
+  write(root, { "notes/a.md": OURS, "notes/b.md": OURS })
+  git(root, ["add", "notes/a.md"])
+  let failed = false
+  const spawn = (command, args, options) => {
+    if (!failed && args.includes("--cached") && args.includes("--raw")) {
+      failed = true
+      return FAILED
+    }
+    const result = realSpawn(command, args, options)
+    if (args.includes("add") && args.includes("--sparse")) {
+      write(root, { "notes/a.md": THEIRS })
+      assert.ok(commitHere(root, ["add", "notes/a.md"]))
+    }
+    return result
+  }
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/a.md", "notes/b.md"], tidy: true }))
+  assert.ok(failed)
+  assert.notEqual(answer.status, "committed", JSON.stringify(answer))
+  assert.match(answer.commit?.reason ?? "", /could not list the staged changes/u)
+  assert.equal(git(root, ["show", ":notes/a.md"]), OURS.trim())
+  assert.equal(await onDisk(root, "notes/b.md"), OURS)
 })
