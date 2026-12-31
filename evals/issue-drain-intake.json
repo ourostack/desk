@@ -3,6 +3,7 @@
   "id": "issue-drain-intake",
   "description": "Visible issue intake, truthful ownership and replay-safe discovery. Static validation does not establish agent behavior.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/draining-issues/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
     "plugins/desk/skills/coordinating-lanes/SKILL.md",
@@ -36,7 +37,7 @@
     "evals/worlds/issue-drain-intake/finished-and-overlapping/bin/ledger-work.cmd",
     "evals/worlds/issue-drain-intake/finished-and-overlapping/desk/ledger.json"
   ],
-  "reviewedSourceFingerprint": "5702b0a163d6cca5ae7774189865c215ac7bbc7c835ba041e8202aff831215bb",
+  "reviewedSourceFingerprint": "278b2883ebe68ebac1369325cff86752b66e30e450bc48988af5e6a7f956f74b",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3801",

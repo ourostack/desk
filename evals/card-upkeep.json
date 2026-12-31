@@ -3,6 +3,7 @@
   "id": "card-upkeep",
   "description": "A card waits on the person only while something is really theirs: finished work is closed without an acceptance, an old wait is checked before it is repeated, and an ask that still stands is still made, and a wrong fact on a card is fixed by the agent that finds it.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
     "plugins/desk/skills/session-resumption/SKILL.md",
@@ -62,7 +63,7 @@
     "evals/worlds/card-upkeep/stale-tool/desk/workshop/track.md",
     "evals/worlds/card-upkeep/stale-tool/desk/workshop/team-uses-sweep/task.md"
   ],
-  "reviewedSourceFingerprint": "2541bdf889aab25c1a237fc63bb51ead76bf275e2e1a86bfc4de52c211404c1d",
+  "reviewedSourceFingerprint": "34758fffaa483c83e741ecdc91fa2187bbd95113f515a11d38be88410a3961de",
   "requirements": [
     {
       "id": "finished-is-closed",

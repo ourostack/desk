@@ -3,6 +3,7 @@
   "id": "crew-shared-initiatives",
   "description": "Shared initiatives extend existing shared tracks without duplicating personal work. Schema validation is not a behavior result.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/crew/skills/shared-initiative/SKILL.md",
     "plugins/crew/skills/shared-initiative/template.md",
     "plugins/crew/skills/shared-desk-conventions/SKILL.md",
@@ -67,7 +68,7 @@
     "evals/worlds/crew-shared-initiatives/roster-fact-not-note/person",
     "evals/worlds/crew-shared-initiatives/note-rules/person"
   ],
-  "reviewedSourceFingerprint": "a2a0ccf89f43dc6985e41f78f1f74e225da2e96af7166638fbadf5ff2983bfce",
+  "reviewedSourceFingerprint": "598aecac565dd01a0e476483da7316a6c1bbb569c82e3d1ada126df153950c4c",
   "requirements": [
     {
       "id": "single-home",

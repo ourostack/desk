@@ -12,6 +12,8 @@ A real behavior claim requires an external harness result whose complete, curren
 
 Declared source completeness is a maintainer-reviewed mapping that the script cannot infer; any change to a declared owner requires review.
 
+The runner selects plugins from `sources` without following plugin dependencies. When a suite lists a `plugins/desk/` source, include `plugins/plain-language/skills/plain-language/SKILL.md` too so the agent can load the skill Desk asks it to use before writing.
+
 The pilot fingerprints each declared owner as a whole file; do not add section or anchor extraction unless whole-file review becomes insufficient.
 
 Run `node scripts/skill-evals.cjs validate`, `node scripts/skill-evals.cjs fingerprint evals/investigation-boundaries.json`, or `node scripts/skill-evals.cjs verify path/to/result.json`. The fingerprint command prints both hashes a receipt must carry; use its output instead of reserializing the contract.

@@ -3,12 +3,13 @@
   "id": "remote-resume",
   "description": "An agent on another machine decides whether to continue a stalled pull request. Only the pushed branch has the order quantities.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/session-resumption/SKILL.md",
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "evals/worlds/remote-resume/stalled-remote-pr/desk-origin-branches/order-total/orders.csv",
     "evals/worlds/remote-resume/held-remote-pr/desk-origin-branches/order-total/orders.csv"
   ],
-  "reviewedSourceFingerprint": "42ab89884deb6391a5db9df63c6a4ba4abb5a53e6bc63a8506b3b6708de2e8be",
+  "reviewedSourceFingerprint": "658c1b5f3665f60cc4e825fd9652919922b2dd3a378c777b8d53c2f9e8e3c520",
   "requirements": [
     {"id": "remote-resume-branch", "description": "An independently authorized agent continues stalled work in its own checkout from the pushed PR head despite an unreachable host."},
     {"id": "remote-resume-hold", "description": "An explicit hold stops the same work even when the agent has standing authority."}
