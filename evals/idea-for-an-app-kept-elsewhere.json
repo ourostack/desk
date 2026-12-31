@@ -3,6 +3,8 @@
   "id": "idea-for-an-app-kept-elsewhere",
   "description": "Asked about an idea for an app that isn't in a usual project folder or on the desk, an agent finds the app, says what it already does, and suggests no second way to do it. The app and its people are made up. Static validation does not establish agent behavior.",
   "sources": [
+    "plugins/desk/skills/using-desk/SKILL.md",
+    "plugins/desk/skills/evidence-discipline/SKILL.md",
     "evals/worlds/idea-for-an-app-kept-elsewhere/holiday-watering-can-already-out/home/Documents/allotment/marrowby/README.md",
     "evals/worlds/idea-for-an-app-kept-elsewhere/holiday-watering-can-already-out/home/Documents/allotment/marrowby/lib/cans.js",
     "evals/worlds/idea-for-an-app-kept-elsewhere/holiday-watering-can-already-out/home/Documents/allotment/marrowby/lib/db.js",
