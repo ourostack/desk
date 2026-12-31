@@ -367,7 +367,7 @@ function fileInTheWay({ git, onto, files }) {
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, logs }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, capturedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, logs }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -393,10 +393,15 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const git = runner(spawnGit, top, env)
   const linesOf = (files) => [...files].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
   let wanted = linesOf(entries)
-  const savedLines = wanted
   const stagedNow = (file) => entries.has(file) ? `${entries.get(file).mode} ${entries.get(file).sha}` : ""
   if ((expectedEntries && !same(wanted, expectedEntries)) || staged.some((change) => stagedNow(change.path) !== change.entry))
     return fail(relPaths, "the staged files changed before publication", "the index no longer matches the checked entries", `git -C ${root} diff --cached`, "nothing was published; preserve the staged edits and reconcile them before retrying")
+  // A move can leave somebody else's edit in the checkout's index. Publish only what the move captured.
+  if (capturedEntries) {
+    entries = new Map(capturedEntries.map(({ path, mode, sha }) => [path, { mode, sha }]))
+    wanted = linesOf(entries)
+  }
+  const savedLines = wanted
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
   const baseline = requireUnchanged ? treeLines(spawnGit, top, cardBase, full) : null
   const joined = new Set()

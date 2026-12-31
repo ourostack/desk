@@ -836,6 +836,17 @@ test("a wait written on a claim kept in git holds the draft, on the draft or its
   }
 })
 
+test("a line that restricts publication doesn't keep a draft from being offered", async () => {
+  for (const line of ["Do not publish.", "Local review only. Do not publish."]) {
+    for (const number of [7, 12]) {
+      const w = await heldDraft()
+      w.comments[number] = [...(w.comments[number] ?? []), by("maintainer", line, "00:05", 99)]
+      w.end("h7:build", "h8:review")
+      assert.deepEqual(await w.offers("02:10"), [AUTHOR], `${line} on #${number}`)
+    }
+  }
+})
+
 test("a drain that names no account checks claims with the login that polls", async () => {
   const { account: _, ...drain } = DRAIN
   const w = await heldDraft({ drain })
