@@ -586,13 +586,15 @@ test("a server stuck in its first step asks the idle proxy for a new one, after 
   const asked = () => sent.filter((message) => message.op === "stalled")
   await session.statusUntil((status) => status.phase_since || status.admission?.phase_since)
   const now = Date.now
-  let ahead = 90_000
+  let ahead = 19 * 60_000
   t.mock.method(Date, "now", () => now() + ahead)
   await session.call("desk_status")
   assert.deepEqual(asked(), [])
-  ahead = 121_000
+  ahead = 21 * 60_000
   await session.call("desk_status")
-  assert.deepEqual(asked(), [{ desk: "focus-handoff", v: 1, token: "test", op: "stalled" }])
+  const [{ owed, ...request }, ...more] = asked()
+  assert.deepEqual([request, more, owed.calls], [{ desk: "focus-handoff", v: 1, token: "test", op: "stalled" }, [], []])
+  assert.ok(owed.start > Date.now(), "the new server is kept for the start somebody was told about")
 })
 
 for (const entry of [indexPath, bootstrapPath]) {
