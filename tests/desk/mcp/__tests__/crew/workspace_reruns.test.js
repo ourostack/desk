@@ -64,6 +64,29 @@ test("a first push to an empty repository that is refused takes the commit back,
   assert.ok(mainFiles(repo.bare).includes("desks/first/AGENTS.md"))
 })
 
+test("a first push that was cut off is published when GitHub has it, and says so when it does not or cannot be asked", async () => {
+  const start = async (spawnGit) => {
+    const repo = await teamRepo({})
+    return startWorkspace({ repo: repo.clone, spawnGit: spawnGit(repo), gh: fakeGh(repo.bare).gh, wait: noWait, now: NOW, apply: true, founder: { alias: "first", identity: "first_example" } })
+  }
+  const cut = { status: null, stdout: "", stderr: "" }
+  const landed = await start((repo) => (cmd, args, options) => {
+    const real = repo.spawnGit(cmd, args, options)
+    return args.includes("push") ? cut : real
+  })
+  assert.equal(landed.state, "published", landed.message)
+  const absent = await start((repo) => (cmd, args, options) => (args.includes("push") ? cut : repo.spawnGit(cmd, args, options)))
+  assert.equal(absent.stage, "push")
+  assert.match(absent.message, /cut off at its time limit, and the server did not have it when asked/u)
+  let pushed = false
+  const unknown = await start((repo) => (cmd, args, options) => {
+    if (args.includes("push")) pushed = true
+    return pushed && (args.includes("push") || args.includes("ls-remote")) ? cut : repo.spawnGit(cmd, args, options)
+  })
+  assert.equal(unknown.stage, "push")
+  assert.match(unknown.message, /the server could not be asked whether it arrived/u)
+})
+
 test("a refused commit in a repository with history takes back only what the start wrote", async () => {
   const repo = await teamRepo({})
   await fs.writeFile(path.join(repo.clone, "notes.md"), "Placeholder\n")

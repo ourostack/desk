@@ -2086,11 +2086,7 @@ export async function runOrgLaunch({
           primitives.runGit(publishClone, ["fetch", "-q", workerRepoDir, candidateHead], { env, spawn: spawnSyncImpl })
           primitives.runGit(publishClone, ["checkout", "-q", "-B", org.mission.branch, "FETCH_HEAD"], { env, spawn: spawnSyncImpl })
         }
-        const pushedTarget = primitives.runGit(
-          publishClone,
-          ["push", "-q", `--force-with-lease=refs/heads/${org.mission.branch}:${currentHeadSha}`, "origin", `HEAD:refs/heads/${org.mission.branch}`],
-          { env, spawn: spawnSyncImpl, allowFailure: true },
-        )
+        const pushedTarget = primitives.pushBranch(publishClone, org.mission.branch, currentHeadSha, { env, spawn: spawnSyncImpl })
         if (pushedTarget.status === 0) break
         // Another seat's work landed first: carry this seat's commits onto it and verify the result again.
         const previousHead = currentHeadSha

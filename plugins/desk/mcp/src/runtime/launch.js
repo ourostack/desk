@@ -18,6 +18,8 @@ import { readKeeperInputs } from "./keeper-inputs.js"
 import { isOrgMissionSpec, runOrgLaunch } from "./org-launch.js"
 import { progressOf } from "./outcomes.js"
 import { startSeat, validateWork } from "./seats.js"
+import { cutOffPush, pushLanded } from "./push-landed.js"
+import { stoppable } from "./spawn-git-sync.js"
 import { readOnlyEnv } from "../util/read-only-git.js"
 
 const CARD_ID = /^([A-Za-z0-9][A-Za-z0-9._-]{0,63})\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/u
@@ -198,7 +200,7 @@ function cleanGitEnv(env) {
 }
 
 function runGit(cwd, args, { env, spawn, allowFailure = false, bare = false }) {
-  const run = spawn("git", [bare ? "--git-dir" : "-C", cwd, "-c", "core.quotePath=false", ...args], {
+  const run = stoppable(spawn)("git", [bare ? "--git-dir" : "-C", cwd, "-c", "core.quotePath=false", ...args], {
     encoding: "utf8",
     env: args[0] === "status" ? readOnlyEnv(cleanGitEnv(env)) : cleanGitEnv(env),
     timeout: 30_000,
@@ -211,6 +213,16 @@ function runGit(cwd, args, { env, spawn, allowFailure = false, bare = false }) {
     throw ax("launch-git-failed", `git ${args[0]} failed in ${cwd}: ${detail}`, "Verify git is installed and the shared repositories are readable and writable, then run drains launch again")
   }
   return { status: run.status, stdout, stderr }
+}
+
+// Fast-forwards `branch` on origin from `head` to HEAD. A push that was cut off may still have landed, so origin is asked before it counts as failed.
+function pushBranch(cwd, branch, head, { env, spawn }) {
+  const git = (args) => runGit(cwd, args, { env, spawn, allowFailure: true })
+  const ref = `refs/heads/${branch}`
+  const pushed = git(["push", "-q", `--force-with-lease=${ref}:${head}`, "origin", `HEAD:${ref}`])
+  if (pushed.status !== null) return pushed
+  const landed = pushLanded(git, "origin", ref, git(["rev-parse", "HEAD"]).stdout.trim())
+  return landed === "landed" ? { ...pushed, status: 0 } : { ...pushed, stderr: cutOffPush(landed) }
 }
 
 function assertSafeRelativePath(relPath, field) {
@@ -2256,12 +2268,7 @@ function pushDeskUpdate({ deskClone, deskBranch, card, expectedCardBlob, writeFi
     writeFiles(deskClone)
     runGit(deskClone, ["add", "--", `${track}/${slug}/task.md`, `${track}/${slug}/log.md`], { env, spawn })
     runGit(deskClone, ["commit", "-q", "-m", commitMessage], { env, spawn })
-    const push = runGit(
-      deskClone,
-      ["push", "-q", `--force-with-lease=refs/heads/${deskBranch}:${remoteHead}`, "origin", `HEAD:refs/heads/${deskBranch}`],
-      { env, spawn, allowFailure: true },
-    )
-    if (push.status === 0) return { pushed: true, reason: null }
+    if (pushBranch(deskClone, deskBranch, remoteHead, { env, spawn }).status === 0) return { pushed: true, reason: null }
   }
   return { pushed: false, reason: "desk_push_conflict" }
 }
@@ -2358,6 +2365,7 @@ const LAUNCH_PRIMITIVES = Object.freeze({
   asIsoString,
   parseLaunchFrontmatter,
   runGit,
+  pushBranch,
   snapshotRefs,
   resolveDefaultBranch,
   assertSafeRelativePath,
@@ -3115,11 +3123,7 @@ export async function runLaunch({
     runGit(runDir, ["clone", "-q", "-c", "core.autocrlf=false", "-b", mission.branch, shared.repoRemote, "target-publish"], { env, spawn: spawnSyncImpl })
     runGit(publishClone, ["fetch", "-q", workerRepoDir, candidateHead], { env, spawn: spawnSyncImpl })
     runGit(publishClone, ["checkout", "-q", "-B", mission.branch, "FETCH_HEAD"], { env, spawn: spawnSyncImpl })
-    const pushedTarget = runGit(
-      publishClone,
-      ["push", "-q", `--force-with-lease=refs/heads/${mission.branch}:${headSha}`, "origin", `HEAD:refs/heads/${mission.branch}`],
-      { env, spawn: spawnSyncImpl, allowFailure: true },
-    )
+    const pushedTarget = pushBranch(publishClone, mission.branch, headSha, { env, spawn: spawnSyncImpl })
     if (pushedTarget.status !== 0) {
       const moved = !snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl }).split("\n").includes(`${headSha}\trefs/heads/${mission.branch}`)
       const why = moved ? "branch_moved" : `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
