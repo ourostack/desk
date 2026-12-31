@@ -337,7 +337,7 @@ test("a day with no places left and a code Microsoft refuses are DOWN", async ()
   } finally {
     await service.rows("DELETE FROM counts WHERE name = 'new_person'");
   }
-  rmSync(join(home, "state/state.json"));
+  writeFileSync(join(home, "state/state.json"), JSON.stringify({ question: { which: "extension listener", since: 1 } }));
   microsoft.then = (address, response) => html(response, "That code didn't work. Check the code and try again.");
   assert.match((await look()).said, /^DOWN code-refused/);
 });
