@@ -572,7 +572,7 @@ function moveToBase(git, args, base, stage) {
   for (const name of inWay.same) {
     const file = path.join(inWay.top, name)
     const stat = lstatSync(file)
-    if (!git.adopted.has(file)) git.adopted.set(file, stat.isSymbolicLink() ? { link: readlinkSync(file) } : { bytes: readFileSync(file), mode: stat.mode })
+    git.adopted.set(file, stat.isSymbolicLink() ? { link: readlinkSync(file) } : { bytes: readFileSync(file), mode: stat.mode })
   }
   git.must(args, stage)
 }
