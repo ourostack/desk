@@ -1765,7 +1765,6 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     capturePhase(preparedCaptureId, "waiting", env)
     throw error
   }
-  capturePhase(preparedCaptureId, "waiting", env)
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
   const open = openResources(newBody)
   const resourceWrite = resourceRows !== undefined || !isDeepStrictEqual(openResources(existing.content), open)

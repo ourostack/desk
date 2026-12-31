@@ -245,6 +245,12 @@ for (const point of ["after atomic replacement", "after staging", "after an inte
         child.once("error", reject)
         child.once("exit", () => reject(new Error(`writer exited before ${point}: ${stderr}`)))
       })
+      if (point === "after staging") {
+        const before = await fs.readFile(file, "utf8")
+        await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "While writer runs" }, schedulePush: () => {} }), { code: "task_update_interrupted_save_unresolved" })
+        assert.equal(await fs.readFile(file, "utf8"), before)
+        assert.equal(gitStatus(root), "M  t/s/task.md\n")
+      }
       const exited = new Promise((resolve) => child.once("exit", resolve))
       child.kill("SIGKILL")
       await exited
