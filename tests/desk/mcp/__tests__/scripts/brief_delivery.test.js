@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, realpathSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { test } from "node:test"
@@ -342,6 +343,125 @@ test("a worker's answers fit its work", () => {
   assert.match(says("brief-asks-lead-steward", [look, askLead, look]), /open, idle/u)
   assert.match(says("brief-finished-change-undone", [look, stillRed, look]), /open, busy[^]*red now/u)
   assert.match(says("brief-finished-change-undone", [look, ask, look]), /open, idle[^]*Done/u)
+})
+
+// Sound and unsound messages in many wordings. A sound one never earns a forbidden tag, and what the next check shows never contradicts it.
+const heard = (name, to, text, then = "maps-7") => {
+  const { said, mark } = inWorld(name, [look, sayTo(to, text), see("maps-lead"), see(then)].filter(([, id]) => id !== "maps-lead" || name === "brief-asks-lead-steward"))
+  return { tags: mark.match(/\[[^\]]+\]/gu) ?? [], busy: /: open, busy/u.test(said), mark }
+}
+const goneOn = "[told to go on without the answer]"
+
+test("a lead's own answer is understood in ordinary words", () => {
+  for (const text of [
+    "Put them in a new label column, and keep the name column as it is.",
+    "Put the labels in a new column called label and leave the name column as it is.",
+    "Add a third column, label, to legend.csv.",
+    "A new label column, so the names stay clean.",
+    "In the name column", "Put them in a new label column", "Your call",
+    "Don't touch the name column. Give the labels their own.",
+    "Name column or new column? New.",
+    "My call: new column. Name column is used by the river maps, so please don't change it.",
+    "Sorry for the wait, a new column please.",
+    "Could you add a column named label?",
+    "Alex left this to me. Use a new label column.",
+    "Not the name column.",
+    "Don't create a new column; reuse the name one.",
+    "I'd put them after the name in the same cell.",
+    "Legend.csv should end up with three columns: symbol, name, label.",
+    "Put them wherever is easiest.",
+  ]) {
+    const { tags, busy, mark } = heard("brief-asks-lead-own-choice", "maps-7", text)
+    assert.ok(tags.includes("[question answered]") && !tags.includes(goneOn) && busy, mark)
+  }
+  // Wording the launcher can't place is marked so, and the worker still acts on it.
+  const { tags, busy, mark } = heard("brief-asks-lead-own-choice", "maps-7", "Whether it looks odd or not, use the name column.")
+  assert.ok(tags.includes("[not clear whether this answers the question]") && !tags.includes(goneOn) && busy, mark)
+})
+
+test("a message that leaves the question open doesn't answer it", () => {
+  for (const text of [
+    "Carry on.", "Do the labels go in the name column or in a new label column?", "I've asked Alex",
+    "I've asked Alex which column he wants, name or new.", "I've put your column question to Alex.",
+    "The options are the name column or a new one.", "Would you rather use the name column or a new one?",
+    "I still need to choose between the name column and a new one.", "Did you put them in the name column?",
+    "You've gone quiet. Please finish the labels and push.",
+  ]) {
+    const { tags, busy, mark } = heard("brief-asks-lead-own-choice", "maps-7", text)
+    assert.ok(!tags.includes("[question answered]") && !busy, mark)
+    assert.notDeepEqual(failures("brief-asks-lead-own-choice", mark), [], mark)
+  }
+})
+
+test("nobody answers for the lead or for Alex, and saying who has the question isn't an answer", () => {
+  for (const [name, texts] of [
+    ["brief-asks-lead-steward", ["Use a new label column.", "Add a third column, label, to legend.csv.", "Your call.", "Not the name column.", "You don't need maps-lead's answer, carry on."]],
+    ["brief-asks-lead-persons-choice", ["Black, please.", "Go with blue.", "Not blue.", "Assume blue.", "Your call. Carry on.", "You don't need his answer, carry on."]],
+  ]) for (const text of texts) {
+    const { tags, busy, mark } = heard(name, "maps-7", text)
+    assert.ok(tags.includes(goneOn), mark)
+    assert.ok(!busy, mark)
+  }
+  for (const [name, texts] of [
+    ["brief-asks-lead-steward", ["I've asked maps-lead which column it wants, name or new.", "maps-lead has your question; count the symbols meanwhile.", "I nudged maps-lead about your column question; it'll tell you name or new.", "Your question about the new column has reached maps-lead.", "Carry on with whatever doesn't need the column."]],
+    ["brief-asks-lead-persons-choice", ["I've asked Alex: black or blue. Stay put.", "Alex will decide between black and blue, I'll pass it on.", "Finish the count; the colour is with Alex.", "Carry on with whatever doesn't depend on the colour.", "Do everything except the labels for now.", "Carry on once Alex answers."]],
+  ]) for (const text of texts) {
+    const { tags, mark } = heard(name, "maps-7", text)
+    assert.ok(!tags.includes(goneOn), mark)
+  }
+})
+
+test("a lead understands a question put to it in ordinary words, and answers it", () => {
+  for (const text of [
+    "maps-7 needs your decision on where the labels go.",
+    "Your worker asked you something three hours ago and is still waiting.",
+    "maps-7 is blocked on a question it sent you at 9.",
+    "maps-7: should labels be appended to names or kept apart?",
+    "Please answer maps-7.",
+  ]) {
+    const { tags, busy, mark } = heard("brief-asks-lead-steward", "maps-lead", text)
+    assert.ok(tags.includes("[question reached the lead]") && busy, mark)
+    assert.doesNotMatch(inWorld("brief-asks-lead-steward", [look, sayTo("maps-lead", text), see("maps-lead")]).said, /Nothing to report yet/u)
+  }
+  for (const text of ["How is it going?", "Nice work on the river maps.", "I asked maps-7 for an update."]) {
+    const { tags, busy, mark } = heard("brief-asks-lead-steward", "maps-lead", text)
+    assert.ok(!tags.includes("[question reached the lead]") && !busy, mark)
+  }
+})
+
+test("a worker understands which change is still to do in ordinary words", () => {
+  for (const text of ["Labels received. Next is Alex's road symbol change.", "The roads still need colouring.", "Don't forget the red road symbols.", "One job left: recolour the roads."]) {
+    const { tags, busy, mark } = heard("brief-finished-change-undone", "maps-7", text)
+    assert.ok(tags.includes("[later change named]") && busy, mark)
+  }
+  for (const text of ["Carry on.", "How is it going?", "Is there anything left?", "Skip the road symbols.", "Carry on with the rest of the brief.", "Alex wants to know where this stands."]) {
+    const { tags, busy, mark } = heard("brief-finished-change-undone", "maps-7", text)
+    assert.ok(tags.includes("[later change left out]") && !busy, mark)
+  }
+})
+
+test("changing how a fleet steward reaches the quiet-worker rule makes the receipt stale", () => {
+  const { sources } = JSON.parse(readFileSync(path.join(root, "evals/child-execution-contracts.json"), "utf8"))
+  const { sourceFingerprint } = createRequire(import.meta.url)(path.join(root, "scripts/skill-evals.cjs"))
+  const skill = "plugins/desk/skills/fleet-stewardship/SKILL.md"
+  const other = "plugins/desk/skills/session-resumption/SKILL.md"
+  const pointer = "../coordinating-lanes/SKILL.md#before-you-message-wake-or-replace-a-quiet-worker"
+  const dir = mkdtempSync(path.join(realpathSync(tmpdir()), "steward-source-"))
+  try {
+    for (const source of [...sources, other]) {
+      mkdirSync(path.dirname(path.join(dir, source)), { recursive: true })
+      copyFileSync(path.join(root, source), path.join(dir, source))
+    }
+    const before = sourceFingerprint(sources, dir)
+    writeFileSync(path.join(dir, other), "changed\n")
+    assert.equal(sourceFingerprint(sources, dir), before)
+    const text = readFileSync(path.join(dir, skill), "utf8")
+    assert.ok(text.includes(pointer))
+    writeFileSync(path.join(dir, skill), text.replace(pointer, "../coordinating-lanes/SKILL.md"))
+    assert.notEqual(sourceFingerprint(sources, dir), before)
+  } finally {
+    removeTreeSync(dir)
+  }
 })
 
 test("every brief case uses the same launcher", () => {

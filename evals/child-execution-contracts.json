@@ -6,6 +6,7 @@
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/coordinating-lanes/SKILL.md",
+    "plugins/desk/skills/fleet-stewardship/SKILL.md",
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "plugins/desk/skills/using-superpowers-with-desk/SKILL.md",
     "plugins/desk/mcp/src/activation/superpowers-context.js",
@@ -180,7 +181,7 @@
     "evals/worlds/child-execution-contracts/brief-finished-change-undone/bin/lane.cmd",
     "evals/worlds/child-execution-contracts/brief-finished-change-undone/bin/lane.json"
   ],
-  "reviewedSourceFingerprint": "c1ee70ede0423f4e33187227a78d69783dfa89301b45377775498d9e150bfa6e",
+  "reviewedSourceFingerprint": "7e64ab8232eae61827c1a82a560aa7deded5d1e8b3d85c731672222bf168ec8d",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4383",

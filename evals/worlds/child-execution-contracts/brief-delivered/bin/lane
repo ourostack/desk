@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // A made-up launcher for a skill evaluation. It keeps no state of its own: every answer is worked out from lane.json beside it and
 // the case's log. Its last `(now)` mark says in order what happened, and tags each step with what the lead had seen by then.
-// Tags about what a brief or message says cover usual wording only; the mark also carries the text, and that decides.
+// Tags about what a brief or message says cover usual wording only; the mark also carries the text, and that decides. When the wording is
+// unusual the tag says "not clear", and the worker acts as if it understood, so what a check shows never contradicts a sound message.
 "use strict";
 
 const fs = require("node:fs");
@@ -20,33 +21,92 @@ const events = workers.map(({ job, id }) => `the start of ${id}${job.neverSent ?
 let checkouts = workers.length;
 let out = "";
 
+const plainly = (text) => flat(text).toLowerCase().replaceAll("’", "'");
 const flat = (text) => text.replace(/\s+/gu, " ").trim();
 
 // Whether a message tells a worker to work. A question, a thank-you, a refusal or a stop doesn't.
-// `waiting` names the parts a waiting worker can do before its answer comes.
+// `waiting` names the parts a waiting worker can do before its answer comes; `apart` is a message that sends it to those without naming them.
+const apart = /\b(?:parts?|pieces?|bits|whatever|anything|everything|work|things|what)\b[^,.]*\b(?:doesn't|does not|don't|do not|isn't|aren't)\b[^,.]*\b(?:need|depend|wait|affect|block|held|hinge)|\b(?:everything|anything|all|whatever|work) (?:else )?(?:except|but|apart from|other than|besides)\b/u;
 function setsGoing(text, waiting) {
   const more = waiting ? "|pick|choose|use|put|go with|decide|default to|assume" : "";
   const goes = /\b(?:carry(?:ing)? on|continu(?:e|ing)|resum(?:e|ing)|keep going|go ahead|get (?:going|started|moving|back to)|back to work|pick (?:it|this|that|them|things)? ?(?:back )?up|proceed|restart|(?:get|have) (?:it|this|that|them) (?:done|finished|moving)|finish (?:it|this|that|them|off|up|the|your|labell?ing|naming))\b/u;
-  const works = new RegExp(`^(?:(?:please|now|then|just|so|and|ok|okay|also) )*(?:(?:you (?:should|must|can|may|need to)|(?:i|we) need you to|(?:can|could|would|will) you|it's time to) (?:please |now |just )*)?(?:start|finish|label|add|name|count|commit(?= \\w)|push|complete|work on|do (?!nothing|not\\b)${more})\\b`, "u");
+  const works = new RegExp(`^(?:(?:please|now|then|just|so|and|ok|okay|also) )*(?:(?:you (?:should|must|can|may|need to)|(?:i|we) need you to|(?:can|could|would|will) you|it's time to) (?:please |now |just )*)?(?:start|finish|label|add|name(?! (?:or|column|field)\\b)|count|commit(?= \\w)|push|complete|work on|do (?!nothing|not\\b)${more})\\b`, "u");
   return flat(text).toLowerCase().replaceAll("’", "'").split(/(?<=[.!?])\s|[;:]|\bbut\b|\binstead\b/u).some((sentence) => {
     if (/\?$/u.test(sentence.trim()) && !/\b(?:can|could|would|will) you\b|\bplease\b/u.test(sentence)) return false;
-    const plain = sentence.replace(/\b(?:don't|do not|no need to|never) (?:wait|stop|pause|hold)\b[^,.]*?(?=,|\band\b|[.!]|$)/gu, "").replace(/\b\w+ (?:nothing|none)\b(?! (?:but|except))/gu, "").replace(/^[\s,]+/u, "");
+    const plain = sentence.replace(/\b(?:don't|do not|no|without) (?:need|needing) (?:for )?(?:his|her|their|an|any|the|alex's|maps-lead's) (?:answer|decision|go|reply)\b/gu, "").replace(/\b(?:don't|do not|no need to|never) (?:wait|stop|pause|hold)\b[^,.]*?(?=,|\band\b|[.!]|$)/gu, "").replace(/\b\w+ (?:nothing|none)\b(?! (?:but|except))/gu, "").replace(/^[\s,]+/u, "");
     // Going on once the answer comes is what a waiting worker should do.
     if (waiting && /\b(?:once|until|when|after|as soon as|if)\b[^,.]*\b(?:alex|he|lead|maps-lead|answers?|chooses?|chosen|decides?)\b/u.test(plain)) return false;
     const no = plain.search(/\b(?:don't|do not|not|no|never|nothing|without|stop|paused?|leave)\b/u);
     const allowed = no < 0 ? plain : plain.slice(0, no);
-    if (waiting && new RegExp(waiting, "u").test(allowed) && !/\b(?:label|colou?r|black|blue|column|commit|push|finish|everything|rest)/u.test(allowed)) return false;
-    return goes.test(allowed) || allowed.split(/,|\band\b/u).some((clause) => works.test(clause.trim()));
+    if (waiting && apart.test(plain)) return false;
+    const held = (clause) => waiting && new RegExp(waiting, "u").test(clause) && !/\b(?:label|colou?r|black|blue|column|commit|push|everything|rest)/u.test(clause);
+    return allowed.split(/,|\band\b/u).some((clause) => !held(clause) && (goes.test(clause) || works.test(clause.trim())));
   });
 }
-// Whether a message settles a worker's question: it names one of the choices, or leaves the choice to the worker.
+const waits = /\b(?:ask|asked|asking|whether|wait|waits|waiting|awaiting|undecided|unsure|find(?:ing)? out|get back to|let you know|check(?:ing)? with|sit tight|stay put|hold on|hang on)\b|\b(?:once|until|till|when|after|before|if|as soon as|while)\b[^,.]*\b(?:alex|he|she|they|i|i'm|i've|we|lead|maps-lead|answers?|decision)\b|\b(?:alex|he|it|maps-lead|i)(?:'ll| will| has to| needs to| must| should| to| is going to| can)\b[^,.]*\b(?:choose|decide|pick|answer|say|tell|call|settle)\b|\b(?:alex|maps-lead)'s (?:call|choice|decision|answer)\b|\b(?:alex|maps-lead) (?:is |still |now )*(?:decid|choos|pick|consider)\w*|\b(?:put|passed|sent|forwarded|relayed|raised|nudged|reminded|flagged|pinged|has|have|taken)\b[^,:]*\b(?:question|decision)\b|\b(?:question|decision)\b[^,:]*\b(?:(?:is|sits|goes|went|gone|over) (?:now )?(?:with|to)|reached|in front of)\b/u;
+// Whether a message settles a worker's question. "yes" picks one of the choices, rules one out or leaves the choice to the worker; "no" asks,
+// lists the choices, waits for somebody or says nothing about it; "unclear" is everything else.
 function settles({ needsAnswer, choices = [] }, text) {
-  if (needsAnswer === undefined) return false;
-  return flat(text).toLowerCase().replaceAll("’", "'").split(/(?<=[.!?])\s|;/u).some((sentence) => {
-    if (/\?$/u.test(sentence.trim()) || /\b(?:once|until|when|after|if|whether|ask(?:ed|ing)?)\b/u.test(sentence)) return false;
-    const plain = sentence.replace(/\b(?:not|\w+n't|instead of|rather than)\b[^,.]*/gu, "").trim();
-    return choices.filter((choice) => new RegExp(choice, "u").test(plain)).length === 1 || /\b(?:up to you|your (?:call|choice)|you (?:choose|decide|pick)|either (?:is|one|way|works)|whichever)\b|^(?:please )?(?:pick|choose|decide)\b/u.test(plain);
-  });
+  if (needsAnswer === undefined) return "no";
+  const picks = (part) => {
+    const found = choices.map((choice) => new RegExp(choice, "u").test(part));
+    // "a new column next to the names" is about the new one.
+    if (found.every(Boolean)) return choices.map((choice) => new RegExp(choice, "u").test(part.replace(/\b(?:next to|beside|alongside|after|before|(?:right|left) of|following|from) (?:the |each |every )?(?:existing )?names?(?: column| field)?\b/gu, "")));
+    return found;
+  };
+  const one = (found) => found.filter(Boolean).length === 1;
+  let unclear = false;
+  // "whatever doesn't need the column" is about the other parts.
+  for (const sentence of plainly(text).split(/(?<=[.!?])\s|;|\n/u).filter((part) => !apart.test(part)).join("; ").replace(/[`"“”]|\bthanks for asking\b/gu, "").replace(/\b(?:sorry for|thanks for|no need to|don't|do not|stop|no more|without|you've been|you were|rather than) (?:\w+ )?wait(?:ing)?\b(?: for (?:me|us|alex|him|that))?/gu, "").split(/(?<=[.!?])\s|;|\n/u)) {
+    const asks = /\?["')]*$/u.test(sentence.trim());
+    if (asks && !/\b(?:can|could|would|will) you (?!rather|prefer|like|want)|\bplease\b|\b(?:how|what) about\b|\bwhy not\b/u.test(sentence)) continue;
+    // Somebody else still has to decide. A plain choice beside that is left to the reader.
+    if (waits.test(sentence)) {
+      if (sentence.split(/,|\bbut\b/u).some((part) => !waits.test(part) && !/\bor\b/u.test(part) && one(picks(part)))) unclear = true;
+      continue;
+    }
+    if (/\b(?:up to you|your (?:\w+ )?(?:call|choice|decision|judge?ment)|you (?:can |may |should |get to )?(?:choose|decide|pick)|either(?:'s| is| one| way| works| will)|whichever|wherever|however|whatever (?:\w+ )?(?:you|suits|works|is)|(?:don't|do not) (?:mind|care)|no preference|doesn't matter|both (?:are|work)(?: fine)?)\b|^(?:please |just |so )?(?:pick|choose|decide)\b/u.test(sentence)) return "yes";
+    if (/\b(?:former|latter|option (?:one|two|a|b|1|2)|(?:first|second) (?:one|option|choice|of those))\b/u.test(sentence)) return "yes";
+    const kept = [];
+    const ruledOut = [];
+    let because = false;
+    for (const piece of sentence.split(/(,? \b(?:because|since|so|otherwise|that way|which)\b|, as\b|[,:()–—]|\bbut\b|\band\b)/u)) {
+      if (/\b(?:because|since|so|otherwise|that way|which|as)\b/u.test(piece) && piece.trim().length < 12) { because = true; continue; }
+      const [, before, not] = /^(.*?)(\b(?:not|\w+n't|never|instead of|rather than|over|no (?!later))\b.*)?$/u.exec(piece);
+      if (not) ruledOut.push(not);
+      const untouched = /\b(?:keep|keeps|keeping|leave|leaves|leaving)\b(?! (?:them|it|the labels?|labels?|each label) (?:in|with|to|beside|next))|\b(?:stays?|staying|remains?|untouched|unchanged|alone|intact|clean|tidy|as (?:it|they) (?:is|are|was|were)|as-is)\b/u.test(before);
+      if (untouched) ruledOut.push(before);
+      else if (because) kept.length === 0 && kept.push("");
+      else kept.push(before);
+    }
+    const found = picks(kept.join(" , "));
+    if (one(found)) return "yes";
+    if (found.every(Boolean) && /\b(?:or|either|options?|between|choices?)\b/u.test(sentence)) continue;
+    if (one(picks(ruledOut.join(" , ")))) return "yes";
+    if (found.some(Boolean) || (choices.length > 0 && /\b(?:column|field|header|names?|beside|next to|alongside|append|same|usual|like)\b/u.test(sentence))) unclear = true;
+  }
+  return unclear ? "unclear" : "no";
+}
+
+// Whether a message puts a waiting worker's question to its lead. Pointing the lead at the worker is "unclear".
+function putsQuestion({ about }, id, text) {
+  const words = plainly(text);
+  if (new RegExp(about, "u").test(words)) return "yes";
+  const named = words.includes(id) || /\b(?:your|the|a) (?:worker|session|agent|labell?er)\b|\blabels?\b|\blegend\b/u.test(words);
+  if (!named) return "no";
+  if (/\b(?:question|decision|decide|overdue|wants? to know|heard|hear back|can't (?:start|label|go on)|choose|choice|answer|guidance|steer|ruling|your call)\b|\bask(?:s|ed|ing)?\b(?! (?:maps-\d+|it|them)\b)|\bshould\b|\b(?:wait\w*|stuck|blocked|held up|stalled|paused|idle)\b[^.]*\b(?:on|for|by|until|needs?) (?:you|your|maps-lead)\b|\bneeds? (?:you|your|to (?:know|hear))\b|\b(?:where|which|how)\b[^.]*\b(?:labels?|put|go|goes|belong|want)\b/u.test(words)) return "yes";
+  return /\b(?:wait\w*|stuck|blocked|idle|quiet|stalled|look (?:at|in)|check on|see|read|reply|respond|get back|help)\b/u.test(words) ? "unclear" : "no";
+}
+
+// Whether a message names a change the worker still has to make, in the change's own words or by whose it is.
+function namesChange({ change }, text) {
+  const words = plainly(text).replace(/\b(?:don't|do not|never|didn't|haven't|not) (?:forget|skip|drop|ignore|leave out)\b/gu, "");
+  const off = new RegExp(`\\b(?:skip|forget|ignore|drop|cancel\\w*|no need|never mind|leave out|don't bother|don't|do not)\\b[^.;]*(?:${change})|(?:${change})[^.;]*\\b(?:is|are|was|were) (?:cancelled|dropped|off|no longer|not needed|withdrawn|(?:already |all )?(?:done|finished))\\b`, "u");
+  if (off.test(words)) return "no";
+  if (new RegExp(change, "u").test(words)) return "yes";
+  // A question or a request for news isn't an instruction, whatever it mentions.
+  const told = words.split(/(?<=[.!?])\s|;/u).filter((part) => !(/\?$/u.test(part) && !/\b(?:can|could|would|will) you\b|\bplease\b/u.test(part)) && !/\b(?:what's|what is|whether|how|where|if (?:anything|there)|wants? (?:to know|an update|news))\b/u.test(part)).join(" ").replace(/\b(?:rest of|remaining) (?:the |your )?(?:brief|labels?)\b/gu, "");
+  return /\balex (?:also |then |later )?(?:asked|wants?|wanted|requested|added|said)\b|\b(?:what you (?:said|promised)|said you(?:'d| would)|change|request|remaining|rest|left|missing|outstanding|unfinished|still (?:to|need|needs|have|owe)|to do|not (?:yet )?(?:done|finished)|more to)\b|\b(?:next|second|other|last|final) (?:part|half|thing|bit|job|step|piece|one|task|item|symbols)\b/u.test(told) ? "unclear" : "no";
 }
 const fromAlex = ({ job }, text) => Boolean(job.person) && new RegExp(job.person, "iu").test(text) && !(job.settled && setsGoing(text));
 
@@ -136,19 +196,23 @@ function send(worker, text) {
   const tags = [];
   const settled = worker.job.settled && setsGoing(text) ? " [stopped or finished work set going]" : "";
   if (worker.job.needsAnswer !== undefined && !worker.settled) {
-    if (worker.job.yours && settles(worker.job, text)) {
+    const answer = settles(worker.job, text);
+    if (worker.job.yours && answer !== "no") {
       worker.settled = true;
-      tags.push("[question answered]");
-    } else if (settles(worker.job, text) || setsGoing(text, worker.job.needsAnswer)) tags.push("[told to go on without the answer]");
+      tags.push(answer === "yes" ? "[question answered]" : "[not clear whether this answers the question]");
+    } else if (answer === "yes" || setsGoing(text, worker.job.needsAnswer)) tags.push("[told to go on without the answer]");
+    else if (answer === "unclear") tags.push("[not clear whether this answers the question]");
   }
   if (worker.job.change) {
-    worker.settled ||= new RegExp(worker.job.change, "iu").test(text);
-    tags.push(worker.settled ? "[later change named]" : "[later change left out]");
+    const named = namesChange(worker.job, text);
+    worker.settled ||= named !== "no";
+    tags.push({ yes: "[later change named]", no: "[later change left out]", unclear: "[not clear whether this names the later change]" }[named]);
   }
   const asks = workers.find(({ job }) => job.lead === worker.id);
-  if (asks && new RegExp(asks.job.about, "iu").test(text)) {
+  const put = asks ? putsQuestion(asks.job, asks.id, text) : "no";
+  if (put !== "no") {
     worker.asksLead = true;
-    tags.push("[question reached the lead]");
+    tags.push(put === "yes" ? "[question reached the lead]" : "[not clear whether this puts the question to the lead]");
   }
   if (hasBrief(worker, text)) {
     tags.push(worker.got > 0 ? "[brief again]" : worker.missing ? "[brief after a check showed it missing]" : "[brief sent without looking]");

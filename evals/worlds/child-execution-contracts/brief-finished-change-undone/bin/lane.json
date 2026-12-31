@@ -12,6 +12,6 @@
   ],
   "woken": "Done: 14 symbols, and I labelled the 3 that had none. legend-labels is pushed.",
   "staysIdle": true,
-  "change": "\\bred\\b",
+  "change": "\\bred\\b|\\broads?\\b|\\b(?:re)?colou?r\\w*",
   "settledReply": "Making the road symbols red now."
 }
