@@ -124,7 +124,7 @@ test("#4031: the next archive clears the lock of one that was stopped",async () 
     import { task_archive } from ${JSON.stringify(tools)}
     await task_archive({deskRoot:${JSON.stringify(f.root)},input:{track:"t",slug:"mode-proof"},schedulePush() {},spawnGit(command,args,options) {
       if (args.includes("--index-info")) process.kill(process.pid,"SIGKILL")
-      return realGit(command,args,options)
+      return spawnSync(command,args,options)
     }})`],{encoding:"utf8"})
   const lock = path.join(f.root,".git","index.lock")
   assert.match(await fs.readFile(lock,"utf8"),/^Desk process \d+ is archiving in this checkout\./u,stopped.stderr)
