@@ -549,13 +549,18 @@ test("a lasting Agency install has both the runner and this migration", async ()
 test("only a session plugin never gives a deferred command that can disappear", async () => {
   const { env, session } = await sessionRunnerFixture()
   assert.equal(runnableRoot(session, "02-tidy-desk", env), null)
-  for (const state of ["unchecked", "agent_work", "restart", "run", "folder_unusable"]) {
+  for (const state of ["unchecked", "agent_work", "restart", "run"]) {
     const line = migrationLine([{ id: "02-tidy-desk", state }], session, "linux", env)
     assert.equal(line, "Desk migrations: 02-tidy-desk remains pending: only a session plugin copy is available, and its folder may disappear before the command runs. Update the Desk plugin in this host, then start a new session to check it again.")
     assert.doesNotMatch(line, /node |agency-plugin-/u)
   }
   for (const state of ["held", "ran", "bash_unavailable"]) {
     assert.doesNotMatch(migrationLine([{ id: "02-tidy-desk", state, reason: "busy", announce: "Done." }], session, "linux", env), /only a session plugin/u)
+  }
+  for (const entry of [{ state: "folder_unusable" }, { state: "run", changeFolder: true }]) {
+    const line = migrationLine([{ id: "02-tidy-desk", reason: "the starting folder is missing", ...entry }], session, "linux", env)
+    assert.match(line, /^Desk migrations: 02-tidy-desk could not run because the starting folder is missing\. Before other work, change to a folder you can open\. 02-tidy-desk remains pending:/u)
+    assert.doesNotMatch(line, /node /u)
   }
   assert.equal(await bootMigrationLine({ host: "copilot", pluginRoot: session, env, sessionFolder: session, budgetMs: 0 }), "", "the hook still leaves unchecked migrations to boot")
   writeFileSync(path.join(session, "migrations", "02-tidy-desk.md"), migrationText({ id: "02-tidy-desk", agent: true }))

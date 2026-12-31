@@ -445,7 +445,8 @@ export function migrationLine(pending, pluginRoot, platform = process.platform, 
     const needsCommand = !["held", "ran", "bash_unavailable"].includes(entry.state)
     const root = needsCommand ? runnerRoot(pluginRoot, entry.id, runnerEnv) : null
     if (needsCommand && root === null) {
-      return `${entry.id} remains pending: only a session plugin copy is available, and its folder may disappear before the command runs. Update the Desk plugin in this host, then start a new session to check it again.`
+      const folder = entry.state === "folder_unusable" || entry.changeFolder ? `${entry.id} could not run because ${entry.reason}. Before other work, change to a folder you can open. ` : ""
+      return `${folder}${entry.id} remains pending: only a session plugin copy is available, and its folder may disappear before the command runs. Update the Desk plugin in this host, then start a new session to check it again.`
     }
     const run = (options) => `run \`${migrationCommand(root, entry.id, options)}\``
     switch (entry.state) {
