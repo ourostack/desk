@@ -97,6 +97,19 @@ test("an upstream whose folder became a branch, or can't be opened, is left to G
   assert.equal(readUpstreamRefs(root)?.target, closed ? undefined : B)
 })
 
+test("a linked worktree whose repository's drive is gone is left to Git, without waiting for it", () => {
+  // Windows gives a drive that isn't there as its own parent.
+  const drive = process.platform === "win32" ? [..."ZYXWVUTSRQP"].map((l) => `${l}:/`).find((d) => !existsSync(d)) : "/no-such-drive/"
+  const linked = mkTempRoot("fast-refs-gone-")
+  put(path.join(linked, ".git"), `gitdir: ${drive}repo/.git/worktrees/w\n`)
+  const answer = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { fastGitAnswer, readUpstreamRefs } from ${JSON.stringify(new URL("../../../../../plugins/desk/mcp/src/runtime/fast-refs.js", import.meta.url).href)}
+    const root = ${JSON.stringify(linked)}
+    console.log(JSON.stringify([fastGitAnswer(root, ["rev-parse", "--verify", "-q", "refs/remotes/origin/main"]), readUpstreamRefs(root)]))
+  `], { encoding: "utf8", timeout: 60_000 })
+  assert.equal(answer.stdout, "[null,null]\n", answer.stderr)
+})
+
 test("a linked worktree's HEAD and shared folder are found through its .git file", () => {
   const main = checkout()
   const linked = mkTempRoot("fast-refs-linked-")

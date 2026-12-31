@@ -65,21 +65,24 @@ function branchSettings(config, branch) {
 
 // Nothing is there, and nothing stands where one of its folders would be: a branch `topic` can have replaced `topic/one`,
 // and then Git finds no ref, whatever is packed.
-function absent(file) {
-  for (let at = file; ; at = path.dirname(at)) {
+// With the repository itself out of reach, that isn't known.
+function absent(commonDir, ref) {
+  const parts = ref.split("/")
+  for (let n = parts.length; n >= 0; n -= 1) {
     try {
-      return lstatSync(at).isDirectory() && at !== file
+      return lstatSync(path.join(commonDir, ...parts.slice(0, n))).isDirectory() && n < parts.length
     } catch (error) {
       if (error.code !== "ENOENT") return false
     }
   }
+  return false
 }
 
 function refValue(commonDir, ref) {
-  const file = path.join(commonDir, ref), loose = readText(file).trim()
+  const loose = readText(path.join(commonDir, ref)).trim()
   if (SHA.test(loose)) return loose
   // A file that names another ref, or can't be read, still counts for Git before anything packed.
-  if (!absent(file)) return null
+  if (!absent(commonDir, ref)) return null
   for (const line of (readText(path.join(commonDir, "packed-refs"))).split(/\r?\n/u)) {
     const [sha, name] = line.split(" ")
     if (name === ref && SHA.test(sha)) return sha
