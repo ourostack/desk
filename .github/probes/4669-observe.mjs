@@ -243,6 +243,7 @@ async function repair() {
   put(seed, "ops/feature-note.md", "Feature note\n");
   commit(seed, "Feature branch");
   git(seed, "push", "-qu", "origin", "feature");
+  let singleRaceDegraded = 0;
   for (const [i, scenario] of ["plain", "once", "once", "once", "sustained"].entries()) {
     const desk = path.join(root, `desk-${i}`);
     git(root, "clone", "-q", remote, desk);
@@ -326,11 +327,17 @@ async function repair() {
       assert.equal((stderr.match(/4669: switched/g) ?? []).length, 1, "did not observe Git switching");
       assert.equal(raceAtReply === 0, scenario === "plain");
       if (scenario === "once") assert.equal(raceAtReply, 1);
-      const shouldBeReady = scenario === "plain" || scenario === "once" && version === "3.2.1652";
-      assert.equal(payload.state, shouldBeReady ? "ready" : "degraded:admission_exception");
-      if (!shouldBeReady) assert.match(payload.summary, /HEAD freshness is unverified/u);
+      if (scenario === "once" && version !== "3.2.1652") {
+        assert.ok(["ready", "degraded:admission_exception"].includes(payload.state));
+      } else {
+        assert.equal(payload.state, scenario === "sustained" ? "degraded:admission_exception" : "ready");
+      }
+      if (payload.state !== "ready") {
+        assert.match(payload.summary, /HEAD freshness is unverified/u);
+        if (scenario === "once") singleRaceDegraded++;
+      }
       if (scenario === "sustained") writeFileSync(control, "plain");
-      if (!shouldBeReady) {
+      if (payload.state !== "ready") {
         const recovered = await waitFor(s => s === "ready", Date.now() + 20000);
         publicLine({ scenario, repeat: i, backgroundState: recovered.state, secondRepair: false });
       }
@@ -342,6 +349,8 @@ async function repair() {
       assert.ok(result, "cleanup_pending: MCP did not exit after stdin closed");
     }
   }
+  publicLine({ observation: "single-replacement summary", trials: 3, degraded: singleRaceDegraded });
+  if (version !== "3.2.1652") assert.ok(singleRaceDegraded > 0, "old intermittent fault not reproduced in this job");
 }
 
 await { wording, sync, repair }[mode]();
