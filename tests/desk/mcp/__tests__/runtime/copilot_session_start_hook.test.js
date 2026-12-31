@@ -2,7 +2,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
@@ -92,6 +92,8 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
     DESK_AUTO_BOOT: "0",
     DESK: "",
     NODE_OPTIONS: `--require=${JSON.stringify(preload)}`,
+    TEMP: root,
+    TMP: root,
     DESK_TEST_DELAYED_REPAIR: delayedRepair,
     DESK_TEST_REPAIR_GATE: gate,
     DESK_TEST_REPAIR_STARTED: started,
@@ -100,7 +102,7 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
   const registered = JSON.parse(readFileSync(path.join(plugin, "hooks", "copilot-hooks.json"), "utf8")).hooks.sessionStart[0]
   const command = registered.powershell.replaceAll("${PLUGIN_ROOT}", plugin.replace(/[\\/]$/u, ""))
   // Only Windows registers the two steps; elsewhere they run one after the other, which still proves the hand-over between them.
-  const queue = path.join(root, "repairs.jsonl")
+  const queue = path.join(root, "desk-start-repairs.jsonl")
   const [shell, args] = process.platform === "win32"
     ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]]
     : ["/bin/sh", ["-c", `export DESK_START_REPAIRS="$1"; node "$2" && node "$2" --repairs`, "sh", queue, path.join(plugin, "hooks", "copilot-session-start.cjs")]]
@@ -134,7 +136,7 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
     assert.equal(launches.length, 1, "the repair starts once")
     assert.equal(existsSync(finished), false, "the repair is still waiting for its gate")
     assert.doesNotThrow(() => process.kill(JSON.parse(launches[0]).pid, 0), "the repair outlives the command")
-    assert.equal(existsSync(queue), false, "the queue is removed once read")
+    assert.deepEqual(readdirSync(root).filter((name) => name.startsWith("desk-start-")), [], "the queue is removed once read")
     writeFileSync(gate, "")
     assert.equal(await waitForFile(finished), true, "the repair finished after its gate opened")
     const repair = JSON.parse(readFileSync(finished, "utf8"))

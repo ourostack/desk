@@ -189,24 +189,6 @@ async function bootSection({ folder, sessionId, source }) {
   }
 }
 
-// On Windows a process this hook starts holds the host's pipe open until it ends, however it is detached. So there the registered command
-// names a file for what the checks want started, and once this hook has answered it runs this file with `--repairs`, outside the pipe.
-function repairLaunchers() {
-  const queue = process.env.DESK_START_REPAIRS;
-  if (!queue) return {};
-  const { repairCommand } = require("./lib/boot-checks.cjs");
-  const launchRepair = async (command, env) => fs.appendFileSync(queue, `${JSON.stringify({ command, sessionId: env.COPILOT_AGENT_SESSION_ID })}\n`, { mode: 0o600 });
-  return { launchRepair, launch: (root, env) => launchRepair(repairCommand(root), env) };
-}
-
-async function startQueuedRepairs() {
-  const { DESK_START_REPAIRS: queue, ...env } = process.env;
-  const repairs = fs.readFileSync(queue, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  fs.unlinkSync(queue);
-  const { launchCommand } = require("./lib/boot-checks.cjs");
-  await Promise.allSettled(repairs.map(({ command, sessionId }) => launchCommand(command, sessionId ? { ...env, COPILOT_AGENT_SESSION_ID: sessionId } : env)));
-}
-
 // Let Desk's shared startup module resolve the root the way the Desk server will, with the session folder as the
 // project folder, so the line never names a root the server will not use.
 async function startupDirection() {
@@ -227,7 +209,7 @@ async function startupDirection() {
     // add one line only when a migration is pending.
     // Copilot gives the session id on stdin only, and the checks look for this session's push hold by it.
     const env = session.sessionId ? { ...process.env, COPILOT_AGENT_SESSION_ID: session.sessionId } : process.env;
-    const launchers = repairLaunchers();
+    const launchers = require("./lib/queued-repairs.cjs").repairLaunchers();
     const optional = Promise.all([
       runBootChecks({ host: "copilot", env, sessionFolder, ...launchers }),
       migrationLine({ host: "copilot", env, sessionFolder, ...launchers }),
@@ -281,7 +263,7 @@ function emit(additionalContext) {
 }
 
 (async () => {
-  if (process.argv[2] === "--repairs") return startQueuedRepairs();
+  if (process.argv[2] === "--repairs") return require("./lib/queued-repairs.cjs").startQueuedRepairs();
   // A headless evaluator session gets no startup output and starts nothing (mcp/src/factory/headless-flag.cjs); a missing rule file falls back to the same exact comparison.
   try { if (require("../mcp/src/factory/headless-flag.cjs").isHeadlessFactorySession(process.env)) return; } catch { const v = String(process.env.DESK_FACTORY_HEADLESS ?? ""); if (v !== "" && v !== "0") return; }
   // A Node older than Desk needs, with no newer one installed: say what to install and that a new session is needed.
