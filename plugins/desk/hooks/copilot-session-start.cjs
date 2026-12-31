@@ -10,6 +10,8 @@ const path = require("node:path");
 
 // How long the hook may keep running after its output is written, for cancelled children to close.
 const EXIT_GRACE_MS = 500;
+const REPAIR_HANDOFF_ENV = "DESK_COPILOT_START_REPAIR_HANDOFF";
+const queuedRepairs = [];
 
 const pluginRoot = process.env.PLUGIN_ROOT || path.resolve(__dirname, "..");
 const foundationPath = path.join(pluginRoot, "skills", "using-desk", "SKILL.md");
@@ -209,9 +211,17 @@ async function startupDirection() {
     // add one line only when a migration is pending.
     // Copilot gives the session id on stdin only, and the checks look for this session's push hold by it.
     const env = session.sessionId ? { ...process.env, COPILOT_AGENT_SESSION_ID: session.sessionId } : process.env;
+    const collectRepair = process.platform === "win32" && process.env[REPAIR_HANDOFF_ENV] === "1"
+      ? async (command, repairEnv) => {
+        queuedRepairs.push({
+          command,
+          ...(typeof repairEnv?.COPILOT_AGENT_SESSION_ID === "string" ? { copilotAgentSessionId: repairEnv.COPILOT_AGENT_SESSION_ID } : {}),
+        });
+      }
+      : undefined;
     const optional = Promise.all([
-      runBootChecks({ host: "copilot", env, sessionFolder }),
-      migrationLine({ host: "copilot", env, sessionFolder }),
+      runBootChecks({ host: "copilot", env, sessionFolder, ...(collectRepair ? { launchRepair: collectRepair } : {}) }),
+      migrationLine({ host: "copilot", env, sessionFolder, ...(collectRepair ? { launchRepair: collectRepair } : {}) }),
     ]);
     // The awaits below must not leave a rejection here unhandled (it would end the hook with no output); the race still
     // rejects into this function's catch, as before.
@@ -258,7 +268,9 @@ function emit(additionalContext) {
   // check past its budget, a migration block being stopped) may hold it for long. Cancelled children get a moment to close
   // first; the timer does not itself keep the process alive. Every repair and delivery it started is detached.
   // session-start.sh takes only whole lines, so there the answer ends with a newline.
-  process.stdout.write(`${JSON.stringify({ additionalContext })}${process.env.DESK_HOOK_ANSWER ? "\n" : ""}`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
+  const answer = { additionalContext };
+  if (process.platform === "win32" && process.env[REPAIR_HANDOFF_ENV] === "1") answer.deskBootRepairs = queuedRepairs;
+  process.stdout.write(`${JSON.stringify(answer)}${process.env.DESK_HOOK_ANSWER ? "\n" : ""}`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
 }
 
 (async () => {

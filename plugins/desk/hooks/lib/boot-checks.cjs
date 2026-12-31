@@ -47,6 +47,7 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
+const { closeSync, openSync, renameSync, unlinkSync, writeFileSync } = require("node:fs");
 const { spawn, spawnSync } = require("node:child_process");
 // Loaded only by the detached launchers, never on the boot path.
 const compatibleNode = (options) => require("../compatible-node.cjs").compatibleNode(options);
@@ -112,6 +113,36 @@ async function launchCommand(command, env, spawnImpl = spawn) {
     child.once("error", reject);
     child.once("spawn", () => { child.unref(); resolve(); });
   });
+}
+
+async function launchQueuedRepairs(env = process.env) {
+  let commands;
+  try { commands = JSON.parse(env.DESK_BOOT_REPAIRS ?? "[]"); } catch { return; }
+  if (!Array.isArray(commands)) return;
+  const repairs = commands.filter((entry) => entry && validRepair(entry) && (entry.copilotAgentSessionId === undefined || typeof entry.copilotAgentSessionId === "string"));
+  let failed = repairs.length !== commands.length;
+  if (typeof env.DESK_BOOT_REPAIRS_CLAIM === "string") {
+    let claim;
+    try {
+      claim = openSync(env.DESK_BOOT_REPAIRS_CLAIM, "wx", 0o600);
+      closeSync(claim);
+    } catch { return; }
+  }
+  let started = 0;
+  await Promise.all(repairs.map((entry) => {
+    const repairEnv = entry.copilotAgentSessionId === undefined ? env : { ...env, COPILOT_AGENT_SESSION_ID: entry.copilotAgentSessionId };
+    return launchCommand(entry.command, repairEnv).then(() => { started += 1; }, () => { failed = true; });
+  }));
+  if (typeof env.DESK_BOOT_REPAIRS_ACK === "string") {
+    const result = failed ? started === 0 ? "failed" : "partial" : "started";
+    const temporary = `${env.DESK_BOOT_REPAIRS_ACK}.${process.pid}.tmp`;
+    try {
+      writeFileSync(temporary, result, { flag: "wx", mode: 0o600 });
+      renameSync(temporary, env.DESK_BOOT_REPAIRS_ACK);
+    } catch {
+      try { unlinkSync(temporary); } catch { /* The handoff closes without an acknowledgement. */ }
+    }
+  }
 }
 
 // The no-Node status the repair launcher leaves beside the report when it
@@ -336,6 +367,9 @@ async function runBootChecks(options = {}) {
     loadArgvSafeReason = () => import("../../mcp/src/runtime/argv-safe-reason.js"),
     spawnGit = spawnSync,
   } = options;
+  const launchWorkspaceRepair = options.launch ?? (options.launchRepair
+    ? (root, env) => options.launchRepair([process.execPath, REPAIR_ENTRY_POINT, "--repair", root], env)
+    : launchRepair);
   const env = options.env ?? process.env;
   if (isHeadless(env)) return "";
   const registryDeadline = performance.now() + totalBudgetMs;
@@ -395,7 +429,7 @@ async function runBootChecks(options = {}) {
     let timer;
     const outcome = await Promise.race([
       Promise.resolve()
-        .then(() => check.run({ ...options, env, budgetMs: budget, deadline, signal: cancellation.signal, shared }))
+        .then(() => check.run({ ...options, launch: launchWorkspaceRepair, env, budgetMs: budget, deadline, signal: cancellation.signal, shared }))
         .then((value) => ({ value }), (error) => (error?.code === "boot_check_budget" ? { overrun: true } : { failed: true, error })),
       new Promise((resolve) => { timer = setTimeout(resolve, Math.ceil(budget), { overrun: true, timer: true }); }),
     ]);
@@ -591,6 +625,10 @@ const checks = [deskHealthCheck, workspaceTidyCheck];
 // The command line of the entry file `hooks/boot-checks.cjs`: the spawned repair, fast-forward, compatible-node, acknowledge and revoke runs.
 function main(argv = process.argv.slice(2)) {
   const [command, root, id, digest, canonicalEvidence] = argv;
+  if (command === "--background-repairs") {
+    launchQueuedRepairs().then(() => process.exit(0), () => process.exit(0));
+    return;
+  }
   const run = command === "--compatible" && root
     ? runCompatible(root, argv.slice(2))
     : command === "--fast-forward" && root

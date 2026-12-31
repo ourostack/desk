@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { promises as fs } from "node:fs"
+import { existsSync, promises as fs, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
@@ -95,6 +95,66 @@ test("boot check queues a detached repair, returns without waiting, and records 
   const next = await readBootDetails({ host: "copilot", env: f.env, sessionFolder: f.desk, launch: async () => {} })
   assert.match(next, /1 left/)
   assert.match(next, /ownership/)
+})
+
+test("workspace tidy sends its repair through the registry's launcher seam", async () => {
+  const f = await fixture()
+  const worktree = path.join(f.root, "unowned")
+  git(f.desk, "worktree", "add", "-b", "unowned", worktree)
+  const launched = []
+  await tidy({
+    host: "copilot",
+    env: f.env,
+    sessionFolder: f.desk,
+    launchRepair: async (command, env) => { launched.push({ command, env }) },
+  })
+  assert.equal(launched.length, 1)
+  assert.deepEqual(launched[0].command.slice(-2), ["--repair", f.desk])
+  assert.equal(launched[0].env, f.env)
+})
+
+test("the background repair command acknowledges spawn without waiting for the repair", async () => {
+  const f = await fixture()
+  const gate = path.join(f.root, "release-repair")
+  const started = path.join(f.root, "repair-started.json")
+  const finished = path.join(f.root, "repair-finished")
+  const claim = path.join(f.root, "repair-claim")
+  const ack = path.join(f.root, "repair-ack")
+  const script = path.join(f.root, "delayed-repair.cjs")
+  writeFileSync(script, `const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(started)}, JSON.stringify({ pid: process.pid }));
+const wait = new Int32Array(new SharedArrayBuffer(4));
+while (!fs.existsSync(${JSON.stringify(gate)})) Atomics.wait(wait, 0, 0, 25);
+fs.writeFileSync(${JSON.stringify(finished)}, "");
+`)
+  const env = {
+    ...f.env,
+    DESK_BOOT_REPAIRS: JSON.stringify([{ command: [process.execPath, script] }]),
+    DESK_BOOT_REPAIRS_CLAIM: claim,
+    DESK_BOOT_REPAIRS_ACK: ack,
+  }
+  const result = spawnSync(process.execPath, [fileURLToPath(hookPath), "--background-repairs"], { env, encoding: "utf8", timeout: 5000 })
+  try {
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(readFileSync(ack, "utf8"), "started")
+    assert.equal(existsSync(claim), true)
+    const deadline = Date.now() + 10000
+    while (!existsSync(started) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25))
+    assert.equal(existsSync(started), true, "the repair process starts")
+    const { pid } = JSON.parse(readFileSync(started, "utf8"))
+    assert.equal(existsSync(finished), false, "the worker returned while its repair was still running")
+    assert.doesNotThrow(() => process.kill(pid, 0))
+    writeFileSync(gate, "")
+    const finishBy = Date.now() + 10000
+    while (!existsSync(finished) && Date.now() < finishBy) await new Promise((resolve) => setTimeout(resolve, 25))
+    assert.equal(existsSync(finished), true, "the repair finishes after its gate opens")
+  } finally {
+    writeFileSync(gate, "")
+    if (existsSync(started) && !existsSync(finished)) {
+      const { pid } = JSON.parse(readFileSync(started, "utf8"))
+      try { process.kill(pid, "SIGTERM") } catch {}
+    }
+  }
 })
 
 test("a Copilot session folder that is itself a desk outranks a DESK association in the tidy check", async () => {
