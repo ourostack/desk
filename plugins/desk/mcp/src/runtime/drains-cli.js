@@ -232,9 +232,7 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
         const pickupReceipts = input["pickup-receipts"]
         let pickupOperation
         if (input["pickup-operation"] !== undefined) {
-          try { pickupOperation = JSON.parse(input["pickup-operation"]) } catch (error) {
-            if (!(error instanceof SyntaxError)) throw error
-          }
+          try { pickupOperation = JSON.parse(input["pickup-operation"]) } catch { pickupOperation = null }
           if (!resume || !pickupReceipts || !input.config || !input.state || !validPickupOperation(pickupOperation)) {
             throw new AxError({ code: "poll-pickup-operation", exit: 2, thing: "poll", problem: "No pickup operation was run", fix: "Use --pickup-receipts --resume owner/name#123 with the runner's --config and --state and JSON for bind, posting-refused, or successor as described in the issue drains guide." })
           }
