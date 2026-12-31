@@ -238,7 +238,9 @@ The next full poll checks all open issues. A wake puts your claims first, with t
    - **To hand it on, or give it up,** push the work, write its commit link and the step that is left on the claim, then run `gh ouro-pr release <issue link> --as widget-drain`. If the change is ready, use the `Ready for review:` line, in place of any transfer line, because `gh ouro-pr claim` gives that commit to whoever claims next, even after a release. Write before you release: the next agent has only what the issue says. Nobody else can fetch a `coordinator verified transfer`, so don't release that claim until its commit is pushed. A label or a status refresh alone does not advance the work.
 3. If the only copy of the work is with its worker, save it before anything else. Before a worker goes idle, verify a durable copy outside its disposable checkout. If allowed, read back the remote branch and match its commit and tree. Otherwise have the coordinator save the transfer in approved storage, read it back and acknowledge the matching SHA-256. If neither works, report what prevented preservation and who can fix it. Keep private material, session IDs and paths off the issue.
 
-For a verified handoff, end the existing claim comment with these three lines, substituting the actual commit URL and drain name:
+GitHub can refuse new comments, so `gh ouro-pr` can keep a claim as a commit instead, and gives you its link. Wherever these steps have you write on such a claim, run `gh ouro-pr claim <issue link> --as widget-drain --says "<all the notes it should carry>"`. The text replaces your earlier notes and doesn't renew the claim. If GitHub won't let the drain's token read those commits, the drain goes on with the claims in comments and the ones in git it read last, and its wakes and `drains status` say so. For a handoff, its last two lines are the `Ready for review:` line and `<!-- ouro-drain-status -->`.
+
+For a verified handoff on a claim comment, end it with these three lines, substituting the actual commit URL and drain name:
 
 ```text
 Ready for review: https://github.com/example/widgets/commit/0123456789abcdef0123456789abcdef01234567
