@@ -2007,7 +2007,7 @@ function crewCheckout(git, local, ref, recovering) {
 // Admission-refusal isolation and partial-delivery checkpoints (#2496).
 // ---------------------------------------------------------------------------
 
-function treeEntryOf(git, commit, filePath) {
+export function treeEntryOf(git, commit, filePath) {
   const listed = git(["ls-tree", "--full-tree", "-z", commit, "--", filePath])
   if (listed.status !== 0) return { ok: false, entry: null }
   const record = listed.stdout.split("\0").find((line) => line.endsWith(`\t${filePath}`))
@@ -2016,7 +2016,7 @@ function treeEntryOf(git, commit, filePath) {
   return { ok: true, entry: { mode, type, sha } }
 }
 
-function sameTreeEntry(a, b) {
+export function sameTreeEntry(a, b) {
   if (a === null || b === null) return a === b
   return a.mode === b.mode && a.sha === b.sha && a.type === b.type
 }
@@ -2809,17 +2809,24 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       // conflicting against remote edits. Paths that `onto` modified independently (`currentOnto !== entry.onto_entry`)
       // are then reconciled post-replay against `(onto_entry, currentOnto, localEntry)`.
       const seedOverrides = []
-      for (const entry of activeQuarantine.paths) {
+      const heldPaths = []
+      for (const recorded of activeQuarantine.paths) {
+        let entry = recorded
         const currentOnto = treeEntryOf(topGit, onto, entry.path)
         const baseLocal = treeEntryOf(topGit, activeQuarantine.base_head, entry.path)
         if (!currentOnto.ok || !baseLocal.ok) {
           return failedState("replay_failed", "Check the repository state and retry: git ls-tree failed while inspecting withheld paths against upstream", promotedMeta(activeQuarantine, promoted))
         }
         seedOverrides.push({ path: entry.path, entry: baseLocal.entry })
+        // Exactly what this checkout had saved: another worker published it and may have been killed before it could record that. Later
+        // edits start from it, so they don't conflict with it.
+        if (sameTreeEntry(currentOnto.entry, baseLocal.entry)) entry = { ...recorded, onto_entry: currentOnto.entry }
+        heldPaths.push(entry)
         if (!sameTreeEntry(currentOnto.entry, entry.onto_entry)) {
           remoteModifiedEntries.push({ entry, currentOnto: currentOnto.entry })
         }
       }
+      activeQuarantine = { ...activeQuarantine, paths: heldPaths }
 
       const seededTree = buildTreeWithOverrides({ topGit, gitDir, baseCommit: onto, overrides: seedOverrides })
       if (!seededTree.ok) return failedState("replay_failed", "Check the repository state and retry: git read-tree/write-tree failed while preparing withheld paths for replay", promotedMeta(activeQuarantine, promoted))

@@ -72,7 +72,7 @@ import { defaultBranchForPublication, deliveryIsPublication, finishesSavesLater,
 import { recoverWorktreePublication } from "./worktree-publication.js"
 import { isLinkedCheckout } from "../util/paths.js"
 import { isCrewWorkspace } from "../desk/crew-roster.js"
-import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, showHookRefusal, undeliveredCommits, upstreamOf } from "./deliver.js"
+import { INDEX_RECOVERY, NOT_A_DESK_DEFECT, blockedWords, catchUpBehind, deliver, gitEnv, holdsUpstream, readUndeliveredCommits, runner, sameTreeEntry, showHookRefusal, treeEntryOf, undeliveredCommits, upstreamOf } from "./deliver.js"
 import { blockedPathsOf, blockingEntriesFor, failedWhen, formatBlockingSummary, owningTasksOf } from "./admission-isolation.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { alsoHeldBackWords, heldBackFiles, oldCopyWords, recentOldCopies } from "./checkout-words.js"
@@ -776,6 +776,34 @@ const checkpointMoved = ({ quarantine }, seen) => (quarantine === null || typeof
 const checkpointOf = ({ quarantine, partial_delivery, paths, blocking, last_delivered_count, last_delivered_paths_count }) =>
   ({ quarantine, partial_delivery, paths, blocking, last_delivered_count, last_delivered_paths_count })
 
+// `kept` is the checkpoint that stays when two workers both published, and `other` the one it replaces, or null when that worker found
+// nothing withheld. The branch, where the later of the two pushes left it, says which of its files are published by now.
+function withoutPublished(git, kept, other, tracking) {
+  const isBefore = (older, newer) => git(["merge-base", "--is-ancestor", older, newer]).status === 0
+  const { quarantine } = kept
+  const tip = [other?.remote_tip, tracking].filter(Boolean).reduce((newest, next) => isBefore(newest, next) ? next : newest, quarantine.remote_tip)
+  const published = new Set()
+  const paths = quarantine.paths.flatMap((item) => {
+    const remote = treeEntryOf(git, tip, item.path)
+    const saved = treeEntryOf(git, quarantine.base_head, item.path)
+    if (remote.ok && saved.ok && sameTreeEntry(remote.entry, saved.entry)) {
+      published.add(item.path)
+      return []
+    }
+    // When the other worker published an older save of this file, what is left is the difference from that one.
+    const sent = other && treeEntryOf(git, other.base_head, item.path)
+    return [remote.ok && sent?.ok && sameTreeEntry(remote.entry, sent.entry) ? { ...item, onto_entry: remote.entry } : item]
+  })
+  const left = kept.paths.filter((file) => !published.has(file))
+  return {
+    ...kept,
+    quarantine: paths.length > 0 ? { ...quarantine, paths } : null,
+    paths: left,
+    blocking: kept.blocking.filter((entry) => !published.has(entry.path)),
+    ...(left.length > 0 ? {} : { partial_delivery: false, blocked: false, reason: null, error: null, error_detail: null }),
+  }
+}
+
 const blockedCount = (unpushed, queue) => ({ unpushed, blocked_count_source: queue?.counted, blocked_count_target: queue?.countedTarget })
 
 export function caughtUpStatus(current, checkout, observed) {
@@ -1129,10 +1157,16 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
   }
   let fewestPending = Infinity
   let superseded = false
+  // Goes by the record from here, not by what this worker withheld earlier. A new checkpoint is progress.
+  const trustRecord = () => {
+    fewestPending = Infinity
+    partialDelivery = false
+    lastPartialPaths = []
+    lastPartialBlocking = []
+  }
   const goAgain = () => {
     superseded = true
-    // A new checkpoint is progress.
-    fewestPending = Infinity
+    trustRecord()
   }
   for (let round = 0; ; round += 1) {
     const pending = delivery.pending(pushedAt)
@@ -1343,7 +1377,12 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
         behind = moved && (outcome.state === "failed" || (crossed && current.quarantine !== null && sentBefore(outcome.quarantine, current.quarantine)))
         if (behind && !crossed && !ownReceipt) return {}
         changed = outcome.crew && (changedBlock(current, observed) || !isDeepStrictEqual(current.publication, statusBefore?.publication))
-        return changed ? {} : { ...deliveryPatch(current), ...(behind ? checkpointOf(current) : {}) }
+        if (changed) return {}
+        const patch = { ...deliveryPatch(current), ...(behind ? checkpointOf(current) : {}) }
+        // A worker killed before the next round leaves this record behind, so it may not name a file either of them has published.
+        return crossed
+          ? { ...patch, ...withoutPublished(runner(spawnGit, root), checkpointOf(patch), behind ? outcome.quarantine : current.quarantine, delivery.target?.tracking) }
+          : patch
       })
       if (behind && !crossed && !ownReceipt) {
         goAgain()
@@ -1352,7 +1391,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       settledPublication = null
       // Two workers can publish one after the other and record it the other way round, so only the remote can say what is still withheld.
       if (crossed) {
-        fewestPending = Infinity
+        trustRecord()
         continue
       }
       if (changed) {
