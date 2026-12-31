@@ -195,7 +195,7 @@ async function readClaimHolds(api, repo, number, entry, state, { canRead, canSpe
   for (const n of changed) {
     const answer = kept.get(n)
     const history = claimHistory(answer, state, entry, n, api.login)
-    if (!history) throw new Error(`GitHub hasn't returned the listed claims on #${n}`)
+    if (!history) throw Object.assign(new Error(`Wait for the next poll: GitHub hasn't returned the listed claims on #${n}`), { code: "drains_claims_unread" })
     if (history.holds.length && n !== number && !state.seen[n]) {
       if (!canRead()) return false
       const issue = await api.issue(repo, n)
@@ -418,8 +418,8 @@ function draftMessage(repo, number, id, { reason, holds }) {
   const lead = `Draft ${pullUrl(repo, number)}:`
   const who = WHY[reason] ?? "You worked on it last, so its saved branch is offered to you first."
   const cannot = reason ? "" : " If you can't continue, push what you have, release your claim and comment on the draft with a line that starts `Can't continue:` and says why. Desk then offers it to one other session."
-  const message = `${lead} every hold on it has ended (${holds.join(", ")}). ${who} First read the draft, the issue it names and their newest comments. Stop if somebody else has claimed it, in any words, or pushed to it, or if another wait or instruction still applies. Then claim the issue the way the repository does, continue from the pushed branch, and remove only the \`Look again by:\` and \`Hold:\` lines of those holds, wherever they still are on the draft and the issue, with any waiting label that was only for them. This is not an approval: don't mark the draft ready or merge it because of this message. The usual review and publication rules still apply.${cannot}`
-  return { replaces: lead, message: `${message} Offer ID: ${id}.` }
+  const message = `${lead} every hold on it has ended (${holds.join(", ")}). ${who} First read the draft, the issue it names and their newest comments. Stop if somebody else has claimed it, in any words, or pushed to it, or if another wait or instruction still applies. Then claim the issue the way the repository does, continue from the pushed branch, and remove only the \`Look again by:\` and \`Hold:\` lines of those holds, wherever they still are on the draft and the issue, with any waiting label that was only for them. This is not an approval: don't mark the draft ready or merge it because of this message. The usual review and publication rules still apply.${cannot} Offer ID: ${id}.`
+  return { replaces: lead, message }
 }
 
 // What the drain should do about a draft that already has the work of an issue whose hold ended.
