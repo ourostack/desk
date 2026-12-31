@@ -15,17 +15,19 @@ const CHECK_CREW = "ef18de06084857f282d3ad1bad7fba47912f01cdb16ae0334a48ad3eaef0
 
 // `lines` are [container, text, hours ago], oldest first, and from just now without the last. Cloudflare gives those in the time asked for that hold the text, newest first, up to the limit.
 // `ago` is how many seconds ago the Worker without containers noted a person, and each of its versions said that it notes them. `deploys` are its [version, minutes ago], newest first.
-// `broken` is what its database answers instead, `noList` leaves out the deploys, and `fast` is how many minutes this machine's clock is ahead.
-function connected(t, lines, { ago = { now: 60 }, deploys = [["now", 600]], broken, noList, fast = 0 } = {}) {
+// `broken` is what its database answers instead, `noList` leaves out the deploys, `fast` is how many minutes this machine's clock is ahead, and `slow` how many it takes the database to answer.
+function connected(t, lines, { ago = { now: 60 }, deploys = [["now", 600]], broken, noList, fast = 0, slow = 0 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "connected-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cloudflare = `const clock = Date.now;
-Date.now = () => clock() + ${fast * 60_000};
+let took = 0;
+Date.now = () => clock() + took + ${fast * 60_000};
 const lines = ${JSON.stringify(lines)}.map(([id, message, hours = 0], at, { length }) => ({ timestamp: clock() - hours * 3_600_000 - length + at, $containers: { placementId: "the same for all", container: { id } }, $metadata: { trigger: "the same for all", message } })).reverse();
 globalThis.fetch = async (url, { body }) => {
   if (url.includes("/d1/database/")) {
+    took += ${slow * 60_000};
     const broken = ${JSON.stringify(broken ?? null)};
-    return broken ? Response.json(broken, { status: 400 }) : Response.json({ success: true, errors: [], result: [{ success: true, results: ${JSON.stringify(Object.entries(ago).map(([kind, seconds]) => ({ kind, ago: seconds })))}.map((row) => ({ ...row, now: Math.floor(clock() / 1000) })) }] });
+    return broken ? Response.json(broken, { status: 400 }) : Response.json({ success: true, errors: [], result: [{ success: true, results: ${JSON.stringify(Object.entries(ago).map(([kind, seconds]) => ({ kind, ago: seconds })))}.map((row) => ({ ...row, now: Math.floor((clock() + took) / 1000) })) }] });
   }
   if (url.endsWith("/deployments")) {
     if (${Boolean(noList)}) return Response.json({ success: false, errors: [{ message: "No access" }] }, { status: 403 });
@@ -48,12 +50,13 @@ test("a client built on Node is somebody", (t) => {
   assert.equal(connected(t, [call("node")]).status, 75);
 });
 
-test("a wrong clock on this machine hides no call to a container", (t) => {
+test("a wrong clock on this machine or a slow database hides no call to a container", (t) => {
   const minutesAgo = (minutes) => [[...call("Claude-User"), minutes / 60]];
   assert.equal(connected(t, minutesAgo(2), { fast: -5 }).status, 75);
   assert.equal(connected(t, minutesAgo(12), { fast: 5 }).status, 75);
   assert.equal(connected(t, [starts("a", 2 / 60)], { fast: -5 }).status, 75);
   assert.equal(connected(t, minutesAgo(17), { fast: -5 }).status, 0);
+  assert.equal(connected(t, minutesAgo(14), { slow: 0.75 }).status, 75, "14.75 minutes ago by the time the database answered");
 });
 
 test("a Crew is in use until its own container exits", (t) => {

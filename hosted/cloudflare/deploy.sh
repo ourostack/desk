@@ -44,7 +44,7 @@ quiet() {
   local until=$((SECONDS + 20 * 60))
   for _ in $(seq 20); do
     if node hosted/infra/connected.mjs; then return 0; fi
-    # One look can take a minute when Cloudflare is slow to answer.
+    # One look can take two minutes when Cloudflare is slow to answer.
     [ "$SECONDS" -lt "$until" ] || break
     sleep 60
   done

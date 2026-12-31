@@ -57,16 +57,17 @@ async function ask(what, path, body) {
 // Whether a person asked the Worker without containers for something in the last RECENT minutes, and how far this machine's clock is behind the database's.
 async function openInUse() {
   const asked = Date.now();
+  let unsure;
   const [result, history] = await Promise.all([
-    ask("my.ouro.bot's database", `d1/database/${DATABASE}/query`, { sql: "SELECT kind, unixepoch() - at AS ago, unixepoch() AS now FROM in_use" }),
+    ask("my.ouro.bot's database", `d1/database/${DATABASE}/query`, { sql: "SELECT kind, unixepoch() - at AS ago, unixepoch() AS now FROM in_use" }).finally(() => { unsure = Date.now() - asked + 1000; }),
     ask("Cloudflare's list of my.ouro.bot's deploys", "workers/scripts/ouro-desk-open/deployments").catch((error) => error),
   ]);
   const rows = result?.[0]?.results;
   if (!Array.isArray(rows)) throw untold("my.ouro.bot's database answered without rows");
   const ago = Object.fromEntries(rows.map((row) => [row.kind, row.ago]));
-  // Measured from before the question, and the database gives whole seconds, so this is never too little: the newest calls are always looked at.
+  // Measured from before the question, and the database gives whole seconds, so this is too much by up to `unsure`, and never too little: the newest calls are always looked at.
   const behind = rows.length ? (rows[0].now + 1) * 1000 - asked : 0;
-  if (ago.person <= NOTED) return { open: true, behind };
+  if (ago.person <= NOTED) return { open: true, behind, unsure };
   if (history instanceof Error) throw history;
   if (!rows.length) throw untold("no version of my.ouro.bot has said that it notes who uses it");
   const now = rows[0].now * 1000;
@@ -86,13 +87,13 @@ async function openInUse() {
     const silent = ago[id] - (now - last) / 1000;
     if (silent > KEEPING_TRACK) throw untold(`version ${id.slice(0, 8)} of my.ouro.bot had not said for ${Math.round(silent / 60)} minutes that it notes who uses it`);
   }
-  return { open: false, behind };
+  return { open: false, behind, unsure };
 }
 
 try {
-  const { open, behind } = await openInUse();
+  const { open, behind, unsure } = await openInUse();
   const now = Date.now() + behind;
-  const [calls, ...crews] = await Promise.all([read("request POST /mcp", RECENT, now), ...["listening on 8080 for", "Container exited"].map((n) => read(n, WEEK, now))]);
+  const [calls, ...crews] = await Promise.all([read("request POST /mcp", RECENT + unsure / 60_000, now), ...["listening on 8080 for", "Container exited"].map((n) => read(n, WEEK, now))]);
   const people = calls.filter((c) => c.text.includes("POST /mcp 20") && !c.text.includes('ua="hosted-desk-check"'));
   const up = new Set();
   for (const e of crews.flat().sort((a, b) => a.at - b.at)) {
