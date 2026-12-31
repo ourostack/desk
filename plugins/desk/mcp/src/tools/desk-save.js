@@ -808,7 +808,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const since = now === base || now === null ? null : othersInListing({ root: deskRoot, base, now, listing, staged: new Map(), ...caller, spawnGit })
   const replaced = replacedNote([...new Set([...settled.filter((file) => !since?.done.has(file)), ...(since?.lost ?? []).filter((file) => !savedFiles.includes(file) && !supplied.has(file))])], caller, gone, since)
   if (changed.length === 0) {
-    if (peerDidChanges(caller, since)) {
+    if (peerDidChanges({ ...caller, had: new Set(had) }, since)) {
       const remaining = unsaved.filter(({ path: file }) => !since.done.has(path.relative(deskRoot, path.resolve(deskRoot, file)).split(path.sep).join("/")))
       const unchangedPaths = unchanged.filter((file) => ![...since.done].some((done) => covered(done, listed[included.indexOf(file)])))
       const deskCommit = headSha(deskRoot, spawnGit, lastToChange(deskRoot, [...caller.had], spawnGit))

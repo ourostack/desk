@@ -405,6 +405,24 @@ test("a peer-completed shared save still warns when search skips its name", asyn
   assert.match(answer.name_note, /Rename _shared\/home\/list\.txt/u)
 })
 
+test("a peer-completed save credits the change even when another supplied file was unchanged", async () => {
+  const root = await deskHolding(TWO_FILES)
+  const { spawn, landed } = failing({
+    when: (args) => args.includes("add") && args.includes("--sparse"),
+    after: true,
+    land: () => assert.ok(commitHere(root)),
+  })
+  const answer = await withSpawn(spawn, () => save(root, {
+    files: [{ path: "notes/a.md", content: OURS }, { path: "notes/b.md", content: "base\n" }],
+  }))
+  assert.ok(landed())
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.deepEqual(answer.unchanged_paths, ["notes/b.md"])
+  assert.match(answer.desk_note, /Another session committed.*That commit already held exactly these changes/u)
+  assert.equal(inHead(root, "notes/a.md"), OURS)
+  assert.equal(inHead(root, "notes/b.md"), "base\n")
+})
+
 for (const tidy of [false, true]) {
   test(`a ${tidy ? "tidy" : "save"} completed by two peer commits credits a snapshot holding both changes`, async () => {
     const root = await deskHolding(TWO_FILES)
