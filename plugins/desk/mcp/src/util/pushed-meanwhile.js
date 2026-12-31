@@ -3,7 +3,7 @@
 // version of the file this branch took in: by history or a merge under way, by publishing it from here, by the steps of a refused save, or because
 // a version this branch made landed there another way. While the default branch still has that version, nobody's push is in the way.
 // A reset, an amend or a rebase can drop that commit from the history. Then the save goes on only if every newer change there was published from here.
-// A save whose text brings back what somebody undid there is refused too, unless this branch took that undo in.
+// A save that has every line of a version somebody undid there since is refused too, unless this branch took that undo in.
 
 import { createHash } from "node:crypto"
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs"
@@ -36,8 +36,9 @@ function writeRecords(gitDir, records) {
   }
 }
 
-// The commits on the default branch that a note's save made there. An earlier Desk noted only the tip it left.
-const madeBy = (note) => note.made ?? [note.commit]
+// The commits on the default branch that a note's save made there. An earlier Desk noted only the tip, which can be somebody else's push of the same
+// text, so its notes name none: the save after an amend or a reset may then be refused, but nothing is lost.
+const madeBy = (note) => note.made ?? []
 const sentAs = (record, version) => (record.sent ?? []).filter((note) => note.version === version).flatMap(madeBy)
 
 /** Remembers, before a push, that `commit`, with the `wanted` version of `files`, is about to go on top of `onto`. `merging` is what a merge under way brings into it. */
@@ -251,7 +252,8 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
     const next = lineOf(wanted, file)
     // What is saved has every line of a version that somebody has undone since, and this branch has no later version of its own without them.
     const bringsBack = () => {
-      const last = there.findIndex((each) => !fromWorktree(each))
+      // A merge that left the file as it was there is no change to it, though its other side had an older version.
+      const last = there.findIndex((each, i) => !fromWorktree(each) && each.version !== there[i + 1]?.version)
       const undone = last === -1 ? [] : there.slice(last + 1).map((each) => each.version).filter((each) => each !== version)
       if (undone.length === 0) return false
       const since = made.findIndex((each) => each.version === version)
