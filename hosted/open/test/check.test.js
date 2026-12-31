@@ -40,6 +40,7 @@ test("it makes its note, and changes the same one the next time", async () => {
     assert.equal(code, 0);
   }
   assert.deepEqual(execFileSync("git", ["-C", repository.at, "ls-tree", "-r", "--name-only", "main"]).toString().trim().split("\n"), ["desks/sam/checks/desk-check.md"]);
+  assert.deepEqual(await service.rows("SELECT 1 FROM in_use WHERE kind = 'person'"), [], "a deploy doesn't wait for it");
 });
 
 test("a link that opens nothing is DOWN, and GitHub not answering this machine isn't", async () => {

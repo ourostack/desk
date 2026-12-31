@@ -239,6 +239,16 @@ function claimsIn(drain, everyComment) {
   return { comments, claims }
 }
 
+/** Who holds the claim now, from the claims in comments and in git. A push keeps a claim alive as a renewal does. */
+export function liveClaim(drain, everyComment, pushedAt, now) {
+  const { comments, claims } = claimsIn(drain, everyComment)
+  const { claims: held } = standingClaims(claims, comments)
+  if (!held.length) return null
+  const renewed = Date.parse(held.at(-1).comment.created_at)
+  if (now - Math.max(renewed, pushedAt || 0) > LAPSE_MS) return null
+  return { name: held[0].name }
+}
+
 /** Whether nobody has the issue, by the claims and releases on it. */
 export function isFree(drain, everyComment) {
   const { comments, claims } = claimsIn(drain, everyComment)

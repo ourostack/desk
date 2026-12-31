@@ -1,6 +1,7 @@
 // Which page answers which address.
 import { account, failed } from "./account.js";
 import { count } from "./accounts.js";
+import { inUse } from "./in-use.js";
 import { ACCOUNT, go, show, startAgain } from "./html.js";
 import { fromGithub, GITHUB } from "./move.js";
 import { newcomer } from "./newcomers.js";
@@ -28,6 +29,7 @@ async function answer(request, env) {
         return go(redirectTo, headers);
       }
       const { request: wanted, headers } = await env.OAUTH_PROVIDER.approveConsent(request, handle);
+      await inUse(env, request);
       await count(env, false, "sign_in_started");
       return toSignIn(env, wanted, headers);
     }
