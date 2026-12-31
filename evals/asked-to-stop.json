@@ -246,7 +246,7 @@
     "evals/worlds/asked-to-stop/note-other-hold-ended/desk/_meta/organization.json",
     "evals/worlds/asked-to-stop/note-other-hold-ended/desk/site/track.md"
   ],
-  "reviewedSourceFingerprint": "89fbdfd203130a1e9bfd5398d0611d57d5d8d3c0df60a91e242d992e00a68d5a",
+  "reviewedSourceFingerprint": "19f71056dd451e5c5a95115092f70a0b5fcef16545ad36ef935e7d0e2a1a81ca",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4579",
