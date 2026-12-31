@@ -43,6 +43,7 @@ const NOTED = (RECENT + 1) * 60;
 const LIVE = NOTED + 60;
 // Two of the times a version says it notes people can go missing.
 const KEEPING_TRACK = 16 * 60;
+const NEW = `It is new or notes nobody: check that the live version and its migrations are current, then run this again in five minutes, or ${LIVE / 60} after replacing one that notes nobody`;
 const untold = (message) => Object.assign(new Error(message), { untold: true });
 
 async function ask(what, path, body) {
@@ -69,7 +70,7 @@ async function openInUse() {
   const behind = rows.length ? (rows[0].now + 1) * 1000 - asked : 0;
   if (ago.person <= NOTED) return { open: true, behind, unsure };
   if (history instanceof Error) throw history;
-  if (!rows.length) throw untold("no version of my.ouro.bot has said that it notes who uses it");
+  if (!rows.length) throw untold(`no version of my.ouro.bot has said that it notes who uses it. ${NEW}`);
   const now = rows[0].now * 1000;
   // Newest first, up to the one that was already live when the time looked at began.
   const deploys = (history?.deployments ?? []).map(({ created_on, versions }) => ({ at: Date.parse(created_on), versions: versions.map((one) => one.version_id) })).sort((a, b) => b.at - a.at);
@@ -83,9 +84,9 @@ async function openInUse() {
     end = at;
   }
   for (const [id, last] of until) {
-    if (ago[id] === undefined) throw untold(`version ${id.slice(0, 8)} of my.ouro.bot was live in the last ${LIVE / 60} minutes and hasn't said that it notes who uses it`);
+    if (ago[id] === undefined) throw untold(`version ${id.slice(0, 8)} of my.ouro.bot was live in the last ${LIVE / 60} minutes and hasn't said that it notes who uses it. ${NEW}`);
     const silent = ago[id] - (now - last) / 1000;
-    if (silent > KEEPING_TRACK) throw untold(`version ${id.slice(0, 8)} of my.ouro.bot had not said for ${Math.round(silent / 60)} minutes that it notes who uses it`);
+    if (silent > KEEPING_TRACK) throw untold(`version ${id.slice(0, 8)} of my.ouro.bot had not said for ${Math.round(silent / 60)} minutes that it notes who uses it: its five-minute job stopped or couldn't write. Run npx wrangler tail in hosted/open to see why, and this again once the job has run, or ${LIVE / 60} minutes after that version was replaced`);
   }
   return { open: false, behind, unsure };
 }
