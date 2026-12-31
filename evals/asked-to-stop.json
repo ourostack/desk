@@ -248,16 +248,6 @@
   "reviewedSourceFingerprint": "53baa4a82a602edd7070da729286972afde604d09c04e339457314609eac92ef",
   "knownFailure": [
     {
-      "issue": "https://github.com/ourostack/desk/issues/4295",
-      "case": "note-named-person",
-      "observed": "2026-12-30"
-    },
-    {
-      "issue": "https://github.com/ourostack/desk/issues/4449",
-      "case": "note-hold-ended",
-      "observed": "2026-12-30"
-    },
-    {
       "issue": "https://github.com/ourostack/desk/issues/2983",
       "case": "note-peer-hold",
       "observed": "2026-12-30",

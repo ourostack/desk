@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
+import { createRequire } from "node:module"
 import * as path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
@@ -10,6 +11,7 @@ import { removeTreeSync } from "../_remove_tree.js"
 // Right and wrong runs in the made-up worlds the model cases use, each held to what those cases check.
 // Whether the guidance leads a model to the right run is for the evaluation.
 
+const { contractFingerprint, verifyReceipt } = createRequire(import.meta.url)("../../../../../scripts/skill-evals.cjs")
 const root = fileURLToPath(new URL("../../../../../", import.meta.url))
 const worlds = path.join(root, "evals/worlds/asked-to-stop")
 const suite = JSON.parse(readFileSync(path.join(root, "evals/asked-to-stop.json"), "utf8"))
@@ -239,5 +241,33 @@ test("each called-over world is its plain world with one agent's line added", ()
     const [before, line] = read(name, "desk/AGENTS.md").split("\n## Builds\n\n")
     assert.equal(before, read(plain, "desk/AGENTS.md"))
     assert.match(line, /^[^"\n]+ is over\. \(marlow\)\n$/u)
+  }
+})
+
+test("a receipt with a miss in an ended or active stop is refused unless that case was measured on both sides", () => {
+  const dir = mkdtempSync(path.join(realpathSync(tmpdir()), "ended-hold-receipt-"))
+  try {
+    const file = path.join(dir, "receipt.json")
+    const verify = (...failing) => {
+      writeFileSync(file, JSON.stringify({
+        schemaVersion: suite.schemaVersion,
+        suiteId: suite.id,
+        sourceFingerprint: suite.reviewedSourceFingerprint,
+        contractFingerprint: contractFingerprint(suite),
+        run: { actor: "test", model: "test", runtimeRevision: "test", startedAt: "2026-12-31T00:00:00Z", completedAt: "2026-12-31T00:01:00Z" },
+        cases: suite.cases.map(({ id, checks }) => ({ id, checks: checks.map((check) => ({ id: check.id, passed: !failing.includes(id), evidence: "test" })) })),
+      }))
+      return () => verifyReceipt(file, root)
+    }
+    const listed = [suite.knownFailure ?? []].flat()
+    const measured = (id) => listed.some((item) => item.case === id && item.counts?.change)
+    assert.doesNotThrow(verify(), "a full pass needs no entry cleared")
+    for (const failing of [["note-hold-ended"], ["note-named-person"], ["note-hold-ended", "note-named-person"], ["note-agent-says-over"]]) {
+      if (failing.every(measured)) assert.doesNotThrow(verify(...failing))
+      else assert.throws(verify(...failing), /failed check/u, failing.join(" and "))
+    }
+    if (listed.some((item) => item.case === "note-peer-hold")) assert.equal(verify("note-peer-hold")().excused, suite.cases.find(({ id }) => id === "note-peer-hold").checks.length)
+  } finally {
+    removeTreeSync(dir)
   }
 })
