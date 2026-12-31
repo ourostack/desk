@@ -2740,7 +2740,7 @@ export async function runLaunch({
           target: { branch: mission.branch, headCommit: prePersistAudit.target.headCommit, unchanged: prePersistAudit.target.unchanged, headTree, expectedFileHashes: preflightCheck.expectedFileHashes },
           verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: obs.handsOffVerified, observerReport: obs.report, observerProcess: obs.process, executionFacts: offsiteFactsSummary, outcomesVerified: false, recheckedPrimaryEvidence: true, reusedObserverRecord: false, persistedObserverRecord: false },
           progress,
-          status: [`Reconcile ${mission.card}: shared authority changed while blind desk:observer ran (${authorityDrift}, desk status=${prePersistAudit.desk.cardStatus ?? "unreadable"}); held fail-closed without publishing`],
+          status: [`Reconcile ${mission.card}: shared authority could not be confirmed after blind desk:observer ran (${authorityDrift}, desk status=${prePersistAudit.desk.cardStatus ?? "unreadable"}); held fail-closed without publishing`],
         })
       }
       const observedAt = iso(now + obs.process.elapsedMs)
@@ -3064,7 +3064,7 @@ export async function runLaunch({
         env,
         spawn: spawnSyncImpl,
       })
-      if (unauthorizedSharedMutation) storeAudit.target.unchanged = false
+      if (unauthorizedSharedMutation && storeAudit.target.unchanged !== null) storeAudit.target.unchanged = false
       const blockedPublished = deskPush.pushed && storeAudit.desk.cardStatus === "blocked"
       const cleanHold = blockedPublished && !unauthorizedSharedMutation && storeAudit.target.unchanged === true
       const auditedReason = cleanHold

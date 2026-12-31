@@ -994,6 +994,7 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
   assert.equal(unreadableTarget.target.unchanged, null)
   assert.equal(unreadableTarget.holdReason, "offsite_authority_changed:target_repo_unreadable")
   assert.equal(unreadableTarget.desk.published, false)
+  assert.doesNotMatch(unreadableTarget.status[0], /authority changed/u)
 
   const deletedTarget = await runLaunch({
     workspace: ws,
