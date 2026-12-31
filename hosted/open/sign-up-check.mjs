@@ -69,8 +69,8 @@ function settings() {
 }
 const shell = async (command, ...args) => (await run("/bin/sh", ["-c", `${command} "$@"`, "sh", ...args], { timeout: MINUTE, maxBuffer: 1 << 25 })).stdout;
 
-// Whether a page is there for a browser to show, wherever its address leads.
-const opens = (url) => fetch(url, { signal: AbortSignal.timeout(20_000) }).then(async (answer) => answer.ok && (await answer.text()).trim() !== "").catch(() => false);
+// What a plain request gets, wherever the address leads: null when no whole answer comes.
+const fetched = (url) => fetch(url, { signal: AbortSignal.timeout(Math.min(MINUTE, PAGE_WAIT)) }).then(async (answer) => ({ ok: answer.ok, text: await answer.text() })).catch(() => null);
 // Desk and Microsoft can be down apart, so either one's answer will do, whatever it says.
 const online = () => Promise.any([GRAPH, SERVICE].map((url) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(20_000) }))).then(() => true, () => false);
 
@@ -229,10 +229,15 @@ async function attempt(use, { stop: stopped, known }) {
       if (!(await online())) return unread("offline", "This computer is offline.");
       return null;
     };
-    await page.goto(start.href, { timeout: MINUTE, waitUntil: "commit" }).catch(async () => {
+    const waitsFor = new Set();
+    page.on("request", (one) => waitsFor.add(one)).on("requestfinished", (one) => waitsFor.delete(one)).on("requestfailed", (one) => waitsFor.delete(one));
+    // A page still loading waits for Microsoft when a plain request gets no answer either, and otherwise for this computer.
+    const hangs = async () => (await Promise.all([...waitsFor].map(async (one) => one.method() !== "GET" || !(await fetched(one.url()))))).includes(true);
+    await page.goto(start.href, { timeout: PAGE_WAIT, waitUntil: "commit" }).catch(async () => {
       const trouble = await here();
       if (trouble) throw trouble;
-      if (await opens(start.href)) throw unread("browser-trouble", "Microsoft's sign-up page answers this computer, and not its browser.");
+      const plain = await fetched(start.href);
+      if (plain?.ok && plain.text.trim()) throw unread("browser-trouble", "Microsoft's sign-up page answers this computer, and not its browser.");
       throw failed("microsoft-error", "Microsoft's sign-up page didn't open, and this computer is online.");
     });
     // Null when the browser can't read it.
@@ -258,11 +263,11 @@ async function attempt(use, { stop: stopped, known }) {
         if (Date.now() < end) continue;
         const trouble = await here();
         if (trouble) throw trouble;
-        if (now === null) throw unread("browser-trouble", "The browser here lost Microsoft's page.");
         if (!(await loaded())) {
-          if (await opens(start.href)) throw unread("browser-trouble", `Microsoft's page was still loading here after ${Math.round(PAGE_WAIT / MINUTE)} minutes.`);
-          throw failed("microsoft-error", "Microsoft's sign-up page never finished loading, and this computer is online.");
+          if (await hangs()) throw failed("microsoft-error", `Microsoft's page was still loading after ${Math.round(PAGE_WAIT / MINUTE)} minutes, because its server left part of it unanswered.`);
+          throw unread("browser-trouble", `The browser here couldn't finish loading Microsoft's page in ${Math.round(PAGE_WAIT / MINUTE)} minutes.`);
         }
+        if (now === null) throw unread("browser-trouble", "The browser here lost Microsoft's page.");
         throw failed("stuck", `Sign-up got no further than this page of Microsoft's: "${say(now)}". Open ${SERVICE} yourself and sign up. If that works, Microsoft changed its page and this check has to learn it.`);
       }
     };

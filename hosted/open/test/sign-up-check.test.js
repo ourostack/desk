@@ -19,7 +19,10 @@ let service, home, graph, microsoft, settings, letters;
 // Microsoft: a page for the address, one for the code, and then what `microsoft.then` does with a newcomer whose code was right.
 const html = (response, body) => response.writeHead(200, { "content-type": "text/html" }).end(`<body>${body}</body>`);
 async function pages(url, sent, response) {
-  if (url.pathname.endsWith("/never")) return;
+  if (url.pathname.endsWith("/never")) {
+    microsoft.scripts = (microsoft.scripts ?? 0) + 1;
+    return microsoft.slowHere && microsoft.scripts > 1 ? response.end() : undefined;
+  }
   if (url.pathname.endsWith("/authorize")) {
     microsoft.asked = Object.fromEntries(url.searchParams);
     if (microsoft.opens) return microsoft.opens(response);
@@ -293,15 +296,21 @@ test("Microsoft being down everywhere is DOWN, and a browser that dies here isn'
   }
 });
 
-test("a page of Microsoft's that no browser can open is DOWN, and one still loading here isn't", async () => {
+test("a page of Microsoft's that no browser can open is DOWN, and one only this browser is slow with isn't", async () => {
   const to = (location) => (response) => response.writeHead(302, { location }).end();
   for (const opens of [(response) => to(`/pages/authorize?n=${Math.random()}`)(response), to("http://127.0.0.1:9/"), (response) => response.writeHead(403).end()]) {
     microsoft.opens = opens;
     assert.match((await look()).said, /^DOWN microsoft-error/);
   }
+  // Its server leaves a script, or the page itself, unanswered.
   microsoft.opens = null;
   microsoft.front = `<script src="/pages/never"></script>`;
-  assert.match((await look()).said, /^UNREAD browser-trouble: .*still loading/);
+  assert.match((await look()).said, /^DOWN microsoft-error: .*still loading/);
+  microsoft.opens = (response) => response.writeHead(200, { "content-type": "text/html" }).write("<html>");
+  assert.match((await look()).said, /^DOWN microsoft-error/);
+  // Anyone else gets what this browser is still waiting for.
+  Object.assign(microsoft, { opens: null, slowHere: true, scripts: 0 });
+  assert.match((await look()).said, /^UNREAD browser-trouble: .*couldn't finish loading/);
 });
 
 test("an outage after the code outlasts another failure and a setup made again", async () => {
