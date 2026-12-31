@@ -366,6 +366,22 @@ test("unreadable target audits hold adopted seats and the organization critic", 
   }
 })
 
+test("an adopted seat is held when its card cannot be read after recording verification", async () => {
+  const spec = defaultOrgLaunchMission()
+  const seeded = seedPreexistingLeaderRepos(spec, { includeObserverLog: false })
+  let reads = 0
+  const { run } = await launchWith({ spec, seeded, intercept: (cmd, args) => {
+    if (cmd === "git" && args.includes("show") && args.some((arg) => arg.endsWith(":catalog/schema-lead/task.md")) && ++reads === 2) {
+      return { status: 1, stdout: "", stderr: "unreadable" }
+    }
+    return null
+  } })
+  const leader = run.orgChart.find((s) => s.role === "schema-lead")
+  assert.equal(leader.holdReason, "adopted_observer_publish_failed:audit_mismatch")
+  assert.equal(leader.outcomeVerified, false)
+  assert.equal(run.ok, false)
+})
+
 test("a rejected seat reports an unreadable target even when its blocked card was published", async () => {
   const { seat, run } = await launchWith({
     workerBehaviors: { "parser-builder": "wrong_output" },
