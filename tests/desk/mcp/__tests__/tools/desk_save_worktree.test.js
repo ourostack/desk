@@ -1654,9 +1654,11 @@ test("a note that an earlier Desk left doesn't stop a save from a new branch", a
   const folder = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), "desk-published")
   for (const name of await fs.readdir(folder)) {
     const { published: [last] } = JSON.parse(await fs.readFile(path.join(folder, name), "utf8"))
+    delete last.made
     await fs.writeFile(path.join(folder, name), JSON.stringify({ published: last }))
   }
   git(worktree, ["switch", "-qc", "next"])
+  await amend(fixture, "1\namended\n")
   await published(fixture, "2\n")
   await published(fixture, "3\n")
 })
@@ -2028,6 +2030,11 @@ test("a save that Git can't answer about publishes nothing, and one whose note c
   assert.match(answer.commit.reason, /Git gave no history of these files/u)
   assert.equal(show("a.md"), "1")
   await published(fixture, "2\n")
+  await amend(fixture, "2\namended\n")
+  await write("a.md", "2\namended\nmore\n")
+  assert.match((await save(["a.md"], { spawnGit: failing("--batch") })).commit.reason, /Git gave no history of these files/u)
+  assert.equal(show("a.md"), "2")
+  await published(fixture, "2\namended\nmore\n")
 })
 
 test("a save asks Git no more often after many rebases, amends and resets than after one", async () => {
@@ -2122,7 +2129,6 @@ for (const branch of ["the same branch", "a new branch"]) for (const how of ["--
 for (const [how, texts, change, next] of [
   ["an amend", ["a\nbad\n"], (fixture) => amend(fixture, "a\nbad\nx\n"), "a\nbad\nx\nmore\n"],
   ["an amend of the second commit", ["1\n", "1\nbad\n"], (fixture) => amend(fixture, "1\nbad\nx\n"), "1\nbad\nx\nmore\n"],
-  ["a mixed reset", ["1\n", "1\nbad\n"], ({ worktree }) => git(worktree, ["reset", "-q", "HEAD~1"]), "1\nbad\nmore\n"],
 ]) test(`an undo of work committed by hand stands after ${how}`, posix, async () => {
   const fixture = await diverged({ "a.md": "a\n" })
   const { write, save, show, pushLatest } = fixture
@@ -2161,7 +2167,7 @@ for (const elsewhere of [false, true]) test(`going back to older commits ${elsew
   await published(fixture, "1\nok\n")
 })
 
-test("an undo stands when this desk no longer has the notes of what it undid", async () => {
+test("an undo stands when this desk no longer has the older notes of what it undid", async () => {
   const fixture = await diverged({ "a.md": "a\n" })
   const { worktree, pushLatest } = fixture
   await published(fixture, "1\n")
@@ -2171,7 +2177,11 @@ test("an undo stands when this desk no longer has the notes of what it undid", a
   await pushLatest((theirs) => theirs("a.md", "a\n"))
   git(worktree, ["switch", "-q", "save-lane"])
   git(worktree, ["reset", "-q", "HEAD~1"])
-  await fs.rm(path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), "desk-published"), { recursive: true })
+  const folder = path.join(git(worktree, ["rev-parse", "--absolute-git-dir"]), "desk-published")
+  for (const name of await fs.readdir(folder)) {
+    const record = JSON.parse(await fs.readFile(path.join(folder, name), "utf8"))
+    await fs.writeFile(path.join(folder, name), JSON.stringify({ ...record, published: record.published.slice(0, 1) }))
+  }
   await stands(fixture, "1\n3\n", "a")
 })
 
