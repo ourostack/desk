@@ -7,6 +7,7 @@
 // session, all in Desk's state folder:
 //
 //   <hash>.current    on a retry, the suffix of the current attempt; a detached older boot can only write its own files
+//   <hash>.retired    the old start, renamed out of the way before a retry needs space for a new file
 //   <hash>.start      claimed with an exclusive create by whoever starts the boot, so two starters start one boot
 //   <hash>.txt        the boot's text, written to a temporary name and renamed, so a reader never sees half of it
 //   <hash>.delivered  claimed with an exclusive create by whoever hands the text to the agent; the first-prompt hook's claim is
@@ -24,7 +25,6 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { claimTelling, isTold } from "./given-once.cjs"
-import { copilotSessionFile } from "./copilot-session.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { sessionHost } from "./other-sessions.js"
 import { publicationArgs } from "./publication-mode.js"
@@ -76,7 +76,7 @@ function currentAttempt(base) {
 
 function attemptPaths(base, attempt) {
   const name = attempt ? `${base}.${attempt}` : base
-  return { base, attempt, text: `${name}.txt`, start: `${name}.start`, delivered: `${name}.delivered`, ended: `${name}.ended` }
+  return { base, attempt, text: `${name}.txt`, start: `${name}.start`, delivered: `${name}.delivered`, ended: `${name}.ended`, retired: `${name}.retired` }
 }
 
 function pruneStale(dir, now) {
@@ -141,21 +141,22 @@ export function startBoot({ key, folder, sessionId, env, launch, stateDir = reso
     let paths = bootPaths({ stateDir, key })
     if (fresh) {
       const previous = [paths.start, paths.text, paths.delivered, paths.ended]
-      if (previous.some(existsSync)) {
+      const existing = previous.find(existsSync)
+      if (existing || existsSync(paths.retired)) {
+        // Renaming the old claim first needs no new file data, even when writing the selector fails.
+        if (existing && !existsSync(paths.retired)) renameWithRetry(existing, paths.retired)
+        for (const file of previous) rmSync(file, { force: true })
         const next = attemptPaths(paths.base, randomBytes(8).toString("hex"))
         try {
           writeText(`${next.base}.current`, next.attempt)
         } catch {
-          // Never let the previous detached writer answer for a retry whose selector could not be saved.
-          writeText(paths.start, JSON.stringify({ retired: true }))
-          rmSync(paths.delivered, { force: true })
-          rmSync(paths.ended, { force: true })
           return { state: "failed", paths }
         }
+        rmSync(paths.retired, { force: true })
         paths = next
-        for (const file of previous) rmSync(file, { force: true })
       }
     }
+    if (existsSync(paths.retired)) return { state: "failed", paths }
     if (!claim(paths.start, JSON.stringify({ at: now(), pid: null }))) return { state: "already", paths }
     pruneStale(path.dirname(paths.start), now())
     const childEnv = { ...env }
@@ -202,7 +203,6 @@ function startRecord(paths) {
       at: Number.isFinite(record.at) ? record.at : null,
       pid: Number.isInteger(record.pid) && record.pid > 0 ? record.pid : null,
       host: record.host,
-      retired: record.retired === true,
     }
   } catch {
     return { at: null, pid: null }
@@ -211,10 +211,9 @@ function startRecord(paths) {
 
 // Copilot can submit a resumed prompt before sessionStart tells us it is a resume. Only reuse a prior session's
 // unclaimed result in the same host process. An uncertain result stays available to Desk after sessionStart.
-export function promptCanDeliver(paths, sessionId, env) {
+export function promptCanDeliver(paths) {
   const { pid, host } = startRecord(paths)
-  if (pid === null) return false
-  if (!host) return !existsSync(copilotSessionFile(resolveDeskStateDir({ env }), sessionId))
+  if (pid === null || !host) return false
   const current = sessionHost()
   return Boolean(current?.started && host === `${current.pid}:${current.started}`)
 }
@@ -252,8 +251,8 @@ export async function awaitBoot({ paths, waitMs = 0, now = Date.now, pause = sle
   if (paths === null || paths === undefined) return { boot: null, reason: "none" }
   const deadline = now() + Math.max(0, waitMs)
   for (;;) {
+    if (existsSync(paths.retired)) return { boot: null, reason: "ended" }
     const record = startRecord(paths)
-    if (record.retired) return { boot: null, reason: "ended" }
     let text = readText(paths)
     if (text === null) {
       if (!existsSync(paths.start)) return { boot: null, reason: "none" }
@@ -285,7 +284,7 @@ export const BOOT_WARNING = "Desk boot: Desk could not confirm a result for this
 
 /** True for one caller per session: the one that may hand the boot to the agent. With `hold`, only until that process ends without having answered. */
 export function claimDelivery(paths, { hold = false } = {}) {
-  return paths !== null && paths !== undefined && paths.attempt === currentAttempt(paths.base) && !startRecord(paths).retired && claimTelling(paths.delivered, { hold })
+  return paths !== null && paths !== undefined && paths.attempt === currentAttempt(paths.base) && !existsSync(paths.retired) && claimTelling(paths.delivered, { hold })
 }
 
 /** Whether the text was already handed over (without claiming it). */

@@ -70,7 +70,7 @@ process.stdin.on("end", async () => {
     let notice = "";
     if (paths !== null && !boot.wasDelivered(paths)) {
       const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, WAIT_UNTIL_MS - performance.now()) });
-      if (result.reason === "ended" || (state === "already" && (payload.source === "resume" || !boot.promptCanDeliver(paths, sessionId, process.env)))) {
+      if (result.reason === "ended" || (state === "already" && (payload.source === "resume" || !boot.promptCanDeliver(paths)))) {
         notice = boot.CHECK_BOOT_LINE;
       } else if (result.boot !== null) {
         if (boot.claimDelivery(paths, HOLD)) parts.push(boot.bootContext({ boot: result.boot }).text);

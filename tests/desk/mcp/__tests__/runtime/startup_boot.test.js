@@ -305,12 +305,18 @@ test("a retry that cannot select a new result never delivers the abandoned attem
   const options = { key: serverBootKey(env), env, stateDir: dir, hostOptions: { budgetMs: 0 }, spawn: fakeSpawn({ pid: null }).spawn }
   const { paths } = startBoot(options)
   mkdirSync(`${paths.base}.current.${process.pid}.tmp`)
+  mkdirSync(`${paths.start}.${process.pid}.tmp`)
   assert.equal(startBoot({ ...options, fresh: true }).state, "failed")
+  fs.rmdirSync(`${paths.base}.current.${process.pid}.tmp`)
+  fs.rmdirSync(`${paths.start}.${process.pid}.tmp`)
   writeFileSync(paths.text, "abandoned step")
   const serve = withStartupBoot({ callTool: async () => reply("status"), env, stateDir: dir, allowInTest: true })
   const first = await serve(call("desk_status"))
   assert.doesNotMatch(JSON.stringify(first), /abandoned step/u)
   assert.match(first.content[1].text, /out of date/u)
+  const retry = startBoot({ ...options, fresh: true })
+  writeFileSync(retry.paths.text, "new step")
+  assert.match((await serve(call("desk_status"))).content[1].text, /new step/u)
 })
 
 test("a retry only delivers the new step whether an unrecorded detached boot finishes first or last", async () => {
@@ -358,15 +364,22 @@ test("a prompt before Copilot resume cannot take an unconfirmed result, but a sa
   assert.match((await serve(call("desk_status"))).content[1].text, /Desk boot: ready/u)
 })
 
-test("a pre-resume prompt cannot claim a previous host's result just because it recorded a PID", { skip: process.platform === "win32" }, () => {
+for (const recorded of [false, true]) test(`a pre-resume prompt cannot claim a previous host's result ${recorded ? "with" : "without"} a session record`, { skip: process.platform === "win32" }, async () => {
   const { desk, env } = deskFixture("copilot-previous")
   const sessionId = "previous"
-  recordCopilotSession({ sessionId, folder: desk, env })
-  const { paths } = startBoot({ key: bootKey({ sessionId }), env, spawn: fakeSpawn().spawn, hostOptions: { budgetMs: 0 } })
+  if (recorded) recordCopilotSession({ sessionId, folder: desk, env })
+  const options = { key: bootKey({ sessionId }), env, spawn: fakeSpawn().spawn, hostOptions: { budgetMs: 0 } }
+  const { paths } = startBoot(options)
   writeFileSync(paths.text, "old host's step")
   const prompt = promptGave(promptRun({ sessionId, cwd: desk, prompt: "What's next?" }, env))
   assert.doesNotMatch(prompt, /old host's step/u)
   assert.equal(wasDelivered(paths), false)
+  recordCopilotSession({ sessionId, folder: desk, source: "resume", env })
+  const retry = startBoot({ ...options, fresh: true })
+  writeFileSync(retry.paths.text, "new host's step")
+  const serve = withStartupBoot({ callTool: async () => reply("status"), env: { ...env, COPILOT_AGENT_SESSION_ID: sessionId }, stateDir: resolveDeskStateDir({ env }), allowInTest: true })
+  assert.match((await serve(call("desk_status"))).content[1].text, /new host's step/u)
+  assert.deepEqual(await serve(call("desk_status")), reply("status"))
 })
 
 for (const code of ["ENOENT", "EACCES"]) {
@@ -627,9 +640,16 @@ if (${cutOff}) process.stdout.write = () => process.kill(process.pid, "SIGKILL")
 // Starts the session's boot the way a hook would and waits for its result, so a hook test does not depend on how fast the host starts Node.
 async function bootAhead({ env, key, folder, sessionId }) {
   const stateDir = path.join(env.XDG_STATE_HOME, "ouroboros-skills", "desk")
-  const { paths } = startBoot({ key, folder, sessionId, env, stateDir })
+  // This test process stands in for the same Copilot host on both sides of a late delivery.
+  const host = `${process.pid} 1 08:25 Wed Dec 23 23:00:03 2026 /bin/copilot-runtime --stdio`
+  const hostOptions = { parentPid: process.pid, inspect: () => host }
+  const { paths } = startBoot({ key, folder, sessionId, env, stateDir, hostOptions })
   const { boot } = await awaitBoot({ paths, waitMs: 120_000 })
   assert.ok(boot, "the boot finished")
+  if (process.platform !== "win32") {
+    writeFileSync(path.join(env.HOME, "ps"), `#!/bin/sh\necho '${host}'\n`, { mode: 0o755 })
+    env.PATH = `${env.HOME}:${env.PATH}`
+  }
 }
 
 test("the Copilot first-prompt hook runs the boot itself and hands the agent its result, once", async () => {
