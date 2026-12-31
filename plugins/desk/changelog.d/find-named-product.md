@@ -1,0 +1,1 @@
+[Desk agents](skills/evidence-discipline/SKILL.md#primary-sources-before-recommendations) look for a named product in nested project folders without searching unrelated file contents. If they cannot check what it already does, they ask where to find it before suggesting a new feature.

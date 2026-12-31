@@ -395,7 +395,7 @@ function main() {
   assertSectionConcepts(section(skill, "Alignment"), [
     /Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
     /Feature idea\? Load `evidence-discipline` first\./u,
-    /Before explaining or advising on an app, site, repo, service or tool, even in chat, open it or its code\. No path\? Try `~\/Projects`, `~\/code`\./u,
+    /Before explaining or advising on an app, site, repo, service or tool, even in chat, open it or its code\. No path\? Search nested folder names\./u,
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
     // on main, and a plain phone-number change under a standing go stalled in 13 of 90 against 49 of 180. Trials of the first half alone
     // used a faulty rig, so they can't justify dropping the second.
@@ -408,7 +408,9 @@ function main() {
   // #3376: a second signal can be redundant, but rejecting every acknowledgment can leave no record at all.
   const recommendations = section(owned("evidence-discipline"), "Primary sources before recommendations");
   assert.match(recommendations, /For a feature idea, first answer with today's product\./u);
-  assert.match(recommendations, /look for the product by name in .*project folders.*If you can't open the product or its code, say so before giving an opinion\./u);
+  assert.match(recommendations, /match the product's name.*nested folders.*only matching paths/iu);
+  assert.match(recommendations, /Don't scan file contents, follow links or enter hidden or private folders\./u);
+  assert.match(recommendations, /If you can't open the product or its code, say so before giving an opinion\..*ask for a link or path.*instead of proposing the feature/iu);
   assert.match(recommendations, /If the existing action already expresses that choice, use it.*Don't ask again, even as an optional follow-up\./u);
   assert.match(recommendations, /Before suggesting a separate acknowledgment, name what it would establish that the existing action does not\./u);
   assert.match(recommendations, /same event and audience, name the existing message or status and say what replaces it\. Don't add a second one\./u);

@@ -39,7 +39,11 @@ Secondary sources may locate primary evidence, frame questions or reveal competi
 
 **Do not hand back while material evidence remains readable.** Reading, verification and synthesis are agent work, not decision points. Before returning a research-backed recommendation, pull every reasonably available primary-source thread that could change the answer, verify each load-bearing claim directly and name the remaining unknowns, so the human receives a decision rather than an invitation to authorize more research.
 
-**For a feature idea, first answer with today's product.** Before giving even a quick opinion, open the part the question is about. With no path, look for the product by name in the user's project folders (such as `~/Projects` and `~/code`), then in connected repositories if needed. Desk notes alone can't show what the product does today. If you can't open the product or its code, say so before giving an opinion. Keep any advice conditional: an empty search doesn't mean the feature is missing.
+**For a feature idea, first answer with today's product.** Before giving even a quick opinion, open the part the question is about. Desk notes alone can't show what the product does today.
+
+With no path, match the product's name, ignoring case, against registered projects and connected repositories. If that misses, use a folder index or identify likely project roots from the visible folder names under home. Within those permitted roots, search nested folders by name even several levels down. Return only matching paths. Don't scan file contents, follow links or enter hidden or private folders. Check that a match is the right product, then read the relevant code.
+
+If you can't open the product or its code, say so before giving an opinion. An empty search doesn't mean a feature is missing. If the answer depends on what exists, ask for a link or path instead of proposing the feature.
 
 **Would the person be saying the same thing twice?** Describe the existing action and the proposed one in the person's words. If the existing action already expresses that choice, use it. Make the choice or its result clearer where it happens. Don't ask again, even as an optional follow-up. If you suggest a different control, say which one it replaces.
 
