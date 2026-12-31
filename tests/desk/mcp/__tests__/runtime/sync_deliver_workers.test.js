@@ -492,6 +492,46 @@ for (const [step, isStep] of Object.entries({
   assert.deepEqual(await snapshot(desk), before)
 })
 
+// Each answer needs four minutes, every time, as an old commit-graph on a busy machine has taken.
+for (const [step, isStep] of Object.entries({
+  "merge-base": args => args.includes("merge-base"),
+  log: args => args.includes("log") && args.includes("--raw"),
+})) test(`a computer whose git ${step} is always slow still merges a save, and never brings back text the remote removed (#4489)`, async () => {
+  let slow = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (!isStep(args) || opts.timeout >= 240_000) return spawnSync(cmd, args, opts)
+    slow++
+    return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" }, stdout: "", stderr: "" }
+  }
+  const sync = async desk => {
+    slow = 0
+    assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, spawnGit, retryDelaysMs: [], findNewerScript: () => null, fileProblem: () => assert.fail("not filed") }), { result: "ok" })
+    assert.ok(slow > 0, "the slow answer was needed")
+    assert.deepEqual(undeliveredCommits({ root: desk }), [])
+  }
+
+  const edited = await mkShared()
+  await commit(edited.elsewhere, "notes/shared.md", "shared notes\nelsewhere line\n", "elsewhere note")
+  git(edited.elsewhere, ["push", "-q", "origin", "main"])
+  await commit(edited.desk, "notes/shared.md", "shared notes\ndesk line\n", "desk note")
+  await sync(edited.desk)
+  const merged = bare(edited.origin, ["show", "main:notes/shared.md"])
+  for (const line of ["elsewhere line", "desk line"]) assert.equal(merged.split(line).length, 2, line)
+
+  // The remote had the desk's version, then moved on from it. The desk's commit also holds a new file, so it's still a save to publish.
+  const old = await mkShared()
+  await commit(old.elsewhere, "notes/shared.md", "shared notes\nremoved line\n", "elsewhere had it")
+  await commit(old.elsewhere, "notes/shared.md", "shared notes\nlater line\n", "elsewhere removed it")
+  git(old.elsewhere, ["push", "-q", "origin", "main"])
+  await write(old.desk, "notes/shared.md", "shared notes\nremoved line\n")
+  await write(old.desk, "tasks/mine.md", "mine\n")
+  git(old.desk, ["add", "--", "notes/shared.md", "tasks/mine.md"])
+  git(old.desk, ["commit", "-qm", "desk save"])
+  await sync(old.desk)
+  assert.equal(bare(old.origin, ["show", "main:notes/shared.md"]), "shared notes\nlater line\n")
+  assert.equal(bare(old.origin, ["show", "main:tasks/mine.md"]), "mine\n")
+})
+
 for (const phase of ["apply", "continue", "skip", "abort"]) test(`the sync report identifies a timeout during ${phase} without naming the save (#3486)`, async () => {
   const root = await mkTempRoot("desk-replay-phase-")
   const local = "a".repeat(40)

@@ -131,6 +131,8 @@ test("fastGitAnswer answers branch, commit and path questions from files", async
     writeFileSync(packedRefs, packed)
     put(path.join(git, "refs/replace", A), `${A}\n`)
     assert.equal(fastGitAnswer(root, replacements), null)
+    rmSync(path.join(git, "refs/replace", A))
+    assert.equal(out(replacements), "", "Git leaves the folder behind when the last replacement goes")
     writeFileSync(path.join(git, "config"), '[remote "origin"]\n\turl = a"b\n')
     assert.equal(fastGitAnswer(root, ["config", "--get", "remote.origin.url"]), null)
     writeFileSync(path.join(git, "config"), '[remote "origin"]\n\turl =\n')

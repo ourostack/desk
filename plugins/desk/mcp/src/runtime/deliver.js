@@ -83,7 +83,7 @@ const LOCAL_READS = new Set(["rev-parse", "remote", "config", "merge-base", "rev
 // Reads that can stop a catch-up without changing anything, so a timeout is all there is to report.
 const READS = new Set([...LOCAL_READS, "status", "diff", "diff-index", "diff-tree", "ls-files", "hash-object"])
 // Nobody waits for the push worker. An old commit-graph on a busy machine has made one answer about history take almost four minutes.
-const HISTORY = new Set(["merge-base", "rev-list"])
+const HISTORY = new Set(["merge-base", "rev-list", "log"])
 const PATIENT_HISTORY_MS = 600_000
 
 // The Git subcommand of an argument list that may open with `-c key=value` pairs.
@@ -105,9 +105,10 @@ export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjec
     let result = once(limit)
     let retried = false
     const retry = retryTimedOutExit ? result.error?.code === "ETIMEDOUT" : result.status === null
-    if (retry && LOCAL_READS.has(subcommand(args))) {
+    const history = patient && HISTORY.has(subcommand(args))
+    if (retry && (history || LOCAL_READS.has(subcommand(args)))) {
       retried = true
-      limit = patient && HISTORY.has(subcommand(args)) ? Math.max(timeout * 3, PATIENT_HISTORY_MS) : timeout * 3
+      limit = history ? Math.max(timeout * 3, PATIENT_HISTORY_MS) : timeout * 3
       result = once(limit)
     }
     if (result.error?.code === "ETIMEDOUT" && args.some(arg => READS.has(arg))) ask.slow = { args, limit }
@@ -978,7 +979,8 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
   const read = (args, timeout, input) => git(args, timeout, view, input)
   const added = addWorktree(read, paths, onto)
   if (added.status !== 0 || added.error || added.signal) return stoppedStep("git worktree add", added)
-  const inTree = runner(spawnGit, paths.tree)
+  // Without its history, an old copy of a file looks like a new edit, and merging it would bring back removed text. So wait for a slow answer.
+  const inTree = runner(spawnGit, paths.tree, { patient: true })
   // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
   const date = sourceDate(read, onto, commits.at(-1), unread)
   // core.hooksPath does not disable the shared checkout's file monitor. A slow query can stall both
