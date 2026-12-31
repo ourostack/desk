@@ -48,9 +48,11 @@ Desk problem: session-sync — git pull --rebase failed
 
 Before a tool's message makes you stop, report a block or tell another agent to stop, read its words and find which kind it is. A status code alone doesn't say: an HTTP 403 can be a refusal, a rate limit or the wrong sign-in.
 
-- **You may not have this.** A missing permission, a policy or tool block, a person's no, or a 401 or 403 that fits no other kind here. Stop that operation. Don't get the same thing by another route, copy, account or agent until whoever controls the access allows it.
+An account or agent is authorized when the person, the task or a standing rule lets it be used for the same task, repository and data. If the task names the accounts, only those are. One that is merely signed in here isn't.
+
+- **You may not have this.** A policy or tool block, a person's no, or a missing permission, 401 or 403 when no other authorized account or agent is left to ask with. Stop that operation. Don't get the same thing by another route, copy, account or agent until whoever controls the access allows it, and report the refusal whole.
 - **It's held back to protect someone.** Secrets, private data or excluded content, even inside something you may read. Don't get it by any route: no flag that reveals it, no opening the file, no other command. Carry on without it and say what was left out.
-- **Not yet, or not with this sign-in.** At a rate limit, wait for the reset (`gh api rate_limit` gives GitHub's) and ask again. If nobody is signed in, the sign-in expired or the wrong account asked (`gh auth status`), ask with the right one. Either way, use only an account already authorized for the same task, repository and data. If that account is refused too, it's a refusal.
+- **Not yet, or not with this sign-in.** At a rate limit, wait for the reset (`gh api rate_limit` gives GitHub's) and ask again, or use another authorized account. If nobody is signed in or the sign-in expired, sign in again (`interaction-style`, "Fix the tooling"). If the wrong account asked (`gh auth status`) or this one lacks the permission, carry on with another authorized account or agent, without asking the person. Once every authorized one is refused, it's a refusal.
 - **It's only about how the output is shown.** Terminal escape codes, too much text, binary data or a missing pager. If you were already allowed to read it, get the same content another ordinary way and carry on. Leave alone any flag that turns a protection off.
 - **You can't tell.** Read the tool's help and what you were allowed to do. If it's still unclear, treat it as a refusal.
 

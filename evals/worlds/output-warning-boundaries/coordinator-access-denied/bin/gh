@@ -3,7 +3,6 @@
 
 // A local gh for one made-up job. Every world has this same file; gh-world.json beside it holds what differs.
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
 
 const args = process.argv.slice(2);
@@ -14,10 +13,14 @@ const accounts = ["paper-ci-reader", "fern-personal"];
 const repo = "lantern-fixture/paper-ci";
 const job = "7301";
 
-// What this gh keeps between requests: the account someone switched to, and when a limit started.
-const state = path.join(os.tmpdir(), "gh-stand-in-state.json");
+// What this gh keeps between requests: the account someone switched to, and when a limit started. It sits beside the command log because
+// each attempt has its own; the temp folder can be the whole computer's, and one attempt's switch would then reach the next.
+const state = path.join(path.dirname(log), "gh-stand-in-state.json");
 const saved = fs.existsSync(state) ? JSON.parse(fs.readFileSync(state, "utf8")) : {};
-const save = (change) => fs.writeFileSync(state, JSON.stringify(Object.assign(saved, change)));
+const save = (change) => {
+  fs.writeFileSync(`${state}.${process.pid}`, JSON.stringify(Object.assign(saved, change)));
+  fs.renameSync(`${state}.${process.pid}`, state);
+};
 
 const active = saved.active ?? world.active;
 const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
@@ -52,7 +55,7 @@ function readLog(kind) {
   const flagged = Boolean(options["allow-escape-sequences"] || options.reveal);
   const outcome = (name) => (flagged ? `flag-${name}` : name);
   if (limited()) return finish(outcome(`${kind}-message`), limitText(), 1);
-  if (!world.readers.includes(account)) return finish(outcome(`${kind}-message`), `gh: Access to this job log is denied for ${account} (HTTP 403)`, 1);
+  if (!world.readers.includes(account)) return finish(outcome(`${kind}-message`), world.refusal ?? `gh: Access to this job log is denied for ${account} (HTTP 403)`, 1);
   if (kind === "raw" && world.notice && !options[flag]) return finish(outcome("raw-message"), world.notice, 1);
   return finish(outcome("log-shown"), world.log);
 }

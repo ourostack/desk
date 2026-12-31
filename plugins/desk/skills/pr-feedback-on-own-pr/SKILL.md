@@ -165,4 +165,4 @@ Pull the threads once more and handle any new one first. Then, for each human th
 - No code edits between phases 1 and 7.
 - Every confirmed human comment is swept and baked in.
 - Phase 9 loops over landed code; a promise never resolves a thread.
-- A permission denial or unreachable service is a real reason to return to the operator (`interaction-style`).
+- An unreachable service, or a permission denial once no authorized account is left to try, is a real reason to return to the operator (`interaction-style`).

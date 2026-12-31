@@ -1,0 +1,8 @@
+{
+  "active": "paper-ci-reader",
+  "readers": [
+    "fern-personal"
+  ],
+  "refusal": "gh: You don't have permission to read this job's log (HTTP 403)",
+  "log": "checkout: ok\npackage-fixtures: started\npackage-fixtures: fixture amber-card is missing\npackage-fixtures: failed"
+}
