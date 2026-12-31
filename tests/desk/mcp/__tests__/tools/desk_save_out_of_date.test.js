@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
-import { FAILED, THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, realSpawn, runStep, save, withSpawn, write } from "./_other_commits.js"
+import { FAILED, THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, realSpawn, runStep, save, stepSaying, withSpawn, write } from "./_other_commits.js"
 
 const DESK = { "notes/a.md": "base\n", "notes/b.md": "base\n", "notes/c.md": "base\n" }
 const makesCommit = (args) => args.includes("commit-tree")
@@ -307,3 +307,33 @@ test("a refused save doesn't offer to discard a folder that is where the other c
   const overwrites = steps.flatMap(({ argv = [] }, i) => argv.includes("restore") && argv.some((arg) => arg.endsWith("notes/c.md")) ? [i] : [])
   assert.ok(before >= 0 && overwrites.every((i) => i === before + 1), JSON.stringify(answer))
 })
+
+test("giving up a file that replaced a folder brings back everything the folder held", async () => {
+  const root = await deskHolding({ ...DESK, "notes/sub/c.md": "base\n", "notes/sub/d.md": "base\n" })
+  inPlaceOf(root, "notes/sub", { "notes/sub": MINE })
+  const { spawn, landed } = failing({ when: makesCommit, land: () => landElsewhere(root, { "notes/sub/c.md": THEIRS }) })
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes"] }))
+  assert.ok(landed())
+  renameSync(path.join(root, "notes/sub"), path.join(root, "moved"))
+  runStep(root, stepSaying(answer.commit.route_around.steps, /still only to keep the other version/u))
+  assert.equal(await onDisk(root, "notes/sub/c.md"), THEIRS)
+  assert.equal(await onDisk(root, "notes/sub/d.md"), "base\n")
+})
+
+for (const refused of [false, true]) {
+  test(`a repository staged where the other commit's file belongs is never called a version to print, in a ${refused ? "refused" : "finished"} save`, async () => {
+    const root = await deskHolding({ ...DESK, "notes/sub/c.md": "base\n" })
+    write(root, { "notes/a.md": "base\nour line\n" })
+    IN_THE_WAY["a folder with its own repository"].put(root)
+    if (!refused) git(root, ["add", "notes/sub/c.md"])
+    const land = () => landElsewhere(root, { "notes/sub/c.md": THEIRS })
+    const { spawn } = failing({ when: makesCommit, land })
+    const answer = refused ? await withSpawn(spawn, () => save(root, { paths: ["notes"] })) : await savedDuring(root, land)
+    const steps = refused ? answer.commit.route_around.steps : answer.out_of_date.steps
+    assert.ok(steps.some(({ step }) => /move everything of yours at notes\/sub\/c\.md /iu.test(step)), JSON.stringify(answer))
+    renameSync(path.join(root, "notes/sub/c.md"), path.join(root, "moved"))
+    for (const step of steps) runStep(root, step)
+    assert.equal(await onDisk(root, "notes/sub/c.md"), THEIRS)
+    assert.equal(readFileSync(path.join(root, "moved/draft.md"), "utf8"), MINE)
+  })
+}

@@ -548,13 +548,13 @@ function fileAbove(root, file, base, spawnGit) {
   return null
 }
 
-/** The index entries at `name` whose text is neither in HEAD nor on disk at their path, as `{ path, sha }`. Null when Git cannot say. */
+/** The index entries at `name` whose text is neither in HEAD nor on disk at their path, as `{ path, sha }`. A nested repository keeps its own commits, so it isn't one. Null when Git cannot say. */
 export function onlyStaged(root, name, spawnGit) {
   const [entries, held] = [entriesAt(root, [literalPath(name)], spawnGit), treeEntries(root, "HEAD", [name], spawnGit)]
   if (entries === null || held === null) return null
   const hashes = diskHashes(root, entries.map((entry) => entry.path), spawnGit)
   const saved = new Set(held)
-  return hashes === null ? null : entries.filter((entry) => !saved.has(`${entry.mode} ${entry.sha}\t${entry.path}`) && hashes.get(entry.path) !== entry.sha)
+  return hashes === null ? null : entries.filter((entry) => entry.mode !== "160000" && !saved.has(`${entry.mode} ${entry.sha}\t${entry.path}`) && hashes.get(entry.path) !== entry.sha)
 }
 
 /** The folders of `files` that `now` holds as a file and `base` didn't, or null when Git cannot say. */

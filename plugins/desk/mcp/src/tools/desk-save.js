@@ -335,7 +335,7 @@ function overtaken({ root, theirs: found, base, now, moves, staged, listing, sur
       if (onDisk(file)) steps.push({ step: `You were deleting ${file}, and another commit has put it back. Leave it if it should stay. If it should still go, delete it once more before you save again.`, ...(since?.current.has(file) ? { argv: ["git", "-C", root, "rm", "-q", "--", literalPath(file)] } : {}) })
     } else if (text !== undefined) {
       if (!onDisk(file) || !readFileSync(path.join(root, file)).equals(Buffer.from(text, "utf8"))) steps.push({ step: `${file} no longer holds the \`content\` you passed. Start from that content again.` })
-    } else if (blob !== undefined && (!onDisk(file) || String(git("hash-object", "--", file).stdout).trim() !== blob)) {
+    } else if (blob !== undefined && !staged.get(file).startsWith("160000") && (!onDisk(file) || String(git("hash-object", "--", file).stdout).trim() !== blob)) {
       steps.push({ step: `${file} has changed on disk since Desk read it. This prints the version Desk read, which is the one you were saving.`, argv: ["git", "-C", root, "cat-file", "-p", blob] })
     } else if (blob === undefined && staged.get(file) !== "" && !onDisk(file) && !withdrawn.includes(file) && !since?.occupied.has(file)) {
       steps.push({ step: `The desk no longer has ${file}, and Desk hadn't read your version yet. If you wanted that, nothing is left to do there. If you had text in it, write it again.` })
@@ -350,7 +350,13 @@ function overtaken({ root, theirs: found, base, now, moves, staged, listing, sur
     ...(hashes.length > 0 ? [`Pass \`expected_hash\` as the file stands now: ${hashes.join(", ")}.`] : []),
     ...(passed.length < mergeable.length ? ["Write it to the file on disk, or to its new path if you moved it, and leave out any `expected_hash` or `expected_mtime` you passed before. If you deleted the file, it's still gone from disk and you want that, change nothing."] : []),
     "Then make the same desk_save call again."].join(" ") })
-  const both = [...new Set([...mergeable, ...moves.filter((change) => change.paths.some((file) => mergeable.includes(file))).flatMap((change) => change.paths)])]
+  const occupied = [...new Set(mergeable.map((file) => since?.occupied.get(file)).filter((name) => name !== undefined))]
+  // Giving up what replaced a folder brings back everything that was in it.
+  const beside = occupied.flatMap((name) => {
+    const own = onlyStaged(root, name, spawnGit)?.map((entry) => entry.path)
+    return own === undefined ? [] : String(git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", name).stdout).split("\0").filter((file) => file !== "" && !own.includes(file))
+  })
+  const both = [...new Set([...mergeable, ...beside, ...moves.filter((change) => change.paths.some((file) => mergeable.includes(file))).flatMap((change) => change.paths)])]
   const inHead = new Set(String(git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...both).stdout).split("\0"))
   const known = new Set([
     ...String(git("ls-files", "-z", "--", ...both.map(literalPath)).stdout).split("\0"),
@@ -358,7 +364,6 @@ function overtaken({ root, theirs: found, base, now, moves, staged, listing, sur
   ])
   const [restored, extra] = [both.filter((file) => known.has(file)), both.filter((file) => !known.has(file) && !outOfGit.includes(file) && onDisk(file))]
   const removed = restored.filter((file) => !inHead.has(file) && onDisk(file))
-  const occupied = [...new Set(mergeable.map((file) => since?.occupied.get(file)).filter((name) => name !== undefined))]
   if (occupied.length > 0) steps.push({ step: `Or, to keep the other version instead, first move everything of yours at ${occupied.join(", ")} to another name outside it, because the next command deletes what is there.` })
   if (mergeable.length > 0) steps.push({ step: `${occupied.length > 0 ? "Then, still only to keep the other version" : "Or, to keep the other version instead"}, ${restored.length > 0 ? `run this. It discards your changes to these files${removed.length > 0 ? ` and deletes ${removed.join(", ")} from disk, which the other version doesn't have` : ""}` : "discard yours"}${extra.length > 0 ? `; then delete ${extra.join(", ")}, which the other version doesn't have` : ""}.`,
     ...(restored.length > 0 ? { argv: ["git", "-C", root, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...restored.map(literalPath)] } : {}) })
