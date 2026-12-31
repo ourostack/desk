@@ -12,7 +12,7 @@
 // for tests only; real callers never pass it.
 
 import { spawnSync } from "node:child_process"
-import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 
 import { branchLock, fastGitAnswer, hasGitDir } from "../runtime/fast-refs.js"
@@ -460,14 +460,14 @@ export function changedBetween(root, relPaths, base, now, expected, spawnGit, { 
   return blocking === null ? null : [...new Set([...changed, ...blocking])].sort()
 }
 
-/** Every version (`mode sha`, `""` for a deletion) that each commit between `base` and `now` left of the files at `specs` it changed, by path from `root`. Null when Git cannot say. */
-function versionsSince(root, specs, base, now, spawnGit) {
+/** Every version (`mode sha`, `""` for a deletion) that each commit between `base` and `now` left of the files at `specs` it changed, by path from `root`. `without` is a commit to leave out. Null when Git cannot say. */
+export function versionsSince(root, specs, base, now, spawnGit, without) {
   const found = new Map()
   if (base === now) return found
   const commits = run(spawnGit, root, ["rev-list", base === "" ? now : `${base}..${now}`])
   if (commits.error || commits.status !== 0) return null
   // `git log` would follow the person's settings, which can put signatures among these lines.
-  const shown = run(spawnGit, root, ["diff-tree", "--stdin", "-m", "-r", "--root", "--no-commit-id", ...RAW, "--", ...(fitsCommandLine(specs) ? specs : [])], { input: String(commits.stdout) })
+  const shown = run(spawnGit, root, ["diff-tree", "--stdin", "-m", "-r", "--root", "--no-commit-id", ...RAW, "--", ...(fitsCommandLine(specs) ? specs : [])], { input: String(commits.stdout).split("\n").filter((commit) => commit !== without).join("\n") })
   if (shown.error || shown.status !== 0) return null
   for (const [file, { entry }] of rawChanges(shown.stdout)) found.set(file, (found.get(file) ?? new Set()).add(entry))
   if (fitsCommandLine(specs)) return found
@@ -490,7 +490,7 @@ function rawChanges(stdout) {
 /**
  * Where each file at `listing` that a commit between `base` and `now` changed stands: `{ base, head, index, disk }`, each `mode sha`, `""` for no file, or null for something no commit holds, and `versions`, every version those commits left.
  * `flags` is there for a file changed here that Git was told not to look at: the options of `git update-index` that end it, each needing its own call.
- * `keptOut` is there for a file of this checkout that an ignore rule keeps from Git, and names what is in the way of theirs: the file itself, or a file or folder at that place. Null when Git cannot say.
+ * `keptOut` names what is in the way of a file of theirs that isn't here: a folder at its place, a file where it needs a folder, or the file itself when an ignore rule keeps it from Git. Null when Git cannot say.
  */
 export function standingSince(root, listing, base, now, spawnGit) {
   const versions = versionsSince(root, listing, base, now, spawnGit)
@@ -509,7 +509,7 @@ export function standingSince(root, listing, base, now, spawnGit) {
   const plain = new Set(nulList(untracked))
   const flags = unwatched(root, files, specs, spawnGit)
   if (flags === null) return null
-  const mode = (file) => flags.has(file) ? index.get(file)?.split(" ")[0] : changed.has(file) ? (changed.get(file).entry === "" ? "" : changed.get(file).mode) : !index.has(file) && loose.has(file) ? "100644" : undefined
+  const mode = (file) => flags.has(file) ? (onDisk(root, file) && !folderAt(root, file, index.get(file)) ? index.get(file)?.split(" ")[0] : "") : changed.has(file) ? (changed.get(file).entry === "" ? "" : changed.get(file).mode) : !index.has(file) && loose.has(file) ? "100644" : undefined
   const hashes = diskHashes(root, files.filter((file) => mode(file)?.startsWith("100")), spawnGit)
   if (hashes === null) return null
   const kept = [...loose].filter((file) => !plain.has(file))
@@ -521,8 +521,9 @@ export function standingSince(root, listing, base, now, spawnGit) {
     else if (mode(file) !== undefined) disk = sha === undefined ? null : index.has(file) ? `${mode(file)} ${sha}` : [...left, was.get(file) ?? ""].find((version) => version.endsWith(` ${sha}`)) ?? null
     const standing = { base: was.get(file) ?? "", head: is.get(file) ?? "", index: index.has(file) ? index.get(file) : "", disk, versions: left }
     if (flags.has(file) && disk !== standing.index) standing.flags = flags.get(file)
-    if (standing.base === "" && standing.head !== "" && !index.has(file)) {
-      const inTheWay = kept.includes(file) && disk === null || [...loose].some((other) => other.startsWith(`${file}/`)) ? file : fileAbove(root, file, spawnGit)
+    // Git replaces whatever is in the way of a file it restores, saved or not.
+    if (standing.head !== "") {
+      const inTheWay = standing.base === "" && !index.has(file) && kept.includes(file) && disk === null || folderAt(root, file, standing.head) ? file : fileAbove(root, file, base, spawnGit)
       if (inTheWay !== null) standing.keptOut = inTheWay
     }
     return [file, standing]
@@ -539,13 +540,21 @@ export function entryOnDisk(absolute) {
   }
 }
 
-/** The files of `files` on disk that Git was told not to look at, so it lists no change to them, each with the options of `git update-index` that end it. Null when Git fails. */
+const onDisk = (root, file) => entryOnDisk(path.join(root, file)) !== undefined
+
+/** Whether a folder with anything in it is where the file `entry` (`mode sha`) belongs. A submodule is meant to be one. */
+function folderAt(root, file, entry) {
+  const absolute = path.join(root, file)
+  return !entry?.startsWith("160000") && entryOnDisk(absolute)?.isDirectory() === true && readdirSync(absolute).length > 0
+}
+
+/** The files of `files` that Git was told not to look at, so it lists no change to them, each with the options of `git update-index` that end it. One a sparse checkout leaves off the disk is left out. Null when Git fails. */
 function unwatched(root, files, specs, spawnGit) {
   const listed = run(spawnGit, root, ["ls-files", "-v", "-z", "--", ...specs])
   if (listed.error || listed.status !== 0) return null
   const wanted = new Set(files)
   return new Map(nulList(listed).map((line) => [line.slice(2), line[0]])
-    .filter(([file, tag]) => wanted.has(file) && /[a-zS]/u.test(tag) && entryOnDisk(path.join(root, file)) !== undefined)
+    .filter(([file, tag]) => wanted.has(file) && /[a-zS]/u.test(tag) && (!/s/iu.test(tag) || onDisk(root, file)))
     .map(([file, tag]) => [file, [...(tag === "S" || tag === "s" ? ["--no-skip-worktree"] : []), ...(tag === "S" ? [] : ["--no-assume-unchanged"])]]))
 }
 
@@ -563,16 +572,31 @@ function diskHashes(root, files, spawnGit) {
   return found
 }
 
-/** The file in this checkout, held by no commit, that is where `file` needs a folder, or null for none. */
-function fileAbove(root, file, spawnGit) {
+/** The file in this checkout, not held by `base` as it stands here, that is where `file` needs a folder, or null for none. */
+function fileAbove(root, file, base, spawnGit) {
   for (let dir = path.posix.dirname(file); dir !== "."; dir = path.posix.dirname(dir)) {
     const found = entryOnDisk(path.join(root, dir))
     if (found === undefined) continue
     if (found.isDirectory()) return null
-    const listed = run(spawnGit, root, ["ls-files", "--others", "-z", "--", literalPath(dir)])
-    return listed.status === 0 && nulList(listed).length === 0 ? null : dir
+    const saved = (base === "" ? [] : treeEntries(root, base, [dir], spawnGit) ?? []).map(detailsAndPath).find(([, held]) => held === dir)?.[0]
+    if (saved === undefined) return dir
+    const staged = entriesAt(root, [literalPath(dir)], spawnGit)?.find((entry) => entry.path === dir)
+    const same = (staged === undefined || `${staged.mode} ${staged.sha}` === saved) && diskHashes(root, [dir], spawnGit)?.get(dir) === saved.split(" ")[1]
+    return same ? null : dir
   }
   return null
+}
+
+/** The index entries at `name` whose text is neither on disk at their path nor held there by any commit HEAD has, as `{ path, sha }`. A nested repository keeps its own commits, so it isn't one. Null when Git cannot say. */
+export function onlyStaged(root, name, spawnGit) {
+  const [entries, held] = [entriesAt(root, [literalPath(name)], spawnGit), treeEntries(root, "HEAD", [name], spawnGit)]
+  const hashes = entries && diskHashes(root, entries.map((entry) => entry.path), spawnGit)
+  if ([entries, held, hashes].includes(null)) return null
+  const saved = new Set(held)
+  const left = entries.filter((entry) => entry.mode !== "160000" && !saved.has(`${entry.mode} ${entry.sha}\t${entry.path}`) && hashes.get(entry.path) !== entry.sha)
+  if (left.length === 0) return left
+  const versions = versionsSince(root, [literalPath(name)], "", "HEAD", spawnGit)
+  return versions && left.filter((entry) => !versions.get(entry.path)?.has(`${entry.mode} ${entry.sha}`))
 }
 
 /** The folders of `files` that `now` holds as a file and `base` didn't, or null when Git cannot say. */
@@ -667,7 +691,7 @@ function afterFailedCommit(why, root, relPaths, message, before, expected, spawn
   const { readback, landed, commit } = answer
   if (readback === "committed") {
     recordToolCommit(root, process.env, commit)
-    return { ok: true, stderr, readback }
+    return { ok: true, stderr, readback, commit }
   }
   const capture = before !== null && expected !== null && branch ? { before, branch, expected } : null
   return { ok: false, stderr, readback: made && readback === "absent" ? "unknown" : readback, ...(landed ? { landed } : {}), ...(capture ? { capture } : {}) }
@@ -745,7 +769,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   }
   if (answer.state === "finished") {
     recordToolCommit(root, process.env, answer.commit)
-    return { ok: true, stderr: "" }
+    return { ok: true, stderr: "", commit: answer.commit }
   }
   return failed(answer.reason, answer.commit !== undefined)
 }
