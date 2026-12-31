@@ -7,7 +7,7 @@ description: Use for 'start a task', 'track this' or 'work on X', or when work i
 
 > Boot: Desk ran its boot at session start; its result is the `Desk boot` text in your context or in your first Desk tool reply. When the operator picks a task, call `task_focus` for it: its reply carries the task's push route and repos. A child agent with a bounded brief follows its brief and ignores the boot's instructions.
 
-Resolve the canonical task and its actual intake proposal before entering the adapter. Follow the lookup/create steps below first, then invoke `desk:using-superpowers-with-desk` at its `start` entry for the engineering handoff. Desk retains outcome identity, scope and the explicit go; Superpowers consumes them without another intake or lifecycle.
+Resolve the canonical task and its actual intake proposal before entering the adapter. Follow the steps below first, then invoke `desk:using-superpowers-with-desk` at its `start` entry for the engineering handoff. Desk retains outcome identity, scope and the explicit go; Superpowers consumes them without another intake or lifecycle.
 
 Before designing a capability, search the repo history for one that existed (`git log -S`, closed PRs and issues). If it did, the work is a regression: find the change that broke it and restore it.
 
@@ -17,10 +17,7 @@ For overlays with their own work-item tracker (and a work-item ID), consumer ove
 
 ## Is it a new task?
 
-One job is one task (`task-lifecycle`). Before creating anything, search the desk for a task with the same outcome, live or archived (`desk_search` with `scope: "all"`). A follow-up, a re-review or a retry of the same outcome is a new iteration of the existing task, not a new task:
-
-- **Live task:** add the iteration under it and continue there.
-- **`done` or archived task:** reopen it. An archived task sits under `<track>/_archive/<slug>/`; move it back with `task_update` and `unarchive: true`, which stages the move with `git mv`, restores its row in the track's `## Tasks` table and validates any new name as usual. Then set its status back to `processing` with `task_update`, record why in the card (which new round of the job this is and what asked for it), and say so in one line.
+One job is one task (`task-lifecycle`). The first `task_create` call makes nothing when the desks already hold cards: it shows the closest ones and says how to tell whether one is meant for this outcome, how to go on with it, and how to make the new card. Read what it shows before you call again. A follow-up, a re-review or a retry of the same outcome is a new iteration of the existing task, even a finished or archived one.
 
 An iteration goes where `directory-structure` puts it: `<task>/<repo>/<YYYY-MM-DD>-<slug>/` for each repository the task touches, or `<task>/_iterations/<YYYY-MM-DD>-<slug>/` for a task with no repositories (`repos: []`).
 
@@ -42,9 +39,8 @@ Triggers: "start a new task: …", "work on …", "I need to add X to Y", "let's
 
 Write “Done means” (`completion_checks`) from the person's request, applying their later changes. For each outcome and constraint, say what to inspect and what to expect. If you draft a brief, copy every check for the work it covers **into the brief** in the same words, including any its instructions already cover, because whoever does the work checks it against that list. Shorten something else instead. If you split the work, each check goes in a brief or stays with you. Then read just the brief's checks: could any one requirement fail while they all pass? Add the check that would catch it, on the card too. Name any exclusion alongside the checks and give the reason from the request or agreed scope.
 
-1. **Check it is a new task**, as above.
-2. **Name the task and route it**, as above.
-3. **Create the task** with `task_create` at `$DESK/<track>/<slug>/`, per `desk:task-card-format`, passing these fields:
+1. **Name the task and route it**, as above.
+2. **Create the task** with `task_create` at `$DESK/<track>/<slug>/`, or go on with a card it shows that is already meant for this outcome, as above. Follow `desk:task-card-format`, and pass these fields:
    - `title: <slug>`
    - `status: drafting` for an outcome still needing agreement; use `processing` when the operator already supplied implementation Go. Do not undo supplied authority by defaulting to drafting.
    - `track: <track-slug>`
@@ -54,14 +50,14 @@ Write “Done means” (`completion_checks`) from the person's request, applying
    - For a genuinely unapproved new outcome, `intake_proposal` with your actual `outcome`, `assumptions`, `recommended_decisions` and `completion_checks`. Reflect the request and resolve relevant runtime/input/error defaults; include concrete usable-result, usage/docs and behavioral/edge/error verification checks as applicable, not a deferred-design placeholder. Settled choices need no invented question, though unapproved new work still requires explicit go: a request to "get this started" or permission over a target repository is not go, and no production or test implementation starts before go. Keep bounded work short. These contents live in the existing card and return as `alignment_packet`; whether a Desk card was created or the intake note stays local, present ALL actual contents verbatim together in normal chat and end the final reply itself with `Say go and I'll start on <outcome>.` after the completion checks (a reply that ends on the completion checks, says only that implementation has not started, or puts the go boundary only in a note file has not asked). Never invoke `ask_user`, `AskUserQuestion` or a form, or substitute a format-only menu. Do not supply a proposal to reopen existing Go. `planning_complete` is only for an actually completed plan, not a substitute for recording Go.
 
    Do not pass `created`, `updated` or `schema_version`: `task_create` sets them itself.
-4. **Add the task's row** to the track's `## Tasks` table, then **commit and push** the task card and track card to the workspace repo.
-5. Hand off through `desk:using-superpowers-with-desk` at its `start` entry. Consume the existing approval or use `superpowers:brainstorming` to resolve missing agreement. Already-approved work can transition directly to `processing`; keep any required plan and doing record at the existing Desk paths.
+3. **Add the task's row** to the track's `## Tasks` table, then **commit and push** the task card and track card to the workspace repo.
+4. Hand off through `desk:using-superpowers-with-desk` at its `start` entry. Consume the existing approval or use `superpowers:brainstorming` to resolve missing agreement. Already-approved work can transition directly to `processing`; keep any required plan and doing record at the existing Desk paths.
 
 ## Path B — agent-initiated
 
 Triggers: the agent notices mid-conversation that it's doing something worth tracking ("I'm digging into Z — this is a real task, not a one-shot answer"), OR the operator mentions something in passing that's clearly task-shaped ("oh, worth tracking that").
 
-1. **Create it and announce it in one line.** Check it is a new task, name it and route it as above, create it with `focus: true` unless you will not work on it now, and tell the human in one line, for example "Tracking this as `flaky-login-test` in the `auth-hardening` track." Do not wait for a reply. An explicit instruction not to write overrides this path (`using-desk` "Authority").
+1. **Create it and announce it in one line.** Name it and route it as above, create it (or go on with the card already meant for it) with `focus: true` unless you will not work on it now, and tell the human in one line, for example "Tracking this as `flaky-login-test` in the `auth-hardening` track." Do not wait for a reply. An explicit instruction not to write overrides this path (`using-desk` "Authority").
 2. **Same task.md shape as Path A**, except:
    - `initiated_by: agent`
    - Include a one-line `origin_note:` field summarizing what the agent was doing when it noticed (e.g. "spawned from investigation in `<other-task>` on 2026-05-18").

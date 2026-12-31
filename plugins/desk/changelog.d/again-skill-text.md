@@ -1,0 +1,1 @@
+**The skills agree with what `task_create` shows.** `start-task` leaves finding a card for the same outcome, and going on with it, to the answer of the first `task_create` call. `task-lifecycle` and `archive-workflow` now say that a cancelled task comes back on its own card when the same outcome is asked for again.
