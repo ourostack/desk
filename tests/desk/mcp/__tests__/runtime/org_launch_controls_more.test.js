@@ -197,7 +197,7 @@ test("a seat is left alone when its work is someone else's, cannot be read, or i
 
   let changed = false
   const card = await launchWith({ intercept: (_cmd, args, seeded) => {
-    if (!changed && args.some((arg) => arg.startsWith("+refs/seats/"))) {
+    if (!changed && args.some((arg) => arg.includes(":refs/seats/"))) {
       changed = true
       commitElsewhere(seeded.deskBare, "catalog/parser-builder/log.md", "theirs\n")
       commitElsewhere(seeded.deskBare, "catalog/parser-builder/task.md", "---\nstatus: processing\n---\n")

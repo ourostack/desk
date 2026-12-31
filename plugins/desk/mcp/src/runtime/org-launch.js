@@ -31,7 +31,7 @@ const ORG_LAUNCH_LIMITS = Object.freeze({
     "Declared resource host/failureDomain labels are planned placement (plannedHost, plannedFailureDomain); executionHost names the host that really ran a seat, and judgment.requireDistinctCriticFailureDomain: true leaves the critic seat to a host that ran no role",
     "Publication spans two Git repositories (target repo push then Desk repo push); a hard process crash between the two pushes leaves target HEAD ahead of task.md and holds the next cold run fail-closed as held_unauditable_effect",
     "Same-OS-user shell tools cannot replace kernel containers; worker isolation removes Git remotes, omits shared repository paths, and audits shared refs before and after execution",
-    "Two hosts that start one seat in the same moment can both run its worker for a while; the later one stands down before publishing",
+    "A session silent for ten minutes can be replaced while its worker still runs; it stands down before publishing",
   ]),
 })
 
