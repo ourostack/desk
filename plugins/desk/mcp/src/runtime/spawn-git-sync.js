@@ -69,7 +69,7 @@ export function spawnGitSync(command, args, options, { platform = process.platfo
   if (platform === "win32") return answerFromChild(command, args, options, helper)
   // Node passes `detached` on for `spawnSync` too, though its documentation names it only for `spawn`.
   const lead = { encoding: "utf8", ...options, detached: true }
-  const ran = spawnSync("/bin/sh", ["-c", LEAD_GROUP, "sh", String(Math.ceil((options.timeout ?? 0) / 1000)), command, ...args], { ...lead, windowsHide: true })
+  const ran = spawnSync("/bin/sh", ["-c", LEAD_GROUP, "sh", String(Math.ceil(options.timeout / 1000)), command, ...args], { ...lead, windowsHide: true })
   // The shell found no such command: let Node say so in its own words.
   if (ran.status === 127 && ran.stderr === "") return spawnSync(command, args, { ...lead, windowsHide: true })
   // Git can also end by itself while its connection holds on until the limit: then there is an exit code and an error.

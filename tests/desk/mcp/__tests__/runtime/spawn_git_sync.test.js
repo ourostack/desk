@@ -147,6 +147,8 @@ test("spawnGitSync answers as spawnSync does", (t) => {
     const absent = spawnGitSync(path.join(root, "no-such-git"), [], { timeout: 30_000 }, { platform })
     assert.deepEqual([absent.status, absent.error.code], [null, "ENOENT"])
     assert.doesNotMatch(absent.error.message, /\/bin\/sh/u)
+    const nowhere = spawnGitSync("git", ["ls-remote", "."], { cwd: path.join(root, "gone"), env, timeout: 30_000 }, { platform })
+    assert.deepEqual([nowhere.status, nowhere.error.code], [null, "ENOENT"])
   }
 })
 

@@ -85,6 +85,8 @@ test("a first push that was cut off is published when GitHub has it, and says so
   })
   assert.equal(unknown.stage, "push")
   assert.match(unknown.message, /the server could not be asked whether it arrived/u)
+  const silent = await start((repo) => (cmd, args, options) => (args.includes("push") ? { ...cut, status: 1 } : repo.spawnGit(cmd, args, options)))
+  assert.match(silent.message, /the push was refused: git push failed/u)
 })
 
 test("a refused commit in a repository with history takes back only what the start wrote", async () => {
