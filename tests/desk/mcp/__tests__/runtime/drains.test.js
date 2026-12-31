@@ -3312,10 +3312,13 @@ test("the drain's own claim in git doesn't wake it, and a peer's does, once, whe
   assert.deepEqual((await w.poll()).wakes, [])
 })
 
-for (const [how, answer] of [["a 502", () => Response.json({}, { status: 502 })], ["a dropped connection", () => { throw new TypeError("fetch failed") }]])
-  for (const failing of [2, 3]) test(`news isn't lost when read ${failing} of the claims list in a poll fails with ${how}`, async () => {
+const badGateway = () => Response.json({}, { status: 502 })
+const dropped = () => { throw new TypeError("fetch failed") }
+const refusedToken = () => { throw Object.assign(new Error("Set GH_TOKEN."), { code: "drains_gh_token_refused" }) }
+for (const [drain, how, answer, readings] of [[owner, "a 502", badGateway, [2, 3]], [owner, "a dropped connection", dropped, [2, 3]], [DRAIN, "a refused token", refusedToken, [2]]])
+  for (const failing of readings) test(`news isn't lost when read ${failing} of the claims list in a poll fails with ${how} (${drain.claimAs ?? "unnamed"})`, async () => {
     const own = claimPost(1, owner.claimAs, hoursOn(-5))
-    const w = await gitWorld([claimedIssue(hoursOn(-5), { number: 4, comments: 1 }), ...[6, 7, 8].map(number => ({ ...issue(number, T(0)), comments: 0 }))], {}, { 4: [own] })
+    const w = await gitWorld([claimedIssue(hoursOn(-5), { number: 4, comments: 1 }), ...[6, 7, 8].map(number => ({ ...issue(number, T(0)), comments: 0 }))], {}, { 4: [own] }, drain)
     w.listChanges()
     await w.poll()
     const { comments, events } = w
@@ -3343,6 +3346,40 @@ for (const [how, answer] of [["a 502", () => Response.json({}, { status: 502 })]
     const told = out.flatMap(({ wakes }) => wakes.flatMap(wake => wake.events)).filter(event => event.number !== 4)
     assert.deepEqual(told.map(event => `#${event.number} ${event.why}`).sort(), ["#5 comment 21 by person", "#6 title or body edited", "#7 comment 20 by person", "#8 labeled bug", "#9 new issue"])
   })
+
+test("a drain without a name gets its news on the first poll, whatever the claims list answers", async () => {
+  for (const [how, answer] of Object.entries({ badGateway, dropped, "rate limited": () => Response.json({ message: "API rate limit exceeded" }, { status: 403, headers: { "x-ratelimit-remaining": "0" } }) })) {
+    const w = await gitWorld([unassigned(7, T(0)), unassigned(8, T(0))], {}, {}, DRAIN)
+    const { claimRefs } = await gitApi(answer)
+    let reads = 0
+    w.api.claimRefs = (...args) => (reads++, claimRefs(...args))
+    assert.deepEqual((await w.poll()).errors, [], how)
+    w.listChanges()
+    w.comments = async (_, number) => number === 7 ? [personSays(20, T(1))] : []
+    Object.assign(w.issues[0], { comments: 1, updated_at: T(1) })
+    w.issues.push(unassigned(9, T(1)))
+    const out = await w.poll(NOW + 60_000)
+    assert.deepEqual([out.errors, out.wakes[0].events.map(event => event.why)], [[], ["comment 20 by person", "new issue"]], how)
+    assert.equal(reads, 2, `${how}: once a poll, as a hung read can take most of its time`)
+    assert.deepEqual(await toldBy(w), [], how)
+  }
+})
+
+test("a takeover of the drain's claim that Desk first sees with the claim is told only when git has a part in it", async () => {
+  const taken = (when = T(1)) => ouroPrPost(2, `Taken over by peer from ${owner.claimAs}: it stopped.`, "claim: peer", when)
+  for (const labels of [[], [{ name: "drain: triaged" }]]) for (const claimIn of ["comments", "git"]) for (const takenIn of ["comments", "git"]) {
+    const kept = { comments: [], git: [] }
+    kept[claimIn].push(claimPost(1, owner.claimAs, T(0)))
+    kept[takenIn].push(taken())
+    const w = await gitWorld([unassigned(8, T(0))], kept.git.length ? { 9: kept.git } : {}, { 9: kept.comments })
+    await w.poll()
+    w.listChanges()
+    w.issues.push(unassigned(9, T(1), { labels, comments: kept.comments.length }))
+    const id = takenIn === "git" ? shaOf(2) : 2
+    const told = claimIn === "comments" && takenIn === "comments" ? [] : [[9, `comment ${id} by maintainer`]]
+    assert.deepEqual([...await toldBy(w), ...await toldBy(w), ...await toldBy(w)], told, `${labels.length} labels, claimed in ${claimIn}, taken in ${takenIn}`)
+  }
+})
 
 for (const [name, { assigned, then, offered }] of Object.entries({
   "is offered on the next poll, though the issue hasn't changed": { offered: true },
@@ -3750,7 +3787,7 @@ for (const [way, how, when] of waysBack) {
       assert.deepEqual(await tell({ first: [mine], happens: ({ commits }) => { commits.push(taken) } }), by(shaOf(2)), "after first sight")
       assert.deepEqual(await tell({ first: [mine, taken] }), by(shaOf(2)), "before it")
       assert.deepEqual(await tell({ first: [mine, taken, again] }), by(shaOf(2)), "and taken over again")
-      assert.deepEqual(await tell({ first: [claimPost(3, "peer", T(1))], said: [mine, taken] }), by(2), "in comments")
+      assert.deepEqual(await tell({ first: [claimPost(3, "peer", T(1))], said: [mine, taken] }), [], "both in comments")
       assert.deepEqual(await tell({ first: [claimPost(3, "peer", T(1))], said: [blockedOwn(1, T(0))], happens: ({ comments }) => { comments.push({ ...taken, created_at: T(3), updated_at: T(3) }); return {} } }), by(2), "in a later comment")
       const back = ouroPrPost(3, `Taken over by ${owner.claimAs} from peer: back.`, `claim: ${owner.claimAs}`, T(1))
       back.body = back.body.replace("\n", "\nBlocked: the sign-in, ask Sam.\n")
@@ -3870,13 +3907,15 @@ for (const drain of [DRAIN, owner]) {
   })
 
   test(`a wake that offers released work says when claims in git can't be read (${who})`, async () => {
-    const w = await gitWorld([unassigned(7, T(2), { comments: 2 })], {}, { 7: [claimPost(1, "peer", T(0)), releasePost(2, "peer", T(2))] }, drain)
-    w.unlisted = 403
-    await w.poll()
-    w.listChanges()
-    const { wakes: [wake], status } = await w.poll()
-    assert.deepEqual(wake.events.map(event => event.why), ["released"])
-    for (const text of [wake.message, status.join()]) assert.match(text, /kept in git in acme\/widgets can't be read/u)
+    for (const status of drain.claimAs ? [403] : [403, 502]) {
+      const w = await gitWorld([unassigned(7, T(2), { comments: 2 })], {}, { 7: [claimPost(1, "peer", T(0)), releasePost(2, "peer", T(2))] }, drain)
+      w.unlisted = status
+      await w.poll()
+      w.listChanges()
+      const { wakes: [wake], status: lines } = await w.poll()
+      assert.deepEqual(wake.events.map(event => event.why), ["released"])
+      for (const text of [wake.message, lines.join()]) assert.match(text, /kept in git in acme\/widgets can't be read/u)
+    }
   })
 
   test(`a failed read of a new issue's claims changes nothing the drain is told about released work on hold (${who})`, async () => {
@@ -3911,14 +3950,14 @@ for (const drain of [DRAIN, owner]) {
   })
 
   test(`released work isn't offered while its claims can't be read, and is again once it's known to be free (${who})`, async () => {
-    for (const taken of [true, false]) for (const back of ["commits", "list and commits"]) {
-      const name = `${taken ? "taken" : "free"}, ${back} back`
+    for (const status of drain.claimAs ? [403] : [403, 502]) for (const taken of [true, false]) for (const back of ["commits", "list and commits"]) {
+      const name = `${status}, ${taken ? "taken" : "free"}, ${back} back`
       const commits = { 7: [claimPost(1, "peer", T(0)), releasePost(2, "peer", T(0))] }
       const w = await gitWorld([unassigned(7, T(0))], commits, {}, drain)
       await w.poll()
       w.listChanges()
       assert.deepEqual(await toldBy(w), [[7, "released"]])
-      w.unlisted = 403
+      w.unlisted = status
       const readAgain = failReads(w)
       if (taken) commits[7].push(claimPost(3, "other", T(3)))
       w.issues.push(unassigned(8, T(40)))
@@ -7633,7 +7672,7 @@ test("cause tracking keeps a deferral even with a duplicate sibling in the listi
 test("cause state keeps a newer inventory when an older poll returns last, and ignores a callback after opt-out", async () => {
   const w = await causeWorld([issue(1, T(0))])
   await w.run("poll", 0)
-  const poll = (seconds, openIssues) => pollDrains({ paths: w.paths, connect: async () => ({ login: "maintainer", openIssues }), now: NOW + seconds * 1000, ackCommand: [] })
+  const poll = (seconds, openIssues) => pollDrains({ paths: w.paths, connect: async () => ({ login: "maintainer", claimRefs: noClaims, openIssues }), now: NOW + seconds * 1000, ackCommand: [] })
   const old = await poll(60, async () => {
     await poll(120, async () => [issue(2, T(1))])
     return []

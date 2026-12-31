@@ -180,7 +180,7 @@ function releasePaused(issue, comments, bodySource) {
 // Whose stands follows its rules (tools/ouro-pr/ouro-pr.sh in ourostack/.github, claim_status): the first claim, until
 // its owner releases it, a takeover names it, or another comes over two hours after it. Returns the claims its owner
 // has made since taking the issue. Only a new claim takes a released issue back: an edit to the old one is a note.
-// `displaced` has the claim that took the issue from each name that lost it and hasn't had it since.
+// `displaced` has, for each name that lost the issue and hasn't had it since, its claim and the one that took it.
 function standingClaims(claims, comments) {
   const releases = comments.flatMap(comment => [...(comment.body?.includes("<!-- ouro-claim-release:") ? withoutFences(comment.body).matchAll(release) : [])]
     .map(([, name]) => ({ comment, name, release: true })))
@@ -200,7 +200,7 @@ function standingClaims(claims, comments) {
       }
     } else if (last?.name === event.name) held.push(event)
     else if (!last || at(event) - at(last) > LAPSE_MS || takenFrom.exec(event.text)?.[1] === last.name) {
-      if (last) displaced.set(last.name, event.comment)
+      if (last) displaced.set(last.name, { lost: last.comment, taken: event.comment })
       displaced.delete(event.name)
       held = [event]
       released = undefined
@@ -236,11 +236,12 @@ export function isFree(drain, everyComment) {
   return !standingClaims(claims, comments).claims.length
 }
 
-/** The claim that took the issue from this drain, while somebody else has it. */
+/** The claim that took the issue from this drain, while somebody else has it. When both are comments, the issue's own comments tell it. */
 export function lostTo(drain, everyComment) {
   const { comments, claims } = claimsIn(drain, everyComment)
   const history = standingClaims(claims, comments)
-  return history.claims.length ? history.displaced?.get(drain.claimAs) : undefined
+  const { lost, taken } = (history.claims.length && history.displaced?.get(drain.claimAs)) || {}
+  return taken && [lost, taken].some(({ id }) => commitId.test(id)) ? taken : undefined
 }
 
 // A claim commit doesn't move the issue's own time.

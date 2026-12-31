@@ -1066,7 +1066,7 @@ async function includeWakeIssues(api, drain, state, listed, now, { extra, pickup
 async function refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead, released) {
   const extra = new Set(drain.claimAs ? state.pending.filter(event => !event.released).map(event => event.number) : [])
   const entries = Object.entries(state.seen)
-  const listing = await claimRefs(api, drain, state)
+  const listing = await claimRefs(api, drain, state, now)
   for (const [key, marker] of entries) if (marker.goneAt === undefined && (marker.releaseUnread || claimsMoved(listing, key, marker))) extra.add(Number(key))
   if (released || extra.size || recorded.length || entries.some(([key, marker]) => marker.goneAt === undefined &&
       ((claimDue(marker) && !claimAtRest(marker, now)) || dueReviews(drain, state, key, now).length))) {
@@ -1501,12 +1501,16 @@ function distinctComments(replies, since) {
 
 // Asked again whenever claims are judged, after the issues were listed, so a claim is never newer here than its assignment.
 // GitHub answers 304 at no cost while no claim in the repository has changed.
-async function claimRefs(api, drain, state) {
+async function claimRefs(api, drain, state, now) {
   const known = state.claimRefs ?? { refs: {} }
+  // One hung read can take most of a poll's time, so a drain without a name asks once.
+  if (known.failedAt === now) return known
   const read = await api.claimRefs(drain.repo, known.etag).catch(error => {
     // A refusal can last, and claims in comments still count. The last list stands, and each wake and `status` say it does.
-    if (error.rateLimited || ![403, 404].includes(error.status)) throw error
-    return { ...known, unlisted: error.message }
+    if (!error.rateLimited && [403, 404].includes(error.status)) return { ...known, unlisted: error.message }
+    // A drain without a name holds no claim to protect, so its news doesn't wait for the list.
+    if (drain.claimAs || error.code === "drains_gh_token_refused") throw error
+    return { ...known, unlisted: error.message, failedAt: now }
   })
   state.claimRefs = read.notModified ? { refs: known.refs, etag: known.etag } : read
   return state.claimRefs
@@ -1520,7 +1524,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   const rules = { pickups, account: api.login, claimAs: drain.claimAs, labels, comments: quiet, patterns: (drain.ignoreLabels ?? []).map((pattern) => new RegExp(pattern, "iu")), turns: (state.turns ?? []).map((at) => Date.parse(at)).filter(Number.isFinite) }
   const seed = pickups && !state.seeded ? await seedPickups(api, drain, state, issues, rules, now, canRead) : null
   if (seed?.deferred.length) return seed
-  const listing = pickups ? { refs: {} } : await claimRefs(api, drain, state)
+  const listing = pickups ? { refs: {} } : await claimRefs(api, drain, state, now)
   const { refs, unlisted } = listing
   const seen = full ? {} : { ...state.seen }
   const recorded = progress?.recorded ?? []
