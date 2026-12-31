@@ -660,6 +660,42 @@ test("an error_code report files no issue", async () => {
   assert.equal(calls.length, 0)
 })
 
+test("an error_code the turn-end hook recorded carries the hook's reason from its ledger", async () => {
+  const root = await mkTempDeskRoot()
+  const env = await stateEnv()
+  const dir = path.join(env.XDG_STATE_HOME, "ouroboros-skills", "desk", "turn-ends")
+  await fs.mkdir(dir, { recursive: true })
+  const why = "Desk could not judge this ending (transcript_unreadable)"
+  await fs.writeFile(path.join(dir, "older.jsonl"), JSON.stringify({ session: "older", host: "claude", at: "2026-12-27T05:00:00.000Z", card: null, ending: { kind: "unverified", why } }) + "\n")
+  await fs.writeFile(path.join(dir, "newer.jsonl"), [
+    { session: "newer", host: "claude", at: "2026-12-27T06:00:00.000Z", card: "a/b", ending: { kind: "unverified", why }, detail: "line 40 (byte 9000) is not JSON (SyntaxError)" },
+    { session: "newer", host: "claude", at: "2026-12-27T07:00:00.000Z", card: null, ending: { kind: "unverified", why: "Desk could not judge this ending (deadline)" } },
+  ].map(e => JSON.stringify(e)).join("\n") + "\n")
+  await fs.writeFile(path.join(dir, "oldest.jsonl"), JSON.stringify({ session: "oldest", host: "copilot", at: "2026-12-26T00:00:00.000Z", card: null, ending: { kind: "unverified", why } }) + "\nnull\n" + JSON.stringify({ ending: { why } }) + "\nnot json\n")
+  await fs.mkdir(path.join(dir, "folder.jsonl"))
+  // Read newest file first: one whose records are older, then the one holding the newest record, then one older than both.
+  await fs.utimes(path.join(dir, "older.jsonl"), new Date(3e12), new Date(3e12))
+  await fs.utimes(path.join(dir, "newer.jsonl"), new Date(2e12), new Date(2e12))
+  await fs.utimes(path.join(dir, "oldest.jsonl"), new Date(1e12), new Date(1e12))
+  const { fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
+  await fileFriction({ deskRoot: root, input: { error_code: "transcript_unreadable" }, env, fileIssue })
+  const written = await readFriction(root)
+  assert.match(written, /the turn-end hook recorded it in its own process/u)
+  assert.match(written, /Last turn-end record of it: 2026-12-27T06:00:00\.000Z, host claude, session newer, card a\/b/u)
+  assert.match(written, /Why: line 40 \(byte 9000\) is not JSON \(SyntaxError\)/u)
+  assert.doesNotMatch(written, /holds no record of it/u)
+  await fileFriction({ deskRoot: root, input: { error_code: "deadline" }, env, fileIssue })
+  assert.match(await readFriction(root), /session newer, card none\nWhy: not recorded \(the hook that wrote it predates recorded reasons\)/u)
+})
+
+test("an error_code report with no turn-end ledger says no process holds its record", async () => {
+  const root = await mkTempDeskRoot()
+  const env = await stateEnv()
+  const { fileIssue } = issueFiler({ result: "filed", repo: "ourostack/desk", url: ISSUE })
+  await fileFriction({ deskRoot: root, input: { error_code: "transcript_unreadable" }, env, fileIssue })
+  assert.match(await readFriction(root), /holds no record of it/u)
+})
+
 // ── machine paths and email addresses are rewritten before filing; a credential is shown first ──
 
 test("home paths and an email address are rewritten, the report files, and the result says what changed", async () => {

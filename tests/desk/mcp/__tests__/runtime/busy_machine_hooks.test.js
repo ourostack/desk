@@ -182,3 +182,18 @@ test("a check that finishes late leaves no note about a turn before the last pro
   setNote(env, SESSION, "next", { endedAt: later + 1000 })
   assert.equal(takeNote(env, SESSION), "next")
 })
+
+test("a note told once in a session is left again when the hook that handed it over was cut off", (t) => {
+  const home = mkdtempSync(path.join(tmpdir(), "cut-note-"))
+  t.after(() => removeTree(home))
+  const env = { HOME: home }
+  const lib = path.join(PLUGIN, "hooks/lib/turn-end-note.cjs")
+  const hand = (how) => spawnSync(process.execPath, ["-e", `process.stdout.write(String(require(${JSON.stringify(lib)}).takeNote(${JSON.stringify(env)}, ${JSON.stringify(SESSION)}, { hold: true }))); ${how}`], { encoding: "utf8" }).stdout
+  const at = Date.now() + 60_000
+  setNote(env, SESSION, "said once", { once: "cause", endedAt: at })
+  assert.equal(hand('process.kill(process.pid, "SIGKILL")'), "said once")
+  setNote(env, SESSION, "said once", { once: "cause", endedAt: at + 1 })
+  assert.equal(hand(""), "said once")
+  setNote(env, SESSION, "said once", { once: "cause", endedAt: at + 2 })
+  assert.equal(hand(""), "null")
+})

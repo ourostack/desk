@@ -58,7 +58,8 @@ export function watchdogSeconds(timeoutMs) {
   return Math.ceil(timeoutMs / 1000) + 1
 }
 
-const liveChildren = new Set()
+// Each live child and how to end it.
+const liveChildren = new Map()
 const signalHandlers = new Map()
 
 /** Where the child runs: its own process group everywhere but Windows, which has none. */
@@ -88,7 +89,7 @@ export function liveInspectionChildren() {
 }
 
 function reapLive() {
-  for (const child of liveChildren) killProcessGroup(child)
+  for (const end of liveChildren.values()) end()
   liveChildren.clear()
 }
 
@@ -115,13 +116,16 @@ function removeReaper() {
   signalHandlers.clear()
 }
 
-function track(child) {
-  liveChildren.add(child)
+/** End `child` with `end` if this process exits or is told to stop before the child has closed. Returns what lets go of it sooner. */
+export function reapWithProcess(child, end = () => killProcessGroup(child)) {
+  liveChildren.set(child, end)
   installReaper()
-  child.once("close", () => {
+  const release = () => {
     liveChildren.delete(child)
     if (liveChildren.size === 0) removeReaper()
-  })
+  }
+  child.once("close", release)
+  return release
 }
 
 // Set once the wrapper itself fails to run (perl missing at its path, not executable, or exec failed before Git started). From then on every read in this process runs bare Git, so a broken perl never looks like a Git failure.
@@ -155,7 +159,7 @@ function runInspection({ file, argv, env, cwd, signal, timeoutMs }) {
     let stdout = ""
     let stderr = ""
     const child = spawn(file, argv, { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], ...inspectionSpawnOptions() })
-    track(child)
+    reapWithProcess(child)
     // Timeout and abort kill the whole group, as the exit and signal paths do, so a Git helper such as fsmonitor cannot outlive them.
     const timer = setTimeout(() => { timedOut = true; killProcessGroup(child) }, Math.max(1, Math.ceil(timeoutMs)))
     const onAbort = () => { aborted = true; killProcessGroup(child) }
