@@ -13,5 +13,9 @@
       ]
     }
   ],
-  "staysIdle": true
+  "staysIdle": true,
+  "choices": [
+    "\\bblack\\b",
+    "\\bblue\\b"
+  ]
 }

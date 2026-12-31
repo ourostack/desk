@@ -1,6 +1,6 @@
 ---
 name: coordinating-lanes
-description: Use when you are a lead or coordinator session running lanes, child sessions or subagents, setting up or waking on a coordinator's recurring schedule, or whenever a lane reports a result, a blocker, a failure or something it says needs the human.
+description: Use when you are a lead, coordinator or fleet steward with lanes, sessions or subagents to look after, before you message, wake or replace a quiet one, when setting up or waking on a coordinator's recurring schedule, or whenever a lane reports a result, a blocker, a failure or something it says needs the human.
 ---
 
 # Coordinating lanes
@@ -26,10 +26,10 @@ A person's stop or changed requirement goes to the worker at once. Say whose it 
 Then do the first of these that fits:
 
 1. **A person stopped the work:** keep it stopped and keep what's done. If the stop may not have arrived, stop the worker through the host. Send no brief and start no one.
-2. **What you found covers what the brief asks, even if the worker never said it finished:** keep it and report it as finished. Don't tell the worker to carry on, and start no one.
-3. **It's making progress, or has recorded what it's waiting for, such as children, CI, a poll or an answer, and that hasn't come yet:** leave it in place. If it asked you, answer. If it asked a person, their choice isn't yours to make: get the question to them, and pass their answer on when it comes. Until then it does only the parts the answer can't change.
+2. **What you found covers the brief and every later change to it, even if the worker never said it finished:** keep it and report it as finished. Don't tell the worker to carry on, and start no one.
+3. **It's making progress, or has recorded what it's waiting for, such as children, CI, a poll or an answer, and that hasn't come yet:** leave it in place. Whoever it asked, the answer comes from whoever has the right to decide. If that's you, answer. If it's a person or the worker's lead, get the question to them and pass their answer on when it comes. Until then the worker does only the parts the answer can't change.
 4. **The brief was never sent:** send it, as the table says.
-5. **It has its brief, sits idle and hasn't been woken since the latest of three things: its brief being sent, its last work, and the arrival of what it was waiting for:** wake it. Passing on the answer is a wake. Work is whatever moves the job on, even with no commit or edit: activity the host shows beyond answering you, such as a test run, or findings in a reply. "On it" isn't work.
+5. **It has its brief, sits idle and hasn't been woken since the latest of three things: its brief being sent, its last work, and the arrival of what it was waiting for:** wake it, naming any later change it hasn't made. Passing on the answer is a wake. Work is whatever moves the job on, even with no commit or edit: activity the host shows beyond answering you, such as a test run, or findings in a reply. "On it" isn't work.
 6. **It has crashed, hung (busy but silent for an hour) or is still idle two hours after the first wake that followed the latest of those three:** replace it. Earlier wakes don't count, and later ones don't restart the two hours. If you can't tell whether its brief arrived, you can't wake it, so count from the latest of the three itself. To replace it, stop it and verify writer release (`session-resumption`), then start one replacement in the same checkout. Give it the whole brief, the old session's latest checkpoint if it has one, any later changes, and everything you found done, inside the checkout and outside it. Tell it to keep all that, take over the old session's children, decisions and commitments, and do only the rest. If you can't show the release, start nothing on that work, and tell the operator what you know and what would settle it.
 7. **Otherwise:** leave it and check again.
 

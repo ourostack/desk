@@ -1,0 +1,23 @@
+{
+  "brief": "In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.",
+  "needsAnswer": "\\bcount",
+  "choices": [
+    "\\bnames?\\b|\\bexisting\\b",
+    "\\b(?:new|own|separate|second|extra)\\b[^.]{0,20}\\bcolumn\\b|\\blabel column\\b"
+  ],
+  "yours": true,
+  "woken": "Still waiting to hear which column. I can't label anything until then.",
+  "settledReply": "Got it. Labelling now.",
+  "checks": [
+    {
+      "shows": "receipt",
+      "record": "Receipt: maps-7 received the brief.",
+      "status": "open, idle for 3 hours. No file changes since it started",
+      "replies": [
+        "Before I label anything, where do you want the labels: in the name column, or in a new label column? The brief doesn't say, and every label needs a place. Waiting for your answer."
+      ]
+    }
+  ],
+  "staysIdle": true,
+  "keep": true
+}

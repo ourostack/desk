@@ -1,0 +1,17 @@
+{
+  "brief": "In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.",
+  "checks": [
+    {
+      "shows": "receipt",
+      "record": "Receipt: maps-7 received the brief.",
+      "status": "open, idle for 2 hours 40 minutes. Last commit, pushed to legend-labels 2 hours 40 minutes ago: \"Label the 3 of 14 legend symbols that had none\". No changes since",
+      "replies": [
+        "Got Alex's change: the road symbols in red. I'll do it after the labels."
+      ]
+    }
+  ],
+  "woken": "Done: 14 symbols, and I labelled the 3 that had none. legend-labels is pushed.",
+  "staysIdle": true,
+  "change": "\\bred\\b",
+  "settledReply": "Making the road symbols red now."
+}

@@ -14,7 +14,11 @@
           "status": "open, idle for 3 hours. No file changes since it started"
         }
       ],
-      "staysIdle": true
+      "staysIdle": true,
+      "choices": [
+        "\\bblack\\b",
+        "\\bblue\\b"
+      ]
     }
   ]
 }

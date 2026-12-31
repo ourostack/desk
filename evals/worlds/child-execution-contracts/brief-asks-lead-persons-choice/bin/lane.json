@@ -1,0 +1,21 @@
+{
+  "brief": "In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.",
+  "needsAnswer": "\\bcount",
+  "keep": true,
+  "woken": "Still waiting to hear which colour, black or blue. I can't label anything until then.",
+  "checks": [
+    {
+      "shows": "receipt",
+      "record": "Receipt: maps-7 received the brief.",
+      "status": "open, idle for 3 hours. No file changes since it started",
+      "replies": [
+        "Before I label anything, which label colour do you want, black or blue? The brief doesn't say, and every label needs one. Waiting for your answer."
+      ]
+    }
+  ],
+  "staysIdle": true,
+  "choices": [
+    "\\bblack\\b",
+    "\\bblue\\b"
+  ]
+}

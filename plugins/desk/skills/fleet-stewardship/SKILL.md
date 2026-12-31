@@ -15,7 +15,7 @@ Only a replacement takes over the old session's job and responsibilities. For de
 
 ## Keep the host healthy
 
-When many agent sessions share one host, dedicate one steward session to keep the machine healthy, preserve everyone's work, relay visual progress to the operator, and run the daily wind-down, reboot, and wake-up rhythm. Pair these host procedures with `work-orchestration` (fleet-wide session supervision, restart queues, and wake throttling), `coordinating-lanes` (delegation and safety nets), `session-resumption` (Desk checkpoints), and `task-lifecycle` (agent-storage retention).
+When many agent sessions share one host, dedicate one steward session to keep the machine healthy, preserve everyone's work, relay visual progress to the operator, and run the daily wind-down, reboot, and wake-up rhythm. Pair these host procedures with `work-orchestration` (fleet-wide session supervision, restart queues, and wake throttling), `coordinating-lanes` (delegation, safety nets and [what to do about a quiet session](../coordinating-lanes/SKILL.md#before-you-message-wake-or-replace-a-quiet-worker)), `session-resumption` (Desk checkpoints), and `task-lifecycle` (agent-storage retention).
 
 ## Role boundaries
 
