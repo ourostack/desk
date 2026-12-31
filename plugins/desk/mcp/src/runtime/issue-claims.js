@@ -60,12 +60,15 @@ export const claimsMoved = ({ refs, unlisted }, number, marker) => {
 }
 
 /** Which claims in git count for an issue the list has a commit for, or null when that isn't known and the next poll should ask again.
- * `answer` is what its commits said, if they could be read. While GitHub refuses the list, that can last, so the claims the drain last read stand in: `unread` says the list had named a newer commit than those, so somebody else can have the issue by now. */
+ * `answer` is what its commits said, if they could be read. While GitHub refuses the list, that can last, so the claims the drain last read stand in: `unread` says the list had named a newer commit than those, so somebody else can have the issue by now, and `stale` that there can be newer ones the list never named. */
 export function claimsToJudge({ refs, unlisted }, number, before, answer) {
   const has = start => answer?.ids.some(id => id.startsWith(start))
   // An answer without the commit the list names is older than the list, so it doesn't say who has the issue now.
   if (has(refs[number]) && (!unlisted || !before?.claimRef || has(before.claimRef))) {
-    const judged = answer.ids.indexOf(before?.claimRef)
+    const { unjudged } = before ?? {}
+    const firstAt = unjudged ? answer.ids.findIndex(id => id.startsWith(unjudged.claims)) : answer.ids.indexOf(before?.claimRef)
+    // A history that no longer has the commit seen first, or a record that doesn't name it, can't say what came after it.
+    const judged = unjudged && firstAt < 0 ? answer.ids.length : firstAt
     return {
       replies: answer.claims.map(claim => ({ ...claim, isNew: claim.changed > judged })),
       marker: { claimRef: answer.ids.at(-1), claimListed: refs[number], keptClaims: answer.claims },
@@ -78,12 +81,13 @@ export function claimsToJudge({ refs, unlisted }, number, before, answer) {
     replies: keptClaims.map(claim => ({ ...claim, isNew: false })),
     marker: { ...(claimRef ? { claimRef } : {}), claimListed: refs[number], keptClaims, ...(unread ? { claimUnread: true } : {}) },
     unread,
+    stale: true,
   }
 }
 
 /** The newest claim commit of every issue in the repository that has one, by number, in one request. GitHub doesn't move an issue's own time for a claim commit, so this is how a drain hears of one. */
-export async function readClaimRefs(get, repo, etag) {
-  const answer = await get(`/repos/${repo}/git/matching-refs/ouro-claims/`, { etag }).catch(error => {
+export async function readClaimRefs(get, repo, etag, stop) {
+  const answer = await get(`/repos/${repo}/git/matching-refs/ouro-claims/`, { etag, stop }).catch(error => {
     // GitHub's answer for a repository without commits.
     if (error.status === 409) return { body: [] }
     throw error
@@ -178,6 +182,7 @@ function releasePaused(issue, comments, bodySource) {
 // Whose stands follows its rules (tools/ouro-pr/ouro-pr.sh in ourostack/.github, claim_status): the first claim, until
 // its owner releases it, a takeover names it, or another comes over two hours after it. Returns the claims its owner
 // has made since taking the issue. Only a new claim takes a released issue back: an edit to the old one is a note.
+// `displaced` has, for each name that lost the issue and hasn't had it since, its claim and the one that took it.
 function standingClaims(claims, comments) {
   const releases = comments.flatMap(comment => [...(comment.body?.includes("<!-- ouro-claim-release:") ? withoutFences(comment.body).matchAll(release) : [])]
     .map(([, name]) => ({ comment, name, release: true })))
@@ -187,6 +192,7 @@ function standingClaims(claims, comments) {
   if (events.some(event => Number.isNaN(at(event)))) return { claims: [] }
   let held = []
   let released
+  const displaced = new Map()
   for (const event of events.sort((a, b) => at(a) - at(b) || (a.comment.order ?? -1) - (b.comment.order ?? -1) || a.comment.id - b.comment.id)) {
     const last = held.at(-1)
     if (event.release) {
@@ -196,11 +202,13 @@ function standingClaims(claims, comments) {
       }
     } else if (last?.name === event.name) held.push(event)
     else if (!last || at(event) - at(last) > LAPSE_MS || takenFrom.exec(event.text)?.[1] === last.name) {
+      if (last) displaced.set(last.name, { lost: last.comment, taken: event.comment })
+      displaced.delete(event.name)
       held = [event]
       released = undefined
     }
   }
-  return { claims: held, released }
+  return { claims: held, released, displaced }
 }
 
 // What `gh ouro-pr` writes when this drain claims, renews, takes over or releases an issue is the drain's own doing.
@@ -214,9 +222,10 @@ function claimsIn(drain, everyComment) {
   const owned = byDrain(drain)
   // Anybody can comment on a public issue, so a claim or release counts only from the repository's own people, as in `gh ouro-pr`.
   // The drain's own account always counts: GitHub can call it NONE. `gh ouro-pr` makes that exception for one fixed account.
-  const comments = everyComment.filter(comment => owned(comment) || ["OWNER", "MEMBER", "COLLABORATOR"].includes(comment.author_association))
+  const comments = everyComment.filter(comment => owned(comment) || (comment.user && ["OWNER", "MEMBER", "COLLABORATOR"].includes(comment.author_association)))
   const claims = []
-  for (const comment of comments) {
+  // GitHub names no author once an account is deleted. Such a claim still counts, and such a release doesn't, so neither makes work look free.
+  for (const comment of everyComment.filter(comment => !comment.user || comments.includes(comment))) {
     if (!comment.body?.includes("<!-- ouro-claim:")) continue
     const text = withoutFences(comment.body).trimEnd()
     for (const [, name] of text.matchAll(claimed)) claims.push({ comment, text, name })
@@ -238,6 +247,14 @@ export function liveClaim(drain, everyComment, pushedAt, now) {
 export function isFree(drain, everyComment) {
   const { comments, claims } = claimsIn(drain, everyComment)
   return !standingClaims(claims, comments).claims.length
+}
+
+/** The claim that took the issue from this drain, while somebody else has it. When both are comments, the issue's own comments tell it. */
+export function lostTo(drain, everyComment) {
+  const { comments, claims } = claimsIn(drain, everyComment)
+  const history = standingClaims(claims, comments)
+  const { lost, taken } = (history.claims.length && history.displaced?.get(drain.claimAs)) || {}
+  return taken && [lost, taken].some(({ id }) => commitId.test(id)) ? taken : undefined
 }
 
 // A claim commit doesn't move the issue's own time.
