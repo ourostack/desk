@@ -100,6 +100,8 @@ Whenever a required check or proof remains unresolved—including unknown capabi
 
 ## Keep unfinished promises visible
 
+For a batch of issues, finish looking up each owner's choice before stopping for an answer. Current behavior is not a request: something a person can do in the app does not decide whether or when agents should be able to do it. Match each recorded decision to the particular change it authorizes; it answers no other issue. Ask all still-unanswered questions together where the owner will see them, including whether and when where timing is their choice. Do not defer one question while asking another. Each waiting issue keeps its own question, word for word, and lookup result; issues already authorized go ahead.
+
 | What you have | What to do |
 | --- | --- |
 | Merged code, release pending | Follow release/install and consumer acceptance; leave open. |

@@ -1,0 +1,1 @@
+Issue intake guidance asks all unanswered owner questions together instead of leaving one for later. It distinguishes what an app already does from an owner's decision to give agents the same ability, and keeps previously authorized work moving without another permission request.
