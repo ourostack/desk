@@ -928,6 +928,7 @@ test("publication fencing, target push rejection, concurrent desk card modificat
   // When the remote can't be asked straight after, the branch itself decides: it holds the commit, or nobody can say.
   for (const landed of [true, false]) {
     let asks = 0
+    let sent = false
     const unsure = await runLaunch({
       host: "copilot",
       now: NOW,
@@ -935,19 +936,40 @@ test("publication fencing, target push rejection, concurrent desk card modificat
       spawnSyncImpl: (cmd, args, opts) => {
         if (cmd === "git" && args.includes("push") && args.some((a) => a.startsWith("--force-with-lease=refs/heads/main:"))) {
           if (landed) spawnSync(cmd, args, opts)
+          sent = true
           return { status: null }
         }
-        if (cmd === "git" && args.includes("--refs")) return (asks += 1, { status: 128, stdout: "", stderr: "" })
+        // The server stays away for one question, or for good.
+        if (cmd === "git" && sent && args.includes("ls-remote") && (asks === 0 || !landed)) return (asks += 1, { status: 128, stdout: "", stderr: "" })
         return spawnSync(cmd, args, opts)
       },
     })
-    assert.equal(asks, 1)
+    assert.equal(asks, landed ? 1 : 2)
     assert.equal(unsure.ok, landed)
     assert.equal(unsure.action, landed ? "executed_verified" : "held_unauditable_effect")
     if (landed) continue
     assert.equal(unsure.target.published, null)
     assert.match(unsure.status[0], /^Check whether [0-9a-f]{12} reached main on .*could not be asked whether it arrived/u)
   }
+
+  // The card's push landed and the server could not be asked: the next try finds it there.
+  let cardPushes = 0
+  const cardLanded = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && String(args[1] ?? "").endsWith("desk-authority")) {
+        cardPushes += 1
+        spawnSync(cmd, args, opts)
+        return { status: null }
+      }
+      if (cmd === "git" && cardPushes > 0 && args.includes("--refs")) return { status: 128, stdout: "", stderr: "" }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(cardPushes, 1)
+  assert.equal(cardLanded.action, "executed_verified")
 
   // 3. Desk push fails after retries (conflict).
   let deskPushFails = 0

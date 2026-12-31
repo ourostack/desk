@@ -2089,7 +2089,7 @@ export async function runOrgLaunch({
         const pushedTarget = primitives.pushBranch(publishClone, org.mission.branch, currentHeadSha, { env, spawn: spawnSyncImpl })
         if (pushedTarget.status === 0) break
         if (pushedTarget.landed === "unknown") {
-          const refsNow = primitives.snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl }).split("\n")
+          const refsNow = primitives.snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl, allowFailure: true }).split("\n")
           if (!refsNow.includes(`${candidateHead}\trefs/heads/${org.mission.branch}`)) notPublished = `target_push_rejected:${pushedTarget.stderr}`
           break
         }
