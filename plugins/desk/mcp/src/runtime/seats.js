@@ -56,14 +56,14 @@ export function readSeats({ git, host, env, clock = Date.now, staleMs = RECENT_M
   })
   // One not shown here may be another desk's, so it's only forgotten after a day.
   savePolled(file, before, Object.fromEntries([...Object.entries(before).filter(([, seen]) => clock() - seen.at < 24 * 3_600_000), ...seats]))
-  return new Map(seats.map(([name, seen]) => [name, { ...seen, live: seen.record !== null && clock() - seen.at < staleMs && !(seen.record.host === host && processGone(seen.record.pid)) }]))
+  return new Map(seats.map(([name, seen]) => [name, { ...seen, live: seen.record !== null && !seen.record.unfinished && clock() - seen.at < staleMs && !(seen.record.host === host && processGone(seen.record.pid)) }]))
 }
 
 /**
  * Takes `seat` for this session. Returns `{ reason, owner, host }` when its work is someone else's or another live session is on it, else
  * `{ record, active, overtaken, leave }`. Call `active` every so often while the session works (false once another session has the seat, null
  * when it couldn't be sent), `overtaken` before publishing (`{ reason, owner, host }` when this session was replaced or the card is no longer
- * `cardBlob`, unless that's null), and `leave` at the end. `git(args, { allowFailure })` runs in a clone of the shared Desk.
+ * `cardBlob`, unless that's null), and `leave` at the end; `leave(true)` lets the seat show that the work was cut off halfway. `git(args, { allowFailure })` runs in a clone of the shared Desk.
  */
 export function startSeat({ seat, work, session, host, deskBranch, cardBlob = null, pid = process.pid, git, env, spawn, clock = Date.now, staleMs = RECENT_MS }) {
   const elsewhere = ownedElsewhere(work, { env, spawn })
@@ -101,7 +101,13 @@ export function startSeat({ seat, work, session, host, deskBranch, cardBlob = nu
     const card = git(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${deskBranch}:${seat}/task.md`], { allowFailure: true }).stdout.trim()
     return card === cardBlob ? null : { reason: "card_changed", owner: null, host: null }
   })
-  const leave = () => { if (mine) git(["push", "-q", `--force-with-lease=${ref}:${mine}`, "origin", `:${ref}`], { allowFailure: true }) }
+  const leave = (unfinished = false) => {
+    if (!mine) return
+    if (unfinished) {
+      record.unfinished = true
+      try { show(mine) } catch { /* it's free anyway once it's stale */ }
+    } else git(["push", "-q", `--force-with-lease=${ref}:${mine}`, "origin", `:${ref}`], { allowFailure: true })
+  }
 
   const blocked = look(() => {
     const seen = other()

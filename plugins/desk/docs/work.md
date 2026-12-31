@@ -56,7 +56,7 @@ A card with status `processing` or `validating` is ready when one of its open st
 
 A pull request that was closed without merging ends its wait too, and `ready` says so, because somebody has to find what replaced it. A step `in review` waits until its pull request is merged or stops: a conflict, a failed check, an open review comment, or nothing set to merge it. A `blocked` step waits for whoever unblocks it, unless it ends with one of the lines above. An issue waits while it's labelled `blocked`, or `waiting` until the `Look again by:` in its comments. An assigned issue, or a pull request of yours that no card names, that changed in the last two hours is left to whoever changed it.
 
-Cards with an open item under `## Asked for` come first, then issues labelled `priority`, `fixes-main` or `bug`, then other issues and stopped pull requests, then the other cards. Issues go newest first.
+Cards with an open item under `## Asked for` come first, then issues labelled `priority`, `fixes-main` or `bug`, then other issues and stopped pull requests, then the other cards. Issues go newest first. Work whose agent was killed or told to stop goes first in its group, because it is half done, and work whose agent ended by itself goes last.
 
 An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, the next step counts the same way. An issue a card only waits for stays ready.
 

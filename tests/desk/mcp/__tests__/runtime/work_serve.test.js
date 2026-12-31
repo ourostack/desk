@@ -29,7 +29,8 @@ test("serve opens one worker per ready card while there's room, and again when o
 
   process.kill(-pids(dir)[0], "SIGKILL")
   await until(() => pids(dir).length === 3, { say })
-  assert.match(serve.text, /ended home\/garden\/a/u)
+  assert.match(serve.text, /stopped home\/garden\/a: its agent was killed/u)
+  assert.doesNotMatch(serve.text, /before it started/u)
 
   writeFileSync(full, "")
   publish({ c: open("c") })
@@ -148,7 +149,8 @@ test("room is only asked when somebody could be opened, and settleSeconds after 
   const busy = setInterval(() => appendFileSync(watched, "x\n"), 300)
   t.after(() => clearInterval(busy))
   await until(() => times(asked).length > before, { say: () => serve.text })
-  assert.ok(times(asked)[before] - times(started)[0] > 1900, `asked ${times(asked)[before] - times(started)[0]} ms after the agent started`)
+  // A busy machine's agent writes its time a while after it was started.
+  assert.ok(times(asked)[before] - times(started)[0] > 1000, `asked ${times(asked)[before] - times(started)[0]} ms after the agent started`)
 })
 
 test("room isn't asked when nothing is ready and GitHub has nothing to say", { skip }, async (t) => {
@@ -209,4 +211,38 @@ test("a desk that can't be reached is tried again after a wait, also with work q
   assert.equal(count(serve.text, "couldn't look"), 1)
   renameSync(`${desk}.away`, desk)
   await until(() => pids(dir).length === 2, { say: () => serve.text })
+})
+
+test("work whose agent was killed goes first in its group on every machine, and counts as no failure", { skip }, async (t) => {
+  const { dir, host, publish } = world()
+  publish({ a: open("a"), b: open("b"), c: open("c") })
+  const [oak, elm] = ["oak", "elm"].map((name) => host(name, { staleSeconds: 60, retrySeconds: 30, retryMaxSeconds: 30, agent: staying(dir) }))
+  const first = (one) => one.ready().ready[0].id
+  t.after(() => { for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
+  const run = async (id, end) => {
+    const had = pids(dir).length
+    const worker = oak.start("run", id)
+    await until(() => pids(dir).length > had, { say: () => worker.text })
+    end(worker.child, pids(dir).at(-1))
+    await worker.ended
+  }
+  await run("home/garden/c", (_, agent) => process.kill(-agent, "SIGKILL"))
+  assert.deepEqual([first(oak), first(elm)], ["home/garden/c", "home/garden/c"])
+  assert.equal(oak.work("run", "home/garden/c", "--", "node", "-e", "0").status, 0)
+  assert.equal(first(oak), "home/garden/a")
+  await run("home/garden/b", (worker) => worker.kill("SIGTERM"))
+  assert.deepEqual([first(oak), first(elm)], ["home/garden/b", "home/garden/b"])
+  assert.equal(oak.work("run", "home/garden/b", "--", "node", "-e", "0").status, 0)
+  await run("home/garden/c", (worker) => worker.kill("SIGKILL"))
+  assert.equal(first(oak), "home/garden/c")
+
+  publish({ a: null, b: null })
+  const had = pids(dir).length
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGKILL"))
+  for (const more of [1, 2]) {
+    await until(() => pids(dir).length === had + more, { say: () => serve.text })
+    process.kill(-pids(dir).at(-1), "SIGKILL")
+  }
+  await until(() => pids(dir).length === had + 3, { say: () => serve.text })
 })

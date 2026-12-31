@@ -133,10 +133,14 @@ test("issues past the most that one GitHub search gives are read too", { skip },
 test("work ready says so when GitHub gives fewer than it counts", { skip }, () => {
   const { host, github, publish } = world()
   publish({ a: card("a", { status: "drafting", next: "Water it." }) })
-  github({ missing: 3, issues: [issue("o/r#1")] })
-  const run = host("oak", { issues: "org:o" }).work("ready")
+  const oak = host("oak", { issues: "org:o" })
+  // One closed while the search ran is no reason to say anything.
+  github({ missing: 1, issues: [issue("o/r#1")] })
+  assert.equal(oak.work("ready").stderr, "")
+  github({ missing: 6, issues: [issue("o/r#1")] })
+  const run = oak.work("ready")
   assert.match(run.stdout, /o\/r#1/u)
-  assert.match(run.stderr, /1 of 4/u)
+  assert.match(run.stderr, /1 of 7/u)
 })
 
 test("a published _meta/work-stopped.md stops everything, and taking it away starts it again", { skip }, () => {

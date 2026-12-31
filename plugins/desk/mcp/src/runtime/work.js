@@ -133,12 +133,15 @@ async function runWork({ id, config, command, env = process.env, out = process.s
       to.on("error", () => {})
     }
     let why = null
+    // Whether somebody or something else ended it before it was through.
+    let cut = false
     let finish = () => {}
     // Windows can't pause a process.
     const signal = (name) => { if (posix) signalAll(child.pid, name) }
-    const stop = (reason) => {
+    const stop = (reason, halfway = false) => {
       if (why !== null) return
       why = reason
+      cut = halfway
       // One that stands still has been replaced or can't tell, so it doesn't get to run again.
       if (!posix) return void (finish = stopTree(child, () => {}, { graceMs: MINUTE }))
       signal(still ? "KILL" : "TERM")
@@ -168,9 +171,9 @@ async function runWork({ id, config, command, env = process.env, out = process.s
             card = issue ? null : readCard()
             halt = stopOf(desks)
           } catch { /* the next beat reads it again */ }
-          if (halt) return stop(halt)
+          if (halt) return stop(halt, true)
           if (card && !card.works) return stop(`the published card is ${card.status}`)
-          if (card?.asked.some((words) => !before.asked.includes(words))) return stop("what the card asks for changed")
+          if (card?.asked.some((words) => !before.asked.includes(words))) return stop("what the card asks for changed", true)
         }
         late()
       }
@@ -178,9 +181,10 @@ async function runWork({ id, config, command, env = process.env, out = process.s
     }
     const beats = setInterval(beat, Math.min(1000, config.heartbeatSeconds * 300))
     const names = ["SIGINT", "SIGTERM", "SIGHUP"]
-    const told = (name) => stop(`it was told to stop (${name})`)
+    const told = (name) => stop(`it was told to stop (${name})`, true)
     for (const name of names) signals.on(name, told)
     const code = await new Promise((resolve) => child.on("error", (error) => { err.write(`${error.message}\n`); resolve(127) }).on("exit", (exit) => {
+      if (exit === null && why === null) [why, cut] = ["its agent was killed", true]
       // Whatever it started ends with it. What it still had to say comes first.
       signal("KILL")
       child.on("close", () => resolve(exit ?? 1))
@@ -189,13 +193,13 @@ async function runWork({ id, config, command, env = process.env, out = process.s
     clearInterval(beats)
     for (const name of names) signals.off(name, told)
     finish()
-    end = { why, code, ms: Date.now() - started, failed: why === null && code !== 0 && Date.now() - started < MINUTE }
+    end = { why, cut, code, ms: Date.now() - started, failed: why === null && code !== 0 && Date.now() - started < MINUTE }
     return { code: why === null ? code : 1, why }
   } catch (error) {
     end = { ...end, refused: error.shape?.problem ?? error.message, failed: error.shape?.code !== "work-refused" }
     throw error
   } finally {
-    seat?.leave?.()
+    seat?.leave?.(end.cut)
     guarded.end()
     await serve.end(end)
   }
@@ -258,7 +262,8 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
     if (!end?.taken) {
       const { fails = 0 } = memory[id] ?? {}
       const now = Date.now()
-      memory[id] = end?.refused || end?.failed ? { ended: now, fails: fails + 1, until: now + wait(fails + 1) } : { ...memory[id], ended: now, look: true }
+      // Without a print the next look counts no failure: one that was cut off says nothing about the work.
+      memory[id] = end?.refused || end?.failed ? { ended: now, fails: fails + 1, until: now + wait(fails + 1) } : { ...memory[id], ended: now, look: true, ...((!end || end.cut) && { print: "" }) }
       writeStates(memoryFile, memory)
     }
     log(end?.refused ? `refused ${id}: ${end.refused}` : end?.why ? `stopped ${id}: ${end.why}` : `ended ${id}: ${end ? `exit ${end.code} after ${minutes(end.ms)}` : "its worker is gone"}`)
@@ -300,7 +305,8 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
   }
   const open = ({ id, title, reason }) => {
     const command = [process.execPath, script, "work", "run", id, "--config", file]
-    opening = { id, at: Date.now() }
+    const mine = { id, at: Date.now() }
+    opening = mine
     log(`opened ${id}: ${reason}`)
     if (config.open) {
       const [opener, ...args] = fill(config.open, { title, id, command: quoted(command) })
@@ -311,7 +317,7 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
     const output = openSync(path.join(home, `${cardName(id)}.log`), "a")
     spawn(command[0], command.slice(1), { env, detached: true, stdio: ["ignore", output, output], windowsHide: true }).on("error", () => {}).on("exit", () => {
       // What it said before it ended may still be on its way.
-      setTimeout(() => { if (opening?.id === id && !connected.has(id)) ended(id, { failed: true, refused: "its worker ended before it started" }) }, 1000)
+      setTimeout(() => { if (opening === mine && !connected.has(id)) ended(id, { failed: true, refused: "its worker ended before it started" }) }, 1000)
     }).unref()
     closeSync(output)
   }

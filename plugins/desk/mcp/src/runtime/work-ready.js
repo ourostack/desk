@@ -115,7 +115,8 @@ async function searched(query, q, env, problems) {
     if (found.size === before || !(total > found.size)) break
     older = ` created:<=${nodes.at(-1).createdAt}`
   }
-  if (total > found.size) problems.push(`GitHub gave ${found.size} of ${total} for ${q}`)
+  // A few are closed while the search runs.
+  if (total > found.size + 5) problems.push(`GitHub gave ${found.size} of ${total} for ${q}`)
   return [...found.values()]
 }
 
@@ -232,13 +233,15 @@ export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), p
 export async function lookAt({ config, env, memory = {}, judge = () => {}, github = notRead(), read = true, now = Date.now() }) {
   const cards = []
   const seats = new Map()
+  // Seats whose worker was cut off halfway. One that ends by itself takes its seat away.
+  const left = new Map()
   const desks = config.desks.map((desk) => openDesk(desk, env))
   const stopped = stopOf(desks)
   for (const [index, desk] of config.desks.entries()) {
     const { git, withCards } = desks[index]
     const found = await withCards((root) => rankedCards(root, { env, now }))
     cards.push(...found.cards.map((card) => ({ ...card, id: `${desk.name}/${card.path}` })))
-    for (const [ref, seat] of readSeats({ git, host: config.host, env, staleMs: config.staleSeconds * 1000 })) if (seat.live) seats.set(ref, seat)
+    for (const [ref, seat] of readSeats({ git, host: config.host, env, staleMs: config.staleSeconds * 1000 })) (seat.live ? seats : left).set(ref, seat)
   }
   if (read) Object.assign(github, { ...notRead(), at: now })
   const attempt = async (ask) => { try { return await ask() } catch (error) { if (!github.problems.includes(error.message)) github.problems.push(error.message); return [] } }
@@ -288,9 +291,9 @@ export async function lookAt({ config, env, memory = {}, judge = () => {}, githu
     const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now ? `retry at ${iso(until)}: ${fails} ${fails === 1 ? "try" : "tries"} got no further` : null)
     at = Math.min(at, date, seat ? seat.at + config.staleSeconds * 1000 : Infinity, until > now ? until : Infinity)
     if (why) waiting.push({ id, title, reason: why })
-    else ready.push({ id, title, reason, group, created })
+    else ready.push({ id, title, reason, group, created, cut: left.has(`refs/seats/${hashOf(id)}`) })
   }
   const ended = ({ id }) => memory[id]?.ended ?? 0
-  ready.sort((a, b) => a.group - b.group || ended(a) - ended(b) || b.created.localeCompare(a.created))
+  ready.sort((a, b) => a.group - b.group || b.cut - a.cut || ended(a) - ended(b) || b.created.localeCompare(a.created))
   return { ready: ready.map(({ id, title, reason }) => ({ id, title, reason })), waiting, problems, at, prints }
 }
