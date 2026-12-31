@@ -666,9 +666,9 @@ export function createDeskSession(deps) {
     if (pendingBranchRepair && repairs.length > 0 && headUnverified() && !disposed && context.root?.root === deskRoot) {
       // The switch already happened. Retry only its verification, within the
       // same admission attempt, without trusting a sample that raced the check.
-      observedHead = headBinding === null ? null : await sampleHead(headBinding, true)
-      inspection = await inspectStateBranch({ root: deskRoot, branch: activation.stateBranch, git })
+      observedHead = await sampleHead(headBinding ?? bindHead(branchRepair.gitDir), true)
       if (disposed) return null
+      inspection = await inspectStateBranch({ root: deskRoot, branch: activation.stateBranch, git })
       checkedHead = await watchHead(inspection.gitDir, false, true)
     }
     if (disposed || context.root?.root !== deskRoot) return null
@@ -867,9 +867,8 @@ export function createDeskSession(deps) {
     // but do not use its observation in place of a fresh sample.
     if (waitForPending) {
       const deadline = performance.now() + 500
-      while (headSample !== null && currentHead(binding)) {
-        const remaining = deadline - performance.now()
-        if (remaining <= 0) return { certain: false, reason: "head_sample_budget" }
+      let remaining
+      while (headSample !== null && currentHead(binding) && (remaining = deadline - performance.now()) > 0) {
         const observed = await withinHeadBudget(headSample, remaining)
         if (observed.reason === "head_sample_budget") return observed
       }
@@ -1621,7 +1620,7 @@ export function createDeskSession(deps) {
       return jsonResult({ status: "refused", repair: STATE_BRANCH_REPAIR, code: problem.code, blockers: problem.blockers, fix: problem.fix }, true)
     }
     context.pendingRepairs.push(recordRepair(repaired.line))
-    const verification = { root: context.root.root, branch, readyAttempt: null, replied: false }
+    const verification = { root: context.root.root, branch, gitDir: inspection.gitDir, readyAttempt: null, replied: false }
     context.branchRepair = verification
     // A gate timeout returns the current snapshot, not an outcome from the
     // running attempt. It must not return readiness from before the switch.

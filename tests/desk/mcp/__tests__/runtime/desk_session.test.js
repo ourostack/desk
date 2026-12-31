@@ -2559,6 +2559,142 @@ test("a switch repair can verify HEAD after the watcher takes the next sample", 
   }
 })
 
+for (const discovered of [false, true]) {
+  test(`a switch repair retains its Git location when the inspection cannot locate it (rediscovered: ${discovered})`, async (t) => {
+    const h = headMemory(), state = { branch: "review", onRemote: true }
+    const scripted = scriptedGit(state)
+    let locatable = false, checksAfterSwitch = 0, sampledBeforeRetry
+    const sampledDirectories = []
+    const { session } = await makeSession(t, {
+      inputs: { stateBranch: "main" }, watch: quietWatch,
+      headIO: {
+        ...h.io,
+        async lstat(file, options) {
+          const stat = await h.io.lstat(file, options)
+          return path.basename(file) === "new-git" ? { ...stat, ino: stat.ino + 10n } : stat
+        },
+        open(file, flags) {
+          sampledDirectories.push(path.resolve(path.dirname(file)))
+          return h.io.open(file, flags)
+        },
+      },
+      git: options => {
+        if (options.args[1] !== "--show-toplevel") return scripted(options)
+        if (!locatable) return { ok: false, stdout: "" }
+        if (!state.switches) return { ok: true, stdout: "/repo\n/repo/repair-git" }
+        const check = ++checksAfterSwitch
+        if ((!discovered && check === 1) || check === 2) return { ok: false, stdout: "" }
+        if (check === 3) sampledBeforeRetry = sampledDirectories.slice()
+        return { ok: true, stdout: `/repo\n/repo/${discovered ? "new-git" : "repair-git"}` }
+      },
+    })
+    assert.equal((await session.admission.refresh()).state, "ready", "the original root was not a checkout")
+    assert.equal(h.state.opens, 0)
+    locatable = true
+    const doctor = payload(await session.callTool({ name: "desk_doctor", input: { repair: "switch_state_branch" } }))
+    assert.equal(doctor.state, "ready")
+    const expected = path.resolve("/repo", discovered ? "new-git" : "repair-git")
+    assert.deepEqual(sampledBeforeRetry, discovered ? [expected, expected] : [expected])
+    assert.equal(state.switches, 1)
+  })
+}
+
+test("a switch repair verifies the Git directory found by the post-switch inspection", async (t) => {
+  const h = headMemory(), state = { branch: "review", onRemote: true }
+  const scripted = scriptedGit(state)
+  let newDirectorySamples = 0
+  const { session } = await makeSession(t, {
+    inputs: { stateBranch: "main" }, watch: quietWatch,
+    headIO: { ...h.io, async lstat(file, options) {
+      const stat = await h.io.lstat(file, options)
+      if (path.basename(file) !== "new-git") return stat
+      newDirectorySamples += 1
+      return { ...stat, ino: stat.ino + 10n }
+    } },
+    git: options => state.switches && options.args[1] === "--show-toplevel"
+      ? { ok: true, stdout: "/repo\n/repo/new-git" } : scripted(options),
+  })
+  assert.equal((await session.admission.refresh()).state, "degraded:state_branch_mismatch")
+  const doctor = payload(await session.callTool({ name: "desk_doctor", input: { repair: "switch_state_branch" } }))
+  assert.equal(doctor.state, "ready")
+  assert.ok(newDirectorySamples >= 6, "both retry samples use the newly located Git directory")
+  assert.equal(state.switches, 1)
+})
+
+for (const dispose of [false, true]) {
+  test(`a switch repair does not open a second HEAD read while the first is stalled (dispose: ${dispose})`, async (t) => {
+    const h = headMemory(), state = { branch: "review", onRemote: true }
+    const scripted = scriptedGit(state)
+    const entered = Promise.withResolvers()
+    let stats = 0, inspections = 0
+    const { session } = await makeSession(t, {
+      inputs: { stateBranch: "main" }, watch: quietWatch,
+      headIO: {
+        ...h.io,
+        lstat(...args) { stats += 1; return h.io.lstat(...args) },
+        async open(...args) {
+          const handle = await h.io.open(...args)
+          return { ...handle, read(...readArgs) {
+            const read = handle.read(...readArgs)
+            if (h.state.mode === "stalled") entered.resolve()
+            return read
+          } }
+        },
+      },
+      git: options => {
+        const answer = scripted(options)
+        if (options.args[0] === "switch") h.state.mode = "stalled"
+        if (state.switches && options.args[1] === "--show-toplevel") inspections += 1
+        return answer
+      },
+    })
+    assert.equal((await session.admission.refresh()).state, "degraded:state_branch_mismatch")
+    const opens = h.state.opens
+    const turn = () => new Promise(resolve => setImmediate(resolve))
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    let elapsed = 0
+    const clock = t.mock.method(performance, "now", () => elapsed)
+    const tick = (ms) => { elapsed += ms; t.mock.timers.tick(ms) }
+    const result = session.callTool({ name: "desk_doctor", input: { repair: "switch_state_branch" } })
+    try {
+      await entered.promise
+      tick(500)
+      await turn()
+      assert.equal(inspections, 1)
+      if (dispose) {
+        const statsBeforeDisposal = stats
+        const closing = session.dispose()
+        h.state.mode = null
+        h.state.release()
+        await closing
+        assert.equal(inspections, 1, "disposal ends verification before another Git query")
+        assert.equal(stats, statsBeforeDisposal + 3, "only the retained read finishes its three remaining stats")
+        assert.equal(h.state.closes, h.state.opens)
+      } else {
+        tick(400)
+        await turn()
+        assert.equal(inspections, 1, "the retry waits for the owned sample before inspecting")
+        tick(100)
+        await turn()
+        assert.equal(inspections, 2)
+        tick(500)
+      }
+      const doctor = payload(await result)
+      assert.match(doctor.repair, /^repaired: branch review → main/u)
+      assert.equal(doctor.state, dispose ? "degraded:state_branch_mismatch" : "degraded:admission_exception")
+      assert.equal(h.state.opens, opens + 1)
+    } finally {
+      h.state.mode = null
+      h.state.release?.()
+      clock.mock.restore()
+      t.mock.timers.reset()
+      await result
+    }
+    await turn()
+    assert.equal(h.state.closes, h.state.opens, "the retained read closes after release")
+  })
+}
+
 test("mid-session, HEAD leaving the state branch is never switched back automatically: writes go read-only with the doctor fix", async (t) => {
   const state = { branch: "main", onRemote: true, upstream: true }
   const { session } = await makeSession(t, { git: scriptedGit(state), inputs: { stateBranch: "main" }, watch: quietWatch })
