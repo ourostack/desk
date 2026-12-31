@@ -36,7 +36,9 @@ function readSessionInput() {
     let input = "";
     const finish = () => {
       clearTimeout(timer);
-      process.stdin.destroy();
+      // Closing the shell's input file frees fd 0 for a child pipe, which aborts Node on Linux.
+      if (process.stdin instanceof fs.ReadStream) process.stdin.pause();
+      else process.stdin.destroy();
       try {
         const { cwd, sessionId, source } = JSON.parse(input);
         resolve({ folder: typeof cwd === "string" && cwd.length > 0 ? cwd : process.cwd(), sessionId, source });
@@ -183,6 +185,7 @@ async function bootSection({ folder, sessionId, source }) {
     if (paths === null || boot.wasDelivered(paths)) return "";
     const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, optionalLinesDeadlineMs() - performance.now()) });
     if (result.boot !== null) return require("./lib/staged-answer.cjs").willBeRead() && boot.claimDelivery(paths) ? boot.bootContext({ boot: result.boot }).text : "";
+    if (result.reason === "ended" && require("./lib/staged-answer.cjs").willBeRead()) return boot.endedBootLine(paths);
     return result.reason === "running" ? boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }) : "";
   } catch {
     return "";

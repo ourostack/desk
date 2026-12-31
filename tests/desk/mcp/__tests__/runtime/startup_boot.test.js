@@ -4,7 +4,7 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn as nodeSpawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -28,10 +28,12 @@ import {
 } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
 import { runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
+import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import sharedComputer from "../../../../../plugins/desk/hooks/lib/shared-computer.cjs"
 import turnEndNote from "../../../../../plugins/desk/hooks/lib/turn-end-note.cjs"
 import { bootFixtureEnv } from "../_boot_fixture.js"
 import { removeTreeSync } from "../_remove_tree.js"
+import { git, mkShared } from "./_sync_delivery.js"
 
 const { SHARED_COMPUTER_RULE } = sharedComputer
 const { setNote } = turnEndNote
@@ -217,6 +219,34 @@ test("the context frames the boot as Desk's own and cuts a long one at a line, l
 const call = (name, input = {}, extra = {}) => ({ name, input, ...extra })
 const reply = (text) => ({ content: [{ type: "text", text }] })
 
+test("a start interrupted before recording a PID stops looking live and warns once, without hiding a late result", async () => {
+  const dir = stateDir()
+  const env = { COPILOT_AGENT_SESSION_ID: "interrupted" }
+  const { paths } = startBoot({ key: "s:interrupted", env, stateDir: dir, spawn: fakeSpawn({ pid: null }).spawn })
+  const serve = withStartupBoot({ callTool: async () => reply("status"), env, stateDir: dir, allowInTest: true, waitMs: 0 })
+  assert.match((await serve(call("desk_status"))).content[1].text, /has not finished/u)
+  writeFileSync(paths.start, JSON.stringify({ at: Date.now() - 5000, pid: null }))
+  assert.deepEqual(await awaitBoot({ paths }), { boot: null, reason: "ended" })
+  const warning = (await serve(call("desk_status"))).content[1].text
+  assert.match(warning, /Desk boot: .*out of date.*new session/u)
+  assert.deepEqual(await serve(call("desk_status")), reply("status"))
+  writeFileSync(paths.text, "Desk boot: recovered\n")
+  assert.match((await serve(call("desk_status"))).content[1].text, /Desk boot: recovered/u)
+})
+
+test("an interrupted start warns on the next Copilot prompt, leaving a resumed session free to boot", { skip: process.platform === "win32" }, async () => {
+  const { desk, env } = deskFixture("copilot-interrupted")
+  const sessionId = "interrupted"
+  const options = { key: bootKey({ sessionId }), env, spawn: fakeSpawn({ pid: null }).spawn, now: () => Date.now() - 5000 }
+  const { paths } = startBoot(options)
+  const prompt = () => promptGave(promptRun({ sessionId, cwd: desk, prompt: "What's next?" }, env))
+  assert.match(prompt(), /Desk boot: .*out of date.*new session/u)
+  assert.equal(prompt(), "")
+  assert.equal(startBoot({ ...options, fresh: true }).state, "started")
+  writeFileSync(paths.text, "Desk boot: ready\n")
+  assert.match(prompt(), /Desk boot: ready/u)
+})
+
 for (const code of ["ENOENT", "EACCES"]) {
   test(`a long program path leaves ${code} in both the first Desk reply and the saved boot result`, { skip: code === "EACCES" && process.platform === "win32" }, async () => {
     const dir = stateDir()
@@ -388,6 +418,45 @@ function deskFixture(name) {
     ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
   }, fixture)
   return { home, desk, env }
+}
+
+for (const host of ["claude", "copilot"]) {
+  test(`${host}: file input lets the boot bring in another machine's next step`, { skip: process.platform === "win32" }, async () => {
+    const { desk, elsewhere } = await mkShared()
+    const task = { track: "ops", slug: "ship" }
+    const writer = { deskRoot: elsewhere, schedulePush: () => {} }
+    await task_create({ ...writer, input: { ...task, title: "Ship", body: "**Next step:** prepare the parcel\n" } })
+    git(elsewhere, ["push", "origin", "main"])
+    git(desk, ["pull", "--ff-only"])
+    mkdirSync(path.join(desk, "_meta"), { recursive: true })
+    mkdirSync(path.join(desk, "_archive"), { recursive: true })
+    await task_update({ ...writer, input: { ...task, next_step: "collect the receipt" } })
+    git(elsewhere, ["push", "origin", "main"])
+    const card = path.join(desk, "ops", "ship", "task.md")
+    assert.match(readFileSync(card, "utf8"), /prepare the parcel/u)
+
+    const { home, env } = deskFixture(host)
+    Object.assign(env, { DESK: desk, CLAUDE_PROJECT_DIR: desk, CLAUDE_PLUGIN_ROOT: plugin, PLUGIN_ROOT: plugin })
+    const sessionId = "file-input"
+    const file = path.join(home, "in.json")
+    writeFileSync(file, JSON.stringify({ sessionId, session_id: sessionId, cwd: desk, source: "startup" }))
+    const fd = openSync(file, "r")
+    try {
+      const result = spawnSync(process.execPath, [path.join(plugin, "hooks", `${host}-session-start.cjs`)], {
+        cwd: desk, env, stdio: [fd, "pipe", "pipe"], encoding: "utf8", timeout: 60_000,
+      })
+      assert.equal(result.status, 0, result.stderr || result.signal)
+    } finally {
+      closeSync(fd)
+    }
+    const key = bootKey(host === "claude" ? { folder: desk } : { sessionId })
+    const paths = bootPaths({ stateDir: resolveDeskStateDir({ env }), key })
+    const { boot, reason } = await awaitBoot({ paths, waitMs: 60_000 })
+    assert.ok(boot, reason)
+    assert.match(boot.text, /collect the receipt/u)
+    assert.doesNotMatch(boot.text, /prepare the parcel/u)
+    assert.match(readFileSync(card, "utf8"), /collect the receipt/u)
+  })
 }
 
 // Starts the session's boot the way a hook would and waits for its result, so a hook test does not depend on how fast the host starts Node.
@@ -649,13 +718,17 @@ test("a start leaves old boot files behind, tolerates a spawn that fails or has 
   assert.ok(viaEnv.paths.start.startsWith(path.join(process.env.XDG_STATE_HOME, "ouroboros-skills", "desk")))
 })
 
-test("a boot whose record has no usable start time or process still reads as running, and its duration is simply left out", async () => {
+test("a boot with an unreadable start gets time to record its PID, and its duration is left out", async () => {
   const dir = stateDir()
   const odd = bootPaths({ stateDir: dir, key: "s:odd" })
   mkdirSync(path.dirname(odd.start), { recursive: true })
   writeFileSync(odd.start, JSON.stringify({ at: "soon", pid: "me" }))
   assert.deepEqual(await awaitBoot({ paths: odd, waitMs: 0 }), { boot: null, reason: "running" })
   assert.equal(bootAgeSeconds(odd), undefined)
+  writeFileSync(odd.start, "")
+  const old = new Date(Date.now() - 5000)
+  utimesSync(odd.start, old, old)
+  assert.deepEqual(await awaitBoot({ paths: odd }), { boot: null, reason: "ended" })
   writeFileSync(odd.text, "done\n")
   assert.deepEqual(await awaitBoot({ paths: odd, waitMs: 0 }), { boot: { text: "done\n", seconds: null }, reason: "ready" })
 })

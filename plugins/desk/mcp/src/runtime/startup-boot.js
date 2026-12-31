@@ -3,13 +3,14 @@
 // A startup hook (or, with no hook, the Desk server's first tool reply) starts `scripts/session-boot.js --deliver <file>` as a
 // detached process and the result lands in a file keyed by the session. One of three places hands the finished text to the agent,
 // whichever is first and exactly once: the first-prompt hook (Copilot), the session-start hook (Claude, and a resumed Copilot
-// session), or the first Desk tool reply (the server, which can wait longer than a hook's time limit). Three small files per
+// session), or the first Desk tool reply (the server, which can wait longer than a hook's time limit). Small files per
 // session, all in Desk's state folder:
 //
 //   <hash>.start      claimed with an exclusive create by whoever starts the boot, so two starters start one boot
 //   <hash>.txt        the boot's text, written to a temporary name and renamed, so a reader never sees half of it
 //   <hash>.delivered  claimed with an exclusive create by whoever hands the text to the agent; the first-prompt hook's claim is
 //                     free again when the host stopped that hook before it ended (given-once.cjs)
+//   <hash>.ended      only for an interrupted boot: report it once without claiming a result that might still arrive
 //
 // The key is the Copilot session id (the hooks get it as `sessionId`, the server as COPILOT_AGENT_SESSION_ID) and otherwise the
 // session's folder (Claude: CLAUDE_PROJECT_DIR for both). Nothing here throws: a session must start whether or not its boot did.
@@ -35,6 +36,8 @@ const BOOT_RESULT_DIR = "boot-results"
 const AUTO_BOOT_SWITCH = "DESK_AUTO_BOOT"
 /** How long the server's first tool reply waits for a boot that is still running (on Windows the hooks start none, so it is the whole wait): short, so the first Desk call is not held for a slow boot; a later reply carries the result. The boot's own budget is 15 s. */
 const SERVER_WAIT_MS = 4000
+// A starter claims the boot before probing the host and spawning. It can die between that claim and recording the child's PID.
+const START_GRACE_MS = 3000
 const POLL_MS = 50
 const STALE_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -52,10 +55,10 @@ export function autoBootEnabled(env, { allowInTest = false } = {}) {
   return allowInTest || !looksLikeNodeTestRunner(env)
 }
 
-/** The three files of a session's boot. */
+/** The files of a session's boot. */
 export function bootPaths({ stateDir, key }) {
   const base = path.join(stateDir, BOOT_RESULT_DIR, createHash("sha256").update(String(key)).digest("hex").slice(0, 32))
-  return { text: `${base}.txt`, start: `${base}.start`, delivered: `${base}.delivered` }
+  return { text: `${base}.txt`, start: `${base}.start`, delivered: `${base}.delivered`, ended: `${base}.ended` }
 }
 
 function pruneStale(dir, now) {
@@ -161,14 +164,22 @@ export function startBoot({ key, folder, sessionId, env, launch, stateDir = reso
 function startRecord(paths) {
   try {
     const record = JSON.parse(readFileSync(paths.start, "utf8"))
-    return { at: Number.isFinite(record.at) ? record.at : null, pid: Number.isInteger(record.pid) ? record.pid : null }
+    return { at: Number.isFinite(record.at) ? record.at : null, pid: Number.isInteger(record.pid) && record.pid > 0 ? record.pid : null }
   } catch {
     return { at: null, pid: null }
   }
 }
 
-function alive(pid) {
-  if (pid === null) return true
+function running(paths, now) {
+  const { at, pid } = startRecord(paths)
+  if (pid === null) {
+    // Even a starter interrupted mid-write leaves a timestamp on the file.
+    try {
+      return now() - (at ?? statSync(paths.start).mtimeMs) < START_GRACE_MS
+    } catch {
+      return false
+    }
+  }
   try {
     process.kill(pid, 0)
     return true
@@ -187,13 +198,21 @@ function readText(paths) {
 
 /**
  * The boot's text as `{ text, seconds }`, once it exists; waits up to `waitMs` for it. Null when it is not there yet, or when the
- * boot's process ended without writing one (`reason: "ended"` in `lastReason`), so a crashed boot never costs a whole wait.
+ * starter never recorded a PID or the boot ended without a result (`reason: "ended"`).
  */
 export async function awaitBoot({ paths, waitMs = 0, now = Date.now, pause = sleep }) {
   if (paths === null || paths === undefined) return { boot: null, reason: "none" }
   const deadline = now() + Math.max(0, waitMs)
   for (;;) {
-    const text = readText(paths)
+    let text = readText(paths)
+    if (text === null) {
+      if (!existsSync(paths.start)) return { boot: null, reason: "none" }
+      if (!running(paths, now)) {
+        // The boot can publish and exit between the first read and the process check.
+        text = readText(paths)
+        if (text === null) return { boot: null, reason: "ended" }
+      }
+    }
     if (text !== null) {
       const { at } = startRecord(paths)
       let seconds = null
@@ -204,11 +223,15 @@ export async function awaitBoot({ paths, waitMs = 0, now = Date.now, pause = sle
       }
       return { boot: { text, seconds }, reason: "ready" }
     }
-    if (!existsSync(paths.start)) return { boot: null, reason: "none" }
-    if (!alive(startRecord(paths).pid)) return { boot: null, reason: "ended" }
     if (now() >= deadline) return { boot: null, reason: "running" }
     await pause(Math.min(POLL_MS, Math.max(1, deadline - now())))
   }
+}
+
+export function endedBootLine(paths, options) {
+  return claimTelling(paths.ended, options)
+    ? "Desk boot: startup stopped without a result. This desk may be out of date. Start a new session to retry."
+    : ""
 }
 
 /** True for one caller per session: the one that may hand the boot to the agent. With `hold`, only until that process ends without having answered. */
@@ -296,9 +319,12 @@ export function withStartupBoot({
         start({ key, folder: env.CLAUDE_PROJECT_DIR || cwd, sessionId: env.COPILOT_AGENT_SESSION_ID, env, launch, stateDir, script: served ?? (pluginRoot === null ? BOOT_SCRIPT : path.join(pluginRoot, "mcp", "scripts", "session-boot.js")) })
       }
       if (!wasDelivered(paths)) {
-        const { boot } = await awaitBoot({ paths, waitMs: first ? waitMs : 0, pause })
+        const { boot, reason } = await awaitBoot({ paths, waitMs: first ? waitMs : 0, pause })
         if (boot !== null && claimDelivery(paths)) {
           result = append(result, bootContext({ boot }).text)
+        } else if (reason === "ended") {
+          const warning = endedBootLine(paths)
+          if (warning) result = append(result, warning)
         } else if (boot === null && first && existsSync(paths.start)) {
           result = append(result, "Desk's boot has not finished or did not leave a result. Carry on with the operator's request; desk_status reports the desk's state, and the boot's result arrives with a later Desk reply if it finishes.")
         }

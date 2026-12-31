@@ -72,6 +72,8 @@ process.stdin.on("end", async () => {
       const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, WAIT_UNTIL_MS - performance.now()) });
       if (result.boot !== null) {
         if (boot.claimDelivery(paths, HOLD)) parts.push(boot.bootContext({ boot: result.boot }).text);
+      } else if (result.reason === "ended") {
+        parts.push(boot.endedBootLine(paths, HOLD));
       } else if (result.reason === "running") {
         pending = true;
       }
