@@ -368,7 +368,7 @@ async function renewApple(ctx) {
       await graphPatch(ctx, `identity/identityProviders/${providerId}`, JSON.stringify(body));
     } catch (error) {
       const stderr = String(error?.stderr ?? "");
-      const uncertainTransport = /reset|timed? out|timeout|broken pipe|closed|while (?:sending|reading)|serviceunavailable|internalservererror/i.test(stderr);
+      const uncertainTransport = /reset|socket hang up|timed? out|timeout|broken pipe|closed|while (?:sending|reading)|serviceunavailable|internalservererror/i.test(`${stderr}\n${error?.message ?? ""}`);
       if (error?.unsent || error?.code === "no-connection" || (!error?.status && !uncertainTransport && !/\b(?:HTTP\s*)?[45]\d\d\b/i.test(stderr) && /^ERROR: (?:AADSTS\d+|User '[^'\n]*' does not exist in MSAL token cache|.*(?:failed to resolve|name resolution|nodename nor servname provided)[^\n]*graph\.microsoft\.com)/im.test(stderr))) {
         const host = String(error?.message ?? "").includes("login.microsoftonline.com") ? "login.microsoftonline.com" : "graph.microsoft.com";
         ctx.log(`apple-renewal: the update to slot ${send} wasn't sent. Check the connection and sign-in to ${host}, then run this again.`);

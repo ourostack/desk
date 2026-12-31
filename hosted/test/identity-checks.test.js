@@ -665,6 +665,19 @@ test("Apple renewal does not mistake Graph's answers for local authentication fa
   }
 });
 
+test("Apple renewal treats a socket hang up as unclear even alongside a refusal", async (t) => {
+  const { go, fake, cloud } = setup(t);
+  const runner = async (cmd, args, options) => {
+    if (args[0] === "rest" && args.includes("patch")) {
+      throw Object.assign(new Error("socket hang up"), { stderr: "ERROR: Bad Request" });
+    }
+    return fake.runner(cmd, args, options);
+  };
+  const run = await go({ renewApple: true, runner });
+  assert.equal(run.results.find(({ check }) => check === "apple-renewal").code, "unclear");
+  assert.deepEqual(cloud.sets, []);
+});
+
 test("I4: when the provider's Key ID matches neither recorded key, or Graph shows none, nothing is sent (live-unknown)", async (t) => {
   for (const keyId of ["KEYIDZZZZZ", undefined]) {
     const { go, cloud } = setup(t);
