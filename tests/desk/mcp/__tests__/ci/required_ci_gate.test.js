@@ -19,6 +19,8 @@ const ruleset = JSON.parse(readFileSync(path.join(repo, ".github/rulesets/main-r
 const required = ruleset.rules.find((rule) => rule.type === "required_status_checks").parameters.required_status_checks
 
 // The one required check whose name is an expression: it reports as "Windows suite" only for a pull request that is not a draft.
+// Skips only a pull request run that was cancelled, so a replaced run takes no runner for its gating jobs (#4585).
+const UNLESS_CANCELLED = "${{ !cancelled() || github.event_name != 'pull_request' }}"
 const WINDOWS_NAME = "${{ github.event_name != 'pull_request' && 'Windows suite runs separately' || github.event.pull_request.draft && 'Windows suite starts when this is ready' || 'Windows suite' }}"
 
 test("every required check is a job in a workflow that runs on every pull request, and never skips", () => {
@@ -36,7 +38,7 @@ test("every required check is a job in a workflow that runs on every pull reques
     for (const job of Object.values(jobs)) {
       if (job.name === WINDOWS_NAME) job.name = "Windows suite"
       // Other jobs may skip (the CI gate decides whether a skip was allowed); a required one never may.
-      if (requiredNames.has(job.name)) assert.equal(job.if === undefined || job.if === "${{ always() }}", true, `${job.name} is not skipped by a condition`)
+      if (requiredNames.has(job.name)) assert.equal(job.if === undefined || job.if === "${{ always() }}" || job.if === UNLESS_CANCELLED, true, `${job.name} is not skipped by a condition`)
       names.set(job.name, file)
     }
   }
@@ -66,7 +68,7 @@ test("the CI gate job waits for every other job in its workflow, except the main
   const after = Object.keys(jobs).filter((id) => [jobs[id].needs ?? []].flat().includes("ci-gate"))
   assert.deepEqual(after, ["report-main-health"])
   assert.deepEqual([...gate.needs].sort(), Object.keys(jobs).filter((id) => !["ci-gate", "windows", "windows-suite-result", ...after].includes(id)).sort())
-  assert.match(gate.if, /always\(\)/u, "it runs after a failed or skipped job, which would otherwise count as passing")
+  assert.equal(gate.if, UNLESS_CANCELLED, "it runs after a failed or skipped job, which would otherwise count as passing")
   assert.deepEqual(gate.permissions, {})
 })
 
@@ -114,7 +116,7 @@ test("the Windows suite starts for a pull request that is not a draft, after eve
   const { windows } = jobs
   assert.ok(on.pull_request.types.includes("ready_for_review"), "marking a draft ready starts the suite it went without")
   assert.equal(windows.uses, "./.github/workflows/desk-windows-suite.yml")
-  assert.equal(windows.with, undefined, "a pull request runs every file")
+  assert.deepEqual(windows.with, { "judged-by-caller": true }, "a pull request runs every file")
   assert.equal(windows["continue-on-error"], undefined)
   // A Windows leg here would make the suite wait for a Windows machine before asking for one per shard.
   // A copy of the code that couldn't be kept mustn't stop the suite, because each job then checks out for itself.
@@ -132,17 +134,42 @@ test("the Windows suite starts for a pull request that is not a draft, after eve
 test("the required Windows check passes only when every Windows test passed or only docs changed", { skip: process.platform === "win32" && "runs on Linux only" }, () => {
   const job = workflow("desk-mcp-tests.yml").jobs["windows-suite-result"]
   assert.equal(job.name, WINDOWS_NAME)
-  assert.equal(job.if, "${{ always() }}", "GitHub counts a skipped required check as passed")
+  assert.equal(job.if, UNLESS_CANCELLED, "GitHub counts a skipped required check as passed")
   assert.deepEqual(job.needs, ["quick-checks", "windows"])
-  const verdict = (env) => spawnSync("bash", ["-e", "-c", job.steps[0].run], { encoding: "utf8", env: { ...process.env, EVENT: "pull_request", DRAFT: "false", QUICK: "success", CODE: "true", ...env } })
+  const verdict = (env) => spawnSync("bash", ["-e", "-c", job.steps[0].run], { encoding: "utf8", env: { ...process.env, EVENT: "pull_request", DRAFT: "false", QUICK: "success", CODE: "true", SCOPE: "true", ...env } })
   assert.equal(verdict({ WINDOWS: "success" }).status, 0)
   assert.equal(verdict({ WINDOWS: "skipped", CODE: "false" }).status, 0, "docs only")
-  for (const env of [{ WINDOWS: "failure" }, { WINDOWS: "cancelled" }, { WINDOWS: "" }, { WINDOWS: "skipped", QUICK: "failure", CODE: "" }, { WINDOWS: "skipped", QUICK: "failure", CODE: "false" }]) assert.equal(verdict(env).status, 1, JSON.stringify(env))
+  for (const env of [{ WINDOWS: "failure" }, { WINDOWS: "cancelled" }, { WINDOWS: "" }, { WINDOWS: "success", SCOPE: "" }, { WINDOWS: "skipped", QUICK: "failure", CODE: "" }, { WINDOWS: "skipped", QUICK: "failure", CODE: "false" }]) assert.equal(verdict(env).status, 1, JSON.stringify(env))
   const waited = verdict({ WINDOWS: "skipped" })
   assert.equal(waited.status, 1)
   assert.match(waited.stdout, /did not start, because a job they wait for failed or was cancelled/u)
   assert.equal(verdict({ WINDOWS: "skipped", DRAFT: "true" }).status, 0, "a draft reports under another name")
   assert.equal(verdict({ WINDOWS: "skipped", EVENT: "workflow_dispatch", DRAFT: "" }).status, 0, "so does a run started by hand")
+})
+
+test("the required Windows check judges the shards' results with the same steps as the called suite, which skips its own verdict", () => {
+  const caller = workflow("desk-mcp-tests.yml").jobs["windows-suite-result"]
+  const called = workflow("desk-windows-suite.yml")
+  const verdict = called.jobs["windows-suite-result"]
+  assert.equal(verdict.if, "${{ always() && !inputs.judged-by-caller }}", "main and a dispatch still get the called suite's verdict")
+  assert.equal(called.on.workflow_call.inputs["judged-by-caller"].default, false)
+  assert.deepEqual(called.on.workflow_call.outputs, { code: { value: "${{ jobs.scope.outputs.code }}" }, shards: { value: "${{ jobs.scope.outputs.shards }}" } })
+  const judged = "!cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.windows.outputs.code == 'true'"
+  const expected = verdict.steps.slice(1).map((step) => {
+    const extra = step.if.replace("needs.scope.outputs.code == 'true'", "")
+    const copy = { ...step, if: `\${{ ${judged}${extra} }}` }
+    if (copy.run) copy.run = copy.run.replace("${{ needs.scope.outputs.shards }}", "${{ needs.windows.outputs.shards }}").replace('"$ONLY_FILES"', '""')
+    delete copy.env
+    return copy
+  })
+  // The caller's checkout also recovers from a stall, as every checkout in that workflow does (workflow_concurrency.test.js).
+  const [checkout, ...rest] = expected
+  const at = caller.steps.findIndex((step) => step.uses?.startsWith("actions/checkout@"))
+  assert.equal(at, 1)
+  assert.deepEqual(caller.steps[at], { ...checkout, id: "checkout", "timeout-minutes": 1, "continue-on-error": true })
+  assert.deepEqual(caller.steps.slice(-rest.length), rest)
+  assert.equal(caller["continue-on-error"], undefined)
+  assert.equal(caller.permissions.contents, "read")
 })
 
 test("only a deploy key may push past the ruleset, and a repository admin may bypass it only through a pull request", () => {
