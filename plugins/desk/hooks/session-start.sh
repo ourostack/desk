@@ -16,7 +16,9 @@ desk_read=3
 . "$desk_root/hooks/lib/save-input"
 if [ -z "$desk_in" ]; then exec node "$desk_hook"; fi
 desk_out=$desk_runs/$desk_run
-if ! { { { [ ! -e "$desk_out.taken" ] && [ ! -L "$desk_out.taken" ]; } || rm -f "$desk_out.taken"; } && true > "$desk_out"; } 2>/dev/null; then umask "$desk_umask"; exec node "$desk_hook" < "$desk_in"; fi
+if ! {
+  { { [ ! -e "$desk_out" ] && [ ! -L "$desk_out" ] && [ ! -e "$desk_out.taken" ] && [ ! -L "$desk_out.taken" ]; } || rm -f "$desk_out" "$desk_out.taken"; } && true > "$desk_out"
+} 2>/dev/null; then umask "$desk_umask"; exec node "$desk_hook" < "$desk_in"; fi
 exec 4< "$desk_out"
 {
   if [ -n "$BASH_VERSION" ]; then set -m; fi

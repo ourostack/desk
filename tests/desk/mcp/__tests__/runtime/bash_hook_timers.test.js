@@ -70,6 +70,19 @@ for (const shell of shells) {
     assert.equal(existsSync(path.join(home, "external")), false)
   })
 
+  test(`${shell}: a stale answer name gets a fresh inode even when its old file is still open`, { skip }, (t) => {
+    const { home, bin, env, runs } = fixture(t)
+    const node = path.join(bin, "node")
+    writeFileSync(node, `#!/bin/sh\nexec "$REAL_NODE" -e 'const fs = require("node:fs"); const fresh = fs.statSync(process.env.DESK_HOOK_ANSWER).ino !== fs.fstatSync(8).ino; console.log(JSON.stringify({ hookSpecificOutput: { additionalContext: fresh ? "fresh" : "reused" } }));'\n`)
+    chmodSync(node, 0o755)
+    const registration = JSON.parse(readFileSync(path.join(plugin, "hooks/hooks.json"), "utf8")).hooks.SessionStart[0].hooks[0]
+    const command = `mkdir -p "$XDG_STATE_HOME/ouroboros-skills/desk/hook-runs"; desk_stale="$XDG_STATE_HOME/ouroboros-skills/desk/hook-runs/session-start-$$"; printf old > "$desk_stale"; exec 8< "$desk_stale"; ${registration.command}`
+    const result = spawnSync(shell, ["-c", command], { cwd: home, env, input: "{}", encoding: "utf8", timeout: 5000 })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, "fresh")
+    assert.deepEqual(readdirSync(runs), [])
+  })
+
   test(`${shell}: startup hands over before delayed Node without starting a sleep timer`, { skip }, async (t) => {
     const { home, bin, env, runs } = fixture(t)
     const node = path.join(bin, "node")
