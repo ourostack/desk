@@ -1147,8 +1147,9 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies, overtaken, refused: retryRefused ? null : statusBefore?.hook_refusal ?? null })
     // Recorded now, not on delivery: a Crew push can be confirmed by a later sync that replays nothing.
     recordOldCopies(root, env, [...oldCopies.values()])
-    // Recording an overtaken worker's own failure would put the old checkpoint back over the new one.
-    const failedBehind = outcome.state === "failed" && !outcome.publication && !outcome.promoted && overtaken()
+    // Recording an overtaken worker's own failure would put the old checkpoint back over the new one. An unreadable list is recorded
+    // without touching a newer checkpoint, and nothing may be sent until it can be read.
+    const failedBehind = outcome.state === "failed" && outcome.reason !== "pending_unreadable" && !outcome.publication && !outcome.promoted && overtaken()
     if (outcome.state === "superseded" || failedBehind) {
       // With no newer save, all that is left is the withheld file. The guard's answer counts only if it was asked after this worker
       // started: somebody may have repaired the guard and started this worker to have it asked again.
