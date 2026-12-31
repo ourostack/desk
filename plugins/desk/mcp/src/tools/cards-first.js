@@ -132,7 +132,7 @@ function answerWith(cards, others, { input, notRead }) {
   return {
     status: "not_created",
     next: "Decide whether one of these cards is already meant to bring about what the person wants; no new card is made yet. Go by the outcome they want, not the wording: asking again, hurrying it, adding to it, or saying it still isn't right all belong on that card, open or done. A card that only shares words or an app isn't it. Read a card's file if its line doesn't settle it.",
-    if_it_is_one_of_these: `Make no new card. Call task_update with that card's \`update\` and a \`log\` of the date, who asked, their own words, and what didn't work. If they now want something different rather than the same thing working, a \`return_reason\` is "changed_ask". If only part of a card with \`delivered_steps\` failed, add ${STEP}; the rest stays delivered.${input.focus === true ? " If the card is on this desk, then call task_focus for it." : ""}`,
+    if_it_is_one_of_these: `Make no new card. Call task_update with that card's \`update\` and a \`log\` of the date, who asked, their own words, and what didn't work. Its \`return_reason\` "agent_error" says what was delivered doesn't hold up, whether or not the cause is known yet; make it "changed_ask" if they now want something different. If only part of a card with \`delivered_steps\` failed, add ${STEP}; the rest stays delivered.${input.focus === true ? " If the card is on this desk, then call task_focus for it." : ""}`,
     if_it_is_none_of_these: "Make the same task_create call again: it makes the card.",
     ...(notRead.length > 0 && { desks_not_read: notRead }),
     cards,
