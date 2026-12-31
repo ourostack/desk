@@ -46,7 +46,7 @@ if (process.argv.includes("--admission")) {
 }
 
 if (process.argv.includes("--moves")) {
-  const { renameTrack } = await load("plugins/desk/mcp/src/tools/move.js")
+  const { renameTrack, moveTaskWith } = await load("plugins/desk/mcp/src/tools/move.js")
   const { task_update } = await load("plugins/desk/mcp/src/tools/task.js")
   const card = "---\nschema_version: 1\ntitle: Job\nstatus: doing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# Job\n"
   const track = "---\nschema_version: 1\ntitle: Track\nstatus: active\n---\n\n# Track\n\n## Tasks\n\n| Slug | State |\n|---|---|\n| `job` | doing |\n"
@@ -83,7 +83,7 @@ if (process.argv.includes("--moves")) {
       const context = { deskRoot: root, schedulePush() {}, spawnGit }
       answer = operation === "track"
         ? await renameTrack({ ...context, input: { track: "from", to: "renamed" } })
-        : await task_update({ ...context, input: { track: "from", slug: "job", to_track: "to", to_slug: "moved" } })
+        : await moveTaskWith(task_update, { ...context, input: { track: "from", slug: "job", to_track: "to", to_slug: "moved" } })
     } catch (error) {
       if (error.code !== "move_commit_or_finish_that_work") throw error
       answer = { refused: true, code: error.code, message: error.message }
@@ -137,6 +137,11 @@ if (process.argv.includes("--lanes")) {
       result = { refused: true, message: error.message }
     }
     row("mac-lanes", { name, result })
+    if (version === "3.2.1649") {
+      if (name === "confirmed-exit") assert.deepEqual(result.unreadable, [])
+      else if (name === "follow-up-failed") assert.deepEqual(result.unreadable, [{ pid: 51, command: "node server.js" }])
+      else assert.equal(result.refused, true)
+    }
   }
   for (const [state, threads] of [["Z (zombie)", 1], ["Z (zombie)", 2], ["S (sleeping)", 1]]) {
     const result = await listLaneProcesses({
@@ -150,5 +155,8 @@ if (process.argv.includes("--lanes")) {
       readText: async () => `Name:\tworker\nState:\t${state}\nPid:\t51\nThreads:\t${threads}\n`,
     })
     row("linux-lanes", { state, threads, result })
+    if (version === "3.2.1649") {
+      assert.deepEqual(result.unreadable.map((p) => p.pid), state.startsWith("Z") && threads === 1 ? [] : [51])
+    }
   }
 }
