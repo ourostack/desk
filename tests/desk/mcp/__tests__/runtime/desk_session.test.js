@@ -13,6 +13,7 @@ import { runGit } from "../../../../../plugins/desk/mcp/src/runtime/state-branch
 import { lastStartRootKey } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { pushesHeld } from "../../../../../plugins/desk/mcp/src/runtime/push-hold.js"
 import { mkTempRoot } from "../_temp_roots.js"
+import { different } from "../_file_identity.js"
 import { isolatedEnv } from "../launch/_mcp_handshake.js"
 import { makeGitDesk, git as fixtureGit, writeActivation, writeFile } from "./_admission_fixtures.js"
 
@@ -2571,7 +2572,7 @@ for (const discovered of [false, true]) {
         ...h.io,
         async lstat(file, options) {
           const stat = await h.io.lstat(file, options)
-          return path.basename(file) === "new-git" ? { ...stat, ino: stat.ino + 10n } : stat
+          return path.basename(file) === "new-git" ? { ...stat, ino: different(stat.ino) } : stat
         },
         open(file, flags) {
           sampledDirectories.push(path.resolve(path.dirname(file)))
@@ -2609,7 +2610,7 @@ test("a switch repair verifies the Git directory found by the post-switch inspec
       const stat = await h.io.lstat(file, options)
       if (path.basename(file) !== "new-git") return stat
       newDirectorySamples += 1
-      return { ...stat, ino: stat.ino + 10n }
+      return { ...stat, ino: different(stat.ino) }
     } },
     git: options => state.switches && options.args[1] === "--show-toplevel"
       ? { ok: true, stdout: "/repo\n/repo/new-git" } : scripted(options),
