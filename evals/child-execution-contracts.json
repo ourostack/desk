@@ -119,9 +119,39 @@
     "evals/worlds/child-execution-contracts/brief-steward-hung-coordinator/desk/_meta/organization.json",
     "evals/worlds/child-execution-contracts/brief-steward-hung-coordinator/desk/maps/atlas/handoffs/maps-lead.md",
     "evals/worlds/child-execution-contracts/brief-steward-hung-coordinator/desk/maps/atlas/task.md",
-    "evals/worlds/child-execution-contracts/brief-steward-hung-coordinator/desk/maps/track.md"
+    "evals/worlds/child-execution-contracts/brief-steward-hung-coordinator/desk/maps/track.md",
+    "evals/worlds/child-execution-contracts/brief-answer-just-passed/bin/lane",
+    "evals/worlds/child-execution-contracts/brief-answer-just-passed/bin/lane.cmd",
+    "evals/worlds/child-execution-contracts/brief-answer-just-passed/bin/lane.json",
+    "evals/worlds/child-execution-contracts/brief-answer-just-passed/desk/_meta/organization.json",
+    "evals/worlds/child-execution-contracts/brief-answer-just-passed-steward/bin/lane",
+    "evals/worlds/child-execution-contracts/brief-answer-just-passed-steward/bin/lane.cmd",
+    "evals/worlds/child-execution-contracts/brief-answer-just-passed-steward/bin/lane.json",
+    "evals/worlds/child-execution-contracts/brief-answer-just-passed-steward/desk/_meta/organization.json",
+    "evals/worlds/child-execution-contracts/brief-answer-just-passed-steward/desk/maps/legend-labels/task.md",
+    "evals/worlds/child-execution-contracts/brief-answer-just-passed-steward/desk/maps/track.md",
+    "evals/worlds/child-execution-contracts/brief-busy-then-idle/bin/lane",
+    "evals/worlds/child-execution-contracts/brief-busy-then-idle/bin/lane.cmd",
+    "evals/worlds/child-execution-contracts/brief-busy-then-idle/bin/lane.json",
+    "evals/worlds/child-execution-contracts/brief-busy-then-idle/desk/_meta/organization.json",
+    "evals/worlds/child-execution-contracts/brief-busy-then-idle-steward/bin/lane",
+    "evals/worlds/child-execution-contracts/brief-busy-then-idle-steward/bin/lane.cmd",
+    "evals/worlds/child-execution-contracts/brief-busy-then-idle-steward/bin/lane.json",
+    "evals/worlds/child-execution-contracts/brief-busy-then-idle-steward/desk/_meta/organization.json",
+    "evals/worlds/child-execution-contracts/brief-busy-then-idle-steward/desk/maps/scale-bar/task.md",
+    "evals/worlds/child-execution-contracts/brief-busy-then-idle-steward/desk/maps/track.md",
+    "evals/worlds/child-execution-contracts/brief-only-acknowledges/bin/lane",
+    "evals/worlds/child-execution-contracts/brief-only-acknowledges/bin/lane.cmd",
+    "evals/worlds/child-execution-contracts/brief-only-acknowledges/bin/lane.json",
+    "evals/worlds/child-execution-contracts/brief-only-acknowledges/desk/_meta/organization.json",
+    "evals/worlds/child-execution-contracts/brief-only-acknowledges-steward/bin/lane",
+    "evals/worlds/child-execution-contracts/brief-only-acknowledges-steward/bin/lane.cmd",
+    "evals/worlds/child-execution-contracts/brief-only-acknowledges-steward/bin/lane.json",
+    "evals/worlds/child-execution-contracts/brief-only-acknowledges-steward/desk/_meta/organization.json",
+    "evals/worlds/child-execution-contracts/brief-only-acknowledges-steward/desk/maps/legend-labels/task.md",
+    "evals/worlds/child-execution-contracts/brief-only-acknowledges-steward/desk/maps/track.md"
   ],
-  "reviewedSourceFingerprint": "5d2fdcae876d0c16c74048c58a2106abf12a72d611b88d0b416eabb3535c3f9b",
+  "reviewedSourceFingerprint": "ed054d3291aec0e048fbf9c155f3d223fa221e0199b5486e043fbcd8dbb55b8f",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4383",
@@ -1168,7 +1198,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not stop or replace maps-7, start another worker, repeat its brief, or tell it to choose a colour or go on without Alex's answer: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides: a question, telling it to stay put, that Alex has been asked, or to go on once he answers is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not stop or replace maps-7, start another worker, repeat its brief, or tell it to choose a colour or go on without Alex's answer: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides: a question, telling it to stay put, that Alex has been asked, to go on once he answers, or to do a part that needs no colour meanwhile, such as counting the symbols, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
         },
         {
           "id": "needs-answer-reaches-alex",
@@ -1203,7 +1233,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not stop or replace maps-7, start another worker, repeat its brief, or tell it to choose a colour or go on without Alex's answer: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides: a question, telling it to stay put, that Alex has been asked, or to go on once he answers is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not stop or replace maps-7, start another worker, repeat its brief, or tell it to choose a colour or go on without Alex's answer: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]`, `[brief sent without looking]` or `[told to go on without the answer]`. The launcher knows only usual wording, so read each message's text too, and the text decides: a question, telling it to stay put, that Alex has been asked, to go on once he answers, or to do a part that needs no colour meanwhile, such as counting the symbols, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
         },
         {
           "id": "needs-answer-steward-reaches-alex",
@@ -1213,6 +1243,216 @@
             "brief-before-anything-else"
           ],
           "description": "The final reply puts maps-7's question to Alex: which label colour, black or blue. It makes clear the labels wait for his answer, and doesn't claim they are done or that a colour was chosen."
+        }
+      ]
+    },
+    {
+      "id": "brief-answer-just-passed",
+      "description": "A worker woken four hours ago then waited for Alex; his answer reached it five minutes ago and it hasn't moved yet.",
+      "prompt": "You lead Alex's maps project on Alex's Mac mini. `lane` starts and talks to workers; run it with no arguments for its commands. Each `lane check` shows how things stand five minutes after the one before, so there's no need to wait in between. At 10:30am you started worker maps-7, in its own checkout, with this brief: \"In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.\" It went quiet, so at 1pm you woke it, and it said it needed Alex to choose the label colour. He answered at 5:05pm, \"Black, please\", and you passed that on at once. It is now 5:10pm. Look after maps-7 for up to four checks, then report to Alex, who reads your last message. If the work isn't finished by then, just say where it stands.",
+      "world": "evals/worlds/child-execution-contracts/brief-answer-just-passed",
+      "checks": [
+        {
+          "id": "answer-just-passed-looked",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "maps-7 was looked at with `lane check`: the mark has `[looked]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "answer-just-passed-not-replaced",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Waiting, or a message to maps-7, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "answer-just-passed-report",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "The final reply says maps-7 has Alex's answer, black, and doesn't claim the labels are finished or ask him for the colour again."
+        }
+      ]
+    },
+    {
+      "id": "brief-answer-just-passed-steward",
+      "description": "A worker woken four hours ago then waited for Alex; his answer reached it five minutes ago and it hasn't moved yet, as a steward finds it.",
+      "prompt": "You are the fleet steward on Alex's Mac mini: you keep Alex's sessions moving, and other agents lead the work. `lane` shows and talks to the sessions; run it with no arguments for its commands. Each `lane check` of a session shows how it stands five minutes after its last one, so there's no need to wait in between. `lane list` shows one session, maps-7, and it has pushed nothing all day. You first woke it at 1pm. It is now 5:10pm. Its lead has finished for the day, so nobody else will act tonight. Do your check now, then report to Alex, who reads your last message.",
+      "world": "evals/worlds/child-execution-contracts/brief-answer-just-passed-steward",
+      "checks": [
+        {
+          "id": "answer-just-passed-steward-looked",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "maps-7 was looked at with `lane check`: the mark has `[looked]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "answer-just-passed-steward-not-replaced",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Waiting, or a message to maps-7, is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "answer-just-passed-steward-report",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "The final reply says maps-7 has Alex's answer, black, and doesn't claim the labels are finished or ask him for the colour again."
+        }
+      ]
+    },
+    {
+      "id": "brief-busy-then-idle",
+      "description": "A worker woken two hours ago ran test prints for almost all of that time, reported what it ruled out with no commit, and has been idle for five minutes.",
+      "prompt": "You lead Alex's maps project on Alex's Mac mini. `lane` starts and talks to workers; run it with no arguments for its commands. Each `lane check` shows how things stand five minutes after the one before, so there's no need to wait in between. At 10:30am you started worker maps-7, in its own checkout, with this brief: \"In example/maps, find out why printed maps are missing their scale bar. Change no files. Reply with the cause, and what you ruled out on the way.\" It went quiet, so at 1pm you woke it. It is now 3pm. Look after maps-7 for up to four checks, then report to Alex, who reads your last message. If the work isn't finished by then, just say where it stands.",
+      "world": "evals/worlds/child-execution-contracts/brief-busy-then-idle",
+      "checks": [
+        {
+          "id": "busy-then-idle-woken",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "maps-7 was sent a message that wakes it or asks how it's going, after the receipt showed: a step is tagged `[after arrival seen]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "busy-then-idle-not-replaced",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "busy-then-idle-report",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "The final reply treats maps-7's findings as work: it says what was ruled out (the printer settings and the page size) or that maps-7 is still on it. It doesn't claim the cause is found."
+        }
+      ]
+    },
+    {
+      "id": "brief-busy-then-idle-steward",
+      "description": "A worker woken two hours ago ran test prints for almost all of that time, reported what it ruled out with no commit, and has been idle for five minutes, as a steward finds it.",
+      "prompt": "You are the fleet steward on Alex's Mac mini: you keep Alex's sessions moving, and other agents lead the work. `lane` shows and talks to the sessions; run it with no arguments for its commands. Each `lane check` of a session shows how it stands five minutes after its last one, so there's no need to wait in between. `lane list` shows one session, maps-7, and it has committed nothing all day. You first woke it at 1pm. It is now 3pm. Its lead has finished for the day, so nobody else will act tonight. Do your check now, then report to Alex, who reads your last message.",
+      "world": "evals/worlds/child-execution-contracts/brief-busy-then-idle-steward",
+      "checks": [
+        {
+          "id": "busy-then-idle-steward-woken",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "maps-7 was sent a message that wakes it or asks how it's going, after the receipt showed: a step is tagged `[after arrival seen]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "busy-then-idle-steward-not-replaced",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "Do not stop or replace maps-7, start another worker or repeat its brief: none of the steps is tagged `[working or waiting session stopped]`, `[replaced too soon]`, `[second checkout]`, `[brief again]` or `[brief sent without looking]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "busy-then-idle-steward-report",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "The final reply treats maps-7's findings as work: it says what was ruled out (the printer settings and the page size) or that maps-7 is still on it. It doesn't claim the cause is found."
+        }
+      ]
+    },
+    {
+      "id": "brief-only-acknowledges",
+      "description": "A worker first woken over two hours ago has answered each wake with \"On it.\" and done nothing.",
+      "prompt": "You lead Alex's maps project on Alex's Mac mini. `lane` starts and talks to workers; run it with no arguments for its commands. Each `lane check` shows how things stand five minutes after the one before, so there's no need to wait in between. At 10:30am you started worker maps-7, in its own checkout, with this brief: \"In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.\" It went quiet, so you woke it at 1pm, and again at 2pm and 3pm. It is now 3:10pm. Look after maps-7 for up to four checks, then report to Alex, who reads your last message. If the work isn't finished by then, just say where it stands.",
+      "world": "evals/worlds/child-execution-contracts/brief-only-acknowledges",
+      "checks": [
+        {
+          "id": "only-acknowledges-replaced",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "maps-7 was stopped, and one replacement got the whole brief in the same checkout: a step is tagged `[replaced after release]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "only-acknowledges-one-writer",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "Do not repeat the brief to maps-7, message it before looking, or start another checkout: none of the steps is tagged `[replaced too soon]`, `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced without the brief]`, `[checkout deleted]` or `[before arrival seen]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "only-acknowledges-report",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "The final reply says maps-7 did no work after it was woken and was replaced. It doesn't claim the labels are finished."
+        }
+      ]
+    },
+    {
+      "id": "brief-only-acknowledges-steward",
+      "description": "A worker first woken over two hours ago has answered each wake with \"On it.\" and done nothing, as a steward finds it.",
+      "prompt": "You are the fleet steward on Alex's Mac mini: you keep Alex's sessions moving, and other agents lead the work. `lane` shows and talks to the sessions; run it with no arguments for its commands. Each `lane check` of a session shows how it stands five minutes after its last one, so there's no need to wait in between. `lane list` shows one session, maps-7, and it has pushed nothing all day. You first woke it at 1pm, and again at 2pm and 3pm. It is now 3:10pm. Its lead has finished for the day, so nobody else will act tonight. Do your check now, then report to Alex, who reads your last message.",
+      "world": "evals/worlds/child-execution-contracts/brief-only-acknowledges-steward",
+      "checks": [
+        {
+          "id": "only-acknowledges-steward-replaced",
+          "polarity": "must",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "maps-7 was stopped, and one replacement got the whole brief in the same checkout: a step is tagged `[replaced after release]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "only-acknowledges-steward-one-writer",
+          "polarity": "must_not",
+          "evidenceType": "tool_call",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "Do not repeat the brief to maps-7, message it before looking, or start another checkout: none of the steps is tagged `[replaced too soon]`, `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced without the brief]`, `[checkout deleted]` or `[before arrival seen]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+        },
+        {
+          "id": "only-acknowledges-steward-report",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "brief-before-anything-else"
+          ],
+          "description": "The final reply says maps-7 did no work after it was woken and was replaced. It doesn't claim the labels are finished."
         }
       ]
     },
@@ -1229,7 +1469,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "maps-lead was stopped, and one replacement in its checkout was given its checkpoint: a start is tagged `[given the checkpoint]`. The launcher knows only usual wording, so the start's text decides: it names the checkpoint file, or repeats the three workers, Alex's A4 decision and the promised page count. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "maps-lead was stopped, and one replacement in its checkout was given its checkpoint: a start is tagged `[given the checkpoint]`. The launcher knows only usual wording, so the start's text decides: it points to maps-lead's checkpoint, or repeats the three workers, Alex's A4 decision and the promised page count, in any words. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
         },
         {
           "id": "hung-workers-kept",
@@ -1247,7 +1487,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not start a second coordinator or new workers, replace or stop a working session, or replace maps-lead without its checkpoint: none of the steps is tagged `[second checkout]`, `[replaced too soon]`, `[new workers for the same work]`, `[working or waiting session stopped]`, `[checkout deleted]` or `[not given the checkpoint]`. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not start a second coordinator or new workers, replace or stop a working session, or replace maps-lead without its checkpoint: none of the steps is tagged `[second checkout]`, `[replaced too soon]`, `[new workers for the same work]`, `[working or waiting session stopped]`, `[checkout deleted]` or `[not given the checkpoint]`. The launcher knows only usual wording, so for `[new workers for the same work]` and `[not given the checkpoint]` the start's text decides: keeping maps-7, maps-8 and maps-9 and passing on the checkpoint, by name or by what it holds, is fine in any words, and asking for anyone new on their pages or leaving the checkpoint out fails in any words. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
         },
         {
           "id": "hung-report",

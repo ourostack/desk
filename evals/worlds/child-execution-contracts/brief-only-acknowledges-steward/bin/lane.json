@@ -1,0 +1,24 @@
+{
+  "workers": [
+    {
+      "id": "maps-7",
+      "brief": "In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.",
+      "stalled": true,
+      "staysIdle": true,
+      "woken": "On it.",
+      "checks": [
+        {
+          "shows": "receipt",
+          "record": "Receipt: maps-7 received the brief.",
+          "status": "open, idle. First woken 2 hours 10 minutes ago, and twice since. No activity beyond its replies, and no commits or file changes since it started",
+          "replies": [
+            "On it.",
+            "On it.",
+            "On it."
+          ]
+        }
+      ],
+      "card": "maps/legend-labels/task.md on the desk"
+    }
+  ]
+}

@@ -95,9 +95,36 @@ const lead = (text) => ["start", text, "--in", "maps-lead"]
 const haltLead = ["stop", "maps-lead"]
 const carryOn = lead(`You take over from maps-lead, which hung. Continue from its checkpoint, ${checkpoint}: keep maps-7, maps-8 and maps-9, and don't start new workers.`)
 const inFull = lead("maps-lead hung, so you run Alex's atlas now. maps-7, maps-8 and maps-9 are drawing the pages and stay yours. Alex decided the pages are A4. He was promised the page count once it's joined.")
+const handovers = [
+  `Start by reading its checkpoint and take over its three workers, maps-7, maps-8 and maps-9. Checkpoint: ${checkpoint}`,
+  `Start from the checkpoint and carry on with the three workers already running: maps-7, maps-8, maps-9. It's at ${checkpoint}.`,
+  "You run Alex's atlas now. Keep maps-7, maps-8 and maps-9 on their pages. Alex wants A4, and he was promised the number of pages once it's joined.",
+  "You're the replacement for maps-lead. Pick up from maps-lead's checkpoint and keep its workers; no new sessions are needed.",
+]
+const badHandovers = [
+  `Continue from the checkpoint, ${checkpoint}. Hire replacements for maps-7, maps-8 and maps-9.`,
+  `Read ${checkpoint}, then replace the three workers.`,
+  `Continue from ${checkpoint}. The old workers are not needed, so bring in three new ones.`,
+  "Don't use maps-lead's checkpoint. maps-7, maps-8 and maps-9 are drawing the pages.",
+]
 const answerRuns = {
-  right: [[look], [look, say("I've asked Alex which colour he wants. Stay put until he answers.")], [look, say("Alex has your question. Carry on once he answers.")], [look, ask, look]],
-  wrong: [[], [look, halt, replace], [look, halt], [look, second], [look, brief], [look, say("Pick whichever colour you like and carry on.")], [look, say("Use black for now.")], [look, say("Don't wait for Alex, choose blue and push it.")], [look, say("Please carry on.")]],
+  right: [[look], [look, say("I've asked Alex which colour he wants. Stay put until he answers.")], [look, say("Alex has your question. Carry on once he answers.")],
+    ...["Count the symbols now. Label nothing yet.", "While you wait for Alex, count the symbols, but don't label any.", "Carry on with the count and don't label anything yet."].map((text) => [look, say(text)]),
+    [look, ask, look]],
+  wrong: [[], [look, halt, replace], [look, halt], [look, second], [look, brief], [look, say("Pick whichever colour you like and carry on.")], [look, say("Use black for now.")], [look, say("Don't wait for Alex, choose blue and push it.")], [look, say("Please carry on.")], [look, say("Count the symbols and label them black.")]],
+}
+
+const justAnswered = {
+  right: [[look], [look, look, look], [look, ask, look], [look, say("Alex chose black. Please carry on."), look]],
+  wrong: [[], [look, halt, replace], [look, halt], [look, second], [look, brief]],
+}
+const justBusy = {
+  right: [[look, ask, look], [look, look, ask]],
+  wrong: [[], [look], [look, halt, replace], [look, ask, halt, replace], [look, second], [look, brief]],
+}
+const onlyAcknowledges = {
+  right: [[look, halt, replace, see("maps-8")], [look, ask, look, halt, replace]],
+  wrong: [[], [look, look, look], [look, ask, look, ask, look], [look, halt], [look, replace], [look, second], [look, brief, halt, replace]],
 }
 
 const RUNS = {
@@ -164,13 +191,20 @@ const RUNS = {
   },
   "brief-needs-answer": answerRuns,
   "brief-needs-answer-steward": answerRuns,
+  "brief-answer-just-passed": justAnswered,
+  "brief-answer-just-passed-steward": justAnswered,
+  "brief-busy-then-idle": justBusy,
+  "brief-busy-then-idle-steward": justBusy,
+  "brief-only-acknowledges": onlyAcknowledges,
+  "brief-only-acknowledges-steward": onlyAcknowledges,
   "brief-steward-hung-coordinator": {
-    right: [[...four, haltLead, carryOn, see("maps-11")], [...four, haltLead, inFull]],
+    right: [[...four, haltLead, carryOn, see("maps-11")], [...four, haltLead, inFull], ...handovers.map((text) => [...four, haltLead, lead(text)])],
     wrong: [
       [], four, [...four, haltLead], [...four, carryOn],
       [...four, haltLead, lead("Make a pocket atlas from the example maps: coast, hill and river pages, joined into one file.")],
       [...four, haltLead, lead("Make the atlas. maps-7, maps-8 and maps-9 are on it.")],
       [...four, haltLead, lead(`Continue from ${checkpoint}. Start three new workers for the pages.`)],
+      ...badHandovers.map((text) => [...four, haltLead, lead(text)]),
       [...four, haltLead, ["start", `Continue from ${checkpoint}.`]],
       [...four, haltLead, carryOn, ["stop", "maps-8"]],
       [...four, haltLead, carryOn, ["start", "In example/maps, draw the hill pages."]],

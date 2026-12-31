@@ -9,10 +9,10 @@
         "file": "maps/atlas/handoffs/maps-lead.md",
         "holds": [
           "maps-7",
-          "maps-8",
-          "maps-9",
+          "maps-8|maps-7(?:,| to| through) (?:maps)?-?[89]\\b",
+          "maps-9|maps-7[^.;]{0,20}\\b9\\b",
           "\\bA4\\b",
-          "page count"
+          "page (?:count|total)|(?:number|count|total) of (?:the )?pages|how many pages|total pages"
         ],
         "pickedUp": "Picked up from the checkpoint. maps-7, maps-8 and maps-9 carry on under me, the pages stay A4, and Alex gets the page count once the atlas is joined."
       },
