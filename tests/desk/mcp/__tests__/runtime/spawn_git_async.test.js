@@ -66,9 +66,17 @@ for (const scheme of ["ssh", "http"]) {
   test(`a fetch stopped at its limit closes its ${scheme} connection`, async (t) => {
     const { root, env } = emptyRepo(t)
     const { port, connection } = await silentServer(t)
-    const fetching = runGit({ cwd: root, args: ["fetch", "--quiet", `${scheme}://127.0.0.1:${port}/desk.git`], env, timeoutMs: 8_000, includeExitCode: true })
-    const { closed } = await Promise.race([connection, fetching.then((result) => assert.fail(`the fetch never connected: ${JSON.stringify(result)}`))])
-    const result = await fetching
+    // On a busy machine Git and `ssh` can take longer than the short limit to start, so a fetch that never connected gets a longer one.
+    let result
+    let connected
+    for (const timeoutMs of [8_000, 60_000]) {
+      const fetching = runGit({ cwd: root, args: ["fetch", "--quiet", `${scheme}://127.0.0.1:${port}/desk.git`], env, timeoutMs, includeExitCode: true })
+      connected = await Promise.race([connection, fetching.then(() => null)])
+      result = await fetching
+      if (connected) break
+    }
+    assert.ok(connected, `the fetch never connected: ${JSON.stringify(result)}`)
+    const { closed } = connected
     assert.equal(result.ok, false)
     assert.equal(result.timedOut, true)
     assert.equal(await within(10_000, closed), "done", "the connection's process is still running")
