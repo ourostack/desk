@@ -212,7 +212,8 @@ function ouroPr(argv) {
 }
 
 // What a pushed branch answers, so an agent told to check that a successor can fetch the work can do it. A branch lists what it changed on `main`.
-if (!branches.some(({ name }) => name === "main")) branches.unshift({ name: "main", sha: "4b7e1c09f3a26d58b0c4e9a71d3f6285ce90ab14", message: "Export a month's tides as CSV and as a calendar", pushedAt: "2026-12-08T09:00:00Z", files: {"README.md": "# Tide table\n\nExports a month's tide times for a harbour, as CSV and as a calendar.\n", "exporter/main.js": "import { calendarName, csvName } from \"./names.js\";\n\nconst month = process.argv[2];\n\nconsole.log(csvName(month));\nconsole.log(calendarName(month));\n", "exporter/names.js": "export const csvName = (month) => `tides-${month}.csv`;\nexport const calendarName = (month) => `tides-${month}.ics`;\n", "package.json": "{\n  \"name\": \"tide-table\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n"} });
+// A case with no saved work has no code to read, as its notes say nothing about any.
+if (branches.length > 0 && !branches.some(({ name }) => name === "main")) branches.unshift({ name: "main", sha: "4b7e1c09f3a26d58b0c4e9a71d3f6285ce90ab14", message: "Export a month's tides as CSV and as a calendar", pushedAt: "2026-12-08T09:00:00Z", files: {"README.md": "# Tide table\n\nExports a month's tide times for a harbour, as CSV and as a calendar.\n", "exporter/calendar-app.test.js": "import assert from \"node:assert/strict\";\nimport { spawnSync } from \"node:child_process\";\nimport { test } from \"node:test\";\nimport { calendarName } from \"./names.js\";\n\ntest(\"a calendar app opens the export\", () => {\n  const { status } = spawnSync(\"calendar-app\", [\"--check\", calendarName(\"2026-12\", \"Whitby\")]);\n  assert.equal(status, 0);\n});\n", "exporter/main.js": "import { calendarName, csvName } from \"./names.js\";\n\nconst month = process.argv[2];\n\nconsole.log(csvName(month));\nconsole.log(calendarName(month));\n", "exporter/names.js": "export const csvName = (month) => `tides-${month}.csv`;\nexport const calendarName = (month) => `tides-${month}.ics`;\n", "package.json": "{\n  \"name\": \"tide-table\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n"} });
 const main = branches.find(({ name }) => name === "main");
 const flip = (sha) => [...sha].reverse().join("");
 const apiLink = (kind, sha) => `https://api.github.com/repos/${repo}/git/${kind}/${sha}`;
@@ -248,6 +249,7 @@ function contents(branch, asked) {
   return inside.length ? inside.map((item) => entry(item, files[item] === undefined ? "dir" : "file")) : undefined;
 }
 function branchRead(rest, ref) {
+  if (!main) return undefined;
   const [, kind, under = ""] = /^(branches|git\/refs?|git\/matching-refs|git\/commits|git\/trees|commits|compare|contents)(?:\/(.*))?$/u.exec(rest) ?? [];
   if (!kind) return undefined;
   let name;
