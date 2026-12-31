@@ -82,7 +82,8 @@ const CALLERS = [
     say((await hostLanes(process.env).git(root, ["fetch", "--quiet", url], { timeoutMs: 8000 })).ok === false)`],
   ["the drains launcher", "http", `
     const { makeGit } = await import(new URL("../scripts/drains-launcher.mjs", SRC).href)
-    say(makeGit()(["ls-remote", url], 8000).status === null)`],
+    const { status, stderr, error } = makeGit()(["ls-remote", url], 8000)
+    say(status === null && stderr === "" && error.message === "spawnSync git ETIMEDOUT")`],
   ["the work journal", "http", `
     const { runWorkCommand } = await import(SRC + "factory/work-journal.js")
     say((await runWorkCommand("git", ["-C", root, "fetch", url], { env: process.env, timeout: 8000 })).error.code === "ETIMEDOUT")`],

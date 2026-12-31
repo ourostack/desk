@@ -232,6 +232,17 @@ test("a push to the shared branch or the Desk that does not go through is report
   assert.equal(cut, 1)
   assert.equal(landed.seat.holdReason ?? null, null)
 
+  // The remote could not be asked straight after, so the branch itself decides.
+  for (const arrived of [true, false]) {
+    const { seat } = await launchWith({ intercept: (_cmd, args, seeded) => {
+      if (args.includes("--refs")) return { status: 128, stdout: "", stderr: "" }
+      if (!toTarget(args)) return null
+      if (arrived) runGit(seeded.repoBare, ["fetch", "-q", args[1], "+HEAD:refs/heads/main"], { bare: true })
+      return { status: null, stdout: "", stderr: "" }
+    } })
+    assert.equal(seat.holdReason ?? null, arrived ? null : "target_push_rejected:the push did not finish, and the server could not be asked whether it arrived")
+  }
+
   // The other host changed the same file, so this seat's commits cannot be carried onto it.
   let moved = false
   const conflict = await launchWith({ intercept: (_cmd, args, seeded) => {

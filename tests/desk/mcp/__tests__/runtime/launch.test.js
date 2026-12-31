@@ -925,6 +925,30 @@ test("publication fencing, target push rejection, concurrent desk card modificat
   assert.equal(targetPushCut.holdReason, "target_push_rejected:the push did not finish, and the server did not have it when asked")
   assert.equal(targetPushCut.target.published, false)
 
+  // When the remote can't be asked straight after, the branch itself decides: it holds the commit, or nobody can say.
+  for (const landed of [true, false]) {
+    let asks = 0
+    const unsure = await runLaunch({
+      host: "copilot",
+      now: NOW,
+      env,
+      spawnSyncImpl: (cmd, args, opts) => {
+        if (cmd === "git" && args.includes("push") && args.some((a) => a.startsWith("--force-with-lease=refs/heads/main:"))) {
+          if (landed) spawnSync(cmd, args, opts)
+          return { status: null }
+        }
+        if (cmd === "git" && args.includes("--refs")) return (asks += 1, { status: 128, stdout: "", stderr: "" })
+        return spawnSync(cmd, args, opts)
+      },
+    })
+    assert.equal(asks, 1)
+    assert.equal(unsure.ok, landed)
+    assert.equal(unsure.action, landed ? "executed_verified" : "held_unauditable_effect")
+    if (landed) continue
+    assert.equal(unsure.target.published, null)
+    assert.match(unsure.status[0], /^Check whether [0-9a-f]{12} reached main on .*could not be asked whether it arrived/u)
+  }
+
   // 3. Desk push fails after retries (conflict).
   let deskPushFails = 0
   const deskPushFail = await runLaunch({

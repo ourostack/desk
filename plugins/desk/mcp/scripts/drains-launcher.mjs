@@ -78,7 +78,6 @@ const WHOLE_GIT = `
 const { execFileSync, spawn } = require("node:child_process")
 const [limit, command, ...args] = process.argv.slice(1)
 const windows = process.platform === "win32"
-const say = (code, text) => { process.stderr.write(text); process.exitCode = code }
 const child = spawn(command, args, { stdio: "inherit", windowsHide: true, detached: !windows })
 const end = (signal) => {
   try {
@@ -91,17 +90,19 @@ const timer = setTimeout(() => {
   late = true
   end("SIGTERM")
   if (!windows) setTimeout(() => { end("SIGKILL"); process.exit() }, 2000)
-  say(124, "git timed out")
+  process.exitCode = 124
 }, Number(limit))
-child.on("error", (error) => { clearTimeout(timer); say(127, error.message) })
-child.on("exit", (code) => { clearTimeout(timer); if (!late) process.exitCode = code ?? 124 })
+child.on("error", (error) => { clearTimeout(timer); process.stderr.write(error.message); process.exitCode = 127 })
+child.on("exit", (code) => { clearTimeout(timer); if (!late) process.exitCode = code ?? 127 })
 `
 const WHOLE_GIT_ALLOWANCE_MS = 15_000
 
 /** `spawnSync` for Git, except that a command stopped at its limit leaves no connection open. */
 function spawnWholeGit(command, args, { timeout, ...options }) {
   const result = spawnSync(process.execPath, ["-e", WHOLE_GIT, "--", String(timeout), command, ...args], { ...options, timeout: timeout + WHOLE_GIT_ALLOWANCE_MS, windowsHide: true })
-  return [124, 127].includes(result.status) ? { ...result, status: null } : result
+  // What Git says as it is stopped would hide that it was stopped.
+  if (result.status === 124) return { ...result, status: null, stderr: "", error: new Error("spawnSync git ETIMEDOUT") }
+  return result.status === 127 ? { ...result, status: null } : result
 }
 
 /**

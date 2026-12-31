@@ -2088,6 +2088,11 @@ export async function runOrgLaunch({
         }
         const pushedTarget = primitives.pushBranch(publishClone, org.mission.branch, currentHeadSha, { env, spawn: spawnSyncImpl })
         if (pushedTarget.status === 0) break
+        if (pushedTarget.landed === "unknown") {
+          const refsNow = primitives.snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl }).split("\n")
+          if (!refsNow.includes(`${candidateHead}\trefs/heads/${org.mission.branch}`)) notPublished = `target_push_rejected:${pushedTarget.stderr}`
+          break
+        }
         // Another seat's work landed first: carry this seat's commits onto it and verify the result again.
         const previousHead = currentHeadSha
         syncTarget()
