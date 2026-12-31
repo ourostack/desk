@@ -22,7 +22,9 @@ function runJobs({ host, payload, env = process.env }) {
 
 // On Windows a process Node starts inherits PowerShell's output pipe, and Copilot waits for that pipe, so there PowerShell starts the
 // worker itself (copilot-hooks.json). It passes the two fields the check reads in the environment: redirecting the
-// worker's stdin would make `Start-Process` pass that pipe on too. If the worker can't start, this hook finds them there instead.
+// worker's stdin would pass that pipe on too. If the worker can't start, this hook finds them there instead.
+// The PowerShell uses no command from a module: to find one, Windows PowerShell may first read every installed module, for longer
+// than Copilot waits.
 function payloadFrom(stdin, env = process.env) {
   const payload = env.DESK_SESSION_END;
   delete env.DESK_SESSION_END;

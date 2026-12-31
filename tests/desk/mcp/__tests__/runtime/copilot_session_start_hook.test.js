@@ -103,10 +103,11 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
   }, fixture)
   const registered = JSON.parse(readFileSync(path.join(plugin, "hooks", "copilot-hooks.json"), "utf8")).hooks.sessionStart[0]
   const command = registered.powershell.replaceAll("${PLUGIN_ROOT}", plugin.replace(/[\\/]$/u, ""))
+  // Loading a module can add 12 s to a start on Windows (#4513), so the command has to work without any.
   // Only Windows registers the two steps; elsewhere they run one after the other, which still proves the hand-over between them.
   const queue = path.join(root, "desk-start-repairs.jsonl")
   const [shell, args] = process.platform === "win32"
-    ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]]
+    ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `$PSModuleAutoLoadingPreference = 'None'; ${command}`]]
     : ["/bin/sh", ["-c", `export DESK_START_REPAIRS="$1"; node "$2" && node "$2" --repairs`, "sh", queue, path.join(plugin, "hooks", "copilot-session-start.cjs")]]
   const child = spawn(shell, args, {
     cwd: root,
