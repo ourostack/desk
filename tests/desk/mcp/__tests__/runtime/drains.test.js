@@ -3531,6 +3531,27 @@ test("a claim Desk didn't know of holds back only its own issue, and only that i
   }
 })
 
+test("an ended hold dropped for a claim found in the same poll is told once the claim is released", async () => {
+  const commits = {}
+  const w = await gitWorld([unassigned(8, T(0))], commits, {}, DRAIN)
+  await w.poll()
+  w.listChanges()
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [DRAIN], endedHolds: ["h7:publish"] }))
+  w.issues.push(unassigned(9, T(1), { body: "Look again by: 2026-11-14T06:00Z\nHold: h7:publish\nLook again by: 2026-11-15T06:00Z\nHold: h8:build" }), unassigned(10, T(1)))
+  commits[9] = [claimPost(1, "peer", T(1))]
+  const { keptClaims } = w.api
+  w.api.keptClaims = async () => new Map()
+  const first = await w.poll(NOW + 60_000)
+  assert.deepEqual(first.wakes.flatMap(wake => wake.events.map(event => event.number)), [10])
+  assert.deepEqual(w.state().seen["9"].lookAgain.holds.map(part => [part.key, part.offered]), [["h7:publish", false], ["h8:build", undefined]])
+  assert.equal(w.state().history.some(event => event.number === 9), false)
+  w.api.keptClaims = keptClaims
+  commits[9].push(releasePost(2, "peer", T(2)))
+  const released = await w.poll(NOW + 120_000)
+  assert.deepEqual(released.wakes.flatMap(wake => wake.events.map(event => [event.number, event.endedHolds])), [[9, ["h7:publish"]]])
+  for (const minute of [3, 4]) assert.deepEqual((await w.poll(NOW + minute * 60_000)).wakes, [])
+})
+
 test("an issue Desk couldn't read gives no reminder until it's read, whether or not another has a claim Desk didn't know of", async () => {
   for (const claimed of [false, true]) for (const moved of [false, true]) {
     const commits = {}
