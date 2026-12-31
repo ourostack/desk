@@ -512,8 +512,15 @@ export async function runRecovery({
     report.effects = { mutation: "unknown", commit: "unknown", push: "unknown" }
     // The dispatched call gets its own budget from the moment it is sent, so a slow startup cannot spend it, capped by the whole run's
     // deadline. With the defaults the preflight ends within 60 s, so the write always has at least 40 s.
-    const response = await client.request("tools/call", { name: report.operation, arguments: payload }, Math.min(Date.now() + dispatchTimeoutMs, totalDeadline))
-    const result = toolPayload(response)
+    const dispatchDeadline = Math.min(Date.now() + dispatchTimeoutMs, totalDeadline)
+    const send = () => client.request("tools/call", { name: report.operation, arguments: payload }, dispatchDeadline)
+    let response = await send()
+    let result = toolPayload(response)
+    // task_create shows the cards already there once per server, and this server is new; whoever runs a recovery has decided on the card.
+    if (result.status === "not_created") {
+      response = await send()
+      result = toolPayload(response)
+    }
     report.result = restoreRecordedRoute(redact(result, payload), result, report.operation, payload, options.publication === "deferred" ? root : null)
     // A linked worktree publishes a log synchronously. Confirm its exact receipt and the log at the new HEAD.
     const queuedLog = result.status === "logged" && ["queued", "committed"].includes(result.commit) ? result

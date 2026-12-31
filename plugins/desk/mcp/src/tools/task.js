@@ -562,6 +562,13 @@ function writtenSteps(before, after) {
   return (readSteps(after).rows ?? []).filter((row) => was.get(row.id) !== `${row.state} ${row.evidence}`).map((row) => row.id)
 }
 
+// A delivered step put back in the call that sends its card back: with its old proof, a merged pull request, it would be read as delivered again.
+function sentBackStep(step, body, reason) {
+  if (!RETURN_REASONS.includes(reason) || step?.evidence !== undefined || !["pending", "in progress"].includes(String(step?.state).trim().toLowerCase())) return step
+  const row = readSteps(body).rows?.find(({ id }) => id === String(step.id).trim())
+  return row?.state === "delivered" ? { ...step, evidence: `sent back: ${reason}` } : step
+}
+
 // The derived cells written into a body, and what the answer says about it: the cells Desk changed, what it could not verify, the steps this made ready.
 function applyRefresh(body, derived) {
   const before = readSteps(body).rows ?? []
@@ -895,6 +902,8 @@ const PROPOSAL_LABELS = { outcome: "Outcome", assumptions: "Assumptions", recomm
  *   - refuses a `slug` that can't be a folder name; one that looks like it
  *     holds a secret is shown once first (`taken-names.js`).
  *
+ * Over MCP the first call answers with the cards already there and makes nothing (`cards-first.js`).
+ *
  * On a Git desk, commits exactly the file it wrote right after staging it. A
  * commit failure never loses the write: it comes back as `commit: { status:
  * "failed", reason }` on the result, omitted entirely on a normal, silent
@@ -902,7 +911,7 @@ const PROPOSAL_LABELS = { outcome: "Outcome", assumptions: "Assumptions", recomm
  *
  * Returns: { status: "created", path: "<track>/<slug>/task.md", name_note?, proposal_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
  */
-export async function task_create({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi }) {
+export async function task_create({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi, cardsFirst, session, signal }) {
   const values = input ?? {}
   const { track, slug, title } = values
   if (!Object.hasOwn(values, "track")) {
@@ -983,13 +992,16 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   const nameNote = takeName({ tool: "task_create", field: "slug", name: slug, result: validateName(slug), rename: "task_update `to_slug`", where: [track] })
   if (await pathExists(filePath) || worktreePublication()?.listing(filePath)) {
     throw Object.assign(new Error(
-      `task_create: Choose another name: task already exists at ${relPath(deskRoot, filePath)}`), { code: "task_create_task_already_exists_at" })
+      `task_create: Use task_update on the task that has this name if it is the same work, or choose another slug if it isn't: task already exists at ${relPath(deskRoot, filePath)}`), { code: "task_create_task_already_exists_at" })
   }
   // A delivered task sits in the archive under its own slug; creating over it would start the job again with a clean record.
   const archived = await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug] })
   if (await pathExists(archived) || worktreePublication()?.listing(archived)) {
     throw Object.assign(new Error(`task_create: Use task_update (unarchive: true) to bring it back, or choose another slug: ${track}/${slug} already exists in the archive. To work on it again, bring it back with task_update (unarchive: true), then task_update with return_reason. To start different work, choose another slug.`), { code: "task_create_true_to_bring_it_back" })
   }
+  // Only a call over MCP brings `cardsFirst`: code that imports this function makes its card at once.
+  const look = await cardsFirst?.({ deskRoot, person, input: values, env, session, signal })
+  if (look?.answer) return look.answer
 
   const ts = nowIso()
   const data = {
@@ -1034,6 +1046,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     }
   }
   search?.noteChange(relPath(deskRoot, filePath))
+  if (look?.notRead?.length > 0) result.desks_not_read = look.notRead
   if (nameNote !== undefined) result.name_note = nameNote
   if (proposalNote !== undefined) result.proposal_note = proposalNote
   if (stepNotes.length > 0) result.steps_notes = stepNotes
@@ -1399,7 +1412,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     }
   }
   refuseRecordKeys("task_update", frontmatter)
-  const step = objectInput(values.step, STEP_INPUT)
+  let step = objectInput(values.step, STEP_INPUT)
   const resource = objectInput(values.resource, RESOURCE_INPUT)
   const resourceRows = resourceList(values.resources, resource)
   for (const key of ["archived_track", "archived_task"]) {
@@ -1468,6 +1481,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   }
   const tablesEdited = step !== undefined || section !== undefined || corrections !== undefined
   const seenBody = editText(seen.content).body
+  step = sentBackStep(step, seenBody, values.return_reason)
   const withStep = step === undefined ? seenBody : applyStep(seenBody, step, "task_update", seenRepos, stepVerdict({ ...seen.data, ...(frontmatter ?? {}) }.repos, { spawnGit, homeDir: env.HOME, deskRoot })).body
   const refresh = await refreshSteps(withStep, {
     deskRoot, person, env, fetchFn, ghApi,

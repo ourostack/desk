@@ -59,7 +59,7 @@ Honesty is the point. When the operator refuses a delivery, your reason is compa
 
 ## One job is one task
 
-A job is one outcome, one durable task. When you start or switch to an outcome, declare it with task_focus; everything you and your subagents do until the next declaration is that task's work. That one task holds the job for its whole life. A follow-up, a re-review, a retry or a second attempt at the same outcome is a new iteration of the existing task (`directory-structure` "iteration-directory rules"), not a new task, even when it arrives in a new session or after the task is `done` and archived; `start-task` says how to reopen it. A genuinely different outcome that grew out of the work is a new task, linked from the old one with an `origin_note:`.
+A job is one outcome, one durable task. When you start or switch to an outcome, declare it with task_focus; everything you and your subagents do until the next declaration is that task's work. That one task holds the job for its whole life. A follow-up, a re-review, a retry or a second attempt at the same outcome is a new iteration of the existing task (`directory-structure` "iteration-directory rules"), not a new task, even when it arrives in a new session or after the task is `done` and archived; `task_create` shows it and gives the call that reopens it. A genuinely different outcome that grew out of the work is a new task, linked from the old one with an `origin_note:`.
 
 `desk_doctor` reports `duplicate_job` when two live task cards reference the same pull request. Fold them into one: keep the task that holds the most history, move the other's iteration folders under it with Git, and archive the emptied card, under the tidying rules in `interaction-style` section 2.
 
@@ -91,7 +91,7 @@ Each transition's checkpoint type says how the human takes part at that gate.
 | Any → `cancelled` | CONFIRM | Operator confirms abandonment; rare; worker doesn't auto-cancel |
 | `done` → `processing` | NOTIFY | Reopen: another round of the same job (a follow-up, re-review or retry) continues the existing task; the agent records why in the card and says so in one line (`start-task`). Moving out of `done` is a return: give `return_reason` (see Returns); a refusal recorded with `task_signoff` is this move, made by the tool. |
 | Any → `drafting`, `processing` or `validating`, below the furthest the task has reached | NOTIFY | A return: give `return_reason`, one of four codes (see Returns); say in one line what went back and why |
-| `cancelled` → (terminal) | (n/a) | Terminal; no further transitions. `done` is terminal too unless the same job is reopened |
+| `cancelled` → (terminal) | (n/a) | Terminal, as `done` is, unless the same outcome is asked for again and the job is reopened |
 
 AUTO transitions proceed under the task's authorization; NOTIFY transitions explain a real pause. Do not manufacture a checkpoint because a planning document exists.
 

@@ -148,7 +148,8 @@ export async function findFocus(file, { cached = null } = {}) {
   for await (const line of reverseLines(file, { stopAt: cached === null ? 0 : cached.size, maxBytes: FOCUS_SCAN_BYTES })) {
     const type = TYPE.exec(line)?.[1]
     if (type === "tool.execution_complete") {
-      if (line.includes('"success":false')) failed.add(TOOL_CALL.exec(line)?.[1])
+      // A task_create that only showed the cards already there made no card to focus.
+      if (line.includes('"success":false') || line.includes('\\"status\\":\\"not_created\\"')) failed.add(TOOL_CALL.exec(line)?.[1])
       continue
     }
     const verb = type === "tool.execution_start" ? FOCUS_START.exec(line.slice(0, 600))?.[1] : undefined

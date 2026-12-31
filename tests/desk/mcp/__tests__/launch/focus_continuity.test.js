@@ -178,7 +178,9 @@ test("an explicit clear stays a declaration across a restart: no no-focus note a
 test("task_create({ focus: true }) survives an idle restart without losing focus (#1811)", async (t) => {
   const h = await open()
   t.after(() => h.session.close())
-  const created = await h.session.call("task_create", { track: "ops", slug: "fresh-lane", title: "Fresh lane", status: "processing", focus: true })
+  const lane = { track: "ops", slug: "fresh-lane", title: "Fresh lane", status: "processing", focus: true }
+  assert.equal((await h.session.call("task_create", lane)).payload.status, "not_created")
+  const created = await h.session.call("task_create", lane)
   assert.equal(created.isError, false, JSON.stringify(created.payload))
   assert.equal(created.payload.focused, true)
   const before = snapshotDesk(h.fixture)

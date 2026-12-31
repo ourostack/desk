@@ -1,0 +1,156 @@
+// `task_create` over MCP shows the cards already there before it makes a new one, so asking for something again goes back to its own card.
+// Words find the right card only about half the time, so the agent decides, and it also sees every open card in the track the new one is for.
+// Nothing is stored: the same call made again makes the card.
+
+import { promises as fs } from "node:fs"
+import { homedir } from "node:os"
+import * as path from "node:path"
+import Database from "../db/sqlite.js"
+import { TERMINAL_STATES } from "../desk/lifecycle.js"
+import { machineRegistries, registeredFolders } from "../desk/machine-desks.js"
+import { readDesks } from "../desk/read-desks.js"
+import { outcomeOf, startReading } from "../search/read-cards.js"
+import { personPrefix } from "../util/paths.js"
+import { redactCredentialLikeText, redactTitle } from "../util/redact.js"
+import { silentOf, takesDesk } from "./card-elsewhere.js"
+import { noteShown, shownSince } from "./taken-names.js"
+import { trackBackCommand } from "./task-card-file.js"
+
+const CLOSEST = 10
+const OUTCOME_CHARS = 160
+// How long the desks' folders have to answer at all, and then to be read.
+const ANSWER_MS = 500
+const READ_MS = 2000
+// A repeat days later gives the new card the same name, and a server can run that long, so an old showing doesn't count.
+const SHOWN_MS = 10 * 60 * 1000
+
+const finished = (card) => TERMINAL_STATES.includes(card.status)
+const live = (card) => !card.archived && !card.trackArchived && !finished(card)
+const newestFirst = (a, b) => (a.updated ?? "") < (b.updated ?? "") ? 1 : -1
+
+async function desksToRead({ session, env, stat, notRead }) {
+  const homeDir = env.HOME || homedir()
+  const registries = machineRegistries({ homeDir, env })
+  const own = { ...session, env, homeDir }
+  if ((await silentOf(registries, stat, ANSWER_MS)).size > 0) {
+    notRead.push("the other registered desks (the list of them did not answer in time)")
+    return [{ name: path.basename(session.deskRoot), path: session.deskRoot, person: session.person, current: true }]
+  }
+  const silent = await silentOf(registeredFolders(registries, { homeDir }), stat, ANSWER_MS)
+  const { targets, skipped } = readDesks({ ...own, silent })
+  notRead.push(...skipped.map(({ desk, reason }) => `${desk} (${reason.replace(/\.$/u, "")})`))
+  return targets
+}
+
+async function readAll(desks, { read, readMs, signal, notRead }) {
+  let timer
+  const late = new Promise((resolve) => {
+    timer = setTimeout(resolve, readMs, "late")
+    signal?.addEventListener("abort", () => resolve("late"), { once: true })
+  })
+  const lists = await Promise.all(desks.map(async (desk) => {
+    let reading
+    try {
+      reading = read(desk)
+      const ended = await Promise.race([reading.ended, late])
+      if (ended === "late") notRead.push(`${desk.name} (not all of it could be read in time)`)
+      else if (ended) notRead.push(`${desk.name} (part of it couldn't be read)`)
+      return reading.cards.map((card) => ({ ...card, desk, whole: !ended }))
+    } catch {
+      notRead.push(`${desk.name} (it couldn't be read)`)
+      return []
+    } finally {
+      reading?.stop?.()
+    }
+  }))
+  clearTimeout(timer)
+  return lists.flat()
+}
+
+/** The cards in the order of how well their title and outcome match the new one's, then the open ones, then the rest. */
+function closest(cards, wanted) {
+  const words = [...new Set(wanted.match(/[\p{L}\p{M}\p{N}]+/gu) ?? [])]
+  const byWords = []
+  if (words.length > 0) {
+    const db = new Database(":memory:")
+    try {
+      db.exec("CREATE VIRTUAL TABLE cards USING fts5(title, outcome, tokenize = 'porter unicode61')")
+      const add = db.prepare("INSERT INTO cards (rowid, title, outcome) VALUES (?, ?, ?)")
+      cards.forEach((card, index) => add.run(index + 1, `${card.title} ${card.slug}`, card.outcome ?? ""))
+      byWords.push(...db.prepare("SELECT rowid AS id FROM cards WHERE cards MATCH ? ORDER BY bm25(cards) LIMIT ?").all(words.map((word) => `"${word}"`).join(" OR "), CLOSEST).map(({ id }) => cards[id - 1]))
+    } finally {
+      db.close()
+    }
+  }
+  const rest = cards.filter((card) => !byWords.includes(card)).sort(newestFirst)
+  return [...byWords, ...rest.filter(live), ...rest.filter((card) => !live(card))].slice(0, CLOSEST)
+}
+
+function shorten(text) {
+  const line = redactCredentialLikeText(text)
+  return line.length <= OUTCOME_CHARS ? line : `${line.slice(0, OUTCOME_CHARS).replace(/\s+\S*$/u, "")}…`
+}
+
+function show(card, { session, env }) {
+  const { desk, track, slug } = card
+  const file = path.join(personPrefix(desk.path, desk.person), card.rel)
+  const call = {
+    ...(!desk.current && { desk: desk.path }), track, slug,
+    ...(card.archived && { unarchive: true }),
+    ...(finished(card) && { status: "processing" }),
+    ...(card.status === "done" && { return_reason: "agent_error" }),
+  }
+  const reached = desk.current || takesDesk({ desk, writer: session.person, env })
+  let update = call
+  if (!reached) update = `From a session on the ${desk.name} desk, call task_update ${JSON.stringify({ ...call, desk: undefined })}: this session can't write there.`
+  if (card.trackArchived) {
+    const back = card.whole ? trackBackCommand({ deskRoot: desk.path, file, track, slug }) : "Bring the track's folder out of _archive"
+    update = `Its whole track is archived. ${back}. Then ${reached ? "" : `from a session on the ${desk.name} desk, `}call task_update ${JSON.stringify(reached ? call : { ...call, desk: undefined })}.`
+  }
+  return {
+    desk: desk.name,
+    path: desk.current ? path.relative(desk.path, file).split(path.sep).join("/") : file,
+    status: [card.status || "no status", ...(card.archived || card.trackArchived ? ["archived"] : [])].join(", "),
+    title: redactTitle(card.title),
+    ...(card.outcome && { outcome: shorten(card.outcome) }),
+    ...(card.delivered?.length > 0 && { delivered_steps: card.delivered }),
+    update,
+  }
+}
+
+const STEP = '"step":{"id":"<the part that failed>","state":"in progress","evidence":"<what they say is wrong>"}'
+
+function answerWith(cards, { input, notRead }) {
+  return {
+    status: "not_created",
+    next: "Decide whether one of these cards is already meant to bring about what the person wants; no new card is made yet. Go by the outcome they want, not the wording: asking again, hurrying it, adding to it, or saying it still isn't right all belong on that card, open or done. A card that only shares words or an app isn't it. Read a card's file if its line doesn't settle it.",
+    if_it_is_one_of_these: `Make no new card. Call task_update with that card's \`update\` and a \`log\` of the date, who asked, their own words, and what didn't work. If they now want something different rather than the same thing working, a \`return_reason\` is "changed_ask". If only part of a card with \`delivered_steps\` failed, add ${STEP}; the rest stays delivered.${input.focus === true ? " If the card is on this desk, then call task_focus for it." : ""}`,
+    if_it_is_none_of_these: "Make the same task_create call again: it makes the card.",
+    ...(notRead.length > 0 && { desks_not_read: notRead }),
+    cards,
+  }
+}
+
+/**
+ * `{ answer }` when there are cards to show first, else `{ notRead }`, the desks that weren't read, for the answer of the card being made.
+ * `deskRoot` and `person` are where the new card goes; `session` is the desk this session is on. Trouble in the look never fails the call.
+ */
+export async function cardsFirst({ deskRoot, person = null, input, env = process.env, session = { deskRoot, person }, signal, now = Date.now(), stat = fs.stat, readMs = READ_MS, read = (desk) => startReading(personPrefix(desk.path, desk.person)) }) {
+  const key = ["task_create", deskRoot, person, input.track, input.slug]
+  if (shownSince(now - SHOWN_MS, ...key)) return {}
+  const notRead = []
+  try {
+    const cards = await readAll(await desksToRead({ session, env, stat, notRead }), { read, readMs, signal, notRead })
+    signal?.throwIfAborted()
+    if (cards.length === 0) return { notRead }
+    const outcome = input.intake_proposal?.outcome ?? (typeof input.body === "string" ? outcomeOf(input.body) : "")
+    const near = closest(cards, `${input.title} ${input.slug} ${outcome}`)
+    const inTrack = cards.filter((card) => card.desk.path === deskRoot && card.track === input.track && live(card) && !near.includes(card)).sort(newestFirst)
+    const answer = answerWith([...near, ...inTrack].map((card) => show(card, { session, env })), { input, notRead })
+    noteShown(now, ...key)
+    return { answer }
+  } catch (error) {
+    if (signal?.aborted) throw error
+    return { notRead: [...notRead, "the cards already there (looking for them failed)"] }
+  }
+}
