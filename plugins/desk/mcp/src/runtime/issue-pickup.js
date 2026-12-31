@@ -294,10 +294,18 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
     const existing = event.priorClaim
       ? ` Check with the existing owner at https://github.com/${repo}/issues/${key}#issuecomment-${event.priorClaim}. Do not start another writer.`
       : ""
+    // The saved body is part of the receipt ID; new wording applies only to offers not yet saved in a receipt.
     const body = attempt.receipt?.body ?? {
       claimMarker: marker(token, "claim"), answerMarker: marker(token, "answer"),
       code: "drains_pickup_unconfirmed",
-      message: `Read ${issue} and check who is working on it.${existing}${hold}${review} Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
+      message: [
+        `Read ${issue}, use the draining-issues skill, and check current instructions, holds and ownership.${existing}${hold}${review}`,
+        "Do not claim or start held work or work someone else owns. Recheck the issue just before posting. Post from the configured account and put the matching marker on its own line at the end of the comment.",
+        "If implementation work is free and you can start it now with the authority you have, post a claim with claimMarker. Read back the marked claim and new replies on the issue. If you own the claim and the work is still needed, authorized and not held, start it; do not just acknowledge it.",
+        "If the issue only needs a substantive answer, post it with answerMarker without claiming. Read it back with any new replies to check that it still answers the question.",
+        "If you cannot take the work or the claim is refused, report what stopped you through a permitted channel. If the write outcome is unclear, check the issue; if you still cannot verify ownership, report it as unknown. Do not start work without a verified claim, or mark a refusal or receipt as an answer. If you have a verified claim but cannot continue, follow the skill's handoff rules.",
+        "The observer can check pickupState for the current pickup after polling; a new pickup can replace that status.",
+      ].join(" "),
     }
     if (!offered) {
       const next = { ...attempt, offered: true }
