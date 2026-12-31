@@ -2407,6 +2407,158 @@ test("a switch repair whose admission then fails says why, not only the degraded
   assert.equal(doctored.diagnostic.observed.message, "fatal: Unable to create '.git/index.lock': File exists.")
 })
 
+test("a switch repair remains unverified across background retries that cannot locate the checkout", async (t) => {
+  const state = { branch: "review", onRemote: true }
+  const scripted = scriptedGit(state)
+  let locationUnavailable = true
+  const { session, log, runtime } = await makeSession(t, {
+    inputs: { stateBranch: "main" }, watch: quietWatch,
+    timers: { setTimeout: (callback, ms) => setTimeout(callback, Math.min(ms, 150)), clearTimeout },
+    git: options => state.switches && locationUnavailable && options.args[1] === "--show-toplevel"
+      ? { ok: false, stdout: "" } : scripted(options),
+  })
+  assert.equal((await session.admission.refresh()).state, "degraded:state_branch_mismatch")
+  const doctor = payload(await session.callTool({ name: "desk_doctor", input: { repair: "switch_state_branch" } }))
+  assert.equal(doctor.state, "degraded:admission_exception")
+  assert.match(doctor.repair, /^repaired: branch review → main/u)
+  const attempts = session.admission.snapshot().attempts
+  await waitUntil(() => session.admission.snapshot().attempts > attempts)
+  assert.equal(session.admission.snapshot().state, "degraded:admission_exception")
+  assert.doesNotMatch(log(), /state: ready/u)
+  assert.equal(payload(await session.callTool({ name: "desk_search", input: { query: "lighthouse" } })).status, "ok")
+  const write = await session.callTool({ name: "task_create" })
+  assert.equal(write.isError, true)
+  assert.equal(payload(write).code, "admission_exception")
+  assert.equal(runtime.calls.some(call => call.name === "task_create"), false)
+  locationUnavailable = false
+  await waitUntil(() => session.admission.snapshot().state === "ready")
+  assert.equal(state.switches, 1)
+})
+
+for (const queued of ["none", "state branch", "no state branch"]) {
+  test(`a switch repair cannot return ready for a different state branch policy (queued: ${queued})`, async (t) => {
+    const state = { branch: "review", onRemote: true }
+    const scripted = scriptedGit(state)
+    const switching = Promise.withResolvers(), proceed = Promise.withResolvers(), resolvedQueued = Promise.withResolvers()
+    const authority = Promise.withResolvers()
+    let configured = true, switchingNow = false
+    let policy = unsupported
+    const runtime = fakeRuntime({ verifyAuthority: async ({ policy }) => {
+      if (policy.semantic === "background") await authority.promise
+      return { mode: "workspace" }
+    } })
+    const { session, root } = await makeSession(t, {
+      resolveInputs: async () => {
+        const result = inputs({ root, policy, stateBranch: configured ? "main" : null })
+        if (switchingNow) resolvedQueued.resolve()
+        return result
+      },
+      git: async options => {
+        if (options.args[0] === "switch") {
+          switchingNow = true
+          switching.resolve()
+          await proceed.promise
+        }
+        return scripted(options)
+      },
+      runtime, watch: quietWatch,
+      timers: { setTimeout: (callback, ms) => setTimeout(callback, state.switches && ms === 10000 ? 100 : ms), clearTimeout },
+    })
+    assert.equal((await session.admission.refresh()).state, "degraded:state_branch_mismatch")
+    const result = session.callTool({ name: "desk_doctor", input: { repair: "switch_state_branch" } })
+    try {
+      await switching.promise
+      if (queued !== "none") {
+        configured = queued === "state branch"
+        await session.admission.refresh({ force: true, waitMs: 0 })
+        await resolvedQueued.promise
+      }
+      configured = queued === "no state branch"
+      if (configured) policy = { ...unsupported, semantic: "background" }
+      proceed.resolve()
+      const doctor = payload(await result)
+      assert.match(doctor.repair, /^repaired: branch review → main/u)
+      assert.equal(doctor.state, "degraded:admission_exception")
+      assert.match(doctor.summary, /HEAD freshness is unverified/u)
+      assert.equal(session.admission.snapshot().state, "ready", "admission without the state branch can be ready")
+      assert.equal(state.switches, 1)
+    } finally {
+      proceed.resolve()
+      authority.resolve()
+    }
+  })
+}
+
+test("a switch repair cannot return the old ready state when verification times out", async (t) => {
+  const state = { branch: "main", onRemote: true }
+  const scripted = scriptedGit(state)
+  const checking = Promise.withResolvers()
+  const { session } = await makeSession(t, {
+    inputs: { stateBranch: "main" }, watch: quietWatch,
+    git: async options => {
+      if (state.switches && options.args[1] === "--show-toplevel") await checking.promise
+      return scripted(options)
+    },
+    timers: { setTimeout: (callback, ms) => setTimeout(callback, state.switches && ms === 10000 ? 20 : ms), clearTimeout },
+  })
+  try {
+    assert.equal((await session.admission.refresh()).state, "ready")
+    state.branch = "review"
+    const doctor = payload(await session.callTool({ name: "desk_doctor", input: { repair: "switch_state_branch" } }))
+    assert.match(doctor.repair, /^repaired: branch review → main/u)
+    assert.equal(doctor.state, "degraded:admission_exception")
+    assert.match(doctor.summary, /HEAD freshness is unverified/u)
+  } finally {
+    checking.resolve()
+  }
+  await waitUntil(() => session.admission.snapshot().state === "ready")
+  assert.equal(state.switches, 1)
+})
+
+test("a switch repair can verify HEAD after the watcher takes the next sample", async (t) => {
+  const h = headMemory(), state = { branch: "review", onRemote: true }
+  const scripted = scriptedGit(state)
+  const firstRead = Promise.withResolvers(), watcherRead = Promise.withResolvers()
+  let notify, postSwitchReads = 0, inspections = 0, maxOpen = 0
+  const { session } = await makeSession(t, {
+    inputs: { stateBranch: "main" },
+    watch: (_dir, _options, callback) => { notify = callback; return quietWatch() },
+    headIO: { ...h.io, async open(...args) {
+      const handle = await h.io.open(...args)
+      maxOpen = Math.max(maxOpen, h.state.opens - h.state.closes)
+      return { ...handle, async read(...readArgs) {
+        if (state.switches && ++postSwitchReads === 1) {
+          notify("change", "HEAD")
+          await firstRead.promise
+        } else if (postSwitchReads === 2) {
+          await watcherRead.promise
+        }
+        return handle.read(...readArgs)
+      } }
+    } },
+    git: options => {
+      if (state.switches && options.args[1] === "--show-toplevel") inspections += 1
+      return scripted(options)
+    },
+  })
+  assert.equal((await session.admission.refresh()).state, "degraded:state_branch_mismatch")
+  const result = session.callTool({ name: "desk_doctor", input: { repair: "switch_state_branch" } })
+  try {
+    await waitUntil(() => inspections === 1)
+    firstRead.resolve()
+    await waitUntil(() => postSwitchReads === 2)
+    watcherRead.resolve()
+    const doctor = payload(await result)
+    assert.equal(doctor.state, "ready")
+    assert.equal(state.switches, 1)
+    assert.equal(maxOpen, 1)
+  } finally {
+    firstRead.resolve()
+    watcherRead.resolve()
+    await result
+  }
+})
+
 test("mid-session, HEAD leaving the state branch is never switched back automatically: writes go read-only with the doctor fix", async (t) => {
   const state = { branch: "main", onRemote: true, upstream: true }
   const { session } = await makeSession(t, { git: scriptedGit(state), inputs: { stateBranch: "main" }, watch: quietWatch })
