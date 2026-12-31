@@ -791,8 +791,10 @@ async function changedByOthers(api, repo, issue, before, rules, edited, replies)
   if (!before) return filedByDrain(issue) ? null : "new issue"
   if (edited) return edited
   const since = before.updatedAt
+  // Replies a claim read accepted up to SAME_WRITE_MS past the issue were read then, so they are not news now.
+  const readThrough = beforeTime(since, before.readThrough) ? before.readThrough : since
   // A claim commit has no part in the issue's own time, so `isNew` says whether it came since.
-  const comments = replies.filter((comment) => comment.isNew ?? comment.updated_at > since)
+  const comments = replies.filter((comment) => comment.isNew ?? comment.updated_at > readThrough)
   const tail = {}
   const said = await commentNews(api, repo, issue, rules, comments, tail)
   if (said) return said
@@ -1689,6 +1691,10 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           !validTime(reply.updated_at) || (validTime(issue.updated_at) && Date.parse(reply.updated_at) - Date.parse(issue.updated_at) > SAME_WRITE_MS))
         if (unreadClaim || (whole && issue.comments > 0 && (replies.length !== issue.comments || distinctComments(replies) !== issue.comments))) {
           throw Object.assign(new Error("Wait for GitHub to return all the issue comments on the next poll."), { code: "drains_comments_incomplete" })
+        }
+        if (claims) {
+          const latest = replies.reduce((at, reply) => beforeTime(at, reply.updated_at) ? reply.updated_at : at, issue.updated_at)
+          if (latest !== issue.updated_at) seen[key].readThrough = latest
         }
         let unread = false
         if (refs[key]) {

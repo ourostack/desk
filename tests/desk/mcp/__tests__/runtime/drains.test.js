@@ -4773,6 +4773,13 @@ test("a claim edited a second after its issue's update is read, and one edited a
   const read = await w.run("poll", 3)
   assert.deepEqual(read.errors, [])
   assert.deepEqual(read.wakes[0].events.map(event => event.why), ["comment 71 by maintainer"])
+  ackWake({ paths: w.paths, repo: owner.repo, wake: read.wakes[0].id, now: NOW })
+  // The drain's own status comment later moves the issue; the claim it already read is not news again.
+  Object.assign(w.issues[0], { comments: 2, updated_at: T(5) })
+  w.comments = async () => [{ ...peer, updated_at: T(1).replace(":00Z", ":01Z") }, { ...statusComment(72, T(5), "maintainer"), body: "Triaged.\n<!-- ouro-drain-status: widget-drain -->" }]
+  const quiet = await w.run("poll", 4)
+  assert.deepEqual(quiet.errors, [])
+  assert.deepEqual(quiet.wakes.map(wake => wake.events.map(event => event.why)), [])
 })
 
 test("a reader reply survives a closing PR and still brings the other quiet claim first", async () => {
