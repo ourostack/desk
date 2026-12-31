@@ -70,7 +70,7 @@ const LOG_CHECK_BUDGET_MS = 500
 const WAITING_SAVES_BUDGET_MS = 60
 // A hosted Desk has no startup hook waiting on its status and a much smaller machine, so there desk_status waits for a detail that started after the call: one from before it can predate the chat's own last save.
 const HOSTED_STATUS_BUDGET_MS = 10000
-// How long one runtime status computation may run before desk_status stops waiting on it and starts another, so only a computation that is stuck (a filesystem read that never returns, say) is abandoned.
+// How long one runtime status computation may run before desk_status stops waiting on it and starts another, in case it is stuck (a filesystem read that never returns, say). Slow work looks the same, so each one replaced doubles the time the next one gets: work that can finish does, however often desk_status is called (#4475).
 const STATUS_RUN_LIMIT_MS = 10000
 // How many background attempts that start between a gated call's own admission check and its dispatch it joins before refusing.
 const GATE_REJOINS = 3
@@ -179,7 +179,7 @@ export function watchGitHead(gitDir, options, listener) {
 /**
  * Build a session. `deps` carries everything index.js resolved or was given:
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
- * replaceStalled (`{ afterMs, ask(), keep(waiting) }` when the idle proxy can replace a server stuck starting: after that long in one step of the first start, a reply asks it to. Before that long in any step, a call turned away asks it to keep this server until that tool is called again, and desk_status until the start ends. Otherwise null),
+ * replaceStalled (`{ afterMs, ask(), keep(waiting) }` when the idle proxy can replace a server stuck starting: after that long in one step of the first start, a reply asks it to. Before that long in any step, a call turned away asks it to keep this server until that tool is called again, and desk_status until the start ends, or with `detail: true` until the detail has been given. Otherwise null),
  * args, authorityProviders, readinessStateHome, deskStateDir, git, watch, timers, stderr, notifyToolsChanged, launcher.
  */
 function switchFailureReason(snapshot) {
@@ -243,8 +243,9 @@ export function createDeskSession(deps) {
   let leftoversTimer = null
   // The latest runtime status detail, served (and marked cached) when a fresh one does not arrive within desk_status's budget. `at` is when its computation started and `seq` orders computations, so a detail is only ever replaced by a newer one.
   let lastStatusDetail = null
-  // The one runtime status computation allowed at a time, so repeated desk_status calls on a slow machine never pile up work: `{ promise, at, started, seq }`. One older than statusRunLimitMs is abandoned in favor of a new one.
+  // The one runtime status computation allowed at a time, so repeated desk_status calls on a slow machine never pile up work: `{ promise, at, started, seq }`. One older than `statusLimit` is abandoned in favor of a new one.
   let statusRun = null
+  let statusLimit = statusRunLimitMs
   const statusReaders = new Set()
   const logReaders = new Set()
   let statusSeq = 0
@@ -436,6 +437,8 @@ export function createDeskSession(deps) {
   // What the idle proxy is asked to keep this server for: the tools turned away and not called again yet, and a start somebody was told about.
   const turnedAway = new Set()
   let askedAboutStart = false
+  // The full desk_status detail was asked for and is still being worked out. An idle stop would lose it, and the next server would start on it from nothing.
+  let detailOwed = false
   let held = false
 
   function hold() {
@@ -444,7 +447,7 @@ export function createDeskSession(deps) {
   }
 
   function releaseHold() {
-    if (!held || askedAboutStart || turnedAway.size > 0) return
+    if (!held || askedAboutStart || detailOwed || turnedAway.size > 0) return
     held = false
     deps.replaceStalled.keep(false)
   }
@@ -1314,7 +1317,9 @@ export function createDeskSession(deps) {
       // A computation that is still running and not yet stuck is joined; otherwise this call starts a new one. Either way the call waits only for what is left of its own budget.
       let run, joined, outcome
       do {
-        run = statusRun !== null && Date.now() - statusRun.started < statusRunLimitMs ? statusRun : startStatusRun(input, signal)
+        const overdue = statusRun !== null && Date.now() - statusRun.started >= statusLimit
+        if (overdue) statusLimit *= 2
+        run = statusRun !== null && !overdue ? statusRun : startStatusRun(input, signal)
         joined = run.seq <= arrived
         outcome = await raceWithTimer(run.promise, Math.max(0, deadline - Date.now()))
       } while (hosted && joined && !outcome.timedOut && run.generation === contextGeneration)
@@ -1378,6 +1383,10 @@ export function createDeskSession(deps) {
       ...(pluginUpdate === null ? {} : { plugin_update: pluginUpdate }),
       ...(payload.detail_pending === true ? { pending: PENDING_STATUS_FIELDS.filter((field) => payload[field] === undefined) } : {}),
     }
+    if (input?.detail === true && deps.replaceStalled) {
+      detailOwed = !disposed && !stepOverdue() && (payload.detail_pending === true || snapshot.state === "admitting")
+      if (detailOwed) hold()
+    }
     // Compact unless asked: the full payload is tens of KB, and an agent only wants "ready or not, and what do I do".
     const answer = input?.detail === true ? full : compactStatus(full)
     if (pushesHeld(env)) answer.pushes = `${heldBy(env)} Desk's pushes${context.root?.worktree ? ", and Desk refuses writes in this linked worktree meanwhile" : ", so saves stay on this machine"}. ${LIFT_HOLD}`
@@ -1433,6 +1442,8 @@ export function createDeskSession(deps) {
         const payload = JSON.parse(value.content[0].text)
         // A runtime status that failed is an error, not a detail: served as a detail it reads as a ready answer with no root.
         if (value.isError) throw new Error(payload.message ?? value.content[0].text)
+        // Room for the next one to be as slow, and the first limit again once they are quick.
+        if (statusRun === run) statusLimit = Math.max(statusRunLimitMs, 2 * (Date.now() - run.started))
         if (!disposed && run.generation === contextGeneration &&
             (lastStatusDetail === null || lastStatusDetail.seq < run.seq)) lastStatusDetail = { payload, at: run.at, seq: run.seq }
         return { payload }
