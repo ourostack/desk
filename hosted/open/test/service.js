@@ -12,6 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { removeTree } from "../../../tests/desk/mcp/__tests__/_remove_tree.js";
 import { localRows, sqliteFiles } from "./sqlite.js";
 
 const { SignJWT, exportJWK, generateKeyPair } = await import(pathToFileURL(createRequire(new URL("../../package.json", import.meta.url)).resolve("jose")));
@@ -255,7 +256,7 @@ export async function startService({ signUps = "open", entry } = {}) {
     await stop();
     process.off("exit", kill);
     for (const signal of ["SIGINT", "SIGTERM"]) process.off(signal, quit);
-    rmSync(store, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await removeTree(store);
   };
   const sqlite = (folder, find) => {
     for (const file of sqliteFiles(store, folder)) {
