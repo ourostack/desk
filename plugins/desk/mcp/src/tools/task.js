@@ -64,7 +64,7 @@ import { stepRuns } from "./settled-links.js"
 import { applyStep, nextStepGaps, readSteps, readyOf, setDerived, stepAdvice } from "../desk/steps.js"
 import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
 import { isHosted } from "../runtime/hosted.js"
-import { applyResource, cleanupAnswer, dueResources, openResources } from "../desk/resources.js"
+import { applyResource, cleanupAnswer, dueResources, openResources, readResources } from "../desk/resources.js"
 import { unpushedAnswer, unpushedWork } from "../desk/unpushed-work.js"
 import { tableNotes } from "../desk/table-notes.js"
 import { recordCleanupCard } from "../desk/cleanup-index.js"
@@ -74,7 +74,7 @@ import { makeSessionLabelProposal } from "../runtime/session-label.js"
 import { archiveDueAnswer, archivedReadersAnswer, archiveMessage, archiveReaders, validLiveReaders } from "./task-archive-due.js"
 import { archiveTaskFile } from "./task-archive-file.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../desk/content-home.js"
-import { prepareCardLog, wordsOf } from "./task-log.js"
+import { prepareCardLog, stepsAlreadyThere, wordsOf } from "./task-log.js"
 import { archivedAnswer, assertKnownStatus, assertOneStatus, assertStaysFinished, findCard, noSuchTask, trackCardOf } from "./task-card-file.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
@@ -898,7 +898,7 @@ async function freeName({ deskRoot, person, track, slug }) {
 }
 
 /** When `target` is an open card with this very title, puts what the call said on it and answers for that; otherwise nothing. */
-async function askedAgain(args, { track, slug }, body) {
+async function askedAgain(args, { track, slug }, { body, stepNotes, proposalNote }) {
   const { deskRoot, person = null, input } = args
   const file = await resolveWriteTarget({ deskRoot, person, segments: [track, slug, "task.md"] })
   const there = await readMarkdown(file).catch(() => null)
@@ -906,7 +906,8 @@ async function askedAgain(args, { track, slug }, body) {
   if (there === null || key === "" || titleKey(there.data.title) !== key || TERMINAL_STATES.includes(there.data.status)) return undefined
   const steps = readSteps(there.content)
   const has = new Set((steps.rows ?? []).map(({ id }) => id))
-  const carriedSteps = (readSteps(body).rows ?? []).filter(({ id }) => !has.has(id))
+  const said = readSteps(body).rows ?? []
+  const carriedSteps = said.filter(({ id }) => !has.has(id))
   // A steps table that can't be read takes no new step, and that mustn't lose the ask: it gets a card of its own.
   if (steps.reason && carriedSteps.length > 0) return undefined
   const updated = await task_update({
@@ -914,7 +915,9 @@ async function askedAgain(args, { track, slug }, body) {
     input: { track, slug, log: [`Asked for again on ${localDate()}, as "${input.title}".`, wordsOf(body)].filter(Boolean).join("\n\n") },
     carriedSteps,
   })
-  const unused = Object.keys(input).filter((field) => input[field] !== undefined && !["track", "slug", "title", "body", "steps", "intake_proposal", "focus", "desk"].includes(field))
+  const unused = Object.keys(input).filter((field) => input[field] !== undefined && !["track", "slug", "title", "body", "steps", "intake_proposal", "focus", "desk"].includes(field)).map((field) => `\`${field}\``)
+  if (readResources(body).rows?.length > 0) unused.push("the rows of its `## Resources` table")
+  const notes = [...stepNotes, ...(updated.steps_notes ?? [])]
   const elsewhere = input.focus === true && (track !== input.track || slug !== input.slug)
   if (input.focus === true && !elsewhere && args.statusContext?.focus) {
     args.statusContext.focus.set({ track, slug })
@@ -924,6 +927,9 @@ async function askedAgain(args, { track, slug }, body) {
   return withNext({
     ...updated,
     path: relPath(deskRoot, file),
+    ...(notes.length > 0 && { steps_notes: notes }),
+    ...(proposalNote !== undefined && { proposal_note: proposalNote }),
+    ...stepsAlreadyThere(said.filter(({ id }) => has.has(id)).map(({ id }) => id)),
     already_open: `Carry on with the card at \`path\`: it was already open with this same title, so what this call said went in its log and no second card was made. ${unused.length > 0 ? `Not used: ${unused.join(", ")}; send what should change with task_update. ` : ""}If this really is a different thing, call task_create again with a title of its own.`,
     ...(elsewhere && { focus_note: focusElsewhere({ track, slug }) }),
   })
@@ -1042,7 +1048,7 @@ export async function task_create(args) {
   // Only a call over MCP brings `cardsFirst`, which looks before the new card is there to be found. The look can take seconds, so what is there is read again after it.
   const look = await cardsFirst?.({ deskRoot, person, input: values, env, session, signal })
   for (const target of [{ track, slug }, look?.same]) {
-    const again = target && await askedAgain(args, target, body)
+    const again = target && await askedAgain(args, target, { body, stepNotes, proposalNote })
     if (again) return again
   }
   slug = await freeName({ deskRoot, person, track, slug })

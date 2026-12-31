@@ -5,3 +5,5 @@ When a card with the very same title is still open on that desk, the ask goes on
 `into_task` now takes live work along. The card it goes into comes back if it was finished or archived, and gets the new card's words, date and steps; `step` puts back the part that failed. Before, a finished card stayed closed and an archived one was refused. It works in one call from a worktree too.
 
 A delivered step sent back on a returned card also stays open: its old merged pull request no longer marks it delivered again.
+
+What can't go on the older card, such as a `requester` or a step it already has, is named in the answer.

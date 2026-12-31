@@ -9,6 +9,8 @@ import { chatPlace, ensurePlace, newPlace, savePlace, logOccurrence } from "../d
 import { updateFileSync } from "../util/update-file.js"
 import * as path from "node:path"
 import { assertCleanContentTarget } from "../desk/content-home.js"
+import { readResources } from "../desk/resources.js"
+import { readSteps } from "../desk/steps.js"
 import { deskRelativePath, personPrefix, resolveWriteTarget } from "../util/paths.js"
 import { archivedAnswer, findCard, noSuchTask } from "./task-card-file.js"
 import { beforeWrite } from "../util/newer-text.js"
@@ -61,20 +63,18 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
   inPublicationMode(env, () => stagePaths(root, [rel, ...places], spawnGit).ok && commitPaths(root, [rel, ...places], `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`, spawnGit))
 }
 
-/** The card's own words as part of a log entry: no headings, which would read as entries of their own, and no tables Desk keeps. */
+/** The card's own words as part of a log entry. Headings turn bold, since they would read as entries of their own. Only the tables Desk itself reads go, with their heading; any other text or table under them stays. */
 export function wordsOf(content) {
-  const kept = []
-  let fence = null
-  let level = 0
-  for (const line of content.split("\n")) {
-    const mark = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1]
-    if (mark !== undefined && (fence === null || mark.startsWith(fence))) fence = fence === null ? mark : null
-    const heading = fence === null && mark === undefined ? /^(#{1,6})\s+(.*?)\s*$/u.exec(line) : null
-    if (heading !== null && (level === 0 || heading[1].length <= level)) level = /^(?:steps|resources)$/iu.test(heading[2]) ? heading[1].length : 0
-    if (level === 0) kept.push(heading === null ? line : `**${heading[2]}**`)
-  }
-  return kept.join("\n").replace(/\n{3,}/gu, "\n\n").trim()
+  const { lines, fenced, table: steps } = readSteps(content)
+  const tables = [steps, readResources(content).table].filter(Boolean)
+  const headings = tables.map(({ head }) => lines.findLastIndex((line, index) => index < head && !fenced[index] && /^## /u.test(line)))
+  return lines.flatMap((line, index) => {
+    if (headings.includes(index) || tables.some(({ head, end }) => index >= head && index < end)) return []
+    return fenced[index] ? line : line.replace(/^#{1,6}\s+(.*?)\s*$/u, "**$1**")
+  }).join("\n").replace(/\n{3,}/gu, "\n\n").trim()
 }
+
+export const stepsAlreadyThere = (ids) => ids.length > 0 && { steps_already_there: `${ids.join(", ")}: this task had a step of that name, which stays as it was. If that part failed, put it back with \`step\`.` }
 
 /**
  * Prepare the log entry without writing it. The caller checks the card again before applying the returned append.

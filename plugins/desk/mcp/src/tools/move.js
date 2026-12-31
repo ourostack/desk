@@ -19,6 +19,7 @@ import { createHash } from "node:crypto"
 import * as path from "node:path"
 import { LIFECYCLE_STATES, TERMINAL_STATES } from "../desk/lifecycle.js"
 import { moveCleanupCards } from "../desk/cleanup-index.js"
+import { readResources } from "../desk/resources.js"
 import { readSteps } from "../desk/steps.js"
 import {
   nowIso,
@@ -44,7 +45,7 @@ import { commitFailure, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { prepareMoveEdit, worktreePublication } from "../runtime/worktree-publication.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
-import { wordsOf } from "./task-log.js"
+import { stepsAlreadyThere, wordsOf } from "./task-log.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
 import { redactCredentialLikeText, redactName, redactTitle } from "../util/redact.js"
@@ -110,6 +111,22 @@ export function taskMoveRequested(input) {
 }
 
 const WORDS_CHARS = 3000
+// What every card has, so a fold needn't say it stays behind.
+const ORDINARY_FIELDS = ["schema_version", "title", "status", "created", "updated", "track", "flow"]
+
+/** What a fold leaves on the folded card alone, as one sentence, so nothing the new card or the call said goes missing unseen. */
+function stayedBehind({ card, words, rest, goesBack, status, where, into }) {
+  const moved = ["step", "status", "next_step", "log", "content_home", "expected_hash", "expected_mtime", "return_reason", ...(status !== undefined ? ["pause_reason"] : [])]
+  const left = [
+    ...(words.length > WORDS_CHARS ? ["the end of its text"] : []),
+    ...(readResources(card.content).rows?.length > 0 ? ["its `## Resources` rows"] : []),
+    ...new Set([...Object.keys(card.data).filter((field) => !ORDINARY_FIELDS.includes(field)), ...Object.keys(rest).filter((field) => !moved.includes(field))].map((field) => `\`${field}\``)),
+  ]
+  return {
+    ...(left.length > 0 && { stayed_behind: `Only on the folded card, at ${where}: ${left.join(", ")}. Send ${into} what should count there with task_update.` }),
+    ...(rest.return_reason !== undefined && !goesBack && { return_note: "`return_reason` was not used: that task was still open, so nothing went back." }),
+  }
+}
 
 /**
  * A live card folded into another takes its work along: its words, date and steps go on the card that stays, which comes back if it was finished or archived.
@@ -133,6 +150,7 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
   ].filter(Boolean).join("\n\n")
   // The same call again finds the older card already back, where a reason alone would be a save with nothing in it.
   const goesBack = TERMINAL_STATUSES.has(keeper.card.data.status) || rest.step !== undefined
+  const left = hide(stayedBehind({ card, words, rest, goesBack, status, where: shownRelPath(deskRoot, path.join(planned.destDir, "merged-task.md")), into: input.into_task }))
   const wanted = {
     ...(TERMINAL_STATUSES.has(keeper.card.data.status) && { status: "processing" }),
     ...(status !== undefined && { status }),
@@ -146,10 +164,10 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
       const back = await moveTask({ ...args, input: { ...target, unarchive: true, ...(input.allow_dirty !== undefined && { allow_dirty: input.allow_dirty }) } })
       if (back.commit?.status) return { stopped: stopped(back) }
     }
-    if (Object.keys(wanted).every((field) => field === "content_home") && carriedSteps.length === 0) return {}
+    if (Object.keys(wanted).every((field) => field === "content_home") && carriedSteps.length === 0) return { left }
     const kept = hide(await update({ ...args, input: { ...target, ...wanted }, carriedSteps }))
     if (kept.commit?.status) return { stopped: stopped(kept) }
-    return { kept: { ...kept, ...(alreadyThere.length > 0 && { steps_already_there: `${alreadyThere.join(", ")}: this task had a step of that name, which stays as it was. If that part failed, put it back with \`step\`.` }) } }
+    return { left, kept: { ...kept, ...stepsAlreadyThere(alreadyThere) } }
   } catch (error) {
     error.message = `task_update: Put this right, then send the same call again; ${hide(slug)} is still a card of its own. ${hide(error.message)}`
     throw error
@@ -191,12 +209,12 @@ export async function moveTaskWith(update, args) {
   if (intoTask !== undefined && !carried && !planned.staysArchived && ![planned.card.data.status, status].some((value) => TERMINAL_STATUSES.has(value))) {
     assertOneStatus(rest.status, frontmatter)
     if (status !== undefined) assertKnownStatus(status)
-    const { kept, stopped } = await carryOver(update, args, { planned, rest, status, hide })
+    const { kept, stopped, left } = await carryOver(update, args, { planned, rest, status, hide })
     if (stopped) return stopped
     const { step: _step, status: _status, return_reason: _reason, next_step: _next, ...own } = input
     if (status !== undefined) delete own.pause_reason
     try {
-      return { ...await moveTaskWith(update, { ...args, input: own, carried: true }), ...(kept && { kept_task: kept }) }
+      return { ...await moveTaskWith(update, { ...args, input: own, carried: true }), ...(kept && { kept_task: kept }), ...left }
     } catch (error) {
       if (error.code !== "task_update_merge_interrupted" && !error.mergeOnly) error.message = `task_update: Send the same call again once this is put right: ${intoTask} has the work, but ${hide(slug)} is still a card of its own. ${hide(error.message)}`
       throw error
