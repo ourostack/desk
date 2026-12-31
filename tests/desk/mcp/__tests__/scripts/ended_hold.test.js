@@ -249,6 +249,14 @@ function inSuiteCopy(judge) {
   const dir = mkdtempSync(path.join(realpathSync(tmpdir()), "ended-hold-receipt-"))
   try {
     for (const source of suite.sources) cpSync(path.join(root, source), path.join(dir, source), { recursive: true })
+    // On Windows the verifier reads execute permissions from Git, so the copy gets the same index.
+    const git = (cwd, args, input) => {
+      const done = spawnSync("git", args, { cwd, input, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true })
+      assert.equal(done.status, 0, done.stderr)
+      return done.stdout
+    }
+    git(dir, ["init", "--quiet"])
+    git(dir, ["update-index", "-z", "--index-info"], git(root, ["ls-files", "--stage", "-z", "--", "evals"]))
     const run = (id) => `https://github.com/ourostack/desk/actions/runs/${id}`
     const link = `${run(100)}/attempts/1`
     const { knownFailure, settledMiss, ...plain } = suite
