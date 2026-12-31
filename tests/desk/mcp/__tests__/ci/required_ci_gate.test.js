@@ -60,7 +60,36 @@ test("every required check is a job in a workflow that runs on every pull reques
   }
 })
 
-test("only the required skill check rejects missing receipts; Windows still rejects stale sources", { skip: process.platform === "win32" && "uses bash to run the workflow commands" }, t => {
+test("independent skill and native Windows steps still run and report failures after another check fails", () => {
+  const skills = workflow("validate-skills.yml").jobs.validate
+  assert.equal(skills.name, "Validate skills")
+  const setup = skills.steps.findIndex(step => step.run === "npm ci")
+  assert.equal(skills.steps[setup].id, "dependencies")
+  assert.equal(skills.steps[setup].if, undefined)
+  assert.equal(skills.steps[setup]["continue-on-error"], undefined)
+  for (const step of skills.steps.slice(setup + 1)) {
+    assert.equal(step.if, "${{ !cancelled() && steps.dependencies.outcome == 'success' }}", step.name)
+    assert.equal(step["continue-on-error"], undefined, step.name)
+    assert.doesNotMatch(step.run, /&&/u, "one failing command must not hide another")
+  }
+
+  const windows = workflow("desk-mcp-tests.yml").jobs["desk-native-windows"]
+  const cache = windows.steps.findIndex(step => step.with?.path === "plugins/desk/mcp/node_modules")
+  const [restore, install, sources, ntfs, bootstrap, older, reexec] = windows.steps.slice(cache)
+  assert.equal(restore.id, "node-modules")
+  assert.equal(install.id, "install")
+  assert.equal(install.run, "npm ci")
+  assert.equal(install.if, "steps.node-modules.outputs.cache-hit != 'true'")
+  assert.equal(sources.if, undefined)
+  for (const step of [ntfs, bootstrap, older]) {
+    assert.equal(step.if, "${{ !cancelled() && (steps.node-modules.outputs.cache-hit == 'true' || steps.install.outcome == 'success') }}", step.name)
+  }
+  assert.equal(older.id, "older-node")
+  assert.equal(reexec.if, "${{ !cancelled() && steps.older-node.outcome == 'success' }}")
+  for (const step of [install, sources, ntfs, bootstrap, older, reexec]) assert.equal(step["continue-on-error"], undefined, step.name)
+})
+
+test("only the required skill check rejects missing or stale receipts; Windows still rejects stale sources", { skip: process.platform === "win32" && "uses bash to run the workflow commands" }, t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "desk-receipt-"))
   t.after(() => removeTreeSync(dir))
   mkdirSync(path.join(dir, "scripts"))
@@ -70,15 +99,20 @@ test("only the required skill check rejects missing receipts; Windows still reje
   writeFileSync(path.join(dir, "evals/fixture.json"), JSON.stringify(suite))
   const run = step => spawnSync("bash", ["-ec", step.run], { cwd: dir, encoding: "utf8" })
   const windows = workflow("desk-mcp-tests.yml").jobs["desk-native-windows"].steps.find(step => step.name === "Verify source-bound evaluation contracts on Windows")
-  const sources = run(windows)
-  assert.equal(sources.status, 0, sources.stderr)
-  const { steps } = workflow("validate-skills.yml").jobs.validate
-  const receipts = steps.at(-1)
-  assert.equal(receipts["continue-on-error"], undefined)
-  assert.match(receipts.if, /!cancelled\(\)/u, "another failure must not hide missing receipts")
-  const missing = run(receipts)
-  assert.equal(missing.status, 1)
-  assert.match(missing.stderr, /without a matching run receipt .*fixture\.json is missing/u)
+  const receipts = workflow("validate-skills.yml").jobs.validate.steps.at(-1)
+  const check = reason => {
+    const sources = run(windows)
+    assert.equal(sources.status, 0, sources.stderr)
+    const rejected = run(receipts)
+    assert.equal(rejected.status, 1, rejected.stdout)
+    assert.match(rejected.stderr, /without a matching run receipt/u)
+    assert.match(rejected.stderr, reason)
+  }
+  check(/fixture\.json is missing/u)
+  copyFileSync(path.join(dir, "receipt.json"), path.join(dir, "evals/receipts/fixture.json"))
+  check(/contractFingerprint does not match/u)
+  removeTreeSync(path.join(dir, "evals/receipts"))
+  check(/fixture\.json is missing/u)
   writeFileSync(path.join(dir, "source.txt"), "changed\n")
   const stale = run(windows)
   assert.equal(stale.status, 1)

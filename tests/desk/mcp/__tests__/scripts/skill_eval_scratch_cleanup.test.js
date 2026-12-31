@@ -405,7 +405,7 @@ test("the real harness tests, killed partway in a disposable checkout, leave not
     fs.mkdirSync(temp)
     git(base, "clone", "-q", "--shared", repository, checkout)
     // A draft waiting for evaluation must reach the harness tests too.
-    fs.renameSync(path.join(checkout, "evals", "receipts"), path.join(base, "receipts"))
+    removeTreeSync(path.join(checkout, "evals", "receipts"))
     for (const name of ["test-skill-evals.cjs", "test-skill-evals-scratch.cjs", "skill-evals-scratch.cjs", "skill-evals-isolation.cjs"]) fs.copyFileSync(path.join(repository, "scripts", name), path.join(checkout, "scripts", name))
     git(checkout, "add", "-A")
     const first = await start()
