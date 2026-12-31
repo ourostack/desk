@@ -114,7 +114,7 @@ function checkArchiveRetry({ root, paths, wanted, before, spawnGit, wrote }, hea
   // The archive can rewrite the card and other Markdown it moves. Only Desk's record of doing so excuses different content.
   const pathOf = line => line.slice(line.indexOf("\t") + 1)
   const pathsOf = lines => lines.map(pathOf).sort()
-  const own = new Set(wrote.map(pathOf))
+  const own = new Set(wrote.filter(line => wanted.includes(line)).map(pathOf))
   const shape = lines => lines.map(line => own.has(pathOf(line)) ? line.replace(/ [0-9a-f]+\t/u, "\t") : line).sort()
   if (!was.every(line => line.includes(`\t${source}/`)) || !same(shape(moved), shape(folders(wanted))) ||
       (track !== undefined && (trackOf(original).length !== 1 || trackOf(wanted).length !== 1)))

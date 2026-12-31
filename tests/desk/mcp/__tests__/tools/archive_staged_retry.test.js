@@ -39,6 +39,62 @@ test("#4506: an unfinished task archives when its queued log wins the commit rac
   assert.equal(git(f.root, "status", "--porcelain"), "")
 })
 
+test("#4506: the returned check finishes a staged completion if the automatic retry stops", async () => {
+  const f = await openTask({ log: true })
+  await update(f, { log: "one new entry" })
+  let winner, stopped = false
+  const pending = await retry(f, {
+    input: { track: "t", slug: "mode-proof", evidence: "Completed and checked" },
+    spawnGit(command, args, options) {
+      if (!winner && existsSync(f.destination) && branchUpdate(args)) {
+        git(f.root, "commit", "-qm", "save log", "--", "t/_archive/mode-proof/log.md")
+        winner = git(f.root, "rev-parse", "HEAD")
+      } else if (winner && !stopped && beforeLanding(args)) {
+        stopped = true
+        return { status: 1, stdout: "", stderr: "hook refused" }
+      }
+      return spawnSync(command, args, options)
+    },
+  })
+  assert.ok(stopped)
+  assert.equal(pending.status, "archive_pending")
+  const [check, recover] = pending.route_around.steps
+  const answer = runArgv(check.argv)
+  assert.equal(answer.status, 3, answer.stdout || answer.stderr)
+  assert.equal(recover.tool, "task_archive")
+  assert.equal((await retry(f, { input: recover.arguments })).status, "archived")
+  assert.equal(git(f.root, "ls-tree", "-r", "HEAD", "--", "t/mode-proof"), "")
+  assert.match(git(f.root, "show", "HEAD:t/_archive/mode-proof/task.md"), /^status: done$/mu)
+  assert.equal(git(f.root, "show", "HEAD:t/_archive/mode-proof/log.md").split("one new entry").length - 1, 1)
+  assert.equal(git(f.root, "status", "--porcelain"), "")
+})
+
+for (const folder of ["t/mode-proof", "t/_archive/mode-proof"]) {
+  test(`#4506: another commit in ${folder} is retained and refused`, async () => {
+    const f = await openTask({ log: true })
+    await update(f, { log: "one new entry" })
+    const foreign = `${folder}/foreign.txt`
+    let winner
+    const pending = await retry(f, {
+      input: { track: "t", slug: "mode-proof", evidence: "Completed and checked" },
+      spawnGit(command, args, options) {
+        if (!winner && existsSync(f.destination) && branchUpdate(args)) {
+          git(f.root, "commit", "-qm", "save log", "--", "t/_archive/mode-proof/log.md")
+          commitOutside(f, foreign)
+          winner = git(f.root, "rev-parse", "HEAD")
+        }
+        return spawnSync(command, args, options)
+      },
+    })
+    assert.ok(winner)
+    assert.equal(pending.status, "archive_pending")
+    assert.equal(git(f.root, "rev-parse", "HEAD"), winner)
+    assert.equal(git(f.root, "show", `HEAD:${foreign}`), "outside")
+    assert.ok([4, 5].includes(runArgv(pending.route_around.steps[0].argv).status))
+    assert.equal(git(f.root, "rev-parse", "HEAD"), winner)
+  })
+}
+
 async function timedOutArchive({ track = true, trackContent = trackBefore, committed = false, ...policy } = {}) {
   const f = await archiveFixture(policy)
   if (track) {
