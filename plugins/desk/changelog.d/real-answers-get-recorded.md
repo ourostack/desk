@@ -1,1 +1,1 @@
-An agent that gets a real answer from a service's sandbox now keeps it for the tests, with the date and private details taken out. Before, agents often used that answer and labelled it invented, because the instruction beside the rule says test data is generated, not copied.
+Agents are now told to keep the answers a service's sandbox really sends and test with them, with the date written beside them and private details removed. In trials of the earlier wording, agents often got a real answer and then labelled it invented.
