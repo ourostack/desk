@@ -104,7 +104,7 @@ function checkToken(token, source) {
   return { token, source, fineGrained: token.startsWith("github_pat_") }
 }
 
-const AUTH_FAILURE = /\b(?:401|403)\b|unauthori[sz]ed|not authenticated|authentication (?:failed|required)|bad credentials|no (?:valid )?(?:copilot )?(?:access|subscription)|copilot requests/i
+const AUTH_FAILURE = /\b(?:401|403)\b|unauthori[sz]ed|not authenticated|no authentication information|authentication (?:failed|required)|bad credentials|no (?:valid )?(?:copilot )?(?:access|subscription)|copilot requests/i
 
 /**
  * A clear error for a first turn that never reached the model because the credential was refused, or null. A fine-grained token (`github_pat_`) that lacks the "Copilot Requests" permission fails this way, as does an expired or revoked one.

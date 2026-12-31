@@ -1,8 +1,9 @@
 // Stands in for Claude Code, installed on PATH the way npm installs it, so the boot-acceptance CLI finds and starts it as it would the real one.
+const { spawn } = require("node:child_process")
 const { appendFileSync, chmodSync, mkdirSync, writeFileSync } = require("node:fs")
 const path = require("node:path")
 
-/** Installs the stand-in in `dir`, a folder for PATH. `mode` is what it does: "answer", "refuse" (its sign-in) or "crash". */
+/** Installs the stand-in in `dir`, a folder for PATH. `mode` is what it does: "answer", "refuse" (its sign-in), "crash" or "leave" (answer, and leave a program running that nothing in its command ties to the run). */
 function installOfflineAgent(dir, mode) {
   mkdirSync(dir, { recursive: true })
   writeFileSync(path.join(dir, "claude.js"), `require(${JSON.stringify(__filename)}).run(${JSON.stringify(mode)})\n`)
@@ -24,6 +25,11 @@ function run(mode) {
   const reply = refused ? "Not logged in · Please run /login" : args.includes("--resume") ? "Offline critique." : "You have watering-schedule-api in progress."
   // Written the way an agent on Windows finds its home, so a broken cache link or the operator's own profile fails the test.
   appendFileSync(path.join(process.env.USERPROFILE, ".cache", "offline-agent.log"), `${reply}\n`)
+  if (mode === "leave" && !args.includes("--resume")) {
+    const left = spawn(process.execPath, ["-e", "setTimeout(() => {}, 90000)"], { detached: true, stdio: "ignore", windowsHide: true })
+    left.unref()
+    writeFileSync(path.join(process.env.USERPROFILE, ".cache", "left-running"), String(left.pid))
+  }
   console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "offline-session" }))
   console.log(JSON.stringify({ type: "result", subtype: "success", is_error: refused, result: reply, total_cost_usd: 0, session_id: "offline-session" }))
 }

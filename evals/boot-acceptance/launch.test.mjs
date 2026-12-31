@@ -6,7 +6,8 @@ import { test } from "node:test"
 
 import { findCopilotBinary } from "./copilot.mjs"
 import { findClaudeBinary, resolveProgram } from "./launch.mjs"
-import { claudeCredentialsLink, claudeSignInProblem } from "./lib.mjs"
+import { CLAUDE_CREDENTIALS, CLAUDE_PROFILE, claudeCredentialsLink, claudeSignInProblem } from "./lib.mjs"
+import { buildContext, notRunProblem, parseTranscript } from "./run.mjs"
 import { buildChildEnv } from "./safety.mjs"
 
 const on = (...files) => (file) => files.includes(file)
@@ -44,11 +45,13 @@ test("on Windows a run signs in with what it is passed, then the sign-in file, a
     const problem = (env, platform = "win32") => claudeSignInProblem({ env, realHome, platform })
     assert.match(problem({}), /nothing to sign in with\. Set CLAUDE_CODE_OAUTH_TOKEN .* or ANTHROPIC_API_KEY/u)
     assert.equal(problem({}, "darwin"), null)
-    mkdirSync(path.join(realHome, ".claude"))
-    writeFileSync(path.join(realHome, ".claude", ".credentials.json"), "{}")
+    mkdirSync(path.join(realHome, CLAUDE_PROFILE))
+    writeFileSync(path.join(realHome, CLAUDE_PROFILE, CLAUDE_CREDENTIALS), "{}")
     assert.deepEqual([link({}), problem({})], [true, null])
-    for (const name of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]) assert.deepEqual([link({ [name]: "x" }), problem({ [name]: "x" })], [false, null], name)
+    for (const name of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]) assert.deepEqual([link({ [name]: "x" }), problem({ [name]: "x" })], [false, null], name)
     assert.equal(link({ ANTHROPIC_API_KEY: "x" }, "darwin"), true)
+    for (const name of ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]) assert.match(problem({ [name]: "1", ANTHROPIC_API_KEY: "x" }), new RegExp(`${name} is on, and a run isn't given`, "u"))
+    assert.equal(problem({ CLAUDE_CODE_USE_BEDROCK: "0", ANTHROPIC_API_KEY: "x" }), null)
   } finally {
     rmSync(realHome, { recursive: true, force: true })
   }
@@ -61,4 +64,30 @@ test("on Windows an agent gets what it needs to find its shell, and every name f
   assert.deepEqual([env.PATHEXT, env["ProgramFiles(x86)"], env.GH_TOKEN], [".EXE", "C:\\x86", undefined])
   assert.deepEqual([env.HOMEDRIVE, env.HOMEPATH, env.APPDATA, env.LOCALAPPDATA], ["D:", "\\run\\home", "D:\\run\\home\\AppData\\Roaming", "D:\\run\\home\\AppData\\Local"])
   for (const name of ["PATHEXT", "HOMEPATH", "APPDATA"]) assert.equal(name in build("linux"), false, name)
+})
+
+const lines = (...events) => events.map((event) => JSON.stringify(event)).join("\n")
+const notRun = (host, stdout, turn = {}) => notRunProblem({ host, turn: { status: 1, stderr: "", timedOut: false, startError: null, ...turn, stdout }, ctx: buildContext(parseTranscript(stdout, host)) })
+
+test("a Copilot that did nothing is no run, and one that answered is", () => {
+  assert.match(notRun("copilot", "", { stderr: "a library is missing" }), /stopped before it did anything \(exit code 1\): a library is missing/u)
+  assert.match(notRun("copilot", lines({ type: "session.start", data: {} }, { type: "result", exitCode: 1 })), /stopped before it did anything/u)
+  assert.match(notRun("copilot", "", { timedOut: true }), /did nothing before its time limit/u)
+  assert.equal(notRun("copilot", lines({ type: "assistant.message", data: { content: "hi" } }, { type: "result", exitCode: 0 })), null)
+})
+
+test("each way Claude Code says its sign-in was refused is no run, and other errors are scored", () => {
+  const ended = (result, extra = {}) => notRun("claude", lines({ type: "system", subtype: "init", session_id: "s" }, { type: "result", is_error: true, result, ...extra }))
+  for (const said of [
+    "Not logged in · Please run /login",
+    "API Error: 401 Invalid authentication credentials",
+    "Failed to authenticate. API Error: 401 OAuth access token has expired",
+    "Invalid auth token · Fix external auth token",
+    "Your organization has disabled API key authentication",
+    "Your account does not have access to Claude. Please login again or contact your administrator.",
+    "API Error: Could not load credentials from any providers",
+  ]) assert.match(ended(said) ?? "", /refused its sign-in/u, said)
+  assert.match(ended("New words for it", { api_error_status: 401 }), /refused its sign-in: New words for it/u)
+  assert.equal(ended("API Error: 529 Overloaded", { api_error_status: 529 }), null)
+  assert.equal(notRun("claude", lines({ type: "assistant", message: { content: [{ type: "tool_use", id: "1", name: "Bash", input: {} }] } }, { type: "result", is_error: true, result: "API Error: 401", api_error_status: 401 })), null)
 })

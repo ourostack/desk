@@ -1,6 +1,6 @@
-// Finding an agent's CLI and starting it, so that ending the call ends everything the agent started.
+// Finding an agent's CLI and starting it, so that nothing the agent started outlives its run.
 //
-// macOS and Linux: the CLI is the leader of its own process group. Windows has no groups, so the CLI runs under a small PowerShell launcher that puts itself in a
+// macOS and Linux: the CLI is the leader of its own process group, and a child that leaves the group ends with the run (lib.mjs `reapRunProcesses`). Windows has no groups, so the CLI runs under a small PowerShell launcher that puts itself in a
 // job object first: whatever is started from then on belongs to the job, and Windows ends it all when the launcher ends, however that happens.
 
 import { spawn, spawnSync } from "node:child_process"
@@ -123,7 +123,7 @@ export function startSync({ binary, args, cwd, env }) {
   return spawnSync(launch.command, launch.args, { ...launch.options, detached: false, cwd, encoding: "utf8" })
 }
 
-/** Runs `binary` for at most `timeoutMs`, then ends it and what it started. What an agent left running is ended too. `startError` says why it never started. */
+/** Runs `binary` for at most `timeoutMs`, then ends it and what it started. What an agent left running is ended too, except on macOS and Linux a child that left its process group: that ends with the run (lib.mjs `reapRunProcesses`). `startError` says why it never started. */
 export function runBinary({ binary, args, cwd, env, timeoutMs }) {
   return new Promise((resolve) => {
     const launch = launchCommand({ binary, args, env })
@@ -140,6 +140,8 @@ export function runBinary({ binary, args, cwd, env, timeoutMs }) {
     const timer = setTimeout(() => {
       timedOut = true
       end()
+      // A child that left the group can hold the agent's output open, and the call would wait for it.
+      setTimeout(() => { child.stdout.destroy(); child.stderr.destroy() }, 1000).unref()
     }, timeoutMs)
     child.on("error", (error) => { clearTimeout(timer); resolve({ status: null, signal: null, stdout, stderr: `${stderr}${error.message}`, timedOut, startError: error.message }) })
     child.on("close", (status, signal) => {

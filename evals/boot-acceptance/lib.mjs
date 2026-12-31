@@ -397,7 +397,9 @@ export const CLAUDE_CREDENTIALS = ".credentials.json"
 export const CLAUDE_PROFILE = ".claude" // a run never gets CLAUDE_CONFIG_DIR
 
 // What the run passes on that Claude Code can sign in with (see safety.mjs `PASS_THROUGH`).
-const CLAUDE_SIGN_IN = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]
+const CLAUDE_SIGN_IN = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+// With one of these on, Claude Code signs in with AWS or Google credentials instead, and a run is given none.
+const CLOUD_SIGN_IN = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]
 export const CLAUDE_SIGN_IN_HELP = "Set CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token` gives you one) or ANTHROPIC_API_KEY, and run again."
 
 /** Whether the run should link the operator's Claude sign-in file: Claude host, no `CLAUDE_CODE_OAUTH_TOKEN` in the environment (on Windows, where a link needs a right few people have, nothing else to sign in with either), and the file exists. */
@@ -407,7 +409,10 @@ export function claudeCredentialsLink({ host, env = process.env, realHome = REAL
 
 /** Why Claude Code couldn't sign in inside a run on Windows, or null. Elsewhere the keychain may hold the sign-in, so only Claude Code can tell. */
 export function claudeSignInProblem({ env = process.env, realHome = REAL_HOME, platform = process.platform } = {}) {
-  if (platform !== "win32" || CLAUDE_SIGN_IN.some((name) => env[name]) || claudeCredentialsLink({ host: "claude", env, realHome, platform })) return null
+  if (platform !== "win32") return null
+  const cloud = CLOUD_SIGN_IN.find((name) => /^(?:1|true|yes|on)$/iu.test(env[name] ?? ""))
+  if (cloud !== undefined) return `no agent was started: ${cloud} is on, and a run isn't given your AWS or Google credentials. Unset it. ${CLAUDE_SIGN_IN_HELP}`
+  if (CLAUDE_SIGN_IN.some((name) => env[name]) || claudeCredentialsLink({ host: "claude", env, realHome, platform })) return null
   return `no agent was started: Claude Code has nothing to sign in with. ${CLAUDE_SIGN_IN_HELP}`
 }
 
@@ -521,16 +526,27 @@ export function runFolderSpellings(dir) {
   return [...spellings]
 }
 
-/** The pids of processes (never this one) whose command line names `dir`: the agent's detached helpers, such as Desk's factory `derive --wait-quiet` worker, that outlive the session. Empty on Windows, which has no `ps`. */
-export function processesNaming(dir, { list = () => spawnSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).stdout ?? "", self = process.pid, platform = process.platform } = {}) {
+/**
+ * Every process as a line of its pid, command and environment, where a run's HOME shows. macOS hides the environment of its own programs, such as the shell, so there each process's working folder is listed too.
+ * The text holds other programs' secrets: never print or save it.
+ */
+function runningProcesses() {
+  const read = (command, args) => spawnSync(command, args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).stdout ?? ""
+  if (process.platform !== "darwin") return read("ps", ["axeww", "-o", "pid=,command="])
+  const folders = read("lsof", ["-w", "-a", "-d", "cwd", "-u", String(process.getuid()), "-Fpn"]).replace(/^p(\d+)\nfcwd\nn/gmu, "$1 ")
+  return `${read("ps", ["-axEwwo", "pid=,command="])}\n${folders}`
+}
+
+/** The pids of processes (never this one) whose command, environment or working folder names `dir`: what the agent started that outlives the session, such as Desk's factory `derive --wait-quiet` worker. Empty on Windows, where all of it ended with the agent (see launch.mjs). */
+export function processesNaming(dir, { list = runningProcesses, self = process.pid, platform = process.platform } = {}) {
   if (platform === "win32") return []
   const named = new RegExp(`(?:${runFolderSpellings(dir).map((spelling) => spelling.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|")})(?:[/\\s]|$)`, "u")
-  const found = []
+  const found = new Set()
   for (const line of list().split("\n")) {
     const match = /^\s*(\d+)\s+(.*)$/u.exec(line)
-    if (match && Number(match[1]) !== self && named.test(match[2])) found.push(Number(match[1]))
+    if (match && Number(match[1]) !== self && named.test(match[2])) found.add(Number(match[1]))
   }
-  return found
+  return [...found]
 }
 
 /** Kills every process still naming the run's folder, so none can recreate state under a HOME that is about to be deleted, and waits briefly for them to be gone. */

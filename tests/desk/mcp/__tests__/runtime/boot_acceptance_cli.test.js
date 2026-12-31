@@ -39,11 +39,13 @@ async function setUp(agent) {
     GIT_TERMINAL_PROMPT: "0",
     CLAUDE_CODE_OAUTH_TOKEN: "offline",
   }
-  const run = (extra = {}) => spawnSync(process.execPath, [cli, "--out-dir", "output", "--scenario", "say-hi", "--runs", "1"], {
+  const run = (extra = {}, flags = []) => spawnSync(process.execPath, [cli, "--out-dir", "output", "--scenario", "say-hi", "--runs", "1", ...flags], {
     cwd: temp, env: { ...env, ...extra }, encoding: "utf8", timeout: 120000,
   })
   return { temp, out: path.join(temp, "output"), env, run }
 }
+
+const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
 
 const summaries = (out) => (existsSync(out) ? readdirSync(out, { recursive: true }).filter((name) => path.basename(name) === "summary.json") : [])
 
@@ -98,6 +100,30 @@ test("boot acceptance CLI says what to set when Windows has nothing for the agen
   assert.deepEqual(summaries(out), [])
 })
 
+for (const flags of [[], ["--keep-fixtures"]]) {
+  test(`boot acceptance CLI ends a program its agent left running ${flags.join(" ")}`, async () => {
+    const { out, run } = await setUp("leave")
+    const result = run({}, flags)
+    assert.equal(result.status, 0, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`)
+    const pid = Number(readFileSync(path.join(out, ".shared-runtime-cache", "left-running"), "utf8"))
+    assert.ok(pid > 0)
+    assert.equal(alive(pid), false)
+  })
+}
+
+test("a boot acceptance call ends at its time limit even if a detached child holds the agent's output open", { skip: windows && "the child ends with the agent's job" }, async () => {
+  const held = 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "inherit" }); console.log(c.pid); c.unref()'
+  const started = Date.now()
+  const result = await runBinary({ binary: process.execPath, args: ["-e", held], cwd: root, env: process.env, timeoutMs: 10000 })
+  const pid = Number.parseInt(result.stdout, 10)
+  try {
+    assert.equal(result.timedOut, true)
+    assert.ok(Date.now() - started < 45000, "the call waited for the child")
+  } finally {
+    if (pid > 0 && alive(pid)) process.kill(pid, "SIGKILL")
+  }
+})
+
 test("an agent gets its arguments, folder and environment as they were given, and its exit code comes back", async () => {
   const args = ["", "two words", 'say "hi" & exit', "100%PATH%", "ends in \\", 'a\\"b', "caf\u00e9 ^ | > $x"]
   const show = "console.log(JSON.stringify([process.argv.slice(1), process.cwd(), Object.keys(process.env).filter((name) => /^(?:BOOT_ACCEPTANCE_|PS)/i.test(name)), process.env.MARK])); console.error('to stderr'); process.exit(7)"
@@ -128,7 +154,6 @@ test("a boot acceptance call ends at its time limit, with the agent it is still 
   const idle = JSON.stringify(wait)
   const agent = (then, detached) => `const c = require("node:child_process").spawn(process.execPath, ["-e", ${idle}], { detached: ${detached}, windowsHide: true, stdio: "inherit" }); console.log(c.pid); ${then}`
   const call = (then, detached = false) => runBinary({ binary: process.execPath, args: ["-e", agent(then, detached)], cwd: root, env: process.env, timeoutMs: 20000 })
-  const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
   // On Windows, Node ends an ordinary child when it exits; only a detached one outlives its agent. It ends with the agent's job, so that call needn't wait for the limit.
   const [hung, gone] = await Promise.all([call(wait, windows), call("c.unref()", windows)])
   const [hungChild, goneChild] = [hung, gone].map((result) => {

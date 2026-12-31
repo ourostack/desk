@@ -222,6 +222,7 @@ test("a refused credential is a clear error, and says what a github_pat_ token n
   assert.equal(problem.includes(fine), false)
   assert.match(authFailureProblem({ turn: { stdout: "", stderr: "403 forbidden" }, auth: { source: "x", fineGrained: false } }), /expired, revoked or from an account without Copilot/)
   assert.equal(authFailureProblem({ turn: { stdout: '{"type":"assistant.message","data":{"content":"the 401 page"}}', stderr: "" }, auth }), null)
+  assert.notEqual(authFailureProblem({ turn: { stdout: "", stderr: "Error: No authentication information found." }, auth }), null)
   assert.equal(authFailureProblem({ turn: { stdout: "", stderr: "network unreachable" }, auth }), null)
 })
 
