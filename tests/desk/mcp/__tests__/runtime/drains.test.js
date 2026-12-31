@@ -3846,6 +3846,7 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
   for (const said of [
     "If a newer claim on the issue is under another drain's or agent's name, link your saved work there for its owner, then release yours.",
     "If the only copy of the work is with its worker, save it somewhere else before anything else.",
+    "For unfinished work, record the step left and, on its own line on the claim, `Saved copy: <commit URL>` or `Saved copy: coordinator verified transfer <SHA-256>`. Only if the change is finished, use `Ready for review:` instead. Share a transfer digest only if allowed.",
     "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
     "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
     "If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history.",
