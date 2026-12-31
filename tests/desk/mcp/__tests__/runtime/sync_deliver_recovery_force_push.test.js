@@ -112,6 +112,19 @@ test("#4249: one file put back does not stop the others being undone", async () 
   await settle(shared.desk, ["two\n", null])
 })
 
+test("#4384: a version staged over text somebody put back is theirs too, so it stays and the update arrives", async () => {
+  const shared = await interrupted("read-tree")
+  const { desk } = shared
+  await forcePush(shared)
+  await heldBack(desk)
+  await write(desk, "z.txt", "staged only\n")
+  git(desk, ["add", "z.txt"])
+  await write(desk, "z.txt", "two\n")
+  await write(desk, "other.md", "old\n")
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.deepEqual([git(desk, ["show", ":z.txt"]), read(desk, "z.txt"), read(desk, "other.md")], ["staged only\n", "two\n", "incoming\n"])
+})
+
 for (const at of STOPS) test(`#4249: an incoming change to a file somebody put back holds the update back and names it (${at})`, async () => {
   const shared = await interrupted(at)
   const { desk } = shared
