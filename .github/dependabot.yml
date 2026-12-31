@@ -7,6 +7,7 @@ updates:
     directories:
       - /plugins/desk/mcp
       - /hosted
+      - /hosted/open
       - /ax
       - /tools/unused-code
     schedule:
