@@ -1,9 +1,21 @@
 ---
 name: prior-art
-description: Use when work draws on something that already exists, such as another app, a competitor, a prototype, a Figma or other design file, or a screenshot or example someone shares, before building a method, benchmark, explainer or tool that someone may already have published, and before you create a component, module, helper or file that resembles one the codebase already has.
+description: Use before you answer someone who wants something they don't have yet, or asks how you'd do, keep, make or set something up ("I'd love something that...", "can you make...", "how would you go about it?", "what should we use?", "what order would you build it in?"). That is any app, service, system, feature, tool, method, benchmark or explainer you are about to recommend, design, plan or start, but not a small script or fix. Also use when work draws on something that already exists, such as another app, a competitor, a prototype, a Figma or other design file, or a screenshot or example someone shares, and before you create a component, module, helper or file that resembles one the codebase already has.
 ---
 
 # Prior art: steal, don't copy
+
+## Use it or build it
+
+Before you recommend something or start building it, work these out in order, in this answer and not as a later step. Name real software: look it up, or go from memory where you can't, and mark what you haven't checked: "I'd see if a tool exists" leaves them where they were. Give the pick first and how you got there after it:
+
+1. **What do they want today, and how could that grow?** Name the two or three wants likely to come next. You don't build those yet, but they help you choose, so your answer has a sentence like this one: "Next you may want a second shop, which is why I'd pick this one and not that one."
+2. **Is there open source that already does all of it, or part?** Someone else's work gives us a head start, and open source is work we can change, extend and take apart as the want grows. So when somebody will keep it running, you included, open source is the pick, and being able to change it is the reason to give. For each real candidate, say which parts you'd take, name what you'd still have to build or change, and say which of those next wants it could grow into and which it couldn't. Check that its licence lets you change it, the data comes out in an ordinary format, and somebody still maintains it. One that does half the job is a start, not a no. A closed or hosted product, or a spreadsheet, wins only when nobody would keep anything else running, it's needed sooner than anything else could be ready, they already have it and it does the job, a failure could hurt someone or lose their money (a medicine reminder, an alarm, card payments), or nothing you could change comes close and it isn't worth building. Say which of these it is, and what they give up.
+3. **When you build, take one real thing end to end first,** on the parts you took, or from nothing if nothing fits. The first step takes one real case the whole way, however rough: one order, from the form to the courier's label. Make it true to life but made up, until they say you can use a real person's. When something has to come out in several places, that one case comes out in all of them. Make only what that one case needs; the full data format, the editor and the finished set of parts come later. Then widen it. Finishing one layer at a time is how a build keeps growing and never ships.
+
+If they've already chosen a base, keep it and go to step 3. A small script or fix needs none of this.
+
+## Borrow the reason, not the surface
 
 Before building a method, benchmark, explainer or tool, find existing published work and cite it; adopt what fits, build only the gap and say how yours differs. Then, for any prior art the work draws on (another app, a prototype, a design file, a competitor, a screenshot someone shares), steal, don't copy. Don't reproduce its surface: its layout, wording or feature list. Work out why it works for the people who use it and make that reason yours, so thoroughly that the result is no longer theirs. Every element you keep earns its place in your design or goes. Name what you took and, piece by piece, why it works for your people, in the design note or pull request and in your reply, so a reviewer can judge the borrowing.
 
