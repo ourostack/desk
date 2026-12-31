@@ -951,7 +951,7 @@ export function replay({ git, mergeHead = null, originalObjects = false, loadPar
   if (built.pickFailure) {
     const phase = retried && first.pickPhase !== built.pickPhase ? `${built.pickPhase} (first timeout: ${first.pickPhase})` : built.pickPhase
     const detail = scrubGitFailureDetail({ command: "git cherry-pick", ...replayFailureOf(built.pickFailure), retried })
-    return { code: built.code ?? "replay_failed", error: `${phase}: ${detail}` }
+    return { code: built.pickFailure.error?.code === "ETIMEDOUT" ? "deadline" : (built.code ?? "replay_failed"), error: `${phase}: ${detail}` }
   }
   return built
 }
@@ -2908,7 +2908,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     const cleanup = () => { if (usedWorktree) removeWorktree(git, paths) }
     if (built.error !== undefined) {
       cleanup()
-      return failedState("replay_failed", built.error.trim(), promotedMeta(activeQuarantine, promoted))
+      return failedState(built.code === "deadline" ? "deadline" : "replay_failed", built.error.trim(), promotedMeta(activeQuarantine, promoted))
     }
     for (const copy of built.settled ?? []) oldCopies.set(`${copy.commit}:${copy.path}`, copy)
     const candidateCommits = built.replayed

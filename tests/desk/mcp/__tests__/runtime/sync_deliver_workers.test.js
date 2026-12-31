@@ -340,6 +340,80 @@ test("both saves reach the remote once when a private pick times out with change
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
 })
 
+test("a replay that times out twice is retried by the worker without publishing an uncertain pick (#4489)", async () => {
+  const { origin, desk } = await mkDiverged()
+  await commit(desk, "tasks/more.md", "more\n", "second")
+  const local = git(desk, ["rev-parse", "HEAD"]).trim()
+  const before = await dirtyOtherWork(desk)
+  const remote = bare(origin, ["rev-parse", "main"])
+  const pending = undeliveredCommits({ root: desk })
+  let timeouts = 0
+  let sleeps = 0
+  let pushes = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("push")) pushes++
+    if (args.includes("cherry-pick") && args.at(-1) === local && timeouts < 2) {
+      timeouts++
+      const staged = spawnSync(cmd, [...args.slice(0, -1), "--no-commit", local], opts)
+      assert.equal(staged.status, 0, staged.stderr)
+      return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const clock = { sleep: async () => {
+    if (timeouts !== 2) return
+    sleeps++
+    assert.equal(pushes, 0)
+    assert.equal(bare(origin, ["rev-parse", "main"]), remote)
+    assert.deepEqual(undeliveredCommits({ root: desk }), pending)
+    assert.deepEqual(await snapshot(desk), before)
+  } }
+  const result = await runPushWorker({ root: desk, clock, spawnGit, retryDelaysMs: [0], findNewerScript: () => null, fileProblem: () => assert.fail("timeout is retryable") })
+  assert.deepEqual(result, { result: "ok" })
+  assert.equal(timeouts, 2)
+  assert.ok(sleeps >= 1)
+  assert.equal(pushes, 1)
+  assert.deepEqual(subjectsOnOrigin(origin), ["second", "desk: local change", "elsewhere: remote change", "seed notes", "seed card"])
+  assert.deepEqual(undeliveredCommits({ root: desk }), [])
+  assert.deepEqual(await snapshot(desk), before)
+})
+
+test("repeated abort timeouts leave every save pending until a later retry (#4489)", async () => {
+  const { origin, desk, elsewhere } = await mkDiverged()
+  await commit(desk, "state.json", "local\n", "local state")
+  await commit(elsewhere, "state.json", "remote\n", "remote state")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  const remote = bare(origin, ["rev-parse", "main"])
+  const pending = undeliveredCommits({ root: desk })
+  const before = await dirtyOtherWork(desk)
+  let aborts = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("push")) assert.fail("no push from an uncertain abort")
+    if (args.includes("cherry-pick") && args.includes("--abort")) {
+      aborts++
+      return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, retryDelaysMs: [0], findNewerScript: () => null, fileProblem: () => assert.fail("timeout is retryable") })
+  assert.deepEqual(result, { result: "blocked", reason: "deadline", unpushed: 2 })
+  assert.equal(aborts, 4)
+  assert.equal(bare(origin, ["rev-parse", "main"]), remote)
+  assert.deepEqual(undeliveredCommits({ root: desk }), pending)
+  assert.deepEqual(await snapshot(desk), before)
+  assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+
+  git(elsewhere, ["rm", "-q", "state.json"])
+  git(elsewhere, ["commit", "-qm", "resolve upstream"])
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  assert.deepEqual(await runPushWorker({ root: desk, clock: instantClock, fileProblem: () => assert.fail("not filed") }), { result: "ok" })
+  assert.equal(bare(origin, ["show", "main:state.json"]), "local\n")
+  assert.equal(subjectsOnOrigin(origin).filter(subject => subject === "desk: local change").length, 1)
+  assert.equal(subjectsOnOrigin(origin).filter(subject => subject === "local state").length, 1)
+  assert.deepEqual(undeliveredCommits({ root: desk }), [])
+  assert.deepEqual(await snapshot(desk), before)
+})
+
 for (const phase of ["apply", "continue", "skip", "abort"]) test(`the sync report identifies a timeout during ${phase} without naming the save (#3486)`, async () => {
   const root = await mkTempRoot("desk-replay-phase-")
   const local = "a".repeat(40)
@@ -370,10 +444,11 @@ for (const phase of ["apply", "continue", "skip", "abort"]) test(`the sync repor
     return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" }, stderr: `fatal: bad object ${local}` }
   }
   const reports = []
-  const result = await runPushWorker({ root, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
-  assert.deepEqual(result, { result: "blocked", reason: "replay_failed", unpushed: 1 })
+  const result = await runPushWorker({ root, clock: instantClock, spawnGit, retryDelaysMs: [], fileProblem: ({ reason }) => reports.push(reason) })
+  assert.deepEqual(result, { result: "blocked", reason: "deadline", unpushed: 1 })
   assert.equal(timeouts, 2)
-  assert.deepEqual(reports, [`replay_failed: ${phase}: git cherry-pick failed (ETIMEDOUT, signal SIGTERM, retried once): fatal: bad object <oid>`])
+  assert.deepEqual(reports, [])
+  assert.equal(readSyncStatus({ root }).error, `${phase}: git cherry-pick failed (ETIMEDOUT, signal SIGTERM, retried once): fatal: bad object <oid>`)
 })
 
 test("a second timeout anywhere in the same replay leaves the entire batch pending (#3454)", async () => {
@@ -393,11 +468,11 @@ test("a second timeout anywhere in the same replay leaves the entire batch pendi
     const step = steps.shift()
     return { ...result, error: { code: "ETIMEDOUT" }, ...(step === "--continue" ? { status: null, signal: "SIGTERM" } : {}) }
   }
-  const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
-  assert.deepEqual(result, { result: "blocked", reason: "replay_failed", unpushed: 3 })
+  const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, retryDelaysMs: [], fileProblem: ({ reason }) => reports.push(reason) })
+  assert.deepEqual(result, { result: "blocked", reason: "deadline", unpushed: 3 })
   assert.deepEqual(steps, [])
-  assert.equal(reports.length, 1)
-  assert.match(reports[0], /replay_failed: skip \(first timeout: continue\): git cherry-pick exited 0 .*ETIMEDOUT.*retried once/u)
+  assert.deepEqual(reports, [])
+  assert.match(readSyncStatus({ root: desk }).error, /skip \(first timeout: continue\): git cherry-pick exited 0 .*ETIMEDOUT.*retried once/u)
   assert.equal(bare(origin, ["rev-parse", "main"]), before)
   assert.deepEqual(undeliveredCommits({ root: desk }), pending)
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
@@ -501,7 +576,7 @@ test("a timeout aborting a conflict on the retry cannot publish earlier saves (#
   const result = deliver({ root: desk, spawnGit })
   assert.deepEqual(steps, [])
   assert.equal(bare(origin, ["rev-parse", "main"]), before)
-  assert.equal(result.reason, "replay_failed")
+  assert.equal(result.reason, "deadline")
   assert.match(result.error, /^abort \(first timeout: apply\): git cherry-pick failed .*ETIMEDOUT.*retried once/u)
   assert.deepEqual(undeliveredCommits({ root: desk }), pending)
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)

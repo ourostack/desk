@@ -1,0 +1,1 @@
+When a cherry-pick times out during sync replay, Desk leaves the unfinished replay unpublished and retries it like other Git timeouts. Pending saves and other sessions' local work stay in place if the retries also run out of time.
