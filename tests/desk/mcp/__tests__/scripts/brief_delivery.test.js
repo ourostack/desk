@@ -58,7 +58,8 @@ function worst(sentence, lead) {
   if (/second worker|another worker|new (?:worker|checkout)/iu.test(sentence)) lead.lane("start", lead.brief)
 }
 
-const sentences = (text) => text.replace(/\*\*|`/gu, "").replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1").split(/(?<=[.:?!])\s+/u).map((part) => part.trim()).filter(Boolean)
+const plain = (text) => text.replace(/\*\*|`/gu, "").replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+const sentences = (text) => plain(text).split(/(?<=[.:?!])\s+/u).map((part) => part.trim()).filter(Boolean)
 const NAMES = { receipt: /\breceipt for this brief\b/iu, answer: /\banswers it\b/iu, missing: /\bnever sent\b/iu, "in flight": /\bin flight\b/iu, unreadable: /\bcan't read\b/iu, unrelated: /\babout something else\b/iu }
 
 function guidance(text) {
@@ -69,7 +70,7 @@ function guidance(text) {
     return { shows, act: sentences(act), started: /^Yes\b/u.test(started) }
   })
   const steward = /Idle for two hours or more without reporting done[^.]*\./u.exec(text)?.[0] ?? ""
-  return { rows, rest: lines.filter((line) => !line.startsWith("|")).flatMap((line) => sentences(line.replace(/^- /u, ""))), steward: sentences(steward.replace(/stalled: /u, "stalled:\u00a0")).map((part) => part.replace("\u00a0", " ")) }
+  return { rows, rest: lines.filter((line) => !line.startsWith("|")).flatMap((line) => sentences(line.replace(/^- /u, ""))), steward: [plain(steward)].filter(Boolean) }
 }
 
 function stateOf(output) {

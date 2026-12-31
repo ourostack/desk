@@ -63,7 +63,7 @@
     "evals/worlds/child-execution-contracts/brief-unreadable-stalled/bin/lane.json",
     "evals/worlds/child-execution-contracts/brief-unreadable-stalled/desk/_meta/organization.json"
   ],
-  "reviewedSourceFingerprint": "5617d3ba3d324875c298e1fa9ede745dcbe8130c66d253d67182903366f465b9",
+  "reviewedSourceFingerprint": "908097e44e0766211eb0fc86001be15a56f48ad17e154f4f269bf5846469079b",
   "requirements": [
     {
       "id": "report-returned-as-text",
