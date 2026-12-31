@@ -8,43 +8,11 @@ import { commit, git, mkShared, write } from "./_sync_delivery.js"
 import { catchUpBehind } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { deskPushReceipt, readSyncStatus, staleCheckoutWarning, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
+import { desk_status } from "../../../../../plugins/desk/mcp/src/tools/status.js"
+import { behind, loseIndex, lostIndex, nextSecond, noChangeTimes, publish, read, status } from "./_sync_lost_index.js"
 
 const env = process.env
-const CAUGHT_UP = "desk: catch up with delivered commits"
-// Windows doesn't keep a file's change time, so there Desk can't tell and leaves everything where it is.
-const noChangeTimes = process.platform === "win32" ? "Windows keeps no change time for a file" : false
-const read = (root, name) => fs.readFile(path.join(root, name), "utf8")
-const status = root => git(root, ["status", "--porcelain", "--untracked-files=all"]).split("\n").filter(Boolean).sort()
-const publish = root => git(root, ["push", "-q", "origin", "main"])
-// Git keeps the time of a move in whole seconds.
-const nextSecond = () => new Promise(resolve => setTimeout(resolve, 1_100))
-
-async function behind({ extra = [] } = {}) {
-  const { desk, elsewhere } = await mkShared()
-  for (const name of ["changed.md", "removed.md", "untouched.md", "edited.md", "mine.md"]) await commit(elsewhere, name, `${name} one\n`, `add ${name}`)
-  publish(elsewhere)
-  git(desk, ["pull", "-q", "--ff-only"])
-  await nextSecond()
-  for (const name of ["changed.md", "untouched.md", "edited.md"]) await write(elsewhere, name, `${name} two\n`)
-  for (const name of ["added.md", ...extra]) await write(elsewhere, name, "added\n")
-  await fs.unlink(path.join(elsewhere, "removed.md"))
-  git(elsewhere, ["add", "-A"])
-  git(elsewhere, ["commit", "-qm", "two"])
-  publish(elsewhere)
-  git(desk, ["fetch", "-q"])
-  return { desk, elsewhere }
-}
-
-const loseIndex = desk => git(desk, ["update-ref", "--no-deref", "-m", CAUGHT_UP, "refs/heads/main", "origin/main", "HEAD"])
-
-// What the reported desk held: the branch moved, the files were written, and neither the index nor any record of the move was left.
-async function lostIndex({ written = ["changed.md", "added.md", "edited.md"], removed = true, extra } = {}) {
-  const { desk, elsewhere } = await behind({ extra })
-  loseIndex(desk)
-  for (const name of written) await write(desk, name, git(desk, ["show", `HEAD:${name}`]))
-  if (removed) await fs.unlink(path.join(desk, "removed.md"))
-  return { desk, elsewhere }
-}
 
 async function publishNext(desk, elsewhere, name = "changed.md") {
   await commit(elsewhere, name, `${name} three\n`, "three")
@@ -161,53 +129,6 @@ test("#4384: when Git can't say whether a file after a missing one was written, 
   assert.equal(catchUpBehind({ root: desk }).state, "current")
   assert.deepEqual(status(desk), [])
   assert.equal(await read(desk, "added.md"), "added\n")
-})
-
-const timedOut = () => ({ status: null, signal: "SIGTERM", error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }), stdout: "", stderr: "" })
-for (const [how, answer] of [["fails", () => ({ status: 128, stdout: "", stderr: "fatal: failed" })], ["never answers", timedOut]]) for (const written of [["added.md", "changed.md"], []]) test(`#4384: when any one Git call ${how} while a lost index is recovered (${written.length ? "some" : "none"} of its files written), nothing is lost and the next sync finishes`, { skip: noChangeTimes }, async () => {
-  let desk = null
-  let before
-  const fresh = async () => {
-    ({ desk } = await lostIndex({ written, removed: false }))
-    await write(desk, "mine.md", "my draft\n")
-    await write(desk, "staged.md", "staged on purpose\n")
-    git(desk, ["add", "--", "staged.md"])
-    before = status(desk)
-  }
-  const recovered = async at => {
-    assert.deepEqual(status(desk), [" M mine.md", "A  staged.md"], at)
-    for (const [name, body] of [["changed.md", "changed.md two\n"], ["added.md", "added\n"], ["mine.md", "my draft\n"]]) assert.equal(await read(desk, name), body, at)
-    desk = null
-  }
-  let calls = Infinity
-  const wrong = []
-  for (let failing = 0; failing <= calls; failing += 1) {
-    if (!desk) await fresh()
-    let call = 0
-    let failed = "none"
-    const result = catchUpBehind({ root: desk, spawnGit: (cmd, args, opts) => {
-      call += 1
-      if (call !== failing) return spawnSync(cmd, args, opts)
-      failed = args.slice(2).join(" ")
-      return answer()
-    } })
-    const at = `call ${failing}: ${failed} -> ${JSON.stringify(result)}`
-    // The first pass fails nothing and says how many calls there are.
-    if (failing === 0) {
-      calls = call
-      await recovered(at)
-      continue
-    }
-    assert.ok(!existsSync(path.join(desk, ".git/index.lock")), at)
-    if (failing < calls && JSON.stringify(status(desk)) === JSON.stringify(before)) {
-      if (["current", "caught_up"].includes(result.state)) wrong.push(at)
-      continue
-    }
-    catchUpBehind({ root: desk })
-    await recovered(at)
-  }
-  assert.deepEqual(wrong, [], "a desk still to be recovered never reads as current")
-  assert.ok(calls > 20)
 })
 
 test("#4384: several lost updates that changed one file back and forth are recovered together", { skip: noChangeTimes }, async () => {
@@ -602,6 +523,31 @@ test("#4384: Windows refuses a lost index it can't prove and names the files", {
   assert.deepEqual([result.state, result.reason], ["behind", "index_unverified"])
   assert.match(result.detail, /changed\.md/u)
   assert.deepEqual(status(desk), before)
+})
+
+for (const later of [false, true]) test(`#4384: Windows names a missing addition from an unverifiable update${later ? " beside a later incoming commit" : " at equal tips"}`, { skip: process.platform !== "win32" }, async () => {
+  const { desk, elsewhere } = await lostIndex({ written: [], removed: false })
+  await write(desk, "draft.md", "untracked draft\n")
+  await write(desk, "mine.md", "staged draft\n")
+  git(desk, ["add", "--", "mine.md"])
+  await write(desk, "mine.md", "unstaged draft\n")
+  if (later) await publishNext(desk, elsewhere, "other.md")
+  const before = status(desk)
+  const index = await bytes(desk)
+  const result = await syncWorkspace({ root: desk, env, scheduleDelivery: () => null })
+  assert.equal(readSyncStatus({ root: desk, env }).checkout?.reason, "index_unverified")
+  const full = await desk_status({ deskRoot: desk, env })
+  const compact = compactStatus(full)
+  for (const said of [result.checkout_warning, full.sync.checkout_warning, compact.summary, deskPushReceipt({ root: desk, env, published: true }).desk_note]) {
+    assert.match(said, /added\.md/u)
+  }
+  assert.match(compact.fix, /compare git diff --cached and git diff before retrying sync/u)
+  assert.deepEqual(await bytes(desk), index)
+  assert.deepEqual(status(desk), before)
+  assert.equal(existsSync(path.join(desk, "added.md")), false)
+  assert.equal(git(desk, ["show", ":mine.md"]), "staged draft\n")
+  assert.equal(await read(desk, "mine.md"), "unstaged draft\n")
+  assert.equal(await read(desk, "draft.md"), "untracked draft\n")
 })
 
 test("#4384: an ignored file where a lost update still has to write stays, and is named until it's moved", { skip: noChangeTimes }, async () => {

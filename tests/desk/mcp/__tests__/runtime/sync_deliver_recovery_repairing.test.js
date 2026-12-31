@@ -306,7 +306,8 @@ test("#3731: a checkout follows main while the index of such a move can't be fin
   dieAt(desk, ["read-tree", "-u"], "after", "commit-tree")
   assert.match(readFileSync(marker, "utf8"), /Landed: /u)
   assert.equal(readFileSync(marker, "utf8").includes(git(desk, ["rev-parse", "origin/main"]).trim()), true)
-  assert.equal(catchUpBehind({ root: desk, spawnGit }).state, "caught_up")
+  const unfinished = catchUpBehind({ root: desk, spawnGit })
+  assert.deepEqual([unfinished.state, unfinished.reason], ["behind", "index_unverified"])
   assert.equal(readFileSync(path.join(desk, "other.md"), "utf8"), "other\n")
 
   // A file that move didn't bring in was staged by somebody.
@@ -385,7 +386,8 @@ test("#3731: a move on another branch leaves the note of such a repair whole", a
 for (const reset of ["--mixed", "--hard"]) test(`#3731: after such a move, git reset ${reset} to a force-pushed main keeps the old text on disk`, async () => {
   const { desk, elsewhere, marker } = await lateMove()
   const spawnGit = (cmd, args, opts) => args.includes("commit-tree") ? { status: 128, stdout: "", stderr: "no identity" } : spawnSync(cmd, args, opts)
-  assert.equal(catchUpBehind({ root: desk, spawnGit }).state, "current")
+  const unfinished = catchUpBehind({ root: desk, spawnGit })
+  assert.deepEqual([unfinished.state, unfinished.reason], ["behind", "index_unverified"])
   git(elsewhere, ["reset", "-q", "--hard", "HEAD~1"])
   await commit(elsewhere, "other.md", "other\n", "instead")
   git(elsewhere, ["push", "-qf"])
@@ -435,7 +437,7 @@ for (const moment of ["before Desk looks", "before Desk takes the lock"]) test(`
 
 for (const [what, call, answer, words, summary] of [
   ["Git refuses to back up its index", "commit-tree", { status: 128, stdout: "", stderr: "refused" }, /Desk has not updated it since/u, /stopped before its index was installed|could not/u],
-  ["Git is too slow to compare it", "diff-index", { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }, /has not been able to check its files since/u, /^Desk could not check this checkout\./u],
+  ["Git is too slow to compare it", "diff-index", { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }, /has not been able to check its files since/u, /^Git was too slow for Desk to check this checkout\./u],
 ]) test(`#4384: a level desk whose last update isn't finished because ${what} is not called current by status or a save, until a retry finishes it`, async () => {
   const { desk } = await lateMove()
   const checkout = catchUpBehind({ root: desk, spawnGit: (cmd, args, opts) => args.includes(call) ? answer : spawnSync(cmd, args, opts) })
@@ -504,15 +506,10 @@ for (const next of ["puts the file back", "changes it again"]) test(`#4384: word
   await publish(latest)
   const result = catchUpBehind({ root: desk })
   assert.equal(text("note.md"), mine)
-  if (next === "changes it again") {
-    assert.deepEqual(result, { state: "behind", reason: "local_changes", paths: ["note.md"] })
-    await write(desk, "note.md", genuine)
-    assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
-    assert.equal(text("note.md"), latest)
-    assert.equal(git(desk, ["status", "--porcelain"]), "")
-  } else {
-    assert.equal(result.state, "caught_up")
-    assert.equal(git(desk, ["status", "--porcelain"]), " M note.md\n")
-  }
+  assert.deepEqual(result, { state: "behind", reason: "local_changes", paths: ["note.md"] })
+  await write(desk, "note.md", genuine)
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.equal(text("note.md"), latest)
+  assert.equal(git(desk, ["status", "--porcelain"]), "")
   assert.equal(text("crlf.md"), latest.replace("\n", "\r\n"))
 })

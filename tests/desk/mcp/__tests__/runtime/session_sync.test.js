@@ -373,12 +373,15 @@ test("#4384: runSessionSyncCli names what keeps the checkout behind, at once and
     await runSessionSyncCli({ argv: ["--root", desk], env: process.env, io, syncFn: options => syncWorkspace({ ...options, scheduleDelivery: () => null }) })
     return io.out.join("")
   }
-  const said = since => `Desk ${path.basename(desk)} is 1 commit behind the last fetched origin/main. Local changes have blocked updates since ${since}: note.md.`
+  const deskLag = `Desk ${path.basename(desk)} is 1 commit behind the last fetched origin/main.`
+  const said = since => `Local changes have blocked updates since ${since}: note.md.`
   const first = await run()
+  assert.ok(first.includes(deskLag), first)
   assert.ok(first.includes(said(readSyncStatus({ root: desk, env: process.env }).checkout.since)), first)
   const since = new Date(Date.now() - 3_601_000).toISOString()
   updateSyncStatus(desk, process.env, current => ({ checkout: { ...current.checkout, since } }))
   const later = await run()
+  assert.ok(later.includes(deskLag), later)
   assert.ok(later.includes(said(since)), later)
   await fs.writeFile(path.join(desk, "note.md"), "one\n")
   assert.equal(await run(), "")

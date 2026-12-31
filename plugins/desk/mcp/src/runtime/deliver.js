@@ -4234,7 +4234,7 @@ function leftByLostIndex(git, top, head, branch, indexAt, putBack) {
       found.set(file, { file, steps, ...staged.get(file) })
     if (proven.length || old.length !== brought.length) continue
     // Staged after the move, or deleted since, so it is somebody's own.
-    const theirs = ({ file, from }) => from.mode === "0" ? missing(file) && !unchangedSince(top, file, at) : !windows
+    const theirs = ({ file, from }) => !windows && (from.mode !== "0" || (missing(file) && !unchangedSince(top, file, at)))
     if (!held.some(theirs)) for (const { file } of held) unsure.add(file)
   }
   return { left: [...found.values()], unsure: [...unsure].filter(file => !found.has(file)), staged }
@@ -4438,9 +4438,10 @@ function finishLostIndex({ git, index, branch, head, target }) {
 
 // Every change of an update is staged at the older version, and nothing shows whether the update's index was lost or somebody did that.
 // Neither is undone. Desk says so while the checkout would otherwise read as current, or while the next update would settle it unseen.
-function unsureIndex(git, top, { unsure }, head, target) {
+function unsureIndex(git, top, { unsure, staged }, head, target) {
   if (!unsure.length) return null
-  if (head !== target) {
+  const missing = unsure.some(file => staged.get(file).old.mode === "0" && !onDisk(path.join(top, file)))
+  if (head !== target && !missing) {
     const returns = git(["-C", top, "--literal-pathspecs", "diff-index", "--cached", "--name-only", "--no-renames", "--no-relative", "-z", target, "--", ...unsure])
     const differs = returns.status === 0 && !returns.error && !returns.signal ? new Set(returns.stdout.split("\0")) : new Set()
     if (unsure.every(file => differs.has(file))) return null

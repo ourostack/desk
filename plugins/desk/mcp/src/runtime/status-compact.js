@@ -239,7 +239,7 @@ export function compactStatus(payload) {
   const statusError = state === "ready" && typeof payload.status_error === "string" ? errorLine(payload.status_error) : null
   const noDetail = state === "ready" && !detailPending && statusError === null && !payload.root?.path
   const readySummary = detailPending ? (payload.root?.path ? DETAIL_PENDING_ROOTED_SUMMARY : DETAIL_PENDING_SUMMARY) : statusError !== null ? statusErrorSummary(statusError) : noDetail ? NO_DETAIL_SUMMARY : "Desk is ready."
-  const syncSummary = index ? `${index.detail}.` : stale ? (payload.sync.checkout?.level_at ? "Desk could not check this checkout." : "This checkout is out of date.") : "Desk works, but the last sync failed."
+  const syncSummary = index ? `${index.detail}.` : stale ? (payload.sync.checkout?.level_at ? "Git was too slow for Desk to check this checkout." : "This checkout is out of date.") : "Desk works, but the last sync failed."
   const git = `git -C ${shellQuote(payload.root?.path ?? "<desk>")}`
   const slowGit = payload.sync?.checkout?.reason === "git_timed_out"
   const syncFix = index?.fix ?? (stale && slowGit ? "Call desk_doctor, which says whether this desk's Git upkeep has stopped and how to restart it. A background worker keeps trying meanwhile." : stale || payload.sync?.last_pull?.cause === "local_changes" ? `Review local edits with ${git} status --ignored. Preserve them before retrying sync.` : `Retry the sync: ${git} fetch --no-tags origin. Work continues on local state until it succeeds.`)

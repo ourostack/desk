@@ -111,7 +111,7 @@ async function syncStatus({ deskRoot, env, signal, worktree }) {
     ...(recorded?.publication ? { publication: recorded.publication } : {}),
     ...sloBreaches,
     ...settled,
-    ...(counts?.behind === 0 && recorded?.checkout?.reason !== "index_unverified" ? {} : stale),
+    ...stale,
     ...lastPull,
     ...oldest,
   }
