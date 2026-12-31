@@ -4,7 +4,8 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { appendFileSync, existsSync, linkSync, mkdirSync, promises, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import fs, { appendFileSync, existsSync, linkSync, mkdirSync, promises, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { syncBuiltinESMExports } from "node:module"
 import { spawnSync } from "node:child_process"
 import { moveTask, moveTaskWith, renameTrack } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -42,11 +43,11 @@ async function desk({ inside = "" } = {}) {
 }
 
 // Commits a line to `rel` as another session does, leaving this checkout's own index and files alone.
-function commitLine(root, rel) {
+function commitLine(root, rel, before = readFileSync(path.join(root, rel), "utf8")) {
   const env = { ...process.env, GIT_INDEX_FILE: path.join(git(root, ["rev-parse", "--absolute-git-dir"]), "outside-index") }
-  const blob = git(root, ["hash-object", "-w", "--stdin"], { input: `${readFileSync(path.join(root, rel), "utf8")}\nTHEIRS\n` })
+  const blob = git(root, ["hash-object", "-w", "--stdin"], { input: `${before}\nTHEIRS\n` })
   git(root, ["read-tree", "HEAD"], { env })
-  git(root, ["update-index", "--cacheinfo", `100644,${blob},${git(root, ["rev-parse", "--show-prefix"])}${rel}`], { env })
+  git(root, ["update-index", "--add", "--cacheinfo", `100644,${blob},${git(root, ["rev-parse", "--show-prefix"])}${rel}`], { env })
   git(root, ["update-ref", "HEAD", git(root, ["commit-tree", git(root, ["write-tree"], { env }), "-p", "HEAD", "-m", "Theirs"])])
 }
 
@@ -209,7 +210,7 @@ for (const [name, where, original] of [["a track rename", "renamed/keeper/task.m
   })
 }
 
-test("a track rename with allow_dirty takes along a draft that lands in a card just before Desk writes it", async (t) => {
+test("a track rename with allow_dirty refuses a later edit just before Desk writes the card", async (t) => {
   const { root } = await desk()
   const read = promises.readFile
   const keeper = path.join(root, "renamed/keeper/task.md")
@@ -222,11 +223,10 @@ test("a track rename with allow_dirty takes along a draft that lands in a card j
     }
     return text
   })
-  const result = await OPERATIONS["a track rename"].run(root, spawnSync, { allow_dirty: true })
+  await assert.rejects(OPERATIONS["a track rename"].run(root, spawnSync, { allow_dirty: true }), REFUSED)
   assert.ok(raced)
-  assert.equal(result.commit, undefined)
-  assert.match(readFileSync(keeper, "utf8"), /^track: renamed$[\s\S]*DRAFT/mu)
-  assert.match(committed(root, "renamed/keeper/task.md"), /DRAFT/u)
+  assert.match(readFileSync(path.join(root, "from/keeper/task.md"), "utf8"), /DRAFT/u)
+  assert.doesNotMatch(committed(root, "from/keeper/task.md"), /DRAFT/u)
 })
 
 test("a citation somebody changes just before Desk repoints it is left alone and named", async () => {
@@ -730,4 +730,132 @@ test("two folders whose names differ only in case stay two after a rename, on a 
   assert.equal(result.commit, undefined)
   assert.match(committed(root, "renamed/keeper/task.md"), /title: Keeper/u)
   assert.match(committed(root, "renamed/Keeper/task.md"), /title: Other/u)
+})
+
+for (const [name, { from, to, run }] of Object.entries(OPERATIONS)) {
+  test(`${name} with allow_dirty commits earlier work but leaves a later log draft unstaged`, async () => {
+    const { root } = await desk()
+    appendFileSync(path.join(root, from, "notes/deep/a.md"), "EARLIER\n")
+    const race = racing(checked, () => appendFileSync(path.join(root, from, "log.md"), DRAFT))
+    assert.equal((await run(root, race, { allow_dirty: true })).commit, undefined)
+    assert.match(committed(root, `${to}/notes/deep/a.md`), /EARLIER/u)
+    assert.equal(committed(root, `${to}/log.md`), LOG.trim())
+    assert.equal(git(root, ["show", `:${to}/log.md`]), LOG.trim())
+    assert.equal(readFileSync(path.join(root, to, "log.md"), "utf8"), LOG + DRAFT)
+  })
+
+  for (const first of [false, true]) test(`${name} retry keeps a private commit to ${first ? "a first" : "an existing"} log`, async () => {
+    const { root } = await desk()
+    const log = `${from}/log.md`
+    if (first) {
+      git(root, ["rm", "-q", log])
+      git(root, ["commit", "-qm", "No log yet"])
+    }
+    await assert.rejects(run(root, racing(checked, () => commitLine(root, log, first ? "" : LOG))), REFUSED)
+    const winner = git(root, ["rev-parse", "HEAD"])
+    for (const allow_dirty of [false, true]) {
+      await assert.rejects(run(root, spawnSync, { allow_dirty }), (error) => error.code === REFUSED.code && /log\.md/u.test(error.message) && !error.message.includes("allow_dirty"))
+      assert.equal(git(root, ["rev-parse", "HEAD"]), winner)
+      assert.match(committed(root, log), /THEIRS/u)
+    }
+    git(root, ["restore", "--source=HEAD", "--staged", "--worktree", "--", log])
+    assert.equal((await run(root, spawnSync)).commit, undefined)
+    assert.match(committed(root, `${to}/log.md`), /THEIRS/u)
+  })
+
+  test(`${name} notices a recreated source during rollback and never nests the moved folder`, async () => {
+    const { root } = await desk()
+    const [source, dest] = name === "a track rename" ? ["from", "renamed"] : [from, to]
+    const race = racing(checked, () => appendFileSync(path.join(root, from, "task.md"), DRAFT))
+    const spawnGit = (command, args, options) => {
+      if (subcommand(args) === "mv" && args.at(-1) === source) {
+        mkdirSync(path.join(root, source))
+        writeFileSync(path.join(root, source, "other.md"), "OTHER\n")
+      }
+      return race(command, args, options)
+    }
+    await assert.rejects(run(root, spawnGit), (error) => error.code === REFUSED.code && error.message.includes(dest) && /could not move everything back/u.test(error.message))
+    assert.equal(readFileSync(path.join(root, source, "other.md"), "utf8"), "OTHER\n")
+    assert.equal(existsSync(path.join(root, source, path.basename(dest))), false)
+    assert.match(readFileSync(path.join(root, to, "task.md"), "utf8"), /DRAFT/u)
+    assert.ok(git(root, ["ls-files", `${to}/task.md`]))
+    assert.equal(committed(root, `${from}/task.md`), card("Job").trim())
+  })
+}
+
+for (const file of ["to/moved/task.md", "to/track.md", "_shared/record.json"]) test(`a staged-only edit to ${file} survives Desk's staging`, async () => {
+  const { root } = await desk()
+  const blob = git(root, ["hash-object", "-w", "--stdin"], { input: DRAFT })
+  const race = racing(written, () => git(root, ["update-index", "--cacheinfo", `100644,${blob},${file}`]), { after: true })
+  assert.equal((await OPERATIONS["a task move"].run(root, race)).commit, undefined)
+  assert.equal(git(root, ["show", `:${file}`]), DRAFT.trim())
+  assert.equal(committed(root, file), readFileSync(path.join(root, file), "utf8").trim())
+  assert.doesNotMatch(committed(root, file), /DRAFT/u)
+})
+
+test("a track rename checks unstaged card edits under Git's spelling", async (t) => {
+  const root = await capitalised("from/job")
+  if (!respell(t, root, "from/Job", "from/job")) return
+  const race = racing(checked, () => appendFileSync(path.join(root, "from/job/task.md"), DRAFT))
+  await assert.rejects(OPERATIONS["a track rename"].run(root, race), REFUSED)
+  assert.match(readFileSync(path.join(root, "from/Job/task.md"), "utf8"), /DRAFT/u)
+  assert.doesNotMatch(committed(root, "from/Job/task.md"), /DRAFT/u)
+})
+
+test("unarchiving beside ignored files covers the first log added after planning", async () => {
+  const { root } = await desk()
+  const restore = MORE["an unarchive into a folder with local files"]
+  restore.prepare(root)
+  const log = `${restore.from}/log.md`
+  git(root, ["rm", "-q", log])
+  git(root, ["commit", "-qm", "No log yet"])
+  const race = racing(checked, () => commitLine(root, log, ""))
+  await assert.rejects(restore.run(root, race), { code: REFUSED.code })
+  assert.match(committed(root, log), /THEIRS/u)
+  assert.ok(existsSync(path.join(root, restore.from, "task.md")))
+  assert.equal(readFileSync(path.join(root, restore.to, "local.txt"), "utf8"), "mine\n")
+})
+
+test("a failed initial repository probe cannot authorize an unchecked rename", async () => {
+  const { root } = await desk()
+  let failed = false
+  const race = racing(checked, () => commitLine(root, "from/job/log.md"))
+  const spawnGit = (cmd, args, opts) => {
+    if (!failed && args.includes("--is-inside-work-tree")) {
+      failed = true
+      return BOOM
+    }
+    return race(cmd, args, opts)
+  }
+  await assert.rejects(OPERATIONS["a track rename"].run(root, spawnGit), REFUSED)
+  assert.ok(failed)
+  assert.ok(existsSync(path.join(root, "from/job/log.md")))
+  if (race.raced) assert.match(committed(root, "from/job/log.md"), /THEIRS/u)
+})
+
+for (const rollback of [false, true]) test(`an edit at the last file replacement survives ${rollback ? "rollback" : "a move"}`, async (t) => {
+  const { root } = await desk()
+  const target = path.join(root, "to/moved/task.md")
+  let hit = false
+  const intervene = (file) => {
+    if (!hit && file === target && readFileSync(file, "utf8").includes("track: to") === rollback) {
+      hit = true
+      appendFileSync(file, DRAFT)
+    }
+  }
+  for (const method of ["writeFileSync", "renameSync"]) {
+    const original = fs[method]
+    t.mock.method(fs, method, (file, ...args) => {
+      intervene(file)
+      return original(file, ...args)
+    })
+  }
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const race = rollback ? racing(checked, () => commitLine(root, "from/job/log.md")) : spawnSync
+  const call = OPERATIONS["a task move"].run(root, race)
+  if (rollback) assert.equal((await call).status, "commit_unknown")
+  else await assert.rejects(call, REFUSED)
+  assert.ok(hit)
+  assert.match(readFileSync(rollback ? target : path.join(root, "from/job/task.md"), "utf8"), /DRAFT/u)
 })
