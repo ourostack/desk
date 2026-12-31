@@ -26,7 +26,8 @@ async function pages(url, sent, response) {
   if (url.pathname.endsWith("/email")) {
     microsoft.addresses.push(sent.get("email"));
     // The newest letter first, among one from somebody else and the last try's.
-    if (microsoft.mails) letters.unshift({ receivedAt: new Date().toISOString(), sender: "x", subject: "Hello", text: "Your code is 99999999" }, { receivedAt: new Date().toISOString(), sender: "m", subject: "Your Ouro account verification code", text: microsoft.letter(microsoft.addresses.length) });
+    if (microsoft.lost > 0) microsoft.lost -= 1;
+    else if (microsoft.mails) letters.unshift({ receivedAt: new Date().toISOString(), sender: "x", subject: "Hello", text: "Your code is 99999999" }, { receivedAt: new Date().toISOString(), sender: "m", subject: "Your Ouro account verification code", text: microsoft.letter(microsoft.addresses.length) });
     writeFileSync(join(home, "letters.json"), JSON.stringify(letters));
     return html(response, `<form method="post" action="/pages/code">Enter code <input name="code"><button>Next</button></form>`);
   }
@@ -175,12 +176,22 @@ test("an account made without asking Desk is DOWN, and no later look makes anoth
   assert.match((await look()).said, /^OK someone new/);
 });
 
+test("an account made in a look that couldn't read the settings afterwards stays UNREAD until someone says so", async () => {
+  writeFileSync(join(home, "az"), `#!/bin/sh\n[ ! -e "${home}/made" ] && echo token\n`, { mode: 0o755 });
+  microsoft.then = (...one) => {
+    writeFileSync(join(home, "made"), "");
+    makesAccount(...one);
+  };
+  for (let looks = 0; looks < 2; looks += 1) assert.match((await look()).said, /^UNREAD account-made: .*sign-up-check@mail\.example/);
+  assert.equal(microsoft.codes.length, 1);
+});
+
 test("just after the setup changed, no code is entered", async () => {
   rmSync(join(home, "state/state.json"));
   microsoft.then = makesAccount;
-  for (let looks = 0; looks < 2; looks += 1) assert.match((await look()).said, /^OK it only got as far as .*changed within the hour/);
+  for (let looks = 0; looks < 2; looks += 1) assert.match((await look()).said, /^OK it only got as far as .*changed minutes ago/);
   assert.deepEqual(microsoft.codes, []);
-  writeFileSync(join(home, "state/state.json"), JSON.stringify({ question: { which: "extension listener", since: Date.now() - 61 * 60_000 } }));
+  writeFileSync(join(home, "state/state.json"), JSON.stringify({ question: { which: "extension listener", since: Date.now() - 16 * 60_000 } }));
   microsoft.then = asksDesk;
   assert.match((await look()).said, /^OK someone new/);
 });
@@ -196,9 +207,6 @@ test("when the settings can't be read, trouble before the code is still DOWN, an
 test("no code is DOWN when the mailbox can be read, and UNREAD when it can't", async () => {
   microsoft.mails = false;
   assert.match((await look()).said, /^DOWN no-code/);
-  const began = Date.now();
-  assert.match((await look({ MAIL_WAIT: "20000" })).said, /^DOWN no-code/);
-  assert.ok(Date.now() - began < 20_000, "the look that confirms it waits half as long");
   rmSync(join(home, "state/state.json"));
   rmSync(join(home, "letters.json"));
   const { said, code } = await look();
@@ -213,12 +221,72 @@ test("a mailbox that fails now and then hides nothing, and its trouble shows nei
   use(`"${home}/mail"`);
   assert.match((await look()).said, /^OK someone new/);
   microsoft.mails = false;
-  assert.match((await look()).said, /^DOWN no-code|^UNREAD mail-not-read/);
+  assert.match((await look()).said, /^DOWN no-code/);
   for (const letters of ["exit 3; : MARKER", "echo MARKER #"]) {
     use(letters);
     const { said } = await look();
     assert.match(said, /^UNREAD mail-not-read/);
     assert.doesNotMatch(said, /MARKER/);
+  }
+});
+
+test("a code that takes longer is waited for in the second look", async () => {
+  microsoft.lost = 1;
+  assert.match((await look()).said, /^DOWN no-code/);
+  microsoft.mails = false;
+  setTimeout(() => writeFileSync(join(home, "letters.json"), JSON.stringify([{ receivedAt: new Date().toISOString(), sender: "no-reply@microsoft.example", subject: "Your code", text: "Your code: 12345671" }])), 9_000);
+  assert.notEqual((await look({ MAIL_WAIT: "12000", LOOK_WAIT: "16000" })).said.split(" ")[1], "no-code:", "past the first look's half");
+  assert.equal(microsoft.codes[0], "12345671");
+});
+
+test("a letter an earlier look gave up on isn't held against this one", async () => {
+  microsoft.lost = 1;
+  assert.match((await look()).said, /^DOWN no-code/);
+  letters = [{ receivedAt: new Date(Date.now() - 1).toISOString(), sender: "m", subject: "Your Ouro account verification code", text: "Account verification code: 11111111" }];
+  writeFileSync(join(home, "letters.json"), JSON.stringify(letters));
+  const refuses = (response) => html(response, `That code is incorrect <form method="post" action="/pages/code">Enter code <input name="code"><button>Next</button></form>`);
+  microsoft.lost = 1;
+  microsoft.then = (address, response) => {
+    if (microsoft.codes.at(-1) !== "11111111") return asksDesk(address, response);
+    letters.unshift({ receivedAt: new Date().toISOString(), sender: "m", subject: "Your Ouro account verification code", text: "Account verification code: 22222222" });
+    writeFileSync(join(home, "letters.json"), JSON.stringify(letters));
+    refuses(response);
+  };
+  assert.match((await look()).said, /^OK someone new/);
+  assert.deepEqual(microsoft.codes.slice(0, 2), ["11111111", "22222222"]);
+  microsoft.then = (address, response) => refuses(response);
+  assert.match((await look()).said, /^DOWN code-refused/);
+});
+
+test("trouble that lasts doesn't ask for a code every minute", async () => {
+  writeFileSync(join(home, "az"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  for (let looks = 0; looks < 5; looks += 1) assert.match((await look({ PAUSE: "600000" })).said, /^UNREAD settings-not-read/);
+  assert.equal(microsoft.addresses.length, 3);
+  microsoft.mails = false;
+  assert.match((await look()).said, /^DOWN no-code/);
+});
+
+test("an outage after the code ends only when sign-up gets past it, or no longer asks Desk", async () => {
+  microsoft.then = errs;
+  await look();
+  settings.extensions[0].id = settings.listeners[0].handler.customExtension.id = "another";
+  assert.match((await look()).said, /^UNREAD not-known-yet/);
+  settings = { extensions: [], listeners: [] };
+  assert.match((await look()).said, /^OK it only got as far as/);
+});
+
+test("Microsoft being down everywhere is DOWN, and a browser that dies here isn't", async () => {
+  const chrome = ["/opt/google/chrome/chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].find(existsSync);
+  writeFileSync(join(home, "chrome"), `#!/bin/sh\n"${chrome}" "$@" &\nsleep 3\nkill $!\n`, { mode: 0o755 });
+  microsoft.front = "Please wait";
+  assert.match((await look({ CHROME: join(home, "chrome") })).said, /^UNREAD browser-trouble/);
+  microsoft.front = undefined;
+  service.ouro.pages = (url, sent, response) => response.destroy();
+  try {
+    // The settings can't be read either, and Desk still answers.
+    assert.match((await look({ GRAPH: "http://127.0.0.1:9" })).said, /^DOWN microsoft-error/);
+  } finally {
+    service.ouro.pages = pages;
   }
 });
 

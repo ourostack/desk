@@ -73,7 +73,7 @@ Microsoft can turn every newcomer away while the rest of Desk works, and nothing
 
 It needs a computer with Google Chrome, `playwright-core` and `~/.ouro/sign-up-check/settings.json`:
 
-- `address`: a mailbox nobody else knows of, the same as the Worker's `CHECK_ADDRESS`. The check makes no account for it, unless Microsoft stops asking Desk while a look is under way (see `account-made`).
+- `address`: a mailbox nobody else knows of, the same as the Worker's `CHECK_ADDRESS`. The check stops before an account is made. If Microsoft is set up to ask Desk and doesn't, though, the code makes one, which stays until you delete it (see `account-made`).
 - `key`: the same as the Worker's `CHECK_KEY`.
 - `letters`: a command that prints that mailbox's letters since the ISO time it's given, newest first, as `[{ receivedAt, sender, subject, text }]`, and fails when it can't look.
 - `az`: how to run `az` where it's signed in to the tenant, such as `ssh other-computer az`. Leave it out when that's here. The check only reads the sign-in settings.
@@ -83,18 +83,18 @@ It needs a computer with Google Chrome, `playwright-core` and `~/.ouro/sign-up-c
 | Line | What it means and what to do |
 | --- | --- |
 | `OK someone new can sign up` | Microsoft took the code and Desk has room. |
-| `OK it only got as far as the emailed code` | Entering the code could make an account: Microsoft isn't set up to ask Desk about newcomers, or its setup changed within the hour, or the check's address already has one. The line says which. |
+| `OK it only got as far as the emailed code` | Entering the code could make an account: Microsoft isn't set up to ask Desk about newcomers, or its setup changed minutes ago. The line says which. |
 | `DOWN microsoft-error`, `DOWN stuck` | Newcomers see an error on Microsoft's page, or one that goes no further. `stuck` can also mean Microsoft changed its page and the check has to learn it. If it comes after the code, `node newcomers.mjs off` lets them in without the daily limit. |
 | `DOWN question-half-set-up` | Microsoft has only part of what `newcomers.mjs on` sets up. Run `node newcomers.mjs off`, then `on`. |
 | `DOWN desk-refuses-newcomers`, `DOWN desk-error`, `DOWN desk-not-reached` | Desk's own side failed. Look at the Worker's log and its database. |
-| `DOWN no-code` | Microsoft's code didn't arrive within 20 minutes, though the mailbox could be read. The look that confirms it waits 10. |
+| `DOWN no-code` | Microsoft's code didn't arrive within 20 minutes, though the mailbox could be read. The first look says so after 10. |
 | `DOWN code-refused` | Microsoft refused the code it had just sent. |
 | `DOWN full-today` | Today's places are gone, so newcomers are told to come back tomorrow. Look at whether today's newcomers are people. |
 | `DOWN sign-ups-closed` | `SIGN_UPS` lets only our own people make a desk. |
-| `DOWN account-made` | Microsoft made an account without asking Desk, so there is no daily limit. The line names the address. Delete that one user in Entra, run `node newcomers.mjs off` and then `on`, and then `node sign-up-check.mjs again`. Until then the check enters no more codes. |
+| `DOWN account-made` | Microsoft made an account without asking Desk, so there is no daily limit. The line names the address. Delete that one user in Entra, run `node newcomers.mjs off` and then `on`, and then `node sign-up-check.mjs again`. Until then the check tries nothing more. It's `UNREAD account-made` when Microsoft's setup changed during that look or couldn't be read. |
 | `UNREAD` | This computer couldn't tell, and the line says why. |
 
-Each look is one sign-up, and a second look a minute later is what confirms a failure, so tell somebody after two `DOWN` lines in a row. With 22 minutes between looks that comes within the hour, unless codes that do arrive take over 15 minutes. After two, the check repeats its last line for 20 minutes before it signs up again, and it says `OK` once two tries in a row pass. A look can take up to 50 minutes. Its lines say how sign-up is set up, so keep them private.
+Each look is one sign-up, and a second look a minute later is what confirms a failure, so tell somebody after two `DOWN` lines in a row. With 15 minutes between looks that comes within the hour, unless the codes that do arrive take over 10 minutes. After two `DOWN` lines, or three `UNREAD` ones that each used up a code, the check repeats its line for 20 minutes before it signs up again. After a failure it says `OK` once two tries in a row pass, and after one that came later than the code, only once they get past it. A look can take up to 50 minutes. Its lines say how sign-up is set up, so keep them private.
 
 ## Tests
 
