@@ -2571,7 +2571,7 @@ function exactReleasedEntry(topGit, receipt, filePath) {
 
 function releasedEntry(topGit, receipts, filePath) {
   const matches = receipts.filter((receipt) => receipt.released_paths.includes(filePath))
-  const latest = matches.find((entry) => matches.every((other) => entry === other || isAncestor(topGit, other.tip, entry.tip)))
+  const latest = matches.find((entry) => matches.every((other) => isAncestor(topGit, other.tip, entry.tip)))
   return latest ? exactReleasedEntry(topGit, latest, filePath) : null
 }
 
@@ -3142,7 +3142,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
           },
           checkout: { state: "behind", reason: "quarantined_paths", paths: remoteQuarantineConflicts },
           ...(initial.publication ? { publication: initial.publication } : {}),
-          ...(retirePending.length > 0 ? { retire_pending: retirePending } : {}),
+          retire_pending: retirePending,
           error: admissionDiagnostic({ root, blocking: collapsedRemoteBlocking, partial: true, deliveredPathsCount: collapsedDeliveredPaths.length }),
           error_detail: admissionDiagnosticBody({ blocking: collapsedRemoteBlocking, partial: true, deliveredPathsCount: collapsedDeliveredPaths.length }),
         }
@@ -3380,7 +3380,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
               quarantine: nextQuarantine,
               checkout: { state: "behind", reason: "quarantined_paths", paths: allPaths },
               ...(revalidated.publication ? { publication: revalidated.publication } : {}),
-              ...(retirePending.length > 0 ? { retire_pending: retirePending } : {}),
+              retire_pending: retirePending,
               error: admissionDiagnostic({ root, blocking, partial: true, deliveredPathsCount: builtIso.isolatedChanged.length }),
               error_detail: admissionDiagnosticBody({ blocking, partial: true, deliveredPathsCount: builtIso.isolatedChanged.length }),
             }
