@@ -4,7 +4,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
-import { appendFileSync, existsSync, mkdirSync, promises, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, linkSync, mkdirSync, promises, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { moveTask, moveTaskWith, renameTrack } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
@@ -632,14 +632,19 @@ for (const [how, inGit, onDisk] of [["in case", "Big", "big"], ["in how an accen
   })
 }
 
-test("a rename cannot stage a second copy when Git sees the same accented folder as untracked", async (t) => {
+test("a rename cannot stage a second copy of one card under another accented spelling", async (t) => {
   const { root } = await desk()
   const tracked = "from/\u00c9cole", local = "from/\u00e9cole"
   mkdirSync(path.join(root, tracked))
   writeFileSync(path.join(root, tracked, "task.md"), card("School"))
   git(root, ["add", "."])
   git(root, ["commit", "-qm", "School"])
-  if (!respell(t, root, tracked, local)) return
+  if (existsSync(path.join(root, local))) respell(t, root, tracked, local)
+  else {
+    // A case-sensitive disk needs a hard link to give one card both names.
+    mkdirSync(path.join(root, local))
+    linkSync(path.join(root, tracked, "task.md"), path.join(root, local, "task.md"))
+  }
   if (!git(root, ["ls-files", "--others", "--exclude-standard", "--", "from"])) return t.skip("Git recognizes the alias")
   const head = git(root, ["rev-parse", "HEAD"])
   const before = git(root, ["ls-files", "-s"])

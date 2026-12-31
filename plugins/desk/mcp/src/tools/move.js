@@ -335,7 +335,7 @@ async function folderLinkWouldChange(moved, link, destination) {
  * track tools stage everything they write, so a staged change is the
  * current tidy's own work in progress (fix round 4), except in a `log.md`,
  * where Desk can tell its own entries from somebody's draft (#4039). The
- * message names only logs, from the desk's root and without a secret's value.
+ * message names logs and spelling conflicts from the desk's root, without a secret's value.
  */
 function assertClean({ tool, deskRoot, root, paths, what, allowDirty, move, spawnGit }) {
   const shown = (rel) => shownRelPath(deskRoot, path.join(root, rel))
@@ -451,10 +451,12 @@ function beforeMove({ root, from, to, cards = [], allowDirty, spawnGit }) {
   return move
 }
 
-/** Refuses a move when Git couldn't say what it holds, or holds files at the new place that a sparse checkout or an unstaged deletion leaves off the disk. It runs after `assertClean`, whose refusals say more. An unarchive has no `taken`: it may share the live folder, and checks that itself. */
-function assertHeldKnown({ tool, deskRoot, move, taken }) {
+/** Refuses a move when Git couldn't say what it holds, or holds files at the new place that a sparse checkout or an unstaged deletion leaves off the disk. It runs after `assertClean`, whose refusals say more. An unarchive may share the live folder and checks that itself. */
+function assertHeldKnown({ tool, deskRoot, move, restore }) {
   if (move.unknown) throw refusedMeanwhile(`${tool}: Run the move again: a Git call failed or was cut off, so Desk can't tell what Git holds there. Nothing was moved`)
-  if (taken && move.occupied) throw Object.assign(new Error(`${tool}: Choose another name: target already exists at ${shownRelPath(deskRoot, move.to)}, where Git holds files that aren't on disk`), { code: taken })
+  if (!restore && move.occupied) {
+    throw Object.assign(new Error(`${tool}: Choose another name: target already exists at ${shownRelPath(deskRoot, move.to)}, where Git holds files that aren't on disk`), tool === "task_update" ? { code: "task_update_move_target_already_exists_at" } : { code: "track_update_rename_target_already_exists_at" })
+  }
 }
 
 const movedPath = (file, moves) => moves.reduce((at, [from, to]) => at === from || at.startsWith(`${from}/`) ? `${to}${at.slice(from.length)}` : at, file)
@@ -1308,7 +1310,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
     allowDirty,
     spawnGit,
   })
-  assertHeldKnown({ tool: "task_update", deskRoot, move, taken: restore ? null : "task_update_move_target_already_exists_at" })
+  assertHeldKnown({ tool: "task_update", deskRoot, move, restore })
   // The tasks tables are edited after the folder moves, so a track card the edit would refuse is found here,
   // while nothing has changed yet.
   for (const trackMd of new Set([srcTrackMd, destTrackMd])) {
@@ -1536,7 +1538,7 @@ export async function renameTrack({ deskRoot, input, person = null, search, stat
   const effectiveRoot = path.resolve(personPrefix(deskRoot, person))
   const move = beforeMove({ root: effectiveRoot, from: srcDir, to: destDir, allowDirty, spawnGit })
   assertClean({ tool: "track_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, move, spawnGit })
-  assertHeldKnown({ tool: "track_update", deskRoot, move, taken: "track_update_rename_target_already_exists_at" })
+  assertHeldKnown({ tool: "track_update", deskRoot, move })
   await movePath({ tool: "track_update", deskRoot, root: effectiveRoot, from: srcDir, to: destDir, allowDirty, move, spawnGit })
   const cleanup = moveReminders({ deskRoot, move, env })
 
