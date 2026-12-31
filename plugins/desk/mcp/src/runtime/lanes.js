@@ -37,7 +37,9 @@ export function runCommand(file, args, { cwd, env = process.env, timeoutMs = 60_
  * This host's processes as `{ pid, ppid, rssKb, command, cwd, files }`: `cwd` is null where it cannot be read and `files`
  * are the paths it has open. `unreadable` lists this user's processes that are still alive but whose folders cannot be
  * read: any of them may be working in a lane, so the plan ends nothing while there are some. Other users' processes
- * cannot be read and are not counted. One ps and one lsof (macOS) read the whole table; Linux reads /proc in-process.
+ * cannot be read and are not counted. `missed` are the processes that started while Linux was read and ps doesn't list. A
+ * list that isn't whole throws. One ps and one lsof (macOS) read the whole table; Linux runs one ps and
+ * reads /proc in-process.
  */
 export async function listLaneProcesses({ platform, uid, run = runCommand, readLink, readDir, self = process.pid }) {
   if (platform === "win32") return { processes: [], cwdReadable: false, unreadable: [] }
@@ -47,14 +49,17 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
   if (!ps.ok) throw new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem: `no lane was judged: ps refused to list this host's processes and said ${ps.stderr || "nothing"}`, fix: "Run ps -axo pid=,ppid=,uid=,rss=,command= yourself to see why it fails, then run lanes plan again." })
   const incomplete = (problem) => new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem, fix: "Run lanes plan again when this host's process list can be read." })
   if (!ps.stdout.trim()) throw incomplete("no lane was judged: ps returned an empty process list")
-  let present = null
+  let missed = []
   if (platform === "linux") {
-    present = new Set(await procPids())
-    if (!before.length || !present.size) throw incomplete("no lane was judged: /proc did not provide a process list")
-    // On a busy Linux host ps can stop early and still exit 0. Only a process there both before and after must be in its
-    // list: others start and end all the time.
+    const after = new Set(await procPids())
+    if (!before.length || !after.size) throw incomplete("no lane was judged: /proc did not provide a process list")
+    // On a busy Linux host ps can stop early and still exit 0. A process in /proc both before and after must be in its
+    // list, unless this user may not look at it (hidepid=1): ps skips those too. Others start and end all the time.
     const listed = new Set(ps.stdout.split("\n").map((line) => Number(/^\s*(\d+)\s+\d+\s+\d+\s+\d+\s/u.exec(line)?.[1])))
-    if (before.some((pid) => present.has(pid) && !listed.has(pid))) throw incomplete("no lane was judged: ps left out a process that /proc shows was running throughout")
+    missed = [...after].filter((pid) => !listed.has(pid))
+    for (const pid of missed.filter((each) => before.includes(each))) {
+      if (await readDir(`/proc/${pid}`).then(() => true, () => false)) throw incomplete(`no lane was judged: ps left out process ${pid}, which /proc shows was running throughout`)
+    }
   }
   const cwds = new Map()
   const files = new Map()
@@ -73,7 +78,7 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
   }
   const processes = []
   for (const line of ps.stdout.split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/u.exec(line)
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/su.exec(line)
     if (!match) continue
     const pid = Number(match[1])
     if (pid === self) continue
@@ -88,22 +93,29 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
     processes.push({ pid, ppid: Number(match[2]), uid: Number(match[3]), rssKb: Number(match[4]), command: match[5], cwd, files: open })
   }
   const mine = processes.filter((proc) => proc.uid === uid && failed.has(proc.pid))
-  // A process that exited between ps and lsof has no working folder to read; only one still alive is unknown.
-  const alive = mine.length && !present ? await run("ps", ["-o", "pid=", "-p", mine.map((proc) => proc.pid).join(",")]) : { stdout: "" }
-  const living = present ?? new Set(alive.stdout.split(/\s+/u).filter(Boolean).map(Number))
-  return { processes, cwdReadable: true, unreadable: mine.filter((proc) => living.has(proc.pid)).map(({ pid, command }) => ({ pid, command })) }
+  // A process that has exited since ps has no working folder to read; only one still alive is unknown.
+  let living = new Set()
+  if (mine.length && platform === "linux") {
+    const left = await procPids()
+    living = new Set(left.length ? left : mine.map((proc) => proc.pid))
+  } else if (mine.length) {
+    const alive = await run("ps", ["-o", "pid=", "-p", mine.map((proc) => proc.pid).join(",")])
+    living = new Set(alive.stdout.split(/\s+/u).filter(Boolean).map(Number))
+  }
+  return { processes, missed, cwdReadable: true, unreadable: mine.filter((proc) => living.has(proc.pid)).map(({ pid, command }) => ({ pid, command })) }
 }
 
 /**
- * Two process tables `settle` apart, keeping only the processes in both with the same command: a short-lived process,
- * such as a Git status an app polls in every worktree, is not working in a lane. Something that persists still counts.
+ * Two process tables `settle` apart, keeping only the processes in both: a short-lived process, such as a Git status an
+ * app polls in every worktree, is not working in a lane. Something that persists still counts, also when its command
+ * changed or was cut short, or when it had just started and the first list `missed` it.
  */
 export async function steadyProcesses(list, settle) {
   const first = await list()
   await settle()
   const second = await list()
-  const seen = new Set(first.processes.map((proc) => `${proc.pid} ${proc.command}`))
-  const steady = (proc) => seen.has(`${proc.pid} ${proc.command}`)
+  const seen = new Set([...first.processes.map((proc) => proc.pid), ...(first.missed ?? [])])
+  const steady = (proc) => seen.has(proc.pid)
   return { ...second, processes: second.processes.filter(steady), unreadable: second.unreadable.filter(steady) }
 }
 
