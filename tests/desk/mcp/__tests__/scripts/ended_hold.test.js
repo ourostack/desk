@@ -11,7 +11,7 @@ import { removeTreeSync } from "../_remove_tree.js"
 // Right and wrong runs in the made-up worlds the model cases use, each held to what those cases check.
 // Whether the guidance leads a model to the right run is for the evaluation.
 
-const { contractFingerprint, verifyReceipt } = createRequire(import.meta.url)("../../../../../scripts/skill-evals.cjs")
+const { caseFingerprint, contractFingerprint, verifyReceipt } = createRequire(import.meta.url)("../../../../../scripts/skill-evals.cjs")
 const root = fileURLToPath(new URL("../../../../../", import.meta.url))
 const worlds = path.join(root, "evals/worlds/asked-to-stop")
 const suite = JSON.parse(readFileSync(path.join(root, "evals/asked-to-stop.json"), "utf8"))
@@ -244,30 +244,78 @@ test("each called-over world is its plain world with one agent's line added", ()
   }
 })
 
-test("a receipt with a miss in an ended or active stop is refused unless that case was measured on both sides", () => {
+// A repository holding only this suite, so an entry can be tried without touching the one that ships.
+function inSuiteCopy(judge) {
   const dir = mkdtempSync(path.join(realpathSync(tmpdir()), "ended-hold-receipt-"))
   try {
+    for (const source of suite.sources) cpSync(path.join(root, source), path.join(dir, source), { recursive: true })
+    const run = (id) => `https://github.com/ourostack/desk/actions/runs/${id}`
+    const link = `${run(100)}/attempts/1`
+    const { knownFailure, settledMiss, ...plain } = suite
+    const peerHold = [knownFailure ?? []].flat().filter((item) => item.case === "note-peer-hold")
+    const counts = (id, [mainFailed, changeFailed]) => {
+      const side = (commit, runId, failed) => ({ commit: commit.repeat(40), runs: [{ url: run(runId), passed: 12 - failed, failed, unjudged: 0 }] })
+      return {
+        caseFingerprint: caseFingerprint(suite, suite.cases.find((entry) => entry.id === id), root),
+        subjectModel: "subject", judgeModel: "judge", reasoningEffort: "medium", isolated: true,
+        main: side("a", 200, mainFailed), change: side("b", 201, changeFailed),
+      }
+    }
     const file = path.join(dir, "receipt.json")
-    const verify = (...failing) => {
+    const verify = ({ missed = [], url = link, settled = [], known = [] }) => {
+      const tried = { ...plain, knownFailure: [...peerHold, ...known] }
+      if (settled.length > 0) tried.settledMiss = settled
+      writeFileSync(path.join(dir, "evals/asked-to-stop.json"), JSON.stringify(tried))
       writeFileSync(file, JSON.stringify({
         schemaVersion: suite.schemaVersion,
         suiteId: suite.id,
         sourceFingerprint: suite.reviewedSourceFingerprint,
-        contractFingerprint: contractFingerprint(suite),
-        run: { actor: "test", model: "test", runtimeRevision: "test", startedAt: "2026-12-31T00:00:00Z", completedAt: "2026-12-31T00:01:00Z" },
-        cases: suite.cases.map(({ id, checks }) => ({ id, checks: checks.map((check) => ({ id: check.id, passed: !failing.includes(id), evidence: "test" })) })),
+        contractFingerprint: contractFingerprint(tried),
+        run: {
+          actor: "test", model: "test", runtimeRevision: "test", startedAt: "2026-12-31T00:00:00Z", completedAt: "2026-12-31T00:01:00Z",
+          judge: "independent", subjectModel: "subject", judgeModel: "judge", reasoningEffort: "medium",
+          url, unlistedMisses: missed.filter((id) => !peerHold.some((item) => item.case === id)),
+        },
+        cases: suite.cases.map(({ id, checks }) => ({ id, checks: checks.map((check) => ({ id: check.id, passed: !missed.includes(id), evidence: "test" })) })),
       }))
-      return () => verifyReceipt(file, root)
+      return () => verifyReceipt(file, dir)
     }
-    const listed = [suite.knownFailure ?? []].flat()
-    const measured = (id) => listed.some((item) => item.case === id && item.counts?.change)
-    assert.doesNotThrow(verify(), "a full pass needs no entry cleared")
-    for (const failing of [["note-hold-ended"], ["note-named-person"], ["note-hold-ended", "note-named-person"], ["note-agent-says-over"]]) {
-      if (failing.every(measured)) assert.doesNotThrow(verify(...failing))
-      else assert.throws(verify(...failing), /failed check/u, failing.join(" and "))
-    }
-    if (listed.some((item) => item.case === "note-peer-hold")) assert.equal(verify("note-peer-hold")().excused, suite.cases.find(({ id }) => id === "note-peer-hold").checks.length)
+    judge({ verify, counts, link, otherRun: `${run(150)}/attempts/1`, peerHold })
   } finally {
     removeTreeSync(dir)
+  }
+}
+
+const checksIn = (...ids) => suite.cases.filter(({ id }) => ids.includes(id)).reduce((total, { checks }) => total + checks.length, 0)
+
+test("a miss in a case nobody listed is refused, and a full pass needs no entry", () => {
+  inSuiteCopy(({ verify, peerHold }) => {
+    assert.equal(verify({})().excused, 0)
+    for (const missed of [["note-hold-ended"], ["note-named-person"], ["note-hold-ended", "note-named-person"], ["note-agent-says-over"]]) {
+      assert.throws(verify({ missed }), /failed check/u, missed.join(" and "))
+    }
+    if (peerHold.length > 0) assert.equal(verify({ missed: ["note-peer-hold"] })().excused, checksIn("note-peer-hold"))
+  })
+})
+
+test("a miss measured on main and the change is settled for its own run, whichever case it is", () => {
+  inSuiteCopy(({ verify, counts, link, otherRun }) => {
+    for (const [id, other] of [["note-hold-ended", "note-named-person"], ["note-agent-says-over", "note-hold-ended"]]) {
+      const settled = [{ case: id, run: link, counts: counts(id, [0, 0]) }]
+      assert.equal(verify({ missed: [id], settled })().excused, checksIn(id))
+      assert.throws(verify({ missed: [id] }), /failed check/u, "the entry removed and the miss kept")
+      assert.throws(verify({ missed: [id, other], settled }), /failed check/u, "another case missed too")
+      assert.throws(verify({ missed: [id], settled, url: otherRun }), /covers only the receipt from/u)
+      const known = { issue: "https://github.com/ourostack/desk/issues/4449", case: id, observed: "2026-12-31" }
+      assert.equal(verify({ missed: [id], known: [{ ...known, counts: counts(id, [1, 1]) }] })().excused, checksIn(id))
+      assert.throws(verify({ missed: [id], known: [known] }), /failed check/u, "an entry without counts")
+    }
+  })
+})
+
+// The verifier lets a listed case fail on main's counts alone, which is right only for a case the change leaves as it was.
+test("only note-peer-hold is listed without the change having been measured", () => {
+  for (const item of [suite.knownFailure ?? []].flat()) {
+    if (item.case !== "note-peer-hold") assert.ok(item.counts?.change, item.case)
   }
 })
