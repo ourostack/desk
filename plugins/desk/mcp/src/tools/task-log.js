@@ -61,6 +61,21 @@ export function commitOwnLog(root, taskDir, spawnGit, env) {
   inPublicationMode(env, () => stagePaths(root, [rel, ...places], spawnGit).ok && commitPaths(root, [rel, ...places], `task_update: log ${path.posix.dirname(rel).split("/").slice(-2).join("/")}`, spawnGit))
 }
 
+/** The card's own words as part of a log entry: no headings, which would read as entries of their own, and no tables Desk keeps. */
+export function wordsOf(content) {
+  const kept = []
+  let fence = null
+  let level = 0
+  for (const line of content.split("\n")) {
+    const mark = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1]
+    if (mark !== undefined && (fence === null || mark.startsWith(fence))) fence = fence === null ? mark : null
+    const heading = fence === null && mark === undefined ? /^(#{1,6})\s+(.*?)\s*$/u.exec(line) : null
+    if (heading !== null && (level === 0 || heading[1].length <= level)) level = /^(?:steps|resources)$/iu.test(heading[2]) ? heading[1].length : 0
+    if (level === 0) kept.push(heading === null ? line : `**${heading[2]}**`)
+  }
+  return kept.join("\n").replace(/\n{3,}/gu, "\n\n").trim()
+}
+
 /**
  * Prepare the log entry without writing it. The caller checks the card again before applying the returned append.
  */

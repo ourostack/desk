@@ -44,6 +44,7 @@ import { commitFailure, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { prepareMoveEdit, worktreePublication } from "../runtime/worktree-publication.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
+import { wordsOf } from "./task-log.js"
 import { assertExpectedRevision, fileRevision, parseExpectedRevision } from "../util/revision.js"
 import { pauseNote, shownPauseReason } from "../desk/pause-reason.js"
 import { redactCredentialLikeText, redactName, redactTitle } from "../util/redact.js"
@@ -110,22 +111,6 @@ export function taskMoveRequested(input) {
 
 const WORDS_CHARS = 3000
 
-/** The card's own words as part of a log entry: no headings, which would read as entries of their own, and no tables Desk keeps. */
-function wordsOf(content) {
-  const kept = []
-  let fence = null
-  let level = 0
-  for (const line of content.split("\n")) {
-    const mark = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1]
-    if (mark !== undefined && (fence === null || mark.startsWith(fence))) fence = fence === null ? mark : null
-    const heading = fence === null && mark === undefined ? /^(#{1,6})\s+(.*?)\s*$/u.exec(line) : null
-    if (heading !== null && (level === 0 || heading[1].length <= level)) level = /^(?:steps|resources)$/iu.test(heading[2]) ? heading[1].length : 0
-    if (level === 0) kept.push(heading === null ? line : `**${heading[2]}**`)
-  }
-  const words = kept.join("\n").replace(/\n{3,}/gu, "\n\n").trim()
-  return words.length <= WORDS_CHARS ? words : `${words.slice(0, WORDS_CHARS).trimEnd()}… (the rest is in that card)`
-}
-
 /**
  * A live card folded into another takes its work along: its words, date and steps go on the card that stays, which comes back if it was finished or archived.
  * That card is written first, so a call that stops halfway leaves the new card where it was and can be sent again.
@@ -139,11 +124,12 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
   const told = (await fs.readFile(path.join(path.dirname(keeper.file), "log.md"), "utf8").catch(() => "")).includes(hide(history))
   const has = new Set((readSteps(keeper.card.content).rows ?? []).map(({ id }) => id))
   const steps = readSteps(card.content).rows ?? []
-  const carriedSteps = steps.filter(({ id }) => !has.has(id)).map(({ id, depends_on, repo, state, evidence }) => ({ id, depends_on, state, ...(repo !== null && { repo }), ...(evidence !== "" && { evidence }) }))
+  const carriedSteps = steps.filter(({ id }) => !has.has(id))
   const alreadyThere = told ? [] : steps.filter(({ id }) => has.has(id)).map(({ id }) => id)
+  const words = wordsOf(card.content)
   const entry = [
     `"${redactTitle(String(card.data.title ?? slug))}", asked ${iterationDate(card.data.created)}, was folded into this task. Its own card is ${history}.`,
-    wordsOf(card.content), rest.log,
+    words.length <= WORDS_CHARS ? words : `${words.slice(0, WORDS_CHARS).trimEnd()}… (the rest is in that card)`, rest.log,
   ].filter(Boolean).join("\n\n")
   // The same call again finds the older card already back, where a reason alone would be a save with nothing in it.
   const goesBack = TERMINAL_STATUSES.has(keeper.card.data.status) || rest.step !== undefined

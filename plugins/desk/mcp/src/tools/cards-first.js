@@ -7,6 +7,7 @@ import * as path from "node:path"
 import Database from "../db/sqlite.js"
 import { TERMINAL_STATES } from "../desk/lifecycle.js"
 import { machineRegistries, registeredFolders } from "../desk/machine-desks.js"
+import { titleKey } from "../desk/naming.js"
 import { readDesks } from "../desk/read-desks.js"
 import { outcomeOf, startReading } from "../search/read-cards.js"
 import { personPrefix } from "../util/paths.js"
@@ -64,8 +65,8 @@ async function readAll(desks, { read, readMs, signal, notRead }) {
   return lists.flat()
 }
 
-/** The cards in the order of how well their title and outcome match the new one's, then the open ones, then the rest. */
-function closest(cards, wanted) {
+/** The cards with the new one's own title, then the others in the order of how well their title and outcome match, then the open ones, then the rest. */
+function closest(cards, wanted, isSame) {
   const words = [...new Set(wanted.match(/[\p{L}\p{M}\p{N}]+/gu) ?? [])]
   const byWords = []
   if (words.length > 0) {
@@ -79,8 +80,9 @@ function closest(cards, wanted) {
       db.close()
     }
   }
+  const same = cards.filter(isSame).sort(newestFirst)
   const rest = cards.filter((card) => !byWords.includes(card)).sort(newestFirst)
-  return [...byWords, ...rest.filter(live), ...rest.filter((card) => !live(card))].slice(0, CLOSEST)
+  return [...new Set([...same, ...byWords, ...rest.filter(live), ...rest.filter((card) => !live(card))])].slice(0, CLOSEST)
 }
 
 const shorten = (line, chars) => (line.length <= chars ? line : `${line.slice(0, chars).replace(/\s+\S*$/u, "")}…`)
@@ -150,27 +152,45 @@ function wording(cards) {
 }
 
 /**
- * What `task_create`'s answer says about the cards already there: the closest ones, the track's other open ones and the desks that weren't read. Undefined when there is nothing to say.
+ * Looks at the cards already there before `task_create` makes one. `same` is the open card on the new one's desk with its very title, as `{ track, slug }`.
+ * `answer(slug)`, with the name the new card got, is what the reply says of the rest: the closest ones, the track's other open ones and the desks that weren't read. Undefined when there is nothing to say.
  * `deskRoot` and `person` are where the new card goes; `session` is the desk this session is on. Trouble in the look never fails the call.
  */
 export async function cardsFirst({ deskRoot, person = null, input, env = process.env, session = { deskRoot, person }, signal, stat = fs.stat, readMs = READ_MS, read = (desk) => startReading(personPrefix(desk.path, desk.person)) }) {
   const notRead = []
-  const answer = {}
-  const context = { deskRoot, person, input, session, env }
-  try {
-    const cards = await readAll(await desksToRead({ session, env, stat, notRead }), { read, readMs, signal, notRead })
-    signal?.throwIfAborted()
-    if (cards.length > 0) {
-      const outcome = input.intake_proposal?.outcome ?? (typeof input.body === "string" ? outcomeOf(input.body) : "")
-      const near = closest(cards, `${input.title} ${input.slug} ${outcome}`)
-      const others = cards.filter((card) => sameDesk(card.desk, context) && card.track === input.track && live(card) && !near.includes(card)).sort(newestFirst)
-      const shown = near.map((card) => show(card, context))
-      Object.assign(answer, wording(shown), { cards: shown }, others.length > 0 && { other_open_cards: othersInTrack(others, context) })
-    }
-  } catch (error) {
+  const context = (slug = input.slug) => ({ deskRoot, person, input: { ...input, slug }, session, env })
+  const failed = (error) => {
     if (signal?.aborted) throw error
     notRead.push("the cards already there (looking for them failed)")
   }
-  if (notRead.length > 0) answer.desks_not_read = notRead
-  return Object.keys(answer).length === 0 ? undefined : answer
+  let cards = []
+  let same
+  const key = titleKey(input.title)
+  const isSame = (card) => key !== "" && titleKey(card.title) === key
+  try {
+    cards = await readAll(await desksToRead({ session, env, stat, notRead }), { read, readMs, signal, notRead })
+    signal?.throwIfAborted()
+    const near = (card) => (card.track !== input.track ? 0 : card.slug !== input.slug ? 1 : 2)
+    same = cards.filter((card) => sameDesk(card.desk, context()) && live(card) && isSame(card)).sort((a, b) => near(b) - near(a) || newestFirst(a, b))[0]
+  } catch (error) {
+    failed(error)
+  }
+  const answer = (slug) => {
+    const said = {}
+    try {
+      if (cards.length > 0) {
+        const at = context(slug)
+        const outcome = input.intake_proposal?.outcome ?? (typeof input.body === "string" ? outcomeOf(input.body) : "")
+        const near = closest(cards, `${input.title} ${input.slug} ${outcome}`, isSame)
+        const others = cards.filter((card) => sameDesk(card.desk, at) && card.track === input.track && live(card) && !near.includes(card)).sort(newestFirst)
+        const shown = near.map((card) => show(card, at))
+        Object.assign(said, wording(shown), { cards: shown }, others.length > 0 && { other_open_cards: othersInTrack(others, at) })
+      }
+    } catch (error) {
+      failed(error)
+    }
+    if (notRead.length > 0) said.desks_not_read = notRead
+    return Object.keys(said).length === 0 ? undefined : said
+  }
+  return { ...(same && { same: { track: same.track, slug: same.slug } }), answer }
 }

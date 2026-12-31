@@ -242,7 +242,7 @@ test("one call from a pull request's worktree brings an archived task back and f
   assert.equal(git(lane, "status", "--porcelain"), "")
 })
 
-for (const stop of ["push", "error"]) test(`a fold that stops after its first push says what is in the pull request and what isn't (${stop})`, async t => {
+for (const stop of ["push", "last push", "error"]) test(`a fold that stops after its first push says what is in the pull request and what isn't (${stop})`, async t => {
   const { lane, origin, call } = fixture(t)
   git(lane, "sparse-checkout", "add", "/track/keeper/", "/track/_archive/keeper/")
   mkdirSync(join(lane, "track/_archive/keeper"), { recursive: true })
@@ -252,14 +252,29 @@ for (const stop of ["push", "error"]) test(`a fold that stops after its first pu
   let pushes = 0
   const spawn = childProcess.spawnSync
   const mock = t.mock.method(childProcess, "spawnSync", (command, args, opts) =>
-    stop === "push" && args?.includes("push") && ++pushes > 1 ? { status: 1, stdout: "", stderr: "refused" } : spawn(command, args, opts))
+    stop !== "error" && args?.includes("push") && ++pushes > (stop === "push" ? 1 : 2) ? { status: 1, stdout: "", stderr: "refused" } : spawn(command, args, opts))
   syncBuiltinESMExports()
   t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
   const result = await call("task_update", { ...task, into_task: "keeper", return_reason: "It broke again", ...(stop === "error" && { step: { id: "valve", state: "someday" } }) })
   assert.match(git(origin, "ls-tree", "-r", "--name-only", branch), /track\/keeper\/task\.md/u)
   assert.notEqual(result.desk_pushed, true)
   assert.match(stop === "error" ? result.message : result.desk_note, /earlier part of this call is in pull request https:/u)
-  if (stop === "push") assert.ok(result.commit?.status)
+  if (stop !== "error") assert.ok(result.commit?.status)
+  assert.doesNotMatch(JSON.stringify(result.kept_task ?? {}), /default branch|desk_push/u)
+})
+
+test("a rename whose update isn't pushed doesn't say the whole call was", async t => {
+  const { call } = fixture(t)
+  let pushes = 0
+  const spawn = childProcess.spawnSync
+  const mock = t.mock.method(childProcess, "spawnSync", (command, args, opts) =>
+    args?.includes("push") && ++pushes > 1 ? { status: 1, stdout: "", stderr: "refused" } : spawn(command, args, opts))
+  syncBuiltinESMExports()
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  const result = await call("task_update", { ...task, to_slug: "renamed", note: "hello" })
+  assert.ok(result.update.commit.status, JSON.stringify(result))
+  assert.notEqual(result.desk_pushed, true)
+  assert.match(result.desk_note, /`update\.commit` says/u)
 })
 
 test("unsafe worktrees refuse before editing and a named desk cannot redirect to the primary clone", async t => {

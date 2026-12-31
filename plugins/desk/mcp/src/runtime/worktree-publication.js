@@ -449,6 +449,8 @@ export function recoverWorktreePublication({ root, env, save, spawnGit, publishS
   return `sync-push.js: reconciled ${branch} with ${head} on the ${merged ? "merged" : "open"} pull request ${pr.url}. ${publishSaved ? "Desk pushed the saved commit." : "Nothing was pushed."} ${next}`
 }
 
+const withoutPush = (answer) => Object.fromEntries(Object.entries(answer).filter(([field]) => !/^desk_(?:push|pushed|note|commit|commit_note)$/u.test(field)))
+
 export async function withWorktreePublication(root, binding, env, invoke) {
   requireSafe(!publicationDeferred(env), `Open this worktree with publication enabled: this session cannot push a pull request.${liftHoldHint(env)}`)
   const lane = prepare(root, binding, env)
@@ -467,11 +469,13 @@ export async function withWorktreePublication(root, binding, env, invoke) {
     throw error
   }
   if (!lane.receipt) return { ...result, desk_root: root }
+  // One pull request holds the whole call, so no single save in it says where its own part went.
+  if (result.kept_task) result = { ...result, kept_task: withoutPush(result.kept_task) }
   const partly = settle()
-  if (result.commit?.status) return { ...result, desk_root: root, desk_pr: lane.receipt, desk_note: `${partly}; \`commit\` says what isn't there yet and what to do.` }
+  // What a move or rename was sent with is saved after it, and answers in `update`.
+  const unsaved = result.commit?.status ? "commit" : result.update?.commit?.status ? "update.commit" : undefined
+  if (unsaved) return { ...withoutPush(result), desk_root: root, desk_pr: lane.receipt, desk_note: `${partly}; \`${unsaved}\` says what isn't there yet and what to do.` }
   const { branch, url, head } = lane.receipt
-  // One pull request holds the whole call, so the card a task was folded into doesn't say again where its part went.
-  if (result.kept_task) result = { ...result, kept_task: Object.fromEntries(Object.entries(result.kept_task).filter(([field]) => !/^desk_(?:push|pushed|note|commit|commit_note)$/u.test(field))) }
   const { own, opened } = lane
   const notes = [`Desk pushed ${branch} for review in pull request ${url}. Check the pull request for merge status.`]
   if (own) notes.push(`That push also carried ${own === 1 ? "a commit" : `${own} commits`} of yours already on this branch.`)
