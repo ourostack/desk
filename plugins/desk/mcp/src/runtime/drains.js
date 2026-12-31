@@ -1225,7 +1225,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     }
     if (!pickups) state.claimOwner = claimOwner(drain)
     // Drafts come last and fail alone: the issues above are already recorded.
-    const unread = await readDrafts(Math.min(remaining() - 2 * CHECKPOINT_MS, DRAFTS_MS), state, () => pollDrafts(api, drain, state, { listed, now, canRead, successor: sessionOf(drain, state) }))
+    const unread = await readDrafts(Math.min(remaining() - 2 * CHECKPOINT_MS, DRAFTS_MS), state, () => pollDrafts(api, drain, state, { listed, now, canRead, canSpend: () => canSpend(api, state, now), successor: sessionOf(drain, state) }))
     if (!listed.untouched || deferred.length) {
       if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = causeObservation(listed, deferred)
       // The tag of the list is kept only once every change in it is recorded: a failed poll, or an issue left for the next one, asks for the same list again, never a 304 for it.

@@ -816,6 +816,65 @@ test("a claim kept in git stops the offer as one in a comment does, and so does 
   assert.deepEqual(await w.offers("03:55"), [AUTHOR], "the claim has lapsed")
 })
 
+test("a wait written on a claim kept in git holds the draft, on the draft or its issue, until it ends", async () => {
+  const noted = text => [{ ...by("maintainer", `Claimed by worker-1\n${text}\n\n<!-- ouro-claim: worker-1 -->`, "00:10", "c".repeat(40)), order: 0 }]
+  const loose = "Look again by: 2026-12-27T18:00Z"
+  for (const [number, text, why] of [[7, wait("h9:sign"), "waits for h9:sign on #7"], [12, wait("h9:sign"), "waits for h9:sign"], [7, loose, "has another wait or a waiting label on #7"], [12, loose, "has another wait or a waiting label"]]) {
+    for (const change of [{}, { claimAs: "drain-1" }]) {
+      const w = await heldDraft({ drain: { ...DRAIN, ...change } })
+      w.kept = { [number]: noted(text) }
+      w.end("h7:build", "h8:review")
+      const { wakes, status } = await w.poll("02:10")
+      assert.deepEqual(wakes, [], why)
+      assert.ok(status.join("\n").includes(`#12 ${why}`), status.join("\n"))
+      if (text === loose) w.kept = {}
+      else w.end("h7:build", "h8:review", "h9:sign")
+      const [wake, ...more] = (await w.poll("02:21")).wakes
+      assert.deepEqual([wake?.session, more], [AUTHOR, []], why)
+      if (text !== loose) assert.match(wake.message, /h9:sign/u)
+    }
+  }
+})
+
+test("a drain that names no account checks claims with the login that polls", async () => {
+  const { account: _, ...drain } = DRAIN
+  const w = await heldDraft({ drain })
+  w.comments[7] = [by("someone", "It sticks for me too.", "00:05", 3)]
+  w.end("h7:build", "h8:review")
+  const { wakes, errors } = await w.poll("02:10")
+  assert.deepEqual([errors, wakes.map(({ session }) => session)], [[], [AUTHOR]])
+  const other = await heldDraft({ drain })
+  other.comments[7] = [{ ...claim("worker-9", "01:30", 3), author_association: "NONE" }]
+  other.end("h7:build", "h8:review")
+  const taken = await other.poll("02:10")
+  assert.deepEqual(taken.wakes, [])
+  assert.match(taken.status.join("\n"), /#12 waits for worker-9/u)
+})
+
+test("claims aren't read when time or GitHub's allowance is short, and the draft stays due", async () => {
+  const w = await heldDraft()
+  const states = readDrainStates(w.paths.state)
+  const drain = { ...DRAIN, endedHolds: ["h7:build", "h8:review"] }
+  const { keptClaims, comments } = w.api
+  w.api.keptClaims = async () => assert.fail("read the claims")
+  let left = 40_000
+  w.api.comments = (...args) => { left = 4_000; return comments(...args) }
+  // Already read, so only the check before the offer reads its comments.
+  states[REPO].drafts = { syncedAt: at("02:09"), seen: { 12: { offered: [], updatedAt: iso("01:00"), issues: [7], waits: { holds: ["h7:build", "h8:review"], other: false } } } }
+  await pollDrain(drain, states, { connect: async () => w.api, now: at("02:10"), remaining: () => left })
+  assert.equal(states[REPO].lastErrorCode, undefined)
+  assert.equal(states[REPO].drafts.seen[12].checkAt, undefined)
+  w.api.comments = comments
+  w.api.graphqlQuota = () => ({ remaining: 0, reset: at("02:30") / 1000 })
+  writeFileSync(w.paths.state, JSON.stringify(states))
+  w.end("h7:build", "h8:review")
+  const short = await w.poll("02:12")
+  assert.deepEqual([short.wakes, short.errors], [[], []])
+  assert.match(short.status.join("\n"), /#12 waits for GitHub's allowance to refill/u)
+  w.api.keptClaims = keptClaims
+  assert.deepEqual(await w.offers("02:31"), [AUTHOR])
+})
+
 test("a claim taken over before a helper's first commit isn't the helper's", async () => {
   const w = await heldDraft()
   w.comments[7] = [claim("worker-1", "00:10", 3), takeover("worker-9", "worker-1", "01:00", 4)]

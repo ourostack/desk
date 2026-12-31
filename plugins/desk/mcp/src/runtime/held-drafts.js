@@ -148,7 +148,8 @@ async function readDraft(api, { repo, endedHolds }, number, entry, now) {
   return comments
 }
 
-// Who gets the offer, decided from what GitHub says now. Null while a hold stands or somebody else has the work.
+// Who gets the offer, decided from what GitHub says now. Null while a hold stands or somebody else has the work, and undefined
+// when there is no time to finish the check.
 async function recipient(api, drain, number, entry, { now, successor, canRead }) {
   const { repo, endedHolds: ended } = drain
   const stop = why => {
@@ -160,8 +161,19 @@ async function recipient(api, drain, number, entry, { now, successor, canRead })
   const waiting = standing(entry.waits, ended)
   if (waiting) return stop(waiting)
   if (entry.issues.length > LINKED_ISSUES) return stop(`names ${entry.issues.length} issues and Desk checks ${LINKED_ISSUES}, so name fewer in its description`)
-  const threads = [{ comments: draftComments, on: "", number }]
-  const holds = new Set([...entry.waits.holds, ...entry.owed])
+  if (!canRead()) return undefined
+  // A claim can be kept as a commit instead of a comment, with the same notes on it. Such a commit doesn't move the draft's own
+  // time, so these are read afresh for every offer and never remembered.
+  const kept = await api.keptClaims(repo, [number, ...entry.issues], canRead)
+  if (kept.refused) throw kept.refused
+  const unseen = on => stop(`can have an owner Desk doesn't see, because the claims kept in git ${on} can't be read`)
+  const onDraft = kept.get(number)?.claims
+  if (!onDraft) return unseen("on it")
+  const noted = draftWaits({}, onDraft, api.login, [])
+  const still = standing(noted, ended)
+  if (still) return stop(still)
+  const threads = [{ comments: [...draftComments, ...onDraft], on: "" }]
+  const holds = new Set([...entry.waits.holds, ...noted.holds, ...entry.owed])
   for (const named of entry.issues) {
     let issue
     try {
@@ -171,26 +183,19 @@ async function recipient(api, drain, number, entry, { now, successor, canRead })
       return stop(`names #${named}, which GitHub can't find, so correct its description`)
     }
     if (issue.state !== "open") continue
-    const comments = await api.comments(repo, named, ALL_COMMENTS)
+    const onIssue = kept.get(named)?.claims
+    if (!onIssue) return unseen(`on #${named}`)
+    const comments = [...await api.comments(repo, named, ALL_COMMENTS), ...onIssue]
     const waits = readWaits(entry, named, issue, comments, api.login, ended)
     const why = standing(waits, ended, ` on #${named}`)
     if (why) return stop(why)
     for (const key of waits.holds) holds.add(key)
-    threads.push({ comments, on: ` on #${named}`, number: named })
+    threads.push({ comments, on: ` on #${named}` })
   }
   const parts = partsToOffer(entry, [...holds].sort())
   if (!parts) {
     delete entry.owed
     return null
-  }
-
-  // A claim can be kept as a commit instead of a comment.
-  const kept = await api.keptClaims(repo, threads.map(thread => thread.number), canRead)
-  if (kept.refused) throw kept.refused
-  for (const thread of threads) {
-    const inGit = kept.get(thread.number)
-    if (!inGit) return stop(`can have an owner Desk doesn't see, because the claims kept in git${thread.on || " on it"} can't be read`)
-    thread.comments = [...thread.comments, ...inGit.claims]
   }
 
   const commits = await api.pullCommits(repo, number)
@@ -216,14 +221,14 @@ async function recipient(api, drain, number, entry, { now, successor, canRead })
   // Later commits that name no session are merges and bots.
   if (began.get(undefined) > began.get(author)) began.delete(undefined)
   const claimsAt = time => threads.flatMap(({ comments }) =>
-    liveClaim(drain, comments.filter(({ created_at }) => Date.parse(created_at) <= time), 0, time)?.name ?? [])
+    liveClaim({ account: api.login }, comments.filter(({ created_at }) => Date.parse(created_at) <= time), 0, time)?.name ?? [])
   const others = [...began].filter(([session]) => session !== author).map(([, time]) => time)
   const first = author && others.every(time => time > began.get(author))
   const authorsClaims = first ? claimsAt(began.get(author)).filter(name => !others.flatMap(claimsAt).includes(name)) : []
   const own = [...(!reason || reason === "yours" ? authorsClaims : []), ...(reason && drain.claimAs ? [drain.claimAs] : [])]
   const pushedAt = Math.max(0, ...commits.map(({ commit }) => Date.parse(commit.committer.date)))
   for (const { comments, on } of threads) {
-    const claim = liveClaim(drain, comments, pushedAt, now)
+    const claim = liveClaim({ account: api.login }, comments, pushedAt, now)
     if (!claim || own.includes(claim.name)) continue
     entry.claimedBy = claim.name
     return stop(`waits for ${claim.name} to release its claim${on}, or for that claim to lapse`)
@@ -240,9 +245,9 @@ function saveOffer(repo, number, entry, offer, now) {
 
 /**
  * Look at the drafts that wait for a hold, and check again on GitHub each one that is due an offer. `canRead(reads)` says whether
- * there is time for more. A draft it leaves, or can't read, waits for the next poll.
+ * there is time for more, and `canSpend()` whether GitHub's allowance has room for the claims. A draft it leaves, or can't read, waits for the next poll.
  */
-export async function pollDrafts(api, drain, state, { listed, now, canRead, successor }) {
+export async function pollDrafts(api, drain, state, { listed, now, canRead, canSpend, successor }) {
   const drafts = state.drafts ?? { seen: {} }
   const { syncedAt } = drafts
   // Forgotten until the changes are merged, so a poll that fails reads the whole list next time.
@@ -292,8 +297,13 @@ export async function pollDrafts(api, drain, state, { listed, now, canRead, succ
       const printed = Object.values(entry.offers ?? {}).some(({ role, printedAt }) => now - printedAt < RETRY_MS && !(parts.passedOn && role === "author"))
       if (entry.checkAt > now || printed) continue
       if (!canRead(4 + 2 * Math.min(entry.issues.length, LINKED_ISSUES))) return
+      if (!canSpend()) {
+        entry.stuck = "waits for GitHub's allowance to refill, so that Desk can read the claims on it"
+        continue
+      }
       entry.triedAt = now
       const offer = await recipient(api, drain, number, entry, { now, successor, canRead })
+      if (offer === undefined) return
       delete entry.waiting
       if (offer) saveOffer(drain.repo, number, entry, offer, now)
       else entry.checkAt = now + RETRY_MS
