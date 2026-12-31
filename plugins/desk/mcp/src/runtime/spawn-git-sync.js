@@ -1,6 +1,7 @@
 // Git that can wait on a server, for callers that need its answer before they go on. `spawnSync`'s own limit stops Git alone and
-// leaves the connection's process running (#4496), and nothing can run here while it blocks. So a Node process of its own runs
-// Git through `spawnGitAsync`, which ends everything Git started, and passes its answer back.
+// leaves the connection's process running (#4496). Git leads a process group here, so what it left can be ended once
+// `spawnSync` returns. Windows has no process groups, and once Git is gone nothing links the connection to it: there a Node
+// process of its own runs Git through `spawnGitAsync`, which ends the whole tree, and passes its answer back.
 
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
@@ -10,6 +11,9 @@ const REAL_SPAWN_SYNC = spawnSync
 const CHILD = fileURLToPath(new URL("./spawn-git-child.js", import.meta.url))
 // What the child gets on top of Git's own limit: to start on a busy machine, and to stop Git.
 const CHILD_ALLOWANCE_MS = 15_000
+// What Git started gets this long to remove its lock files.
+const STOP_GRACE_MS = 2_000
+const STOP_CHECK_MS = 20
 const NETWORK_COMMANDS = new Set(["clone", "fetch", "ls-remote", "pull", "push"])
 
 /** Whether Git talks to a remote for this argument list, which may open with `-c`, `-C` and `--git-dir` pairs. */
@@ -19,8 +23,32 @@ export function reachesRemote(args) {
   return NETWORK_COMMANDS.has(args[at]) && args[at + 1] !== "--get-url"
 }
 
+/** End what is left of the process group `leader` led. Blocks until it is gone, or for the grace. */
+function endGroup(leader) {
+  const pause = new Int32Array(new SharedArrayBuffer(4))
+  try {
+    process.kill(-leader, "SIGTERM")
+    for (let waited = 0; waited < STOP_GRACE_MS; waited += STOP_CHECK_MS) {
+      Atomics.wait(pause, 0, 0, STOP_CHECK_MS)
+      process.kill(-leader, 0)
+    }
+    process.kill(-leader, "SIGKILL")
+  } catch {
+    // Everything in the group has ended.
+  }
+}
+
 /** `spawnSync` with text output, for a command that can wait on a server: at its `timeout` everything it started is stopped. */
-export function spawnGitSync(command, args, { cwd, env = process.env, timeout }, { child = CHILD, allowanceMs = CHILD_ALLOWANCE_MS } = {}) {
+export function spawnGitSync(command, args, options, { platform = process.platform, ...helper } = {}) {
+  if (platform === "win32") return spawnThroughChild(command, args, options, helper)
+  // Node passes `detached` on for `spawnSync` too, though its documentation names it only for `spawn`.
+  const ran = spawnSync(command, args, { encoding: "utf8", ...options, detached: true })
+  // Without a pid Git never started, and 0 would name this process's own group.
+  if (ran.status === null && ran.pid > 0) endGroup(ran.pid)
+  return ran
+}
+
+function spawnThroughChild(command, args, { cwd, env = process.env, timeout }, { child = CHILD, allowanceMs = CHILD_ALLOWANCE_MS }) {
   const ran = spawnSync(process.execPath, [child], {
     cwd,
     input: JSON.stringify({ command, args, env, timeout }),

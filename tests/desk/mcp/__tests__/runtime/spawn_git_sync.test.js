@@ -74,6 +74,10 @@ const CALLERS = [
     const { spawnSync } = await import("node:child_process")
     const result = stoppable(spawnSync)("git", ["-C", root, "push", url, "HEAD:refs/heads/main"], { env: process.env, timeout: 8000 })
     say(result.status === null && result.error.code === "ETIMEDOUT")`],
+  ["spawnSync's stand-in for Windows", "http", `
+    const { spawnGitSync } = await import(SRC + "runtime/spawn-git-sync.js")
+    const result = spawnGitSync("git", ["-C", root, "ls-remote", url], { timeout: 8000 }, { platform: "win32" })
+    say(result.status === null && result.error.code === "ETIMEDOUT")`],
   ["runGit's ls-remote", "http", `
     const { runGit } = await import(SRC + "runtime/state-branch.js")
     say((await runGit({ cwd: root, args: ["ls-remote", url], timeoutMs: 8000 })).timedOut === true)`],
@@ -134,23 +138,36 @@ test("spawnGitAsync writes `input` and runs in `cwd`", async (t) => {
 
 test("spawnGitSync answers as spawnSync does", (t) => {
   const { root, env } = emptyRepo(t)
-  const missing = spawnGitSync("git", ["ls-remote", path.join(root, "missing.git")], { cwd: root, env, timeout: 30_000 })
-  assert.deepEqual([missing.status, missing.signal, missing.error], [128, null, undefined])
-  assert.match(missing.stderr, /missing\.git/u)
-  const here = spawnGitSync("git", ["ls-remote", "."], { cwd: root, env, timeout: 30_000 })
-  assert.deepEqual(here, { status: 0, signal: null, stdout: "", stderr: "" })
-  const absent = spawnGitSync(path.join(root, "no-such-git"), [], { timeout: 30_000 })
-  assert.deepEqual([absent.status, absent.error.code], [null, "ENOENT"])
+  for (const platform of new Set([process.platform, "win32"])) {
+    const missing = spawnGitSync("git", ["ls-remote", path.join(root, "missing.git")], { cwd: root, env, timeout: 30_000 }, { platform })
+    assert.deepEqual([missing.status, missing.signal, missing.error], [128, null, undefined])
+    assert.match(missing.stderr, /missing\.git/u)
+    const { status, signal, stdout, stderr } = spawnGitSync("git", ["ls-remote", "."], { cwd: root, env, timeout: 30_000 }, { platform })
+    assert.deepEqual([status, signal, stdout, stderr], [0, null, "", ""])
+    const absent = spawnGitSync(path.join(root, "no-such-git"), [], { timeout: 30_000 }, { platform })
+    assert.deepEqual([absent.status, absent.error.code], [null, "ENOENT"])
+  }
+})
+
+test("what ignores being asked to stop is ended too", { skip: process.platform === "win32" && "Windows has no process groups" }, async () => {
+  const stubborn = "process.on('SIGTERM', () => {}); console.log(process.pid); setInterval(() => {}, 1000)"
+  const parent = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(stubborn)}], { stdio: "inherit" }); setInterval(() => {}, 1000)`
+  const stopped = spawnGitSync(process.execPath, ["-e", parent], { timeout: 5000 })
+  assert.deepEqual([stopped.status, stopped.error.code], [null, "ETIMEDOUT"])
+  const left = Number(stopped.stdout)
+  assert.ok(left > 0, "it never started")
+  const gone = async () => { for (;;) { try { process.kill(left, 0) } catch { return "gone" } await new Promise((resolve) => setTimeout(resolve, 20)) } }
+  assert.equal(await within(10_000, gone()), "gone")
 })
 
 test("an answer that is lost is never an exit code, because Git may have done its work", (t) => {
   const { root } = emptyRepo(t)
   const child = path.join(root, "child.mjs")
   writeFileSync(child, "process.stderr.write('broken'); process.exit(1)")
-  const broken = spawnGitSync("git", ["ls-remote"], { timeout: 30_000 }, { child })
+  const broken = spawnGitSync("git", ["ls-remote"], { timeout: 30_000 }, { platform: "win32", child })
   assert.deepEqual([broken.status, broken.stderr, broken.error.code], [null, "broken", "spawn_git_sync_answer_lost"])
   writeFileSync(child, "setInterval(() => {}, 1000)")
-  const stuck = spawnGitSync("git", ["ls-remote"], { timeout: 50 }, { child, allowanceMs: 50 })
+  const stuck = spawnGitSync("git", ["ls-remote"], { timeout: 50 }, { platform: "win32", child, allowanceMs: 50 })
   assert.deepEqual([stuck.status, stuck.error.code], [null, "ETIMEDOUT"])
 })
 
