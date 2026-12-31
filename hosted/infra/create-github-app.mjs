@@ -115,6 +115,12 @@ function runCommand(command, args) {
 
 const azTarget = ({ app, resourceGroup, subscription }) => ["--name", app, "--resource-group", resourceGroup, "--subscription", subscription];
 
+function refuseKeyVaultReferences(shown, action) {
+  if ((shown.properties?.configuration?.secrets ?? []).some(({ keyVaultUrl }) => keyVaultUrl)) {
+    throw coded("unsupported-app", `The Container App has a Key Vault reference. Azure CLI may not preserve it during this update; resolve the update path before ${action}.`);
+  }
+}
+
 export async function ensureAppCanStoreSecrets({ run = runCommand, ...target }) {
   let shown;
   try {
@@ -122,9 +128,7 @@ export async function ensureAppCanStoreSecrets({ run = runCommand, ...target }) 
   } catch {
     throw coded("command-failed", "Could not read the Container App. Check az sign-in and access before creating the GitHub App.");
   }
-  if ((shown.properties?.configuration?.secrets ?? []).some(({ keyVaultUrl }) => keyVaultUrl)) {
-    throw coded("unsupported-app", "The Container App has a Key Vault reference. Azure CLI may not preserve it during this update; resolve the update path before creating the GitHub App.");
-  }
+  refuseKeyVaultReferences(shown, "creating the GitHub App");
 }
 
 export async function setSecrets({ secrets, run = runCommand, ...target }) {
@@ -134,6 +138,7 @@ export async function setSecrets({ secrets, run = runCommand, ...target }) {
   } catch {
     throw coded("command-failed", "az containerapp show failed; its answer may contain credentials, so it is not shown. Check the app before trying again.");
   }
+  refuseKeyVaultReferences(before, "storing credentials");
   const text = buildAppYaml({ shownYaml: before, setSecrets: Object.fromEntries(secrets.map(({ name, value }) => [name, value])) });
   const { file, dir } = writeAppYaml(text);
   try {

@@ -28,18 +28,29 @@ const CONVERSION = {
 };
 const TARGET = { app: "ouro-desk-hosted", resourceGroup: "rg-ouro-work-substrate", subscription: "sub-id" };
 const AZ_TARGET = ["--name", "ouro-desk-hosted", "--resource-group", "rg-ouro-work-substrate", "--subscription", "sub-id"];
-const SHOWN = JSON.parse(readFileSync(new URL("./fixtures/containerapp-shown.json", import.meta.url), "utf8"));
+const WITH_REFERENCE = JSON.parse(readFileSync(new URL("./fixtures/containerapp-shown.json", import.meta.url), "utf8"));
+const SHOWN = structuredClone(WITH_REFERENCE);
+SHOWN.properties.configuration.secrets = SHOWN.properties.configuration.secrets.map(({ name }) => ({ name }));
 const listedSecrets = () => SHOWN.properties.configuration.secrets.map((secret) => {
   const replacement = secretsFromConversion(CONVERSION).find(({ name }) => name === secret.name);
   return replacement ?? secret;
 });
 
 test("the app is checked for unsupported Key Vault references before App creation", async () => {
-  const run = async () => JSON.stringify(SHOWN);
+  const run = async () => JSON.stringify(WITH_REFERENCE);
   await assert.rejects(async () => githubApp.ensureAppCanStoreSecrets({ ...TARGET, run }), /Key Vault reference.*before creating/i);
-  const withoutReference = structuredClone(SHOWN);
-  withoutReference.properties.configuration.secrets = withoutReference.properties.configuration.secrets.filter(({ keyVaultUrl }) => !keyVaultUrl);
-  await githubApp.ensureAppCanStoreSecrets({ ...TARGET, run: async () => JSON.stringify(withoutReference) });
+  await githubApp.ensureAppCanStoreSecrets({ ...TARGET, run: async () => JSON.stringify(SHOWN) });
+});
+
+test("a Key Vault reference added after preflight is not sent to Azure CLI", async () => {
+  await githubApp.ensureAppCanStoreSecrets({ ...TARGET, run: async () => JSON.stringify(SHOWN) });
+  let updates = 0;
+  const run = async (_command, args) => {
+    if (args.slice(0, 2).join(" ") === "containerapp update") updates += 1;
+    return JSON.stringify(WITH_REFERENCE);
+  };
+  await assert.rejects(setSecrets({ secrets: secretsFromConversion(CONVERSION), ...TARGET, run }), /Key Vault reference/i);
+  assert.equal(updates, 0);
 });
 
 test("a write whose stored credentials differ is not reported as successful", async () => {
@@ -140,7 +151,7 @@ for (const fails of [false, true]) {
       const document = JSON.parse(readFileSync(file, "utf8"));
       for (const secret of secrets) assert.equal(document.properties.configuration.secrets.find(({ name }) => name === secret.name).value, secret.value);
       assert.doesNotThrow(() => createPrivateKey(document.properties.configuration.secrets.find(({ name }) => name === "desk-app-key").value));
-      assert.deepEqual(document.properties.configuration.secrets.find(({ name }) => name === "entra-client-secret"), SHOWN.properties.configuration.secrets.find(({ name }) => name === "entra-client-secret"));
+      assert.deepEqual(document.properties.configuration.secrets.map(({ name }) => name), SHOWN.properties.configuration.secrets.map(({ name }) => name));
       for (const { value } of secrets) assert.ok(!args.some((arg) => arg.includes(value)));
       if (fails) throw new Error(`bad input ${CONVERSION.client_secret} ${CONVERSION.pem}`);
       return "";
