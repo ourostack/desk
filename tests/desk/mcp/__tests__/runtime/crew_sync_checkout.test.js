@@ -152,7 +152,8 @@ test("an untracked draft in the way after a squash keeps both the worker and CLI
   write(root, "draft.md", "Unfinished")
   const worker = await runPushWorker({ root, env, clock: { sleep: async () => {} }, fileProblem: () => assert.fail("should not file") })
   const cli = await pushCli(root, env)
-  assert.doesNotMatch(cli.output, /up to date|someone changed the same files|draft\.md/iu)
+  assert.doesNotMatch(cli.output, /up to date|someone changed the same files/iu)
+  assert.match(cli.output, /uncommitted changes to draft\.md/u)
   assert.match(cli.output, /behind.*local changes|behind.*uncommitted/isu)
   assert.equal(cli.code, 1)
   assert.equal(worker.result, "behind")
@@ -170,22 +171,30 @@ test("an untracked draft in the way after a squash keeps both the worker and CLI
   assert.equal(held.unpushed, null)
 })
 
-for (const [draft, incoming] of [
+for (const [draft, incoming, text = "Same bytes"] of [
+  ["draft", "draft", "Unfinished"],
   ["draft", "draft"],
   ["draft", "draft/file"],
   ["draft/file", "draft"],
-]) test(`following a squash preserves an ignored ${draft} in the way of ${incoming} (#3254)`, async () => {
+]) test(`following a squash preserves an ignored ${draft} (${text}) in the way of ${incoming} (#3254, #4284)`, async () => {
   const { root, env, peer } = await crew()
   const head = git(root, "rev-parse", "HEAD")
   write(root, ".git/info/exclude", "/draft\n")
-  write(root, draft, "Same bytes")
+  write(root, draft, text)
   save(peer, incoming, "Same bytes")
   git(peer, "push", "-q")
   git(root, "fetch", "-q")
-  assert.deepEqual(catchUpBehind({ root, env }), { state: "behind", reason: "local_changes", paths: [] })
-  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  const result = catchUpBehind({ root, env })
+  // Only a file that already is the incoming one lets the checkout move.
+  if (draft === incoming && text === "Same bytes") {
+    assert.equal(result.state, "caught_up", JSON.stringify(result))
+    assert.equal(git(root, "rev-parse", "HEAD"), git(peer, "rev-parse", "HEAD"))
+  } else {
+    assert.deepEqual(result, { state: "behind", reason: "local_changes", paths: [draft] })
+    assert.equal(git(root, "rev-parse", "HEAD"), head)
+  }
   assert.equal(git(root, "status", "--porcelain"), "")
-  assert.equal(readFileSync(join(root, draft), "utf8"), "Same bytes")
+  assert.equal(readFileSync(join(root, draft), "utf8"), text)
 })
 
 test("a named pipe in the way of a squash stays a pipe and blocks earlier additions (#3254)", async t => {
@@ -197,7 +206,7 @@ test("a named pipe in the way of a squash stays a pipe and blocks earlier additi
   git(peer, "push", "-q")
   git(root, "fetch", "-q")
   execFileSync("mkfifo", [join(root, "pipe")])
-  assert.deepEqual(catchUpBehind({ root, env }), { state: "behind", reason: "local_changes", paths: [] })
+  assert.deepEqual(catchUpBehind({ root, env }), { state: "behind", reason: "local_changes", paths: ["pipe"] })
   assert.ok(fs.lstatSync(join(root, "pipe")).isFIFO())
   assert.equal(fs.existsSync(join(root, "first")), false)
   assert.equal(git(root, "rev-parse", "HEAD"), head)
@@ -229,7 +238,7 @@ for (const scenario of ["late", "late parent", "nested Crew", "case alias", "Uni
     assert.equal(result.state, "caught_up")
     assert.equal(readFileSync(join(root, incoming), "utf8"), "Published")
   } else {
-    assert.deepEqual(result, { state: "behind", reason: "local_changes", paths: [] })
+    assert.deepEqual(result, { state: "behind", reason: "local_changes", paths: late ? [] : [draft] })
     assert.equal(git(root, "rev-parse", "HEAD"), head)
   }
   assert.equal(git(root, "status", "--porcelain", "--untracked-files=no"), "")
@@ -411,6 +420,116 @@ test("rollback after a refused branch update leaves a replaced addition alone, e
   assert.equal(catchUpBehind({ root, env, spawnGit }).state, "behind")
   assert.equal(git(root, "rev-parse", "HEAD"), head)
   assert.equal(readFileSync(join(root, "incoming"), "utf8"), "Published")
+})
+
+test("#4284: undoing a refused update keeps an ignored file that already held the incoming bytes", async () => {
+  const { root, peer, env } = await crew()
+  const head = git(root, "rev-parse", "HEAD")
+  save(peer, "added", "Added")
+  save(peer, "kept", "Published")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  write(root, ".git/info/exclude", "/kept\n")
+  write(root, "kept", "Published")
+  const spawnGit = (cmd, args, opts) => args.includes("update-ref") ? { status: 1, stderr: "branch busy" } : spawnSync(cmd, args, opts)
+  assert.equal(catchUpBehind({ root, env, spawnGit }).state, "behind")
+  assert.equal(git(root, "rev-parse", "HEAD"), head)
+  assert.equal(git(root, "status", "--porcelain"), "")
+  assert.equal(fs.existsSync(join(root, "added")), false, "the update's own file is taken back")
+  assert.equal(readFileSync(join(root, "kept"), "utf8"), "Published")
+})
+
+test("#4284: an ignored file with the line endings Git would write doesn't hold a Crew checkout back", async () => {
+  const { root, peer, env } = await crew()
+  save(peer, ".gitattributes", "*.txt text eol=crlf\n")
+  save(peer, "note.txt", "Published\n")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  write(root, ".git/info/exclude", "/note.txt\n")
+  write(root, "note.txt", "Mine\r\n")
+  assert.deepEqual(catchUpBehind({ root, env }).paths, ["note.txt"])
+  assert.equal(readFileSync(join(root, "note.txt"), "utf8"), "Mine\r\n")
+  write(root, "note.txt", "Published\r\n")
+  const spawnGit = (cmd, args, opts) => args.includes("update-ref") ? { status: 1, stderr: "branch busy" } : spawnSync(cmd, args, opts)
+  assert.equal(catchUpBehind({ root, env, spawnGit }).state, "behind")
+  assert.equal(readFileSync(join(root, "note.txt"), "utf8"), "Published\r\n", "undoing the update leaves it")
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(readFileSync(join(root, "note.txt"), "utf8"), "Published\r\n")
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("#4284: an ignored script holds a Crew checkout back only where Git records permissions", { skip: process.platform === "win32" }, async () => {
+  const { root, peer, env } = await crew()
+  save(peer, "run.sh", "Published")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  write(root, ".git/info/exclude", "/run.sh\n")
+  write(root, "run.sh", "Published")
+  fs.chmodSync(join(root, "run.sh"), 0o755)
+  assert.deepEqual(catchUpBehind({ root, env }).paths, ["run.sh"])
+  git(root, "config", "core.fileMode", "false")
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(fs.statSync(join(root, "run.sh")).mode & 0o777, 0o755)
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("#4284: ignored links and an empty folder in a Crew checkout's way are kept or named", { skip: process.platform === "win32" }, async () => {
+  const { root, peer, env } = await crew()
+  fs.symlinkSync("target", join(peer, "same"))
+  git(peer, "add", "same")
+  git(peer, "commit", "-qm", "Save link", "--", "same")
+  for (const name of ["folder", "file"]) save(peer, name, "Published")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  write(root, ".git/info/exclude", "/same\n/file\n")
+  fs.symlinkSync("target", join(root, "same"))
+  fs.symlinkSync("elsewhere", join(root, "file"))
+  fs.mkdirSync(join(root, "folder"))
+  assert.deepEqual(catchUpBehind({ root, env }).paths, ["file", "folder"])
+  assert.equal(fs.readlinkSync(join(root, "file")), "elsewhere")
+  fs.unlinkSync(join(root, "file"))
+  fs.rmdirSync(join(root, "folder"))
+  assert.equal(catchUpBehind({ root, env }).state, "caught_up")
+  assert.equal(fs.readlinkSync(join(root, "same")), "target")
+  assert.equal(git(root, "status", "--porcelain"), "")
+})
+
+test("#4284: any one Git call failing while a Crew update is undone leaves an ignored file as it was", async () => {
+  const { root, peer, env } = await crew()
+  save(peer, ".gitattributes", "*.txt text eol=crlf\n")
+  save(peer, "note.txt", "Published\n")
+  save(peer, "folder", "Published")
+  git(peer, "push", "-q")
+  git(root, "fetch", "-q")
+  write(root, ".git/info/exclude", "/note.txt\n/folder/\n")
+  write(root, "note.txt", "Published\r\n")
+  const head = git(root, "rev-parse", "HEAD")
+  for (const inWay of [false, true]) {
+    if (inWay) write(root, "folder/own", "Mine")
+    let calls = Infinity
+    // Windows starts processes slowly, so it tries every sixth call.
+    for (let failing = 0; failing <= calls; failing += process.platform === "win32" ? 6 : 1) {
+      let call = 0
+      let failed = ""
+      const result = catchUpBehind({ root, env, spawnGit: (cmd, args, opts) => {
+        if (args.includes("update-ref")) return { status: 1, stderr: "branch busy" }
+        call += 1
+        if (call !== failing) return spawnSync(cmd, args, opts)
+        failed = args.slice(2).join(" ")
+        return { status: 128, signal: null, stdout: "", stderr: "fatal: this call failed" }
+      } })
+      if (failing === 0) calls = call
+      const at = `call ${failing}: ${failed} -> ${JSON.stringify(result)}`
+      assert.equal(readFileSync(join(root, "note.txt"), "utf8"), "Published\r\n", at)
+      if (inWay) assert.equal(readFileSync(join(root, "folder/own"), "utf8"), "Mine", at)
+      assert.equal(git(root, "rev-parse", "HEAD"), head, at)
+      // An undo that failed leaves what the update wrote, so start again from the same place.
+      git(root, "read-tree", head)
+      for (const name of [".gitattributes", ...(inWay ? [] : ["folder"])]) fs.rmSync(join(root, name), { force: true })
+      git(root, "checkout", "-q", "--", ".")
+    }
+    assert.ok(calls > 10)
+  }
 })
 
 test("rollback cannot discard a staged card and a later edit on the same card (#3254)", async () => {

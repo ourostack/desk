@@ -376,9 +376,9 @@ test("git failures are reported, not thrown", async () => {
     assertRoute(commit.route_around)
     return commit
   }
+  assert.match((await routed(failing("rev-parse", "--show-prefix"))).reason, /place the desk in its repository/u)
   assert.equal((await routed(failing("add"))).status, "failed")
   assert.match((await routed(failing("diff", "--cached"))).reason, /list the staged changes/u)
-  assert.match((await routed(failing("ls-files", "-s"))).reason, /read the index/u)
   // Since #632 the tidy commit is hooks, `git commit-tree` and one compare-and-swap `git update-ref`, never a `git commit`; each
   // failure says which step failed and why.
   assert.match((await routed(failing("read-tree"))).reason, /git read-tree failed: read-tree failed/u)
@@ -422,4 +422,81 @@ test("a tidy with an unstaged fixed file holds before staging it while a revert 
   assert.equal(result.status, "nothing_to_commit")
   assert.match(result.commit.reason, /revert is in progress/u)
   assert.deepEqual(await snapshot(root), before, "the unstaged record was not staged into the revert")
+})
+
+// A desk can be a folder of a larger repository, where Git names a staged file from the repository's top and `paths` names it from the desk (#4393).
+for (const nested of [false, true]) {
+  const where = nested ? "in a larger repository" : "at its repository's top"
+
+  async function deskWithNeighbour() {
+    const top = await mkTempDeskRoot()
+    const root = nested ? path.join(top, "team notes", "desk") : top
+    for (const folder of ["_meta", "_archive", "old-track/job", "kept-track/job"]) await fs.mkdir(path.join(root, folder), { recursive: true })
+    await fs.mkdir(path.join(top, "app"), { recursive: true })
+    git(top, ["init", "-q"])
+    git(top, ["config", "user.email", "t@example.com"])
+    git(top, ["config", "user.name", "T"])
+    await fs.writeFile(path.join(root, "old-track/job/task.md"), CARD)
+    await fs.writeFile(path.join(root, "kept-track/job/task.md"), CARD.replace("One", "Two"))
+    await fs.writeFile(path.join(root, "gone.md"), "a note the tidy deletes\n")
+    await fs.writeFile(path.join(top, "app/task.md"), "not the desk's\n")
+    await fs.writeFile(path.join(top, "app/moved.txt"), "one\ntwo\nthree\nfour\n")
+    git(top, ["add", "-A"])
+    git(top, ["commit", "-q", "-m", "seed"])
+    ensureCardGuard(root)
+    await fs.writeFile(path.join(top, "app/task.md"), "someone else's staged change\n")
+    git(top, ["mv", "app/moved.txt", "app/renamed.txt"])
+    git(top, ["add", "app/task.md"])
+    return { top, root, inTop: (file) => path.relative(top, path.join(root, file)).split(path.sep).join("/") }
+  }
+  const committed = (top) => git(top, ["show", "--name-status", "--no-renames", "--format=", "HEAD"]).stdout.trim().split("\n").sort()
+  const neighbour = "M\tapp/task.md\nR100\tapp/moved.txt\tapp/renamed.txt\n"
+  const stagedInTop = (top) => git(top, ["diff", "--cached", "-M", "--name-status"]).stdout.trim().split("\n").sort().join("\n") + "\n"
+
+  for (const stagedMove of [true, false]) test(`a tidy of a desk ${where} commits its edit, deletion and move, and nothing else (move staged: ${stagedMove})`, async () => {
+    const { top, root, inTop } = await deskWithNeighbour()
+    await fs.mkdir(path.join(root, "new-track/job"), { recursive: true })
+    if (stagedMove) git(root, ["mv", "old-track/job/task.md", "new-track/job/task.md"])
+    else await fs.rename(path.join(root, "old-track/job/task.md"), path.join(root, "new-track/job/task.md"))
+    await fs.writeFile(path.join(root, "kept-track/job/task.md"), CARD.replace("active", "done"))
+    await fs.rm(path.join(root, "gone.md"))
+    const result = await save(root, { paths: ["old-track/job/task.md", "new-track/job/task.md", "kept-track/job/task.md", "gone.md"], message: "Tidy", tidy: true })
+    assert.equal(result.status, "committed")
+    assert.deepEqual(committed(top), [`A\t${inTop("new-track/job/task.md")}`, `D\t${inTop("gone.md")}`, `D\t${inTop("old-track/job/task.md")}`, `M\t${inTop("kept-track/job/task.md")}`].sort())
+    assert.match(result.card_note, /This save committed kept-track\/job\/task\.md as written\./u)
+    assert.match(result.card_note, /(?:^|\s)kept-track\/job\/task\.md now says done without evidence/u)
+    assert.equal(stagedInTop(top), neighbour, "what somebody staged beside the desk is still staged, and only that")
+  })
+
+  test(`half a move in a desk ${where} is refused with a path that completes the save`, async () => {
+    for (const [given, other] of [["new-track/job/task.md", "old-track/job/task.md"], ["old-track/job/task.md", "new-track/job/task.md"]]) {
+      const { top, root } = await deskWithNeighbour()
+      await fs.mkdir(path.join(root, "new-track/job"), { recursive: true })
+      git(root, ["mv", "old-track/job/task.md", "new-track/job/task.md"])
+      const before = head(top)
+      const refusal = await save(root, { paths: [given], message: "Tidy", tidy: true }).then(() => assert.fail("half a move was committed"), (error) => error.message)
+      const named = /add (.+) to `paths`/u.exec(refusal)?.[1]
+      assert.equal(named, other)
+      assert.equal(head(top), before)
+      assert.equal((await save(root, { paths: [given, named], message: "Tidy", tidy: true })).status, "committed")
+      assert.equal(stagedInTop(top), neighbour)
+    }
+  })
+}
+
+test("a tidy refuses a move across the desk's edge, and never names a path it would then refuse", async () => {
+  const top = await mkTempDeskRoot()
+  const root = path.join(top, "desk")
+  await fs.mkdir(path.join(root, "_meta"), { recursive: true })
+  git(top, ["init", "-q"])
+  git(top, ["config", "user.email", "t@example.com"])
+  git(top, ["config", "user.name", "T"])
+  await fs.writeFile(path.join(top, "notes.md"), "one\ntwo\nthree\n")
+  git(top, ["add", "-A"])
+  git(top, ["commit", "-q", "-m", "seed"])
+  git(top, ["mv", "notes.md", "desk/notes.md"])
+  const before = head(top)
+  await assert.rejects(save(root, { paths: ["notes.md"], message: "Tidy", tidy: true }), /Commit this move with git: its other side, notes\.md, is outside this desk/u)
+  assert.equal(head(top), before)
+  assert.match(staged(top), /^R100\tnotes\.md\tdesk\/notes\.md$/mu)
 })
