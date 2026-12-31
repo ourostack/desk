@@ -104,16 +104,17 @@ for (const fails of [false, true]) {
     const run = async (command, args) => {
       assert.equal(command, "az");
       assert.deepEqual(args.slice(0, -secrets.length), ["containerapp", "secret", "set", ...AZ_TARGET, "--output", "none", "--secrets"]);
-      files = args.slice(-secrets.length).map((arg) => {
-        assert.ok(arg.startsWith("@"));
-        return arg.slice(1);
+      files = args.slice(-secrets.length).map((arg, index) => {
+        const prefix = `${secrets[index].name}=@`;
+        assert.ok(arg.startsWith(prefix));
+        return arg.slice(prefix.length);
       });
       directory = dirname(files[0]);
       assert.equal(statSync(directory).mode & 0o777, 0o700);
       for (const [index, file] of files.entries()) {
         assert.equal(dirname(file), directory);
         assert.equal(statSync(file).mode & 0o777, 0o600);
-        assert.equal(readFileSync(file, "utf8"), `${secrets[index].name}=${secrets[index].value}`);
+        assert.equal(readFileSync(file, "utf8"), secrets[index].value);
         if (secrets[index].name === "desk-app-key") assert.doesNotThrow(() => createPrivateKey(secrets[index].value.replace(/\n+$/, "")));
       }
       for (const { value } of secrets) assert.ok(!args.some((arg) => arg.includes(value)));

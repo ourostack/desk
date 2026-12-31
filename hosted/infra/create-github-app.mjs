@@ -117,13 +117,13 @@ function runCommand(command, args) {
 const azTarget = ({ app, resourceGroup, subscription }) => ["--name", app, "--resource-group", resourceGroup, "--subscription", subscription];
 
 export async function setSecrets({ secrets, run = runCommand, ...target }) {
-  // Azure CLI expands each @file as one secret argument; it removes trailing newlines, which PEM does not need.
+  // Azure CLI expands each name=@file as one secret argument; it removes trailing newlines, which PEM does not need.
   const dir = mkdtempSync(join(tmpdir(), "desk-app-secrets-"));
   try {
     const files = secrets.map(({ name, value }, index) => {
       const file = join(dir, String(index));
-      writeFileSync(file, `${name}=${value}`, { mode: 0o600, flag: "wx" });
-      return `@${file}`;
+      writeFileSync(file, value, { mode: 0o600, flag: "wx" });
+      return `${name}=@${file}`;
     });
     try {
       await run("az", ["containerapp", "secret", "set", ...azTarget(target), "--output", "none", "--secrets", ...files]);
