@@ -2024,6 +2024,10 @@ function bootResult({ directory }) {
       if (!/^[a-f0-9]{16}$/u.test(attempt)) return { status: "unknown", reason: "unreadable" };
       name += `.${attempt}`;
     }
+    if (fs.lstatSync(path.join(directory, results, `${name}.start`), { throwIfNoEntry: false })) {
+      const record = boundedText(directory, `${results}/${name}.start`, 1024);
+      if (!record || JSON.parse(record).retired) return { status: "unknown", reason: "unreadable" };
+    }
     if (!fs.lstatSync(path.join(directory, results, `${name}.txt`), { throwIfNoEntry: false })) return { status: "missing" };
     const text = boundedText(directory, `${results}/${name}.txt`, maxBootBytes);
     if (text === null) return { status: "unknown", reason: "unreadable" };

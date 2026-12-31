@@ -24,6 +24,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { claimTelling, isTold } from "./given-once.cjs"
+import { copilotSessionFile } from "./copilot-session.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { sessionHost } from "./other-sessions.js"
 import { publicationArgs } from "./publication-mode.js"
@@ -141,8 +142,17 @@ export function startBoot({ key, folder, sessionId, env, launch, stateDir = reso
     if (fresh) {
       const previous = [paths.start, paths.text, paths.delivered, paths.ended]
       if (previous.some(existsSync)) {
-        paths = attemptPaths(paths.base, randomBytes(8).toString("hex"))
-        writeText(`${paths.base}.current`, paths.attempt)
+        const next = attemptPaths(paths.base, randomBytes(8).toString("hex"))
+        try {
+          writeText(`${next.base}.current`, next.attempt)
+        } catch {
+          // Never let the previous detached writer answer for a retry whose selector could not be saved.
+          writeText(paths.start, JSON.stringify({ retired: true }))
+          rmSync(paths.delivered, { force: true })
+          rmSync(paths.ended, { force: true })
+          return { state: "failed", paths }
+        }
+        paths = next
         for (const file of previous) rmSync(file, { force: true })
       }
     }
@@ -175,7 +185,7 @@ export function startBoot({ key, folder, sessionId, env, launch, stateDir = reso
       // Node reports most spawn failures here, after spawn returned a child with no pid. Unsaid, a reader takes that for a boot still running.
       child.on?.("error", failed)
       child.unref?.()
-      if (typeof child.pid === "number") writeFileSync(paths.start, JSON.stringify({ at: now(), pid: child.pid }))
+      if (typeof child.pid === "number") writeFileSync(paths.start, JSON.stringify({ at: now(), pid: child.pid, host: host?.started ? `${host.pid}:${host.started}` : undefined }))
       return { state: "started", paths }
     } catch (error) {
       return failed(error)
@@ -188,14 +198,28 @@ export function startBoot({ key, folder, sessionId, env, launch, stateDir = reso
 function startRecord(paths) {
   try {
     const record = JSON.parse(readFileSync(paths.start, "utf8"))
-    return { at: Number.isFinite(record.at) ? record.at : null, pid: Number.isInteger(record.pid) && record.pid > 0 ? record.pid : null }
+    return {
+      at: Number.isFinite(record.at) ? record.at : null,
+      pid: Number.isInteger(record.pid) && record.pid > 0 ? record.pid : null,
+      host: record.host,
+      retired: record.retired === true,
+    }
   } catch {
     return { at: null, pid: null }
   }
 }
 
-function running(paths, now) {
-  const { at, pid } = startRecord(paths)
+// Copilot can submit a resumed prompt before sessionStart tells us it is a resume. Only reuse a prior session's
+// unclaimed result in the same host process. An uncertain result stays available to Desk after sessionStart.
+export function promptCanDeliver(paths, sessionId, env) {
+  const { pid, host } = startRecord(paths)
+  if (pid === null) return false
+  if (!host) return !existsSync(copilotSessionFile(resolveDeskStateDir({ env }), sessionId))
+  const current = sessionHost()
+  return Boolean(current?.started && host === `${current.pid}:${current.started}`)
+}
+
+function running(paths, { at, pid }, now) {
   if (pid === null) {
     // Even a starter interrupted mid-write leaves a timestamp on the file.
     try {
@@ -228,10 +252,12 @@ export async function awaitBoot({ paths, waitMs = 0, now = Date.now, pause = sle
   if (paths === null || paths === undefined) return { boot: null, reason: "none" }
   const deadline = now() + Math.max(0, waitMs)
   for (;;) {
+    const record = startRecord(paths)
+    if (record.retired) return { boot: null, reason: "ended" }
     let text = readText(paths)
     if (text === null) {
       if (!existsSync(paths.start)) return { boot: null, reason: "none" }
-      if (!running(paths, now)) {
+      if (!running(paths, record, now)) {
         // The boot can publish and exit between the first read and the process check.
         text = readText(paths)
         if (text === null) return { boot: null, reason: "ended" }
@@ -239,7 +265,7 @@ export async function awaitBoot({ paths, waitMs = 0, now = Date.now, pause = sle
     }
     if (text !== null) {
       if (paths.attempt !== currentAttempt(paths.base)) return { boot: null, reason: "none" }
-      const { at } = startRecord(paths)
+      const { at } = record
       let seconds = null
       try {
         if (at !== null) seconds = Math.max(0, (statSync(paths.text).mtimeMs - at) / 1000)
@@ -253,19 +279,13 @@ export async function awaitBoot({ paths, waitMs = 0, now = Date.now, pause = sle
   }
 }
 
-// A session-start hook can finish after its shell gave up. Leave the warning for a prompt or Desk reply that can carry it.
+// Session hooks can finish too late or before a resume is known. Only a Desk reply gives the warning.
 export const CHECK_BOOT_LINE = "Call desk_status to check whether Desk finished starting before you rely on this copy."
-const BOOT_WARNING = "Desk boot: no result arrived and Desk cannot confirm that the boot is running. This desk may be out of date. Start a new session to retry."
-
-export function endedBootLine(paths, { hold = false, fallback = false } = {}) {
-  if (paths.attempt !== currentAttempt(paths.base)) return ""
-  if (claimTelling(paths.ended, { hold })) return BOOT_WARNING
-  return fallback && !isTold(paths.ended) ? BOOT_WARNING : ""
-}
+export const BOOT_WARNING = "Desk boot: Desk could not confirm a result for this session. This desk may be out of date. Start a new session to retry."
 
 /** True for one caller per session: the one that may hand the boot to the agent. With `hold`, only until that process ends without having answered. */
 export function claimDelivery(paths, { hold = false } = {}) {
-  return paths !== null && paths !== undefined && paths.attempt === currentAttempt(paths.base) && claimTelling(paths.delivered, { hold })
+  return paths !== null && paths !== undefined && paths.attempt === currentAttempt(paths.base) && !startRecord(paths).retired && claimTelling(paths.delivered, { hold })
 }
 
 /** Whether the text was already handed over (without claiming it). */
@@ -348,32 +368,40 @@ export function withStartupBoot({
       if (first && !existsSync(paths.start)) {
         start({ key, folder: env.CLAUDE_PROJECT_DIR || cwd, sessionId: env.COPILOT_AGENT_SESSION_ID, env, launch, stateDir, script: served ?? (pluginRoot === null ? BOOT_SCRIPT : path.join(pluginRoot, "mcp", "scripts", "session-boot.js")) })
       }
-      if (!wasDelivered(paths)) {
-        const { boot, reason } = await awaitBoot({ paths, waitMs: first ? waitMs : 0, pause })
-        if (call?.signal?.aborted) return result
-        if (boot !== null && claimDelivery(paths)) {
-          result = append(result, bootContext({ boot }).text)
-        } else if (reason === "ended") {
-          // If the disk is full, remember the warning here and retry saving the claim on a later reply.
-          const warning = endedBootLine(paths, { fallback: true })
-          if (warning && warned !== paths.ended) {
-            warned = paths.ended
-            result = append(result, warning)
-          }
-        } else if (boot === null && first && existsSync(paths.start)) {
-          result = append(result, "Desk's boot has not finished or did not leave a result. Carry on with the operator's request; desk_status reports the desk's state, and the boot's result arrives with a later Desk reply if it finishes.")
-        }
-      }
+      let observed = wasDelivered(paths) ? null : await awaitBoot({ paths, waitMs: first ? waitMs : 0, pause })
+      if (call?.signal?.aborted) return result
+      let route
       if (call?.name === TASK_FOCUS) {
         const track = call?.input?.track
         const slug = call?.input?.slug
         const id = `${track}/${slug}`
         if (hasText(track) && hasText(slug) && call.input.clear !== true && !routed.has(id)) {
           routed.add(id)
-          const text = await taskBoot({ env, cwd, launch, track, slug, script: served })
-          if (hasText(text)) result = append(result, text)
+          try {
+            route = await taskBoot({ env, cwd, launch, track, slug, script: served })
+            if (observed && !call?.signal?.aborted) observed = await awaitBoot({ paths })
+          } finally {
+            if (call?.signal?.aborted) routed.delete(id)
+          }
+          if (call?.signal?.aborted) return result
         }
       }
+      // Nothing that can suspend the reply belongs between taking a delivery claim and returning it.
+      if (observed && paths.attempt === currentAttempt(paths.base) && !wasDelivered(paths)) {
+        const { boot, reason } = observed
+        if (boot !== null && claimDelivery(paths)) {
+          result = append(result, bootContext({ boot }).text)
+        } else if (reason === "ended") {
+          // If the disk is full, remember the warning here and retry saving the claim on a later reply.
+          if ((claimTelling(paths.ended) || !isTold(paths.ended)) && warned !== paths.ended) {
+            warned = paths.ended
+            result = append(result, BOOT_WARNING)
+          }
+        } else if (boot === null && first && existsSync(paths.start)) {
+          result = append(result, "Desk's boot has not finished or did not leave a result. Carry on with the operator's request; desk_status reports the desk's state, and the boot's result arrives with a later Desk reply if it finishes.")
+        }
+      }
+      if (hasText(route)) result = append(result, route)
     } catch {
       // The reply is the tool's own, unchanged.
     }

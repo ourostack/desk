@@ -27,6 +27,7 @@ import {
   withStartupBoot,
 } from "../../../../../plugins/desk/mcp/src/runtime/startup-boot.js"
 import { runBootCli } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
+import { recordCopilotSession } from "../../../../../plugins/desk/mcp/src/runtime/copilot-session.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import sharedComputer from "../../../../../plugins/desk/hooks/lib/shared-computer.cjs"
@@ -257,8 +258,9 @@ test("a cancelled reply leaves both the warning and any late result for the next
 })
 
 test("a server warns once even if it cannot save the warning, then delivers the boot after writes recover", async (t) => {
-  const dir = stateDir()
-  const env = { COPILOT_AGENT_SESSION_ID: "full" }
+  const { desk, env } = deskFixture("refused-warning")
+  env.COPILOT_AGENT_SESSION_ID = "full"
+  const dir = resolveDeskStateDir({ env })
   const { paths } = startBoot({ key: "s:full", env, stateDir: dir, spawn: fakeSpawn({ pid: null }).spawn, now: () => Date.now() - 5000 })
   const serve = withStartupBoot({ callTool: async () => reply("status"), env, stateDir: dir, allowInTest: true })
   const refuse = t.mock.method(fs, "writeFileSync", (file, ...args) => {
@@ -268,10 +270,47 @@ test("a server warns once even if it cannot save the warning, then delivers the 
   assert.match((await serve(call("desk_status"))).content[1].text, /out of date/u)
   assert.deepEqual(await serve(call("desk_status")), reply("status"))
   refuse.mock.restore()
+  const prompt = () => promptGave(promptRun({ sessionId: "full", cwd: desk, prompt: "What's next?" }, env))
+  assert.doesNotMatch(prompt(), /out of date/u)
+  assert.equal(prompt(), "")
   assert.deepEqual(await serve(call("desk_status")), reply("status"))
   writeFileSync(paths.text, "late result")
   assert.match((await serve(call("desk_status"))).content[1].text, /late result/u)
   assert.deepEqual(await serve(call("desk_status")), reply("status"))
+})
+
+test("cancellation during the named task's route check cannot consume the boot or its warning", async () => {
+  for (const ready of [true, false]) {
+    const dir = stateDir()
+    const env = { COPILOT_AGENT_SESSION_ID: "routing" }
+    const { paths } = startBoot({ key: "s:routing", env, stateDir: dir, spawn: fakeSpawn({ pid: null }).spawn, now: () => Date.now() - 5000 })
+    if (ready) writeFileSync(paths.text, "ready step")
+    const controller = new AbortController()
+    const serve = withStartupBoot({
+      callTool: async () => reply("status"), env, stateDir: dir, allowInTest: true,
+      taskBoot: async () => { controller.abort(); return "push route" },
+    })
+    const task = { track: "ops", slug: "ship" }
+    assert.deepEqual(await serve(call("task_focus", task, { signal: controller.signal })), reply("status"))
+    assert.match((await serve(call("desk_status"))).content[1].text, ready ? /ready step/u : /out of date/u)
+    assert.deepEqual(await serve(call("desk_status")), reply("status"))
+    assert.equal((await serve(call("task_focus", task))).content[1].text, "push route")
+  }
+})
+
+test("a retry that cannot select a new result never delivers the abandoned attempt", async () => {
+  const { desk, env } = deskFixture("failed-retry")
+  const dir = resolveDeskStateDir({ env })
+  env.CLAUDE_PROJECT_DIR = desk
+  const options = { key: serverBootKey(env), env, stateDir: dir, hostOptions: { budgetMs: 0 }, spawn: fakeSpawn({ pid: null }).spawn }
+  const { paths } = startBoot(options)
+  mkdirSync(`${paths.base}.current.${process.pid}.tmp`)
+  assert.equal(startBoot({ ...options, fresh: true }).state, "failed")
+  writeFileSync(paths.text, "abandoned step")
+  const serve = withStartupBoot({ callTool: async () => reply("status"), env, stateDir: dir, allowInTest: true })
+  const first = await serve(call("desk_status"))
+  assert.doesNotMatch(JSON.stringify(first), /abandoned step/u)
+  assert.match(first.content[1].text, /out of date/u)
 })
 
 test("a retry only delivers the new step whether an unrecorded detached boot finishes first or last", async () => {
@@ -299,18 +338,35 @@ test("a retry only delivers the new step whether an unrecorded detached boot fin
   }
 })
 
-test("an interrupted start warns on the next Copilot prompt, leaving a resumed session free to boot", { skip: process.platform === "win32" }, () => {
+test("a prompt before Copilot resume cannot take an unconfirmed result, but a same-session Desk reply can", { skip: process.platform === "win32" }, async () => {
   const { desk, env } = deskFixture("copilot-interrupted")
   const sessionId = "interrupted"
   const options = { key: bootKey({ sessionId }), env, spawn: fakeSpawn({ pid: null }).spawn, now: () => Date.now() - 5000 }
-  startBoot(options)
+  const { paths } = startBoot(options)
+  writeFileSync(paths.text, "unconfirmed step")
   const prompt = () => promptGave(promptRun({ sessionId, cwd: desk, prompt: "What's next?" }, env))
-  assert.match(prompt(), /Desk boot: .*out of date.*new session/u)
+  const first = prompt()
+  assert.doesNotMatch(first, /unconfirmed step/u)
+  assert.match(first, /desk_status/u)
   assert.equal(prompt(), "")
+  const serve = withStartupBoot({ callTool: async () => reply("status"), env: { ...env, COPILOT_AGENT_SESSION_ID: sessionId }, stateDir: resolveDeskStateDir({ env }), allowInTest: true })
+  assert.match((await serve(call("desk_status"))).content[1].text, /unconfirmed step/u)
+  assert.deepEqual(await serve(call("desk_status")), reply("status"))
   const retry = startBoot({ ...options, fresh: true })
   assert.equal(retry.state, "started")
   writeFileSync(retry.paths.text, "Desk boot: ready\n")
-  assert.match(prompt(), /Desk boot: ready/u)
+  assert.match((await serve(call("desk_status"))).content[1].text, /Desk boot: ready/u)
+})
+
+test("a pre-resume prompt cannot claim a previous host's result just because it recorded a PID", { skip: process.platform === "win32" }, () => {
+  const { desk, env } = deskFixture("copilot-previous")
+  const sessionId = "previous"
+  recordCopilotSession({ sessionId, folder: desk, env })
+  const { paths } = startBoot({ key: bootKey({ sessionId }), env, spawn: fakeSpawn().spawn, hostOptions: { budgetMs: 0 } })
+  writeFileSync(paths.text, "old host's step")
+  const prompt = promptGave(promptRun({ sessionId, cwd: desk, prompt: "What's next?" }, env))
+  assert.doesNotMatch(prompt, /old host's step/u)
+  assert.equal(wasDelivered(paths), false)
 })
 
 for (const code of ["ENOENT", "EACCES"]) {
