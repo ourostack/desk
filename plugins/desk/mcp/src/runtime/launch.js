@@ -1273,8 +1273,8 @@ function resolveSharedState({ workspace, desk, repo, mission, nowMs, env, spawn,
   }
 }
 
-function snapshotRefs(remote, { env, spawn }) {
-  return runGit(os.tmpdir(), ["ls-remote", remote], { env, spawn }).stdout.trim()
+function snapshotRefs(remote, { env, spawn, allowFailure }) {
+  return runGit(os.tmpdir(), ["ls-remote", remote], { env, spawn, allowFailure }).stdout.trim()
 }
 
 /** Whether the worker itself wrote to the shared target: a ref now names a commit it made, or the mission branch lost its baseline. Other hosts publish while a worker runs, so a moved ref alone shows nothing. */
@@ -2257,8 +2257,11 @@ async function runBlindObserver({ hostInfo, repoDir, baselineCommit, candidateCo
 function pushDeskUpdate({ deskClone, deskBranch, card, expectedCardBlob, writeFiles, commitMessage, env, spawn }) {
   const [track, slug] = card.split("/")
   const cardRel = `${track}/${slug}/task.md`
+  let sent = null
   for (let attempt = 0; attempt < MAX_DESK_PUSH_RETRIES; attempt += 1) {
     runGit(deskClone, ["fetch", "-q", "origin", deskBranch], { env, spawn })
+    // The last try may have landed with nobody able to say so.
+    if (sent !== null && runGit(deskClone, ["merge-base", "--is-ancestor", sent, `origin/${deskBranch}`], { env, spawn, allowFailure: true }).status === 0) return { pushed: true, reason: null }
     runGit(deskClone, ["checkout", "-q", "-B", deskBranch, `origin/${deskBranch}`], { env, spawn })
     const remoteHead = runGit(deskClone, ["rev-parse", "HEAD"], { env, spawn }).stdout.trim()
     const remoteBlob = runGit(deskClone, ["rev-parse", "--verify", "--quiet", `HEAD:${cardRel}`], { env, spawn, allowFailure: true }).stdout.trim()
@@ -2268,6 +2271,7 @@ function pushDeskUpdate({ deskClone, deskBranch, card, expectedCardBlob, writeFi
     writeFiles(deskClone)
     runGit(deskClone, ["add", "--", `${track}/${slug}/task.md`, `${track}/${slug}/log.md`], { env, spawn })
     runGit(deskClone, ["commit", "-q", "-m", commitMessage], { env, spawn })
+    sent = runGit(deskClone, ["rev-parse", "HEAD"], { env, spawn }).stdout.trim()
     if (pushBranch(deskClone, deskBranch, remoteHead, { env, spawn }).status === 0) return { pushed: true, reason: null }
   }
   return { pushed: false, reason: "desk_push_conflict" }
@@ -3124,10 +3128,10 @@ export async function runLaunch({
     runGit(publishClone, ["fetch", "-q", workerRepoDir, candidateHead], { env, spawn: spawnSyncImpl })
     runGit(publishClone, ["checkout", "-q", "-B", mission.branch, "FETCH_HEAD"], { env, spawn: spawnSyncImpl })
     const pushedTarget = pushBranch(publishClone, mission.branch, headSha, { env, spawn: spawnSyncImpl })
-    const refsNow = pushedTarget.status === 0 ? [] : snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl }).split("\n")
+    const unknown = pushedTarget.landed === "unknown"
+    const refsNow = pushedTarget.status === 0 ? [] : snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl, allowFailure: unknown }).split("\n")
     const branchAt = (commit) => refsNow.includes(`${commit}\trefs/heads/${mission.branch}`)
     if (pushedTarget.status !== 0 && !branchAt(candidateHead)) {
-      const unknown = pushedTarget.landed === "unknown"
       const moved = !unknown && !branchAt(headSha)
       const why = moved ? "branch_moved" : `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
       const progress = progressOf({ card: mission.card, acceptance: [] })
