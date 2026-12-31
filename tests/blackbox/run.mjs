@@ -633,10 +633,13 @@ async function deskTools(ctx, world, session, shared, options) {
     const card = read("search-quality/rank-recent-cards-higher/task.md")
     assert(/schema_version:\s*1/u.test(card) && card.includes(token), "task.md lacks its frontmatter or body")
     world.createdTask = true
-    const other = await call("task_create", { track: "search-quality", slug: "drop-stale-index-files", title: "Drop stale index files" })
-    assert(!other.isError, other.text.slice(0, 300))
-    const third = await call("task_create", { track: "garden-schedule", slug: "water-the-tomatoes", title: "Water the tomatoes" })
-    assert(!third.isError, third.text.slice(0, 300))
+    for (const input of [{ track: "search-quality", slug: "drop-stale-index-files", title: "Drop stale index files" }, { track: "garden-schedule", slug: "water-the-tomatoes", title: "Water the tomatoes" }]) {
+      const file = `${input.track}/${input.slug}/task.md`
+      const shown = await call("task_create", input)
+      assert(!shown.isError && shown.json?.status === "not_created" && !exists(file), `the first call did not just show the cards already there: ${shown.text.slice(0, 300)}`)
+      const made = await call("task_create", input)
+      assert(!made.isError && exists(file), made.text.slice(0, 300))
+    }
   })
   await check(ctx, "task_update.note_and_next_step", "tools", async () => {
     const updated = await call("task_update", { track: "search-quality", slug: "rank-recent-cards-higher", status: "processing", note: "Measured the current ranking.", next_step: "Try a recency boost." })
