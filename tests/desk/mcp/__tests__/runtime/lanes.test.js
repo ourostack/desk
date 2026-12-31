@@ -318,8 +318,9 @@ test("the host process table pairs each process with its working folder and open
   const table = "  10     1   501  2048 /u/bin/claude --keep-open\n  11    10   501    16 /bin/bash -c x\n  12     1     0     8 /usr/sbin/root-daemon\n  13     1   501     8 /exited\n  99     1   501     8 node drains.js\nnot a row\n"
   const lsofCalls = []
   const run = async (file, args) => {
+    if (file === "pgrep") return { ok: true, stdout: "10\n11\n12\n13\n99\n" }
     if (file === "lsof") { lsofCalls.push(args); return { ok: true, stdout: "n/orphan\np10\nfcwd\nn/w/repo-lane\nf5\nn/w/repo-lane/a.log\np11\nfcwd\nn/w\nnstray\np13" } }
-    return args[0] === "-o" ? { ok: false, stdout: "   13\n" } : { ok: true, stdout: table }
+    return { ok: true, stdout: table }
   }
   const mac = await listLaneProcesses({ platform: "darwin", uid: 501, run, self: 99 })
   assert.deepEqual(mac.processes[0], { pid: 10, ppid: 1, uid: 501, rssKb: 2048, command: "/u/bin/claude --keep-open", cwd: "/w/repo-lane", files: ["/w/repo-lane", "/w/repo-lane/a.log"] })
@@ -328,7 +329,8 @@ test("the host process table pairs each process with its working folder and open
   assert.equal(lsofCalls.length, 1)
   const fds = { 10: ["0", "3", "4"], 11: [] }
   const links = { "/proc/10/cwd": "/w/repo-lane", "/proc/10/fd/0": "/dev/null", "/proc/10/fd/3": "/w/repo-lane/a.log", "/proc/10/fd/4": "socket:[1]", "/proc/11/cwd": "/w", "/proc/12/cwd": "/" }
-  const linux = await listLaneProcesses({ platform: "linux", uid: 501, self: 99, run: async (file, args) => (args[0] === "-o" ? { ok: true, stdout: "13" } : run(file, args)),
+  const linux = await listLaneProcesses({ platform: "linux", uid: 501, self: 99, run,
+    readText: async () => { throw error("EACCES") },
     readLink: async (file) => {
       if (file.startsWith("/proc/13")) throw error("EACCES")
       if (file === "/proc/10/fd/4") throw error("ENOENT")
@@ -345,8 +347,85 @@ test("the host process table pairs each process with its working folder and open
   assert.deepEqual(linux.processes.map((proc) => [proc.pid, proc.cwd, proc.files]), [[10, "/w/repo-lane", ["/dev/null", "/w/repo-lane/a.log"]], [11, "/w", []], [12, "/", []], [13, null, []]])
   assert.deepEqual(linux.unreadable, [{ pid: 13, command: "/exited" }])
   assert.deepEqual(await listLaneProcesses({ platform: "win32", run }), { processes: [], cwdReadable: false, unreadable: [] })
-  const readable = await listLaneProcesses({ platform: "darwin", uid: 501, run: async (file, args) => (file === "lsof" ? { ok: true, stdout: "p10\nfcwd\nn/w" } : { ok: true, stdout: "  10     1   501     8 claude\n" }) })
+  const readable = await listLaneProcesses({ platform: "darwin", uid: 501, self: 99, run: async (file) => ({ ok: true, stdout: { lsof: "p10\nfcwd\nn/w", pgrep: "10\n99\n", ps: "  10     1   501     8 claude\n99 1 501 8 node\n" }[file] }) })
   assert.deepEqual(readable.unreadable, [])
+})
+
+const agentRows = "10 1 501 8 claude\n99 1 501 8 node drains.js\n"
+const workerRow = "51 1 501 8 node server.js\n"
+const macFiles = `p10\nfcwd\nn${WT}\n`
+const both = { ok: true, stdout: "10\n99\n51\n" }
+const idle = { ok: true, stdout: "10\n99\n" }
+function macList({ before = both, table = agentRows + workerRow, files = macFiles, after = both, gone = [] } = {}, previous) {
+  const probes = [before, after]
+  return listLaneProcesses({
+    platform: "darwin", uid: 501, self: 99, previous,
+    gone: (pid) => gone.includes(pid),
+    run: async (file) => {
+      if (file === "pgrep") return probes.shift()
+      if (file === "lsof") return { ok: true, stdout: files }
+      return { ok: true, stdout: table }
+    },
+  })
+}
+
+test("macOS holds an unreadable worker unless the follow-up confirms its exit", async () => {
+  for (const after of [both, { ok: false, stdout: "" }, { ok: false, stdout: "10\n99\n" }, { ok: true, stdout: "" }, { ok: true, stdout: "10\n" }, { ok: true, stdout: "99\n5" }, { ok: true, stdout: "99\nbad\n" }]) {
+    const steady = await steadyProcesses(() => macList({ after }), async () => {})
+    assert.deepEqual(steady.unreadable, [{ pid: 51, command: "node server.js" }], JSON.stringify(after))
+    assert.equal((await planLanes({ ...steady, ...fakes(), cards: [DONE] })).end.length, 0)
+  }
+  const exited = await macList({ after: idle, gone: [51] })
+  assert.deepEqual(exited.unreadable, [])
+  assert.equal((await planLanes({ ...exited, ...fakes(), cards: [DONE] })).end.length, 1)
+})
+
+test("a clean cut after the planner in pgrep cannot erase a worker from either macOS read", async () => {
+  const hidden = { after: idle }
+  const visible = { files: `${macFiles}p51\nfcwd\nn${WT}\n` }
+  for (const reads of [[hidden, visible], [visible, hidden], [hidden, hidden]]) {
+    const steady = await steadyProcesses((previous) => macList(reads.shift(), previous), async () => {})
+    const { hold, end } = await planLanes({ ...steady, ...fakes(), cards: [DONE] })
+    assert.equal(end.length, 0)
+    assert.match(hold[0].why, /51 node/u)
+  }
+  await assert.rejects(macList({ table: agentRows, after: idle }), /ps left out process 51/u)
+})
+
+test("macOS refuses a clean cut between rows on either read, even if lsof cannot see the missing worker", async () => {
+  for (const files of [macFiles, `${macFiles}p51\nfcwd\nn${WT}\n`]) {
+    for (const cut of [0, 1]) {
+      let read = 0
+      const list = () => macList({ table: read++ === cut ? agentRows : agentRows + workerRow, files })
+      await assert.rejects(steadyProcesses(list, async () => {}), /ps left out process 51/u)
+    }
+  }
+  const failed = { ok: false, stdout: "" }
+  await assert.rejects(macList({ before: failed }), /no lane was judged/u)
+  await assert.rejects(macList({ after: failed, table: agentRows }), /no lane was judged/u)
+  const onlyInLsof = { before: idle, table: agentRows, files: `${macFiles}p51\nfcwd\nn${WT}\n`, after: idle }
+  await assert.rejects(steadyProcesses((previous) => macList(onlyInLsof, previous), async () => {}), /ps left out process 51/u)
+})
+
+test("a worker missing from every macOS list on the second read still needs a confirmed exit", async () => {
+  const list = (gone) => {
+    const reads = [{ files: `${macFiles}p51\nfcwd\nn${WT}\n` }, { before: idle, table: agentRows, after: idle, gone }]
+    return steadyProcesses((previous) => macList(reads.shift(), previous), async () => {})
+  }
+  await assert.rejects(list([]), /ps left out process 51/u)
+  const exited = await list([51])
+  assert.equal((await planLanes({ ...exited, ...fakes(), cards: [DONE] })).end.length, 1)
+})
+
+test("macOS tolerates churn and keeps a worker that arrived during the first read", async () => {
+  const files = `${macFiles}p51\nfcwd\nn${WT}\n`
+  const first = { before: { ok: true, stdout: "10\n99\n40\n" }, table: agentRows, files, gone: [40] }
+  const reads = [first, { files }]
+  const steady = await steadyProcesses((previous) => macList(reads.shift(), previous), async () => {})
+  assert.match((await planLanes({ ...steady, ...fakes(), cards: [DONE] })).hold[0].why, /51 node/u)
+  const shortLived = [first, { before: idle, table: agentRows, after: idle, gone: [51] }]
+  const churn = await steadyProcesses((previous) => macList(shortLived.shift(), previous), async () => {})
+  assert.equal((await planLanes({ ...churn, ...fakes(), cards: [DONE] })).end.length, 1)
 })
 
 test("a live process of this user whose folders cannot be read holds every lane that would end", async () => {
@@ -618,9 +697,29 @@ test("a Linux process that exits while its folders are read holds nothing, unles
       platform: "linux", uid: 501,
       run: async () => ({ ok: true, stdout: "10 1 501 1 claude\n51 1 501 1 node server.js\n", stderr: "" }),
       readDir: async (dir) => { if (dir === "/proc") return looks.shift(); if (dir === "/proc/51/fd") throw error("EACCES"); return [] },
+      readText: async () => { throw error("ENOENT") },
       readLink: async () => WT,
     })
     assert.deepEqual(result.unreadable.map(({ pid }) => pid), unreadable)
+  }
+})
+
+test("only a confirmed Linux zombie with no remaining workers releases the hold of a process still in /proc", async () => {
+  for (const [state, threads, end] of [["Z (zombie)", 1, 1], ["Z (zombie)", 2, 0], ["Z (zombie)", 10, 0], ["Z (zombie)", null, 0], ["S (sleeping)", 1, 0], ["unknown", 1, 0]]) {
+    for (const code of ["EACCES", "ENOENT"]) {
+      const list = () => listLaneProcesses({
+        platform: "linux", uid: 501, self: 99,
+        run: async () => ({ ok: true, stdout: agentRows + workerRow }),
+        readDir: async (dir) => dir === "/proc" ? ["10", "51", "99"] : [],
+        readLink: async (file) => { if (file === "/proc/51/cwd") throw error(code); return WT },
+        readText: async (file) => {
+          assert.equal(file, "/proc/51/status")
+          return `Name:\tworker\nState:\t${state}\nPid:\t51\n${threads === null ? "" : `Threads:\t${threads}\n`}`
+        },
+      })
+      const steady = await steadyProcesses(list, async () => {})
+      assert.equal((await planLanes({ ...steady, ...fakes(), cards: [DONE] })).end.length, end, `${state}, threads: ${threads}, ${code}`)
+    }
   }
 })
 
@@ -657,6 +756,7 @@ test("Linux keeps an unreadable live process without trusting another ps list", 
       throw error("EACCES")
     },
     readLink: async () => { throw error("EACCES") },
+    readText: async () => { throw error("EACCES") },
   })
   assert.deepEqual(result.unreadable, [{ pid: 51, command: "node server.js" }])
   assert.equal(calls.length, 1)

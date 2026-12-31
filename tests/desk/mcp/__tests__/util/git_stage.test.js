@@ -16,6 +16,7 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { removeTree } from "../_remove_tree.js"
 import {
   isGitRepository,
+  gitRepositoryState,
   hasUnstagedWork,
   stagePaths,
   commitPaths,
@@ -73,6 +74,37 @@ test("isGitRepository fails safe to false when the spawned command throws", asyn
   const throwing = () => { throw new Error("spawn ENOENT") }
   assert.equal(isGitRepository(root, throwing), false)
 })
+
+test("a successful Git query can confirm a folder is outside a work tree", async () => {
+  const root = await mkTempRoot("desk-git-stage-outside-")
+  assert.deepEqual(gitRepositoryState(root, () => ({ status: 0, stdout: "false\n", stderr: "" })), { state: "not_git" })
+})
+
+test("a failed repository query reports when its metadata cannot be inspected", { skip: process.platform === "win32" ? "Windows can report a missing path instead of ENOTDIR" : false }, async () => {
+  const root = await mkTempRoot("desk-git-stage-inaccessible-")
+  const file = path.join(root, "not-a-directory")
+  await fs.writeFile(file, "file")
+  const result = gitRepositoryState(file, () => ({
+    status: 128,
+    stdout: "",
+    stderr: "fatal: not a git repository (or any of the parent directories): .git",
+  }))
+  assert.equal(result.state, "unreadable")
+  assert.match(result.reason, /ENOTDIR/u)
+})
+
+for (const [result, reason] of [
+  [{ status: null, error: { message: "process could not start" } }, /process could not start/u],
+  [{ status: null, error: {} }, /Git process failed/u],
+  [{ status: null, stdout: "", stderr: "" }, /status none without stderr/u],
+]) {
+  test(`a failed repository query reports ${reason}`, async () => {
+    const root = await mkTempRoot("desk-git-stage-failed-")
+    const answer = gitRepositoryState(root, () => result)
+    assert.equal(answer.state, "unreadable")
+    assert.match(answer.reason, reason)
+  })
+}
 
 test("a read-only repository observation retries a transient lock with the same bounded command", () => {
   const before = process.env[YIELD_ENV]
@@ -1022,6 +1054,25 @@ test("entries read on an older HEAD are never committed over what a newer one ho
   git(root, ["commit", "-q", "-m", "another writer's newer text", "--", "a.txt"])
   assert.equal(commitIndexPaths(root, ["a.txt"], entries, "save", spawnSync, undefined, { head }).overtaken, true)
   assert.equal(git(root, ["show", "HEAD:a.txt"]), "two\nthree\n")
+})
+
+test("a commit is refused, blaming nobody, when Git can't say what an older or a newer commit held", async () => {
+  for (const unread of ["older", "newer"]) {
+    const root = await stagedChange()
+    const head = headOf632(root)
+    const entries = indexEntries(root, ["a.txt"], spawnSync)
+    // An empty commit, made without the staged change.
+    const now = git(root, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "elsewhere"]).trim()
+    git(root, ["update-ref", "HEAD", now])
+    const spawn = (command, args, options) => {
+      if (args.includes("ls-tree") && args.includes(unread === "older" ? head : now)) return { status: 128, stdout: "", stderr: "boom" }
+      return spawnSync(command, args, options)
+    }
+    const result = commitIndexPaths(root, ["a.txt"], entries, "save", spawn, undefined, { head })
+    assert.deepEqual([result.ok, result.overtaken, result.comparisonFailed], [false, undefined, true], unread)
+    assert.match(result.stderr, /Git call.*failed/u)
+    assert.equal(headOf632(root), now)
+  }
 })
 
 test("#632: a HEAD that moves before the private index is seeded is not committed on: the call reads again and commits on the HEAD it finds", async () => {
