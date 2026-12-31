@@ -108,7 +108,7 @@ async function bootSection() {
       const context = boot.bootContext({ boot: result.boot, maxChars: BOOT_HEAD_CHARS });
       return context.whole && !(require("./lib/staged-answer.cjs").willBeRead() && boot.claimDelivery(paths)) ? "" : context.text;
     }
-    return result.reason === "running" ? boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }) : "";
+    return result.reason === "running" ? `${boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) })} ${require("./lib/staged-answer.cjs").TOOLS_LATE}` : "";
   } catch {
     return "";
   }
@@ -137,7 +137,7 @@ async function bootSection() {
     const sep = pluginRoot.includes("\\") ? "\\" : "/";
     const rfc = `Desk RFC: ${pluginRoot}${sep}docs${sep}agentic-engineering-v3-rfc.md`;
     // When the rest is late, the agent gets this much (session-start.sh).
-    const soFar = (updates) => require("./lib/staged-answer.cjs").answerSoFar(contextJson(`${updates}Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${sharedComputerRule()}${rfc}\n`));
+    const soFar = (updates) => require("./lib/staged-answer.cjs").answerSoFar(contextJson(`${updates}Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${require("./lib/staged-answer.cjs").TOOLS_LATE} ${BOOT_STAND_DOWN}\n\n${foundation}\n\n${plainLanguagePointer()}${sharedComputerRule()}${rfc}\n`));
     soFar("");
     // Read the input first: the work below can hold up this process for longer than the read waits.
     const input = await sessionInput();

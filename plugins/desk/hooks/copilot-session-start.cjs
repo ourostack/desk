@@ -183,7 +183,7 @@ async function bootSection({ folder, sessionId, source }) {
     if (paths === null || boot.wasDelivered(paths)) return "";
     const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, optionalLinesDeadlineMs() - performance.now()) });
     if (result.boot !== null) return require("./lib/staged-answer.cjs").willBeRead() && boot.claimDelivery(paths) ? boot.bootContext({ boot: result.boot }).text : "";
-    return result.reason === "running" ? boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }) : "";
+    return result.reason === "running" ? `${boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) })} ${require("./lib/staged-answer.cjs").TOOLS_LATE}` : "";
   } catch {
     return "";
   }
@@ -275,7 +275,7 @@ function emit(additionalContext) {
   const settings = await hostSettingLines();
   // When the rest is late, the agent gets this much (session-start.sh).
   try {
-    require("./lib/staged-answer.cjs").answerSoFar(JSON.stringify({ additionalContext: `Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${[BOOT_STAND_DOWN, settings, memory].filter(Boolean).join("\n\n")}\n\n${plainLanguagePointer()}${sharedComputerRule()}${workerPointer}\n\n${foundationText()}\n\nDesk RFC: ${rfcPath}` }));
+    require("./lib/staged-answer.cjs").answerSoFar(JSON.stringify({ additionalContext: `Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${require("./lib/staged-answer.cjs").TOOLS_LATE} ${[BOOT_STAND_DOWN, settings, memory].filter(Boolean).join("\n\n")}\n\n${plainLanguagePointer()}${sharedComputerRule()}${workerPointer}\n\n${foundationText()}\n\nDesk RFC: ${rfcPath}` }));
   } catch { /* The whole answer names a foundation that can't be read. */ }
   try {
     const foundation = foundationText();

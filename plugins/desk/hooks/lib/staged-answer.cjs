@@ -29,4 +29,7 @@ function willBeRead() {
   return taken;
 }
 
-module.exports = { answerSoFar, readyWithin, willBeRead };
+// A busy computer can start a session's first turn long before it starts Desk's tools, so a text that says to call desk_status needs this after it. session-start.sh has it word for word; a test compares them.
+const TOOLS_LATE = "If you can't find desk_status, it's probably still being started, which can take over an hour on a busy computer: carry on without it and look again later.";
+
+module.exports = { answerSoFar, readyWithin, willBeRead, TOOLS_LATE };
