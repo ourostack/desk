@@ -1,5 +1,4 @@
 // An archive that stops after it moved the folder, on its first run or on a retry, and what the next run may finish.
-import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
@@ -17,6 +16,8 @@ import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { setConsent } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
 import { realGit } from "./_real_git.js"
 
+// The tests, given to `test` one by one: a Windows machine needs them in several files (archive_stopped_before_commit_part1.test.js and on).
+export function tests(test) {
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", trackCard = "t/track.md"
 const cancelled = {input:{track:"t",slug:"mode-proof",outcome:"cancelled"}}
 const rows = (state,peer,folder = "mode-proof") =>
@@ -1022,3 +1023,4 @@ test("#4056: when that move has landed and the card is gone, the returned check 
   await fs.unlink(card)
   assert.match(stopped.read().stdout,/"state":"held"/u)
 }))
+}
