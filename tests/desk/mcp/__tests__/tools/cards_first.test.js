@@ -340,7 +340,7 @@ for (const [where, git] of [["this", false], ["this", true], ["another", true]])
 const TABLE = "| Colour | Litres |\n|---|---|\n| green | 2 |"
 const RESOURCES = "## Resources\n\nMind the ladder.\n\n| Exact resource / generation identity | Owning task / attempt / generation | Active writers / consumers | Intended disposition | Evidence pointer | Terminal disposition details |\n|---|---|---|---|---|---|\n| folder:shed:/srv/paint | step a | — | remove | — | — |\n\nIt goes back on Friday."
 const OWN_STEPS = STEPS([["a", "pending"]]).replace("## Steps\n", "## Steps\n\nSam says hurry.\n")
-for (const [name, body, words, steps = [{ id: "a", state: "in progress" }, { id: "b" }]] of [
+for (const [name, body, words, steps = [{ id: "a", state: "blocked", reason: "The brush is lost" }, { id: "b" }]] of [
   ["no heading", "Sam, again: the fence is still bare", ["the fence is still bare"]],
   ["text between the heading and the table, and after it", `${OWN_STEPS}\nThe gate too, please.`, ["Sam says hurry", "The gate too"]],
   ["a table of the person's own", `Sam wants this:\n\n${TABLE}`, ["Sam wants this", "| green | 2 |"]],
@@ -358,6 +358,7 @@ for (const [name, body, words, steps = [{ id: "a", state: "in progress" }, { id:
       if (sameTitle) assert.ok(answer.already_open)
       else answer = await call(here, "task_update", answer.cards_already_there.cards[0].update, env)
       const log = await fs.readFile(path.join(here, "garden/fence/log.md"), "utf8")
+      if (steps && sameTitle) assert.match(log, /step a, already here: blocked; .*The brush is lost/u)
       for (const word of words) assert.ok(log.includes(word), `${word}\n${log}`)
       assert.doesNotMatch(log, /Depends on|folder:shed/u)
       if (steps) {
@@ -417,7 +418,7 @@ for (const taken of ["house/quiet-boiler", "house/_archive/quiet-boiler", "_arch
     const answer = await call(here, "task_create", { ...NEW, focus: true, ...(where === "another" && { desk: other }) }, env, { focus })
     assert.deepEqual([answer.status, answer.path], ["created", "house/quiet-boiler-3/task.md"])
     assert.match(answer.name_note, /^Use the name in `path` from here on/u)
-    assert.match(answer.focus_note, /task_focus \{"track":"house","slug":"quiet-boiler-3"\}/u)
+    assert.match(answer.focus_note, where === "this" ? /task_focus \{"track":"house","slug":"quiet-boiler-3"\}/u : /can't focus a card on another desk/u)
     assert.equal(await fs.readFile(file, "utf8"), before)
     const shown = answer.cards_already_there.cards.find(({ title }) => title === "Boiler service papers")
     assert.match(JSON.stringify(shown.update), /quiet-boiler-3.*into_task/u)

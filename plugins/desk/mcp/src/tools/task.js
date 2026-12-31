@@ -881,7 +881,14 @@ function splitAbsolutePath(candidate) {
 const PROPOSAL_LABELS = { outcome: "Outcome", assumptions: "Assumptions", recommended_decisions: "Recommended decisions", completion_checks: "Completion checks" }
 
 // A session's time is read from the card its call named, so a focus asked for with another name needs a call that names the right card.
-const focusElsewhere = (card) => `Call task_focus ${JSON.stringify(card)} now: this call named another card, so its \`focus\` was left as it was.`
+const focusElsewhere = (card, { desk } = {}) => (desk !== undefined
+  ? "`focus` was not used: this session can't focus a card on another desk."
+  : `Call task_focus ${JSON.stringify(card)} now: this call named another card, so its \`focus\` was left as it was.`)
+
+const toldOfStep = ({ id, state, repo, depends_on, evidence }) => {
+  const told = [state !== "pending" && state, repo !== null && `in ${repo}`, depends_on.length > 0 && `after ${depends_on.join(", ")}`, evidence].filter(Boolean)
+  return told.length > 0 ? `Of the step ${id}, already here: ${told.join("; ")}` : ""
+}
 
 /** `slug`, or with a number after it when a card in this track has that name, live or archived, or in an archived track of the same name. */
 async function freeName({ deskRoot, person, track, slug }) {
@@ -908,17 +915,20 @@ async function askedAgain(args, { track, slug }, { body, stepNotes, proposalNote
   const has = new Set((steps.rows ?? []).map(({ id }) => id))
   const said = readSteps(body).rows ?? []
   const carriedSteps = said.filter(({ id }) => !has.has(id))
-  // A steps table that can't be read takes no new step, and that mustn't lose the ask: it gets a card of its own.
-  if (steps.reason && carriedSteps.length > 0) return undefined
+  // The older card can be in no state to take the ask: a steps table that can't be read, or a worktree that must be brought up to date first. The ask then gets a card of its own.
+  const lane = worktreePublication()
+  const writes = [path.join(path.dirname(file), "log.md"), ...(carriedSteps.length > 0 ? [file] : [])]
+  if ((steps.reason && carriedSteps.length > 0) || (lane && !writes.every(lane.free))) return undefined
+  const alreadyThere = said.filter(({ id }) => has.has(id))
   const updated = await task_update({
     ...args,
-    input: { track, slug, log: [`Asked for again on ${localDate()}, as "${input.title}".`, wordsOf(body)].filter(Boolean).join("\n\n") },
+    input: { track, slug, log: [`Asked for again on ${localDate()}, as "${input.title}".`, wordsOf(body), ...alreadyThere.map(toldOfStep)].filter(Boolean).join("\n\n") },
     carriedSteps,
   })
   const unused = Object.keys(input).filter((field) => input[field] !== undefined && !["track", "slug", "title", "body", "steps", "intake_proposal", "focus", "desk"].includes(field)).map((field) => `\`${field}\``)
   if (readResources(body).rows?.length > 0) unused.push("the rows of its `## Resources` table")
   const notes = [...stepNotes, ...(updated.steps_notes ?? [])]
-  const elsewhere = input.focus === true && (track !== input.track || slug !== input.slug)
+  const elsewhere = input.focus === true && (args.statusContext?.desk !== undefined || track !== input.track || slug !== input.slug)
   if (input.focus === true && !elsewhere && args.statusContext?.focus) {
     args.statusContext.focus.set({ track, slug })
     updated.focused = true
@@ -929,9 +939,10 @@ async function askedAgain(args, { track, slug }, { body, stepNotes, proposalNote
     path: relPath(deskRoot, file),
     ...(notes.length > 0 && { steps_notes: notes }),
     ...(proposalNote !== undefined && { proposal_note: proposalNote }),
-    ...stepsAlreadyThere(said.filter(({ id }) => has.has(id)).map(({ id }) => id)),
+    ...stepsAlreadyThere(alreadyThere.map(({ id }) => id)),
+    work_context: { status: there.data.status, planning_complete: there.data.planning_complete === true },
     already_open: `Carry on with the card at \`path\`: it was already open with this same title, so what this call said went in its log and no second card was made. ${unused.length > 0 ? `Not used: ${unused.join(", ")}; send what should change with task_update. ` : ""}If this really is a different thing, call task_create again with a title of its own.`,
-    ...(elsewhere && { focus_note: focusElsewhere({ track, slug }) }),
+    ...(elsewhere && { focus_note: focusElsewhere({ track, slug }, args.statusContext) }),
   })
 }
 
@@ -1124,8 +1135,8 @@ export async function task_create(args) {
   }
   // The focus moves only once the card exists: a create that threw above never reaches this line. A create without
   // `focus` (a parked follow-up) leaves the focus alone and, with nothing focused, carries the no-focus hint.
-  const named = slug === values.slug
-  if (values.focus === true && !named) result.focus_note = focusElsewhere({ track, slug })
+  const named = slug === values.slug && statusContext.desk === undefined
+  if (values.focus === true && !named) result.focus_note = focusElsewhere({ track, slug }, statusContext)
   else if (values.focus === true && statusContext.focus) {
     statusContext.focus.set({ track, slug })
     result.focused = true

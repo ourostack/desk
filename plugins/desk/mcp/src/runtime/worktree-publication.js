@@ -224,7 +224,7 @@ function prepare(root, binding, env) {
   const expected = new Map()
   const relative = file => path.relative(root, file).split(path.sep).join("/")
   const listing = file => read(["--literal-pathspecs", "ls-files", "-v", "--", relative(file)])
-  function capture(file, text) {
+  function checkFree(file) {
     const rel = relative(file)
     const entry = listing(file)
     requireSafe(!entry || entry.startsWith("H "), `Include ${rel} in this worktree's sparse checkout and verify the original before editing it.`)
@@ -232,7 +232,15 @@ function prepare(root, binding, env) {
       `Commit or restore ${rel}, then retry: it holds a change this call didn't make. If an earlier Desk write stopped, follow its answer first.`)
     requireSafe(!changedOnBase([rel]), `Pull origin/${base} into this worktree, then retry: ${rel} changed there since this branch left it.`)
     checkLocal()
+  }
+  function capture(file, text) {
+    checkFree(file)
     expected.set(file, text)
+  }
+  /** Whether this call may write to `file`, for a caller that has somewhere else to put its text. */
+  const free = file => {
+    try { checkFree(file) } catch { return false }
+    return true
   }
   // A merge moves the edited card and log and can rewrite the track row. Check the original capture
   // before advancing it to the exact bytes the move intends to publish.
@@ -257,7 +265,7 @@ function prepare(root, binding, env) {
   function beforeStage(files) {
     requireSafe(!holdsStaged(files), "Commit or restore the staged changes to this card first: this call didn't make them.")
   }
-  const lane = { head, base, landed: [], publish, capture, moveCapture, beforeStage, holdsStaged, listing, own, opened: prior === null,
+  const lane = { head, base, landed: [], publish, capture, free, moveCapture, beforeStage, holdsStaged, listing, own, opened: prior === null,
     leftOut: () => git(["status", "--porcelain"]).stdout.trim() !== "" }
   function publish(top, commit) {
     const publication = { kind: "linked", head: commit, parent: head, base, baseHead, branch, remoteHead, own, repo: repo.full, url: prior }
