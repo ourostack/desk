@@ -1,0 +1,38 @@
+name: Linux session boot 4578
+on:
+  push:
+    branches: [probe/linux-boot-4578]
+permissions:
+  contents: read
+jobs:
+  boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24.24.0', '26.15.1']
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+      - run: |
+          set -eu
+          node --version
+          uname -s
+          git rev-parse HEAD^1
+          git diff --exit-code HEAD^1 HEAD -- plugins/desk
+          node -p 'require("./plugins/desk/plugin.json").version'
+          npm ci --prefix plugins/desk/mcp --ignore-scripts --no-audit --no-fund
+          ulimit -c 0
+          suite=tests/desk/mcp/__tests__/runtime/startup_boot.test.js
+          node --test --test-reporter=tap --test-name-pattern='file input lets|start interrupted|unreadable start|interrupted start warns|registered hook|cancelled reply|retry only delivers|server warns once' "$suite"
+      - name: Read back the saved step through the registered shell hooks and desk_status
+        if: success() || failure()
+        run: |
+          ulimit -c 0
+          node --test --test-reporter=tap tests/desk/mcp/__tests__/runtime/probe-4578.mjs
