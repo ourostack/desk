@@ -2009,7 +2009,7 @@ function crewCheckout(git, local, ref, recovering) {
 
 function treeEntryOf(git, commit, filePath) {
   const listed = git(["ls-tree", "--full-tree", "-z", commit, "--", filePath])
-  if (listed.status !== 0) return { ok: false, entry: null }
+  if (listed.status !== 0 || listed.error || listed.signal) return { ok: false, entry: null, command: "git ls-tree", failure: listed }
   const record = listed.stdout.split("\0").find((line) => line.endsWith(`\t${filePath}`))
   if (record === undefined) return { ok: true, entry: null }
   const [mode, type, sha] = record.split("\t")[0].split(" ")
@@ -2041,16 +2041,17 @@ function buildTreeWithOverrides({ topGit, gitDir, baseCommit, overrides }) {
   const indexFile = path.join(gitDir, `desk-isolate-index-${process.pid}-${randomBytes(6).toString("hex")}`)
   const indexGit = (args, timeout = GIT_TIMEOUT_MS) => topGit(args, timeout, { GIT_INDEX_FILE: indexFile })
   try {
-    if (indexGit(["read-tree", baseCommit]).status !== 0) return { ok: false }
+    const read = indexGit(["read-tree", baseCommit])
+    if (read.status !== 0 || read.error || read.signal) return { ok: false, command: "git read-tree", failure: read }
     for (const { path: filePath, entry } of overrides) {
       const step = entry === null
         ? indexGit(["update-index", "--force-remove", "--", filePath])
         : indexGit(["update-index", "--add", "--cacheinfo", entry.mode, entry.sha, filePath])
-      if (step.status !== 0) return { ok: false }
+      if (step.status !== 0 || step.error || step.signal) return { ok: false, command: "git update-index", failure: step }
     }
     const written = indexGit(["write-tree", "--missing-ok"])
     const tree = written.stdout.trim()
-    if (written.status !== 0 || !OBJECT_ID.test(tree)) return { ok: false }
+    if (written.status !== 0 || written.error || written.signal || !OBJECT_ID.test(tree)) return { ok: false, command: "git write-tree", failure: written }
     return { ok: true, tree }
   } finally {
     rmSync(indexFile, { force: true })
@@ -2069,7 +2070,15 @@ function commitTreeOn({ topGit, tree, parent, subject, source, unread }) {
   // Node leaves an undefined variable out, so Git then uses the time now.
   const created = commitTree(topGit, [tree, "-p", parent, "-m", subject], { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })
   const sha = created.stdout.trim()
-  return created.status === 0 && !created.error && OBJECT_ID.test(sha) ? sha : null
+  return created.status === 0 && !created.error && !created.signal && OBJECT_ID.test(sha)
+    ? { ok: true, commit: sha }
+    : { ok: false, command: "git commit-tree", failure: created }
+}
+
+function preparationFailure(failed, error, step, extra) {
+  return failed.failure.error?.code === "ETIMEDOUT"
+    ? failedState("deadline", `Run the push again: ${failed.command} timed out while ${step}; nothing was published`, extra)
+    : failedState("replay_failed", error, extra)
 }
 
 function validQuarantineCheckpoint(git, quarantine, head, onto) {
@@ -2636,8 +2645,8 @@ function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, head, candidateHea
   if (!sound) return { state: "error", extra: "isolated tree verification failed; nothing was published" }
   const subject = `desk: publish admissible workspace changes (withholding ${quarantinedPaths.length} refused path(s))`
   const commit = commitTreeOn({ topGit, tree: isolated.tree, parent: effectiveOnto, subject, source: candidateHead, unread })
-  if (commit === null) return { state: "error", extra: "could not create isolated publication commit" }
-  return { state: "ok", commit, isolatedChanged }
+  if (!commit.ok) return { state: "error", extra: "could not create isolated publication commit" }
+  return { state: "ok", commit: commit.commit, isolatedChanged }
 }
 
 /**
@@ -2813,7 +2822,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         const currentOnto = treeEntryOf(topGit, onto, entry.path)
         const baseLocal = treeEntryOf(topGit, activeQuarantine.base_head, entry.path)
         if (!currentOnto.ok || !baseLocal.ok) {
-          return failedState("replay_failed", "Check the repository state and retry: git ls-tree failed while inspecting withheld paths against upstream", promotedMeta(activeQuarantine, promoted))
+          return preparationFailure(!currentOnto.ok ? currentOnto : baseLocal, "Check the repository state and retry: git ls-tree failed while inspecting withheld paths against upstream", "inspecting withheld paths against upstream", promotedMeta(activeQuarantine, promoted))
         }
         seedOverrides.push({ path: entry.path, entry: baseLocal.entry })
         if (!sameTreeEntry(currentOnto.entry, entry.onto_entry)) {
@@ -2822,15 +2831,15 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       }
 
       const seededTree = buildTreeWithOverrides({ topGit, gitDir, baseCommit: onto, overrides: seedOverrides })
-      if (!seededTree.ok) return failedState("replay_failed", "Check the repository state and retry: git read-tree/write-tree failed while preparing withheld paths for replay", promotedMeta(activeQuarantine, promoted))
+      if (!seededTree.ok) return preparationFailure(seededTree, "Check the repository state and retry: git read-tree/write-tree failed while preparing withheld paths for replay", "preparing withheld paths for replay", promotedMeta(activeQuarantine, promoted))
       const seededBase = commitTreeOn({ topGit, tree: seededTree.tree, parent: onto, subject: "desk: seed withheld paths for replay", source: activeQuarantine.base_head, unread })
-      if (seededBase === null) return failedState("replay_failed", "Check git user.name and user.email, then retry: git commit-tree failed while committing withheld replay base", promotedMeta(activeQuarantine, promoted))
+      if (!seededBase.ok) return preparationFailure(seededBase, "Check git user.name and user.email, then retry: git commit-tree failed while committing withheld replay base", "committing withheld replay base", promotedMeta(activeQuarantine, promoted))
 
       if (replayCommits.length > 0) {
         usedWorktree = true
-        built = replay({ git, spawnGit, paths, onto: seededBase, main: onto, commits: replayCommits, prefix, unread })
+        built = replay({ git, spawnGit, paths, onto: seededBase.commit, main: onto, commits: replayCommits, prefix, unread })
       } else {
-        built = { head: seededBase, replayed: [], skipped: [] }
+        built = { head: seededBase.commit, replayed: [], skipped: [] }
       }
     } else {
       fastForward = git(["merge-base", "--is-ancestor", onto, head]).status === 0
@@ -2938,7 +2947,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
           const localEntry = treeEntryOf(topGit, built.head, entry.path)
           if (!localEntry.ok) {
             cleanup()
-            return failedState("replay_failed", "Check the repository state and retry: git ls-tree failed while inspecting replayed withheld paths", promotedMeta(activeQuarantine, promoted))
+            return preparationFailure(localEntry, "Check the repository state and retry: git ls-tree failed while inspecting replayed withheld paths", "inspecting replayed withheld paths", promotedMeta(activeQuarantine, promoted))
           }
           const rec = reconcileRemoteQuarantinedEntry({
             topGit, paths, onto, head, filePath: entry.path, prefix,
@@ -2954,7 +2963,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         const reconciled = buildTreeWithOverrides({ topGit, gitDir, baseCommit: built.head, overrides: reconcileOverrides })
         if (!reconciled.ok) {
           cleanup()
-          return failedState("replay_failed", "Check the repository state and retry: git read-tree/write-tree failed while building reconciled publication tree", promotedMeta(activeQuarantine, promoted))
+          return preparationFailure(reconciled, "Check the repository state and retry: git read-tree/write-tree failed while building reconciled publication tree", "building reconciled publication tree", promotedMeta(activeQuarantine, promoted))
         }
         replayedTree = reconciled.tree
       }
@@ -2976,11 +2985,11 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         return deliveredResult({ git, topGit, spawnGit, root, env, upstream, head, target: onto, delivered: reconciled, skipped: built.skipped, activeQuarantine, promoted })
       }
       const collapsed = commitTreeOn({ topGit, tree: replayedTree, parent: onto, subject: "desk: publish reconciled workspace changes", source: built.head, unread })
-      if (collapsed === null) {
+      if (!collapsed.ok) {
         cleanup()
-        return failedState("replay_failed", "Check git user.name and user.email, then retry: git commit-tree failed while building reconciled publication commit", promotedMeta(activeQuarantine, promoted))
+        return preparationFailure(collapsed, "Check git user.name and user.email, then retry: git commit-tree failed while building reconciled publication commit", "building reconciled publication commit", promotedMeta(activeQuarantine, promoted))
       }
-      built = { ...built, head: collapsed }
+      built = { ...built, head: collapsed.commit }
       collapsedSynthetic = true
     }
 
@@ -3147,14 +3156,14 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
             return deliveredResult({ git, topGit, spawnGit, root, env, upstream, head, target: effectiveOnto, delivered: repairedDelivered, skipped: built.skipped, activeQuarantine, promoted })
           }
           const repairedCommit = commitTreeOn({ topGit, tree: builtTree, parent: effectiveOnto, subject: "desk: publish repaired workspace changes", source: built.head, unread })
-          if (repairedCommit === null) {
+          if (!repairedCommit.ok) {
             cleanup()
-            return failedState("replay_failed", "Check git user.name and user.email, then retry: git commit-tree failed while building repaired publication commit", promotedMeta(activeQuarantine, promoted))
+            return preparationFailure(repairedCommit, "Check git user.name and user.email, then retry: git commit-tree failed while building repaired publication commit", "building repaired publication commit", promotedMeta(activeQuarantine, promoted))
           }
           const repairedPush = publishSyntheticCandidate({
-            git, spawnGit, root, paths, upstream, policy, candidateHead: repairedCommit, onto: effectiveOnto, publicationClock, env,
+            git, spawnGit, root, paths, upstream, policy, candidateHead: repairedCommit.commit, onto: effectiveOnto, publicationClock, env,
             pendingEntry: {
-              candidate: repairedCommit,
+              candidate: repairedCommit.commit,
               onto: effectiveOnto,
               base_head: head,
               delivered: repairedDelivered,
@@ -3173,12 +3182,12 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
             return deliveredResult({
               git, topGit, spawnGit, root, env, upstream, head, target: repairedPush.target, delivered: repairedDelivered, skipped: built.skipped,
               publication: repairedPush.publication, activeQuarantine, promoted,
-              retirePending: [repairedCommit, ...closedAbandoned],
+              retirePending: [repairedCommit.commit, ...closedAbandoned],
             })
           }
           if (repairedPush.requalify === true && attempt < REQUALIFY_ATTEMPTS) {
             cleanup()
-            abandoned.push({ url: repairedPush.error.publication.url, candidate: repairedCommit })
+            abandoned.push({ url: repairedPush.error.publication.url, candidate: repairedCommit.commit })
             continue
           }
           if (repairedPush.pushRefused === true) {
