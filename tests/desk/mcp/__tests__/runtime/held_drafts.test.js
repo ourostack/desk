@@ -1123,6 +1123,58 @@ test("the final check needs the newest claim commit discovery saw, even when the
   }
 })
 
+test("a later poll cannot forget a live claim first seen in the final check", async () => {
+  for (const number of [7, 12]) {
+    const w = await heldDraft({ draft: { body: "Fixes #7" }, comments: [] })
+    const first = by("maintainer", wait("h9:sign"), "00:05", "a".repeat(40))
+    const worker = claim("worker-9", "01:30", "b".repeat(40))
+    w.api.claimRefs = async () => ({ refs: { [number]: first.id.slice(0, 12) } })
+    const { keptClaims } = w.api
+    let reads = 0
+    w.api.keptClaims = async (...args) => {
+      w.kept = { [number]: ++reads === 2 || reads > 3 ? [first, worker] : [first] }
+      return keptClaims(...args)
+    }
+    w.end("h9:sign")
+    const live = await w.poll("02:10")
+    assert.deepEqual(live.wakes, [])
+    assert.match(live.status.join("\n"), /worker-9 to release/u)
+    const stale = await w.poll("02:22")
+    assert.deepEqual(stale.wakes, [])
+    assert.match(stale.status.join("\n"), /claims kept in git .*can't be read/u)
+    const { wakes } = await w.poll("03:35")
+    assert.deepEqual(wakes.map(wake => wake.session), [AUTHOR])
+    w.ack(wakes[0], "03:36")
+    assert.deepEqual(await w.offers("03:50"), [])
+  }
+})
+
+test("an unnamed drain judges the draft after refreshing a newly listed issue claim and still delivers unrelated news", async () => {
+  for (const change of ["claim", "hold", "unchanged"]) {
+    const w = await heldDraft()
+    await w.heldIssue("The widget sticks.")
+    const first = by("maintainer", "Earlier note", "00:10", "a".repeat(40))
+    const second = change === "claim" ? claim("worker-9", "01:30", "b".repeat(40))
+      : by("maintainer", wait("h9:sign"), "01:30", "b".repeat(40))
+    w.kept = { 7: [first] }
+    w.api.claimRefs = async () => ({ refs: { 7: first.id.slice(0, 12) } })
+    w.api.get = async route => {
+      assert.match(route, /issues\/7$/u)
+      if (change !== "unchanged") w.kept = { 7: [first, second] }
+      return { body: w.issue }
+    }
+    w.delta = { issues: [{ ...w.issue, number: 9, title: "Other work", user: { login: "other" }, created_at: iso("02:09"), updated_at: iso("02:09") }] }
+    w.end("h7:build", "h8:review")
+    const { wakes, errors } = await w.poll("02:10")
+    assert.deepEqual(errors, [])
+    assert.ok(wakes.some(wake => wake.events?.some(event => event.number === 9)), change)
+    assert.deepEqual(wakes.filter(wake => wake.id.startsWith("draft-")).map(wake => wake.session), change === "unchanged" ? [AUTHOR] : [], change)
+    for (const wake of wakes) w.ack(wake, "02:11")
+    w.delta = null
+    assert.deepEqual(await w.offers("02:22"), [], change)
+  }
+})
+
 test("incomplete claim discovery reports the failure and leaves the git-only hold for the next poll", async () => {
   for (const limited of [true, false]) {
     const w = await heldDraft({ drain: { ...DRAIN, claimAs: "widget-drain" }, draft: { body: "" }, comments: [] })

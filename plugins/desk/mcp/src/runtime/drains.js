@@ -2346,14 +2346,18 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     }
   }
   const releases = await releasePickups(shared, budget.run)
+  // Check a draft only after the last issue read: a newly listed claim can require a second read of its issue.
+  const deferredDrafts = async ({ drain, draftListing }, api, state, remaining) => {
+    if (!draftListing) return
+    const error = await readDrafts(api, drain, state, draftListing, now, remaining, readBudget(remaining))
+    if (error && (!state.lastError || error.code === "drains_gh_token_refused")) noteError(state, error)
+  }
   await Promise.all(unasked.map(async asked => {
     const { drain, state, api } = asked
     try {
       asked.read = await claimRefs(api, drain, state, now)
-      if (asked.draftListing) {
-        const error = await readDrafts(api, drain, state, asked.draftListing, now, budget.left, readBudget(budget.left))
-        if (error && (!state.lastError || error.code === "drains_gh_token_refused")) noteError(state, error)
-      }
+      asked.held = holdNewClaims(asked)
+      if (!asked.held.size) await deferredDrafts(asked, api, state, budget.left)
     } catch (error) {
       // What this poll found stays pending for the next one with a token GitHub takes.
       delete state.drafts?.syncedAt
@@ -2363,10 +2367,9 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     finishPoll(state, api, now)
   }))
   for (const asked of unasked) {
-    const { drain, state, read, unread } = asked
+    const { drain, state, held, unread } = asked
     const { calls } = state
-    const held = read ? holdNewClaims(asked) : new Set()
-    if (!held.size) continue
+    if (!held?.size) continue
     // The rest of the poll stands whatever these reads do, so they work on a copy.
     const draft = structuredClone(state)
     const deferred = []
@@ -2379,9 +2382,11 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
         // What the first pass couldn't read still waits, unless it was read just now.
         const waiting = unread.filter(number => !held.has(number)).map(number => ({ number }))
         recordEvents(draft, recorded, [...deferred, ...waiting], now, desk, undefined, drain)
+        await deferredDrafts(asked, api, draft, remaining)
       }, clock())
       polled[drain.repo] = draft
     } catch (error) {
+      delete state.drafts?.syncedAt
       api ??= error.usage
       deferred.push(error)
     }

@@ -212,7 +212,7 @@ async function readClaimHolds(api, repo, number, entry, state, { canRead, canSpe
 
 // Who gets the offer, decided from what GitHub says now. Null while a hold stands or somebody else has the work, and undefined
 // when there is no time to finish the check.
-async function recipient(api, drain, number, entry, { now, successor, canRead }) {
+async function recipient(api, drain, number, entry, { now, successor, canRead, state }) {
   const { repo, endedHolds: ended } = drain
   const stop = why => {
     entry.stuck = why
@@ -225,8 +225,17 @@ async function recipient(api, drain, number, entry, { now, successor, canRead })
   // Discovery alone cannot tell us who owns the work now.
   const kept = await api.keptClaims(repo, [number, ...entry.issues], canRead)
   if (kept.refused) throw kept.refused
+  // Record every newer history before a hold or claim on any one of them stops this offer.
+  const checked = new Map()
+  for (const [n, answer] of kept) {
+    const known = entry.git?.[n]
+    const claims = currentClaims(answer, state.claimRefs.refs[n], state.seen[n]?.claimRef, known?.head)
+    if (!claims) continue
+    if (known) known.head = answer.ids.at(-1)
+    checked.set(n, claims)
+  }
   const unseen = on => stop(`can have an owner Desk doesn't see, because the claims kept in git ${on} can't be read`)
-  const onDraft = currentClaims(kept.get(number), entry.git?.[number]?.head)
+  const onDraft = checked.get(number)
   if (!onDraft) return unseen("on it")
   const draftComments = [...draft.comments, ...onDraft]
   const noted = withLabels(entry, number, draftWaits(draft.pull, draftComments, api.login), ended)
@@ -243,7 +252,7 @@ async function recipient(api, drain, number, entry, { now, successor, canRead })
       return stop(`names #${named}, which GitHub can't find, so correct its description`)
     }
     if (issue.state !== "open") continue
-    const onIssue = currentClaims(kept.get(named), entry.git?.[named]?.head)
+    const onIssue = checked.get(named)
     if (!onIssue) return unseen(`on #${named}`)
     const comments = [...await api.comments(repo, named, ALL_COMMENTS), ...onIssue]
     const waits = withLabels(entry, named, draftWaits(issue, comments, api.login), ended)
@@ -380,7 +389,7 @@ export async function pollDrafts(api, drain, state, { listed, now, canRead, canS
         continue
       }
       entry.triedAt = now
-      const offer = await recipient(api, drain, number, entry, { now, successor, canRead })
+      const offer = await recipient(api, drain, number, entry, { now, successor, canRead, state })
       if (offer === undefined) return
       delete entry.waiting
       if (offer) saveOffer(drain.repo, number, entry, offer, now)
