@@ -253,6 +253,10 @@ function sharedComputerRule() {
   try { return `${require("./lib/shared-computer.cjs").SHARED_COMPUTER_RULE}\n\n`; } catch { return ""; }
 }
 
+function toolsLate() {
+  try { return `${require("../mcp/src/runtime/tools-late.cjs").TOOLS_LATE} `; } catch { return ""; }
+}
+
 function emit(additionalContext) {
   // The host waits for this process to end, not for its output: once the output is written, nothing left running (a
   // check past its budget, a migration block being stopped) may hold it for long. Cancelled children get a moment to close
@@ -275,7 +279,7 @@ function emit(additionalContext) {
   const settings = await hostSettingLines();
   // When the rest is late, the agent gets this much (session-start.sh).
   try {
-    require("./lib/staged-answer.cjs").answerSoFar(JSON.stringify({ additionalContext: `Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${require("../mcp/src/runtime/tools-late.cjs").TOOLS_LATE} ${[BOOT_STAND_DOWN, settings, memory].filter(Boolean).join("\n\n")}\n\n${plainLanguagePointer()}${sharedComputerRule()}${workerPointer}\n\n${foundationText()}\n\nDesk RFC: ${rfcPath}` }));
+    require("./lib/staged-answer.cjs").answerSoFar(JSON.stringify({ additionalContext: `Desk's startup was still running when this session started. Call desk_status for the boot's result before you say anything about the desk's state. ${toolsLate()}${[BOOT_STAND_DOWN, settings, memory].filter(Boolean).join("\n\n")}\n\n${plainLanguagePointer()}${sharedComputerRule()}${workerPointer}\n\n${foundationText()}\n\nDesk RFC: ${rfcPath}` }));
   } catch { /* The whole answer names a foundation that can't be read. */ }
   try {
     const foundation = foundationText();
