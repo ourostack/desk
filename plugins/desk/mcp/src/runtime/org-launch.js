@@ -2099,7 +2099,18 @@ export async function runOrgLaunch({
           primitives.runGit(publishClone, ["checkout", "-q", "-B", org.mission.branch, "FETCH_HEAD"], { env, spawn: spawnSyncImpl })
         }
         const pushedTarget = primitives.pushBranch(publishClone, org.mission.branch, currentHeadSha, { env, spawn: spawnSyncImpl })
-        if (pushedTarget.status === 0) break
+        if (pushedTarget.status === 0) {
+          if (pushedTarget.landed === "landed") {
+            if (!syncTarget()) {
+              notPublished = "target_repo_unreadable"
+            } else if (currentHeadSha !== candidateHead) {
+              notPublished = primitives.runGit(targetClone, ["merge-base", "--is-ancestor", candidateHead, currentHeadSha], { env, spawn: spawnSyncImpl, allowFailure: true }).status === 0
+                ? "target_advanced_after_own_push"
+                : "stood_down:branch_moved"
+            }
+          }
+          break
+        }
         if (pushedTarget.landed === "unknown") {
           const refsNow = primitives.snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl, allowFailure: true }).split("\n")
           if (!refsNow.includes(`${candidateHead}\trefs/heads/${org.mission.branch}`)) notPublished = `target_push_rejected:${pushedTarget.stderr}`

@@ -222,7 +222,7 @@ function pushBranch(cwd, branch, head, { env, spawn }) {
   const pushed = git(["push", "-q", `--force-with-lease=${ref}:${head}`, "origin", `HEAD:${ref}`])
   if (pushed.status !== null) return pushed
   const landed = pushLanded(git, "origin", ref, git(["rev-parse", "HEAD"]).stdout.trim())
-  return landed === "landed" ? { ...pushed, status: 0 } : { ...pushed, landed, stderr: cutOffPush(landed) }
+  return landed === "landed" ? { ...pushed, status: 0, landed } : { ...pushed, landed, stderr: cutOffPush(landed) }
 }
 
 function assertSafeRelativePath(relPath, field) {

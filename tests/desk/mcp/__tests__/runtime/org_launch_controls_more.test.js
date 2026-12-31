@@ -412,6 +412,30 @@ test("a push reported failed but already on the branch is recorded as the seat's
   assert.equal(run.ok, true)
 })
 
+test("a stopped push that lands after the first remote check is recorded as the seat's work", async () => {
+  let pendingPush = null
+  let checkedBeforeLanding = false
+  let landedAfterCheck = false
+  const { run, seat } = await launchWith({ intercept: (cmd, args, seeded) => {
+    if (!pendingPush && !landedAfterCheck && cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
+      pendingPush = args[1]
+      return { status: null, stdout: "", stderr: "" }
+    }
+    if (pendingPush && args.includes("ls-remote") && args.includes("--refs")) checkedBeforeLanding = true
+    if (pendingPush && checkedBeforeLanding && cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "target-inspect") {
+      runGit(seeded.repoBare, ["fetch", "-q", pendingPush, "+HEAD:refs/heads/main"], { bare: true })
+      pendingPush = null
+      landedAfterCheck = true
+    }
+    return null
+  } })
+  assert.equal(landedAfterCheck, true)
+  assert.equal(seat.seatStatus, "launched")
+  assert.equal(seat.outcomeVerified, true)
+  assert.equal(run.observersSpawned, 3)
+  assert.equal(run.ok, true)
+})
+
 test("a landed seat commit followed by another change is identified without verifying the new head", async () => {
   let intercepted = false
   const { run, seat } = await launchWith({ intercept: (cmd, args, seeded, opts) => {
@@ -428,4 +452,43 @@ test("a landed seat commit followed by another change is identified without veri
   assert.ok(seat.verifiedCommit)
   assert.equal(seat.outcomeVerified, false)
   assert.equal(run.ok, false)
+})
+
+test("a stopped push followed by another change does not verify the new head", async () => {
+  let intercepted = false
+  const { run, seat } = await launchWith({ intercept: (cmd, args, seeded, opts) => {
+    if (!intercepted && cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
+      intercepted = true
+      assert.equal(spawnSync(cmd, args, opts).status, 0)
+      commitElsewhere(seeded.repoBare, "src/reconcile.js", "export const changedAfter = true\n")
+      return { status: null, stdout: "", stderr: "" }
+    }
+    return null
+  } })
+  assert.equal(intercepted, true)
+  assert.equal(seat.seatStatus, "held")
+  assert.equal(seat.holdReason, "target_advanced_after_own_push")
+  assert.ok(seat.verifiedCommit)
+  assert.equal(seat.outcomeVerified, false)
+  assert.equal(run.ok, false)
+})
+
+test("a stopped push followed by an unreadable refresh retains prior results", async () => {
+  let stopped = false
+  const { run, seat } = await launchWith({ intercept: (cmd, args, _seeded, opts) => {
+    if (!stopped && cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
+      stopped = true
+      assert.equal(spawnSync(cmd, args, opts).status, 0)
+      return { status: null, stdout: "", stderr: "" }
+    }
+    if (stopped && cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "target-inspect") {
+      return { status: 1, stdout: "", stderr: "unreachable" }
+    }
+    return null
+  } })
+  assert.equal(stopped, true)
+  assert.equal(seat.holdReason, "target_repo_unreadable")
+  assert.equal(seat.outcomeVerified, false)
+  assert.equal(run.orgChart.find((s) => s.role === "schema-lead").outcomeVerified, true)
+  assert.equal(run.holdReason, "target_repo_unreadable")
 })
