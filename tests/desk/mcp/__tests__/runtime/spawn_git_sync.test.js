@@ -9,6 +9,7 @@ import * as net from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
 
+import { makeGit } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 import { cutOffPush, pushLanded } from "../../../../../plugins/desk/mcp/src/runtime/push-landed.js"
 import { spawnGitAsync } from "../../../../../plugins/desk/mcp/src/runtime/spawn-git-async.js"
 import { reachesRemote, spawnGitSync, stoppable } from "../../../../../plugins/desk/mcp/src/runtime/spawn-git-sync.js"
@@ -79,6 +80,9 @@ const CALLERS = [
   ["the lanes plan", "http", `
     const { hostLanes } = await import(SRC + "runtime/lanes.js")
     say((await hostLanes(process.env).git(root, ["fetch", "--quiet", url], { timeoutMs: 8000 })).ok === false)`],
+  ["the drains launcher", "http", `
+    const { makeGit } = await import(new URL("../scripts/drains-launcher.mjs", SRC).href)
+    say(makeGit()(["ls-remote", url], 8000).status === null)`],
   ["the work journal", "http", `
     const { runWorkCommand } = await import(SRC + "factory/work-journal.js")
     say((await runWorkCommand("git", ["-C", root, "fetch", url], { env: process.env, timeout: 8000 })).error.code === "ETIMEDOUT")`],
@@ -149,6 +153,19 @@ test("an answer that is lost is never an exit code, because Git may have done it
   assert.deepEqual([stuck.status, stuck.error.code], [null, "ETIMEDOUT"])
 })
 
+test("the drains launcher's own runner answers as Git does", (t) => {
+  const { root, env } = emptyRepo(t)
+  const git = makeGit(undefined, env)
+  const good = git(["-C", root, "ls-remote", "."], 30_000)
+  assert.deepEqual([good.status, good.stdout, good.stderr], [0, "", ""])
+  const missing = git(["ls-remote", path.join(root, "missing.git")], 30_000)
+  assert.equal(missing.status, 128)
+  assert.match(missing.stderr, /missing\.git/u)
+  const absent = makeGit(undefined, { ...env, PATH: root, Path: root })(["--version"], 30_000)
+  assert.equal(absent.status, null)
+  assert.match(absent.stderr, /ENOENT/u)
+})
+
 test("only real Git reaching a remote is replaced", () => {
   for (const args of [["fetch"], ["-C", "/r", "push", "origin"], ["-c", "a=b", "-C", "/r", "ls-remote", "origin"], ["--git-dir", "/r", "clone", "u"], ["pull"]]) assert.equal(reachesRemote(args), true, args.join(" "))
   for (const args of [["status"], [], ["-C", "/fetch", "log", "fetch"], ["ls-remote", "--get-url", "origin"], ["remote", "get-url", "push"]]) assert.equal(reachesRemote(args), false, args.join(" "))
@@ -164,9 +181,11 @@ test("pushLanded: only the server says whether a push that was cut off arrived",
   const answer = (result) => pushLanded((args) => { assert.deepEqual(args, ["ls-remote", "--refs", "origin", ref]); return result }, "origin", ref, "abc")
   assert.equal(answer({ status: 0, stdout: `abc\t${ref}\n` }), "landed")
   assert.equal(answer({ status: 0, stdout: `abc\t${ref}` }), "landed")
-  assert.equal(answer({ status: 0, stdout: `def\t${ref}\n` }), "absent")
   assert.equal(answer({ status: 0, stdout: "" }), "absent")
   assert.equal(answer({ status: null }), "unknown")
+  // Somebody else pushed since: the commit counts when it is under the new tip.
+  const moved = (fetched, ancestor) => pushLanded((args) => (args[0] === "ls-remote" ? { status: 0, stdout: `def\t${ref}\n` } : { status: args[0] === "fetch" ? fetched : ancestor }), "origin", ref, "abc")
+  assert.deepEqual([moved(0, 0), moved(0, 1), moved(0, 128), moved(null, 0)], ["landed", "absent", "unknown", "unknown"])
   assert.match(cutOffPush("absent"), /did not have it when asked$/u)
   assert.match(cutOffPush("unknown"), /could not be asked whether it arrived$/u)
 })

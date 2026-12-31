@@ -77,7 +77,7 @@ test("a first push that was cut off is published when GitHub has it, and says so
   assert.equal(landed.state, "published", landed.message)
   const absent = await start((repo) => (cmd, args, options) => (args.includes("push") ? cut : repo.spawnGit(cmd, args, options)))
   assert.equal(absent.stage, "push")
-  assert.match(absent.message, /cut off at its time limit, and the server did not have it when asked/u)
+  assert.match(absent.message, /did not finish, and the server did not have it when asked/u)
   let pushed = false
   const unknown = await start((repo) => (cmd, args, options) => {
     if (args.includes("push")) pushed = true
