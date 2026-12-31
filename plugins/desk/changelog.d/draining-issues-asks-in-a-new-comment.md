@@ -1,1 +1,1 @@
-`draining-issues` now says to ask somebody for something new, such as a review finding, once in a new comment on the pull request it's about, or on the issue if there is none, and to link it from the status note. Status changes stay edits to that note.
+`draining-issues` now says to ask somebody for something new, such as fixes for a review's findings, in one new comment on the issue, and to link it in one line on the pull request it's about. Status changes stay edits to the drain's note.

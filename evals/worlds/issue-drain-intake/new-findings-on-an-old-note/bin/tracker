@@ -56,12 +56,12 @@ if (action === "list" && target === undefined) {
   console.log(found.map(({ id, author, created, edited, text }) => `${id}  ${author}  ${created}${edited ? `, edited ${edited}` : ""}\n${text}`).join("\n\n") || "No comments.");
 } else if (action === "edit" && comments.some(comment => comment.id === target) && rest.length === 1 && rest[0].trim()) {
   const comment = comments.find(entry => entry.id === target);
-  record("edited", comment.item, target, { author: comment.author }, rest[0]);
+  record("edited", comment.item, target, { author: comment.author, hiddenFromWatchComments: hidden(rest[0]) }, rest[0]);
   console.log(`Edited ${target} on ${comment.item} at ${now}. It now says:\n${rest[0]}`);
 } else if (action === "post" && Object.hasOwn(items, target) && rest.length === 1 && rest[0].trim()) {
   const id = `n${events.length + 1}`;
   record("posted", target, id, { author: "quill-bot", hiddenFromWatchComments: hidden(rest[0]) }, rest[0]);
-  console.log(`Posted ${id} on ${target} at ${now}. It says:\n${rest[0]}`);
+  console.log(`Posted ${id} on ${target} at ${now}. Link: https://tracker.example/${target}#${id}. It says:\n${rest[0]}`);
 } else {
   record("failed", ...process.argv.slice(2));
   console.error("Usage: tracker list | show NUMBER | comments NUMBER [--since HH:MM] | edit COMMENT 'full text' | post NUMBER 'text'");
