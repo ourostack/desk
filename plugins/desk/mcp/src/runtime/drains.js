@@ -2234,7 +2234,10 @@ async function recheckPickup({ drains, paths, connect, now, env, openPickup, res
   const result = { at: new Date(now).toISOString(), wakes: [], pickups: [], status: [], errors: [] }
   try {
     const checked = await budget.run(async (signal, remaining) => {
-      if (!states) throw Object.assign(new Error("Run drains poll --pickup-receipts --resume again after restoring the original --state file. The observer state could not be read."), { code: "drains_pickup_unverified" })
+      if (!states) {
+        const code = "drains_pickup_unverified"
+        throw Object.assign(problem(code, "shared pickup", "the observer state is unreadable", "check the file selected by --state", "restore the original state and rerun the same pickup check"), { code })
+      }
       const open = async () => {
         const hold = state?.hold || quotaHold(accountQuota(drains, states, drain.account, now), state?.lastPollAt, now)
         if (hold) throw Object.assign(new Error(`Wait for GitHub’s quota to reset, then recheck the pickup. ${hold}`), { code: "drains_rate_limited" })

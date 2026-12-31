@@ -281,6 +281,20 @@ test("a predecessor's marked answer arriving after authorization prevents succes
   t.diagnostic(`${checked.errors[0].code}: marked predecessor answer retained; no dispatch. ${report.status}: run the same pickup check after ${report.retryAt}.`)
 })
 
+test("targeted pickup with unreadable observer state says how to retry without exposing the file", async () => {
+  const w = await localQueue()
+  const corrupt = "{ private-state-sentinel"
+  writeFileSync(w.paths.state, corrupt)
+  const result = await w.poll(1, { ...check, open: assert.fail })
+  assert.equal(result.errors[0]?.code, "drains_pickup_unverified")
+  assert.equal(result.errors[0].error, result.resumeNote)
+  assert.match(result.resumeNote, /observer state is unreadable.*restore the original state and rerun the same pickup check.*Keep the saved operation/u)
+  assert.doesNotMatch(result.resumeNote, /private-state-sentinel/u)
+  assert.equal(result.resumed, undefined)
+  assert.equal(result.pickupDispatch, undefined)
+  assert.equal(readFileSync(w.paths.state, "utf8"), corrupt)
+})
+
 test("wrong workers and unreadable outcomes cannot replace the bound pickup, including after a long quiet period", async () => {
   const { w, origin, offer, binding } = await workerFixture()
   const [, peer] = w.hosts
