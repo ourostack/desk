@@ -137,10 +137,13 @@ function browserFront(options) {
   }
 
   function failure(id, why) {
+    var next = why.indexOf("could not start") === 0
+      ? ", so no browser opened. Make the same call again. If it still can't start, restart this session, and if that doesn't help, reinstall Desk."
+      : ", so this call has no answer and its browsers can no longer be used. Open one again with browser_context; that starts a new process.";
     return {
       jsonrpc: "2.0",
       id: id,
-      result: { content: [{ type: "text", text: "Desk's browser process " + why + ", so this call has no answer and its browsers can no longer be used. Open one again with browser_context; that starts a new process." }], isError: true }
+      result: { content: [{ type: "text", text: "Desk's browser process " + why + next }], isError: true }
     };
   }
 

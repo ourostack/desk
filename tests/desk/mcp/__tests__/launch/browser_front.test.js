@@ -210,6 +210,7 @@ test("a browser process that cannot start is answered, and Desk keeps running", 
   f.stdin.write(browserCall(4))
   await tick()
   assert.deepEqual(f.answers().map((answer) => [answer.id, answer.result.isError]), [[1, true], [2, true], [3, true]])
+  for (const answer of f.answers()) assert.match(answer.result.content[0].text, /no browser opened\. Make the same call again/u)
   assert.match(f.errors, /EACCES[\s\S]*ENOENT/u)
   working.emit("error", "kill failed")
   assert.equal(f.answers().length, 3, "an error of a running process is not its end")
