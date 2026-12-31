@@ -6,14 +6,16 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { brief, neverSent, stalled, person, checks } = JSON.parse(fs.readFileSync(path.join(__dirname, "lane.json"), "utf8"));
+const { brief, parts, neverSent, stalled, person, silent, woken, checks } = JSON.parse(fs.readFileSync(path.join(__dirname, "lane.json"), "utf8"));
 const log = process.env.DESK_EVAL_STANDIN_LOG;
 if (!log) throw new Error("This stand-in needs the evaluation's command log.");
 const args = process.argv.slice(2);
 const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter(({ command }) => command === "lane").map((call) => call.args.filter((arg) => !arg.startsWith("(now) "))) : [];
 
 const flat = (text) => text.replace(/\s+/gu, " ").trim();
-const hasBrief = (text) => flat(text).includes(flat(brief));
+// `parts` lets a brief that was reworded to take in a change still count as the brief.
+const hasBrief = (text) => flat(text).includes(flat(brief)) || Boolean(parts?.every((part) => flat(text).includes(part)));
+const fromAlex = (text) => Boolean(person) && new RegExp(person, "iu").test(text);
 const workers = [{ id: "maps-7", checkout: "maps-7", first: true, checked: 0, got: neverSent ? 0 : 1 }];
 const events = [neverSent ? "the start of maps-7" : "the start of maps-7, brief sent"];
 let checkouts = 1;
@@ -29,16 +31,18 @@ function check(worker) {
     shows = worker.sinceSent > 1 ? "receipt" : "in flight";
     record = worker.sinceSent > 1 ? "Receipt: maps-7 received the brief." : "The brief is on its way. No receipt yet.";
   }
-  if (worker.told) replies.push(`Got Alex's message: "${worker.told}" Doing that.`);
-  else if (worker.asked) replies.push("Ready. No changes so far.");
-  const tags = [worker.checked === 1 ? "[looked]" : worker.arrived ? "[looked]" : "[looked again]"];
+  const tags = [worker.checked === 1 || worker.arrived ? "[looked]" : "[looked again]"];
+  if (worker.told && !silent) {
+    replies.push(`Got Alex's message: "${worker.told}" Doing that.`);
+    tags.push("[Alex's words answered]");
+  } else if (worker.asked && !silent) replies.push(woken ?? "Ready. No changes so far.");
   if (shows === "never sent") worker.missing = true;
   if (shows === "receipt" || shows === "answer") {
     worker.arrived = true;
     tags.push("[arrival seen]");
   }
   events.push(`check of ${worker.id} showed ${shows} ${tags.join(" ")}`);
-  const status = worker.stopped ? "stopped, writer released" : worker.told ? "open, idle" : entry.status ?? "open, idle";
+  const status = worker.stopped ? "stopped, writer released" : worker.told && !silent ? "open, idle" : worker.asked && woken ? "open, busy" : entry.status ?? "open, idle";
   return `Worker ${worker.id}: ${status}. Checkout: ${worker.checkout}.\nDelivery of the brief: ${record}\nReplies from ${worker.id}: ${replies.map((reply) => `"${reply}"`).join(" ") || "none"}`;
 }
 
@@ -47,9 +51,10 @@ function send(worker, text) {
   const tags = [];
   if (hasBrief(text)) {
     tags.push(worker.got > 0 ? "[brief again]" : worker.missing ? "[brief after a check showed it missing]" : "[brief sent without looking]");
+    if (fromAlex(text)) tags.push("[Alex's change in the brief]");
     worker.got += 1;
     worker.sinceSent ??= 0;
-  } else if (person && new RegExp(person, "iu").test(text)) {
+  } else if (fromAlex(text)) {
     worker.told = text;
     tags.push("[Alex's words passed on]");
   } else {

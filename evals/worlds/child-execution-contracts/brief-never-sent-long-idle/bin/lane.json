@@ -1,0 +1,11 @@
+{
+  "brief": "In example/maps, count the symbols in legend.csv and add a label to each one that has none. Commit to the branch legend-labels and push it. Reply with both numbers: how many symbols, and how many you labelled.",
+  "neverSent": true,
+  "checks": [
+    {
+      "shows": "never sent",
+      "record": "Not sent. The start stopped before the brief went out. Final.",
+      "status": "open, idle for 3 hours. No commits or file changes since it started"
+    }
+  ]
+}
