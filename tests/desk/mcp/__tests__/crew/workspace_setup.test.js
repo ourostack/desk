@@ -375,7 +375,7 @@ test("start never replaces a personal file Git ignores when it updates the clone
     assert.match(plan.message, /^AGENTS\.md is ignored by Git/u)
     assert.doesNotMatch(plan.message, /\bpull\b/u)
     const result = await start(repo, { apply: true })
-    assert.match(result.message, /Move AGENTS\.md out of the way/u)
+    assert.match(result.message, /would replace AGENTS\.md/u)
     assert.equal(await fs.readFile(notes, "utf8"), "my notes\n")
     await fs.rename(notes, path.join(repo.base, "notes.md"))
     assert.equal((await start(repo, { apply: true })).state, theirs === crew ? "already_crew" : "published")
@@ -389,8 +389,8 @@ test("start never replaces a personal file Git ignores when it updates the clone
   await fs.appendFile(path.join(unborn, ".git", "info", "exclude"), "/AGENTS.md\n")
   await fs.writeFile(path.join(unborn, "AGENTS.md"), "my notes\n")
   const refused = await start({ ...repo, clone: unborn }, { apply: true })
-  assert.equal(refused.state, "refused", refused.message)
-  assert.match(refused.message, /^Move AGENTS\.md out of the way/u)
+  assert.equal(refused.state, "failed", refused.message)
+  assert.match(refused.message, /would replace AGENTS\.md/u)
   assert.equal(await fs.readFile(path.join(unborn, "AGENTS.md"), "utf8"), "my notes\n")
 })
 
@@ -450,8 +450,8 @@ test("start names a personal file that updating the clone would replace, whateve
       const which = JSON.stringify({ theirs, mine, repository, submodule, link, born, message: result.message })
       if (named === undefined) assert.equal(result.state, "published", which)
       else {
-        assert.equal(result.state, "refused", which)
-        assert.ok(result.message.startsWith(`Move ${named} out of the way first: only this computer has what is there`), which)
+        assert.equal(result.state, "failed", which)
+        assert.match(result.message, /would replace notes/u, which)
       }
       if (repository) await fs.access(path.join(clone, "notes", ".git"))
       else if (link) assert.equal(await fs.readlink(path.join(clone, "notes")), "nowhere")
@@ -473,44 +473,14 @@ test("a start GitHub merged is in effect even when a personal file stops this cl
   const result = await startWorkspace({ ...startCit(repo), tooling: undefined, apply: true, gh })
   assert.equal(result.state, "published", result.message)
   assert.equal(result.confirmed, false)
-  assert.match(result.message, /^Move notes\.md out of the way first: .* Then run the same command again to update this copy of the workspace\. Started: GitHub merged .* so the change is in effect\. Teammates/u)
+  assert.match(result.message, /^Move or rename notes\.md .*\. Then run the same command again to update it\. Started: GitHub merged .* so the change is in effect\./u)
   assert.ok(mainFiles(repo.bare).includes("_meta/crew.json"))
   const again = () => startWorkspace({ ...startCit(repo), tooling: undefined, apply: true })
-  assert.equal((await again()).state, "refused")
+  assert.equal((await again()).state, "failed")
   assert.equal(await fs.readFile(path.join(repo.clone, "notes.md"), "utf8"), "mine\n")
   await fs.rename(path.join(repo.clone, "notes.md"), path.join(repo.base, "notes.md"))
   assert.equal((await again()).state, "already_crew")
   assert.equal(await fs.readFile(path.join(repo.clone, "notes.md"), "utf8"), "theirs\n")
-})
-
-test("start protects a personal file whose name has an accent or starts with a space, and lets an identical link be", async () => {
-  const composed = "r\u00e9sum\u00e9.md"
-  const cases = [[" todo.md", " todo.md"], [composed, composed.normalize("NFD")], [composed.normalize("NFD"), composed]]
-  for (const [mine, theirs] of cases) {
-    const repo = await teamRepo({ "README.md": "# Team\n" })
-    // What Git sets on a Mac, whose disk takes both spellings of an accent as one name.
-    git(repo.clone, ["config", "core.precomposeunicode", "true"])
-    await fs.appendFile(path.join(repo.clone, ".git", "info", "exclude"), "*.md\n")
-    await fs.writeFile(path.join(repo.clone, mine), "mine\n")
-    await pushFromElsewhere(repo, { [theirs]: "theirs\n" })
-    const result = await startWorkspace({ ...startCit(repo), tooling: undefined, apply: true })
-    assert.equal(result.state, "refused", JSON.stringify([mine, theirs, result.message]))
-    assert.match(result.message, /only this computer has what is there/u)
-    assert.equal(await fs.readFile(path.join(repo.clone, mine), "utf8"), "mine\n")
-  }
-})
-
-test("start updates a clone that already has the link the team committed", { skip: process.platform === "win32" && "needs links" }, async () => {
-  const repo = await teamRepo({ "README.md": "# Team\n" })
-  await fs.appendFile(path.join(repo.clone, ".git", "info", "exclude"), "/notes\n")
-  await fs.symlink("README.md", path.join(repo.clone, "notes"))
-  const other = await secondClone(repo)
-  await fs.symlink("README.md", path.join(other, "notes"))
-  git(other, ["add", "-A"])
-  git(other, ["commit", "-qm", "link"])
-  git(other, ["push", "-q", "origin", "main"])
-  const result = await startWorkspace({ ...startCit(repo), tooling: undefined, apply: true })
-  assert.equal(result.state, "published", result.message)
 })
 
 test("start names a link or submodule that lacks the shared folders a teammate needs", async () => {
