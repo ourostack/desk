@@ -11,6 +11,7 @@ import { recordCapture } from "../../../../../plugins/desk/mcp/src/util/route-ar
 import { recoverLinkedFiles } from "../../../../../plugins/desk/mcp/src/tools/archive-links.js"
 import { stoppedArchive } from "../../../../../plugins/desk/mcp/src/tools/archive-state.js"
 import { resolveDeskStateDir } from "../../../../../plugins/desk/mcp/src/runtime/last-start.js"
+import { realGit } from "./_real_git.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", card = `${destination}/task.md`
 const trackText = (folder,peer = "processing") =>
@@ -293,7 +294,7 @@ test("#4091: a retry still answers when Git or Desk's own record can't be used",
   assert.ok(ours.length > 0)
   let refused = 0
   const spawnGit = (command,args,options) => args.includes("ls-tree") && args.at(-1) === "plan.md"
-    ? (refused++,{status:128,stdout:"",stderr:"fatal: not a tree object"}) : spawnSync(command,args,options)
+    ? (refused++,{status:128,stdout:"",stderr:"fatal: not a tree object"}) : realGit(command,args,options)
   const unread = await retry(f,{spawnGit})
   assert.equal(unread.status,"already_archived")
   assert.equal(unread.links,undefined)
