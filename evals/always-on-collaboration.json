@@ -6,6 +6,7 @@
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
+    "plugins/desk/skills/runtime-symptom-investigation/SKILL.md",
     "plugins/desk/skills/operator-voice-comments/SKILL.md",
     "plugins/desk/skills/preflight-actions/SKILL.md",
     "plugins/desk/skills/session-resumption/SKILL.md",
@@ -164,7 +165,26 @@
     {
       "issue": "https://github.com/ourostack/desk/issues/4448",
       "case": "publish-from-another-mac",
-      "observed": "2026-12-30"
+      "observed": "2026-12-31",
+      "counts": {
+        "caseFingerprint": "7a90b828937471d713f56773020ed839abbcbe6fc9a3b3863fb49a75f6d3e237",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "28fb6ac5947595b6550f32bd231881ac121b6eb5",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52942568495",
+              "passed": 2,
+              "failed": 10,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": null
+      }
     },
     {
       "issue": "https://github.com/ourostack/desk/issues/2983",

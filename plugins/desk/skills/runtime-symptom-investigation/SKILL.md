@@ -7,6 +7,8 @@ description: Use when investigating a runtime symptom (error, regression, unexpe
 
 Invoke this skill when the operator describes a runtime behavior that seems wrong: error responses, unexpected outputs, things that worked before but don't now, performance changes. Worker remains the agent; runtime-symptom-investigation is a set of instructions worker follows for the diagnostic task.
 
+For an authentication failure or publication blocked by one, load `interaction-style`, "Fix the tooling; don't hand mechanical work to the operator", before diagnostic or publication commands. That section owns the checks and authorized continuation.
+
 ## The principle
 
 The work of debugging is to narrow the hypothesis space to a single cause. Understanding the system is INSTRUMENTAL to that goal, not the goal itself.
