@@ -654,6 +654,9 @@ test("Apple renewal does not mistake Graph's answers for local authentication fa
   for (const [failure, expected] of [
     ['ERROR: Bad Request({"message":"AADSTS700024"})', "refused"],
     ['ERROR: Service Unavailable({"message":"AADSTS700024"}) HTTP 503', "unclear"],
+    ["ERROR: (ServiceUnavailable) Trace ID AADSTS50196", "unclear"],
+    ["ERROR: AADSTS700024\nERROR: Connection reset while sending to graph.microsoft.com", "unclear"],
+    ["ERROR: Failed to resolve graph.microsoft.com after timeout while reading response", "unclear"],
   ]) {
     const { go, cloud } = setup(t);
     cloud.patchFailure = failure;

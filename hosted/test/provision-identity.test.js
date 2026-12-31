@@ -816,6 +816,20 @@ test("a lost Key Vault answer keeps the credential used by the saved secret on t
   assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === cloud.vault.secrets["entra-client-secret-test"].value));
 });
 
+test("a vault error mentioning a refusal and a lost connection keeps the credential", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  const runner = async (cmd, args, options) => {
+    if (args.includes("entra-client-secret-test") && args[2] === "set") {
+      await context.fake.runner(cmd, args, options);
+      throw Object.assign(new Error("Connection reset"), { stderr: "ERROR: Forbidden\nConnection reset" });
+    }
+    return context.fake.runner(cmd, args, options);
+  };
+  await assert.rejects(context.go({}, { runner }), /credential is kept/);
+  const app = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === context.cloud.vault.secrets["entra-client-secret-test"].value));
+});
+
 for (const command of ["ad app create", "ad sp create", "ad app credential reset"]) {
   test(`an uncertain ${command} warns before another run`, async (t) => {
     const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });

@@ -368,12 +368,14 @@ async function renewApple(ctx) {
       await graphPatch(ctx, `identity/identityProviders/${providerId}`, JSON.stringify(body));
     } catch (error) {
       const stderr = String(error?.stderr ?? "");
-      if (error?.unsent || error?.code === "no-connection" || (!error?.status && !/\b(?:HTTP\s*)?[45]\d\d\b/i.test(stderr) && /^ERROR: (?:AADSTS\d+|User '[^'\n]*' does not exist in MSAL token cache|.*(?:failed to resolve|name resolution|nodename nor servname provided)[^\n]*graph\.microsoft\.com)/im.test(stderr))) {
-        ctx.log(`apple-renewal: the update to slot ${send} wasn't made. ${error.message}`);
+      const uncertainTransport = /reset|timed? out|timeout|broken pipe|closed|while (?:sending|reading)|serviceunavailable|internalservererror/i.test(stderr);
+      if (error?.unsent || error?.code === "no-connection" || (!error?.status && !uncertainTransport && !/\b(?:HTTP\s*)?[45]\d\d\b/i.test(stderr) && /^ERROR: (?:AADSTS\d+|User '[^'\n]*' does not exist in MSAL token cache|.*(?:failed to resolve|name resolution|nodename nor servname provided)[^\n]*graph\.microsoft\.com)/im.test(stderr))) {
+        const host = String(error?.message ?? "").includes("login.microsoftonline.com") ? "login.microsoftonline.com" : "graph.microsoft.com";
+        ctx.log(`apple-renewal: the update to slot ${send} wasn't sent. Check the connection and sign-in to ${host}, then run this again.`);
         return result("apple-renewal", "unreached");
       }
       // The message could be Graph's own words, so it isn't shown.
-      if (mayHaveWorked(error)) {
+      if (uncertainTransport || mayHaveWorked(error)) {
         ctx.log(`apple-renewal: the PATCH of slot ${send} to graph.microsoft.com failed${error?.status ? ` with HTTP ${error.status}` : " without a clear answer"}, so it may or may not have worked. Run --show-apple-key to see which slot is in use.`);
         return result("apple-renewal", "unclear");
       }

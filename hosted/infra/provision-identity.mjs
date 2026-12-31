@@ -771,7 +771,7 @@ async function execStep(ctx, step) {
       await propagated(ctx, () => execCall(ctx, setCall, password), "Writing to Key Vault");
     } catch (error) {
       const stderr = String(error?.stderr ?? "");
-      if (!/\b(?:HTTP\s*)?5\d\d\b/i.test(stderr) && /^ERROR: \(?(?:BadRequest|Forbidden|Unauthorized|SecretNotFound|InvalidParameter)(?:\)|\b)/im.test(stderr)) {
+      if (!/\b(?:HTTP\s*)?5\d\d\b|reset|timed? out|timeout|broken pipe|closed|connection aborted|serviceunavailable|internalservererror/i.test(stderr) && /^ERROR: \(?(?:BadRequest|Forbidden|Unauthorized|SecretNotFound|InvalidParameter)(?:\)|\b)/im.test(stderr)) {
         for (const keyId of (await keyIds()).filter((id) => !before.has(id))) {
           await out(ctx, "az", ["ad", "app", "credential", "delete", "--id", appId, "--key-id", keyId]);
           ctx.log(`    removed the unsaved credential ${keyId} from ${GATEWAY_APP_NAME}`);
