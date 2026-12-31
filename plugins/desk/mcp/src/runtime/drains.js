@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimsUnlisted, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readKeptClaims, statusNames } from "./issue-claims.js"
+import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimsUnlisted, claimText, DRAIN_STATUS_MARKER, includeClaims, isFree, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readKeptClaims, statusNames } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -1577,9 +1577,14 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         }
         seen[key].lookAgain = issueWaits(issue, replies, api.login, before?.lookAgain)
         if (issue.comments > 0) seen[key].lookAgain.count = issue.comments
-        if (drain.claimAs) Object.assign(seen[key], unread ? { claimed: true } : readClaim(drain, issue, replies, seen[key].lookAgain))
-        if (!item.baseline) why = await changedByOthers(view, drain.repo, issue, before, rules, item.edited, replies)
-        if (why === "new issue" && seen[key].claimed) why = offersNow(seen[key]) ? CARRY : null
+        if (drain.claimAs) Object.assign(seen[key], readClaim(drain, issue, replies, seen[key].lookAgain), unread ? { claimed: true } : {})
+        // Held back only because its claims couldn't be read, so it is still new once they can be.
+        const stillNew = before?.unjudged && !unread
+        if (stillNew && isFree(drain, replies)) delete seen[key].claimed
+        if (!item.baseline) why = await changedByOthers(view, drain.repo, issue, stillNew ? undefined : before, rules, item.edited, replies)
+        const isNew = why === "new issue"
+        if (isNew && seen[key].claimed) why = offersNow(seen[key]) ? CARRY : null
+        if (unread && !offersNow(seen[key]) && (isNew || before?.unjudged)) seen[key].unjudged = true
       }
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
       complete(key)
@@ -1622,6 +1627,7 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {})
       continue
     }
     if (event.why === "new issue" && marker.claimed && !offersNow(marker)) {
+      if (marker.claimUnread) marker.unjudged = true
       if (!hasReview(event)) continue
       event = { ...event, why: REVIEW }
     }

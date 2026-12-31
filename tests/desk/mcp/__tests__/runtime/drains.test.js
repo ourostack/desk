@@ -2752,6 +2752,76 @@ test("an issue whose claim in git was listed and never read isn't offered while 
   assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.number), [9])
 })
 
+test("while GitHub refuses claims in git, the drain's own work stays in its wakes though its newest claim was never read", async () => {
+  const taken = ouroPrPost(2, `Taken over by peer from ${owner.claimAs}: it stopped.`, "claim: peer", T(1))
+  for (const where of ["git", "comment"]) for (const newest of [claimPost(2, owner.claimAs, T(1)), taken]) {
+    const first = claimPost(1, owner.claimAs, T(0))
+    const inGit = where === "git"
+    const commits = { 7: inGit ? [first] : [] }
+    if (!inGit) delete commits[7]
+    const w = await gitWorld([claimedIssue(T(0), { comments: inGit ? 0 : 1 })], commits, inGit ? {} : { 7: [first] })
+    await w.poll()
+    w.listChanges()
+    const read = w.api.keptClaims
+    w.api.keptClaims = async () => new Map()
+    commits[7] = [...(commits[7] ?? []), newest]
+    assert.deepEqual((await w.poll()).errors.map(error => error.code), ["drains_claims_unread"])
+    w.unlisted = 403
+    w.issues.push({ ...issue(9, T(40)), comments: 0 })
+    const [wake] = (await w.poll()).wakes
+    assert.deepEqual(wake.events.map(event => [event.number, Boolean(event.carryOn)]), [[7, true], [9, false]], where)
+    assert.match(wake.message, /#7 \(its newest claim can't be read, so check who has it/u)
+    assert.deepEqual((await w.poll()).wakes, [])
+    w.api.keptClaims = read
+    w.unlisted = null
+    const later = (await w.poll()).wakes.flatMap(({ events }) => events.map(event => [event.number, event.why]))
+    assert.deepEqual(later, newest === taken ? [[7, `comment ${shaOf(2)} by maintainer`]] : [], where)
+    assert.deepEqual((await w.poll()).wakes, [])
+    w.issues.push({ ...issue(10, T(41)), comments: 0 })
+    const [last] = (await w.poll()).wakes
+    assert.deepEqual(last.events.map(event => event.number), newest === taken ? [10] : [7, 10])
+    assert.doesNotMatch(last.message, /can't be read/u)
+  }
+})
+
+test("a new issue held back because its claims couldn't be read is judged as new once they can be", async () => {
+  const peer = claimPost(1, "peer", T(1))
+  const withdrawn = about(2, "withdraws", 1, T(2))
+  for (const [name, now, offered] of [
+    ["withdrawn", [peer, withdrawn], ["new issue"]],
+    ["gone", null, ["new issue"]],
+    ["released", [peer, releasePost(2, "peer", T(2))], ["new issue"]],
+    ["the peer's", [peer], []],
+    ["the drain's", [peer, withdrawn, claimPost(3, owner.claimAs, T(3))], ["your claim"]],
+  ]) for (const pending of [false, true]) {
+    const commits = pending ? {} : { 9: [peer, withdrawn] }
+    const w = await gitWorld([issue(8, T(0))], commits)
+    await w.poll()
+    w.listChanges()
+    const read = w.api.keptClaims
+    w.api.keptClaims = async () => new Map()
+    w.issues.push({ ...issue(9, T(1)), comments: 0 })
+    if (pending) {
+      // Offered, and claimed by somebody before the wake was delivered.
+      w.refuse = "busy"
+      assert.deepEqual((await w.poll()).wakes[0].events.map(event => event.number), [9])
+      commits[9] = [peer]
+    }
+    await w.poll()
+    w.unlisted = 403
+    for (let i = 0; i < 2; i++) assert.deepEqual((await w.poll()).wakes, [], name)
+    w.api.keptClaims = read
+    w.unlisted = null
+    if (now) commits[9] = now
+    else delete commits[9]
+    const told = (await w.poll()).wakes.flatMap(({ events }) => events)
+    assert.deepEqual(told.map(event => event.number), offered.map(() => 9), `${name}, ${pending}`)
+    assert.equal(Boolean(told[0]?.carryOn), name === "the drain's")
+    if (offered[0] === "new issue") assert.equal(told[0].why, "new issue")
+    for (let i = 0; i < 2; i++) assert.deepEqual((await w.poll()).wakes, [], name)
+  }
+})
+
 test("a claim judged while the list is refused is read once, and a later one is noticed when the list is back", async () => {
   const commits = { 7: [claimPost(1, owner.claimAs, T(0))] }
   const w = await gitWorld([claimedIssue(T(0))], commits)

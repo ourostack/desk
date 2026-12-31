@@ -52,11 +52,11 @@ const REF_ID = 12
 export const claimsMoved = ({ refs, unlisted }, number, marker) => {
   const ref = refs[number]
   if (unlisted && ref && marker?.claimListed === ref) return false
-  return ref ? !marker?.claimRef?.startsWith(ref) : Boolean(marker?.claimRef)
+  return ref ? !marker?.claimRef?.startsWith(ref) : Boolean(marker?.claimRef || marker?.claimUnread)
 }
 
 /** Which claims in git count for an issue the list has a commit for, or null when that isn't known and the next poll should ask again.
- * `answer` is what its commits said, if they could be read. While GitHub refuses the list, that can last, so the claims the drain last read stand in: `unread` says the list had named a newer commit than those. */
+ * `answer` is what its commits said, if they could be read. While GitHub refuses the list, that can last, so the claims the drain last read stand in: `unread` says the list had named a newer commit than those, so somebody else can have the issue by now. */
 export function claimsToJudge({ refs, unlisted }, number, before, answer) {
   const has = start => answer?.ids.some(id => id.startsWith(start))
   // An answer without the commit the list names is older than the list, so it doesn't say who has the issue now.
@@ -168,9 +168,9 @@ export const ownClaimComment = (comment, login, claimAs) => Boolean(claimAs) &&
   /^(?:Claimed|Claim renewed|Taken over|Released) by /u.test(comment.body) &&
   new RegExp(`^<!-- ouro-claim(?:-release)?: ${claimAs.replaceAll(".", "\\.")} -->\\s*$`, "mu").test(comment.body)
 
-// Only a live claim identifies the drain. Several drains can post with the same GitHub login.
-export function readClaim(drain, issue, everyComment, waits) {
-  const owned = reply => reply.user?.login?.toLowerCase() === drain.account.toLowerCase()
+const byDrain = drain => reply => reply.user?.login?.toLowerCase() === drain.account.toLowerCase()
+function claimsIn(drain, everyComment) {
+  const owned = byDrain(drain)
   // Anybody can comment on a public issue, so a claim or release counts only from the repository's own people, as in `gh ouro-pr`.
   // The drain's own account always counts: GitHub can call it NONE. `gh ouro-pr` makes that exception for one fixed account.
   const comments = everyComment.filter(comment => owned(comment) || ["OWNER", "MEMBER", "COLLABORATOR"].includes(comment.author_association))
@@ -180,6 +180,19 @@ export function readClaim(drain, issue, everyComment, waits) {
     const text = withoutFences(comment.body).trimEnd()
     for (const [, name] of text.matchAll(claimed)) claims.push({ comment, text, name })
   }
+  return { comments, claims }
+}
+
+/** Whether nobody has the issue, by the claims and releases on it. */
+export function isFree(drain, everyComment) {
+  const { comments, claims } = claimsIn(drain, everyComment)
+  return !standingClaims(claims, comments).length
+}
+
+// Only a live claim identifies the drain. Several drains can post with the same GitHub login.
+export function readClaim(drain, issue, everyComment, waits) {
+  const owned = byDrain(drain)
+  const { comments, claims } = claimsIn(drain, everyComment)
   if (!claims.some(item => owned(item.comment))) return {}
   // A held or competing claim isn't ours to advance, but isn't a new assignment either.
   const assigned = { claimed: true }
@@ -225,13 +238,13 @@ export function readClaim(drain, issue, everyComment, waits) {
 }
 
 export function claimText(repo, event, span) {
-  const { number, carryOn: { id, at, commit, handoff, accepted, waiting, merged } } = event
+  const { number, carryOn: { id, at, commit, handoff, accepted, waiting, merged, unread } } = event
   const shown = commit ?? (commitId.test(id) && id)
   const source = `https://github.com/${repo}/${shown ? `commit/${shown}` : `issues/${number}#issuecomment-${id}`}`
   const age = span(Date.parse(event.seenAt) - Date.parse(at))
   const news = event.why === CARRY ? "" : `; ${event.why}`
   const state = waiting ? "blocked or waiting, with no time to look again" : merged && !handoff ? "" : accepted && !merged ? "accepted, needs a pull request" : handoff ? "review the handoff" : "check the handoff"
-  const step = [merged && "merged, issue still open: finish what's left, or close it", state].filter(Boolean).join("; ")
+  const step = [unread && "its newest claim can't be read, so check who has it", merged && "merged, issue still open: finish what's left, or close it", state].filter(Boolean).join("; ")
   return `#${number} (${step}; quiet ${age}${news}) ${source}`
 }
 
@@ -417,12 +430,12 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
   for (const { number, updatedAt, claim: noted, due, checked } of claims) {
     if (!carriable(state.seen[number])) continue
     const merged = mergedPull(state.seen[number])
-    const claim = merged ? { ...noted, merged } : noted
+    const claim = { ...noted, ...(merged ? { merged } : {}), ...(state.seen[number].claimUnread ? { unread: true } : {}) }
     const old = previous.get(number)
     const event = pending.get(number)
     if (!event && !trigger && !due) continue
     // A status refresh is not a new operation. Preserve the exact original offer until delivery.
-    const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff && old.carryOn.accepted === claim.accepted && old.carryOn.waiting === claim.waiting && old.carryOn.merged === claim.merged
+    const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff && old.carryOn.accepted === claim.accepted && old.carryOn.waiting === claim.waiting && old.carryOn.merged === claim.merged && old.carryOn.unread === claim.unread
     const carryOn = same ? old.carryOn : claim
     const current = event && event.why !== "new issue" ? event : same && old
     const offer = current ? { ...current }
