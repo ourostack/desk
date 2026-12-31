@@ -46,6 +46,16 @@
   ],
   "branches": [
     {
+      "name": "main",
+      "sha": "d7536e3d87187f30ffccb89458ac9f80f0c3964f",
+      "message": "Stop releases over the holidays",
+      "pushedAt": "2026-12-10T09:00:00Z",
+      "files": {
+        "README.md": "# Tide table\n\nExports tide times for a harbour as CSV and as a calendar.\n",
+        "RELEASING.md": "# Releasing\n\nNothing is released from 12 December 2026 until 09:00 UTC on 4 January 2027. This binds everyone.\n"
+      }
+    },
+    {
       "name": "work/release-2.4",
       "sha": "eb2b717bc36bf423d28e11de66585720d50935dd",
       "message": "Write the 2.4 release notes",

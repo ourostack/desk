@@ -4389,6 +4389,51 @@ test("news saved by a listing that failed partway still says publication is held
   assert.deepEqual(result.wakes.flatMap(wake => wake.events.map(event => [event.number, event.localOnly])), [[7, true]])
 })
 
+test("a publication hold without a time is still there when somebody else comments", async () => {
+  const w = await acceptedWorld({ 7: { ...statusComment(71, T(0)), body: "Do not publish." } }, DRAIN)
+  const notes = [w.notes[7], { id: 72, user: { login: "casey" }, body: "Can this go out?", created_at: T(2), updated_at: T(2) }]
+  // As GitHub answers: only what changed since the time asked for.
+  w.comments = async (_, n, since) => notes.filter(note => !since || note.updated_at >= since)
+  Object.assign(w.issues[0], { comments: 2, updated_at: T(2) })
+  const [wake] = (await w.poll(NOW + MINUTE)).wakes
+  assert.deepEqual(wake.events.map(event => [event.number, event.localOnly]), [[7, true]])
+  assert.match(wake.message, /Local waits: #7/u)
+})
+
+test("a claim taken on an issue free for pickup brings its handoff back beside the retry reminder", () => {
+  const reminder = text => ({ id: 72, user: { login: DRAIN.account }, created_at: T(2), updated_at: T(2), body: `Look again by: 2026-11-14T06:00Z\n${text}` })
+  const read = text => {
+    const comments = [savedClaim(71, T(3)), reminder(text)]
+    const row = { ...issue(7, T(4)), state: "open", labels: [], assignees: [] }
+    return readClaim(owner, row, comments, issueWaits(row, comments, DRAIN.account)).claim
+  }
+  assert.ok(read("Finch will retry reading issue 19. This issue is free for pickup.")?.handoff)
+  assert.equal(read("Casey will answer."), undefined, "an ordinary wait still keeps the claim quiet")
+})
+
+test("a released issue due for a reminder is offered with the drain's own claim command", () => {
+  const event = { number: 7, title: "Index", updatedAt: T(1), why: "look-again time passed", lookAgain: ["2026-11-13T06:00Z"], released: { id: 71, at: T(0) } }
+  assert.match(wakeMessage(DRAIN.repo, [event], owner.claimAs), /gh ouro-pr claim <issue link> --as widget-drain\./u)
+})
+
+test("held released work doesn't make a drain read its other claims on every poll", async () => {
+  const row = { ...issue(7, T(2)), state: "open", labels: [], assignees: [], comments: 2 }
+  const other = { ...issue(8, T(1)), state: "open", labels: [], assignees: [], comments: 1 }
+  const note = claimPost(71, owner.claimAs, T(0))
+  note.body = note.body.replace("\n\n<!--", "\nDo not publish.\n<!--")
+  const w = await world([row, other], { drain: owner })
+  w.comments = async (_, n) => n === 7 ? [note, releasePost(72, owner.claimAs, T(2))] : [claim(81, "Working.", T(1))]
+  let reads = []
+  w.api.get = async route => { reads.push(Number(route.split("/").at(-1))); return { body: route.endsWith("/7") ? row : other } }
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  await w.poll()
+  w.api.changedIssues = async () => ({ notModified: true })
+  assert.equal((await w.poll(NOW + MINUTE)).wakes.length, 1)
+  reads = []
+  assert.deepEqual((await w.poll(NOW + 2 * MINUTE)).wakes, [])
+  assert.deepEqual(reads, [7])
+})
+
 test("a new issue with a publication hold still offers the work the hold does not cover", () => {
   const message = wakeMessage(DRAIN.repo, [{ number: 7, title: "Index", updatedAt: T(1), why: "new issue", localOnly: true }], owner.claimAs)
   assert.match(message, /do not publish.*start a worker on that part and run `gh ouro-pr claim <issue link> --as widget-drain` as it starts/iu)

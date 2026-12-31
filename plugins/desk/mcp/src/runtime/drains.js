@@ -351,7 +351,7 @@ export function wakeMessage(repo, events, claimAs) {
     restricted.some(hasReview) && checkHold,
     restricted.some(e => e.carryOn?.waiting) && "If still blocked, set a valid UTC time to check again.",
   ].filter(Boolean).join(" ") : ""
-  const work = ordinary.some(event => !reviewReason(event.why))
+  const work = ordinary.some(event => !reviewReason(event.why) || event.released)
   const action = [work && DRAIN_ACTION, ordinary.some(event => event.endedHolds) && HOLD_ACTION,
     ordinary.some(event => event.lookAgain) && `${work ? "Passed times are reminders to review." : REVIEW_ONLY} ${REVIEW_HAND_ON} ${REVIEW_ACTION}`].filter(Boolean).join(" ")
   const news = shown.length ? `${shown.join(", ")}${more}. ${action}` : ""
@@ -1218,7 +1218,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     if (!deferred.length || (listed.inventoryComplete && deferred.every(error => error.code === READ_PAUSE.code))) delete state.refresh
     if (!pickups && !listed.full) await refreshReleasedInputs(api, drain, state, listed, recorded, deferred, now, canRead)
     if (drain.claimAs && !listed.full) await refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead,
-      [...releases.keys()].some(number => releasedWork(state.seen[number]) && !deferred.some(item => item.number === number)))
+      [...releases.keys()].some(number => releasedWork(state.seen[number]) && !releaseRests(state.seen[number], now) && !deferred.some(item => item.number === number)))
     if (!pickups && listed.full && !deferred.length) state.releaseInventory = true
     if (upgrade) for (const [key, marker] of Object.entries(state.seen)) if (marker.released) releases.set(Number(key), marker.released)
     if (!pickups && (!deferred.length || state.waitLogin === undefined)) state.waitLogin = api.login
@@ -1229,7 +1229,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       state.history = state.history.slice(-HISTORY)
       const spare = remaining() - 2 * CHECKPOINT_MS
       if (spare > 0) await checkPulls(api, drain, state, now, () => canSpend(api, state, now), Math.min(spare, PULL_ANSWER_MS))
-    } else if (!pickups) markLocalOnly(state, state.pending)
+    }
     if (!pickups) state.claimOwner = claimOwner(drain)
     if (!listed.untouched || deferred.length) {
       if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = causeObservation(listed, deferred)

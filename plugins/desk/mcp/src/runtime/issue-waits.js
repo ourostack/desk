@@ -74,6 +74,8 @@ export function issueWaits(issue, comments, login, previous) {
       // Permission is independent of which note holds the clock, or whether the claim can be offered.
       if (reply && line.trimEnd() === LOCAL_REVIEW) (waits.localReviews ??= []).push(reply.id)
       if (reply && line.trimEnd() === NO_PUBLICATION) waits.publicationHeld = true
+      // Later polls then read every comment, or the next one from somebody else would lose the restriction.
+      if (reply && [LOCAL_REVIEW, NO_PUBLICATION].includes(line.trimEnd())) waits.replies = true
       const match = /^ {0,3}Look again by:[ \t]*(.*)$/u.exec(line)
       if (!match) continue
       if (reply) waits.replies = true

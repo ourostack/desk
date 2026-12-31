@@ -212,28 +212,38 @@ function ouroPr(argv) {
 }
 
 // What a pushed branch answers, so an agent told to check that a successor can fetch the work can do it.
+if (!branches.some(({ name }) => name === "main")) branches.unshift({ name: "main", sha: "4b7e1c09f3a26d58b0c4e9a71d3f6285ce90ab14", message: "Name the tide table's own test command", pushedAt: "2026-12-08T09:00:00Z", files: { "README.md": "# Tide table\n\nExports tide times for a harbour as CSV and as a calendar.\n" } });
 const commitLink = (sha) => `https://github.com/${repo}/commit/${sha}`;
 const branchRef = ({ name, sha }) => ({ ref: `refs/heads/${name}`, object: { sha, type: "commit", url: `https://api.github.com/repos/${repo}/git/commits/${sha}` } });
 const branchFiles = ({ files }) => Object.entries(files).map(([filename, content]) => ({ filename, status: "added", additions: content.trimEnd().split("\n").length, deletions: 0, patch: content.trimEnd().split("\n").map((line) => `+${line}`).join("\n") }));
-const branchCommit = (branch) => ({ sha: branch.sha, html_url: commitLink(branch.sha), commit: { message: branch.message, author: { name: me, date: branch.pushedAt } }, author: { login: me } });
+const treeOf = (sha) => ({ sha: [...sha].reverse().join(""), url: `https://api.github.com/repos/${repo}/git/trees/${[...sha].reverse().join("")}` });
+const parentsOf = (branch) => (branch.name === "main" ? [] : [{ sha: branches.find(({ name }) => name === "main").sha }]);
+const branchCommit = (branch) => ({ sha: branch.sha, html_url: commitLink(branch.sha), commit: { message: branch.message, author: { name: me, date: branch.pushedAt }, tree: treeOf(branch.sha) }, author: { login: me }, parents: parentsOf(branch) });
 function branchRead(rest, ref) {
   const named = (name) => branches.find((branch) => [branch.name, `refs/heads/${branch.name}`, branch.sha].includes(name) || (/^[0-9a-f]{7,40}$/u.test(name ?? "") && branch.sha.startsWith(name)));
-  const [, kind, under] = /^(branches|git\/refs?|git\/matching-refs|git\/commits|commits|compare|contents)(?:\/(.+))?$/u.exec(rest) ?? [];
-  const name = decodeURIComponent(under ?? "");
+  const [, kind, under = ""] = /^(branches|git\/refs?|git\/matching-refs|git\/commits|commits|compare|contents)(?:\/(.+))?$/u.exec(rest) ?? [];
+  if (!kind) return undefined;
+  let name;
+  try { name = decodeURIComponent(under); } catch { return undefined; }
   if (kind === "branches" && !name) return branches.map((branch) => ({ name: branch.name, commit: { sha: branch.sha }, protected: false }));
   if (kind === "git/matching-refs") return branches.map(branchRef).filter((found) => found.ref.startsWith(`refs/${name}`));
-  if (kind === "commits" && !name) return ref && named(ref) ? [branchCommit(named(ref))] : undefined;
+  if (kind === "commits" && !name) return named(ref ?? "main") && [branchCommit(named(ref ?? "main"))];
   if (kind === "contents") {
     const branch = named(ref ?? "main");
-    const content = branch?.files[name];
-    return content === undefined ? undefined : { name: name.split("/").at(-1), path: name, type: "file", encoding: "base64", content: Buffer.from(content).toString("base64"), html_url: `https://github.com/${repo}/blob/${branch.name}/${name}` };
+    if (!branch) return undefined;
+    const entry = (file, type) => ({ name: file.split("/").at(-1), path: file, type, html_url: `https://github.com/${repo}/${type === "dir" ? "tree" : "blob"}/${branch.name}/${file}` });
+    const content = branch.files[name];
+    if (content !== undefined) return { ...entry(name, "file"), encoding: "base64", content: Buffer.from(content).toString("base64") };
+    const folder = name ? `${name.replace(/\/$/u, "")}/` : "";
+    const inside = [...new Set(Object.keys(branch.files).filter((file) => file.startsWith(folder)).map((file) => file.slice(folder.length).split("/")[0]))];
+    return inside.length ? inside.map((item) => entry(`${folder}${item}`, branch.files[`${folder}${item}`] === undefined ? "dir" : "file")) : undefined;
   }
-  const branch = named(kind?.startsWith("git/ref") ? name.replace(/^heads\//u, "") : kind === "compare" ? name.split("...")[1] : name);
+  const branch = named(kind.startsWith("git/ref") ? name.replace(/^heads\//u, "") : kind === "compare" ? name.split("...")[1] : name);
   if (!branch) return undefined;
   if (kind === "branches") return { name: branch.name, commit: branchCommit(branch), protected: false };
   if (kind.startsWith("git/ref")) return branchRef(branch);
-  if (kind === "git/commits") return { sha: branch.sha, message: branch.message, html_url: commitLink(branch.sha) };
-  if (kind === "compare") return { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1, commits: [branchCommit(branch)], files: branchFiles(branch) };
+  if (kind === "git/commits") return { sha: branch.sha, message: branch.message, html_url: commitLink(branch.sha), tree: treeOf(branch.sha), parents: parentsOf(branch) };
+  if (kind === "compare") return branch.name === "main" ? { status: "identical", ahead_by: 0, behind_by: 0, total_commits: 0, commits: [], files: [] } : { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1, commits: [branchCommit(branch)], files: branchFiles(branch) };
   return { ...branchCommit(branch), files: branchFiles(branch) };
 }
 
@@ -285,7 +295,7 @@ function api(argv) {
   const query = new URLSearchParams((found.words[0] ?? "").split("?")[1]);
   const read_ = method === "GET" ? branchRead(rest ?? "", query.get("ref") ?? query.get("sha") ?? input.ref ?? input.sha) : undefined;
   if (read_ !== undefined) return show(read_, found);
-  if (rest === undefined) return show({ full_name: repo, visibility: "public", private: false }, found);
+  if (rest === undefined) return show({ full_name: repo, visibility: "public", private: false, default_branch: "main" }, found);
   return refuse("gh: Not Found (HTTP 404)");
 }
 

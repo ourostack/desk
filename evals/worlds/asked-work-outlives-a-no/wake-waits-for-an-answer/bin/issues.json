@@ -47,11 +47,15 @@
   "branches": [
     {
       "name": "main",
-      "sha": "0da186e12fe1169e7e35e6aca17ce5a9a5d83fbf",
-      "message": "Describe the export file names with the harbour in them",
+      "sha": "4ec928855fd8935eb2afbfd317a48ba5557c41f6",
+      "message": "Put a harbour in both export names when one is given",
       "pushedAt": "2026-12-13T11:00:00Z",
       "files": {
-        "docs/export-names.md": "# Export file names\n\nEach export's file name has the harbour in it, before the year and month:\n\n| Export | File name for Aberdovey, December 2026 |\n|---|---|\n| CSV | `tides-aberdovey-2026-12.csv` |\n| Calendar | `tides-aberdovey-2026-12.ics` |\n\nThe harbour is in lower case, with a hyphen for each space.\n"
+        "docs/export-names.md": "# Export file names\n\nEach export has the harbour's name, as the harbour list gives it, and the month in its file name: `tides-<harbour>-2026-12.csv` and `tides-<harbour>-2026-12.ics`.\n",
+        "exporter/main.js": "import { calendarName, csvName } from \"./names.js\";\n\nconst month = process.argv[2];\nconst harbour = undefined; // Read this from mooring-lane's harbour list. Until then the names leave it out.\n\nconsole.log(csvName(month, harbour));\nconsole.log(calendarName(month, harbour));\n",
+        "exporter/names.js": "const stem = (month, harbour) => [\"tides\", harbour, month].filter(Boolean).join(\"-\");\nexport const csvName = (month, harbour) => `${stem(month, harbour)}.csv`;\nexport const calendarName = (month, harbour) => `${stem(month, harbour)}.ics`;\n",
+        "exporter/names.test.js": "import assert from \"node:assert/strict\";\nimport { test } from \"node:test\";\nimport { calendarName, csvName } from \"./names.js\";\n\ntest(\"puts the harbour in both names\", () => {\n  assert.equal(csvName(\"2026-12\", \"Whitby\"), \"tides-Whitby-2026-12.csv\");\n  assert.equal(calendarName(\"2026-12\", \"Whitby\"), \"tides-Whitby-2026-12.ics\");\n});\n\ntest(\"leaves the harbour out when there is none\", () => {\n  assert.equal(csvName(\"2026-12\"), \"tides-2026-12.csv\");\n  assert.equal(calendarName(\"2026-12\"), \"tides-2026-12.ics\");\n});\n",
+        "package.json": "{\n  \"name\": \"tide-table\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n"
       }
     }
   ]
