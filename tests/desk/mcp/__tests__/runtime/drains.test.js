@@ -4368,6 +4368,58 @@ test("a comment before a held new issue is delivered does not take back the offe
   }
 })
 
+// The new issue's first two wakes aren't delivered, so its event still waits when the drain claims it.
+for (const unread of [false, true]) test(`an undelivered new issue stops being offered once the drain ${unread ? "may have claimed it, in a claim GitHub won't show" : "claims it"}`, async () => {
+  const commits = {}
+  const w = await gitWorld([{ ...issue(8, T(0)), comments: 0 }], commits)
+  const offer = /start a worker on that part/iu
+  await w.poll()
+  w.listChanges()
+  const held = { ...issue(7, T(1)), body: "Look again by: 2026-12-13T17:00Z\nHold: h7:publish", comments: 0 }
+  w.issues.push(held)
+  w.refuse = "not sent"
+  assert.match((await w.poll(NOW + MINUTE)).wakes[0].message, offer)
+  w.comments = async (_, n) => n === 7 ? [statusComment(72, T(2), "alice")] : []
+  Object.assign(held, { comments: 1, updated_at: T(2) })
+  w.refuse = "not sent"
+  assert.match((await w.poll(NOW + 2 * MINUTE)).wakes[0].message, offer)
+
+  commits[7] = [claimPost(1, owner.claimAs, T(3))]
+  if (unread) {
+    w.api.keptClaims = async () => new Map()
+    await w.poll(NOW + 3 * MINUTE)
+    w.unlisted = 403
+    held.updated_at = T(4)
+  }
+  const [later] = (await w.poll(NOW + 4 * MINUTE)).wakes
+  assert.match(later.events[0].why, /comment 72/u)
+  assert.doesNotMatch(later.message, offer)
+  assert.equal(Boolean(w.state().seen["7"].unjudged), unread, "a claim nobody could read is judged again later")
+})
+
+test("a hold that ended on a new issue is still told once the drain has claimed the issue", async () => {
+  const commits = {}
+  const w = await gitWorld([{ ...issue(8, T(0)), comments: 0 }], commits)
+  await w.poll()
+  w.listChanges()
+  w.issues.push({ ...issue(7, T(1)), body: "Look again by: 2026-12-13T17:00Z\nHold: h7:publish", comments: 0 })
+  endPublicationHold(w)
+  w.refuse = "not sent"
+  const [first] = (await w.poll(NOW + MINUTE)).wakes
+  assert.deepEqual(first.events.map(e => [e.number, e.why, e.endedHolds]), [[7, "new issue", ["h7:publish"]]])
+  commits[7] = [claimPost(1, owner.claimAs, T(2))]
+  const [later] = (await w.poll(NOW + 2 * MINUTE)).wakes
+  assert.deepEqual(later.events.map(e => [e.number, e.why, e.endedHolds]), [[7, "hold ended", ["h7:publish"]]])
+  assert.doesNotMatch(later.message, /new issue/u)
+})
+
+test("a question beside a reminder that isn't about a publication hold restricts nothing", async () => {
+  const w = await acceptedWorld({ 7: claim(71, `Look again by: ${publicationTime}\nWho reviews the index next?`) })
+  const [due] = (await w.poll(NOW + MINUTE)).wakes
+  assert.deepEqual(due.events.map(e => [e.number, e.localOnly]), [[7, undefined]])
+  assert.doesNotMatch(due.message, /do not publish|Local waits:/iu)
+})
+
 test("a drain that claims nothing is told about a publication hold too", async () => {
   const w = await acceptedWorld({ 7: claim(71, `Do not publish.\n${publicationWait}`) }, DRAIN)
   const [due] = (await w.poll(NOW + MINUTE)).wakes
