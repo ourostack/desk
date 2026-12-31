@@ -291,7 +291,11 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
     const left = gone(file).length === 0 ? undefined : changesIn(floor.commit, onto)(file).find(among(gone(file)))
     if (left !== undefined && left.version !== version && !(ours && !stoodBefore(version, left.commit))) {
       // A new commit can take the undo in; the older commit a reset reveals cannot.
-      const tookUndo = made.some((mine) => mine.version === version && current(mine) && tips.every((tip) => !has(mine.commit, tip)))
+      const tookUndo = made.some((mine) => mine.version === version && current(mine) && tips.every((tip) => {
+        const { status } = git(["merge-base", "--is-ancestor", mine.commit, tip])
+        if (status !== 0 && status !== 1) unread = true
+        return status === 1
+      }))
       if (!tookUndo) return true
     }
     const next = lineOf(wanted, file)

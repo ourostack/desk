@@ -1470,8 +1470,19 @@ for (const [by, land] of Object.entries(landings)) {
       await land(fixture, text)
     }
     await pushLatest((theirs) => theirs("a.md", "1\n"))
+    const dropped = git(worktree, ["rev-parse", "HEAD"])
     git(worktree, ["reset", "-q", "HEAD~1"])
     await write("a.md", "1\nbad\nmore\n")
+    if (by === "another clone's commits") {
+      const held = git(worktree, ["rev-parse", "HEAD"])
+      const unknownAncestry = (command, args, options) => args.includes("--is-ancestor") && args.at(-2) === held && args.at(-1) === dropped
+        ? { status: null, stdout: "", stderr: "" }
+        : spawnSync(command, args, options)
+      const unknown = await save(["a.md"], { spawnGit: unknownAncestry })
+      assert.equal(unknown.status, "commit_failed", JSON.stringify(unknown))
+      assert.match(unknown.commit.reason, /Git gave no history/u)
+      assert.equal(show("a.md"), "1")
+    }
     const step = refused(await save(["a.md"]), "a.md")
     assert.equal(show("a.md"), "1")
     await finishes(fixture, step)
