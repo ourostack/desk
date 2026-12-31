@@ -8,7 +8,7 @@ import { strict as assert } from "node:assert"
 import { appendFileSync, mkdirSync, promises as fs } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
-import { CIT_SHAPED, PR, bareGit, branches, fakeGh, git, mainFiles, noWait, onMain, pushFromElsewhere, startedTeamRepo, teamRepo } from "./_fixtures.js"
+import { CIT_SHAPED, PR, bareGit, branches, fakeGh, git, mainFiles, noWait, onMain, pushFromElsewhere, secondClone, startedTeamRepo, teamRepo } from "./_fixtures.js"
 import { crewStatus, joinWorkspace } from "../../../../../plugins/desk/mcp/src/crew/workspace.js"
 import { readCrewRoster } from "../../../../../plugins/desk/mcp/src/desk/crew-roster.js"
 
@@ -111,12 +111,14 @@ test("a join checks the roster's path before it pushes the desk", async () => {
 test("a join in a partial checkout without the template says how to get it", async () => {
   const repo = await adopted()
   git(repo.clone, ["sparse-checkout", "set", "_meta", "desks/test-founder"])
+  let advised
   for (const apply of [false, true]) {
     const result = await joinWorkspace(join(repo, { apply }))
     assert.equal(result.state, "refused")
-    assert.match(result.message, /git sparse-checkout add desks\/_template/u)
+    advised = /with git (sparse-checkout add [^:]+):/u.exec(result.message)?.[1]
+    assert.equal(advised, "sparse-checkout add desks/_template desks/newbie", result.message)
   }
-  git(repo.clone, ["sparse-checkout", "add", "desks/_template"])
+  git(repo.clone, advised.split(" "))
   assert.equal((await joinWorkspace(join(repo, { apply: true }))).state, "joined")
 })
 
@@ -129,6 +131,83 @@ test("a join copies a template the team committed as a link", { skip: process.pl
   const result = await joinWorkspace(join(repo, { apply: true }))
   assert.equal(result.state, "joined", result.message)
   assert.equal(onMain(repo.bare, "desks/newbie/AGENTS.md"), "# newbie\n")
+})
+
+test("a join never publishes a private file the committed template links to", { skip: process.platform === "win32" && "needs links" }, async () => {
+  const repo = await teamRepo({ ".gitignore": "/private/\n.DS_Store\n", "_meta/desks.md": "| alias | identity |\n|---|---|\n| pat | pat_example |\n", "guide.md": "for {{alias}}\n", "template/AGENTS.md": "# {{alias}}\n", "desks/pat/x.md": "x" })
+  await fs.mkdir(path.join(repo.clone, "private"))
+  await fs.writeFile(path.join(repo.clone, "private", "notes.md"), "secret\n")
+  await fs.writeFile(path.join(repo.clone, "template", ".DS_Store"), "junk")
+  await fs.symlink("../private/notes.md", path.join(repo.clone, "template", "notes.md"))
+  await fs.symlink("../guide.md", path.join(repo.clone, "template", "guide.md"))
+  await fs.symlink("../template", path.join(repo.clone, "desks", "_template"))
+  git(repo.clone, ["add", "-A"])
+  git(repo.clone, ["commit", "-qm", "links"])
+  git(repo.clone, ["push", "-q", repo.bare, "main"])
+  const files = ["desks/newbie/AGENTS.md", "desks/newbie/guide.md"]
+  assert.deepEqual((await joinWorkspace(join(repo))).files, files)
+  const result = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(result.state, "joined", result.message)
+  assert.deepEqual(mainFiles(repo.bare).filter((file) => file.startsWith("desks/newbie/")), files)
+  assert.equal(onMain(repo.bare, "desks/newbie/guide.md"), "for newbie\n")
+})
+
+test("a join in a clone behind GitHub copies the template GitHub has now", async () => {
+  const repo = await adopted()
+  const other = await secondClone(repo)
+  git(other, ["rm", "-q", "desks/_template/_meta/friction.md"])
+  await fs.writeFile(path.join(other, "desks", "_template", "NEW.md"), "for {{alias}}\n")
+  git(other, ["add", "-A"])
+  git(other, ["commit", "-qm", "new template"])
+  git(other, ["push", "-q", "origin", "main"])
+  const result = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(result.state, "joined", result.message)
+  const files = ["desks/newbie/AGENTS.md", "desks/newbie/NEW.md", "desks/newbie/README.md"]
+  assert.deepEqual(result.files, files)
+  assert.deepEqual(mainFiles(repo.bare).filter((file) => file.startsWith("desks/newbie/")), files)
+  assert.equal(onMain(repo.bare, "desks/newbie/NEW.md"), "for newbie\n")
+})
+
+test("a join whose first push loses a race lands although a commit hook changes a file", async () => {
+  const repo = await adopted()
+  const hook = path.join(repo.clone, ".git", "hooks", "pre-commit")
+  await fs.mkdir(path.dirname(hook), { recursive: true })
+  await fs.writeFile(hook, "#!/bin/sh\necho hook >> AGENTS.md\n", { mode: 0o755 })
+  const other = await secondClone(repo)
+  await fs.writeFile(path.join(other, "teammate.md"), "x\n")
+  git(other, ["add", "-A"])
+  git(other, ["commit", "-qm", "teammate change"])
+  let raced = false
+  const spawnGit = (cmd, args, options) => {
+    if (!raced && args.includes("push")) {
+      raced = true
+      git(other, ["push", "-q", "origin", "main"])
+    }
+    return repo.spawnGit(cmd, args, options)
+  }
+  const result = await joinWorkspace(join(repo, { apply: true, spawnGit }))
+  assert.equal(raced, true)
+  assert.equal(result.state, "joined", result.message)
+  assert.ok(mainFiles(repo.bare).includes("teammate.md"))
+})
+
+test("a join with a template file deleted by hand says to commit or stash, not to widen the checkout", async () => {
+  const repo = await adopted()
+  await fs.rm(path.join(repo.clone, "desks", "_template", "README.md"))
+  const result = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(result.state, "refused")
+  assert.match(result.message, /^Commit or stash this clone's uncommitted changes/u)
+})
+
+test("a join says an ignored desk left on this computer is only here", async () => {
+  const repo = await adopted()
+  await fs.appendFile(path.join(repo.clone, ".git", "info", "exclude"), "/desks/newbie/\n")
+  await fs.cp(path.join(repo.clone, "desks", "_template"), path.join(repo.clone, "desks", "newbie"), { recursive: true })
+  for (const apply of [false, true]) {
+    const result = await joinWorkspace(join(repo, { apply }))
+    assert.equal(result.state, "refused")
+    assert.match(result.message, /^Move desks\/newbie\/ out of the way first: it is only on this computer, not in the team's repository/u)
+  }
 })
 
 test("a returning identity keeps its recorded alias, whatever alias is offered", async () => {

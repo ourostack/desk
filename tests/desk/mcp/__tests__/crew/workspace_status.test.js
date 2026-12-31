@@ -145,3 +145,27 @@ test("status gives one line that installs Desk and Crew on their auto-updating c
   const flags = "--engine copilot --cache-policy auto --cache-ttl 0"
   assert.equal(platform.install.copilot, `agency plugin install github:ourostack/desk:plugins/desk@release ${flags} && agency plugin install github:ourostack/desk:plugins/crew@main ${flags}`)
 })
+
+test("status counts what the team committed, under a link or in other capitals", async () => {
+  const repo = await teamRepo({ "Desks/pat/AGENTS.md": "x\n" })
+  await fs.rename(path.join(repo.clone, "Desks"), path.join(repo.clone, "desks"))
+  git(repo.clone, ["config", "core.ignorecase", "true"])
+  assert.equal((await crewStatus({ repo: repo.clone })).state, "crew")
+
+  if (process.platform === "win32") return
+  const linked = await teamRepo({ "docs/desks.md": ROSTER })
+  await fs.symlink("docs", path.join(linked.clone, "_meta"))
+  assert.equal((await crewStatus({ repo: linked.clone })).state, "not_crew")
+  git(linked.clone, ["add", "-A"])
+  git(linked.clone, ["commit", "-qm", "link"])
+  assert.equal((await crewStatus({ repo: linked.clone })).state, "crew")
+})
+
+test("status finds the workspace in a repository with over a megabyte of file names", async () => {
+  const repo = await teamRepo({ "desks/pat/AGENTS.md": "x\n" })
+  const blob = git(repo.clone, ["rev-parse", "HEAD:desks/pat/AGENTS.md"])
+  const names = Array.from({ length: 12_000 }, (_, i) => `100644 ${blob}\ta/${"n".repeat(100)}${i}\n`).join("")
+  assert.equal(spawnSync("git", ["-C", repo.clone, "update-index", "--index-info"], { input: names }).status, 0)
+  git(repo.clone, ["commit", "-qm", "many files"])
+  assert.equal((await crewStatus({ repo: repo.clone })).state, "crew")
+})

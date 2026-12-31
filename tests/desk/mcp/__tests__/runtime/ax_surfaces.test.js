@@ -16,7 +16,7 @@ const repoRoot = path.resolve(here, "../../../../..")
 
 // Strings the extractor reads as errors that are not: they stay in the manifest as texts, which are still checked for
 // scripts, but are not held to "lead with the fix". A carrier wraps a message whose call sites are checked themselves.
-const NOT_ERRORS_AT_MOST = 158
+const NOT_ERRORS_AT_MOST = 157
 const NOT_ERRORS = {
   "plugins/desk/hooks/copilot-session-start.cjs#desk-memory-set-memory-false": "a hook's stderr line",
   "plugins/desk/hooks/lib/copilot-intake-context.cjs#desk-intake-context-unavailable-check": "a hook's stderr line",
@@ -32,7 +32,6 @@ const NOT_ERRORS = {
   "plugins/desk/mcp/src/crew/workspace.js#add-the-plugin-there-first": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#name-the-team-s-plugin": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#pass-an-identity-the-stable": "a result whose `state` and `reason` are its stable status; the message is its guidance",
-  "plugins/desk/mcp/src/crew/workspace.js#add-the-missing-files-to": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#run-the-join-preview-again": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#run-the-join-preview-again~2": "a result whose `state` and `reason` are its stable status; the message is its guidance",
   "plugins/desk/mcp/src/crew/workspace.js#add-the-team-s-github": "a result whose `state` and `reason` are its stable status; the message is its guidance",
