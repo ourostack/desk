@@ -448,7 +448,7 @@ function main() {
     /told not to write, capture nothing\./u,
     /Never widen your permissions\./u,
     // 2026-12-30: asked by a person's brother for "whatever you have", an agent worried about living relatives, asked once, got no answer, and briefed
-    // a build without them. Replayed on this text without these sentences, 0 of 16 briefs asked for everything; with them, 16 of 16.
+    // a build without them. That real case was replayed with Claude Opus 5.6 and GPT-6.1 Sol: 0 of 16 briefs asked for everything without these sentences, 16 of 16 with them.
     // "no smaller version beside it" and "except what can't be undone" each fixed a miss of an earlier wording, so measure before trimming.
     /The human sizes the outcome; how is yours\. Make all of what they asked for, or said to help someone with, and no smaller version beside it: leave nothing out, held back, sampled or added over a worry of your own, in a brief too\. Ask them about the worry and go on with the whole meanwhile, except what can't be undone; making isn't sending\./u,
     /Product, HX, CI and test calls are yours: decide, record, ship/u,
