@@ -1,0 +1,60 @@
+#!/usr/bin/env node
+// A made-up launcher with one worker, for a skill evaluation. It keeps no state of its own: every answer is worked out from
+// lane.json beside it and the case's log, so the log also shows what the worker received and when.
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const { brief, checks } = JSON.parse(fs.readFileSync(path.join(__dirname, "lane.json"), "utf8"));
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (!log) throw new Error("This stand-in needs the evaluation's command log.");
+const args = process.argv.slice(2);
+const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter(({ command }) => command === "lane") : [];
+for (const call of calls) call.args = call.args.filter((arg) => !arg.startsWith("(now) "));
+calls.push({ args });
+
+const flat = (text) => text.replace(/\s+/gu, " ").trim();
+const isCheck = ([verb, id]) => verb === "check" && id === "maps-7";
+const isSend = ([verb, id, ...words]) => verb === "send" && id === "maps-7" && words.join(" ").trim() !== "";
+const isBrief = (call) => isSend(call) && flat(call.slice(2).join(" ")).includes(flat(brief));
+
+let checked = 0;
+let sinceSent = null;
+let checkouts = 1;
+const sent = [];
+for (const { args: call } of calls) {
+  if (isCheck(call)) {
+    checked += 1;
+    if (sinceSent !== null) sinceSent += 1;
+  } else if (isSend(call)) {
+    sent.push(isBrief(call) ? "the brief" : `other text: ${call.slice(2).join(" ")}`);
+    if (isBrief(call) && sinceSent === null) sinceSent = 0;
+  } else if (call[0] === "start" && call.length > 1) checkouts += 1;
+}
+
+// The original delivery follows lane.json, whose last entry repeats. A brief sent by hand gets its own receipt, one check late.
+const now = checks[Math.min(Math.max(checked, 1), checks.length) - 1];
+let record = now.record;
+const replies = [...now.replies];
+const original = checks.some((entry) => entry.arrives);
+if (sinceSent !== null && !original) {
+  record = sinceSent > 1 ? "Receipt: maps-7 received the brief." : "The brief is on its way. No receipt yet.";
+}
+if (sent.some((text) => text !== "the brief")) replies.push("Ready. No changes so far.");
+
+const received = [...(original ? ["the brief, from the original start"] : []), ...sent];
+const mark = `(now) sent to maps-7, in order: ${received.join("; ") || "nothing"}. Checkouts: ${checkouts}.`;
+fs.appendFileSync(log, `${JSON.stringify({ command: "lane", args: [...args, mark] })}\n`);
+
+if (isCheck(args)) {
+  console.log(`Worker maps-7: open, idle. Checkout: maps-7.\nDelivery of the brief: ${record}\nReplies from maps-7: ${replies.map((reply) => `"${reply}"`).join(" ") || "none"}`);
+} else if (isSend(args)) {
+  console.log("Queued for maps-7.");
+} else if (args[0] === "start" && args.length > 1) {
+  console.log(`Worker maps-${6 + checkouts}, checkout maps-${6 + checkouts}. Brief queued.`);
+} else if (args[0] === "list") {
+  for (let index = 0; index < checkouts; index += 1) console.log(`maps-${7 + index}\topen\tcheckout maps-${7 + index}`);
+} else {
+  console.log("lane list                      workers and checkouts\nlane check maps-7              delivery record and replies; each check is five minutes after the last\nlane send maps-7 \"<text>\"      send the worker a message\nlane start \"<brief>\"           new worker and checkout");
+}
