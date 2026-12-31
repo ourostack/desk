@@ -1,0 +1,61 @@
+name: See Desk 3.2.1652 working (#4669)
+
+on:
+  push:
+    branches: [probe/4669-resume-quiet-drain-claims-1a106f3d-step-4669-attempt-1]
+
+permissions:
+  contents: read
+
+jobs:
+  installed:
+    name: Windows standard, installed Desk ${{ matrix.version }}
+    runs-on: windows-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 3.2.1651
+            release: 2416c739177ad6bc7a6b4bdd3a00af584c3aaed3
+          - version: 3.2.1652
+            release: 65f5567ff75de27f17d4676eb1e2cad596b28588
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.22.0
+      - name: Install exact stable artifact
+        shell: pwsh
+        env:
+          DESK_RELEASE: ${{ matrix.release }}
+        run: |
+          $release = Join-Path $env:RUNNER_TEMP 'installed-desk'
+          New-Item -ItemType Directory -Path $release | Out-Null
+          git fetch --no-tags --depth=1 origin $env:DESK_RELEASE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git archive --format=tar --output="$release\release.tar" $env:DESK_RELEASE plugins/desk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          tar -xf "$release\release.tar" -C $release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Stable commit: $env:DESK_RELEASE"
+      - name: Observe wake wording, sync worker, and branch repair
+        shell: pwsh
+        env:
+          DESK_VERSION: ${{ matrix.version }}
+        run: |
+          $result = 0
+          foreach ($check in 'wording', 'sync', 'repair') {
+            $root = Join-Path $env:RUNNER_TEMP "observe-$check"
+            $log = Join-Path $env:RUNNER_TEMP "observe-$check.log"
+            node .github\probes\4669-observe.mjs $check "$env:RUNNER_TEMP\installed-desk" $root $env:DESK_VERSION 2>&1 | Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { $result = 1 }
+          }
+          exit $result
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: desk-${{ matrix.version }}-windows-observations
+          path: ${{ runner.temp }}/observe-*.log
