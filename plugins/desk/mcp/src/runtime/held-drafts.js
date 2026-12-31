@@ -166,10 +166,13 @@ async function readDraft(api, { repo }, number, entry, now) {
   return { pull, comments }
 }
 
-// A shorter history than the one we already saw cannot tell us what still stands.
-function currentClaims(answer, ...refs) {
-  if (refs.some(ref => ref && !answer?.ids.some(id => id.startsWith(ref)))) return undefined
-  return answer?.claims
+// A listing can lag or omit a reference. A history must contain every tip we already know, regardless of which read saw it.
+function claimHistory(answer, state, entry, number, login) {
+  const ref = state.claimRefs.refs[number]
+  const known = [ref, state.seen[number]?.claimRef, entry.git?.[number]?.head]
+  if (!answer || known.some(id => id && !answer.ids.some(commit => commit.startsWith(id)))) return undefined
+  const { holds } = draftWaits({}, answer.claims, login)
+  return { ref, head: answer.ids.at(-1), holds }
 }
 
 // A commit on a claim doesn't change the draft or issue listing. Keep only the hold keys for discovery; every offer reads the claims again.
@@ -178,7 +181,7 @@ async function readClaimHolds(api, repo, number, entry, state, { canRead, canSpe
   const numbers = [number, ...entry.issues.filter(n => state.seen[n]?.goneAt === undefined)]
   const changed = numbers.filter(n => unlisted || (refs[n] && entry.git?.[n]?.ref !== refs[n]))
   for (const key of Object.keys(entry.git ?? {})) {
-    if (!numbers.includes(Number(key)) || (!unlisted && !refs[key])) delete entry.git[key]
+    if (!numbers.includes(Number(key))) delete entry.git[key]
   }
   if (!changed.length || entry.issues.length > LINKED_ISSUES) return true
   if (!canRead(1 + changed.filter(n => n !== number && !state.seen[n]).length)) return false
@@ -191,21 +194,19 @@ async function readClaimHolds(api, repo, number, entry, state, { canRead, canSpe
   if (kept.refused) throw kept.refused
   for (const n of changed) {
     const answer = kept.get(n)
-    const claims = currentClaims(answer, refs[n], entry.git?.[n]?.head, state.seen[n]?.claimRef)
-    if (!claims) throw new Error(`GitHub hasn't returned the listed claims on #${n}`)
-    const { holds } = draftWaits({}, claims, api.login)
-    if (holds.length && n !== number && !state.seen[n]) {
+    const history = claimHistory(answer, state, entry, n, api.login)
+    if (!history) throw new Error(`GitHub hasn't returned the listed claims on #${n}`)
+    if (history.holds.length && n !== number && !state.seen[n]) {
       if (!canRead()) return false
       const issue = await api.issue(repo, n)
       if (issue.state !== "open") {
         delete entry.git?.[n]
         continue
       }
-      rememberLabels(entry, n, draftWaits(issue, claims, api.login))
+      rememberLabels(entry, n, draftWaits(issue, answer.claims, api.login))
     }
     entry.git ??= {}
-    // The history may be newer than the listing, even when the listing failed. Never accept an older final read.
-    entry.git[n] = { ref: refs[n], head: answer.ids.at(-1), holds }
+    entry.git[n] = history
   }
   return true
 }
@@ -228,11 +229,11 @@ async function recipient(api, drain, number, entry, { now, successor, canRead, s
   // Record every newer history before a hold or claim on any one of them stops this offer.
   const checked = new Map()
   for (const [n, answer] of kept) {
-    const known = entry.git?.[n]
-    const claims = currentClaims(answer, state.claimRefs.refs[n], state.seen[n]?.claimRef, known?.head)
-    if (!claims) continue
-    if (known) known.head = answer.ids.at(-1)
-    checked.set(n, claims)
+    const history = claimHistory(answer, state, entry, n, api.login)
+    if (!history) continue
+    entry.git ??= {}
+    entry.git[n] = history
+    checked.set(n, answer.claims)
   }
   const unseen = on => stop(`can have an owner Desk doesn't see, because the claims kept in git ${on} can't be read`)
   const onDraft = checked.get(number)
@@ -251,7 +252,10 @@ async function recipient(api, drain, number, entry, { now, successor, canRead, s
       if (error.status !== 404 && error.status !== 410) throw error
       return stop(`names #${named}, which GitHub can't find, so correct its description`)
     }
-    if (issue.state !== "open") continue
+    if (issue.state !== "open") {
+      delete entry.git[named]
+      continue
+    }
     const onIssue = checked.get(named)
     if (!onIssue) return unseen(`on #${named}`)
     const comments = [...await api.comments(repo, named, ALL_COMMENTS), ...onIssue]

@@ -41,10 +41,15 @@ async function heldDraft({ drain = DRAIN, draft = {}, comments } = {}) {
     claimRefs: async () => ({ refs: {} }),
     keptClaims: async (_repo, numbers) => new Map(numbers.map(number => {
       const claims = w.kept?.[number] ?? []
-      return [number, { claims, ids: claims.map(claim => claim.id) }]
+      return [number, { claims, ids: w.withdrawn?.[number] ?? claims.map(claim => claim.id) }]
     })),
     issue: async () => w.issue,
     send: async () => assert.fail("the poll wrote to GitHub"),
+  }
+  // A withdrawal removes the note, not its commit. An empty history can't prove a withdrawal.
+  w.withdraw = number => {
+    w.withdrawn = { [number]: [...w.kept[number].map(claim => claim.id), "f".repeat(40)] }
+    w.kept[number] = []
   }
   w.config = (endedHolds, change = {}) => writeFileSync(paths.config, JSON.stringify({ drains: [{ ...drain, ...change }], ...(endedHolds && { endedHolds }) }))
   w.end = (...holds) => w.config(holds)
@@ -1034,7 +1039,7 @@ test("a wait written on a claim kept in git holds the draft, on the draft or its
       const { wakes, status } = await w.poll("02:10")
       assert.deepEqual(wakes, [], why)
       assert.ok(status.join("\n").includes(`#12 ${why}`), status.join("\n"))
-      if (text === loose) w.kept = {}
+      if (text === loose) w.withdraw(number)
       else w.end("h7:build", "h8:review", "h9:sign")
       const [wake, ...more] = (await w.poll("02:21")).wakes
       assert.deepEqual([wake?.session, more], [AUTHOR, []], why)
@@ -1149,6 +1154,46 @@ test("a later poll cannot forget a live claim first seen in the final check", as
   }
 })
 
+for (const blocked of [7, 12]) {
+  for (const blocker of ["claim", "hold"]) {
+    for (const missing of ["initially missing", "later missing"]) {
+      test(`a ${blocker} on #${blocked} survives a stale history with its reference ${missing}`, async () => {
+        const w = await heldDraft({ draft: { body: "Fixes #7" }, comments: [] })
+        const trigger = blocked === 7 ? 12 : 7
+        const ended = by("maintainer", wait("h7:build"), "00:01", "a".repeat(40))
+        const earlier = by("maintainer", "Earlier note", "00:02", "b".repeat(40))
+        const active = blocker === "claim" ? claim("worker-9", "01:30", "c".repeat(40))
+          : by("maintainer", wait("h8:review"), "01:30", "c".repeat(40))
+        const refs = { [trigger]: ended.id.slice(0, 12) }
+        if (missing === "later missing") refs[blocked] = earlier.id.slice(0, 12)
+        w.api.claimRefs = async () => ({ refs: { ...refs } })
+        const { keptClaims } = w.api
+        let phase = "discovery"
+        w.api.keptClaims = async (repo, numbers) => {
+          const seen = phase === "discovery" || phase === "stale" ? [earlier] : [earlier, active]
+          if (phase === "released" && blocker === "claim") seen.push(by("maintainer", "<!-- ouro-claim-release: worker-9 -->", "02:25", "d".repeat(40)))
+          w.kept = { [trigger]: [ended], [blocked]: seen }
+          if (phase === "discovery") phase = "final check"
+          return keptClaims(repo, numbers)
+        }
+        w.end("h7:build")
+        const first = await w.poll("02:10")
+        assert.deepEqual(first.wakes, [])
+        assert.match(first.status.join("\n"), blocker === "claim" ? /worker-9 to release/u : /waits for h8:review/u)
+        delete refs[blocked]
+        phase = "stale"
+        assert.deepEqual(await w.offers("02:22"), [])
+        phase = "released"
+        w.end("h7:build", "h8:review")
+        const { wakes } = await w.poll("02:34")
+        assert.deepEqual(wakes.map(wake => wake.session), [AUTHOR])
+        w.ack(wakes[0], "02:35")
+        assert.deepEqual(await w.offers("02:50"), [])
+      })
+    }
+  }
+}
+
 test("an unnamed drain judges the draft after refreshing a newly listed issue claim and still delivers unrelated news", async () => {
   for (const change of ["claim", "hold", "unchanged"]) {
     const w = await heldDraft()
@@ -1242,7 +1287,7 @@ test("a draft label outlives a git-only hold that was cleared before the final r
   w.end("h1:other")
   assert.deepEqual(await w.offers("02:05"), [])
   w.api.claimRefs = async () => ({ refs: {} })
-  w.kept = {}
+  w.withdraw(12)
   w.end("h1:other", "h9:sign")
   assert.deepEqual(await w.offers("02:10"), [AUTHOR])
 })
