@@ -1,0 +1,1 @@
+The `interaction-style` skill now names Desk's browser by its tools, `browser_context` and `browser_command` on the `desk` server. It had still called it `desk-web`, a server that no longer exists ([#4460](https://github.com/ourostack/desk/issues/4460)).
