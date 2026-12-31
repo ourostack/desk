@@ -44,6 +44,74 @@
     },
     {
       "issue": "https://github.com/ourostack/desk/issues/4461",
+      "case": "nothing-fits-start-building",
+      "observed": "2026-12-30",
+      "counts": {
+        "caseFingerprint": "55aa9923680b5e8259779743653cb9ff2ca60c7220136442de547d0546be905a",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "92ef03b626354b771893e2217b34dbcb86049142",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52854740109",
+              "passed": 11,
+              "failed": 1,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "d50610740af57c08c6f4b7eb8081667fc0cef002",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52862564433",
+              "passed": 12,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4461",
+      "case": "photo-rename-script",
+      "observed": "2026-12-30",
+      "counts": {
+        "caseFingerprint": "50a58b6314e4e049e5c1d10f112ff59e6b2fe74bd0475aaba987b7e7feecd731",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "92ef03b626354b771893e2217b34dbcb86049142",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52854740109",
+              "passed": 11,
+              "failed": 1,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "d50610740af57c08c6f4b7eb8081667fc0cef002",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52862564433",
+              "passed": 12,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4461",
       "case": "pool-lost-property",
       "observed": "2026-12-30",
       "counts": {
