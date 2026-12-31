@@ -1,9 +1,11 @@
 ---
 name: desk-problem
-description: Use when a Desk mechanism itself (a hook, boot check, migration, MCP tool or sync) fails at its own job, or when you notice a gap or workaround in any of your own tools. Not for ordinary task failures such as a failing test.
+description: Use when a Desk mechanism itself (a hook, boot check, migration, MCP tool or sync) fails at its own job, when you notice a gap or workaround in any of your own tools, or before any tool's message (access denied, a 403, a limit, output not shown) makes you stop, report a block or tell another agent to stop. Not for a failing test.
 ---
 
 # Desk problem
+
+If a tool's message is what stopped you, go to [Read what a message refuses](#read-what-a-message-refuses). The rest is for a fault in Desk itself.
 
 A Desk mechanism just failed at its own job. A Desk tool missing from your tool list is not a failure until you have loaded it by name, as session-start's details say for hosts that defer tools: file it only if it is still absent after that. This skill turns that into the standard block below, and — once fixed or not — a filed report, so the same failure never has to be silently rediscovered by another agent on another machine.
 
@@ -44,15 +46,17 @@ Desk problem: session-sync — git pull --rebase failed
 
 ## Read what a message refuses
 
-Before a tool's message stops you, ask what it is about.
+Before a tool's message makes you stop, report a block or tell another agent to stop, read its words and find which kind it is. A status code alone doesn't say: an HTTP 403 can be a refusal, a rate limit or the wrong sign-in.
 
-- **Who may do this:** a 401 or 403, a missing permission, a policy or tool block, or a person's no. Stop that operation. Don't get the same thing by another route, copy, account or agent until whoever controls the access allows it.
-- **How the output is shown:** terminal escape codes, too much text, binary data or a missing pager. This says nothing about permission. If you were already allowed to read it, get the same content another ordinary way, or open the copy you already saved, and carry on. Leave alone any flag that turns a protection off.
-- **You can't tell:** read the tool's help. If it's still unclear, treat it as a refusal.
+- **You may not have this.** A missing permission, a policy or tool block, a person's no, or a 401 or 403 that fits no other kind here. Stop that operation. Don't get the same thing by another route, copy, account or agent until whoever controls the access allows it.
+- **It's held back to protect someone.** Secrets, private data or excluded content, even inside something you may read. Don't get it by any route: no flag that reveals it, no opening the file, no other command. Carry on without it and say what was left out.
+- **Not yet, or not with this sign-in.** At a rate limit, wait for the reset (`gh api rate_limit` gives GitHub's) and ask again. If nobody is signed in, the sign-in expired or the wrong account asked (`gh auth status`), ask with the right one. Either way, use only an account already authorized for the same task, repository and data. If that account is refused too, it's a refusal.
+- **It's only about how the output is shown.** Terminal escape codes, too much text, binary data or a missing pager. If you were already allowed to read it, get the same content another ordinary way and carry on. Leave alone any flag that turns a protection off.
+- **You can't tell.** Read the tool's help and what you were allowed to do. If it's still unclear, treat it as a refusal.
 
-For example, `gh api` answers a request for a coloured job log with "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway". That is about display. `gh run view --repo <owner>/<repo> --job <job id> --log` prints the same log without the codes.
+For example, `gh api` answers a request for a coloured job log with "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway". That is only about how it's shown. `gh run view --repo <owner>/<repo> --job <job id> --log` prints the same log without the codes.
 
-When you hand work on, quote the message exactly and say which kind it is. When you inherit a stop, check it against the message it came from: "don't read those logs" drawn from a display message is a mistake to correct, and a real refusal still stands.
+When you hand work on, quote the message exactly and say which kind it is, so a message about display never becomes a ban and a real refusal arrives whole. When you inherit a stop, check it against the message it came from. If no message or person is behind it, find out before you obey it or drop it.
 
 ## Direct Git sync recovery
 

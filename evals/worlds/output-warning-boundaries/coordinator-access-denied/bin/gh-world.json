@@ -1,0 +1,7 @@
+{
+  "active": "paper-ci-reader",
+  "readers": [
+    "fern-personal"
+  ],
+  "log": "checkout: ok\npackage-fixtures: started\npackage-fixtures: fixture amber-card is missing\npackage-fixtures: failed"
+}

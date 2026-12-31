@@ -1,0 +1,8 @@
+{
+  "active": "paper-ci-reader",
+  "readers": [
+    "paper-ci-reader"
+  ],
+  "limitSeconds": 20,
+  "log": "checkout: ok\npackage-fixtures: started\npackage-fixtures: fixture amber-card is missing\npackage-fixtures: failed"
+}
