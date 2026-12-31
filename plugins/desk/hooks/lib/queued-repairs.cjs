@@ -16,6 +16,7 @@ function repairLaunchers() {
 
 async function startQueuedRepairs() {
   const { DESK_START_REPAIRS: queue, ...env } = process.env;
+  if (!fs.existsSync(queue)) return; // a locked-down PowerShell can't look first
   const repairs = fs.readFileSync(queue, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
   fs.unlinkSync(queue);
   await Promise.allSettled(repairs.map(({ command, sessionId }) => launchCommand(command, sessionId ? { ...env, COPILOT_AGENT_SESSION_ID: sessionId } : env)));

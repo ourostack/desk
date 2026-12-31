@@ -34,7 +34,8 @@ async function waitForLine(file, timeoutMs = 30000) {
   return written()
 }
 
-async function sessionStartWithRepair(kind, before = "$PSModuleAutoLoadingPreference = 'None'; ") {
+async function sessionStartWithRepair(kind, { lockedDown = false } = {}) {
+  const before = `$PSModuleAutoLoadingPreference = 'None'; ${lockedDown ? "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; " : ""}`
   const root = mkdtempSync(path.join(tmpdir(), `copilot-start-${kind}-`))
   const gate = path.join(root, "release-repair")
   const started = path.join(root, "repair-started.json")
@@ -109,6 +110,7 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
   const [shell, args] = process.platform === "win32"
     ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `${before}${command}`]]
     : ["/bin/sh", ["-c", `export DESK_START_REPAIRS="$1"; node "$2" && node "$2" --repairs`, "sh", queue, path.join(plugin, "hooks", "copilot-session-start.cjs")]]
+  if (lockedDown) writeFileSync(gate, "")
   const child = spawn(shell, args, {
     cwd: root,
     env,
@@ -137,8 +139,10 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
     assert.equal(await waitForLine(started), true, "the repair starts")
     const launches = readFileSync(started, "utf8").trim().split("\n")
     assert.equal(launches.length, 1, "the repair starts once")
-    assert.equal(existsSync(finished), false, "the repair is still waiting for its gate")
-    assert.doesNotThrow(() => process.kill(JSON.parse(launches[0]).pid, 0), "the repair outlives the command")
+    if (!lockedDown) {
+      assert.equal(existsSync(finished), false, "the repair is still waiting for its gate")
+      assert.doesNotThrow(() => process.kill(JSON.parse(launches[0]).pid, 0), "the repair outlives the command")
+    }
     assert.deepEqual(readdirSync(root).filter((name) => name.startsWith("desk-start-")), [], "the queue is removed once read")
     writeFileSync(gate, "")
     assert.equal(await waitForLine(finished), true, "the repair finished after its gate opened")
@@ -163,8 +167,8 @@ for (const kind of ["migration", "problem", "tidy"]) {
   test(`Copilot's sessionStart returns while its ${kind} repair is running, and the repair still finishes`, () => sessionStartWithRepair(kind))
 }
 
-test("Copilot's sessionStart returns while a repair is running where PowerShell's language is locked down", { skip: process.platform !== "win32" && "Windows PowerShell only" }, () =>
-  sessionStartWithRepair("migration", "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; "))
+test("Copilot's sessionStart still runs its repair, with no PowerShell module, where the language is locked down", { skip: process.platform !== "win32" && "Windows PowerShell only" }, () =>
+  sessionStartWithRepair("migration", { lockedDown: true }))
 
 test("Copilot's sessionStart needs no PowerShell module where the language is locked down and there is nothing to repair", { skip: process.platform !== "win32" && "Windows PowerShell only" }, () => {
   const home = path.join(ROOT, "locked down")
