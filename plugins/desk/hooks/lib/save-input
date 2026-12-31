@@ -16,32 +16,27 @@ if [ -n "$desk_runs" ]; then
   if { { [ -d "$desk_runs" ] || mkdir -p "$desk_runs"; } && true > "$desk_runs/$desk_run.in"; } 2>/dev/null; then
     desk_in=$desk_runs/$desk_run.in
     if [ ! -t 0 ]; then
-      if [ -n "$BASH_VERSION" ]; then
+      if [ -n "$BASH_VERSION" ] && [ "${BASH_VERSINFO:-0}" -ge 4 ]; then
         desk_input=
-        case $BASH_VERSION in
-          [123].*)
-            # Bash 3 discards a timed-out read's buffer. Keep completed characters under one deadline instead.
-            desk_until=$((SECONDS + desk_read))
-            while true; do
-              desk_left=$((desk_until - SECONDS))
-              if [ "$desk_left" -le 0 ]; then break; fi
-              IFS= read -r -d '' -n 1 -t "$desk_left" desk_char || break
-              desk_input=$desk_input$desk_char
-            done
-            ;;
-          *)
-            # JSON has no literal NUL; preserve trailing newlines and the buffer left at EOF or timeout.
-            IFS= read -r -d '' -t "$desk_read" desk_input || true
-            ;;
-        esac
+        # JSON has no literal NUL; preserve trailing newlines and the buffer left at EOF or timeout.
+        IFS= read -r -d '' -t "$desk_read" desk_input || true
         if ! printf '%s' "$desk_input" > "$desk_in"; then desk_in=; umask "$desk_umask"; fi
       else
+        # Bash 3 discards timed-out read buffers; retain fast file copying rather than accumulating characters.
         exec 3<&0
         # Whichever ends first lets `read` go on, so a host that leaves its input open doesn't hold this up.
         {
           { cat <&3 > "$desk_in"; echo; } 2>/dev/null &
-          { exec 3<&-; sleep "$desk_read"; echo; } < /dev/null 2>/dev/null &
-        } | { read -r desk_line; }
+          if [ -z "$BASH_VERSION" ]; then
+            { exec 3<&-; sleep "$desk_read"; echo; } < /dev/null 2>/dev/null &
+          fi
+        } | {
+          if [ -n "$BASH_VERSION" ]; then
+            read -r -t "$desk_read" desk_line || true
+          else
+            read -r desk_line
+          fi
+        }
         exec 3<&-
       fi
     fi
