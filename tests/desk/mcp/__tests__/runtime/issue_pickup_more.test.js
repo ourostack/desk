@@ -143,6 +143,13 @@ async function pendingPickup() {
   return { w, offer }
 }
 
+test("a shared pickup tells the worker to claim and start free work, not send a receipt", async () => {
+  const { offer } = await pendingPickup()
+  assert.match(offer.message, /free and you can start it now.*post a claim.*claimMarker.*Read the marked claim back on the issue.*start the work.*not just acknowledge/u)
+  assert.match(offer.message, /If the claim is refused, report the refusal.*do not start work or post an answer instead/u)
+  assert.match(offer.message, /Use answerMarker only for a substantive answer.*Verify the marked answer on the issue.*The observer can check pickupState/u)
+})
+
 const bodyEdit = (id, minute, bot = false) => ({ id, editedAt: at(minute), deletedAt: null,
   editor: bot ? { type: "Bot", login: "updates[bot]" } : { type: "User", login: "reader" } })
 
@@ -576,6 +583,7 @@ test("a hold ending on a 304 admits one shared review and keeps the original rec
   const [first] = (await w.poll(1, receipts)).pickups
   assert.deepEqual(first?.endedHolds, ["h7:build"])
   assert.match(first.message, /h7:build/u)
+  assert.match(first.message, /Keep every other wait.*Do not claim or start held work.*post a claim/u)
   assert.doesNotMatch(first.message, /time passed|h7:delete/u)
   assert.deepEqual((await w.poll(2, peer)).pickups, [])
   assert.deepEqual((await w.poll(3, receipts)).pickups, [first])
@@ -1016,6 +1024,7 @@ test("withdrawing the last unconfirmed review preserves the original claimant fo
   w.issues[0].title = "Reader revision"
   const [changed] = (await w.poll(6, peer)).pickups
   assert.match(changed.message, /existing owner.*issuecomment-71.*do not start another writer/iu)
+  assert.match(changed.message, /Do not claim or start held work or work someone else owns.*post a claim/u)
   assert.equal(changed.lookAgain, undefined)
   assert.deepEqual((await w.poll(7, peer)).pickups, [changed])
   assert.deepEqual((await w.poll(7, receipts)).pickups, [])

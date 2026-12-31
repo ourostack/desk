@@ -297,7 +297,7 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
     const body = attempt.receipt?.body ?? {
       claimMarker: marker(token, "claim"), answerMarker: marker(token, "answer"),
       code: "drains_pickup_unconfirmed",
-      message: `Read ${issue} and check who is working on it.${existing}${hold}${review} Use the draining-issues skill. End your visible claim or answer with claimMarker or answerMarker, then check pickupState for the comment ID.`,
+      message: `Read ${issue}, use the draining-issues skill, and check current instructions, holds and ownership.${existing}${hold}${review} Do not claim or start held work or work someone else owns. If the work is free and you can start it now with the authority you have, post a claim ending with claimMarker. Read the marked claim back on the issue and check that you have the claim, then start the work; do not just acknowledge it. If the claim is refused, report the refusal and that you did not claim the issue; do not start work or post an answer instead. Use answerMarker only for a substantive answer to the issue, not a receipt. Verify the marked answer on the issue. The observer can check pickupState after its poll for the comment ID.`,
     }
     if (!offered) {
       const next = { ...attempt, offered: true }
