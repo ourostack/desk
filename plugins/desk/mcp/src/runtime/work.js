@@ -62,11 +62,11 @@ const SIGNAL = `signal() {
   kill -s $1 -- -$2 $all
 } 2>/dev/null
 `
-const signalAll = (root, name) => spawnSync("sh", ["-c", `${SIGNAL}signal ${name} ${root}`], { stdio: "ignore", timeout: MINUTE })
+const signalAll = (root, name) => spawnSync("sh", ["-c", `${SIGNAL}signal ${name} ${root}`], { stdio: "ignore", timeout: MINUTE, windowsHide: true })
 /** Ends the agent it's told of when this process is gone, however that happened: only this process holds the other end of its input. */
 function guard() {
   if (process.platform === "win32") return { pid: process.pid, watch: () => {}, end: () => {} }
-  const child = spawn("sh", ["-c", `${SIGNAL}read -r root; read -r _; [ -z "$root" ] || { signal STOP $root; signal KILL $root; }`], { detached: true, stdio: ["pipe", "ignore", "ignore"] })
+  const child = spawn("sh", ["-c", `${SIGNAL}read -r root; read -r _; [ -z "$root" ] || { signal STOP $root; signal KILL $root; }`], { detached: true, stdio: ["pipe", "ignore", "ignore"], windowsHide: true })
   child.on("error", () => {}).stdin.on("error", () => {})
   return { pid: child.pid, watch: (pid) => child.stdin.write(`${pid}\n`), end: () => child.kill("SIGKILL") }
 }
