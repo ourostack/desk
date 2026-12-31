@@ -27,19 +27,20 @@ async function desk(id, words) {
   return { at: repository.at, looks: () => service.github.state.looks.filter((name) => name === `ours/${id}`).length, search: (words) => call("desk_search", { words }), save: (args) => call("desk_save", args) };
 }
 
-test("thousands of changes made while nobody asks are in the first answer, and an unused desk looks at nothing", { timeout: 300_000 }, async (t) => {
+test("thousands of changes made while nobody asks are in the first answer, and an unused desk looks at nothing", { timeout: 400_000 }, async (t) => {
   t.after(() => (service.github.state.down = false));
   const unused = await desk("unused", "goldfinch");
   assert.match(await unused.search("goldfinch"), /goldfinch/);
-  await pause(80_000);
+  // The first look by itself comes a minute after the first search.
+  await pause(135_000);
   const before = unused.looks();
-  assert.ok(before >= 4 && before <= 9, `it looked ${before} times in its last minute of use, about every 10 s`);
+  assert.ok(before >= 4 && before <= 9, `it looked ${before} times in its two minutes of use: once when asked, and about every 10 s from the second minute on`);
 
   const used = await desk("used", "bluebird");
   assert.match(await used.search("bluebird"), /bluebird/);
   const many = Array.from({ length: 4000 }, (_, n) => [`desks/sam/log/${n % 2500}.md`, `# Log ${n}\n\n${"Some more words. ".repeat(40)}\n`]);
   for (const { at } of [used, unused]) push(at, [...many, ["desks/sam/newest.md", "# Newest\n\nnarwhal\n"]]);
-  await pause(45_000);
+  await pause(90_000);
   assert.equal(unused.looks(), before, "a desk nobody uses doesn't look");
 
   const timed = async (one) => { const began = Date.now(); const text = await one.search("narwhal"); return { text, ms: Date.now() - began }; };
@@ -60,7 +61,7 @@ test("a change on GitHub and a save that waits here both stay, with nobody askin
   const { at, search, save } = await desk("both", "kingfisher");
   assert.match(await search("kingfisher"), /kingfisher/);
   service.github.state.down = true;
-  await save({ note: "list", add: "- milk" });
+  assert.match(await save({ note: "list.md", add: "- milk" }), /safely saved yet/);
   push(at, [["desks/sam/list.md", "# List\n\n- tea\n- bread\n"]]);
   service.github.state.down = false;
   await pause(75_000);
