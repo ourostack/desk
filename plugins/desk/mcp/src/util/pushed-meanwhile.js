@@ -192,7 +192,7 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
     // Text this branch already had when it published something newer is an undo when it comes back.
     const putBack = (version, older) => {
       const last = older.map(fromHere).find(Boolean)
-      return last !== undefined && (older.some((each) => each.version === version && fromHere(each)) || stoodBefore(version, last.head))
+      return last !== undefined && stoodBefore(version, last.head)
     }
     let took = { commit: base, version: lineOf(start, file), made: versions(file) }
     const own = note !== undefined && !has(note.commit, base)
