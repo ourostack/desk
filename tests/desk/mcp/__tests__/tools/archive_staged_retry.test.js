@@ -12,6 +12,7 @@ import { argvsOf, assertRoute } from "./_route_around.js"
 import { afterLanding, beforeLanding, branchUpdate } from "../_index_commit_seam.js"
 import { shellQuote } from "../../../../../plugins/desk/mcp/src/util/shell-quote.js"
 import { removeTree } from "../_remove_tree.js"
+import { realGit } from "./_real_git.js"
 
 const trackBefore = "| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](mode-proof/notes.md) |\n"
 const trackAfter = "| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](_archive/mode-proof/notes.md) |\n"
@@ -30,9 +31,9 @@ async function timedOutArchive({ track = true, trackContent = trackBefore, commi
   const result = await retry(f, {
     spawnGit(command, args, options) {
       // The archive's commit (#632: hooks, commit-tree, one compare-and-swap) is cut off before it lands, or after it landed.
-      if (!(committed ? afterLanding : beforeLanding)(args)) return spawnSync(command, args, options)
+      if (!(committed ? afterLanding : beforeLanding)(args)) return realGit(command, args, options)
       if (committed) {
-        const answer = spawnSync(command, args, options)
+        const answer = realGit(command, args, options)
         assert.equal(answer.status, 0, answer.stderr)
       }
       return { status: null, signal: "SIGTERM", stdout: "", stderr: "",
@@ -95,6 +96,7 @@ for (const [name, mutate] of [
   const status = git(f.root, "status", "--porcelain")
   const result = await retry(f)
   assert.equal(result.status, "archive_pending")
+  if (name === "deleted track card") assert.match(result.publication.reason, /Keep the index and the archive, resolve the difference, then run it again: the interrupted track link update differs/u)
   assert.equal(git(f.root, "rev-parse", "HEAD"), f.head)
   assert.equal(git(f.root, "ls-files", "-s"), index)
   assert.equal(git(f.root, "status", "--porcelain"), status)
@@ -119,8 +121,8 @@ test("an archive commit that landed but HEAD no longer holds is unknown in the c
   git(f.root, "commit", "-q", "-m", "owned track baseline")
   const result = await retry(f, {
     spawnGit(command, args, options) {
-      if (!afterLanding(args)) return spawnSync(command, args, options)
-      const answer = spawnSync(command, args, options)
+      if (!afterLanding(args)) return realGit(command, args, options)
+      const answer = realGit(command, args, options)
       assert.equal(answer.status, 0, answer.stderr)
       const other = spawnSync("git", ["-C", f.root, "rm", "-q", "--cached", "--", "t/track.md"], { encoding: "utf8" })
       assert.equal(other.status, 0, other.stderr)
@@ -149,7 +151,7 @@ test("a staged retry reports a failed inbound link check without losing the arch
   const result = await retry(f, {
     spawnGit(command, args, options) {
       if (args[2] === "diff" && args.includes("--diff-filter=M")) return { status: 128, stderr: "index read failed" }
-      return spawnSync(command, args, options)
+      return realGit(command, args, options)
     },
   })
   assert.equal(result.status, "archived")
@@ -285,7 +287,7 @@ test("the returned repair cannot overwrite an archive commit from an independent
         head = git(f.root, "rev-parse", "HEAD")
         index = git(f.root, "ls-files", "-s")
       }
-      return spawnSync(command, args, options)
+      return realGit(command, args, options)
     },
   })
   assert.equal(pending.status, "archive_pending")
@@ -317,7 +319,7 @@ for (const fault of ["different log", "switched branch", "restored index"]) test
         }
         winner = git(f.root, "rev-parse", "HEAD")
       }
-      return spawnSync(command, args, options)
+      return realGit(command, args, options)
     },
   })
   assert.equal(git(f.root, "rev-parse", "HEAD"), winner)
@@ -350,7 +352,7 @@ test("retry finishes the staged move after other writers commit the archived log
         git(f.root, "commit", "-qm", "save log", "--", `${archived}/log.md`)
         logCommit = git(f.root, "rev-parse", "HEAD")
       }
-      return spawnSync(command, args, options)
+      return realGit(command, args, options)
     },
   })
   assert.equal(pending.status, "archive_pending")
@@ -463,7 +465,7 @@ test("staged recovery preserves a track index edit between qualification reads",
         git(f.root, "update-index", "--cacheinfo", `100644,${sha},t/track.md`)
         index = git(f.root, "ls-files", "-s")
       }
-      return spawnSync(command, args, options)
+      return realGit(command, args, options)
     },
   })
   assert.ok(index, "outside stage edit must land between the track's qualification reads")
@@ -749,7 +751,7 @@ test("an archive commit that timed out before landing is finished by its route w
   const f = await archiveFixture({ symlinks: false, mode: "120000" })
   const result = await retry(f, { spawnGit(command, args, options) {
     if (beforeLanding(args)) return { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }) }
-    return spawnSync(command, args, options)
+    return realGit(command, args, options)
   } })
   assert.equal(result.status, "archive_pending")
   const [check, finish] = result.route_around.steps.map((step) => step.argv)
@@ -767,7 +769,7 @@ test("an archive whose link metadata could not be staged carries the admitted en
   const f = await archiveFixture({ symlinks: false, mode: "120000" })
   const result = await retry(f, { spawnGit(command, args, options) {
     if (args[2] === "update-index" && args.includes("--index-info")) return { status: 1, stdout: "", stderr: "update-index failed" }
-    return spawnSync(command, args, options)
+    return realGit(command, args, options)
   } })
   assert.equal(result.status, "archive_pending")
   const route = result.route_around
@@ -793,7 +795,7 @@ test("an archive whose metadata could not be staged, on a checkout Git no longer
       return { status: 1, stdout: "", stderr: "update-index failed" }
     }
     if (failed && args[2] === "symbolic-ref") return { status: 1, stdout: "", stderr: "" }
-    return spawnSync(command, args, options)
+    return realGit(command, args, options)
   } })
   assert.equal(result.status, "archive_pending")
   const route = result.route_around

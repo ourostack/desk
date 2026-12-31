@@ -4,7 +4,7 @@ For the live MCP-only recall check, run `node scripts/eval-desk-recall.mjs` from
 
 These files are behavior contracts for external agent runs.
 
-Regex prose checks can remain textually correct while composed runtime behavior regresses; these cases preserve external-run contracts, while CI validates schema, coverage, and source freshness only.
+CI checks the schema, coverage and source fingerprints. The required [Validate skills job](../docs/ci.md) checks for current receipts separately, so the other tests can finish while a draft waits for evaluation. The release checks the receipts again before publishing.
 
 CI does not run or judge a model.
 
