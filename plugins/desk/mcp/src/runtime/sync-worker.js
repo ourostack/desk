@@ -1258,7 +1258,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     const deliveryPatch = (current) => {
       preserveCheckpoint = hasExplicitQuarantine && !followed && current.quarantine != null &&
         !isDeepStrictEqual(current.quarantine, quarantine)
-      const accounted = followed || (!preserveCheckpoint && ["partial", "delivered"].includes(outcome.state) &&
+      const accounted = followed || (!preserveCheckpoint &&
+        (outcome.promoted?.cleared === true || ["partial", "delivered"].includes(outcome.state)) &&
         readUpstreamRefs(root)?.head === headBeforeDeliver)
       return {
         delivered: followed ? [] : deliveredWith(current, deliveredNow),

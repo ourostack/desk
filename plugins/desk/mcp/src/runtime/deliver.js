@@ -2531,7 +2531,9 @@ function promotePendingIsolation({ topGit, pending, head, activeQuarantine }) {
   if (winner.base_head !== head) {
     for (const file of winner.released_paths ?? []) {
       const entry = exactReleasedEntry(topGit, winner, file)
-      if (entry?.ok) remainingPaths.push({ path: file, onto_entry: entry.entry })
+      if (!entry?.ok) continue
+      const current = treeEntryOf((args) => topGit(["--no-replace-objects", ...args]), head, file)
+      if (!current.ok || !sameTreeEntry(current.entry, entry.entry)) remainingPaths.push({ path: file, onto_entry: entry.entry })
     }
   }
   const cleared = remainingPaths.length === 0
