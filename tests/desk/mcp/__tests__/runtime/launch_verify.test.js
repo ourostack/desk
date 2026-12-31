@@ -1122,6 +1122,25 @@ test("a failed Desk audit fetch never describes cached card status as live", asy
   assert.doesNotMatch(result.status.join("\n"), /live status=(?:processing|blocked|done)/u)
 })
 
+test("a rejected worker with an unreadable target is held even when blocked is published", async () => {
+  const result = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env: cleanEnv({ DESK_COPILOT_CLI: makeMockCli({ workerBehavior: "wrong_output" }) }),
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main") {
+        return { status: 1, stdout: "", stderr: "unreachable" }
+      }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(result.action, "held_unauditable_effect")
+  assert.equal(result.desk.published, true)
+  assert.equal(result.target.unchanged, null)
+  assert.match(result.holdReason, /target_repo_unreadable/u)
+  assert.match(result.status[0], /target repo could not be read/u)
+})
+
 test("a single-seat push that landed despite a lost acknowledgement is recorded", async () => {
   let intercepted = false
   const result = await runLaunch({

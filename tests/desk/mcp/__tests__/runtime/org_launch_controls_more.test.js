@@ -366,6 +366,18 @@ test("unreadable target audits hold adopted seats and the organization critic", 
   }
 })
 
+test("a rejected seat reports an unreadable target even when its blocked card was published", async () => {
+  const { seat, run } = await launchWith({
+    workerBehaviors: { "parser-builder": "wrong_output" },
+    intercept: (cmd, args) => cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main"
+      ? { status: 1, stdout: "", stderr: "unreachable" }
+      : null,
+  })
+  assert.equal(seat.seatStatus, "rejected")
+  assert.match(seat.holdReason, /target_repo_unreadable/u)
+  assert.equal(run.ok, false)
+})
+
 test("a push reported failed but already on the branch is recorded as the seat's work", async () => {
   let intercepted = false
   const { run, seat } = await launchWith({ intercept: (cmd, args, _seeded, opts) => {
