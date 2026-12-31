@@ -11,7 +11,7 @@
 // `commit: { status: "failed", reason }` on the result, omitted entirely on
 // a normal, silent success or on a non-Git desk.
 
-import { promises as fs } from "node:fs"
+import { lstatSync, promises as fs } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { isDeepStrictEqual } from "node:util"
@@ -31,7 +31,7 @@ import {
 } from "../util/fm.js"
 import { explainReturn, move, needsReturnReason, NO_RETURN_REASON, parseReturn, readRecord, RETURN_REASONS, returnUnexplained, STATUSES, toFrontmatter } from "../factory/outcome.js"
 import { deskRelativePath, isPathContained, resolveWriteTarget, personPrefix } from "../util/paths.js"
-import { isGitRepository, hasUnmergedPath, hasUnstagedWork, stagePaths, commitPaths, includeInCheckout, releaseFromCheckout } from "../util/git-stage.js"
+import { isGitRepository, hasUnmergedPath, hasUnstagedWork, stagePaths, commitPaths, includeInCheckout, releaseFromCheckout, indexEntries, headOf } from "../util/git-stage.js"
 import { commitFailure, commitRoute, unfinishedNext, withNext } from "../util/route-around.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
@@ -76,6 +76,10 @@ import { archiveTaskFile } from "./task-archive-file.js"
 import { admitContent, assertCleanContentTarget, assertPublishedContentBase } from "../desk/content-home.js"
 import { prepareCardLog } from "./task-log.js"
 import { archivedAnswer, assertKnownStatus, assertOneStatus, assertStaysFinished, findCard, noSuchTask, trackCardOf } from "./task-card-file.js"
+import { gitDirs } from "../runtime/fast-refs.js"
+import { resolveDeskStateDir } from "../runtime/last-start.js"
+import { finishWaitingSaves } from "../runtime/waiting-saves.js"
+import { readCaptureRecord, removeCaptureRecord, updateCapturePhase, waitingCaptures, writeCaptureRecord } from "../util/capture-record.js"
 import { scratchPathWarning } from "../desk/scratch-paths.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { DESK_FRONTMATTER_MERGE_STRATEGIES, mergeFrontmatterThreeWay } from "../util/frontmatter-merge.js"
@@ -703,15 +707,85 @@ function stageAndCommitCard(...args) {
   return commitCard(...args).commit
 }
 
-function commitCard(filePath, message, spawnGit, alsoRelative = [], card = null, deskRoot = path.dirname(filePath)) {
+const realGit = (spawnGit) => spawnGit === spawnSync || spawnGit.real === spawnSync
+const noPublicationLane = (lane) => lane === undefined || lane === null
+
+function prepareInterruptedCardSave({ filePath, text, message, deskRoot, env, spawnGit }) {
+  if (!realGit(spawnGit) || !noPublicationLane(worktreePublication())) return null
+  const dir = path.dirname(filePath)
+  try {
+    const dirs = gitDirs(dir)
+    if (dirs === null || dirs.gitDir !== dirs.commonDir || defaultBranchForPublication(dir, spawnGit) !== null) return null
+    const file = path.basename(filePath)
+    const entries = indexEntries(dir, [file], spawnGit)
+    if (entries === null || entries.length !== 1 || entries[0].stage !== "0") return null
+    const entry = entries[0]
+    const disk = lstatSync(filePath, { throwIfNoEntry: false })
+    const diskMode = disk === undefined ? "" : (disk.mode & 0o111) !== 0 ? "100755" : "100644"
+    if (!disk?.isFile() || diskMode !== entry.mode) return null
+    const head = headOf(dir, spawnGit)
+    if (head === null || head === "") return null
+    const branch = spawnGit("git", ["-C", dir, "symbolic-ref", "--quiet", "--short", "HEAD"], { windowsHide: true, encoding: "utf8", timeout: 10_000 })
+    if (branch.error || branch.status !== 0 || String(branch.stdout).trim() === "") return null
+    const cleanIndex = spawnGit("git", ["-C", dir, "diff", "--quiet", "--cached", "--", file], { windowsHide: true, encoding: "utf8", timeout: 10_000 })
+    const cleanWorktree = spawnGit("git", ["-C", dir, "diff", "--quiet", "--", file], { windowsHide: true, encoding: "utf8", timeout: 10_000 })
+    if (cleanIndex.error || cleanIndex.status !== 0 || cleanWorktree.error || cleanWorktree.status !== 0) return null
+    const tree = spawnGit("git", ["-C", dir, "ls-tree", "-z", "HEAD", "--", entry.path], { windowsHide: true, encoding: "utf8", timeout: 10_000 })
+    if (tree.error || tree.status !== 0) return null
+    const [headEntry] = String(tree.stdout).split("\0").filter(Boolean)
+    if (headEntry === undefined) return null
+    const [metadata, headPath] = headEntry.split("\t")
+    const [mode, type, sha] = metadata.split(" ")
+    const prior = type === "blob" && headPath === entry.path ? `${mode} ${sha}\t${headPath}` : null
+    if (prior !== `${entry.mode} ${entry.sha}\t${entry.path}`) return null
+    const hashed = spawnGit("git", ["-C", dir, "hash-object", "-w", "--stdin", `--path=${entry.path}`], { windowsHide: true, encoding: "utf8", timeout: 10_000, input: text })
+    if (hashed.error || hashed.status !== 0 || !/^[0-9a-f]{40,64}$/u.test(String(hashed.stdout).trim())) return null
+    return writeCaptureRecord({
+      stateDir: resolveDeskStateDir({ env }),
+      root: dir,
+      paths: [file],
+      message,
+      deskRoot,
+      capture: { before: head, branch: String(branch.stdout).trim(), expected: [`${entry.mode} ${String(hashed.stdout).trim()}\t${entry.path}`] },
+      writerPid: process.pid,
+      phase: "active",
+      prepared: true,
+      prior: [prior],
+    })
+  } catch {
+    return null
+  }
+}
+
+function capturePhase(id, phase, env) {
+  if (id === null) return
+  try {
+    updateCapturePhase({ stateDir: resolveDeskStateDir({ env }), id, phase })
+  } catch {
+    // The record stays active and can be retried after its writer exits.
+  }
+}
+
+function commitCard(filePath, message, spawnGit, alsoRelative = [], card = null, deskRoot = path.dirname(filePath), preparedCaptureId = null, env = process.env) {
   const dir = path.dirname(filePath)
   const paths = [path.basename(filePath), ...alsoRelative]
   worktreePublication()?.beforeStage(paths.map((file) => path.resolve(dir, file)))
   const staged = stagePaths(dir, paths, spawnGit)
-  if (!staged.ok) return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot, reason: staged.stderr }) }) }
+  if (!staged.ok) {
+    capturePhase(preparedCaptureId, "waiting", env)
+    const saved = preparedCaptureId === null ? null : readCaptureRecord({ stateDir: resolveDeskStateDir({ env }), id: preparedCaptureId }).record
+    const capture = saved === undefined || saved === null ? null : { before: saved.before, branch: saved.branch, expected: saved.expected }
+    return { commit: withNext({ status: "failed", reason: staged.stderr, route_around: commitRoute({ root: dir, paths, message, readback: "absent", card, deskRoot, capture, captureId: preparedCaptureId, reason: staged.stderr }) }) }
+  }
   const committed = commitPaths(dir, paths, message, spawnGit, undefined, { keepNewer: paths.filter((file) => file === "task.md") })
-  return committed.ok ? { published: committed.published === true, ref: committed.commit ?? "HEAD" }
-    : { commit: commitFailure({ root: dir, paths, message, committed, card, deskRoot }) }
+  if (committed.ok) {
+    if (preparedCaptureId !== null) {
+      try { removeCaptureRecord({ stateDir: resolveDeskStateDir({ env }), id: preparedCaptureId }) } catch {}
+    }
+    return { published: committed.published === true, ref: committed.commit ?? "HEAD" }
+  }
+  capturePhase(preparedCaptureId, "waiting", env)
+  return { commit: commitFailure({ root: dir, paths, message, committed, card, deskRoot, captureId: preparedCaptureId }) }
 }
 
 function cardReceipt({ deskRoot, env, spawnGit, schedulePush, published }) {
@@ -1426,6 +1500,18 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const found = await findCard({ deskRoot, person, track, slug, resourceTarget: resourceRows === undefined ? undefined : values })
   if (found === null) throw noSuchTask({ deskRoot, person, track, slug })
   const { file: filePath, archived } = found
+  if (!archived && realGit(spawnGit) && noPublicationLane(worktreePublication())) {
+    const dir = path.dirname(filePath)
+    const stateDir = resolveDeskStateDir({ env })
+    const namesCard = (record) => record.prepared === true && record.root === dir && record.paths.includes(path.basename(filePath))
+    const pending = () => waitingCaptures({ stateDir, deskRoot, includeActive: true }).filter(namesCard)
+    if (pending().length > 0) {
+      await finishWaitingSaves({ root: deskRoot, env, spawnGit, only: { root: dir, paths: [path.basename(filePath)] } })
+      if (pending().length > 0) {
+        throw Object.assign(new Error("task_update: Desk could not prove the earlier card save safe to finish. The card and index are left as they are. Read the card and Git status, preserve any other edits, and resolve the pending save before calling task_update again."), { code: "task_update_interrupted_save_unresolved" })
+      }
+    }
+  }
   assertCleanContentTarget(deskRoot, relPath(deskRoot, filePath), contentAdmission, "task_update")
   if (frontmatter && Object.hasOwn(frontmatter, "pause_reason")) {
     throw Object.assign(new Error("task_update: Pass `pause_reason` at the top level with `status: \"paused\"`, not in `frontmatter`. Nothing was written."), { code: "task_update_pause_reason_in_frontmatter" })
@@ -1668,8 +1754,18 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const appendLog = logText === undefined ? null : await prepareLog()
   lane?.capture(filePath, serializeMarkdown(merged, newBody))
   if (appendLog) logged = appendLog(filePath)
+  const message = `task_update: ${track}/${slug}`
+  const preparedCaptureId = stage && !archived && !statusChanged && appendLog === null && noPublicationLane(lane)
+    ? prepareInterruptedCardSave({ filePath, text: serializeMarkdown(merged, newBody), message, deskRoot, env, spawnGit })
+    : null
   // A card goes through a temporary file and a rename, so a reader never sees it half written.
-  await writeMarkdown(filePath, merged, newBody, { atomic: true })
+  try {
+    await writeMarkdown(filePath, merged, newBody, { atomic: true })
+  } catch (error) {
+    capturePhase(preparedCaptureId, "waiting", env)
+    throw error
+  }
+  capturePhase(preparedCaptureId, "waiting", env)
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
   const open = openResources(newBody)
   const resourceWrite = resourceRows !== undefined || !isDeepStrictEqual(openResources(existing.content), open)
@@ -1679,7 +1775,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const trackRow = statusChanged ? await updateTrackRow({ trackFile, slug, status: merged.status, spawnGit }) : null
   const companions = trackRow?.file ? [path.relative(path.dirname(filePath), trackFile).split(path.sep).join("/")] : []
   if (lane && logged) companions.push("log.md", ...logCompanions)
-  const { commit, published, ref } = stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
+  const { commit, published, ref } = stage ? commitCard(filePath, message, spawnGit, companions, `${track}/${slug}`, deskRoot, preparedCaptureId, env)
     : conflicted ? { commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } } : {}
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   // For a synchronous publication, read the verified receipt even if the checkout has not caught up.

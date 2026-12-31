@@ -10,6 +10,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import * as path from "node:path"
 import { renameWithRetry } from "./rename-retry.js"
 import { assertNotRealStateUnderTest } from "../runtime/test-state-guard.js"
+import { processIsAlive } from "../readiness/leftovers.js"
 
 export const CAPTURE_DIR = "pending-captures"
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000
@@ -31,12 +32,12 @@ function pruneOld(dir, now) {
 }
 
 /** Writes the record of a captured change and returns its id; `id` replaces the record this call already wrote. `capture.wrote` lists the entries an archive itself changed, and `capture.found` those a retry found committed in the moved folder. Throws when the state folder cannot be written. */
-export function writeCaptureRecord({ stateDir, root, paths, message, capture, deskRoot = root, id = null, now = Date.now() }) {
+export function writeCaptureRecord({ stateDir, root, paths, message, capture, deskRoot = root, id = null, writerPid, phase, prepared = false, prior, now = Date.now() }) {
   assertNotRealStateUnderTest(stateDir)
   mkdirSync(dirOf(stateDir), { recursive: true, mode: 0o700 })
   if (id === null) pruneOld(dirOf(stateDir), now)
   id ??= randomUUID()
-  const record = { schema_version: 1, id, root, desk_root: deskRoot, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, found: capture.found, created: new Date(now).toISOString() }
+  const record = { schema_version: 1, id, root, desk_root: deskRoot, paths, message, before: capture.before, branch: capture.branch, expected: capture.expected, wrote: capture.wrote, found: capture.found, ...(writerPid === undefined ? {} : { writer_pid: writerPid }), ...(phase === undefined ? {} : { phase }), ...(prepared ? { prepared, prior } : {}), created: new Date(now).toISOString() }
   replaceRecord(stateDir, record)
   return id
 }
@@ -49,7 +50,7 @@ function replaceRecord(stateDir, record) {
 }
 
 /** The records of changes to the desk at `deskRoot` that still wait for their commit, oldest first. A record with `wrote` is left out: only `task_archive` finishes that move. */
-export function waitingCaptures({ stateDir, deskRoot }) {
+export function waitingCaptures({ stateDir, deskRoot, includeActive = false }) {
   let names
   try {
     names = readdirSync(dirOf(stateDir))
@@ -58,13 +59,21 @@ export function waitingCaptures({ stateDir, deskRoot }) {
   }
   return names.filter((name) => name.endsWith(".json"))
     .map((name) => readCaptureRecord({ stateDir, id: name.slice(0, -".json".length) }).record)
-    .filter((record) => record !== undefined && record.wrote === undefined && record.settled === undefined && (record.desk_root ?? record.root) === deskRoot)
+    .filter((record) => record !== undefined && record.wrote === undefined && record.settled === undefined && (includeActive || record.phase !== "active" || !Number.isInteger(record.writer_pid) || !processIsAlive(record.writer_pid)) && (record.desk_root ?? record.root) === deskRoot)
     .sort((a, b) => Date.parse(a.created) - Date.parse(b.created))
 }
 
 /** Marks a record as needing no commit any more. It stays readable, because an agent may still be following a route that names it. */
 export function settleCapture({ stateDir, record, now = Date.now() }) {
   replaceRecord(stateDir, { ...record, settled: new Date(now).toISOString() })
+}
+
+/** Updates a capture's writer phase without changing its recorded commit. */
+export function updateCapturePhase({ stateDir, id, phase }) {
+  const { record } = readCaptureRecord({ stateDir, id })
+  if (record === undefined) return false
+  replaceRecord(stateDir, { ...record, phase })
+  return true
 }
 
 /** Keeps what a person has been told about this record, so it is said once. */
@@ -77,6 +86,9 @@ const isRecord = (record) => record !== null && typeof record === "object" && re
   isText(record.root) && Array.isArray(record.paths) && record.paths.length > 0 && record.paths.every(isText) &&
   typeof record.message === "string" && typeof record.before === "string" && isText(record.branch) &&
   Array.isArray(record.expected) && record.expected.every(isText) &&
+  (record.writer_pid === undefined || Number.isInteger(record.writer_pid) && record.writer_pid > 0) &&
+  (record.phase === undefined || record.phase === "active" || record.phase === "waiting") &&
+  (record.prepared === undefined || record.prepared === true && Array.isArray(record.prior) && record.prior.length === 1 && (record.prior[0] === "" || isText(record.prior[0]))) &&
   (record.wrote === undefined || (Array.isArray(record.wrote) && record.wrote.every(isText) && isText(record.created))) &&
   (record.found === undefined || (Array.isArray(record.found) && record.found.every(isText)))
 

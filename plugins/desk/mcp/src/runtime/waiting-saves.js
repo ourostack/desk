@@ -5,11 +5,12 @@
 // taken back after the save failed must never go out.
 
 import { spawnSync } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, lstatSync } from "node:fs"
 import * as path from "node:path"
 
 import { grownLogs, isLog } from "../util/log-growth.js"
 import { settleCapture, waitingCaptures } from "../util/capture-record.js"
+import { headOf, indexEntries } from "../util/git-stage.js"
 import { resolveDeskStateDir } from "./last-start.js"
 import { waitingLogs } from "./append-lane.js"
 import { checkoutOf, readLogRecords } from "./log-entries.js"
@@ -99,14 +100,74 @@ function settle(record, env) {
   }
 }
 
+function exactEntry(entries, line) {
+  return line !== "" && entries?.length === 1 && entries[0].stage === "0" && `${entries[0].mode} ${entries[0].sha}\t${entries[0].path}` === line
+}
+
+function treeEntry(record, spawnGit) {
+  const relative = record.expected[0].slice(record.expected[0].indexOf("\t") + 1)
+  const tree = spawnGit("git", ["--no-optional-locks", "--literal-pathspecs", "-C", record.root, "ls-tree", "-z", "HEAD", "--", relative], { windowsHide: true, encoding: "utf8", timeout: STATUS_GIT_MS })
+  if (tree.error || tree.status !== 0) return null
+  const [entry] = String(tree.stdout).split("\0").filter(Boolean)
+  if (entry === undefined) return ""
+  const [meta, file] = entry.split("\t")
+  const [mode, type, sha] = meta.split(" ")
+  return type === "blob" && file === relative ? `${mode} ${sha}\t${file}` : null
+}
+
+function diskEntry(record, spawnGit) {
+  const relative = record.paths[0]
+  const file = path.join(record.root, relative)
+  let stat
+  try {
+    stat = lstatSync(file, { throwIfNoEntry: false })
+  } catch {
+    return null
+  }
+  if (!stat?.isFile()) return null
+  const prefix = record.expected[0].slice(record.expected[0].indexOf("\t") + 1)
+  const hashed = spawnGit("git", ["--no-optional-locks", "-C", record.root, "hash-object", `--path=${prefix}`, "--", relative], { windowsHide: true, encoding: "utf8", timeout: STATUS_GIT_MS })
+  if (hashed.error || hashed.status !== 0) return null
+  const mode = (stat.mode & 0o111) !== 0 ? "100755" : "100644"
+  return `${mode} ${String(hashed.stdout).trim()}\t${prefix}`
+}
+
+/** A pre-write receipt may stage only the exact card bytes it recorded, never a later edit. */
+function checkPreparedCard(record, spawnGit) {
+  const expected = record.expected[0]
+  const prior = record.prior[0]
+  const head = headOf(record.root, spawnGit)
+  if (head === null) return "held"
+  const inHead = treeEntry(record, spawnGit)
+  if (inHead === null) return "held"
+  if (inHead === expected) return "settled"
+
+  const index = indexEntries(record.root, record.paths, spawnGit)
+  if (index === null) return "held"
+  const disk = diskEntry(record, spawnGit)
+  if (disk === null) return "held"
+  if (inHead === prior && disk === prior && exactEntry(index, prior)) return "settled"
+  return disk === expected && (exactEntry(index, expected) || exactEntry(index, prior)) ? "ready" : "held"
+}
+
 /** Commits what every recorded save still waits for, if it is on disk as it was captured. True when one is worth trying again soon: it can still be committed, or Git could not say. */
-export async function finishWaitingSaves({ root, env, spawnGit }) {
-  const records = recordsFor(root, env)
+export async function finishWaitingSaves({ root, env, spawnGit, only = null }) {
+  const records = recordsFor(root, env).filter((record) => only === null || record.root === only.root && only.paths.some((file) => record.paths.includes(file)))
   if (records.length === 0) return false
   const { finishCommit } = await import("../util/finish-commit.js")
   const tried = (record) => {
+    let waiting
+    if (record.prepared === true) {
+      const prepared = checkPreparedCard(record, spawnGit)
+      if (prepared === "settled") {
+        settle(record, env)
+        return false
+      }
+      if (prepared !== "ready") return true
+      waiting = record
+    }
     // Before a repository's first commit there is no HEAD to compare with, and nothing that could have been deleted.
-    const waiting = stillWaiting(record, spawnGit) ?? (record.before === "" ? record : null)
+    waiting ??= stillWaiting(record, spawnGit) ?? (record.before === "" ? record : null)
     if (waiting === null) return true
     const { unsafe = [] } = waiting
     const all = waiting.paths.filter(isLog)

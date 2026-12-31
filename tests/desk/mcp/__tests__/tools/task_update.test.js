@@ -195,6 +195,87 @@ test("a killed ordinary card writer leaves the previous card whole", { timeout: 
   assert.equal(await fs.readFile(file, "utf8"), before)
 })
 
+for (const point of ["after atomic replacement", "after staging", "after an intervening edit"]) {
+  test(
+    point === "after an intervening edit"
+      ? "task_update leaves a different card edit untouched after its writer is killed"
+      : `task_update recovers its exact card save killed ${point}`,
+    { timeout: 15000 },
+    async (t) => {
+      const root = await mkTempDeskRoot()
+      initGit(root)
+      await task_create({ deskRoot: root, input: { track: "t", slug: "s", title: "T", body: "Original body" }, schedulePush: () => {} })
+      const file = await fs.realpath(path.join(root, "t", "s", "task.md"))
+      const taskModule = new URL("../../../../../plugins/desk/mcp/src/tools/task.js", import.meta.url).href
+      const script = point === "after staging"
+        ? `
+          import { spawnSync } from "node:child_process"
+          import { task_update } from ${JSON.stringify(taskModule)}
+          const spawnGit = (command, args, options) => {
+            if (command === "git" && args.includes("commit")) {
+              process.stdout.write("staged\\n")
+              for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000)
+            }
+            return spawnSync(command, args, options)
+          }
+          spawnGit.real = spawnSync
+          await task_update({ deskRoot: ${JSON.stringify(root)}, input: { track: "t", slug: "s", note: "Interrupted note" }, spawnGit })
+        `
+        : `
+          import { promises as fs } from "node:fs"
+          import { task_update } from ${JSON.stringify(taskModule)}
+          const file = ${JSON.stringify(file)}
+          const rename = fs.rename
+          fs.rename = async (from, to) => {
+            const result = await rename(from, to)
+            if (to === file) {
+              process.stdout.write("written\\n")
+              await new Promise(() => setInterval(() => {}, 1000))
+            }
+            return result
+          }
+          await task_update({ deskRoot: ${JSON.stringify(root)}, input: { track: "t", slug: "s", note: "Interrupted note" } })
+        `
+      const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] })
+      t.after(() => child.kill("SIGKILL"))
+      let stderr = ""
+      child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk })
+      await new Promise((resolve, reject) => {
+        child.stdout.once("data", resolve)
+        child.once("error", reject)
+        child.once("exit", () => reject(new Error(`writer exited before ${point}: ${stderr}`)))
+      })
+      const exited = new Promise((resolve) => child.once("exit", resolve))
+      child.kill("SIGKILL")
+      await exited
+
+      if (point === "after an intervening edit") {
+        await fs.appendFile(file, "\nOther edit\n")
+        const edited = await fs.readFile(file, "utf8")
+        await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "Next note" }, schedulePush: () => {} }))
+        assert.equal(await fs.readFile(file, "utf8"), edited)
+        assert.equal(gitStatus(root), " M t/s/task.md\n")
+        const head = spawnSync("git", ["-C", root, "show", "HEAD:t/s/task.md"], { encoding: "utf8" })
+        assert.equal(head.status, 0, head.stderr)
+        assert.doesNotMatch(head.stdout, /Interrupted note|Other edit|Next note/u)
+        return
+      }
+
+      const result = await task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "Next note" }, schedulePush: () => {} })
+      assert.equal(result.status, "updated")
+      const recovered = spawnSync("git", ["-C", root, "show", "HEAD^:t/s/task.md"], { encoding: "utf8" })
+      assert.equal(recovered.status, 0, recovered.stderr)
+      assert.match(recovered.stdout, /Interrupted note/u)
+      assert.doesNotMatch(recovered.stdout, /Next note/u)
+      const latest = spawnSync("git", ["-C", root, "show", "HEAD:t/s/task.md"], { encoding: "utf8" })
+      assert.equal(latest.status, 0, latest.stderr)
+      assert.match(latest.stdout, /Interrupted note/u)
+      assert.match(latest.stdout, /Next note/u)
+      assert.equal(gitStatus(root), "")
+    },
+  )
+}
+
 test("task_update appends without a separator to empty or blank-line-terminated bodies", async () => {
   const root = await mkTempDeskRoot()
   const emptyPath = path.join(root, "t", "empty", "task.md")

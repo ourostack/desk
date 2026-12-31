@@ -266,7 +266,7 @@ function beforePushRoute({ root, paths, committed }) {
 const MEANWHILE = "Desk also tries this commit again in the background, and after later saves and syncs. desk_status names these files while they wait. Until they are committed, this whole checkout stops taking in newer changes as soon as somebody else's change touches one of them."
 
 /** The failure object a commit step returns: `failed` when the commit did not land, `unknown` when Desk cannot tell, always with its route. */
-export function commitFailure({ root, paths, message, committed, card = null, deskRoot = root }) {
+export function commitFailure({ root, paths, message, committed, card = null, deskRoot = root, captureId = null }) {
   if (publicationDeferred() && (committed.beforePush || committed.publication)) {
     return committed.beforePush
       ? { status: "failed", reason: `Desk saved ${committed.beforePush.head} locally but stopped before pushing it: ${committed.stderr}`, route_around: localHold() }
@@ -316,8 +316,8 @@ export function commitFailure({ root, paths, message, committed, card = null, de
   const readback = committed.readback === "absent" ? "absent" : "unknown"
   const capture = committed.capture ?? null
   // Recorded for every captured change, so the background worker can finish it. A route names the record only for a card or a change too long for a command line.
-  const recorded = capture === null || committed.archiveRetry ? null : recordCapture({ root, paths, message, capture, deskRoot })
-  const captureId = recorded !== null && (card !== null || tooLongForArgv(capture)) ? recorded : null
+  const recorded = captureId ?? (capture === null || committed.archiveRetry ? null : recordCapture({ root, paths, message, capture, deskRoot }))
+  const routeCaptureId = recorded !== null && (card !== null || tooLongForArgv(capture)) ? recorded : null
   const retried = recorded !== null && !publicationDeferred() && finishesSavesLater(deskRoot)
   if (retried) void import("../runtime/sync-worker.js").then(({ retrySaves }) => retrySaves({ root: deskRoot }))
   return {
@@ -325,7 +325,7 @@ export function commitFailure({ root, paths, message, committed, card = null, de
     reason: committed.stderr,
     ...(committed.landed ? { landed: committed.landed } : {}),
     ...(retried ? { meanwhile: MEANWHILE } : {}),
-    route_around: commitRoute({ root, paths, message, readback, card, deskRoot, capture, captureId, archiveRetry: committed.archiveRetry, reason: committed.stderr }),
+    route_around: commitRoute({ root, paths, message, readback, card, deskRoot, capture, captureId: routeCaptureId, archiveRetry: committed.archiveRetry, reason: committed.stderr }),
   }
 }
 
