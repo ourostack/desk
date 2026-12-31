@@ -830,6 +830,49 @@ test("a vault error mentioning a refusal and a lost connection keeps the credent
   assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === context.cloud.vault.secrets["entra-client-secret-test"].value));
 });
 
+test("a lost vault answer that mentions Forbidden is not retried and cannot lose the saved credential", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let sets = 0;
+  const runner = async (cmd, args, options) => {
+    if (args.includes("entra-client-secret-test") && args[2] === "set") {
+      sets += 1;
+      if (sets === 1) {
+        await context.fake.runner(cmd, args, options);
+        throw Object.assign(new Error("Connection reset"), { stderr: "ERROR: Forbidden\nConnection reset" });
+      }
+      throw Object.assign(new Error("Forbidden"), { stderr: "ERROR: Forbidden" });
+    }
+    return context.fake.runner(cmd, args, options);
+  };
+  await assert.rejects(context.go({}, { runner }), /credential is kept/);
+  const app = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  assert.equal(sets, 1);
+  assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === context.cloud.vault.secrets["entra-client-secret-test"].value));
+  await context.go();
+  assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === context.cloud.vault.secrets["entra-client-secret-test"].value));
+});
+
+test("a refused vault write never deletes another run's credential", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let inserted = false;
+  const runner = async (cmd, args, options) => {
+    if (args.includes("entra-client-secret-test") && args[2] === "set") {
+      if (!inserted) {
+        const app = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+        app.passwordCredentials.push({ keyId: "other-run", secretText: "other-run-secret" });
+        context.cloud.vault.secrets["entra-client-secret-test"] = { value: "other-run-secret", tags: { "key-id": "other-run" } };
+        inserted = true;
+      }
+      throw Object.assign(new Error("Forbidden"), { stderr: "ERROR: Forbidden" });
+    }
+    return context.fake.runner(cmd, args, options);
+  };
+  await assert.rejects(context.go({}, { runner }), /Forbidden/);
+  const app = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  assert.deepEqual(app.passwordCredentials.map(({ keyId }) => keyId), ["other-run"]);
+  assert.equal(context.cloud.vault.secrets["entra-client-secret-test"].value, app.passwordCredentials[0].secretText);
+});
+
 for (const command of ["ad app create", "ad sp create", "ad app credential reset"]) {
   test(`an uncertain ${command} warns before another run`, async (t) => {
     const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
@@ -837,6 +880,18 @@ for (const command of ["ad app create", "ad sp create", "ad app credential reset
       if (args.slice(0, command.split(" ").length).join(" ") === command) {
         await context.fake.runner(cmd, args, options);
         throw Object.assign(new Error("Connection aborted"), { stderr: "Connection aborted" });
+      }
+      return context.fake.runner(cmd, args, options);
+    };
+    await assert.rejects(context.go({}, { runner }), /may have been created.*Check before running this again/s);
+  });
+
+  test(`an uncertain ${command} is not called a refusal when the error also mentions Bad Request`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    const runner = async (cmd, args, options) => {
+      if (args.slice(0, command.split(" ").length).join(" ") === command) {
+        await context.fake.runner(cmd, args, options);
+        throw Object.assign(new Error("Connection reset"), { stderr: "ERROR: Bad Request\nConnection reset" });
       }
       return context.fake.runner(cmd, args, options);
     };
@@ -1033,12 +1088,12 @@ test("Minor 3: when the reset adds more than one credential, the Entra secret is
   const cloud = withAppleKeyInVault(emptyCloud());
   const context = setup(t, { cloud });
   const runner = context.fake.runner;
-  // Someone appends a second credential while the run's reset happens: the run can't tell which one it holds.
+  // An indistinguishable second credential prevents the run from guessing the tag.
   const racing = async (cmd, args, options) => {
     const result = await runner(cmd, args, options);
     const gateway = cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
     if (args.slice(0, 4).join(" ") === "ad app credential reset" && gateway && args.includes(gateway.appId)) {
-      gateway.passwordCredentials.push({ keyId: "0d0d0d0d-0000-4000-8000-0000000000aa" });
+      gateway.passwordCredentials.push({ keyId: "0d0d0d0d-0000-4000-8000-0000000000aa", displayName: args[args.indexOf("--display-name") + 1] });
     }
     return result;
   };
@@ -1511,7 +1566,7 @@ for (const [what, makes, reads, behind] of [
   ["the consent", (args) => restPost(args, "oauth2PermissionGrants"), (args) => args[0] === "rest" && args[2] === "get" && args[4].includes("oauth2PermissionGrants?"), () => JSON.stringify({ value: [] })],
   ["an app's roles", (args) => restPost(args, "appRoleAssignments"), (args) => args[0] === "rest" && args[2] === "get" && args[4].endsWith("appRoleAssignments"), () => JSON.stringify({ value: [] })],
   ["the workflow's credential", (args) => isCall(args, "ad app federated-credential create"), (args) => isCall(args, "ad app federated-credential list"), () => ""],
-  ["the gateway's secret", (args) => isCall(args, "ad app credential reset") && args.includes("desk-gateway-test"), (args) => isCall(args, "ad app list"), (stdout) => JSON.stringify(JSON.parse(stdout || "[]").map((app) => ({ ...app, passwords: 0 })))],
+  ["the gateway's secret", (args) => isCall(args, "ad app credential reset") && args.some((arg) => arg.startsWith("desk-gateway-test-")), (args) => isCall(args, "ad app list"), (stdout) => JSON.stringify(JSON.parse(stdout || "[]").map((app) => ({ ...app, passwords: 0 })))],
 ]) {
   test(`a list that is behind doesn't make the run send ${what} again`, async (t) => {
     const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });

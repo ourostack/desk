@@ -273,12 +273,12 @@ async function ensureOperatorRole(ctx, role, scope) {
 }
 
 // Runs `action`, retrying while a new role assignment hasn't reached the data plane yet.
-async function propagated(ctx, action, what) {
+async function propagated(ctx, action, what, retry = () => true) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await action();
     } catch (error) {
-      if (!FORBIDDEN.test(`${error?.stderr ?? ""} ${error?.message ?? ""}`) || attempt >= PROPAGATION_TRIES) throw error;
+      if (!FORBIDDEN.test(`${error?.stderr ?? ""} ${error?.message ?? ""}`) || !retry(error) || attempt >= PROPAGATION_TRIES) throw error;
       if (attempt === 0) ctx.log(`${what} is refused while a new role assignment takes effect; retrying for up to ${(PROPAGATION_TRIES * POLL_MS) / 60_000} minutes.`);
       await ctx.sleep(POLL_MS);
     }
@@ -723,7 +723,7 @@ async function execCall(ctx, stepCall, input = stepCall.input) {
     return await out(ctx, stepCall.cmd, stepCall.args, input === undefined ? undefined : { input });
   } catch (error) {
     if (stepCall.cmd === "az" && stepCall.args[0] === "rest" && mayHaveWorked(error)) error.message += `\n${new URL(stepCall.args[stepCall.args.indexOf("--url") + 1]).host} didn't clearly answer. ${MAY_HAVE_WORKED}`;
-    if (stepCall.cmd === "az" && (stepCall.args.slice(0, 3).join(" ") === "ad app create" || stepCall.args.slice(0, 3).join(" ") === "ad sp create" || stepCall.args.slice(0, 4).join(" ") === "ad app credential reset") && mayHaveWorked(error)) {
+    if (stepCall.cmd === "az" && (stepCall.args.slice(0, 3).join(" ") === "ad app create" || stepCall.args.slice(0, 3).join(" ") === "ad sp create" || stepCall.args.slice(0, 4).join(" ") === "ad app credential reset") && (mayHaveWorked(error) || /reset|timed? out|timeout|broken pipe|closed|connection aborted|service\s*unavailable|internal\s*server\s*error|\b(?:HTTP\s*)?5\d\d\b/i.test(`${error?.stderr ?? ""} ${error?.message ?? ""}`))) {
       error.message += `\nThe app, service principal, or credential may have been created. Check before running this again.`;
     }
     throw error;
@@ -753,29 +753,36 @@ async function execStep(ctx, step) {
     // The new password goes from az's stdout into Key Vault's stdin and nowhere else. If Key Vault refuses it,
     // the credential just added is deleted again, so reruns don't pile up credentials nobody holds (review m1).
     const appId = step.calls[0].args[step.calls[0].args.indexOf("--id") + 1];
-    const keyIds = async () => lines(await out(ctx, "az", ["ad", "app", "credential", "list", "--id", appId, "--query", "[].keyId", "-o", "tsv"]));
-    const before = new Set(await keyIds());
-    const password = secretFromAz(await execCall(ctx, step.calls[0]), "The gateway's new client secret");
+    const displayName = `desk-gateway-${ctx.env}-${new Date(ctx.now()).toISOString().replace(/\.\d{3}Z$/, "Z")}-${randomBytes(3).toString("hex")}`;
+    const resetCall = { ...step.calls[0], args: [...step.calls[0].args] };
+    resetCall.args[resetCall.args.indexOf("--display-name") + 1] = displayName;
+    const ownKeyIds = async () => lines(await out(ctx, "az", ["ad", "app", "credential", "list", "--id", appId, "--query", `[?displayName=='${displayName}'].keyId`, "-o", "tsv"]));
+    const password = secretFromAz(await execCall(ctx, resetCall), "The gateway's new client secret");
     ctx.created.gatewaySecret = true;
     // The Key Vault secret is tagged with the new credential's keyId, so the daily check judges the credential the
     // gateway uses, not the newest one on the app (Task 7 review I3). Graph may take a moment to list it.
-    let added = (await keyIds()).filter((id) => !before.has(id));
+    let added = await ownKeyIds();
     for (let attempt = 0; added.length !== 1 && attempt < GRAPH_LAG_TRIES; attempt += 1) {
       await ctx.sleep(GRAPH_LAG_MS);
-      added = (await keyIds()).filter((id) => !before.has(id));
+      added = await ownKeyIds();
     }
     const setCall = { ...step.calls[1], args: [...step.calls[1].args] };
     if (added.length === 1) setCall.args.splice(setCall.args.indexOf("--query"), 0, "--tags", `${KEY_ID_TAG}=${added[0]}`);
     else ctx.log(`    could not tell which credential reset added (${added.length} new); ${entraSecretName(ctx.env)} is written untagged, and the daily check will alert until it is tagged.`);
+    const refused = (error) => {
+      const text = `${error?.stderr ?? ""}\n${error?.message ?? ""}`;
+      return !/\b(?:HTTP\s*)?5\d\d\b|reset|timed? out|timeout|broken pipe|closed|connection aborted|service\s*unavailable|internal\s*server\s*error/i.test(text) &&
+        /^ERROR: \(?(?:BadRequest|Forbidden|Unauthorized|SecretNotFound|InvalidParameter)(?:\)|\b)/im.test(String(error?.stderr ?? ""));
+    };
     try {
-      await propagated(ctx, () => execCall(ctx, setCall, password), "Writing to Key Vault");
+      await propagated(ctx, () => execCall(ctx, setCall, password), "Writing to Key Vault", refused);
     } catch (error) {
-      const stderr = String(error?.stderr ?? "");
-      if (!/\b(?:HTTP\s*)?5\d\d\b|reset|timed? out|timeout|broken pipe|closed|connection aborted|serviceunavailable|internalservererror/i.test(stderr) && /^ERROR: \(?(?:BadRequest|Forbidden|Unauthorized|SecretNotFound|InvalidParameter)(?:\)|\b)/im.test(stderr)) {
-        for (const keyId of (await keyIds()).filter((id) => !before.has(id))) {
-          await out(ctx, "az", ["ad", "app", "credential", "delete", "--id", appId, "--key-id", keyId]);
-          ctx.log(`    removed the unsaved credential ${keyId} from ${GATEWAY_APP_NAME}`);
-        }
+      if (refused(error)) {
+        const own = await ownKeyIds();
+        if (own.length === 1) {
+          await out(ctx, "az", ["ad", "app", "credential", "delete", "--id", appId, "--key-id", own[0]]);
+          ctx.log(`    removed the unsaved credential ${own[0]} from ${GATEWAY_APP_NAME}`);
+        } else ctx.log(`    could not identify this run's credential (${own.length} named ${displayName}); none were removed.`);
       } else {
         error.message += `\nKey Vault may have saved the secret, so the new credential is kept. Check Key Vault before running this again.`;
       }
