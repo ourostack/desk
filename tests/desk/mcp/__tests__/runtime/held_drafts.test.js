@@ -805,6 +805,33 @@ test("a drain that is itself offered the draft is told to go on with it", async 
   assert.match(again[0].message, /Draft #12 already has the work for #7\. It is offered to you/u)
 })
 
+for (const received of [true, false]) test(`repeated issue guidance tracks current draft limits after the offer is ${received ? "received" : "printed"}`, async () => {
+  const w = await heldDraft()
+  w.commits = [commit(null, "00:20")]
+  await w.heldIssue(wait("h7:build"))
+  w.end("h7:build", "h8:review")
+  const first = await w.poll("02:10")
+  const offer = first.wakes.find(wake => !wake.events)
+  assert.equal(offer.session, DRAIN.session)
+  if (received) w.ack(offer, "02:11")
+  const again = async (time, expected) => {
+    w.changed(time)
+    const { wakes, errors } = await w.poll(time)
+    assert.deepEqual(errors, [])
+    assert.equal(wakes.length, 1)
+    assert.ok(wakes[0].events)
+    assert.ok(wakes[0].message.includes(`Draft #12 already has the work for #7. ${expected}It is offered to you`))
+  }
+  w.comments[12].push(by("maintainer", "Do not publish.", "02:12", 3))
+  await again("02:12", "Do not publish. ")
+  w.comments[12].push(by("maintainer", "Local review only. Do not publish.", "02:13", 4))
+  await again("02:13", "Local review only. Do not publish. ")
+  w.comments[12].pop()
+  await again("02:14", "Do not publish. ")
+  w.comments[12].pop()
+  await again("02:15", "")
+})
+
 test("when Desk couldn't read the drafts, the issue's wake says to look for one", async () => {
   for (const [name, result] of [["openPulls", "fails"], ["openPulls", "never answers"], ["comments", "fails"]]) {
     const w = await heldDraft()

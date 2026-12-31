@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
 import { liveClaim } from "./issue-claims.js"
-import { draftWaits } from "./issue-waits.js"
+import { draftWaits, publicationLimit } from "./issue-waits.js"
 
 const SYNC_MS = 3_600_000
 const RETRY_MS = 10 * 60_000
@@ -171,8 +171,8 @@ function claimHistory(answer, state, entry, number, login) {
   const ref = state.claimRefs.refs[number]
   const known = [ref, state.seen[number]?.claimRef, entry.git?.[number]?.head]
   if (!answer || known.some(id => id && !answer.ids.some(commit => commit.startsWith(id)))) return undefined
-  const { holds } = draftWaits({}, answer.claims, login)
-  return { ref, head: answer.ids.at(-1), holds }
+  const { holds, restriction } = draftWaits({}, answer.claims, login)
+  return { ref, head: answer.ids.at(-1), holds, restriction }
 }
 
 // A commit on a claim doesn't change the draft or issue listing. Keep only the hold keys for discovery; every offer reads the claims again.
@@ -240,7 +240,7 @@ async function recipient(api, drain, number, entry, { now, successor, canRead, s
   if (!onDraft) return unseen("on it")
   const draftComments = [...draft.comments, ...onDraft]
   const noted = withLabels(entry, number, draftWaits(draft.pull, draftComments, api.login), ended)
-  let restriction = noted.restriction
+  let issueRestriction
   const still = standing(noted, ended)
   if (still) return stop(still)
   const threads = [{ comments: draftComments, on: "" }]
@@ -260,14 +260,14 @@ async function recipient(api, drain, number, entry, { now, successor, canRead, s
     const onIssue = checked.get(named)
     if (!onIssue) return unseen(`on #${named}`)
     const comments = [...await api.comments(repo, named, ALL_COMMENTS), ...onIssue]
-    const waits = withLabels(entry, named, draftWaits(issue, comments, api.login, restriction), ended)
-    restriction = waits.restriction
+    const waits = withLabels(entry, named, draftWaits(issue, comments, api.login, issueRestriction), ended)
+    issueRestriction = waits.restriction
     const why = standing(waits, ended, ` on #${named}`)
     if (why) return stop(why)
     for (const key of waits.holds) holds.add(key)
     threads.push({ comments, on: ` on #${named}` })
   }
-  entry.restriction = restriction
+  entry.issueRestriction = issueRestriction
   const parts = partsToOffer(entry, [...holds].sort())
   // The author can withdraw a decline between discovery and this final read.
   if (entry.last?.unconfirmed && !parts?.passedOn) return null
@@ -417,6 +417,9 @@ const WHY = {
   declined: "Its author says they can't continue, so its saved branch is offered to you.",
 }
 
+// The draft can change while its issue wake is still pending, without another offer being due.
+const currentLimit = (number, entry) => publicationLimit([entry.waits?.restriction, entry.git?.[number]?.restriction, entry.issueRestriction])
+
 function draftMessage(repo, number, id, { reason, holds }, restriction) {
   const lead = `Draft ${pullUrl(repo, number)}:`
   const who = WHY[reason] ?? "You worked on it last, so its saved branch is offered to you first."
@@ -446,7 +449,8 @@ export function draftNote(state, events) {
   const notes = live.flatMap(([number, entry]) => {
     const named = ended.filter(issue => entry.issues?.includes(issue))
     for (const issue of named) covered.add(issue)
-    const limit = entry.restriction ? ` ${entry.restriction}` : ""
+    const restriction = currentLimit(number, entry)
+    const limit = restriction ? ` ${restriction}` : ""
     return named.length ? [` Draft #${number} already has the work for ${named.map(issue => `#${issue}`).join(", ")}.${limit} ${draftAdvice(entry)}`] : []
   })
   const unknown = state.drafts.syncedAt === undefined || live.some(([, { issues }]) => !issues) ? ended.filter(issue => !covered.has(issue)) : []
@@ -464,13 +468,14 @@ export function draftWakes(drain, state, now, configured, done) {
     current = configured()
   } catch { /* A config that can't be read right now leaves these offers to the next poll, not every wake. */ }
   if (current?.session !== drain.session || current?.account !== drain.account) return wakes
-  for (const [number, { offers, waiting: id, waits, restriction }] of due) {
+  for (const [number, entry] of due) {
+    const { offers, waiting: id, waits } = entry
     const offer = offers[id]
     // While the drain's own successor starts, only an author can take a draft.
     if ((offer.role !== "author" && state.targetGone?.candidate) || standing({ holds: [...waits.holds, ...offer.holds], other: waits.other }, current.endedHolds ?? [])) continue
     offer.printedAt = now
     offer.firstAt ??= now
-    wakes.push({ id, occurrence: id, repo: drain.repo, session: offer.session, ...draftMessage(drain.repo, number, id, offer, restriction), done: done(drain.repo, id, offer.session) })
+    wakes.push({ id, occurrence: id, repo: drain.repo, session: offer.session, ...draftMessage(drain.repo, number, id, offer, currentLimit(number, entry)), done: done(drain.repo, id, offer.session) })
   }
   return wakes
 }

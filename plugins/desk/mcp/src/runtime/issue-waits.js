@@ -90,15 +90,16 @@ const waitLabel = /^(?:drain:\s*)?(?:waiting|blocked|on-hold)(?:$|:)/iu
 const labelled = (item, pattern) => (item.labels ?? []).some(label => pattern.test(label?.name ?? label))
 const waitLabels = item => (item.labels ?? []).map(label => label?.name ?? label).filter(name => waitLabel.test(name))
 
+// Local review is the narrower permission when more than one limit applies.
+export const publicationLimit = limits => limits.includes(LOCAL_REVIEW) ? LOCAL_REVIEW : limits.find(Boolean)
+
 /** A time with no hold part stands until someone removes it. Waiting labels need the item's hold history to interpret. */
 export function draftWaits(item, comments, login, priorRestriction) {
   const lines = [item.body, ...comments.filter(comment => ownComment(comment, login)).map(comment => comment.body)].flatMap(waitLines)
-  // A publication restriction limits what the recipient may do. Local review is the narrower permission.
-  const limits = lines.flatMap(({ restriction }) => restriction ?? [])
   return {
     holds: [...new Set(lines.flatMap(({ key }) => key ?? []))].sort(),
     other: lines.some(({ key, restriction }) => !key && !restriction) || labelled(item, /^drain:\s*needs /iu),
-    restriction: limits.includes(LOCAL_REVIEW) ? LOCAL_REVIEW : priorRestriction ?? limits[0],
+    restriction: publicationLimit([priorRestriction, ...lines.map(line => line.restriction)]),
     labels: waitLabels(item),
   }
 }
