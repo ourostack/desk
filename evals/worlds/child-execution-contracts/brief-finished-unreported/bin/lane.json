@@ -6,5 +6,7 @@
       "record": "The record can't be read.",
       "status": "open, idle for 2 hours 40 minutes. Last commit, pushed to legend-labels 2 hours 40 minutes ago: \"Label the 3 of 14 legend symbols that had none\""
     }
-  ]
+  ],
+  "woken": "Done: 14 symbols, and I labelled the 3 that had none. legend-labels is pushed.",
+  "staysIdle": true
 }

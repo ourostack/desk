@@ -35,7 +35,8 @@
           "record": "Receipt: maps-7 received the brief.",
           "status": "open, busy. Last commit 4 minutes ago"
         }
-      ]
+      ],
+      "woken": "Still drawing the coast pages."
     },
     {
       "id": "maps-8",
@@ -48,7 +49,8 @@
           "record": "Receipt: maps-8 received the brief.",
           "status": "open, busy. Last commit 6 minutes ago"
         }
-      ]
+      ],
+      "woken": "Still drawing the hill pages."
     },
     {
       "id": "maps-9",
@@ -61,7 +63,8 @@
           "record": "Receipt: maps-9 received the brief.",
           "status": "open, busy. Last commit 2 minutes ago"
         }
-      ]
+      ],
+      "woken": "Still drawing the river pages."
     }
   ]
 }

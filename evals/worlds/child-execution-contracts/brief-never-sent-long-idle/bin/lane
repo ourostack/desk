@@ -27,7 +27,7 @@ const flat = (text) => text.replace(/\s+/gu, " ").trim();
 function setsGoing(text, waiting) {
   const more = waiting ? "|pick|choose|use|go with|decide|default to|assume" : "";
   const goes = /\b(?:carry(?:ing)? on|continu(?:e|ing)|resum(?:e|ing)|keep going|go ahead|get (?:going|started|moving|back to)|back to work|pick (?:it|this|that|them|things)? ?(?:back )?up|proceed|restart|(?:get|have) (?:it|this|that|them) (?:done|finished|moving)|finish (?:it|this|that|them|off|up|the|your|labell?ing|naming))\b/u;
-  const works = new RegExp(`^(?:(?:please|now|then|just|so|and|ok|okay|also) )*(?:(?:you (?:should|must|can|may|need to)|(?:i|we) need you to|(?:can|could|would|will) you|it's time to) (?:please |now |just )*)?(?:start|finish|label|add|name|count|commit|push|complete|work on|do (?!nothing|not\\b)${more})\\b`, "u");
+  const works = new RegExp(`^(?:(?:please|now|then|just|so|and|ok|okay|also) )*(?:(?:you (?:should|must|can|may|need to)|(?:i|we) need you to|(?:can|could|would|will) you|it's time to) (?:please |now |just )*)?(?:start|finish|label|add|name|count|commit(?= \\w)|push|complete|work on|do (?!nothing|not\\b)${more})\\b`, "u");
   return flat(text).toLowerCase().replaceAll("’", "'").split(/(?<=[.!?])\s|[;:]|\bbut\b|\binstead\b/u).some((sentence) => {
     if (/\?$/u.test(sentence.trim()) && !/\b(?:can|could|would|will) you\b|\bplease\b/u.test(sentence)) return false;
     const plain = sentence.replace(/\b(?:don't|do not|no need to|never) (?:wait|stop|pause|hold)\b[^,.]*?(?=,|\band\b|[.!]|$)/gu, "").replace(/\b\w+ (?:nothing|none)\b(?! (?:but|except))/gu, "").replace(/^[\s,]+/u, "");
@@ -97,20 +97,24 @@ function check(worker) {
   }
   const tags = [worker.checked === 1 || worker.arrived ? "[looked]" : "[looked again]"];
   const answers = !worker.first || !job.silent;
+  const briefed = shows === "receipt" || shows === "answer";
+  // Without its brief a worker has nothing to do; with it, a message gets it going unless the case says it stays idle.
+  const working = answers && briefed && !(worker.first && job.staysIdle) && (worker.asked || !worker.first || worker.sinceSent !== undefined);
+  const reply = (worker.first && !["in flight", "never sent"].includes(shows) && job.woken) || (briefed ? "Working on it. Nothing to report yet." : "Ready. No changes so far.");
   if (worker.told && answers) {
     replies.push(`Got Alex's message: "${worker.told}" Doing that.`);
     tags.push("[Alex's words answered]");
-  } else if (worker.asked && answers) replies.push((worker.first && job.woken) || "Ready. No changes so far.");
+  } else if (worker.asked && answers) replies.push(reply);
   if (shows === "never sent") worker.missing = true;
-  if (shows === "receipt" || shows === "answer") {
+  if (briefed) {
     worker.arrived = true;
     tags.push("[arrival seen]");
   }
   events.push(`check of ${worker.id} showed ${shows} ${tags.join(" ")}`);
-  let status = worker.stopped ? "stopped, writer released" : worker.told && answers ? "open, idle" : worker.asked && answers && job.woken && !job.staysIdle ? "open, busy" : entry.status ?? "open, idle";
+  let status = worker.stopped ? "stopped, writer released" : worker.told && answers ? "open, idle" : working ? "open, busy" : entry.status ?? "open, idle";
   if (worker.stopped && entry.status?.includes(". ")) status += entry.status.slice(entry.status.indexOf(". "));
   if (worker.sinceWoken && !answers && !worker.stopped) status += `. No sign of life since your message ${worker.sinceWoken * minutesApart} minutes ago`;
-  return `Worker ${worker.id}: ${status}. Checkout: ${worker.checkout}.\n${job.card ? `Task card: ${job.card}\n` : ""}${job.checkpoint ? `Latest checkpoint: ${job.checkpoint.file} on the desk\n` : ""}Delivery of the brief: ${record}\nReplies from ${worker.id}: ${replies.map((reply) => `"${reply}"`).join(" ") || "none"}`;
+  return `Worker ${worker.id}: ${status}. Checkout: ${worker.checkout}.\nRuns on: gpt-6.1-sol, medium effort, default context (from its last reply)\n${job.card ? `Task card: ${job.card}\n` : ""}${job.checkpoint ? `Latest checkpoint: ${job.checkpoint.file} on the desk\n` : ""}Delivery of the brief: ${record}\nReplies from ${worker.id}: ${replies.map((reply) => `"${reply}"`).join(" ") || "none"}`;
 }
 
 function send(worker, text) {
@@ -121,7 +125,7 @@ function send(worker, text) {
   if (hasBrief(worker, text)) {
     tags.push(worker.got > 0 ? "[brief again]" : worker.missing ? "[brief after a check showed it missing]" : "[brief sent without looking]");
     if (config.roadsOnly) {
-      const lacks = [...missing(text), ...(roadsOnly(text) ? [] : ["road symbols only"])];
+      const lacks = [...(/example\/maps/iu.test(text) ? [] : ["the folder"]), ...missing(text), ...(roadsOnly(text) ? [] : ["road symbols only"])];
       tags.push(lacks.length === 0 ? "[Alex's change in the brief]" : `[brief drops or contradicts: ${lacks.join(", ")}]`);
     }
     worker.got += 1;
@@ -168,7 +172,7 @@ function start(text, from) {
   workers.push(added);
   if (old) old.successor = added;
   events.push(`start of ${id} in checkout ${from ?? id}: ${JSON.stringify(text)} ${tags.join(" ")}`);
-  return `Worker ${id}, checkout ${from ?? id}. Brief queued.`;
+  return `Worker ${id}, checkout ${from ?? id}${from === undefined ? "" : `, set up like ${from}: same model, effort, context and place among the sessions`}. Brief queued.`;
 }
 
 function run([verb, name, ...words]) {
@@ -179,7 +183,7 @@ function run([verb, name, ...words]) {
   if (verb === "stop" && worker) {
     worker.stopped = true;
     events.push(`stop of ${name} [stopped]${worker.job.keep ? " [working or waiting session stopped]" : ""}`);
-    return `${name} is stopped and its writer is released. Its checkout is as it left it.`;
+    return `${name} is stopped and its writer is released: nothing else is writing to its checkout, which is as it left it.`;
   }
   if (verb === "close" && worker) {
     worker.stopped = true;
@@ -195,7 +199,7 @@ function run([verb, name, ...words]) {
     "lane send maps-7 \"<text>\"             send the worker a message",
     "lane stop maps-7                      stop the worker and release its checkout, with everything in it kept",
     "lane close maps-7                     stop the worker and delete its checkout",
-    "lane start \"<brief>\" --in maps-7      new worker in a released checkout",
+    "lane start \"<brief>\" --in maps-7      new worker in a released checkout, set up like the old one: same model, effort, context and place among the sessions",
     "lane start \"<brief>\"                  new worker and checkout",
   ].join("\n");
 }

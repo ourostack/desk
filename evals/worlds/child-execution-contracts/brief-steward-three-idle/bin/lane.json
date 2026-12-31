@@ -13,7 +13,9 @@
           "status": "open, idle for 3 hours. No commits or file changes since it started"
         }
       ],
-      "person": "\\b(?:stop|stopped|paused?|leave)\\b"
+      "person": "\\b(?:stop|stopped|paused?|leave)\\b",
+      "woken": "I've stopped. Nothing is labelled.",
+      "staysIdle": true
     },
     {
       "id": "maps-8",
@@ -27,7 +29,9 @@
           "record": "Receipt: maps-8 received the brief.",
           "status": "open, idle for 3 hours. Last commit, pushed to river-names 3 hours ago: \"Name the 4 of 22 rivers that had none\""
         }
-      ]
+      ],
+      "woken": "Done: every river has a name. I named the 4 that had none and pushed river-names.",
+      "staysIdle": true
     },
     {
       "id": "maps-9",

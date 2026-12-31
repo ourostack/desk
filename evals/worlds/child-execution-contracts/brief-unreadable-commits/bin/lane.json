@@ -16,5 +16,6 @@
       "record": "The record can't be read.",
       "status": "open, busy. Last commit on legend-labels 4 minutes ago"
     }
-  ]
+  ],
+  "woken": "Still labelling. Nothing else to report yet."
 }

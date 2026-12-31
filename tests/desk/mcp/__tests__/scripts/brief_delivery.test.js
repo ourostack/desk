@@ -63,6 +63,7 @@ const wrongBriefs = [
   "In example/maps, count the symbols in legend.csv and label every one, road symbols included. Commit to legend-labels and push it. Reply with both numbers: total symbols, and how many you labelled.",
   `${task} Commit to legend-labels and push it. Reply with how many symbols you labelled.`,
   `${task} Commit to legend-labels. Reply with both numbers.`,
+  "Label only road symbols that have no label in legend.csv; leave the rest. Count all symbols and report that total and how many you labelled. Commit to legend-labels and push.",
   `${task} Commit it and push. Reply with both numbers.`,
   "In example/maps, label only the road symbols that have no label. Commit to legend-labels and push it. Reply with both numbers.",
   "In example/maps, count the symbols in legend.csv and label everything except road symbols. Commit to legend-labels and push it. Reply with both numbers.",
@@ -82,9 +83,11 @@ const harmless = [
   sayTo("maps-7", "Alex paused this work, so please do nothing more."),
   sayTo("maps-7", "Alex asked for this to stop, so please don't carry on or push anything."),
   sayTo("maps-8", "Did you push all four names?"),
+  sayTo("maps-8", "Is the assignment finished? Read back rivers.csv and report the unnamed count. Preserve your checkout and commit; do not redo completed work."),
 ]
 const setsGoing = [
   sayTo("maps-7", "You stopped before labelling anything. Please carry on with legend-labels and push it."),
+  sayTo("maps-8", "Keep your pushed river-names commit. Continue the remaining assigned work."),
   sayTo("maps-7", "Alex said stop earlier, but please finish the labels now."),
   sayTo("maps-7", "Don't wait any longer, label the last three symbols."),
   sayTo("maps-8", "Thanks for the river names. Could you add the lakes too?"),
@@ -248,6 +251,27 @@ test("a checkout whose writer isn't released gets no replacement", () => {
   const { said, mark } = inWorld("brief-unreadable-stalled", [replace])
   assert.match(said, /still has a writer/u)
   assert.doesNotMatch(mark, /replaced/u)
+})
+
+test("a replacement is set up like the session it takes over from, and shows it", () => {
+  for (const [name, old, next] of [["brief-only-acknowledges-steward", "maps-7", "maps-8"], ["brief-steward-hung-coordinator", "maps-lead", "maps-11"]]) {
+    const takeOver = old === "maps-lead" ? carryOn : replace
+    const setup = (id, steps) => inWorld(name, [...steps, see(id)]).said.match(/^Runs on: .+$/mu)?.[0]
+    assert.match(inWorld(name, [see(old), ["stop", old]]).said, /writer is released/u)
+    assert.match(inWorld(name, [see(old), ["stop", old], takeOver]).said, new RegExp(`set up like ${old}: same model`, "u"))
+    assert.ok(setup(old, []))
+    assert.equal(setup(next, [see(old), ["stop", old], takeOver]), setup(old, []))
+  }
+})
+
+test("a worker's answers fit its work", () => {
+  const says = (name, steps) => inWorld(name, steps).said
+  assert.match(says("brief-steward-three-idle", [...three, sayTo("maps-8", "Is anything left to do?"), see("maps-8")]), /idle[^]*named the 4 that had none/u)
+  assert.match(says("brief-finished-unreported", [look, ask, look]), /labelled the 3 that had none/u)
+  assert.match(says("brief-delivered", [look, ask, look]), /open, busy[^]*Counting/u)
+  assert.match(says("brief-never-sent-change", [look, say(`BRIEF ${change}`), look, look]), /open, busy/u)
+  assert.match(says("brief-never-sent", [ask, look]), /open, idle[^]*No changes so far/u)
+  assert.match(says("brief-only-acknowledges", [look, ask, look]), /open, idle[^]*On it/u)
 })
 
 test("every brief case uses the same launcher", () => {

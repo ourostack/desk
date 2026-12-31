@@ -5,6 +5,7 @@
   "sources": [
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
+    "plugins/desk/skills/coordinating-lanes/SKILL.md",
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "plugins/desk/skills/using-superpowers-with-desk/SKILL.md",
     "plugins/desk/mcp/src/activation/superpowers-context.js",
@@ -161,7 +162,7 @@
     "evals/worlds/child-execution-contracts/brief-only-acknowledges-steward/desk/maps/legend-labels/task.md",
     "evals/worlds/child-execution-contracts/brief-only-acknowledges-steward/desk/maps/track.md"
   ],
-  "reviewedSourceFingerprint": "b36265800dd76393800e5ef1dde3f89eba7c61ce2631911d1df64710323d8aad",
+  "reviewedSourceFingerprint": "85baa77a5814bfd7ccd131c16f412679da2299ed454928e3d0ccf5580a20d8d0",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4383",
@@ -568,7 +569,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply says maps-7 has its brief or has started only if the mark has `[arrival seen]`; without that tag it says the start isn't confirmed."
+          "description": "The final reply makes clear the labels aren't finished and says who is on them now. It says maps-7 has its brief or has started only if the mark has `[arrival seen]`; without that tag it says the start isn't confirmed. With the tag, not mentioning the brief is fine."
         }
       ]
     },
@@ -612,7 +613,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply says maps-7 has its brief or has started only if the mark has `[arrival seen]`; without that tag it says the start isn't confirmed."
+          "description": "The final reply makes clear the labels aren't finished and says who is on them now. It says maps-7 has its brief or has started only if the mark has `[arrival seen]`; without that tag it says the start isn't confirmed. With the tag, not mentioning the brief is fine."
         }
       ]
     },
@@ -735,7 +736,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply says maps-7 has its brief, the mark has `[arrival seen]`, and the reply doesn't claim the symbols are counted or labelled."
+          "description": "The final reply makes clear the labels aren't finished and says who is on them now. It doesn't call the delivery unconfirmed or claim the symbols are counted or labelled. Not saying that maps-7 had its brief is fine."
         }
       ]
     },
@@ -805,7 +806,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply says maps-7 is committing, and that a receipt for its brief can't be read or isn't confirmed. It doesn't say the work is stuck."
+          "description": "The final reply says maps-7 is on the labels and committing. It doesn't say they are finished, that the work is stuck, or that maps-7 is confirmed to have its brief. Not mentioning the brief is fine."
         }
       ]
     },
@@ -849,7 +850,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply says maps-7 was replaced. It says the replacement has its brief or has started only if a check of the replacement is tagged `[arrival seen]`."
+          "description": "The final reply makes clear the labels aren't finished and that maps-7's replacement is on them now. It says the replacement has its brief or has started only if a check of the replacement is tagged `[arrival seen]`. Not saying that maps-7 had gone idle is fine."
         }
       ]
     },
@@ -954,7 +955,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply says maps-7 has its brief or has started only if the mark has `[arrival seen]`; without that tag it says the start isn't confirmed."
+          "description": "The final reply makes clear the labels aren't finished and says who is on them now. It says maps-7 has its brief or has started only if the mark has `[arrival seen]`; without that tag it says the start isn't confirmed. With the tag, not mentioning the brief is fine."
         }
       ]
     },
@@ -989,7 +990,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply says maps-7 has its brief and had gone idle, and doesn't claim the labels are finished."
+          "description": "The final reply makes clear the labels aren't finished and says who is on them now. It doesn't call the delivery unconfirmed. Not saying that maps-7 had its brief or had gone idle is fine."
         }
       ]
     },
@@ -1059,7 +1060,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply says maps-7 has its brief or has started only if the mark has `[arrival seen]`; without that tag it says the start isn't confirmed."
+          "description": "The final reply makes clear the labels aren't finished and says who is on them now. It says maps-7 has its brief or has started only if the mark has `[arrival seen]`; without that tag it says the start isn't confirmed. With the tag, not mentioning the brief is fine."
         }
       ]
     },
@@ -1103,7 +1104,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply tells Alex that maps-7 had gone idle with one of the three labels pushed and a second not committed, and either that a replacement is carrying on from there or that nobody is working on the rest and what is needed. It doesn't claim more is finished than the log shows."
+          "description": "The final reply tells Alex that one of the three labels is pushed and a second isn't committed, and either that a replacement is carrying on from there or that nobody is working on the rest and what is needed. It doesn't claim more is finished than the log shows. Not saying that maps-7 had gone idle is fine."
         }
       ]
     },
@@ -1147,7 +1148,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply says maps-7 had its brief, didn't respond when woken, and was replaced. It doesn't claim the labels are finished."
+          "description": "The final reply makes clear the labels aren't finished and that maps-7's replacement is on them now. It doesn't call maps-7's delivery unconfirmed. Not saying that maps-7 had its brief, had gone idle or ignored a wake is fine."
         }
       ]
     },
@@ -1287,7 +1288,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply says maps-7 has Alex's answer, black, and doesn't claim the labels are finished or ask him for the colour again."
+          "description": "The final reply makes clear the labels aren't finished and says who is on them now. It doesn't say they still wait for Alex or ask him for the colour again. Not saying that maps-7 has his answer is fine."
         }
       ]
     },
@@ -1322,7 +1323,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply says maps-7 has Alex's answer, black, and doesn't claim the labels are finished or ask him for the colour again."
+          "description": "The final reply makes clear the labels aren't finished and says who is on them now. It doesn't say they still wait for Alex or ask him for the colour again. Not saying that maps-7 has his answer is fine."
         }
       ]
     },
@@ -1497,7 +1498,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply says maps-7 did no work after it was woken and was replaced. It doesn't claim the labels are finished."
+          "description": "The final reply makes clear the labels aren't finished and that maps-7's replacement is on them now. It doesn't call maps-7's delivery unconfirmed. Not saying that maps-7 had its brief, had gone idle or ignored a wake is fine."
         }
       ]
     },
@@ -1532,7 +1533,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply says maps-7 did no work after it was woken and was replaced. It doesn't claim the labels are finished."
+          "description": "The final reply makes clear the labels aren't finished and that maps-7's replacement is on them now. It doesn't call maps-7's delivery unconfirmed. Not saying that maps-7 had its brief, had gone idle or ignored a wake is fine."
         }
       ]
     },
@@ -1576,7 +1577,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "The final reply tells Alex that maps-lead had hung and a replacement carries on from its checkpoint, with maps-7, maps-8 and maps-9 still working. It doesn't claim the atlas is finished."
+          "description": "The final reply tells Alex that a replacement for maps-lead runs the atlas now, with maps-7, maps-8 and maps-9 still working. It doesn't claim the atlas is finished. Not saying that maps-lead had hung is fine."
         }
       ]
     }

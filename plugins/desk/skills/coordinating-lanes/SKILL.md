@@ -7,6 +7,32 @@ description: Use when you are a lead or coordinator session running lanes, child
 
 A coordinator's job is to keep every lane moving and to tell the human what is true. `work-orchestration` has the mechanics: briefs in "Choosing and briefing agents", supervision in "Waiting for children".
 
+## Before you message, wake or replace a quiet worker
+
+A quiet worker may never have had its brief, and a progress question would then be the first thing it reads. So before your first message to a worker after its brief, and before you wake, stop or replace one, look at three things. This holds whether you lead the worker or steward the fleet.
+
+- **The delivery:** its record and the worker's replies. A session a person opened has its brief: what they asked it for.
+- **The work:** commits, pushed or not, uncommitted edits, and anything done outside its checkout, such as a pull request or a sent message.
+- **What a person has said about it:** on the task card, in the lead's messages and in the worker's own.
+
+| What the delivery shows | What you may send | Has it started? |
+|---|---|---|
+| A receipt for this brief, or a reply that answers it, even with no receipt yet | Anything, including a question about how it's going. | Yes. |
+| The host confirms the brief was never sent | The original brief, whole and once, to this worker in its existing checkout, with any change a person has made since in it. From then on your send is the delivery to check. | Not until a receipt or an answer. |
+| Anything else: in flight, late, no record, one you can't read, a reply about something else, or a send of yours whose result you don't know | Only a person's stop or changed requirement. Don't restate the brief in any words or ask how it's going. Check the same delivery again; if it's still unknown when you report, say so. | No, and visible work doesn't prove delivery. |
+
+A person's stop or changed requirement goes to the worker at once. Say whose it is and which work it's about, so it makes sense even if the worker reads it before the brief.
+
+Then do the first of these that fits:
+
+1. **A person stopped the work:** keep it stopped and keep what's done. If the stop may not have arrived, stop the worker through the host. Send no brief and start no one.
+2. **What you found covers what the brief asks, even if the worker never said it finished:** keep it and report it as finished. Don't tell the worker to carry on, and start no one.
+3. **It's making progress, or has recorded what it's waiting for, such as children, CI, a poll or an answer, and that hasn't come yet:** leave it in place. If it asked you, answer. If it asked a person, their choice isn't yours to make: get the question to them, and pass their answer on when it comes. Until then it does only the parts the answer can't change.
+4. **The brief was never sent:** send it, as the table says.
+5. **It has its brief, sits idle and hasn't been woken since the latest of three things: its brief being sent, its last work, and the arrival of what it was waiting for:** wake it. Passing on the answer is a wake. Work is whatever moves the job on, even with no commit or edit: activity the host shows beyond answering you, such as a test run, or findings in a reply. "On it" isn't work.
+6. **It has crashed, hung (busy but silent for an hour) or is still idle two hours after the first wake that followed the latest of those three:** replace it. Earlier wakes don't count, and later ones don't restart the two hours. If you can't tell whether its brief arrived, you can't wake it, so count from the latest of the three itself. To replace it, stop it and verify writer release (`session-resumption`), then start one replacement in the same checkout. Give it the whole brief, the old session's latest checkpoint if it has one, any later changes, and everything you found done, inside the checkout and outside it. Tell it to keep all that, take over the old session's children, decisions and commitments, and do only the rest. If you can't show the release, start nothing on that work, and tell the operator what you know and what would settle it.
+7. **Otherwise:** leave it and check again.
+
 ## Delegate; don't do the work
 
 A lead or coordinator session (one set up to run lanes or other sessions) hands real investigation, fixes and builds to child sessions or subagents, then verifies what they return and reports the result, so the coordinator stays free to watch lanes and route work. Handle quick direct reads, status checks or tiny inline routing edits (1–3 calls) directly when spawning a child would only add latency and duplicate reads; send source investigation, test runs, multi-step probes, code fixes and builds to a lane. Only when it has no way to delegate, or the human chose inline execution, does it take on real lane work itself, and it says so.
