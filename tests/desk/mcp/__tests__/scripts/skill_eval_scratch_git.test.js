@@ -259,6 +259,8 @@ test("an isolated kept attempt holds Desk's own boot result or says there is non
   assert.deepEqual(kept(), { status: "observed", delivered: false, text: "new step" })
   renameSync(retry.paths.start, retry.paths.retired)
   assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" })
+  writeFileSync(`${own.base}.current`, "../other")
+  assert.deepEqual(kept(), { status: "unknown", reason: "unreadable" }, "an invalid selector cannot redirect the reader to another attempt")
   mkdirSync(path.join(state, "33333333-3333-4333-8333-333333333333"))
   assert.deepEqual(kept(), { status: "unknown", reason: "multiple_state_entries" })
   renameSync(state, `${state}-before`)

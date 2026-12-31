@@ -66,7 +66,7 @@ export function bootPaths({ stateDir, key }) {
 function currentAttempt(base) {
   try {
     const attempt = readFileSync(`${base}.current`, "utf8")
-    if (!/^[a-f0-9]{16}$/u.test(attempt)) throw new Error("Invalid boot attempt")
+    if (!/^[a-f0-9]{16}$/u.test(attempt)) throw Object.assign(new Error("Check Desk's saved startup state before retrying. The boot attempt identifier is invalid."), { code: "boot_attempt_invalid" })
     return attempt
   } catch (error) {
     if (error.code === "ENOENT") return ""
@@ -211,10 +211,10 @@ function startRecord(paths) {
 
 // Copilot can submit a resumed prompt before sessionStart tells us it is a resume. Only reuse a prior session's
 // unclaimed result in the same host process. An uncertain result stays available to Desk after sessionStart.
-export function promptCanDeliver(paths) {
+export function promptCanDeliver(paths, hostOptions) {
   const { pid, host } = startRecord(paths)
   if (pid === null || !host) return false
-  const current = sessionHost()
+  const current = sessionHost(hostOptions)
   return Boolean(current?.started && host === `${current.pid}:${current.started}`)
 }
 

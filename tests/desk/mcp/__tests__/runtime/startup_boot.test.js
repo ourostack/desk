@@ -13,6 +13,7 @@ import { vagueFailuresIn } from "../../../../../plugins/desk/mcp/src/lib/ouro-ui
 import {
   autoBootEnabled,
   awaitBoot,
+  BOOT_WARNING,
   bootAgeSeconds,
   bootContext,
   bootKey,
@@ -20,6 +21,7 @@ import {
   claimDelivery,
   defaultTaskBoot,
   pendingBootLine,
+  promptCanDeliver,
   serverBootKey,
   startBoot,
   WINDOWS_BOOT_LINE,
@@ -229,11 +231,47 @@ test("a start interrupted before recording a PID stops looking live and warns on
   writeFileSync(paths.start, JSON.stringify({ at: Date.now() - 5000, pid: null }))
   assert.deepEqual(await awaitBoot({ paths }), { boot: null, reason: "ended" })
   const warning = (await serve(call("desk_status"))).content[1].text
+  assert.equal(warning, BOOT_WARNING)
   assert.match(warning, /Desk boot: .*out of date.*new session/u)
   assert.doesNotMatch(warning, /stopped|has ended|still running/u)
   assert.deepEqual(await serve(call("desk_status")), reply("status"))
   writeFileSync(paths.text, "Desk boot: recovered\n")
   assert.match((await serve(call("desk_status"))).content[1].text, /Desk boot: recovered/u)
+})
+
+test("a prompt needs the original host's start time, even if a new host got the same PID", () => {
+  const host = (time) => ({ platform: "linux", parentPid: 101, inspect: () => `101 1 08:25 Wed Dec 23 ${time} 2026 /bin/copilot-runtime --stdio` })
+  const original = host("23:00:03")
+  const { paths } = startBoot({ key: "s:host", stateDir: stateDir(), env: {}, spawn: fakeSpawn().spawn, hostOptions: original })
+  assert.equal(promptCanDeliver(paths, original), true)
+  assert.equal(promptCanDeliver(paths, host("23:01:03")), false)
+  assert.equal(promptCanDeliver(paths, { budgetMs: 0 }), false)
+  writeFileSync(paths.start, JSON.stringify({ pid: process.pid }))
+  assert.equal(promptCanDeliver(paths, original), false)
+})
+
+test("a result published while the unfinished start is removed still reaches its reader", async () => {
+  const paths = bootPaths({ stateDir: stateDir(), key: "s:racing" })
+  mkdirSync(path.dirname(paths.start), { recursive: true })
+  writeFileSync(paths.start, "")
+  let reads = 0
+  const result = await awaitBoot({ paths, now: () => {
+    if (++reads === 2) {
+      writeFileSync(paths.text, "just finished")
+      rmSync(paths.start)
+    }
+    return Date.now()
+  } })
+  assert.equal(result.boot.text, "just finished")
+})
+
+test("a damaged retry selector cannot send an agent the previous attempt's step", () => {
+  const options = { key: "s:damaged", stateDir: stateDir(), env: {}, spawn: fakeSpawn().spawn }
+  const { paths } = startBoot(options)
+  writeFileSync(paths.text, "previous step")
+  writeFileSync(`${paths.base}.current`, "../another-attempt")
+  assert.throws(() => bootPaths(options), { code: "boot_attempt_invalid" })
+  assert.deepEqual(startBoot(options), { state: "failed", paths: null })
 })
 
 test("a cancelled reply leaves both the warning and any late result for the next caller", async () => {
