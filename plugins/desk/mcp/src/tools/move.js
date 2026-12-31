@@ -462,7 +462,7 @@ async function stageLinkedCards({ root, linkedCards, spawnGit }) {
   for (const linked of linkedCards) {
     const rel = relPath(root, linked.file)
     const blob = git(spawnGit, root, ["hash-object", "-w", ...(linked.asIs ? ["--no-filters"] : [`--path=${rel}`]), "--stdin"], { input: linked.text })
-    if (!blob.ok) return `git hash-object did not store the linked card's new text: ${blob.stderr.trim() || "it was cut off"}`
+    if (!blob.ok) return `git hash-object did not store the linked card's new text: ${blob.stderr.trim()}`
     linked.staged = blob.stdout.trim()
     before.set(rel, linked.entry)
     expected.set(rel, { mode: linked.entry.mode, sha: linked.staged })

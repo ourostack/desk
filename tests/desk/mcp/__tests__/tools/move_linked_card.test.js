@@ -158,6 +158,15 @@ for (const kind of ["task", "track"]) {
     assert.equal(gitStatus(f.root), "")
   })
 
+  test(`${kind} rename refuses a linked card whose edit Git was told to overlook`, async () => {
+    const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+    const overlook = spawnSync("git", ["update-index", "--assume-unchanged", "shared.md"], { cwd: f.root, encoding: "utf8" })
+    assert.equal(overlook.status, 0, overlook.stderr)
+    await fs.appendFile(f.kept, "\nother work\n")
+    assert.equal(gitStatus(f.root), "")
+    await assertRefused({ root: f.root, kept: f.kept, git: true, run: () => run(f.root), code: "move_linked_card_not_clean_or_tracked" })
+  })
+
   for (const [when, now] of [
     ["while the folder moves", (args) => args.includes("mv")],
     ["while Desk stages the linked card", (args) => args.includes("--index-info")],
