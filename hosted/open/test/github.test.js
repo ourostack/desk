@@ -785,6 +785,37 @@ test("a desk that is used all the time still gets the rest of its notes in searc
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").filter((one) => /Busy/i.test(one)).length, saves);
 });
 
+test("a named note still being read does not wait for a push", { timeout: 60_000 }, async (t) => {
+  const { desk } = await big(t, "sam/search-during-push", 1000, { files: 1 });
+  const { state } = service.github;
+  state.sends = 2;
+  assert.match((await desk.search({ words: "everywhere" })).text, /still reading \d+/);
+  const unread = (await Promise.all([0, 200, 400, 600, 800, 999].map(async (n) => ({ n, text: (await desk.search({ words: `word${n}` })).text })))).find(({ text }) => /None of the notes/.test(text));
+  assert.ok(unread, "a note is still due");
+  const note = `track-${unread.n % 30}/task-${unread.n}/task.md`;
+
+  const { answer } = service.github;
+  let begin;
+  const begun = new Promise((resolve) => (begin = resolve));
+  service.github.answer = async (request, url, ...rest) => {
+    if (url.pathname.endsWith("/git-receive-pack")) {
+      begin();
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+    }
+    return answer(request, url, ...rest);
+  };
+  t.after(() => (service.github.answer = answer));
+  const saving = desk.save({ title: "Meanwhile", text: "A capybara." });
+  await begun;
+  const began = Date.now();
+  const found = await desk.search({ note });
+  const elapsed = Date.now() - began;
+  const saved = await saving;
+  assert.match(saved.text, /^Saved\./);
+  assert.ok(new RegExp(`word${unread.n} everywhere|Desk hasn't read it yet`).test(found.text), found.text);
+  assert.ok(elapsed < 4_000, `named search took ${elapsed} ms during a 10-second push`);
+});
+
 test("a repository too big to hold is filled in while it is used, and being stopped halfway loses nothing", { timeout: 200_000 }, async (t) => {
   const { desk, repository } = await big(t, "sam/filling", 1000);
   const { state } = service.github;
