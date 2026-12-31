@@ -462,14 +462,14 @@ async function stageLinkedCards({ root, linkedCards, spawnGit }) {
   for (const linked of linkedCards) {
     const rel = relPath(root, linked.file)
     const blob = git(spawnGit, root, ["hash-object", "-w", ...(linked.asIs ? ["--no-filters"] : [`--path=${rel}`]), "--stdin"], { input: linked.text })
-    if (!blob.ok) return "Git could not store the linked card's new text"
+    if (!blob.ok) return `git hash-object did not store the linked card's new text: ${blob.stderr.trim() || "it was cut off"}`
     linked.staged = blob.stdout.trim()
     before.set(rel, linked.entry)
     expected.set(rel, { mode: linked.entry.mode, sha: linked.staged })
   }
   // --index-info takes paths from the checkout's top, even from a member's subfolder.
   const prefix = repositoryPrefix(root, spawnGit)
-  if (prefix === null) return "Git could not say where this desk is in its repository"
+  if (prefix === null) return "git rev-parse --show-prefix failed or was cut off, so Desk can't tell the linked card's path from the repository's top"
   const input = [...expected].map(([rel, { mode, sha }]) => `${mode} ${sha}\t${prefix}${rel}\0`).join("")
   const update = (env) => spawnGit("git", ["-C", root, "update-index", "-z", "--index-info"], { windowsHide: true, encoding: "utf8", timeout: 10_000, input, env })
   const result = await stageLocked({ root, scope: [...expected.keys()], spawnGit }, before, expected, update, true, () => {})
@@ -484,7 +484,7 @@ async function stageLinkedCards({ root, linkedCards, spawnGit }) {
 // What to do when the folder has moved but a linked card could not be staged. The call can't be made again, because the task is already at its
 // new place, so the steps stage exactly what Desk wrote and then finish the commit.
 function linkedCardFailure({ root, relPaths, linkedCards, message, reason, target, spawnGit, deskRoot }) {
-  const failure = (route) => ({ commit: { status: "failed", reason: `Desk moved the files but did not commit the move: ${reason}`, route_around: route } })
+  const failure = (route) => ({ commit: withNext({ status: "failed", reason: `Desk moved the files but did not commit the move: ${reason}`, route_around: route }) })
   const entries = indexEntries(root, relPaths, spawnGit)
   const prefix = repositoryPrefix(root, spawnGit)
   const head = git(spawnGit, root, ["rev-parse", "--verify", "HEAD"])
@@ -493,7 +493,7 @@ function linkedCardFailure({ root, relPaths, linkedCards, message, reason, targe
   const look = ["git", "-C", root, "ls-files", "-s", "--", ...names]
   if (entries === null || prefix === null || !head.ok || !branch.ok || linkedCards.some(({ staged }) => !staged)) {
     const route = commitRoute({ root, paths: relPaths, message, readback: "absent", deskRoot })
-    return failure({ ...route, steps: [route.steps[0], { step: "Stop here: change nothing, and report what step 1 showed together with the tool's failure. The files are at their new place, so the same call can't be made again, and Desk could not work out steps that finish the commit safely." }] })
+    return failure({ ...route, steps: [route.steps[0], { step: "Stop here: change nothing, and report what step 1 showed together with the tool's failure. The files are at their new place, so the same call can't be made again, and Git did not answer the reads Desk needs before it can give steps that finish the commit safely." }] })
   }
   const wrote = new Map(linkedCards.map(({ entry, staged }, i) => [names[i], `${entry.mode} ${staged}`]))
   const expected = [...entries.filter((entry) => !wrote.has(entry.path)).map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`), ...[...wrote].map(([file, entry]) => `${entry}\t${file}`)].sort()
