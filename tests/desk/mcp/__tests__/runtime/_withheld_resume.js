@@ -191,3 +191,23 @@ export function testWaitingCount(mode, config) {
     assert.equal(w.onOrigin(html), "one\n")
   })
 }
+
+export async function waitingAfterSquash(t) {
+  const w = await interrupted({ crew: true, prPolicy: true, squash: true }, "before recording")
+  const head = git(w.desk, ["rev-parse", "HEAD"]).trim()
+  await external(w, { [remoteNote]: "independent note\n" })
+  const before = bare(w.origin, ["rev-parse", "main"]).trim()
+  w.setGuardConfig({ allowHtml: false, genericRefusal: true })
+  await waitingCount(w, w.secondSave, t, "Crew PR after interrupted release")
+  assert.equal(git(w.desk, ["rev-parse", "HEAD"]).trim(), head)
+  assert.equal(bare(w.origin, ["rev-parse", "main"]).trim(), before)
+
+  w.setGuardConfig({ allowHtml: true })
+  assert.equal((await w.run(w.gitSpawn, true)).result, "ok")
+  const tip = bare(w.origin, ["rev-parse", "main"]).trim()
+  assert.equal(w.onOrigin(html), "two\n")
+  assert.equal(w.onOrigin(remoteNote), "independent note\n")
+  assert.equal(bare(w.origin, ["rev-list", "--count", `${before}..${tip}`]).trim(), "1")
+  await w.run()
+  assert.equal(bare(w.origin, ["rev-parse", "main"]).trim(), tip)
+}

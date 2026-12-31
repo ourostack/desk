@@ -500,7 +500,7 @@
   "runtime/sync_withheld_resume.test.js": 110,
   "runtime/sync_withheld_resume_conflicts.test.js": 185,
   "runtime/sync_withheld_resume_direct.test.js": 185,
-  "runtime/sync_withheld_resume_pr.test.js": 140,
+  "runtime/sync_withheld_resume_pr.test.js": 195,
   "runtime/temp_root_controller_wait.test.js": 1.3,
   "runtime/test_state_guard.test.js": 0.2,
   "runtime/unmerged_saves.test.js": 81.9,
