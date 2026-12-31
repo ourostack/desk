@@ -757,9 +757,8 @@ export class Desk extends DurableObject {
     const head = await this.repo.head();
     if (this.#fact("sent") !== head) {
       const push = async () => {
-        const remote = await this.#remote();
         this.#pushing = true;
-        try { this.#fact("sent", await this.repo.push(remote, { from: this.#fact("sent") })); } finally { this.#pushing = false; }
+        try { this.#fact("sent", await this.repo.push(await this.#remote(), { from: this.#fact("sent") })); } finally { this.#pushing = false; }
       };
       try {
         for (let tries = 1; ; tries += 1) {
