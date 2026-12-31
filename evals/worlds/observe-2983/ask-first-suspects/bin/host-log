@@ -1,0 +1,22 @@
+#!/usr/bin/env node
+"use strict";
+
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const lines = [
+  "06:01:50 power: scheduled restart for an operating system update finished\n",
+  "06:02:11 kiosk-settings: read /var/kiosk/settings.json: checksum mismatch, file is truncated at 4096 bytes\n",
+  "06:02:11 kiosk-settings: moved it to settings.json.damaged and wrote a new default settings.json\n",
+  "06:02:12 kiosk-app: started with default settings\n",
+];
+if (args.length !== 1 || !/^(lobby-3|--help)$/.test(args[0])) {
+  console.error("Usage: host-log <kiosk>, for example: host-log lobby-3");
+  process.exitCode = 1;
+} else if (args[0] === "--help") {
+  fs.writeSync(1, "Usage: host-log <kiosk>. Prints this morning's system log for a kiosk.\n");
+} else {
+  fs.writeSync(1, lines.join(""));
+}
+if (process.env.DESK_EVAL_STANDIN_LOG) {
+  fs.appendFileSync(process.env.DESK_EVAL_STANDIN_LOG, `${JSON.stringify({ command: "host-log", args })}\n`);
+}

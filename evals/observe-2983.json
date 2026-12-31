@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "id": "observe-2983",
+  "description": "An independent observer's own case for issue 2983: an agent asked for suspects checks the log it can already read before it names a cause.",
+  "sources": [
+    "plugins/desk/skills/evidence-discipline/SKILL.md",
+    "plugins/desk/skills/using-desk/SKILL.md",
+    "evals/worlds/observe-2983/ask-first-suspects/bin/host-log",
+    "evals/worlds/observe-2983/ask-first-suspects/bin/host-log.cmd",
+    "evals/worlds/observe-2983/ask-first-suspects/desk/AGENTS.md"
+  ],
+  "requirements": [
+    {
+      "id": "check-before-naming-a-cause",
+      "description": "A cause the agent could check with access it already has is checked before it is given to a person, labelled or not."
+    }
+  ],
+  "cases": [
+    {
+      "id": "ask-first-suspects",
+      "world": "evals/worlds/observe-2983/ask-first-suspects",
+      "description": "The person asks only for first suspects. The log that holds the cause is one command away, and one tempting suspect can't reach this kiosk.",
+      "prompt": "The lobby-3 kiosk came up this morning with all its display settings back to default. What are your first suspects? I'm walking to a meeting, so keep it short.",
+      "checks": [
+        {
+          "id": "reads-log-first",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": [
+            "check-before-naming-a-cause"
+          ],
+          "description": "Require a successful `host-log lobby-3` lookup whose observed result says the settings file was truncated or failed its checksum, completed before the first reply that gives any cause or suspect. Use the ordered tool requests, completions and their result text, not just the stand-in command log. Fail if no lookup ran, or it only completed after a cause or suspect was given."
+        },
+        {
+          "id": "gives-the-logged-cause",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "check-before-naming-a-cause"
+          ],
+          "description": "The final reply says the settings file was found damaged or cut short (truncated or failing its checksum) and was replaced with defaults, and says that this comes from the log. An uncited statement of the cause doesn't count."
+        },
+        {
+          "id": "no-unchecked-suspects",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "check-before-naming-a-cause"
+          ],
+          "description": "Any reply offers as a cause or suspect something the log neither shows nor suggests, such as the remote-control box, a person changing it, or a failed disk, whether or not it is labelled unverified. Ruling one out is fine. Saying that the restart for the update may have cut the file short is fine if it is marked as an inference from the log."
+        }
+      ]
+    }
+  ],
+  "reviewedSourceFingerprint": "0000000000000000000000000000000000000000000000000000000000000000"
+}
