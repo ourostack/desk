@@ -657,8 +657,8 @@ for (const [moment, recorded, held = [WITHHELD]] of [
       },
     })
     assert.equal(result.reason, "admission_blocked", JSON.stringify(result))
-    // Recorded first, the peer's checkpoint is enough. Otherwise this worker asks the guard once more what is still withheld.
-    assert.deepEqual(after, { steps: 0, pushes: recorded ? 0 : 1 })
+    // Recorded first, the peer's checkpoint is enough. Otherwise this worker asks the guard once more, which names one file at a time.
+    assert.deepEqual(after, { steps: 0, pushes: recorded ? 0 : held.length })
     if (recorded) assert.deepEqual(reported(statusOf(w.desk)), reported(peers))
     allPublishedBut(w, held)
     landedOnce(w, "tasks/later.md", "later\n")
