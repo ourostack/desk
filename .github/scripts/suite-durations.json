@@ -497,6 +497,7 @@
   "runtime/sync_worker.test.js": 66.8,
   "runtime/sync_worker_recovery.test.js": 91.7,
   "runtime/sync_worker_recovery_post_push.test.js": 112.1,
+  "runtime/sync_withheld_resume.test.js": 475,
   "runtime/temp_root_controller_wait.test.js": 1.3,
   "runtime/test_state_guard.test.js": 0.2,
   "runtime/unmerged_saves.test.js": 81.9,

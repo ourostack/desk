@@ -570,6 +570,7 @@
   "tests/desk/mcp/__tests__/runtime/sync_worker.test.js": 36.1,
   "tests/desk/mcp/__tests__/runtime/sync_worker_recovery.test.js": 10.4,
   "tests/desk/mcp/__tests__/runtime/sync_worker_recovery_post_push.test.js": 12.7,
+  "tests/desk/mcp/__tests__/runtime/sync_withheld_resume.test.js": 120,
   "tests/desk/mcp/__tests__/runtime/temp_root_controller_wait.test.js": 1.4,
   "tests/desk/mcp/__tests__/runtime/test_state_guard.test.js": 0.3,
   "tests/desk/mcp/__tests__/runtime/unmerged_saves.test.js": 10.3,
