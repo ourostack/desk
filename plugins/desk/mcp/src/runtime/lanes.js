@@ -92,14 +92,13 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
         files.get(pid).push(line.slice(1))
       }
     }
-    // A PID in either list was seen after ps. Absence from both is not proof of exit: pgrep can stop between rows too.
     living = new Set(await macPids())
     missed = [...new Set([...files.keys(), ...living])].filter((pid) => !listed.has(pid))
-    for (const pid of missed) {
-      if (before.includes(pid) || previous?.has(pid)) throw incomplete(`no lane was judged: ps left out process ${pid}, which was running throughout`)
-    }
-    for (const pid of before) {
-      if (!listed.has(pid) && !gone(pid)) throw incomplete(`no lane was judged: ps left out process ${pid} and its exit could not be confirmed`)
+    // Even if every list stops short this time, each PID seen earlier needs a row or a confirmed exit.
+    const known = new Set([...before, ...(previous ?? [])])
+    for (const pid of known) {
+      if (listed.has(pid)) continue
+      if (files.has(pid) || living.has(pid) || !gone(pid)) throw incomplete(`no lane was judged: ps left out process ${pid} and its exit could not be confirmed`)
     }
   }
   const processes = []

@@ -407,13 +407,23 @@ test("macOS refuses a clean cut between rows on either read, even if lsof cannot
   await assert.rejects(steadyProcesses((previous) => macList(onlyInLsof, previous), async () => {}), /ps left out process 51/u)
 })
 
+test("a worker missing from every macOS list on the second read still needs a confirmed exit", async () => {
+  const list = (gone) => {
+    const reads = [{ files: `${macFiles}p51\nfcwd\nn${WT}\n` }, { before: idle, table: agentRows, after: idle, gone }]
+    return steadyProcesses((previous) => macList(reads.shift(), previous), async () => {})
+  }
+  await assert.rejects(list([]), /ps left out process 51/u)
+  const exited = await list([51])
+  assert.equal((await planLanes({ ...exited, ...fakes(), cards: [DONE] })).end.length, 1)
+})
+
 test("macOS tolerates churn and keeps a worker that arrived during the first read", async () => {
   const files = `${macFiles}p51\nfcwd\nn${WT}\n`
   const first = { before: { ok: true, stdout: "10\n99\n40\n" }, table: agentRows, files, gone: [40] }
   const reads = [first, { files }]
   const steady = await steadyProcesses((previous) => macList(reads.shift(), previous), async () => {})
   assert.match((await planLanes({ ...steady, ...fakes(), cards: [DONE] })).hold[0].why, /51 node/u)
-  const shortLived = [first, { before: idle, table: agentRows, after: idle }]
+  const shortLived = [first, { before: idle, table: agentRows, after: idle, gone: [51] }]
   const churn = await steadyProcesses((previous) => macList(shortLived.shift(), previous), async () => {})
   assert.equal((await planLanes({ ...churn, ...fakes(), cards: [DONE] })).end.length, 1)
 })
