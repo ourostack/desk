@@ -80,7 +80,7 @@ contract("visual proof requires full-window cross-surface captures, real engine/
 });
 contract("Desk's browser is the default on every harness and an unexpected block is a Desk bug", () => {
   const style = text("plugins/desk/skills/interaction-style/SKILL.md");
-  assert.match(style, /poll the tab until the gate clears[\s\S]+`browser_command` on the `desk` server\) is the default on every harness, ahead of a host browser skill[\s\S]+signed-in session cookies[\s\S]+extension is for the human-only tap alone[\s\S]+unexpected[\s\S]+is a Desk bug: file it with `friction_add`/u);
+  assert.match(style, /poll the tab until the gate clears[\s\S]+`browser_command` on the `desk` server\) is the default on every harness, ahead of a host browser skill[\s\S]+signed-in session cookies[\s\S]+extension is for the human-only tap alone\. An unexpected block from Desk's browser \([^)]+\) is a Desk bug: file it with `friction_add`/u);
   const catalog = text("plugins/desk/mcp/web-catalog.json");
   assert.match(catalog, /Copilot[\s\S]+COOKIES_LOCKED[\s\S]+Autopilot/u);
   const roadmap = text("docs/roadmap/browser.md");
