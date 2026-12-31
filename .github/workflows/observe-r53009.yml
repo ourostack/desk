@@ -1,0 +1,35 @@
+name: Independent release observation 4563 r53009
+on:
+  push:
+    branches: [probe/observe-4563-r53009]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"suite": "saves", "version": "3.2.1644", "revision": "8aa941ae12819ec386624396b401f782426489c5", "os": "ubuntu-latest"}, {"suite": "saves", "version": "3.2.1645", "revision": "7c058e898321ef82c4eab26cea6dc27fe5c8d483", "os": "ubuntu-latest"}, {"suite": "saves", "version": "3.2.1647", "revision": "8119435a35c8d6008410b4e6eed70d32853c910f", "os": "ubuntu-latest"}, {"suite": "starts", "version": "3.2.1644", "revision": "8aa941ae12819ec386624396b401f782426489c5", "os": "ubuntu-latest"}, {"suite": "starts", "version": "3.2.1645", "revision": "7c058e898321ef82c4eab26cea6dc27fe5c8d483", "os": "ubuntu-latest"}, {"suite": "starts", "version": "3.2.1647", "revision": "8119435a35c8d6008410b4e6eed70d32853c910f", "os": "ubuntu-latest"}]
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: probe, persist-credentials: false, sparse-checkout: .github/probes }
+      - uses: actions/checkout@v4
+        with: { path: a release, ref: "${{ matrix.revision }}", persist-credentials: false, sparse-checkout: plugins/desk }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Observe
+        shell: bash
+        env:
+          OBS_VERSION: ${{ matrix.version }}
+          OBS_REVISION: ${{ matrix.revision }}
+        run: |
+          mkdir -p out
+          node probe/.github/probes/observe-r53009.cjs "${{ matrix.suite }}" "$PWD/a release" "$RUNNER_TEMP/cases" "$PWD/out/result.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.suite }}-${{ matrix.version }}-${{ matrix.os }}
+          path: out/result.json
+
