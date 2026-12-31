@@ -636,6 +636,9 @@ function importIndex(indexFile, args, streams) {
   });
 }
 
+// How long a piped child's last output gets after the child ends. Chosen 2026-12-31 for #4460; a pipe is normally empty within milliseconds.
+var LAST_OUTPUT_MS = 1000;
+
 // With `input` and `output`, the child's stdin and stdout go through them; otherwise it inherits this process's.
 function reexec(options) {
   return new Promise(function (resolve) {
@@ -677,12 +680,28 @@ function reexec(options) {
       detach();
       resolve(options.onSpawnError(error));
     });
-    // "close" comes after the last of a piped child's output.
-    child.on(options.input ? "close" : "exit", function (code, signal) {
+    var left = false;
+    function leave(code, signal) {
+      if (left) return;
+      left = true;
       detach();
       if (signal) options.kill(process.pid, signal);
       else options.exit(code);
       resolve();
+    }
+    child.on("exit", function (code, signal) {
+      if (!options.input) {
+        leave(code, signal);
+        return;
+      }
+      // "close" comes after the last of a piped child's output, unless something the child started still holds that output open.
+      var timer = setTimeout(function () {
+        leave(code, signal);
+      }, LAST_OUTPUT_MS);
+      child.on("close", function () {
+        clearTimeout(timer);
+        leave(code, signal);
+      });
     });
   });
 }

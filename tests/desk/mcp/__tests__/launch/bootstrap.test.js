@@ -29,6 +29,8 @@ import {
 const require = createRequire(import.meta.url)
 const bootstrap = require(bootstrapPath)
 const { TOOL_NAMES } = await import(pathToFileURL(path.join(mcpRoot, "src", "tool-names.js")).href)
+// What a host sees: the server's own tools, then the browser tools the bootstrap puts beside them.
+const SERVED_NAMES = [...TOOL_NAMES, ...require(path.join(mcpRoot, "web.cjs")).BROWSER_TOOL_NAMES]
 const packageJson = JSON.parse(readFileSync(path.join(mcpRoot, "package.json"), "utf8"))
 const nodes = installedNodesByMajor()
 // The target is 3 s, and every spawned handshake records its measured time in the test output against it. The assertion allows more where the machine is not ours to control: a fresh Windows CI runner (15 s, half the hosts' 30 s MCP startup timeout) and shared POSIX CI runners (10 s), where a loaded runner has pushed a sub-second handshake past 3 s.
@@ -113,8 +115,8 @@ function collect(output) {
 
 // ---- it must run on very old Node ----
 
-test("the bootstrap and its idle proxy use only syntax and built-ins that Node 8 has", () => {
-  for (const [file, builtins] of [[bootstrapPath, ["./idle-proxy.cjs", "child_process", "fs", "os", "path", "url"]], [path.join(path.dirname(bootstrapPath), "idle-proxy.cjs"), ["child_process", "crypto", "path", "v8", "vm"]]]) {
+test("the bootstrap, its idle proxy and its browser front use only syntax and built-ins that Node 8 has", () => {
+  for (const [file, builtins] of [[bootstrapPath, ["./browser-front.cjs", "./idle-proxy.cjs", "child_process", "fs", "os", "path", "url"]], [path.join(path.dirname(bootstrapPath), "idle-proxy.cjs"), ["child_process", "crypto", "path", "v8", "vm"]], [path.join(path.dirname(bootstrapPath), "browser-front.cjs"), ["fs", "path", "stream"]]]) {
     const source = readFileSync(file, "utf8")
     // Strings first (one holds a URL), then comments.
     const code = source.replace(/"(?:[^"\\]|\\.)*"/gu, "\"\"").replace(/\/\/.*$/gmu, "").replace(/\/\*[\s\S]*?\*\//gu, "")
@@ -566,13 +568,14 @@ test("with no compatible Node the bootstrap serves the MCP handshake itself and 
   assert.match(init.result.instructions, /Node\.js/u)
   assert.deepEqual(ping.result, {})
   assert.equal(list.id, "three")
-  assert.deepEqual(list.result.tools.map((tool) => tool.name), TOOL_NAMES)
+  assert.deepEqual(list.result.tools.map((tool) => tool.name), SERVED_NAMES)
   // The degraded server (no compatible Node) is the one place a tool is listed
   // without its declared schema (review of #51, N4): it cannot load the ESM
   // schemas, and every call answers with the reason and the fix whatever its
   // arguments, so each tool says it is unavailable and accepts any input, so a
   // host never refuses the call that would show the fix.
-  for (const tool of list.result.tools) {
+  // The browser tools do not need Desk's server, so they keep their own.
+  for (const tool of list.result.tools.slice(0, TOOL_NAMES.length)) {
     assert.deepEqual(tool.inputSchema, { type: "object", properties: {}, additionalProperties: true })
     assert.match(tool.description, /^Unavailable until Desk can start\. Call desk_status for the reason and the fix\.$/u)
   }
@@ -760,6 +763,7 @@ test("another Node runs index.js under the idle proxy by default, and directly, 
   signals.emit("SIGTERM")
   signals.emit("SIGINT")
   assert.deepEqual(child.killed, ["SIGTERM", "SIGINT"])
+  child.emit("exit", 3, null)
   child.emit("close", 3, null)
   assert.deepEqual(exits, [3])
   assert.equal(signals.listenerCount("SIGTERM"), 0)
@@ -775,6 +779,7 @@ test("another Node runs index.js under the idle proxy by default, and directly, 
     exit: (code) => exits.push(code),
     kill: (pid, signal) => kills.push([pid, signal]),
   })
+  second.emit("exit", null, "SIGKILL")
   second.emit("close", null, "SIGKILL")
   assert.deepEqual(kills, [[process.pid, "SIGKILL"]])
 })
@@ -845,7 +850,7 @@ test("Node 16 running the bootstrap starts Desk on a packed Node found on PATH",
   recordHandshake(t, result, "Node 16 via a packed Node on PATH")
   assert.ok(result.handshakeMs < HANDSHAKE_BUDGET_MS, `handshake took ${result.handshakeMs} ms; stderr: ${result.stderr}`)
   assert.equal(result.initialize.result.serverInfo.name, "desk-mcp")
-  assert.deepEqual(result.tools.result.tools.map((tool) => tool.name), TOOL_NAMES)
+  assert.deepEqual(result.tools.result.tools.map((tool) => tool.name), SERVED_NAMES)
   assert.equal(result.status.result.isError, undefined, JSON.stringify(result.status))
 })
 
@@ -858,7 +863,7 @@ test("Node 16 alone gets the bootstrap's own degraded:node_missing handshake", {
   recordHandshake(t, result, "Node 16 alone")
   assert.ok(result.handshakeMs < HANDSHAKE_BUDGET_MS, `handshake took ${result.handshakeMs} ms; stderr: ${result.stderr}`)
   assert.equal(result.initialize.result.serverInfo.name, "desk-mcp-bootstrap")
-  assert.deepEqual(result.tools.result.tools.map((tool) => tool.name), TOOL_NAMES)
+  assert.deepEqual(result.tools.result.tools.map((tool) => tool.name), SERVED_NAMES)
   assert.equal(toolPayload(result.status).state, "degraded:node_missing")
   assert.match(result.stderr, /no Node satisfies/u)
 })
@@ -907,7 +912,7 @@ test("native: the bootstrap completes the MCP handshake on this host", async (t)
   recordHandshake(t, result, `${process.platform} ${process.version} (${packed ? "packed, in-process" : "no pack, re-exec"})`)
   assert.equal(result.initialize.result.serverInfo.name, "desk-mcp", result.stderr)
   assert.ok(result.handshakeMs < HANDSHAKE_BUDGET_MS, `handshake took ${result.handshakeMs} ms; stderr: ${result.stderr}`)
-  assert.deepEqual(result.tools.result.tools.map((tool) => tool.name), TOOL_NAMES)
+  assert.deepEqual(result.tools.result.tools.map((tool) => tool.name), SERVED_NAMES)
   assert.equal(result.status.result.isError, undefined, JSON.stringify(result.status))
 })
 
@@ -971,7 +976,7 @@ for (const major of [16, 22]) {
     assert.equal(init.id, 0)
     assert.equal(init.result.protocolVersion, "2025-03-26")
     assert.deepEqual(ping.result, {})
-    assert.deepEqual(list.result.tools.map((tool) => tool.name), TOOL_NAMES)
+    assert.deepEqual(list.result.tools.map((tool) => tool.name), SERVED_NAMES)
     assert.deepEqual(init.result.capabilities, { tools: { listChanged: true } })
     assert.equal(JSON.parse(status.result.content[0].text).state, "degraded:plugin_root_missing")
     assert.equal(status.result.isError, false)
@@ -1112,7 +1117,7 @@ test("the Claude inline launcher answers the handshake when bootstrap.cjs itself
   })
   assert.equal(result.status, 0, result.stderr)
   const [list, status] = result.stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line))
-  assert.deepEqual(list.result.tools.map((tool) => tool.name), TOOL_NAMES)
+  assert.deepEqual(list.result.tools.map((tool) => tool.name), SERVED_NAMES)
   const payload = JSON.parse(status.result.content[0].text)
   assert.equal(payload.state, "degraded:bootstrap_failed")
   assert.match(result.stderr, /\[desk-mcp\] launcher: /u)
@@ -1137,7 +1142,7 @@ test("the Claude inline launcher answers the handshake when bootstrap.cjs run() 
   assert.equal(result.status, 0, result.stderr)
   const [init, list, status, gated] = result.stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line))
   assert.equal(init.result.serverInfo.name, "desk-mcp-launcher")
-  assert.deepEqual(list.result.tools.map((tool) => tool.name), TOOL_NAMES)
+  assert.deepEqual(list.result.tools.map((tool) => tool.name), SERVED_NAMES)
   const payload = JSON.parse(status.result.content[0].text)
   assert.equal(payload.state, "degraded:bootstrap_failed")
   assert.match(payload.fix, /run rejected late/u)
