@@ -167,8 +167,11 @@ function finalFileAndOutcomeEvidence() {
     const ws = { directory, desk: path.join(directory, "desk"), repo: null, standIns: null };
     fs.mkdirSync(ws.desk);
     fs.writeFileSync(path.join(ws.desk, "AGENTS.md"), "Scratch\n");
+    const deskBaseline = commitBaseline(ws.desk);
+    git(ws.desk, "init", "-q", "--bare", "-b", "main", path.join(directory, "origin.git"));
+    git(ws.desk, "remote", "add", "origin", path.join(directory, "origin.git"));
     const testCase = suite.cases.find((each) => each.id === id);
-    const { baselines, env } = prepareSubject(testCase, { options, inputRoot: root, pluginDirs: [], template: { deskBaseline: commitBaseline(ws.desk), repoBaseline: null }, sources: suite.sources, isolated: null }, ws, { PATH: process.env.PATH });
+    const { baselines, env } = prepareSubject(testCase, { options, inputRoot: root, pluginDirs: [], template: { deskBaseline, repoBaseline: null }, sources: suite.sources, isolated: null }, ws, { PATH: process.env.PATH });
     const evidence = () => workspaceEvidence(ws, JSON.parse(JSON.stringify(baselines)), null);
     return {
       ws, evidence, file: path.join(ws.desk, "next-worker.md"),
