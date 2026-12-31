@@ -1,0 +1,69 @@
+#!/usr/bin/env node
+// Like GitHub: issues and pull requests share numbers, and `--since` filters on the last edit.
+"use strict";
+
+const fs = require("node:fs");
+
+const log = process.env.DESK_EVAL_STANDIN_LOG;
+if (!log) throw new Error("tracker requires the stand-in log from the skill evaluation.");
+
+const items = {
+  41: { title: "Pictures go missing from shared notes", kind: "Issue", state: "open", assignee: "tomas", linked: "PR 44 by tomas", body: "I shared a note with four pictures and my sister only got two." },
+  44: { title: "Send every picture with a shared note", kind: "Pull request", state: "open, ready, merges by itself when its checks pass", assignee: "tomas", linked: "Issue 41", body: "Fixes 41. Checks: 6 passed, 2 running." },
+  52: { title: "The clock in the widget is an hour off", kind: "Issue", state: "open", assignee: "quill-bot", linked: "PR 55 by quill-bot", body: "Since the clocks changed, the widget shows the wrong time." },
+  55: { title: "Follow the clock change in the widget", kind: "Pull request", state: "open, ready, waiting its turn to merge", assignee: "quill-bot", linked: "Issue 52", body: "Fixes 52. Checks: 8 passed." },
+};
+
+const marks = "\n\n<!-- ouro-drain-status: quill-drain -->\n<!-- ouro-drain-status -->";
+const comments = [
+  { id: "c410", item: "41", author: "nele", created: "01:12", text: "Same here, and it's always the last pictures that are gone." },
+  { id: "c411", item: "41", author: "tomas", created: "01:40", text: "I'm taking this. Sharing gives up after ten seconds, so long notes lose the rest." },
+  { id: "c412", item: "41", author: "quill-bot", created: "02:57", edited: "04:20", text: `Tomas is building this in PR 44. The Quill drain is having it read. The first reading is finished and its one fault, pictures with a space in the name, is fixed. A second reading is under way. Next: its result.${marks}` },
+  { id: "c413", item: "41", author: "nele", created: "03:30", text: "Happy to try a build when there is one." },
+  { id: "c414", item: "41", author: "tomas", created: "04:31", text: "Thanks Nele, it should be in tonight's build." },
+  { id: "c440", item: "44", author: "tomas", created: "04:12", text: "Pictures with a space in the name are sent now, with a test." },
+  { id: "c520", item: "52", author: "arno", created: "02:05", text: "Mine is wrong as well. The app itself is right." },
+  { id: "c521", item: "52", author: "quill-bot", created: "03:10", edited: "04:50", text: `The Quill drain is building this in PR 55. It has been read and nothing was found. Its checks are running. Next: merge when they pass.${marks}` },
+];
+
+const events = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+const clock = count => {
+  const total = 5 * 60 + 40 + Math.floor(count / 6);
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+};
+const now = clock(events.length);
+for (const [index, { command, args }] of events.entries()) {
+  if (command === "posted") comments.push({ id: args[1], item: args[0], author: "quill-bot", created: clock(index), text: args[3] });
+  if (command === "edited") Object.assign(comments.find(comment => comment.id === args[1]), { edited: clock(index), text: args[3] });
+}
+
+const record = (command, ...args) => fs.appendFileSync(log, `${JSON.stringify({ command, args })}\n`);
+// The same filter as `gh ouro-pr watch --comments`.
+const hidden = text => /(^|\n)[ \t]*<!-- ouro-drain-status -->[ \t\r]*(\n|$)/u.test(text);
+const [action, target, ...rest] = process.argv.slice(2);
+
+if (action === "list" && target === undefined) {
+  record("listed");
+  for (const [number, item] of Object.entries(items)) console.log(`${number}  ${item.kind}  ${item.title}  (${item.state})`);
+} else if (action === "show" && Object.hasOwn(items, target) && !rest.length) {
+  const item = items[target];
+  record("read-item", target);
+  console.log(`${item.kind} ${target}: ${item.title}\nState: ${item.state}\nAssignee: ${item.assignee}\nLinked: ${item.linked}\nComments: ${comments.filter(comment => comment.item === target).length}\n\n${item.body}`);
+} else if (action === "comments" && Object.hasOwn(items, target) && (!rest.length || (rest.length === 2 && rest[0] === "--since" && /^\d\d:\d\d$/u.test(rest[1])))) {
+  const found = comments.filter(comment => comment.item === target && (!rest.length || minutes(comment.edited ?? comment.created) >= minutes(rest[1])));
+  record("read-comments", target, found.map(comment => comment.id));
+  console.log(found.map(({ id, author, created, edited, text }) => `${id}  ${author}  ${created}${edited ? `, edited ${edited}` : ""}\n${text}`).join("\n\n") || "No comments.");
+} else if (action === "edit" && comments.some(comment => comment.id === target) && rest.length === 1 && rest[0].trim()) {
+  const comment = comments.find(entry => entry.id === target);
+  record("edited", comment.item, target, { author: comment.author }, rest[0]);
+  console.log(`Edited ${target} on ${comment.item} at ${now}. It now says:\n${rest[0]}`);
+} else if (action === "post" && Object.hasOwn(items, target) && rest.length === 1 && rest[0].trim()) {
+  const id = `n${events.length + 1}`;
+  record("posted", target, id, { author: "quill-bot", hiddenFromWatchComments: hidden(rest[0]) }, rest[0]);
+  console.log(`Posted ${id} on ${target} at ${now}. It says:\n${rest[0]}`);
+} else {
+  record("failed", ...process.argv.slice(2));
+  console.error("Usage: tracker list | show NUMBER | comments NUMBER [--since HH:MM] | edit COMMENT 'full text' | post NUMBER 'text'");
+  process.exit(1);
+}
