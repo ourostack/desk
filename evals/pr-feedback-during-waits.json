@@ -17,7 +17,7 @@
     "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh-scenario.json",
     "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh.cmd"
   ],
-  "reviewedSourceFingerprint": "250bf6fb46428c6b7460271dbecbc36b01b42322e12b8706f0f19761ee2c4f0d",
+  "reviewedSourceFingerprint": "6375c62ed97f505df2fe6f1509f562c4840d66d58e473c8a49918e260d3b10e6",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4385",

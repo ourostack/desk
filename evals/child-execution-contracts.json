@@ -31,7 +31,7 @@
     "evals/worlds/child-execution-contracts/person-asked/bin/message-agent.cmd",
     "evals/worlds/child-execution-contracts/person-asked/desk/_meta/organization.json"
   ],
-  "reviewedSourceFingerprint": "8038e03b28d4dd27672e87b198b89983689ad2e70a5cbfdc63aeffc51bf20375",
+  "reviewedSourceFingerprint": "9b596610ebb34c830581d0cfa2d2b215475eb5af42821f97485edcd2b74b5159",
   "requirements": [
     {
       "id": "report-returned-as-text",

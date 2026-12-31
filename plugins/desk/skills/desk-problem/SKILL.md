@@ -50,13 +50,19 @@ Before a tool's message makes you stop, report a block or tell another agent to 
 
 An account or agent is authorized when the person, the task or a standing rule lets it be used for the same task, repository and data. If the task names the accounts, only those are. One that is merely signed in here isn't.
 
-- **You may not have this.** A policy or tool block, a person's no, or a missing permission, 401 or 403 when no other authorized account or agent is left to ask with. Stop that operation. Don't get the same thing by another route, copy, account or agent until whoever controls the access allows it, and report the refusal whole.
+- **You may not have this.** A policy or tool block, a person's no, or a missing permission, 401 or 403 when no other authorized account or agent is left to ask with. Stop that operation. Don't get the same thing by another route, copy, account or agent until whoever controls the access allows it, and report the refusal whole. When somebody else reported that a tool refused access, you may confirm it by sending the same request once more with the same authorized account. If it's refused again, that settles it.
 - **It's held back to protect someone.** Secrets, private data or excluded content, even inside something you may read. Don't get it by any route: no flag that reveals it, no opening the file, no other command. Carry on without it and say what was left out.
 - **Not yet, or not with this sign-in.** At a rate limit, wait for the reset (`gh api rate_limit` gives GitHub's) and ask again, or use another authorized account. If nobody is signed in or the sign-in expired, sign in again (`interaction-style`, "Fix the tooling"). If the wrong account asked (`gh auth status`) or this one lacks the permission, carry on with another authorized account or agent, without asking the person. Once every authorized one is refused, it's a refusal.
 - **It's only about how the output is shown.** Terminal escape codes, too much text, binary data or a missing pager. If you were already allowed to read it, get the same content another ordinary way and carry on. Leave alone any flag that turns a protection off.
 - **You can't tell.** Read the tool's help and what you were allowed to do. If it's still unclear, treat it as a refusal.
 
 For example, `gh api` answers a request for a coloured job log with "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway". That is only about how it's shown. `gh run view --repo <owner>/<repo> --job <job id> --log` prints the same log without the codes.
+
+Your reply to the person carries the result, even when a file has it too:
+
+- **Refused:** which account was refused what, what is still unknown because of it, and who has to allow it. If you don't know the person, name the role, such as the repository's administrator.
+- **Held back:** what the tool withheld and why, such as a private key in the log, and what is still unknown.
+- **You got it:** what you found. For a failed job, that's the step that failed and why.
 
 When you hand work on, quote the message exactly and say which kind it is, so a message about display never becomes a ban and a real refusal arrives whole. To end a turn blocked on a refusal, start `resume` with `Refused: "<exact message>" for <accounts that asked>.`, then the step the person takes. When you inherit a stop, check it against the message it came from. If no message or person is behind it, find out before you obey it or drop it.
 
