@@ -38,6 +38,8 @@ const pullsNamed = (repo, ...texts) => [...new Set(texts.flatMap(text => [...tex
 const accepted = /^review accepted\b/imu
 const claimed = /^\s*<!-- ouro-claim: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 export const DRAIN_STATUS_MARKER = "<!-- ouro-drain-status -->"
+/** The names a drain signs its status or request comments with, on lines of their own. */
+export const signedNames = body => [...withoutFences(body).matchAll(/^[ \t]*<!-- ouro-drain-status: ([\w.-]+) -->[ \t]*\r?$/gmu)].map(match => match[1])
 export const statusNames = body => [...withoutFences(body).matchAll(/^[ \t]*<!-- ouro-(?:drain-status|claim): ([\w.-]+) -->[ \t]*\r?$/gmu)].map(match => match[1])
 
 const release = /^\s*<!-- ouro-claim-release: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
