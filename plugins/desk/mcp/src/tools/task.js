@@ -1508,7 +1508,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
     if (pending().length > 0) {
       await finishWaitingSaves({ root: deskRoot, env, spawnGit, only: { root: dir, paths: [path.basename(filePath)] } })
       if (pending().length > 0) {
-        throw Object.assign(new Error("task_update: Desk could not prove the earlier card save safe to finish. The card and index are left as they are. Read the card and Git status, preserve any other edits, and resolve the pending save before calling task_update again."), { code: "task_update_interrupted_save_unresolved" })
+        throw Object.assign(new Error("task_update: Run `desk_status` to find this card's waiting save, then inspect the card and Git status while preserving unrelated edits. If you cannot establish which edits belong to that save, preserve the card and index and ask a person to inspect before retrying `task_update`. Desk could not prove it safe to finish, so this update was not applied; the earlier save may already have been committed."), { code: "task_update_interrupted_save_unresolved" })
       }
     }
   }
