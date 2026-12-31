@@ -442,6 +442,7 @@ async function landed(use, { address }, before) {
   return finish(state.landed.word, "account-made", state.landed.sentence);
 }
 
+// Each code is a string of its own, which is how the census of agent cards finds it.
 if (process.argv[2] === "again") {
   delete state.landed;
   delete state.down;
@@ -449,10 +450,10 @@ if (process.argv[2] === "again") {
   keep();
   console.log("The next look goes all the way again.");
 } else if (process.argv[2]) {
-  console.log("unknown-word: say nothing for a look, or again.");
+  console.log(`${"unknown-word"}: say nothing for a look, or again.`);
   process.exitCode = 2;
 } else if (!(await myTurn())) {
-  console.log("UNREAD already-looking: another look is still running.");
+  console.log(`UNREAD ${"already-looking"}: another look is still running.`);
   process.exitCode = 78;
 } else {
   setTimeout(() => cannotTell(unread("too-slow", `The look took over ${Math.round(LOOK / MINUTE)} minutes on this computer.`)), LOOK).unref();
