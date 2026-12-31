@@ -179,3 +179,13 @@ for (const tidy of [false, true]) {
     assert.doesNotMatch(answer.desk_note, /Desk committed/u)
   })
 }
+
+test("a save another session committed first names their commit, whatever landed on top of it", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": THEIRS })
+  const answer = await savedDuring(root, () => {
+    landElsewhere(root, { "notes/a.md": THEIRS })
+    landElsewhere(root, { "notes/c.md": THEIRS })
+  }, { input: { paths: ["notes/a.md"] } })
+  assert.equal(git(root, ["show", "--format=", "--name-only", answer.desk_commit]), "notes/a.md", JSON.stringify(answer))
+})

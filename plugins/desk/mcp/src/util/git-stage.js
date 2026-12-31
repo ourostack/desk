@@ -470,7 +470,7 @@ export function standingSince(root, listing, base, now, spawnGit) {
   const plain = new Set(nulList(untracked))
   const flags = unwatched(root, files, specs, spawnGit)
   if (flags === null) return null
-  const mode = (file) => flags.has(file) ? index.get(file)?.split(" ")[0] : changed.has(file) ? (changed.get(file).entry === "" ? "" : changed.get(file).mode) : !index.has(file) && loose.has(file) ? "100644" : undefined
+  const mode = (file) => flags.has(file) ? (onDisk(root, file) ? index.get(file)?.split(" ")[0] : "") : changed.has(file) ? (changed.get(file).entry === "" ? "" : changed.get(file).mode) : !index.has(file) && loose.has(file) ? "100644" : undefined
   const hashes = diskHashes(root, files.filter((file) => mode(file)?.startsWith("100")), spawnGit)
   if (hashes === null) return null
   const kept = [...loose].filter((file) => !plain.has(file))
@@ -500,13 +500,15 @@ export function entryOnDisk(absolute) {
   }
 }
 
-/** The files of `files` on disk that Git was told not to look at, so it lists no change to them, each with the options of `git update-index` that end it. Null when Git fails. */
+const onDisk = (root, file) => entryOnDisk(path.join(root, file)) !== undefined
+
+/** The files of `files` that Git was told not to look at, so it lists no change to them, each with the options of `git update-index` that end it. One a sparse checkout leaves off the disk is left out. Null when Git fails. */
 function unwatched(root, files, specs, spawnGit) {
   const listed = run(spawnGit, root, ["ls-files", "-v", "-z", "--", ...specs])
   if (listed.error || listed.status !== 0) return null
   const wanted = new Set(files)
   return new Map(nulList(listed).map((line) => [line.slice(2), line[0]])
-    .filter(([file, tag]) => wanted.has(file) && /[a-zS]/u.test(tag) && entryOnDisk(path.join(root, file)) !== undefined)
+    .filter(([file, tag]) => wanted.has(file) && /[a-zS]/u.test(tag) && (!/s/iu.test(tag) || onDisk(root, file)))
     .map(([file, tag]) => [file, [...(tag === "S" || tag === "s" ? ["--no-skip-worktree"] : []), ...(tag === "S" ? [] : ["--no-assume-unchanged"])]]))
 }
 

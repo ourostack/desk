@@ -482,6 +482,13 @@ function clashes({ git, theirs, base, ours }) {
 
 const listOf = (files) => `${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`
 
+// The commit that last changed any of `files`, or undefined when Git can't say or there are too many to name.
+function lastToChange(root, files, spawnGit) {
+  const names = files.map(literalPath)
+  if (!fitsCommandLine(names)) return undefined
+  return String(spawnGit("git", ["-C", root, "rev-list", "-1", "HEAD", "--", ...names], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS }).stdout ?? "").trim() || undefined
+}
+
 // What another commit in this same checkout did to files this save meant to commit, or an empty string for none. `since` is `othersInListing`'s answer, if there is one.
 function replacedNote(files, { removing, untracking }, gone, since) {
   const kinds = { back: [], tracked: [], untracked: [], withdrawn: [], undeleted: [], deleted: [], replaced: [] }
@@ -797,7 +804,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   }
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   const published = committed.published === true
-  const deskCommit = headSha(deskRoot, spawnGit, committed.commit ?? "HEAD")
+  const deskCommit = headSha(deskRoot, spawnGit, committed.commit ?? (committed.inHead ? lastToChange(deskRoot, savedFiles, spawnGit) : undefined) ?? "HEAD")
   // A published save leaves this checkout's HEAD where it was.
   const stale = published ? null : outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: committed.inHead === true, own: committed.commit })
   const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, ...commitWords(committed.inHead), published,
