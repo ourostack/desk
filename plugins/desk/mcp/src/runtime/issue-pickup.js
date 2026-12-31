@@ -5,9 +5,10 @@ import { foldPath } from "./native-path.js"
 import { readStates, savePolled, updateStates } from "./poll-state.js"
 import { journalGitFailure, openPinnedJournal, validateJournalBinding } from "./relay-journal.js"
 import { validSnapshot } from "./issue-snapshot.js"
-import { HOLD_ACTION, holdText, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewReason, validHoldKey, validTimes, validWaits } from "./issue-waits.js"
+import { HOLD_ACTION, holdText, liveReviews, REVIEW, REVIEW_ACTION, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, validTimes, validWaits } from "./issue-waits.js"
 
 const SCHEMA = "desk.issue-pickup/1"
+const FENCED_SCHEMA = "desk.issue-pickup/2"
 const cardOf = repo => `issue-pickup:github.com/${repo.toLowerCase()}`
 const hash = value => createHash("sha256").update(value).digest("hex")
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
@@ -17,6 +18,21 @@ const isMap = value => value && typeof value === "object" && !Array.isArray(valu
 const timestamp = at => typeof at === "string" && Number.isFinite(Date.parse(at))
 const commentId = id => Number.isSafeInteger(id) && id > 0
 const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value)
+const pickupKey = value => typeof value === "string" && /^pickup-[a-f0-9]{64}$/u.test(value)
+const moment = value => Number.isSafeInteger(value) && value > 0 && value <= 8.64e15
+const terminal = new Set(["ended-after-delivery", "closed-before-delivery"])
+
+export function validPickupOperation(value) {
+  if (!isMap(value) || !pickupKey(value.pickupId) || typeof value.worker !== "string" || !/^[\w.:-]{1,256}$/u.test(value.worker)) return false
+  const common = ["action", "pickupId", "worker"]
+  switch (value.action) {
+    case "bind": return Object.keys(value).every(key => common.includes(key))
+    case "successor": return terminal.has(value.outcome) && Object.keys(value).every(key => [...common, "outcome"].includes(key))
+    case "posting-refused": return moment(value.refusedAt) && (value.retryAt === undefined || (moment(value.retryAt) && value.retryAt > value.refusedAt)) &&
+      Object.keys(value).every(key => [...common, "refusedAt", "retryAt"].includes(key))
+    default: return false
+  }
+}
 // Carry the job across observers without putting logins, label text or referenced repositories in Git.
 const newsKind = why => /^(?:new issue|title or body edited|changed during initial inventory|reopened|comment \d+|assigned|unassigned|labeled|unlabeled|cross-reference)(?= |$)/u.exec(why)?.[0] ?? "issue changed"
 
@@ -52,8 +68,9 @@ const validSeedRevision = value => Number.isSafeInteger(value?.id) && value.id >
 export const validSeedWindow = window => timestamp(window?.from) && timestamp(window.through) && Date.parse(window.from) <= Date.parse(window.through)
 
 function validRecord(record, card, policy) {
-  if (record?.schema !== SCHEMA || record.card !== card || !isMap(record.seen) || !isMap(record.issues)) return false
-  if (record.seeded === false && record.seedRemaining === undefined) return Object.keys(record).length === 5 && !Object.keys(record.seen).length && !Object.keys(record.issues).length
+  if (![SCHEMA, FENCED_SCHEMA].includes(record?.schema) || record.card !== card || !isMap(record.seen) || !isMap(record.issues)) return false
+  if (record.seeded === false && record.seedRemaining === undefined) return record.schema === SCHEMA && Object.keys(record).length === 5 && !Object.keys(record.seen).length && !Object.keys(record.issues).length
+  if (record.postingRetryAt !== undefined && (record.schema !== FENCED_SCHEMA || !moment(record.postingRetryAt))) return false
   if (record.policy !== policy || !validSeedWindow(record.seedWindow)) return false
   if (record.reviewed !== undefined && (!isMap(record.reviewed) ||
     !Object.entries(record.reviewed).every(([key, times]) => /^[1-9]\d*$/u.test(key) && validTimes(times)))) return false
@@ -65,12 +82,19 @@ function validRecord(record, card, policy) {
         !Object.entries(record.seedRemaining).every(([key, entry]) => /^[1-9]\d*$/u.test(key) && !record.seen[key] && validSeedRevision(entry))) return false
   } else if (record.seeded !== true || record.seedRemaining !== undefined) return false
   return Object.entries(record.seen).every(([number, value]) => /^[1-9]\d*$/u.test(number) && validContent(value) &&
+    (value.pickupWorkers === undefined || (record.schema === FENCED_SCHEMA && Array.isArray(value.pickupWorkers) &&
+      value.pickupWorkers.every(digest))) &&
+    (value.pickupNews === undefined || (record.schema === FENCED_SCHEMA && digest(value.pickupNews?.change) &&
+      typeof value.pickupNews.why === "string" && value.pickupNews.why === newsKind(value.pickupNews.why))) &&
     (value.lookAgain === undefined || validWaits(value.lookAgain)) &&
     (value.priorClaim === undefined || (!record.issues[number] && commentId(value.priorClaim))) &&
     (value.goneAt === undefined || Number.isFinite(value.goneAt)) &&
     (value.change === undefined || digest(value.change)) && validSnapshot(value.snapshot) &&
     (value.seedPending === undefined || (value.seedPending === true && digest(value.change) && !record.issues[number]))) &&
     Object.entries(record.issues).every(([number, value]) => timestamp(value?.updatedAt) && timestamp(value.offeredAt) && digest(value.owner) &&
+      (value.worker === undefined || (record.schema === FENCED_SCHEMA && digest(value.worker))) &&
+      (value.previousOwners === undefined || (record.schema === FENCED_SCHEMA && Array.isArray(value.previousOwners) &&
+        value.previousOwners.every(item => digest(item?.owner) && timestamp(item.offeredAt)))) &&
       (value.news === undefined || value.news === newsKind(value.news)) &&
       (value.priorClaim === undefined || (value.status === "unconfirmed" && commentId(value.priorClaim))) &&
       (value.lookAgain === undefined || (validTimes(value.lookAgain) && value.lookAgain.every(time => record.reviewed?.[number]?.includes(time)))) &&
@@ -121,10 +145,13 @@ export function readPickupReceipt(entry, comments, account, recoverThrough) {
   for (const comment of comments) {
     if (confirmed && (comment.id !== entry.commentId || Date.parse(comment.updated_at) > recoverThrough)) continue
     if (comment.user?.login?.toLowerCase() !== account.toLowerCase() || !Number.isSafeInteger(comment.id) || comment.id <= 0 ||
-        !timestamp(comment.updated_at) || Date.parse(comment.updated_at) < Math.max(Date.parse(entry.updatedAt), Math.floor(Date.parse(entry.offeredAt) / 1000) * 1000)) continue
+        !timestamp(comment.updated_at) || Date.parse(comment.updated_at) < Date.parse(entry.updatedAt)) continue
     const body = comment.body?.replace(/\r\n/gu, "\n").trim()
     const match = body?.match(/\n<!-- ouro-drain-status -->\n<!-- ouro-pickup ([0-9a-f-]{36}) (claim|answer) -->$/u)
-    if (match && hash(match[1]) === entry.owner && body.slice(0, match.index).replace(/<!--[\s\S]*?-->/gu, "").trim()) {
+    const markedOwner = match && hash(match[1])
+    if (markedOwner && [entry, ...(entry.previousOwners ?? [])].some(({ owner, offeredAt }) =>
+      markedOwner === owner && Date.parse(comment.updated_at) >= Math.floor(Date.parse(offeredAt) / 1000) * 1000) &&
+      body.slice(0, match.index).replace(/<!--[\s\S]*?-->/gu, "").trim()) {
       const status = match[2] === "claim" ? "claimed" : "answered"
       if (confirmed) return status === entry.status ? Date.parse(comment.updated_at) : undefined
       entry.status = status
@@ -136,12 +163,14 @@ export function readPickupReceipt(entry, comments, account, recoverThrough) {
 }
 
 export const sameIssueTitle = (before, title) => before.titleHash === hash(title)
+export const isFencedPickup = entry => entry?.status === "unconfirmed" && Boolean(entry.worker || entry.previousOwners)
+export const pickupNews = (change, why) => ({ change, why: newsKind(why) })
 const sharedMarker = ({ title, ...seen }) => ({ ...seen, titleHash: title === undefined ? seen.titleHash : hash(title) })
 const noOffer = state => ({ state, observation: { cycle: "failed" } })
 const observerPaths = paths => ["--config", path.resolve(paths.config), "--state", path.resolve(paths.state)]
 const receiptResume = ({ drain, paths }, number) => ["poll", "--pickup-receipts", "--resume", `${drain.repo}#${number}`, ...observerPaths(paths)]
 const publicState = ({ issues, seen }, attempts, context) => Object.entries(issues).map(([number, issue]) => {
-  const { owner, news, ...entry } = issue
+  const { owner, news, worker, previousOwners, ...entry } = issue
   const attempt = attempts[number]
   if (attempt?.receipt && owns(attempt, issue)) {
     entry.runnerSave = pending(attempt) ? "pending" : "saved"
@@ -228,16 +257,33 @@ const obsolete = reason => heldBack("drains_pickup_obsolete", reason)
 const otherSettings = () => heldBack("drains_pickup_changed", "The drain settings are missing or differ from the ones it was saved under. Restore the original config, state path, account, filters and pickupJournal before any other poll, then check it again.")
 const RECEIPT_POLL = "Run an ordinary poll --pickup-receipts and dispatch only what it offers."
 
+function postingPaused(current, now) {
+  if (current.postingRetryAt > now) {
+    const retryAt = new Date(current.postingRetryAt).toISOString()
+    throw Object.assign(heldBack("drains_pickup_posting_paused", `Wait until ${retryAt}, then run the same pickup check. GitHub refused issue posts.`), { retryAt })
+  }
+}
+
+function checkReviews(attempt, seen) {
+  const reviews = reviewKeys(attempt.event)
+  if (attempt.successorOf && liveReviews(reviews, seen.lookAgain).length !== reviews.length) {
+    throw obsolete("A review part was withdrawn after this successor was authorized. Do not send the saved pickup.")
+  }
+}
+
 /**
  * Check only the named issue. Do not run a regular poll: even a discarded result can consume another admission.
  * Every poll writes the shared journal or local state, so afterwards compare only what decides this pickup.
  */
-export async function checkPickup({ drain, key, state, paths, command, env, configured, openPickup, checkIssue, signal }) {
+export async function checkPickup({ drain, key, state, paths, command, env, configured, openPickup, checkIssue, signal, now }) {
   // An ordinary poll drops the saved pickups of a drain missing from the config, so never suggest one here.
   if (!drain?.pickupJournal) throw otherSettings()
   const attempt = state?.pickupAttempts?.[key]
   if (!attempt?.receipt) {
     throw heldBack("drains_pickup_not_saved", `This observer has no saved pickup for it. A newer change or a claim may have replaced it. ${RECEIPT_POLL}`)
+  }
+  if (attempt.successorOf && pending(attempt)) {
+    throw heldBack("drains_pickup_not_saved", "Retry the same successor operation to recover the offer, then save and acknowledge it before rechecking.")
   }
   const context = { drain, paths, command }
   if (state.pickupPin !== pickupPin(drain) || attempt.receipt.id !== pickupId(context, attempt, attempt.receipt.body)) {
@@ -245,35 +291,167 @@ export async function checkPickup({ drain, key, state, paths, command, env, conf
   }
   const read = async () => {
     signal.throwIfAborted()
-    return (await openPickup(drain, env, true, paths.state, signal)).current
+    return openPickup(drain, env, true, paths.state, signal)
   }
-  const current = await read()
+  const { current } = await read()
+  postingPaused(current, now)
   signal.throwIfAborted()
   const seen = current.seen[key]
   if (!owns(attempt, current.issues[key])) throw obsolete(`A newer change or a claim replaced this pickup. ${RECEIPT_POLL}`)
   if (seen.goneAt !== undefined) throw obsolete("The issue is closed or gone, so there is nothing to dispatch. If it reopens, an ordinary poll offers it as a new pickup.")
   if (seen.change !== attempt.change) throw obsolete(`The issue changed after this pickup was offered. ${RECEIPT_POLL}`)
+  checkReviews(attempt, seen)
   // A poll that lost this pickup to another observer leaves local state that no longer matches it, so read the journal first.
   const offer = localOffer(context, state, key)
-  await checkIssue(seen)
-  const shared = ({ issues, seen }) => [issues[key]?.owner, issues[key]?.status, issues[key]?.updatedAt, seen[key]?.change, seen[key]?.goneAt, seen[key]?.snapshot.proof]
+  const checkComments = async (latest = current, journal) => {
+    const observed = await checkIssue(seen)
+    const settled = structuredClone(latest.issues[key])
+    if (readPickupReceipt(settled, observed.comments, drain.account) !== undefined) {
+      signal.throwIfAborted()
+      if (journal && same(drain, configured())) {
+        await journal.swap(latest, { ...latest, issues: { ...latest.issues, [key]: settled } })
+      }
+      throw obsolete(`A marked claim or answer arrived. ${RECEIPT_POLL}`)
+    }
+    if (observed.snapshot.proof !== seen.snapshot.proof) throw heldBack("drains_pickup_unverified", "Run the next ordinary pickup poll to verify the changed issue before dispatch.")
+  }
+  if (!isFencedPickup(current.issues[key])) await checkComments()
+  const shared = ({ issues, seen, postingRetryAt }) => [issues[key], seen[key]?.change, seen[key]?.goneAt, seen[key]?.snapshot.proof, postingRetryAt]
   const local = entry => {
     const listed = entry?.pickupState?.find(item => item.number === attempt.event.number)
     const known = entry?.seen?.[key]
     return [entry?.pickupPin, entry?.pickupAttempts?.[key], known?.change, known?.goneAt, listed?.status, listed?.updatedAt, listed?.runnerSave]
   }
-  if (!same(shared(current), shared(await read())) || !same(drain, configured()) || !same(local(state), local(readStates(paths.state)[drain.repo]))) {
+  const { current: latest, journal } = await read()
+  let moved = !same(shared(current), shared(latest))
+  // Bracket the issue read with journal reads so a peer's newly recorded pause also fences dispatch.
+  if (!moved && isFencedPickup(current.issues[key])) {
+    await checkComments(latest, journal)
+    const { current: final } = await read()
+    postingPaused(final, now)
+    moved = !same(shared(latest), shared(final))
+  }
+  if (moved || !same(drain, configured()) || !same(local(state), local(readStates(paths.state)[drain.repo]))) {
     throw heldBack("drains_pickup_moved", "This pickup or the drain settings changed during the check. Check it again.")
   }
   return offer
 }
 
-function releaseOffers(context, state, issues, seen, verified, resume) {
+/** Only a trusted runner reports the state of the exact worker it durably bound. Issue text never supplies that evidence. */
+export async function operatePickup({ drain, key, states, paths, command, env, configured, openPickup, checkIssue, signal, now, operation }) {
+  if (!drain?.pickupJournal) throw otherSettings()
+  const { repo } = drain
+  const state = states[repo]
+  const pin = pickupPin(drain)
+  if (state?.pickupPin !== undefined && state.pickupPin !== pin) throw otherSettings()
+  const context = { drain, paths, command, pickupReceipts: true, now }
+  const { current, journal, policy } = await openPickup(drain, env, Boolean(state?.pickupPin), paths.state, signal)
+  const entry = current.issues[key]
+  const seen = current.seen[key]
+  const { action, pickupId, worker } = operation
+  const binding = hash(JSON.stringify([pickupId, worker]))
+  const attempt = state?.pickupAttempts?.[key]
+  const draft = attempt?.replacement ?? attempt
+  const recovering = action === "successor" && draft?.successorOf === binding && owns(draft, entry)
+  const retry = heldBack("drains_pickup_moved", "The journal or observer state changed. Keep the saved operation and run the same pickup check again.")
+  const exact = heldBack("drains_pickup_wrong_worker", "This pickup is not bound to that worker or has already moved. Check pickup status; do not start a worker.")
+  const guard = () => {
+    signal.throwIfAborted()
+    if (!same(drain, configured())) throw otherSettings()
+  }
+  const swap = async (issues, fields = {}) => {
+    guard()
+    const next = { ...current, schema: FENCED_SCHEMA, issues, ...fields }
+    if (!validRecord(next, current.card, policy) || Buffer.byteLength(JSON.stringify(next)) + 1 > 1024 * 1024) throw invalid()
+    if (!await journal.swap(current, next)) throw retry
+    guard()
+    return next
+  }
+  if (action === "posting-refused") {
+    if (!seen?.pickupWorkers?.includes(binding) || operation.refusedAt > now) throw exact
+    const retryAt = Math.max(current.postingRetryAt ?? 0, operation.refusedAt + 15 * 60_000, operation.retryAt ?? 0)
+    if (retryAt !== current.postingRetryAt) await swap(current.issues, { postingRetryAt: retryAt })
+    return { status: "posting-paused", retryAt: new Date(retryAt).toISOString() }
+  }
+  if (entry?.status !== "unconfirmed") throw exact
+  if (action === "bind") {
+    if (!attempt?.receipt?.saved || attempt.receipt.id !== pickupId || !owns(attempt, entry) || (entry.worker && entry.worker !== binding)) throw exact
+    localOffer(context, state, key)
+    checkReviews(attempt, seen)
+  } else if (!recovering && entry.worker !== binding) throw exact
+  if (seen.goneAt !== undefined) throw obsolete("The issue is closed or gone. Do not start a worker.")
+  const observed = await checkIssue(seen)
+  const settled = structuredClone(entry)
+  if (readPickupReceipt(settled, observed.comments, drain.account) !== undefined) {
+    await swap({ ...current.issues, [key]: settled })
+    return { status: settled.status, commentId: settled.commentId }
+  }
+  if (seen.snapshot.proof !== observed.snapshot.proof || observed.issue.state !== "open") {
+    throw heldBack("drains_pickup_unverified", "The issue changed. Run an ordinary pickup poll to verify it, then recheck the saved operation.")
+  }
+  postingPaused(current, now)
+  guard()
+  if (action === "bind") {
+    if (!entry.worker) await swap({ ...current.issues, [key]: { ...entry, worker: binding } },
+      { seen: { ...current.seen, [key]: { ...seen, pickupWorkers: [...(seen.pickupWorkers ?? []), binding] } } })
+    else if (!same(await journal.read(), current)) throw retry
+    guard()
+    return { status: "worker-bound" }
+  }
+  if (recovering && draft.offered) {
+    if (!same(await journal.read(), current)) throw retry
+    guard()
+    if (!same(readStates(paths.state)[repo]?.pickupAttempts?.[key], draft)) throw retry
+    return pending(draft) ? { status: "successor-authorized", offer: localOffer(context, state, key), next: receiptResume(context, key) }
+      : { status: "successor-already-offered", next: receiptResume(context, key) }
+  }
+
+  const save = (before, after) => {
+    if (savePolled(paths.state, before, { [repo]: after }, undefined, { partial: true }).moved.has(repo)) throw retry
+    return { ...before, [repo]: after }
+  }
+  let candidate = (recovering || (draft?.successorOf === binding && draft.predecessor === entry.owner && draft.proof === seen.snapshot.proof)) ? draft : null
+  let local = states
+  if (!candidate) {
+    const event = { number: Number(key), title: observed.issue.title, updatedAt: entry.updatedAt, seenAt: new Date(now).toISOString(),
+      why: seen.pickupNews?.why ?? entry.news ?? (entry.lookAgain || entry.endedHolds ? REVIEW : "issue changed"),
+      ...(entry.priorClaim && { priorClaim: entry.priorClaim }) }
+    const reviews = liveReviews(reviewKeys(entry), seen.lookAgain)
+    if (reviewReason(event.why) && !reviews.length) {
+      const { [key]: removed, ...issues } = current.issues
+      await swap(issues, entry.priorClaim ? { seen: { ...current.seen, [key]: { ...seen, priorClaim: entry.priorClaim } } } : {})
+      return { status: "no-work-remains" }
+    }
+    setReviews(event, reviews)
+    candidate = { event, token: randomUUID(), change: seen.change, predecessor: entry.owner, successorOf: binding, proof: seen.snapshot.proof }
+    const prepared = attempt && owns(attempt, entry) ? { ...attempt, replacement: candidate } : candidate
+    local = save(local, { ...state, pickupPin: pin, pickupAttempts: { ...state?.pickupAttempts, [key]: prepared } })
+  }
+  let admitted = current
+  if (!recovering) {
+    const { worker: previousWorker, news, lookAgain, endedHolds, ...previous } = entry
+    const { event } = candidate
+    const successor = { ...previous, owner: hash(candidate.token), offeredAt: event.seenAt,
+      ...(!reviewReason(event.why) && { news: event.why }), ...(event.lookAgain && { lookAgain: event.lookAgain }), ...(event.endedHolds && { endedHolds: event.endedHolds }),
+      previousOwners: [...(entry.previousOwners ?? []), { owner: entry.owner, offeredAt: entry.offeredAt }] }
+    const { pickupNews: consumed, ...admittedSeen } = seen
+    admitted = await swap({ ...current.issues, [key]: successor }, { seen: { ...current.seen, [key]: admittedSeen } })
+  } else if (!same(await journal.read(), current)) throw retry
+  guard()
+  const attempts = { ...local[repo].pickupAttempts, [key]: candidate }
+  const after = { ...local[repo], seen: admitted.seen, pickupAttempts: attempts, pickupState: publicState(admitted, attempts, context) }
+  const { offers: [offer] } = releaseOffers(context, after, admitted.issues, admitted.seen, new Set([Number(key)]), undefined, key)
+  save(local, after)
+  return { status: "successor-authorized", offer, next: receiptResume(context, key) }
+}
+
+function releaseOffers(context, state, issues, seen, verified, resume, only) {
   const { drain: { repo }, pickupReceipts } = context
   const attempts = state.pickupAttempts
   const offers = []
   let resumed
   for (const [key, attempt] of Object.entries(attempts)) {
+    if (only !== undefined && only !== key) continue
     const { event, token, offered } = attempt
     const entry = issues[key]
     // A timed-out push may still land. Seeing only its parent cannot retire its token.
@@ -283,6 +461,8 @@ function releaseOffers(context, state, issues, seen, verified, resume) {
       continue
     }
     if (seen[key].goneAt !== undefined) continue
+    // Older runners use ordinary receipt polls too. Only the exact successor operation returns this offer.
+    if (attempt.successorOf && only === undefined) continue
     if (!verified.has(event.number) && !offered) continue
     const issue = `${repo}#${key}`
     const status = state.pickupState.find(item => item.number === event.number)
@@ -329,7 +509,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
   const pin = pickupPin(drain)
   const previous = stored[repo]
   const context = { drain, paths, command, pickupReceipts, now }
-  const eligible = attempt => !attempt.offered || (pickupReceipts && pending(attempt))
+  const eligible = attempt => !attempt.successorOf && (!attempt.offered || (pickupReceipts && pending(attempt)))
   const failed = (lastError, lastErrorCode) => noOffer({
     ...(stored[repo] ?? { seeded: false, seen: {}, pending: [] }), lastError, lastErrorCode,
     lastPollAt: new Date(now).toISOString(), calls: state.calls, quota: state.quota, graphqlQuota: state.graphqlQuota,
@@ -350,6 +530,10 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     if (previous?.seeded && !current.seeded) throw invalid()
     const issues = structuredClone(current.issues)
     Object.assign(state, { pickupPin: pin, seen: current.seen, seeded: current.seeded, seedWindow: current.seedWindow, pending: [] })
+    if (Object.entries(current.seen).some(([key, seen]) => seen.pickupNews && !isFencedPickup(issues[key]))) {
+      delete state.etag
+      delete state.syncedAt
+    }
     state.reviewed = current.reviewed && { ...current.reviewed }
     state.reviewOffers = structuredClone(current.reviewOffers)
     if (current.seedRemaining) state.seedRemaining = { ...current.seedRemaining }
@@ -453,7 +637,8 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     state.pending = []
     state.pickupState = publicState(next, attempts, context)
     if (!state.seeded) return { state, observation }
-    const releasing = Object.entries(attempts).some(([key, attempt]) =>
+    const paused = next.postingRetryAt > now
+    const releasing = !paused && Object.entries(attempts).some(([key, attempt]) =>
       (eligible(attempt) || `${repo}#${key}` === resume) && issues[key]?.owner === hash(attempt.token) && issues[key].status === "unconfirmed")
     const verify = async checkSignal => {
       if (!same(drain, configured())) throw invalid()
@@ -462,6 +647,7 @@ async function pollPickupStep({ drain, state, stored, paths, now, env, openPicku
     }
     const release = () => {
       if (!same(drain, configured())) throw invalid()
+      if (paused) return { offers: [] }
       return releaseOffers(context, state, issues, seen, verified, resume)
     }
     return { state, observation, verify: releasing ? verify : undefined, release }

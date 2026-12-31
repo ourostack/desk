@@ -24,6 +24,7 @@ import { ackHooks, createHook, deleteHook, ghToken, hookPaths, hookStatus, listH
 import { ackSchedule, confirmSchedule, pollSchedules, readScheduleConfig, readScheduleStates, retireSchedule, scheduleStatusLines, schedulePaths } from "./schedules.js"
 import { signedInAccounts } from "../factory/flush.js"
 import { validHoldName, waitsForHold } from "./issue-waits.js"
+import { validPickupOperation } from "./issue-pickup.js"
 import { ackWake, connectGithub, ghCliEnv, recoverDrainTarget, drainPaths, drainsHome, deskInUse, drainReport, installLauncher, pollDrains, readDrainConfig, readDrainStates, shepherdCommand, whyOf } from "./drains.js"
 
 /** The Desk a poll ran from, for the history: its version, and the release commit when the launcher's own copy ran. */
@@ -220,13 +221,23 @@ function drainsCli({ argv, script, env, now, connect, listProcesses, signedIn, f
         config: CONFIG, state: STATE,
         "pickup-receipts": { type: "boolean", description: "Repeat unsaved pickups. Save each pickup and its operation before running its ack. With --resume, check only that pickup before dispatch." },
         resume: { type: "string", placeholder: "<owner/name#123>", description: "Recover this observer’s previous pickup in resumed. Check for an existing worker first. Without --pickup-receipts this also runs the ordinary poll." },
+        "pickup-operation": { type: "string", placeholder: "<json>", description: "With --pickup-receipts --resume, a trusted runner binds the exact saved pickup and worker, reports a refused post, or requests one successor for a definitively ended worker. See Shared pickup in the issue drains guide." },
       }, examples: ["poll"] }, async (input) => {
         const paths = pathsOf(drainPaths({ env }), input)
         const resume = input.resume?.toLowerCase()
         if (resume !== undefined && !WHY_TARGET.test(resume)) throw new AxError({ code: "poll-resume", exit: 2, thing: "poll", problem: "--resume needs one issue", fix: "Run drains poll --resume owner/name#123 on the original observer." })
         const pickupReceipts = input["pickup-receipts"]
+        let pickupOperation
+        if (input["pickup-operation"] !== undefined) {
+          try { pickupOperation = JSON.parse(input["pickup-operation"]) } catch (error) {
+            if (!(error instanceof SyntaxError)) throw error
+          }
+          if (!resume || !pickupReceipts || !input.config || !input.state || !validPickupOperation(pickupOperation)) {
+            throw new AxError({ code: "poll-pickup-operation", exit: 2, thing: "poll", problem: "No pickup operation was run", fix: "Use --pickup-receipts --resume owner/name#123 with the runner's --config and --state and JSON for bind, posting-refused, or successor as described in the issue drains guide." })
+          }
+        }
         const launcher = pickupReceipts ? installLauncher({ env }) : undefined
-        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, env, resume, pickupReceipts, desk: deskLabel(deskInUse({ script, env })) }), { script, env, launcher })
+        return withDesk(await pollDrains({ paths, connect, now: now(), ackCommand, env, resume, pickupReceipts, pickupOperation, desk: deskLabel(deskInUse({ script, env })) }), { script, env, launcher })
       }),
       command("ack", ACK("repository", {
         repo: { type: "string", required: true, placeholder: "<owner/name>", description: "The repository the wake was for." },
