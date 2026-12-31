@@ -3293,6 +3293,17 @@ test("a claim kept in git hands finished work on with what --says put on it, and
   assert.deepEqual([w.state().seen["7"].claim, w.state().seen["7"].lookAgain.times], [undefined, ["2027-01-04T09:00Z"]])
 })
 
+test("a claim kept in git carries a saved unfinished transfer without making it a handoff", async () => {
+  const first = claimPost(1, owner.claimAs, hoursOn(0))
+  const saved = about(2, "says", 1, hoursOn(0.2), `${first.body}\n\nAdd the test.\nSaved copy: coordinator verified transfer ${"b".repeat(64)}\n${DRAIN_STATUS_MARKER}`)
+  const w = await gitWorld([claimedIssue(hoursOn(4)), issue(8, hoursOn(4))], { 7: [first, saved] })
+  await w.poll()
+  w.issues.push(issue(9, hoursOn(4)))
+  const [wake] = (await w.poll()).wakes
+  assert.match(wake.message, /#7 \(finish the work left on the claim;/u)
+  assert.equal(wake.events.find(event => event.number === 7).carryOn.handoff, undefined)
+})
+
 test("the drain's own claim in git doesn't wake it, and a peer's does, once, whenever its assignment follows", async () => {
   const commits = {}
   const w = await gitWorld([claimedIssue(T(0), { assignees: [] })], commits)
@@ -3838,8 +3849,8 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
     "If it already has a pull request, write `Pull request: <URL>` on its own line in the claim and do not open another.",
     "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
     "If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history.",
-    "If an evaluation is outstanding, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
-    "If you cannot run it, say why. If its result is needed and can be obtained before merging, say in the pull request where it stands, keep auto-merge off and do not merge before its result. If it needs the release, keep the test on the open issue and do not hold the merge for it.",
+    "If an evaluation needs the release, keep the test on the open issue and do not hold the merge for it. For an outstanding evaluation needed before merging, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
+    "If you cannot run the pre-merge evaluation, say why. Say in the pull request where it stands, keep auto-merge off and do not merge before its result.",
     "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
     "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
     "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it.",
@@ -4795,6 +4806,7 @@ test("saved unfinished copies carry on without being called ready; finished and 
     7: `Write the remaining test.\nSaved copy: ${transfer}`,
     8: `Ready for review: ${transfer}`,
     9: `Ready for review: ${work}`,
+    10: `Previous work: ${work}\nWrite the remaining test.\nSaved copy: https://github.com/acme/widgets/commit/${"d".repeat(40)}`,
   }
   const w = await world(Object.keys(notes).map(n => ({ ...issue(Number(n), T(0)), comments: 1 })), { drain: owner })
   w.comments = async (_, n) => [claim(n * 10 + 1, notes[n])]
@@ -4804,6 +4816,8 @@ test("saved unfinished copies carry on without being called ready; finished and 
   assert.equal(saved.saved, true)
   assert.equal(saved.handoff, undefined)
   assert.match(message, /#7 \(finish the work left on the claim;/u)
+  assert.equal(events.find(event => event.number === 10).carryOn.commit, "d".repeat(40))
+  assert.match(message, /#10 \(finish the work left on the claim;/u)
   for (const n of [8, 9]) {
     assert.ok(events.find(event => event.number === n).carryOn.handoff)
     assert.match(message, new RegExp(`#${n} \\(review the handoff;`, "u"))

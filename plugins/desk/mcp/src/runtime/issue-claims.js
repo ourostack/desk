@@ -279,7 +279,7 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
   const report = ending.at(-2)?.startsWith("<!-- ouro-claim:") || !commitId.test(comment.id) ? ending.at(-3) : ending.at(-2)
   const ready = !waiting && latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Ready for review: (.+)$/u.exec(report)?.[1]
   const saved = latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Saved copy: (.+)$/u.exec(report)?.[1]
-  const link = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\/([a-f0-9]{40})(?!\w)/u.exec(ready || body)
+  const link = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\/([a-f0-9]{40})(?!\w)/u.exec(ready || saved || body)
   if (link?.[1].toLowerCase() === drain.repo.toLowerCase()) claim.commit = link[2]
   if (saved && ((claim.commit && saved === link[0]) || /^coordinator verified transfer [a-f0-9]{64}$/u.test(saved))) claim.saved = true
   if (ready && ((claim.commit && ready === link[0]) || /^coordinator verified transfer [a-f0-9]{64}$/u.test(ready))) {
