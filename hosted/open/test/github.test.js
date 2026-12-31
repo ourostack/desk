@@ -795,8 +795,8 @@ test("a desk that is used all the time still gets the rest of its notes in searc
   assert.equal(git(repository.at, "log", "--format=%s", "main").split("\n").filter((one) => /Busy/i.test(one)).length, saves);
 });
 
-test("a named note still being read does not wait for a push", { timeout: 60_000 }, async (t) => {
-  const { desk } = await big(t, "sam/search-during-push", 1000, { files: 1 });
+for (const refused of [false, true]) test(`a named note still being read does not wait for a push${refused ? " that is refused" : ""}`, { timeout: 60_000 }, async (t) => {
+  const { desk } = await big(t, refused ? "sam/search-during-refused-push" : "sam/search-during-push", 1000, { files: 1 });
   const { state } = service.github;
   state.sends = 2;
   assert.match((await desk.search({ words: "everywhere" })).text, /still reading \d+/);
@@ -805,25 +805,33 @@ test("a named note still being read does not wait for a push", { timeout: 60_000
   const note = `track-${unread.n % 30}/task-${unread.n}/task.md`;
 
   const { answer } = service.github;
+  let pushing = false;
   let begin;
   const begun = new Promise((resolve) => (begin = resolve));
-  service.github.answer = async (request, url, ...rest) => {
+  service.github.answer = async (request, url, body, json, response) => {
     if (url.pathname.endsWith("/git-receive-pack")) {
+      pushing = true;
       begin();
       await new Promise((resolve) => setTimeout(resolve, 10_000));
+      pushing = false;
+      if (refused) return json({}, 503);
     }
-    return answer(request, url, ...rest);
+    return answer(request, url, body, json, response);
   };
   t.after(() => (service.github.answer = answer));
   const saving = desk.save({ title: "Meanwhile", text: "A capybara." });
   await begun;
   const began = Date.now();
-  const found = await desk.search({ note });
+  const found = await Promise.all([desk.search({ note }), desk.search({ note })]);
   const elapsed = Date.now() - began;
+  assert.ok(pushing, "both named searches answered before the push ended");
   assert.match((await desk.search({ words: "capybara" })).text, /A capybara/);
   const saved = await saving;
-  assert.match(saved.text, /^Saved\./);
-  assert.ok(new RegExp(`word${unread.n} everywhere|Desk hasn't read it yet`).test(found.text), found.text);
+  assert.match(saved.text, refused ? /isn't safely saved yet/ : /^Saved\./);
+  for (const one of found) {
+    assert.ok(new RegExp(`word${unread.n} everywhere|Desk hasn't read it yet`).test(one.text), one.text);
+    assert.doesNotMatch(one.text, /there is no note called/i);
+  }
   assert.ok(elapsed < 4_000, `named search took ${elapsed} ms during a 10-second push`);
   t.diagnostic(`named search took ${elapsed} ms during a 10-second push`);
   state.sends = Infinity;

@@ -278,18 +278,6 @@ contract("Desk evals include the common startup foundation and Plain Language sk
   }
 });
 
-contract("Desk evals include the common startup foundation and Plain Language skill", () => {
-  const entries = require("./skill-evals.cjs").validateRepo(root).entries
-    .filter(({ suite }) => suite.sources.some((source) => source.startsWith("plugins/desk/")));
-  for (const source of [
-    "plugins/desk/skills/using-desk/SKILL.md",
-    "plugins/plain-language/skills/plain-language/SKILL.md",
-  ]) {
-    const missing = entries.filter(({ suite }) => !suite.sources.includes(source)).map(({ suite }) => suite.id);
-    assert.deepEqual(missing, [], source);
-  }
-});
-
 contract("CI runs these Desk content contracts", () => {
   assert.match(text(".github/workflows/validate-skills.yml"), /node scripts\/test-desk-contracts\.cjs/u);
 });
