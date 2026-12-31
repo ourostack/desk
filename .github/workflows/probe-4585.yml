@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04, ubuntu-22.04, ubuntu-slim, ubuntu-24.04-arm, windows-latest]
+        os: [ubuntu-latest, ubuntu-26.04, ubuntu-24.04, ubuntu-22.04, ubuntu-slim, ubuntu-24.04-arm, windows-latest]
         copy: [1, 2]
     name: ${{ matrix.os }} ${{ matrix.copy }}
     runs-on: ${{ matrix.os }}
