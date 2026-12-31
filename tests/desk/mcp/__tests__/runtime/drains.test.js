@@ -3821,6 +3821,8 @@ test("a wake with new issues says how to claim them and what to do with finished
   const { message } = (await w.poll()).wakes[0]
   assert.match(message, /Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as widget-drain\./u)
   assert.match(message, /already built, have the worker open the pull request from that commit/u)
+  assert.match(message, /Saved copy: coordinator verified transfer <SHA-256>/u)
+  assert.match(message, /Only if the change is finished.*Ready for review:/u)
   assert.match(message, /If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as widget-drain, unless it is really blocked or waiting\./u)
 })
 
@@ -3837,7 +3839,7 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
     "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
     "If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history.",
     "If an evaluation is outstanding, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
-    "If you cannot run it, say why. Say in the pull request where the evaluation stands, keep auto-merge off and do not merge before its result.",
+    "If you cannot run it, say why. If its result is needed and can be obtained before merging, say in the pull request where it stands, keep auto-merge off and do not merge before its result. If it needs the release, keep the test on the open issue and do not hold the merge for it.",
     "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
     "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
     "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it.",
@@ -4785,6 +4787,28 @@ test("a verified handoff wakes once, survives delivery failure, and an edit of t
   note = claim(42, `Still waiting.\n${transfer}`, T(2))
   w.issues[0].updated_at = T(2)
   assert.deepEqual((await w.run("poll", 4000)).wakes, [])
+})
+
+test("saved unfinished copies carry on without being called ready; finished and legacy handoffs remain reviewable", async () => {
+  const transfer = `coordinator verified transfer ${"b".repeat(64)}`
+  const notes = {
+    7: `Write the remaining test.\nSaved copy: ${transfer}`,
+    8: `Ready for review: ${transfer}`,
+    9: `Ready for review: ${work}`,
+  }
+  const w = await world(Object.keys(notes).map(n => ({ ...issue(Number(n), T(0)), comments: 1 })), { drain: owner })
+  w.comments = async (_, n) => [claim(n * 10 + 1, notes[n])]
+  w.api.claimChecks = async (_, candidates) => new Map(candidates.map(item => [item.number, false]))
+  const { message, events } = (await w.poll()).wakes[0]
+  const saved = events.find(event => event.number === 7).carryOn
+  assert.equal(saved.saved, true)
+  assert.equal(saved.handoff, undefined)
+  assert.match(message, /#7 \(finish the work left on the claim;/u)
+  for (const n of [8, 9]) {
+    assert.ok(events.find(event => event.number === n).carryOn.handoff)
+    assert.match(message, new RegExp(`#${n} \\(review the handoff;`, "u"))
+  }
+  assert.doesNotMatch(message, /bbbbbbbb/u)
 })
 
 test("only live own claims lead a wake; a missing PR or idle report is not evidence of completion", async () => {
