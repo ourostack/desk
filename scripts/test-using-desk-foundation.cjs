@@ -524,7 +524,7 @@ function main() {
     "label inference",
     "unverifiable with what was tried",
     "`evidence-discipline`",
-    "Final designs: pair each limit with the harm it stops.",
+    "Final designs: each limit + harm it stops.",
   ]);
 
   assertSectionPhrases(section(skill, "Own the stack"), "using-desk Own the stack", [
