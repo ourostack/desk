@@ -12,10 +12,7 @@ const plugin = fileURLToPath(new URL("../../../../../plugins/desk/", import.meta
 const skip = process.platform === "win32" ? "Windows uses foreground hooks" : false
 const shells = process.platform === "darwin" ? ["bash", "sh"] : ["bash"]
 
-function fixture(t, shell) {
-  const version = spawnSync(shell, ["-c", 'test "${BASH_VERSINFO:-0}" -ge 4'], { encoding: "utf8" })
-  assert.ifError(version.error)
-  assert.ok(version.status === 0 || version.status === 1, version.stderr)
+function fixture(t) {
   const home = mkdtempSync(path.join(tmpdir(), "bash-hook-timers-"))
   t.after(() => removeTree(home))
   const bin = path.join(home, "bin")
@@ -30,13 +27,13 @@ function fixture(t, shell) {
     bin,
     env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, XDG_STATE_HOME: path.join(home, "state"), CLAUDE_PLUGIN_ROOT: plugin, REAL_NODE: process.execPath },
     runs: path.join(home, "state/ouroboros-skills/desk/hook-runs"),
-    assertExternal: copies => assert.equal(existsSync(path.join(home, "external")) ? readFileSync(path.join(home, "external"), "utf8") : "", version.status === 0 ? "" : "cat\n".repeat(copies)),
+    assertExternal: copies => assert.equal(existsSync(path.join(home, "external")) ? readFileSync(path.join(home, "external"), "utf8") : "", "cat\n".repeat(copies)),
   }
 }
 
 for (const shell of shells) {
   test(`${shell}: input saving preserves small and large events without a sleep timer`, { skip }, (t) => {
-    const { home, env, assertExternal } = fixture(t, shell)
+    const { home, env, assertExternal } = fixture(t)
     const command = 'desk_root="$CLAUDE_PLUGIN_ROOT"; desk_run=bytes; desk_read=1; . "$desk_root/hooks/lib/save-input"; exec "$REAL_NODE" -e \'process.stdout.write(require("node:fs").readFileSync(process.argv[1]))\' "$desk_in"'
     for (const input of ["", '{"a":"back\\\\slash"}', '{\n  "a": "line"\n}\n\n', JSON.stringify({ last_assistant_message: "x".repeat(512 * 1024) })]) {
       const result = spawnSync(shell, ["-c", command], { cwd: home, env, input, encoding: "utf8", timeout: 5000 })
@@ -48,7 +45,7 @@ for (const shell of shells) {
   })
 
   test(`${shell}: input left open retains the partial event at its built-in deadline`, { skip }, async (t) => {
-    const { home, env, assertExternal } = fixture(t, shell)
+    const { home, env, assertExternal } = fixture(t)
     const input = '{"session_id":"still-open","source":"startup"}'
     const command = 'desk_root="$CLAUDE_PLUGIN_ROOT"; desk_run=open; desk_read=1; . "$desk_root/hooks/lib/save-input"; exec "$REAL_NODE" -e \'process.stdout.write(require("node:fs").readFileSync(process.argv[1]))\' "$desk_in"'
     const started = Date.now()
@@ -76,7 +73,7 @@ for (const shell of shells) {
   })
 
   test(`${shell}: a stale answer name gets a fresh inode even when its old file is still open`, { skip }, (t) => {
-    const { home, bin, env, runs, assertExternal } = fixture(t, shell)
+    const { home, bin, env, runs, assertExternal } = fixture(t)
     const node = path.join(bin, "node")
     writeFileSync(node, `#!/bin/sh\nexec "$REAL_NODE" -e 'const fs = require("node:fs"); const fresh = fs.statSync(process.env.DESK_HOOK_ANSWER).ino !== fs.fstatSync(8).ino; console.log(JSON.stringify({ hookSpecificOutput: { additionalContext: fresh ? "fresh" : "reused" } }));'\n`)
     chmodSync(node, 0o755)
@@ -90,9 +87,19 @@ for (const shell of shells) {
   })
 
   test(`${shell}: startup hands over before delayed Node without starting a sleep timer`, { skip }, async (t) => {
-    const { home, bin, env, runs, assertExternal } = fixture(t, shell)
+    const { home, bin, env, runs, assertExternal } = fixture(t)
     const node = path.join(bin, "node")
-    writeFileSync(node, `#!/bin/sh\nexec "$REAL_NODE" -e 'const fs = require("node:fs"); fs.writeFileSync(process.env.HOME + "/input", fs.readFileSync(0)); setTimeout(() => { fs.writeFileSync(process.env.HOME + "/late", String(fs.existsSync(process.env.DESK_HOOK_ANSWER + ".taken"))); }, 11500);'\n`)
+    writeFileSync(node, `#!/bin/sh
+exec "$REAL_NODE" -e '
+const fs = require("node:fs");
+const chunks = [];
+process.stdin.on("data", chunk => chunks.push(chunk));
+process.stdin.on("end", () => {
+  fs.writeFileSync(process.env.HOME + "/input", Buffer.concat(chunks));
+  setTimeout(() => { fs.writeFileSync(process.env.HOME + "/late", String(fs.existsSync(process.env.DESK_HOOK_ANSWER + ".taken"))); }, 11500);
+});
+'
+`)
     chmodSync(node, 0o755)
     const registration = JSON.parse(readFileSync(path.join(plugin, "hooks/hooks.json"), "utf8")).hooks.SessionStart[0].hooks[0]
     const input = '{"session_id":"startup-timer","source":"startup"}'
