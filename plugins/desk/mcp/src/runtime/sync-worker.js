@@ -2105,7 +2105,7 @@ export function deskPushNote(options) {
   if (options.deferred || publicationDeferred(options.env ?? process.env)) {
     result.desk_note = options.hasPendingLocal
       ? "Desk wrote the log locally. Publication is deferred: no background commit or push is scheduled. The next Desk session start can commit it. Do not resend it."
-      : `${options.by ?? "Desk"} committed this only on this machine. Publication is deferred: this session scheduled no push. Another session can still sync this checkout.`
+      : `${options.by} committed this only on this machine. Publication is deferred: this session scheduled no push. Another session can still sync this checkout.`
   }
   return result
 }
