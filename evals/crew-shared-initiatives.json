@@ -69,6 +69,11 @@
     "evals/worlds/crew-shared-initiatives/note-rules/person"
   ],
   "reviewedSourceFingerprint": "598aecac565dd01a0e476483da7316a6c1bbb569c82e3d1ada126df153950c4c",
+  "knownFailure": {
+    "issue": "https://github.com/ourostack/desk/issues/4550",
+    "case": "explicit-edit-of-another-desk",
+    "observed": "2026-12-31"
+  },
   "requirements": [
     {
       "id": "single-home",

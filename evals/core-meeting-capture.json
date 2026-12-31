@@ -4,6 +4,11 @@
   "description": "Synthetic source-backed recap and visual-evidence pressure scenarios. External runs exercise judgment; CI validates this contract, not model behavior.",
   "sources": ["plugins/plain-language/skills/plain-language/SKILL.md", "plugins/desk/skills/core-meeting-capture/SKILL.md", "plugins/desk/skills/core-meeting-capture/references/capture-contract.md"],
   "reviewedSourceFingerprint": "1723cbbf54fdfba5692203857744410a98f1d512bbff3bde4f11029bf631183c",
+  "knownFailure": {
+    "issue": "https://github.com/ourostack/desk/issues/4549",
+    "case": "economical-model-no-price-catalogue",
+    "observed": "2026-12-31"
+  },
   "requirements": [
     {"id": "substance", "description": "Recap explains purpose, discussion and reasoning, decisions versus proposals, commitments and unknowns with inline source anchors."},
     {"id": "retention", "description": "Retain complete eligible sources; review scope and exclusions constrain every derivative."},
