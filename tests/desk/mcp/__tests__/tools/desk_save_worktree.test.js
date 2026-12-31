@@ -2143,8 +2143,9 @@ for (const [how, texts, change, next] of [
 
 test("a branch that took an undo in by hand can put the text back", async () => {
   const fixture = await diverged({ "a.md": "a\n" })
-  for (const text of ["1\n", "1\nbad\n"]) await byHand(fixture, text)
-  for (const text of ["1\n", "1\nbad\n", "1\n"]) await fixture.pushLatest((theirs) => theirs("a.md", text))
+  await published(fixture, "1\n")
+  await byHand(fixture, "1\nbad\n")
+  for (const text of ["1\nbad\n", "1\n"]) await fixture.pushLatest((theirs) => theirs("a.md", text))
   await byHand(fixture, "1\n")
   await published(fixture, "1\nbad\nmore\n")
 })
