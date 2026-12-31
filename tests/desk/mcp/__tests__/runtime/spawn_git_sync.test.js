@@ -176,7 +176,8 @@ test("nothing outlives a caller that is ended while it waits", { skip: NO_GROUPS
     const ended = once(caller, "close")
     const { closed } = await Promise.race([connection, ended.then(() => assert.fail("it never connected"))])
     await new Promise((resolve) => setTimeout(resolve, 3000))
-    caller.kill("SIGINT")
+    // The coverage run catches SIGINT in every Node process, and cannot act on it while `spawnSync` waits.
+    caller.kill("SIGKILL")
     await ended
     assert.equal(await within(20_000, closed), "closed", "the connection's process is still running")
   }
