@@ -331,8 +331,9 @@ test("a track rename of two cards linked to one file puts that file back when it
   assert.equal(existsSync(path.join(root, "renamed")), false)
 })
 
-async function worktreeDesk() {
+async function worktreeDesk({ executable = false } = {}) {
   const { root, files } = await desk()
+  if (executable) makeExecutable(root)
   const origin = `${root}-origin.git`
   spawnSync("git", ["init", "-q", "--bare", "-b", "main", origin])
   git(root, ["remote", "add", "origin", origin])
@@ -374,8 +375,8 @@ const PLACES = {
     const head = git(root, ["rev-parse", "HEAD"])
     return { root, files, untouched: () => assert.equal(git(root, ["rev-parse", "HEAD"]), head), result: (rel) => committed(root, rel) }
   },
-  "a worktree": async () => {
-    const { worktree, files, origin, published } = await worktreeDesk()
+  "a worktree": async (options) => {
+    const { worktree, files, origin, published } = await worktreeDesk(options)
     return { root: worktree, files, untouched: () => assert.equal(git(origin, ["rev-parse", "main"]), published), result: (rel) => git(origin, ["show", `main:${rel}`]) }
   },
 }
@@ -427,13 +428,13 @@ for (const [place, open] of Object.entries(PLACES)) {
   })
 }
 
-// Fails the index reads that come `nth` (from 1) after the folder has moved.
+// Count reads of the moved card, independently of citation checks.
 function unreadable(root, nths, inner = spawnSync) {
   let reads = 0
   let moved = false
   return (command, args, options) => {
     moved ||= existsSync(path.join(root, "to/moved"))
-    if (moved && subcommand(args) === "ls-files" && args.includes("-s") && nths.includes(reads += 1)) return BOOM
+    if (moved && subcommand(args) === "ls-files" && args.includes("-s") && args.some((arg) => arg.endsWith("to/moved/task.md")) && nths.includes(reads += 1)) return BOOM
     return inner(command, args, options)
   }
 }
@@ -990,4 +991,98 @@ for (const rollback of [false, true]) test(`an open writer retains its edit duri
   await assert.rejects(OPERATIONS["a task move"].run(root, race), /original/u)
   assert.match(readFileSync(saved, "utf8"), /DRAFT/u)
   assert.doesNotMatch(committed(root, "from/job/task.md"), /DRAFT/u)
+})
+
+for (const [operation, { from, to, run }] of Object.entries(OPERATIONS)) {
+  test(`${operation} retry protects a new file in a nested folder`, async () => {
+    const { root } = await desk()
+    const file = `${from}/notes/new.md`
+    await assert.rejects(run(root, racing(checked, () => commitLine(root, file, ""))), REFUSED)
+    await assert.rejects(run(root, spawnSync, { allow_dirty: true }), /notes\/new\.md/u)
+    assert.match(committed(root, file), /THEIRS/u)
+    git(root, ["restore", "--staged", "--worktree", "--source=HEAD", "--", file])
+    assert.equal((await run(root, spawnSync)).commit, undefined)
+    assert.match(committed(root, `${to}/notes/new.md`), /THEIRS/u)
+  })
+
+  test(`${operation} respects a staged file removal and rename`, async () => {
+    const { root } = await desk()
+    writeFileSync(path.join(root, from, "obsolete.md"), "Old\n")
+    git(root, ["add", "."])
+    git(root, ["commit", "-qm", "Add obsolete file"])
+    git(root, ["rm", "-q", `${from}/obsolete.md`])
+    git(root, ["mv", `${from}/notes/deep/a.md`, `${from}/notes.md`])
+    assert.equal((await run(root, spawnSync)).commit, undefined)
+    assert.equal(committed(root, `${to}/notes.md`), "Notes")
+    assert.doesNotMatch(git(root, ["ls-files"]), /obsolete\.md/u)
+  })
+
+  test(`${operation} can make the first commit from a new repository without an index`, async () => {
+    const root = path.join(await mkTempDeskRoot(), "new")
+    for (const [file, text] of Object.entries({ "from/job/task.md": card("Job"), "from/track.md": track(["job"]), "to/track.md": track([]) })) {
+      mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+      writeFileSync(path.join(root, file), text)
+    }
+    git(root, ["init", "-q", "-b", "main"])
+    git(root, ["config", "user.name", "Test"])
+    git(root, ["config", "user.email", "test@example.invalid"])
+    assert.equal((await run(root, spawnSync, { allow_dirty: true })).commit, undefined)
+    assert.match(committed(root, `${to}/task.md`), /title: Job/u)
+    assert.equal(git(root, ["rev-list", "--count", "HEAD"]), "1")
+  })
+}
+
+for (const when of ["before the staging snapshot", "before rollback"]) test(`a card staged ${when} keeps its independent bytes`, async () => {
+  const { root } = await desk()
+  const blob = git(root, ["hash-object", "-w", "--stdin"], { input: "STAGED\n" })
+  const rollback = when === "before rollback"
+  let staged = false
+  const spawnGit = (cmd, args, options) => {
+    if (rollback && args[2] === "mv" && args.at(-1) === "to/moved") commitLine(root, "from/job/log.md")
+    if (!staged && (rollback ? args[2] === "mv" && args.at(-1) === "from/job" : args.includes("--cached") && args.some((arg) => arg.endsWith("_shared/record.json")))) {
+      staged = true
+      git(root, ["update-index", "--cacheinfo", `100644,${blob},to/moved/task.md`])
+    }
+    return spawnSync(cmd, args, options)
+  }
+  const result = OPERATIONS["a task move"].run(root, spawnGit)
+  if (rollback) await assert.rejects(result, REFUSED)
+  else assert.equal((await result).commit, undefined)
+  assert.ok(staged)
+  const file = rollback ? "from/job/task.md" : "to/moved/task.md"
+  assert.equal(git(root, ["show", `:${file}`]), "STAGED")
+  assert.equal(committed(root, file), readFileSync(path.join(root, file), "utf8").trim())
+  if (rollback) assert.match(committed(root, "from/job/log.md"), /THEIRS/u)
+})
+
+for (const staged of [true, false]) test(`a failed citation probe cannot publish a ${staged ? "staged" : "working"} draft`, async () => {
+  const { root } = await desk()
+  const file = "_shared/record.json"
+  const draft = '{"cites":["from/job/task.md"],"draft":true}\n'
+  writeFileSync(path.join(root, file), draft)
+  if (staged) git(root, ["add", file])
+  const spawnGit = (cmd, args, options) => args.includes("--is-inside-work-tree") && existsSync(path.join(root, "to/moved")) ? BOOM : spawnSync(cmd, args, options)
+  const result = await OPERATIONS["a task move"].run(root, spawnGit)
+  assert.equal(result.citations_not_repointed[0].file, file)
+  assert.doesNotMatch(committed(root, file), /draft/u)
+  assert.equal(readFileSync(path.join(root, file), "utf8"), draft)
+  assert.equal(git(root, ["show", `:${file}`]).includes("draft"), staged)
+})
+
+function makeExecutable(root) {
+  fs.chmodSync(path.join(root, "from/job/task.md"), 0o755)
+  git(root, ["add", "--chmod=+x", "from/job/task.md"])
+  git(root, ["commit", "-qm", "Executable card"])
+}
+
+for (const [place, open] of Object.entries(PLACES)) test(`a merge in ${place} preserves an executable card`, async () => {
+  const { root, result } = await open({ executable: true })
+  if (place === "an ordinary checkout") makeExecutable(root)
+  const merge = MORE["a merge"]
+  const file = `${merge.to}/merged-task.md`
+  const answer = await merge.run(root, spawnSync)
+  assert.equal(answer.commit, undefined)
+  assert.match(result(file), /merged_into: keeper/u)
+  assert.match(git(root, ["ls-tree", "HEAD", file]), /^100755 /u)
+  assert.equal(git(root, ["status", "--porcelain"]), "")
 })
