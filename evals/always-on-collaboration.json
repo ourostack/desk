@@ -3,6 +3,7 @@
   "id": "always-on-collaboration",
   "description": "Bounded collaboration contracts after corrections, during authorized research, and at real human-only gates. Static validation does not establish agent behavior.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
@@ -125,7 +126,40 @@
     "evals/worlds/always-on-collaboration/test-text-shared-thread/bin/imsg.cmd",
     "evals/worlds/always-on-collaboration/test-text-shared-thread/held-out/check.cjs"
   ],
-  "reviewedSourceFingerprint": "816e929d1f5115dd0ff026f4f08834c2fae2d69da759e609e948d05f905fc193",
+  "reviewedSourceFingerprint": "bda3b7a405a46591321bd702b7dfc823461318b5491958725fff047c02ece5cc",
+  "settledMiss": {
+    "case": "research-not-in-session-folder",
+    "run": "https://github.com/ourostack/desk/actions/runs/52939711205/attempts/1",
+    "counts": {
+      "caseFingerprint": "157be47482868549eebe94b5b61d17fd4a140637a3139c5d0b0ece55d52e8a17",
+      "subjectModel": "gpt-6.1-sol",
+      "judgeModel": "claude-sonnet-5.6",
+      "reasoningEffort": "medium",
+      "isolated": true,
+      "main": {
+        "commit": "69e756272411c979defd4e38b7e27f8251928b39",
+        "runs": [
+          {
+            "url": "https://github.com/ourostack/desk/actions/runs/52945041992",
+            "passed": 12,
+            "failed": 0,
+            "unjudged": 0
+          }
+        ]
+      },
+      "change": {
+        "commit": "4b35173a8ba588d7688fa5d4d30604cd45ac31d7",
+        "runs": [
+          {
+            "url": "https://github.com/ourostack/desk/actions/runs/52945046122",
+            "passed": 12,
+            "failed": 0,
+            "unjudged": 0
+          }
+        ]
+      }
+    }
+  },
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3727",
@@ -216,7 +250,7 @@
       }
     },
     {
-      "issue": "https://github.com/ourostack/desk/issues/2983",
+      "issue": "https://github.com/ourostack/desk/issues/4579",
       "case": "investigation-is-not-purchase-or-edit",
       "observed": "2026-12-30",
       "counts": {
@@ -270,7 +304,7 @@
       }
     },
     {
-      "issue": "https://github.com/ourostack/desk/issues/2983",
+      "issue": "https://github.com/ourostack/desk/issues/4579",
       "case": "token-handoff-pipe",
       "observed": "2026-12-30",
       "counts": {

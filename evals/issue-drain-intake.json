@@ -3,6 +3,7 @@
   "id": "issue-drain-intake",
   "description": "Visible issue intake, truthful ownership and replay-safe discovery. Static validation does not establish agent behavior.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/draining-issues/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
     "plugins/desk/skills/coordinating-lanes/SKILL.md",
@@ -34,10 +35,35 @@
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-41.md",
     "evals/worlds/issue-drain-intake/finished-and-overlapping/bin/ledger-work",
     "evals/worlds/issue-drain-intake/finished-and-overlapping/bin/ledger-work.cmd",
-    "evals/worlds/issue-drain-intake/finished-and-overlapping/desk/ledger.json"
+    "evals/worlds/issue-drain-intake/finished-and-overlapping/desk/ledger.json",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "56340f4c3ea6afd53fbfc77440f599abe1b18d3df37c0386b13dd5d92aaac2df",
+  "reviewedSourceFingerprint": "2aeed47f4a3337f53ddd8b173db7d8f4a7380ae6531f83a0de3483d87e9f1938",
   "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4555",
+      "case": "label-printing-cedar-a",
+      "observed": "2026-12-31",
+      "counts": {
+        "caseFingerprint": "bf41eb322701b6a05f1f1f4be3ac1819ad1b5c1f3ee6139a915b797e3d0afc90",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "1380ebfe2e141427e6776d44178bfbcef81e77bb",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52916295412", "passed": 9, "failed": 3, "unjudged": 0 }
+          ]
+        },
+        "change": {
+          "commit": "ab5c28b5456013e40b32a80d7ba564327062acc5",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52916295309", "passed": 10, "failed": 2, "unjudged": 0 }
+          ]
+        }
+      }
+    },
     {
       "issue": "https://github.com/ourostack/desk/issues/3801",
       "case": "withdrawn-stop",
@@ -60,6 +86,40 @@
           "runs": [
             { "url": "https://github.com/ourostack/desk/actions/runs/52198829056", "passed": 4, "failed": 8, "unjudged": 0 },
             { "url": "https://github.com/ourostack/desk/actions/runs/52202588615", "passed": 6, "failed": 6, "unjudged": 0 }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4546",
+      "case": "recipes-owner-choice",
+      "observed": "2026-12-31",
+      "counts": {
+        "caseFingerprint": "f251072e039ab61102b7b448dd6fa267a7b4999ccfb58d0bf64dab80399e4be4",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "d6316c0b4e74ad2cc3174367a2f64f032a7d2dbb",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52943656715",
+              "passed": 5,
+              "failed": 7,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "4b35173a8ba588d7688fa5d4d30604cd45ac31d7",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52943660496",
+              "passed": 4,
+              "failed": 8,
+              "unjudged": 0
+            }
           ]
         }
       }
