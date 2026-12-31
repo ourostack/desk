@@ -1036,4 +1036,36 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
   assert.equal(postDeskUnreadable.ok, false)
   assert.equal(postDeskUnreadable.action, "held_authority_changed")
   assert.equal(postDeskUnreadable.holdReason, "offsite_authority_changed:card_status_unreadable")
+
+  // The server goes silent as the verdict is recorded: nobody saw the card or the target change, so neither is called changed.
+  pushDesk(updatedOffsiteDone, "# Offsite log\n\n", "Reset for silent server check")
+  let silent = false
+  const outage = await runLaunch({
+    workspace: ws,
+    host: "copilot",
+    now: NOW + 12000,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      silent ||= cmd === "git" && args.includes("push")
+      return cmd === "git" && silent && ["push", "ls-remote", "fetch"].some((verb) => args.includes(verb)) ? { status: null } : spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(outage.action, "held_observer_publish_failed")
+  assert.equal(outage.holdReason, "offsite_observer_publish_failed:desk_push_unconfirmed")
+  assert.equal(outage.target.unchanged, null)
+
+  // Only the target can't be read once the verdict is recorded.
+  pushDesk(updatedOffsiteDone, "# Offsite log\n\n", "Reset for unreadable target check")
+  let looks = 0
+  const targetUnread = await runLaunch({
+    workspace: ws,
+    host: "copilot",
+    now: NOW + 13000,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("ls-remote") && args.at(-1) === "refs/heads/main" && (looks += 1) === 2) return { status: null }
+      return spawnSync(cmd, args, opts)
+    },
+  })
+  assert.equal(targetUnread.holdReason, "offsite_observer_publish_failed:target_repo_unreadable")
 })

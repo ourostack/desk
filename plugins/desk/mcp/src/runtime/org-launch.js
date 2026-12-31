@@ -2544,7 +2544,7 @@ export async function runOrgLaunch({
             spawn: spawnSyncImpl,
           })
           const persistedOk = pushed.pushed && postAudit.desk.cardStatus === finalStatus && postAudit.target.unchanged
-          const postPublishError = pushed.reason || (!postAudit.target.unchanged ? "target_repo_changed" : `card_status_${postAudit.desk.cardStatus}`)
+          const postPublishError = pushed.reason || (!postAudit.target.unchanged ? primitives.targetProblem(postAudit.target) : `card_status_${postAudit.desk.cardStatus}`)
           deskPublishInfo = {
             branch: deskBranch,
             published: persistedOk,
@@ -2553,7 +2553,7 @@ export async function runOrgLaunch({
             cardStatus: postAudit.desk.cardStatus,
           }
           if (!persistedOk) {
-            const changedAuth = pushed.reason === "card_modified_concurrently" || !postAudit.target.unchanged
+            const changedAuth = pushed.reason === "card_modified_concurrently" || postAudit.target.unchanged === false
             criticHoldAction = changedAuth ? "held_authority_changed" : "held_observer_publish_failed"
             criticHoldReason = `${changedAuth ? "org_critic_authority_changed" : "org_critic_publish_failed"}:${postPublishError}`
           } else if (!crit.verified) {

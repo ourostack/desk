@@ -2291,9 +2291,17 @@ function ensureObserverValidatorFrontmatter(cardRaw) {
   return [...header, ...lines.slice(close)].join("\n")
 }
 
+/** Whether `pushDeskUpdate` gave up because the Desk's server didn't answer, so the card's state is unknown. */
+const deskOutOfReach = (reason) => reason === "desk_fetch_failed" || reason === "desk_push_unconfirmed"
+
+/** What to call an audited target that isn't known to be unchanged. */
+const targetProblem = (target) => (target.unchanged === null ? "target_repo_unreadable" : "target_repo_changed")
+
 function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, card, expectedTargetHead, env, spawn }) {
-  const targetHeadNow = runGit(os.tmpdir(), ["ls-remote", repoRemote, `refs/heads/${targetBranch}`], { env, spawn, allowFailure: true }).stdout.split("\t")[0].trim() || null
-  const targetUnchanged = targetHeadNow === expectedTargetHead
+  const targetRef = runGit(os.tmpdir(), ["ls-remote", repoRemote, `refs/heads/${targetBranch}`], { env, spawn, allowFailure: true })
+  const targetHeadNow = targetRef.stdout.split("\t")[0].trim() || null
+  // A target nobody could read is null: neither unchanged nor changed.
+  const targetUnchanged = targetRef.status === 0 ? targetHeadNow === expectedTargetHead : null
   const git = (args) => runGit(deskClone, args, { env, spawn, allowFailure: true })
   git(["fetch", "-q", "origin", deskBranch])
   const live = `refs/remotes/origin/${deskBranch}`
@@ -2374,6 +2382,7 @@ const LAUNCH_PRIMITIVES = Object.freeze({
   runGit,
   pushBranch,
   snapshotRefs,
+  targetProblem,
   resolveDefaultBranch,
   assertSafeRelativePath,
   aliasPathsOverlap,
@@ -2788,9 +2797,9 @@ export async function runLaunch({
       })
       const persistedOk = offsiteDeskPush.pushed && postPersistAudit.desk.cardStatus === "done" && postPersistAudit.target.unchanged
       if (!persistedOk) {
-        const changedAuth = offsiteDeskPush.reason === "card_modified_concurrently" || postPersistAudit.desk.cardStatus !== "done" || !postPersistAudit.target.unchanged
+        const changedAuth = offsiteDeskPush.reason === "card_modified_concurrently" || (!deskOutOfReach(offsiteDeskPush.reason) && postPersistAudit.desk.cardStatus !== "done") || postPersistAudit.target.unchanged === false
         const holdAction = changedAuth ? "held_authority_changed" : "held_observer_publish_failed"
-        const reason = offsiteDeskPush.reason ?? (!postPersistAudit.target.unchanged ? "target_repo_changed" : `card_status_${postPersistAudit.desk.cardStatus ?? "unreadable"}`)
+        const reason = offsiteDeskPush.reason ?? (!postPersistAudit.target.unchanged ? targetProblem(postPersistAudit.target) : `card_status_${postPersistAudit.desk.cardStatus ?? "unreadable"}`)
         const progress = progressOf({ card: mission.card, acceptance: [] })
         return buildResult({
           ok: false,
@@ -3120,7 +3129,7 @@ export async function runLaunch({
         status: [
           cleanHold
             ? `${mission.card}: verification rejected (${rejectionReason}); audited target repo unchanged at ${headSha.slice(0, 12)} and desk.git task.md published as blocked`
-            : `Reconcile ${mission.card}: verification rejected (${rejectionReason}); target repo ${storeAudit.target.unchanged ? `unchanged at ${headSha.slice(0, 12)}` : `mutated (${storeAudit.target.headCommit ?? "missing"})`}, desk.git blocked update ${blockedPublished ? "published" : `not published (${deskPush.reason ?? "status_not_blocked"}, live status=${storeAudit.desk.cardStatus ?? "unknown"})`}`,
+            : `Reconcile ${mission.card}: verification rejected (${rejectionReason}); target repo ${storeAudit.target.unchanged ? `unchanged at ${headSha.slice(0, 12)}` : storeAudit.target.unchanged === null ? "could not be read" : `mutated (${storeAudit.target.headCommit ?? "missing"})`}, desk.git blocked update ${blockedPublished ? "published" : `not published (${deskPush.reason ?? "status_not_blocked"}, live status=${storeAudit.desk.cardStatus ?? "unknown"})`}`,
         ],
       })
     }
