@@ -77,6 +77,8 @@ const gone = (error) => /\bNOT_FOUND\b/.test(`${error?.code} ${error?.message}`)
 export class Desk extends DurableObject {
   #line = Promise.resolve();
   #waiting = [];
+  #turns = 0;
+  #pushing = false;
   #token = null;
   #copies = 0;
   #copied = 0;
@@ -168,9 +170,11 @@ export class Desk extends DurableObject {
   async search({ words = "", note, status = "", known, root = "", shared, me }) {
     // A save that is being sent doesn't hold this up.
     if (this.#fact("open") !== "1" || this.#fact("indexed") !== (await this.repo.head()) || (this.#due() && !(await this.#goesOn())) || (known && !this.#fact("github") && !(await this.repo.has(known)))) await this.#next(() => this.#ready(known));
-    if (this.#fact("github") && Date.now() - this.#looked > RETRY) await this.#next(() => this.#look());
+    if (this.#fact("github") && !this.#pushing && Date.now() - this.#looked > RETRY) await this.#next(() => this.#look());
     const part = Boolean(this.#fact("part"));
-    if (note && this.#due(pathOf(note.normalize("NFC"), root))) await this.#next(() => this.#fill(pathOf(note.normalize("NFC"), root)));
+    const path = note && pathOf(note.normalize("NFC"), root);
+    if (path && this.#due(path) && !this.#turns) await this.#next(() => this.#fill(path));
+    if (path && this.#due(path)) throw new Error(NOT_HERE);
     const long = this.sql.exec(`SELECT name, title FROM notes WHERE ${HERE} AND version = ?2 LIMIT 10`, root, TOO_LONG).toArray().map(this.#shown(root));
     return { ...this.#find(words.normalize("NFC"), note?.normalize("NFC"), root, status), long, ...this.#forThem(root, shared, me), part, filling: this.#filling(root), unsent: this.#fact("sent") !== this.#fact("indexed") };
   }
@@ -337,7 +341,8 @@ export class Desk extends DurableObject {
   // One at a time: two chats saving together would otherwise build on the same commit and lose one of them. `hurry` says whether what isn't needed yet can wait.
   #next(work, hurry = () => false) {
     this.#behind += 1;
-    const turn = this.#line.then(() => ((this.#behind -= 1), (this.#hurry = hurry), work())).finally(() => this.repo.rest());
+    this.#turns += 1;
+    const turn = this.#line.then(() => ((this.#behind -= 1), (this.#hurry = hurry), work())).finally(() => { this.repo.rest(); this.#turns -= 1; });
     this.#line = turn.catch(() => {});
     return turn;
   }
@@ -751,7 +756,11 @@ export class Desk extends DurableObject {
   async #send() {
     const head = await this.repo.head();
     if (this.#fact("sent") !== head) {
-      const push = async () => this.#fact("sent", await this.repo.push(await this.#remote(), { from: this.#fact("sent") }));
+      const push = async () => {
+        const remote = await this.#remote();
+        this.#pushing = true;
+        try { this.#fact("sent", await this.repo.push(remote, { from: this.#fact("sent") })); } finally { this.#pushing = false; }
+      };
       try {
         for (let tries = 1; ; tries += 1) {
           const error = await push().then(() => null, (refused) => refused);

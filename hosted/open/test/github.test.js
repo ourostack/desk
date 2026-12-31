@@ -810,10 +810,14 @@ test("a named note still being read does not wait for a push", { timeout: 60_000
   const began = Date.now();
   const found = await desk.search({ note });
   const elapsed = Date.now() - began;
+  assert.match((await desk.search({ words: "capybara" })).text, /A capybara/);
   const saved = await saving;
   assert.match(saved.text, /^Saved\./);
   assert.ok(new RegExp(`word${unread.n} everywhere|Desk hasn't read it yet`).test(found.text), found.text);
   assert.ok(elapsed < 4_000, `named search took ${elapsed} ms during a 10-second push`);
+  t.diagnostic(`named search took ${elapsed} ms during a 10-second push`);
+  state.sends = Infinity;
+  assert.match((await desk.search({ note })).text, new RegExp(`word${unread.n} everywhere`));
 });
 
 test("a repository too big to hold is filled in while it is used, and being stopped halfway loses nothing", { timeout: 200_000 }, async (t) => {
