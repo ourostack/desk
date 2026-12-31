@@ -657,11 +657,13 @@ else if (!prompt.includes("NO-REPLY")) {
 // Runs the shipped shell and the real runner. Each version's cases get the prompts given here.
 function pairedRun(main, prompts, env = {}) {
   writeFileSync(path.join(main, "stand-in.cjs"), standIn)
+  const source = "plugins/p/plugin.json"
   for (const [version, tree] of [["A", "wording-under-test"], ["B", "second-wording-under-test"]]) {
     mkdirSync(path.join(main, tree, "evals"), { recursive: true })
-    writeFileSync(path.join(main, tree, "note.md"), "Synthetic.\n")
+    mkdirSync(path.dirname(path.join(main, tree, source)), { recursive: true })
+    writeFileSync(path.join(main, tree, source), JSON.stringify({ name: "p" }))
     writeFileSync(path.join(main, tree, file), JSON.stringify({
-      schemaVersion: 1, id: "comparison", description: "Compare.", sources: ["note.md"], reviewedSourceFingerprint: sourceFingerprint(["note.md"], path.join(main, tree)),
+      schemaVersion: 1, id: "comparison", description: "Compare.", sources: [source], reviewedSourceFingerprint: sourceFingerprint([source], path.join(main, tree)),
       requirements: [{ id: "answer", description: "Answer." }],
       cases: [prompts[version]].flat().map((prompt, index) => ({ id: `case-${index + 1}`, description: "Answer.", prompt, checks: ["must", "must_not"].map((polarity) => ({ id: index === 0 ? polarity : `${polarity}-${index + 1}`, polarity, covers: ["answer"], evidenceType: "response", description: "Check the answer." })) })),
     }))
