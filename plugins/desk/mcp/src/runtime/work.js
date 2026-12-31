@@ -341,6 +341,7 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
     } catch (error) {
       log(`couldn't look: ${error.message}`)
       nextLook = Date.now() + seconds("retry")
+      openAt = Math.max(openAt, nextLook)
     }
     stepping = false
     plan()

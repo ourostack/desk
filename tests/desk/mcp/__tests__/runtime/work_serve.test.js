@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { appendFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { appendFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { card, issue, read, until, world } from "./_work_helpers.js"
@@ -194,4 +194,19 @@ test("work ready shows the wait after a failed try at once", { skip }, async (t)
   t.after(() => serve.child.kill("SIGKILL"))
   await until(() => /ended home\/garden\/a/u.test(serve.text), { say: () => serve.text })
   assert.match(oak.ready().waiting[0].reason, /retry at .*: 1 try/u)
+})
+
+test("a desk that can't be reached is tried again after a wait, also with work queued", { skip }, async (t) => {
+  const { dir, desk, host, publish, github } = world()
+  publish({ a: open("a"), b: open("b"), c: open("c") })
+  github()
+  const serve = host("oak", { issues: "org:o", agent: staying(dir), settleSeconds: 2, retrySeconds: 3 }).start("serve")
+  t.after(() => { serve.child.kill("SIGKILL"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
+  await until(() => pids(dir).length === 1, { say: () => serve.text })
+  renameSync(desk, `${desk}.away`)
+  await until(() => /couldn't look/u.test(serve.text), { say: () => serve.text })
+  await sleep(2000)
+  assert.equal(count(serve.text, "couldn't look"), 1)
+  renameSync(`${desk}.away`, desk)
+  await until(() => pids(dir).length === 2, { say: () => serve.text })
 })
