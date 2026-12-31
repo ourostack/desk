@@ -34,7 +34,9 @@ try {
   fs.writeFileSync(path.join(desk, ".gitkeep"), "");
   const deskBaseline = commitBaseline(desk);
   const origin = path.join(directory, "origin.git");
-  const git = (...args) => execFileSync("git", args, { cwd: desk });
+  // A GIT_DIR from a hook that runs this test would send these commands to the caller's repository.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
+  const git = (...args) => execFileSync("git", args, { cwd: desk, env });
   git("init", "-q", "--bare", "-b", "main", origin);
   git("remote", "add", "origin", origin);
   const workspace = { directory, desk, repo: null };
