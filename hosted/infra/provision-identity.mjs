@@ -723,7 +723,7 @@ async function execCall(ctx, stepCall, input = stepCall.input) {
     return await out(ctx, stepCall.cmd, stepCall.args, input === undefined ? undefined : { input });
   } catch (error) {
     if (stepCall.cmd === "az" && stepCall.args[0] === "rest" && mayHaveWorked(error)) error.message += `\n${new URL(stepCall.args[stepCall.args.indexOf("--url") + 1]).host} didn't clearly answer. ${MAY_HAVE_WORKED}`;
-    if (stepCall.cmd === "az" && (stepCall.args.slice(0, 3).join(" ") === "ad app create" || stepCall.args.slice(0, 3).join(" ") === "ad sp create" || stepCall.args.slice(0, 4).join(" ") === "ad app credential reset") && (mayHaveWorked(error) || /(?:connection|socket) (?:reset|aborted|closed)|ECONNRESET|timed? out|timeout|broken pipe|service\s*unavailable|internal\s*server\s*error|\b(?:HTTP\s*)?5\d\d\b/i.test(`${error?.stderr ?? ""} ${error?.message ?? ""}`))) {
+    if (stepCall.cmd === "az" && (stepCall.args.slice(0, 3).join(" ") === "ad app create" || stepCall.args.slice(0, 3).join(" ") === "ad sp create" || stepCall.args.slice(0, 4).join(" ") === "ad app credential reset") && (mayHaveWorked(error) || /(?:connection|socket) (?:reset|aborted|closed)|socket hang up|ECONNRESET|timed? out|timeout|broken pipe|service\s*unavailable|internal\s*server\s*error|\b(?:HTTP\s*)?5\d\d\b/i.test(`${error?.stderr ?? ""} ${error?.message ?? ""}`))) {
       error.message += `\nThe app, service principal, or credential may have been created. Check before running this again.`;
     }
     throw error;
@@ -771,7 +771,7 @@ async function execStep(ctx, step) {
     else ctx.log(`    could not tell which credential reset added (${added.length} new); ${entraSecretName(ctx.env)} is written untagged, and the daily check will alert until it is tagged.`);
     const refused = (error) => {
       const text = `${error?.stderr ?? ""}\n${error?.message ?? ""}`;
-      return !/\b(?:HTTP\s*)?5\d\d\b|reset|timed? out|timeout|broken pipe|closed|connection aborted|service\s*unavailable|internal\s*server\s*error/i.test(text) &&
+      return !/\b(?:HTTP\s*)?5\d\d\b|reset|timed? out|timeout|broken pipe|closed|connection aborted|socket hang up|service\s*unavailable|internal\s*server\s*error/i.test(text) &&
         /^ERROR: \(?(?:BadRequest|Forbidden|Unauthorized|SecretNotFound|InvalidParameter)(?:\)|\b)/im.test(String(error?.stderr ?? ""));
     };
     try {

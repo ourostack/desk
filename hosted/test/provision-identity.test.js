@@ -830,6 +830,20 @@ test("a vault error mentioning a refusal and a lost connection keeps the credent
   assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === context.cloud.vault.secrets["entra-client-secret-test"].value));
 });
 
+test("a vault write that lands before a socket hang up keeps its credential", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  const runner = async (cmd, args, options) => {
+    if (args.includes("entra-client-secret-test") && args[2] === "set") {
+      await context.fake.runner(cmd, args, options);
+      throw Object.assign(new Error("socket hang up"), { stderr: "ERROR: BadRequest" });
+    }
+    return context.fake.runner(cmd, args, options);
+  };
+  await assert.rejects(context.go({}, { runner }), /credential is kept/);
+  const app = context.cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === context.cloud.vault.secrets["entra-client-secret-test"].value));
+});
+
 test("a lost vault answer that mentions Forbidden is not retried and cannot lose the saved credential", async (t) => {
   const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
   let sets = 0;
@@ -892,6 +906,18 @@ for (const command of ["ad app create", "ad sp create", "ad app credential reset
       if (args.slice(0, command.split(" ").length).join(" ") === command) {
         await context.fake.runner(cmd, args, options);
         throw Object.assign(new Error("Connection reset"), { stderr: "ERROR: Bad Request\nConnection reset" });
+      }
+      return context.fake.runner(cmd, args, options);
+    };
+    await assert.rejects(context.go({}, { runner }), /may have been created.*Check before running this again/s);
+  });
+
+  test(`a socket hang up during ${command} warns even if stderr mentions a refusal`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    const runner = async (cmd, args, options) => {
+      if (args.slice(0, command.split(" ").length).join(" ") === command) {
+        await context.fake.runner(cmd, args, options);
+        throw Object.assign(new Error("socket hang up"), { stderr: "ERROR: Bad Request" });
       }
       return context.fake.runner(cmd, args, options);
     };

@@ -27,6 +27,7 @@ const CONVERSION = {
 };
 const TARGET = { app: "ouro-desk-hosted", resourceGroup: "rg-ouro-work-substrate", subscription: "sub-id" };
 const AZ_TARGET = ["--name", "ouro-desk-hosted", "--resource-group", "rg-ouro-work-substrate", "--subscription", "sub-id"];
+const SHOWN = JSON.parse(readFileSync(new URL("./fixtures/containerapp-shown.json", import.meta.url), "utf8"));
 
 test("the manifest describes the Ouro Desk App with only the permissions hosted Desk needs and no webhook", () => {
   assert.deepEqual(appManifest({ publicUrl: "https://desk.ouro.bot", redirectUrl: "http://127.0.0.1:8787/created" }), {
@@ -99,26 +100,24 @@ test("the conversion maps onto the Container App's secrets", () => {
 for (const fails of [false, true]) {
   test(`setSecrets uses private files and removes them after ${fails ? "failure" : "success"}`, async () => {
     const secrets = secretsFromConversion(CONVERSION);
-    let files;
+    let file;
     let directory;
     const run = async (command, args) => {
       assert.equal(command, "az");
-      assert.deepEqual(args.slice(0, -secrets.length), ["containerapp", "secret", "set", ...AZ_TARGET, "--output", "none", "--secrets"]);
-      files = args.slice(-secrets.length).map((arg, index) => {
-        const prefix = `${secrets[index].name}=@`;
-        assert.ok(arg.startsWith(prefix));
-        return arg.slice(prefix.length);
-      });
-      directory = dirname(files[0]);
+      if (args.slice(0, 2).join(" ") === "containerapp show") return JSON.stringify(SHOWN);
+      if (args.slice(0, 3).join(" ") === "containerapp secret list") return JSON.stringify(SHOWN.properties.configuration.secrets);
+      assert.deepEqual(args.slice(0, 2), ["containerapp", "update"]);
+      file = args[args.indexOf("--yaml") + 1];
+      directory = dirname(file);
       assert.equal(statSync(directory).mode & 0o777, 0o700);
-      for (const [index, file] of files.entries()) {
-        assert.equal(dirname(file), directory);
-        assert.equal(statSync(file).mode & 0o777, 0o600);
-        assert.equal(readFileSync(file, "utf8"), secrets[index].value);
-        if (secrets[index].name === "desk-app-key") assert.doesNotThrow(() => createPrivateKey(secrets[index].value.replace(/\n+$/, "")));
-      }
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      const document = JSON.parse(readFileSync(file, "utf8"));
+      for (const secret of secrets) assert.equal(document.properties.configuration.secrets.find(({ name }) => name === secret.name).value, secret.value);
+      assert.doesNotThrow(() => createPrivateKey(document.properties.configuration.secrets.find(({ name }) => name === "desk-app-key").value));
+      assert.deepEqual(document.properties.configuration.secrets.find(({ name }) => name === "entra-client-secret"), SHOWN.properties.configuration.secrets.find(({ name }) => name === "entra-client-secret"));
       for (const { value } of secrets) assert.ok(!args.some((arg) => arg.includes(value)));
       if (fails) throw new Error(`bad input ${CONVERSION.client_secret} ${CONVERSION.pem}`);
+      return "";
     };
     if (fails) {
       await assert.rejects(setSecrets({ secrets, ...TARGET, run }), (error) => {
@@ -127,7 +126,7 @@ for (const fails of [false, true]) {
         return true;
       });
     } else await setSecrets({ secrets, ...TARGET, run });
-    assert.ok(files.every((file) => !existsSync(file)));
+    assert.equal(existsSync(file), false);
     assert.equal(existsSync(directory), false);
   });
 }
@@ -215,7 +214,7 @@ async function created(search, { fetch, run } = {}) {
     state: "st4te",
     ...TARGET,
     fetch: fetch ?? (async () => Response.json(CONVERSION, { status: 201 })),
-    run: run ?? (async () => ""),
+    run: run ?? (async (_command, args) => args.slice(0, 3).join(" ") === "containerapp secret list" ? JSON.stringify(SHOWN.properties.configuration.secrets) : args.slice(0, 2).join(" ") === "containerapp show" ? JSON.stringify(SHOWN) : ""),
     print: (line) => printed.push(line),
   });
   const result = await handle(new URLSearchParams(search));
@@ -225,11 +224,15 @@ async function created(search, { fetch, run } = {}) {
 test("the /created handler stores the secrets, prints the install URL and never prints a secret", async () => {
   const runs = [];
   const { result, printed } = await created("code=abc&state=st4te", {
-    run: async (command, args) => runs.push(args.slice(0, 3).join(" ")),
+    run: async (command, args) => {
+      runs.push(args.slice(0, 2).join(" "));
+      if (args.slice(0, 3).join(" ") === "containerapp secret list") return JSON.stringify(SHOWN.properties.configuration.secrets);
+      return args.slice(0, 2).join(" ") === "containerapp show" ? JSON.stringify(SHOWN) : "";
+    },
   });
   assert.equal(result.ok, true);
   assert.equal(result.conversion.id, CONVERSION.id);
-  assert.deepEqual(runs, ["containerapp secret set"]);
+  assert.deepEqual(runs, ["containerapp show", "containerapp update", "containerapp show", "containerapp secret"]);
   assert.match(printed, /https:\/\/github\.com\/apps\/ouro-desk\/installations\/new/);
   assert.match(printed, /arimendelow\/desk/);
   for (const secret of [CONVERSION.client_secret, CONVERSION.pem.split("\n")[1], CONVERSION.client_id]) {
@@ -248,6 +251,30 @@ test("the /created handler refuses a wrong state before calling GitHub", async (
   });
   assert.equal(result.ok, false);
   assert.equal(fetched, false);
+});
+
+test("repeated callbacks never exchange the one-time code again", async () => {
+    let release;
+    let conversions = 0;
+    const pending = new Promise((resolve) => (release = resolve));
+    const handle = createdHandler({
+      state: "st4te", ...TARGET, print: () => {},
+      fetch: async () => { conversions += 1; await pending; return Response.json(CONVERSION, { status: 201 }); },
+      run: async (_command, args) => {
+        if (args.slice(0, 2).join(" ") === "containerapp show") return JSON.stringify(SHOWN);
+        if (args.slice(0, 3).join(" ") === "containerapp secret list") return JSON.stringify(SHOWN.properties.configuration.secrets);
+        return "";
+      },
+    });
+    const query = new URLSearchParams("code=abc&state=st4te");
+    const first = handle(query);
+    const second = handle(query);
+    assert.equal(conversions, 1);
+    release();
+    assert.equal((await second).ok, false);
+    assert.equal((await first).ok, true);
+    assert.equal((await handle(query)).ok, false);
+    assert.equal(conversions, 1);
 });
 
 test("a failed az call is reported without the secret values it carried, with how to recover the lost credentials", async () => {

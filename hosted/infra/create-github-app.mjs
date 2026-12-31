@@ -15,13 +15,12 @@
 // Needs `az` signed in with write access to the Container App.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { appJwt } from "../src/github-app.js";
+import { buildAppYaml, checkWritten, writeAppYaml } from "./app-yaml.mjs";
 
 const ORG = "ourostack";
 const PORT = 8787;
@@ -117,22 +116,32 @@ function runCommand(command, args) {
 const azTarget = ({ app, resourceGroup, subscription }) => ["--name", app, "--resource-group", resourceGroup, "--subscription", subscription];
 
 export async function setSecrets({ secrets, run = runCommand, ...target }) {
-  // Azure CLI expands each name=@file as one secret argument; it removes trailing newlines, which PEM does not need.
-  const dir = mkdtempSync(join(tmpdir(), "desk-app-secrets-"));
+  let before;
   try {
-    const files = secrets.map(({ name, value }, index) => {
-      const file = join(dir, String(index));
-      writeFileSync(file, value, { mode: 0o600, flag: "wx" });
-      return `${name}=@${file}`;
-    });
+    before = JSON.parse(await run("az", ["containerapp", "show", ...azTarget(target), "--output", "json"]));
+  } catch {
+    throw coded("command-failed", "az containerapp show failed; its answer may contain credentials, so it is not shown. Check the app before trying again.");
+  }
+  const text = buildAppYaml({ shownYaml: before, setSecrets: Object.fromEntries(secrets.map(({ name, value }) => [name, value])) });
+  const { file, dir } = writeAppYaml(text);
+  try {
     try {
-      await run("az", ["containerapp", "secret", "set", ...azTarget(target), "--output", "none", "--secrets", ...files]);
+      await run("az", ["containerapp", "update", ...azTarget(target), "--yaml", file, "--output", "none"]);
     } catch {
-      throw coded("command-failed", "az containerapp secret set failed; its answer may contain credentials, so it is not shown. Check the app before trying again.");
+      throw coded("command-failed", "az containerapp update failed; its answer may contain credentials, so it is not shown. Check the app before trying again.");
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+  let after;
+  let secretList;
+  try {
+    after = JSON.parse(await run("az", ["containerapp", "show", ...azTarget(target), "--output", "json"]));
+    secretList = JSON.parse(await run("az", ["containerapp", "secret", "list", ...azTarget(target), "--output", "json"]));
+  } catch {
+    throw coded("command-failed", "Could not check the app after the update; the answer may contain credentials, so it is not shown. Check the app before trying again.");
+  }
+  checkWritten({ before, after, secretList });
 }
 
 // Secrets reach a container's environment and volumes only when it starts.
@@ -176,17 +185,20 @@ export async function waitForInstallation({ conversion, repo, fetch = globalThis
 // secrets. Resolves with `{ ok, html, conversion }`; the caller then waits for
 // the installation and restarts the revision.
 export function createdHandler({ state, app, resourceGroup, subscription, fetch, run, print }) {
+  let exchanged = false;
   return async (query) => {
     if (query.get("state") !== state) {
       print("Refused a /created request whose state does not match this run's.");
       return { ok: false, html: page(`<p>This link does not belong to this run. Start again from http://127.0.0.1:${PORT}/.</p>`) };
     }
+    if (exchanged) return { ok: false, html: page("<p>This run already handled a creation request. See the terminal.</p>") };
+    if (/^[\w-]+$/.test(query.get("code") ?? "")) exchanged = true;
     let conversion;
     try {
       conversion = await convertManifestCode(query.get("code"), { fetch });
       print(`Created GitHub App ${conversion.slug} (id ${conversion.id}).`);
     } catch (error) {
-      print(`Failed: ${error.message}`);
+      print(`Failed: ${error.message}\nThe App may exist and its one-time code may have been used. Check the organization's GitHub App settings before starting again.`);
       return { ok: false, html: page(`<p>Failed: ${escapeHtml(error.message)}</p><p>See the terminal.</p>`) };
     }
     try {
