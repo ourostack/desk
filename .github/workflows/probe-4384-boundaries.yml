@@ -1,6 +1,9 @@
 name: Temporary interrupted-update boundary proof
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - lane/devbox-desk-4384-r369006ac5f2a5a540c5b52c2
 permissions:
   contents: read
 jobs:
