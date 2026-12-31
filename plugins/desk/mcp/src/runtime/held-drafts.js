@@ -34,10 +34,11 @@ const reference = String.raw`(?:https://github\.com/[\w.-]+/[\w.-]+/(?:issues|pu
 const references = text => text.match(new RegExp(reference, "giu")) ?? []
 // "For" and "issue" are ordinary words, so they count only at the start of a line or after a word for the work itself.
 const worksOn = String.raw`(?:\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|address(?:e[sd])?|implement(?:s|ed)?|solve[sd]?|complete[sd]?|refs?|references|relate[sd] to|contributes? to|part of|(?:is|work|draft|change|fix|patch|PR|pull request) for)|^(?:• |#+ )?(?:for|(?:(?:tracking|linked|related|parent) )?issues?))\b:?`
-const kind = String.raw`(?: +(?:the +)?(?:issues?|bugs?|tasks?|tickets?)\b:?)?`
+const noun = String.raw`(?:issues?|bugs?|tasks?|tickets?)\b`
+const kind = String.raw`(?: +(?:the +)?(?:following +)?${noun}:?)?`
 // "Fixes #1 (part) and #7": a note in brackets may follow each one.
-const inline = new RegExp(String.raw`${worksOn}${kind} *(${reference}(?:(?: *\([^()\n]*\))?(?: *, *(?:and +)?| +and +| *& *)${reference})*)`, "gimu")
-const list = new RegExp(String.raw`${worksOn}[ \t]*\n\s*((?:• .*(?:\n|$))+)`, "gimu")
+const inline = new RegExp(String.raw`${worksOn}${kind} *(${reference}(?:(?: *\([^()\n]*\))?(?: *, *(?:and +)?| +and +| *& *)(?:${noun} +)?${reference})*)`, "gimu")
+const list = new RegExp(String.raw`${worksOn}${kind}[ \t]*\n\s*((?:• .*(?:\n|$))+)`, "gimu")
 
 /** The issues in this repository that a draft's body says it is for. */
 function issuesNamed(repo, number, body) {
@@ -48,7 +49,8 @@ function issuesNamed(repo, number, body) {
     .replace(/\bGH-(\d+)\b/giu, "#$1")
     // An underscore inside a word is part of a name, not emphasis.
     .replace(/[*`]|(?<!\w)_+|_+(?!\w)/gu, "")
-  const found = [inline, list].flatMap(form => [...text.matchAll(form)]).flatMap(([, named]) => references(named))
+  const found = [...[...text.matchAll(inline)].map(([, named]) => named.replace(/\([^()]*\)/gu, "")), ...[...text.matchAll(list)].map(([, named]) => named)]
+    .flatMap(references)
     .map(name => /^(?:https:\/\/github\.com\/)?(.*?)(?:\/issues\/|\/pull\/|#)(\d+)$/iu.exec(name))
     .filter(([, name]) => sameLogin(name || repo, repo))
     .map(match => Number(match[2]))
@@ -89,17 +91,18 @@ function partsToOffer(entry, holds) {
 
 // The hold parts a draft waits for: those written on it, those on an issue it is for, which this poll has already read, and those
 // it is `owed` an offer for, whose lines may be gone by now.
-function holdsOn(state, entry, owed, ended) {
+function holdsOn(state, entry, ended) {
   const onIssues = entry.issues.map(named => state.seen[named]).filter(marker => marker && marker.goneAt === undefined)
     .flatMap(marker => marker.lookAgain?.holds ?? []).map(hold => hold.key)
-  return [...new Set([...entry.waits.holds, ...onIssues, ...owed.filter(key => ended.includes(key))])]
+  return [...new Set([...entry.waits.holds, ...onIssues, ...(entry.owed ?? []).filter(key => ended.includes(key))])]
 }
 
 // Once every hold has ended, the draft is owed its offer until that arrives. The drain is told to take the ended lines off its
 // issue, so they can't be what the offer depends on.
-function owe(entry, holds, owed, ended) {
+function owe(entry, holds, ended) {
   const parts = partsToOffer(entry, holds)
-  entry.owed = parts && holds.every(key => ended.includes(key)) ? parts.holds : parts ? owed : []
+  if (!parts) delete entry.owed
+  else if (holds.every(key => ended.includes(key))) entry.owed = parts.holds
   return parts
 }
 
@@ -146,7 +149,7 @@ async function readDraft(api, { repo, endedHolds }, number, entry, now) {
 }
 
 // Who gets the offer, decided from what GitHub says now. Null while a hold stands or somebody else has the work.
-async function recipient(api, drain, number, entry, { now, successor, owed }) {
+async function recipient(api, drain, number, entry, { now, successor }) {
   const { repo, endedHolds: ended } = drain
   const stop = why => {
     entry.stuck = why
@@ -158,7 +161,7 @@ async function recipient(api, drain, number, entry, { now, successor, owed }) {
   if (waiting) return stop(waiting)
   if (entry.issues.length > LINKED_ISSUES) return stop(`names ${entry.issues.length} issues and Desk checks ${LINKED_ISSUES}, so name fewer in its description`)
   const threads = [{ comments: draftComments, on: "" }]
-  const holds = new Set([...entry.waits.holds, ...owed.filter(key => ended.includes(key))])
+  const holds = new Set([...entry.waits.holds, ...entry.owed])
   for (const named of entry.issues) {
     let issue
     try {
@@ -177,7 +180,7 @@ async function recipient(api, drain, number, entry, { now, successor, owed }) {
   }
   const parts = partsToOffer(entry, [...holds].sort())
   if (!parts) {
-    entry.owed = []
+    delete entry.owed
     return null
   }
 
@@ -192,9 +195,9 @@ async function recipient(api, drain, number, entry, { now, successor, owed }) {
       latest?.role === "successor" && (parts.passedOn || !backSince(latest.firstAt)) ? latest.reason :
         parts.passedOn ? "declined" : undefined
 
-  // A claim names no session. The one that stood when the author's session wrote its first commit here is theirs, and so is any
-  // later claim under that name, unless it also stood when somebody else began here: then it could be either's. Nothing else shows
-  // whose a claim is: anybody can claim after that, and the author can push again.
+  // A claim names no session. If the author's session was the first to commit here, the claim that stood then is theirs, and so is
+  // any later one under that name, unless it also stood when somebody else began here: then it could be either's. Nothing else
+  // shows whose a claim is: anybody can claim after that, and a session that commits second can be helping whoever claimed.
   const began = new Map()
   for (const row of commits) {
     const session = commitSession(row)
@@ -205,8 +208,9 @@ async function recipient(api, drain, number, entry, { now, successor, owed }) {
   if (began.get(undefined) > began.get(author)) began.delete(undefined)
   const claimsAt = time => threads.flatMap(({ comments }) =>
     liveClaim(api.login, comments.filter(({ created_at }) => Date.parse(created_at) <= time), 0, time)?.name ?? [])
-  const others = [...began].filter(([session]) => session !== author).flatMap(([, time]) => claimsAt(time))
-  const authorsClaims = author ? claimsAt(began.get(author)).filter(name => !others.includes(name)) : []
+  const others = [...began].filter(([session]) => session !== author).map(([, time]) => time)
+  const first = author && others.every(time => time > began.get(author))
+  const authorsClaims = first ? claimsAt(began.get(author)).filter(name => !others.flatMap(claimsAt).includes(name)) : []
   const own = [...(!reason || reason === "yours" ? authorsClaims : []), ...(reason && drain.claimAs ? [drain.claimAs] : [])]
   const pushedAt = Math.max(0, ...commits.map(({ commit }) => Date.parse(commit.committer.date)))
   for (const { comments, on } of threads) {
@@ -244,9 +248,8 @@ export async function pollDrafts(api, drain, state, { listed, now, canRead, succ
   state.drafts = drafts
   const ended = drain.endedHolds
   // Noted before anything is read, because a poll that runs out of time still tells the drain to take the ended lines off its issue.
-  const owedBefore = new Map(Object.entries(drafts.seen).map(([key, entry]) => [key, entry.owed ?? []]))
-  for (const [key, entry] of Object.entries(drafts.seen)) {
-    if (entry.waits) owe(entry, holdsOn(state, entry, owedBefore.get(key), ended), owedBefore.get(key), ended)
+  for (const entry of Object.values(drafts.seen)) {
+    if (entry.waits) owe(entry, holdsOn(state, entry, ended), ended)
   }
   if (!canRead()) return
   const full = listed.full || !(now - syncedAt < SYNC_MS)
@@ -267,9 +270,8 @@ export async function pollDrafts(api, drain, state, { listed, now, canRead, succ
           continue
         }
       }
-      const owed = owedBefore.get(key) ?? []
-      const holds = holdsOn(state, entry, owed, ended)
-      const parts = owe(entry, holds, owed, ended)
+      const holds = holdsOn(state, entry, ended)
+      const parts = owe(entry, holds, ended)
       const waiting = standing({ holds, other: entry.waits.other }, ended)
       if (!parts || waiting) {
         delete entry.waiting
@@ -282,7 +284,7 @@ export async function pollDrafts(api, drain, state, { listed, now, canRead, succ
       if (entry.checkAt > now || printed) continue
       if (!canRead(3 + 2 * Math.min(entry.issues.length, LINKED_ISSUES))) return
       entry.triedAt = now
-      const offer = await recipient(api, drain, number, entry, { now, successor, owed })
+      const offer = await recipient(api, drain, number, entry, { now, successor })
       delete entry.waiting
       if (offer) saveOffer(drain.repo, number, entry, offer, now)
       else entry.checkAt = now + RETRY_MS
