@@ -3,6 +3,8 @@
 //   KEY          random; turns email and network addresses into codes that can't be read back
 //   OUR_PEOPLE   comma-separated addresses and @domains that are ours: counted apart, and never news
 //   NEWS_SECRET  signs what is sent to NEWS_URL
+//   CHECK_ADDRESS              the address our own sign-up check uses (sign-up-check.mjs), which is never counted
+//   CHECK_KEY                  random; the check shows with it that it is ours, and nobody else can ask about its address
 //   GITHUB_SECRET, GITHUB_KEY  the client secret and private key of the GitHub App GITHUB_APP
 {
   "name": "ouro-desk-open",

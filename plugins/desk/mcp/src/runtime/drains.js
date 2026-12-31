@@ -15,7 +15,7 @@ import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimsUnlisted, claimText, DRAIN_STATUS_MARKER, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames } from "./issue-claims.js"
-import { ackDraft, confirmDraft, draftNote, draftOffer, draftWakes, draftWarnings, pollDrafts } from "./held-drafts.js"
+import { ackDraft, draftNote, draftOffer, draftWakes, draftWarnings, pollDrafts, settleDraft } from "./held-drafts.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, remainingReview, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -1192,13 +1192,15 @@ function readBudget(remaining) {
 }
 
 // Whatever becomes of the drafts, the poll goes on to save and deliver its issues.
-async function readDrafts(limit, state, read) {
+async function readDrafts(api, drain, state, listed, now, remaining, canRead) {
+  const limit = Math.min(remaining() - 2 * CHECKPOINT_MS, DRAFTS_MS)
   let timer
   const slow = new Promise((_, reject) => {
     timer = setTimeout(() => reject(Object.assign(new Error("Wait for the next poll to finish the drafts: GitHub took too long to answer."), { code: "drains_drafts_timeout" })), Math.max(0, limit))
   })
   try {
-    await Promise.race([read(), slow])
+    const read = pollDrafts(api, drain, state, { listed, now, canRead, canSpend: () => canSpend(api, state, now), successor: sessionOf(drain, state) })
+    await Promise.race([read, slow])
     return null
   } catch (error) {
     // A read still running keeps the original, so nothing it does later reaches this poll's state.
@@ -1266,8 +1268,9 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       if (spare > 0) await checkPulls(api, drain, state, now, () => canSpend(api, state, now), Math.min(spare, PULL_ANSWER_MS))
     }
     if (!pickups) state.claimOwner = claimOwner(drain)
-    // Drafts come last and fail alone: the issues above are already recorded.
-    const unread = await readDrafts(Math.min(remaining() - 2 * CHECKPOINT_MS, DRAFTS_MS), state, () => pollDrafts(api, drain, state, { listed, now, canRead, canSpend: () => canSpend(api, state, now), successor: sessionOf(drain, state) }))
+    // A drain that lists claims after recording its issues needs that same listing to discover holds on drafts.
+    if (progress.deferDrafts) progress.draftListing = listed
+    const unread = progress.deferDrafts ? null : await readDrafts(api, drain, state, listed, now, remaining, canRead)
     if (!listed.untouched || deferred.length) {
       if (drain.causeOfferSeconds || pickups || drain.useGhToken) observation = causeObservation(listed, deferred)
       // The tag of the list is kept only once every change in it is recorded: a failed poll, or an issue left for the next one, asks for the same list again, never a 304 for it.
@@ -2280,11 +2283,11 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
   const observations = new Map()
   const shared = new Map()
   const configured = () => readDrainConfig(paths.config)
-  const readRepository = async (drain, state, started) => {
+  const readRepository = async (drain, state, started, deferDrafts) => {
     const { repo } = drain
     let checkpoint
     let api
-    const progress = {}
+    const progress = { deferDrafts }
     try {
       return await budget.run(async (signal, remaining) => {
         signal.addEventListener("abort", () => { checkpoint = structuredClone(progress) }, { once: true })
@@ -2307,7 +2310,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
         }
         // A late answer can only change this private copy, never a checkpoint or a later repository.
         const poll = (pickups, saveSeed) => pollDrain(drain, { [repo]: state }, { connect: open, now, desk, pickups, saveSeed, remaining, progress, verifyLogin: drain.useGhToken || (drain.pickupJournal && pickupReceipts) })
-        if (!drain.pickupJournal) return { state, observation: await poll() ?? { cycle: "failed" }, api, unread: progress.unread }
+        if (!drain.pickupJournal) return { state, observation: await poll() ?? { cycle: "failed" }, api, unread: progress.unread, draftListing: progress.draftListing }
         // An active writer or an unreadable journal can stop here, before pollDrain reports its meter.
         if (drain.useGhToken) finishPoll(state, api, now)
         else state.calls = { total: 0, notModified: 0 }
@@ -2362,7 +2365,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
       // The list can hang, so it's asked for once every drain's news is safe. Until then the last one stands.
       if (later) state.claimRefs = { ...claims, askedAt: now }
       const had = stored[repo]
-      const result = await readRepository(drain, state, started)
+      const result = await readRepository(drain, state, started, Boolean(later && drain.endedHolds))
       if (later) result.state.claimRefs = claims
       polled[repo] = result.state
       observations.set(repo, result.observation)
@@ -2383,22 +2386,30 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     }
   }
   const releases = await releasePickups(shared, budget.run)
+  // Check a draft only after the last issue read: a newly listed claim can require a second read of its issue.
+  const deferredDrafts = async ({ drain, draftListing }, api, state, remaining) => {
+    if (!draftListing) return
+    const error = await readDrafts(api, drain, state, draftListing, now, remaining, readBudget(remaining))
+    if (error && (!state.lastError || error.code === "drains_gh_token_refused")) noteError(state, error)
+  }
   await Promise.all(unasked.map(async asked => {
     const { drain, state, api } = asked
     try {
       asked.read = await claimRefs(api, drain, state, now)
+      asked.held = holdNewClaims(asked)
+      if (!asked.held.size) await deferredDrafts(asked, api, state, budget.left)
     } catch (error) {
       // What this poll found stays pending for the next one with a token GitHub takes.
+      delete state.drafts?.syncedAt
       failedPoll(drain, state, error)
       observations.set(drain.repo, { cycle: "failed" })
     }
     finishPoll(state, api, now)
   }))
   for (const asked of unasked) {
-    const { drain, state, read, unread } = asked
+    const { drain, state, held, unread } = asked
     const { calls } = state
-    const held = read ? holdNewClaims(asked) : new Set()
-    if (!held.size) continue
+    if (!held?.size) continue
     // The rest of the poll stands whatever these reads do, so they work on a copy.
     const draft = structuredClone(state)
     const deferred = []
@@ -2411,9 +2422,11 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
         // What the first pass couldn't read still waits, unless it was read just now.
         const waiting = unread.filter(number => !held.has(number)).map(number => ({ number }))
         recordEvents(draft, recorded, [...deferred, ...waiting], now, desk, undefined, drain)
+        await deferredDrafts(asked, api, draft, remaining)
       }, clock())
       polled[drain.repo] = draft
     } catch (error) {
+      delete state.drafts?.syncedAt
       api ??= error.usage
       deferred.push(error)
     }
@@ -2555,9 +2568,8 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     notice.deliveredAt = new Date(now).toISOString()
     return { ok: true, changed: true, reason: "recorded only the owner alert's delivery" }
   }
-  const draft = wake.startsWith("draft-") ? draftOffer(state, wake, expected) : undefined
-  if (draft === null && !error && confirmDraft(state, wake)) return { ok: true, changed: true, reason: "confirmed the draft offer's delivery" }
-  if (draft === null) return { ok: true, changed: false, reason: "no matching draft offer is waiting" }
+  const draft = wake.startsWith("draft-") ? draftOffer(state, wake, expected, error) : undefined
+  if (draft === null) return settleDraft(state, wake, expected, error)
   const toAuthor = draft?.offer.role === "author"
   const claimed = error && CLAIMED_BATCH.test(error)
   // Shepherd's own list checks ("held: issue-list-archive: a live entry is also marked archived") say the app's session list

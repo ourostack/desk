@@ -88,21 +88,19 @@ const ownComment = (comment, login) => Boolean(login) && comment.user?.login?.to
 
 const waitLabel = /^(?:drain:\s*)?(?:waiting|blocked|on-hold)(?:$|:)/iu
 const labelled = (item, pattern) => (item.labels ?? []).some(label => pattern.test(label?.name ?? label))
+const waitLabels = item => (item.labels ?? []).map(label => label?.name ?? label).filter(name => waitLabel.test(name))
 
-/**
- * What a draft, or the issue it is for, waits on: its hold parts, and whether anything else there is still a wait. A time with no
- * hold part stands until someone removes it. A waiting label is explained by the item's own lines, or by lines that already ended
- * (`explained`), and is a wait without them.
- */
-export function draftWaits(item, comments, login, explained) {
+// Local review is the narrower permission when more than one limit applies.
+export const publicationLimit = limits => limits.includes(LOCAL_REVIEW) ? LOCAL_REVIEW : limits.find(Boolean)
+
+/** A time with no hold part stands until someone removes it. Waiting labels need the item's hold history to interpret. */
+export function draftWaits(item, comments, login, priorRestriction) {
   const lines = [item.body, ...comments.filter(comment => ownComment(comment, login)).map(comment => comment.body)].flatMap(waitLines)
-    // An offer is never an approval, so a line that restricts publication keeps no draft from the agent who goes on with it.
-    .filter(({ restriction }) => !restriction)
-  const labels = (item.labels ?? []).map(({ name }) => name).filter(name => waitLabel.test(name))
   return {
     holds: [...new Set(lines.flatMap(({ key }) => key ?? []))].sort(),
-    other: lines.some(({ key }) => !key) || labelled(item, /^drain:\s*needs /iu) || (!lines.length && labels.some(name => !explained.includes(name))),
-    labels,
+    other: lines.some(({ key, restriction }) => !key && !restriction) || labelled(item, /^drain:\s*needs /iu),
+    restriction: publicationLimit([priorRestriction, ...lines.map(line => line.restriction)]),
+    labels: waitLabels(item),
   }
 }
 
@@ -110,6 +108,7 @@ export function draftWaits(item, comments, login, explained) {
 export function issueWaits(issue, comments, login, previous) {
   const times = new Set()
   const holds = new Map()
+  const labels = waitLabels(issue)
   const waits = {}
   let waiting = false
   const read = (body, reply) => {
@@ -153,7 +152,9 @@ export function issueWaits(issue, comments, login, previous) {
     const offered = new Set(previous?.holds?.filter(item => item.offered).map(item => item.key))
     waits.holds = [...holds.values()]
     for (const item of waits.holds) if (offered.has(item.key)) item.offered = true
-  } else if (labelled(issue, waitLabel)) waits.problem ??= "missing"
+  } else if (labels.length) waits.problem ??= "missing"
+  // A missing list in an older inventory says nothing about removal. An empty one records that we saw the label go.
+  if (labels.length || previous?.labels || previous?.holds?.length || previous?.problem === "missing") waits.labels = labels
   return waits
 }
 
