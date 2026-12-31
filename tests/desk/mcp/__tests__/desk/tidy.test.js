@@ -8,7 +8,7 @@
 import { test, after } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -1166,7 +1166,7 @@ test("writeRecordProblem says so when git can't list the staged paths, even afte
     if (args.includes("--name-only")) throw new Error("simulated git failure")
     return spawnSync(command, args, opts)
   }
-  assert.match(writeRecordProblem(root, root, { spawnGit, fixed: ["billing-disputes/track.md"] }), /couldn't list what is staged/)
+  assert.match(writeRecordProblem(root, root, { spawnGit, fixed: [{ path: "billing-disputes/track.md", since: "HEAD" }] }), /couldn't list what is staged/)
 })
 
 // Review fix round, 2026-09-28b (finding 2+3, Git-failure branch): when
@@ -1323,8 +1323,64 @@ test("--write-record still refuses a reported tidy nobody did, and one whose fix
   write(root, "billing-disputes/track.md", "---\ntitle: billing-disputes\nscope: billing disputes; not payroll\n---\n")
   const refused = await cli(["--write-record"], { env })
   assert.equal(refused.code, 1)
-  assert.match(refused.stdout, /unstaged change to a tracked file/u)
+  assert.match(refused.stdout, /no commit since --report fixed anything/u)
   assert.equal(readOrganizationRecord(root), null)
+})
+
+test("--write-record refuses a loose file moved by hand and never added", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  write(root, "billing-disputes/notes.md", "notes\n")
+  assert.match((await cli(["--report"], { env })).stdout, /loose_file: billing-disputes\/notes\.md/u)
+  renameSync(path.join(root, "billing-disputes/notes.md"), path.join(root, "billing-disputes/refund-flow-cleanup/notes.md"))
+  assert.match((await cli(["--write-record"], { env })).stdout, /no commit since --report fixed anything/u)
+})
+
+test("another session's draft beside its own committed fix never blocks this tidy, staged or committed", async () => {
+  for (const staged of [true, false]) {
+    const root = scopelessDesk()
+    const env = { DESK: root }
+    write(root, "shipping-delays/track.md", "---\ntitle: shipping-delays\n---\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "a second track")
+    await cli(["--report"], { env })
+    await setScope(root, "shipping-delays")
+    write(root, "shipping-delays/late-parcels/draft.md", "a draft\n")
+    assert.match((await cli(["--write-record"], { env })).stdout, /unstaged change to a tracked file/u)
+    if (staged) {
+      write(root, "billing-disputes/track.md", "---\ntitle: billing-disputes\nscope: billing disputes; not payroll\n---\n")
+      git(root, "add", "billing-disputes/track.md")
+    } else {
+      await setScope(root)
+    }
+    assert.equal((await cli(["--write-record"], { env })).code, 0)
+  }
+})
+
+test("a track folder moved by a raw git mv is still caught after a hand commit", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  write(root, "billing-disputes/refund-flow-cleanup/task.md", `---\ntitle: refund-flow-cleanup\ntrack: billing-disputes\nstatus: processing\nupdated: '${RECENT}'\n---\n`)
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "name the track")
+  await cli(["--report"], { env })
+  git(root, "mv", "billing-disputes", "invoice-disputes")
+  git(root, "commit", "-q", "-m", "rename the track by hand")
+  assert.match((await cli(["--write-record"], { env })).stdout, /invoice-disputes has a task card whose track: field/u)
+})
+
+test("a renamed task whose old name is shown redacted counts, and an untouched one doesn't", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  write(root, "billing-disputes/track.md", "---\ntitle: billing-disputes\nscope: billing disputes; not payroll\n---\n")
+  write(root, "billing-disputes/set pw hunter3/task.md", `---\ntitle: access\nstatus: processing\nupdated: '${RECENT}'\n---\n`)
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "a name that looks like a password")
+  assert.match((await cli(["--report"], { env })).stdout, /billing-disputes\/<redacted segment>/u)
+  assert.equal((await cli(["--write-record"], { env })).code, 1)
+  git(root, "mv", "billing-disputes/set pw hunter3", "billing-disputes/restore-access")
+  git(root, "commit", "-q", "-m", "rename the task")
+  assert.equal((await cli(["--write-record"], { env })).code, 0)
 })
 
 test("on a crew desk one person's report never counts for another's tidy", async () => {
@@ -1337,6 +1393,9 @@ test("on a crew desk one person's report never counts for another's tidy", async
   await as("bob", "--report")
   await track_update({ deskRoot: root, person: "alice", input: { slug: "billing-disputes", frontmatter: { scope: "billing disputes; not payroll" } }, schedulePush })
   assert.equal((await as("bob", "--write-record")).code, 1)
+  write(root, "desks/alice/billing-disputes/draft.md", "a draft\n")
+  assert.match((await as("alice", "--write-record")).stdout, /unstaged change to a tracked file/u)
+  rmSync(path.join(root, "desks/alice/billing-disputes/draft.md"))
   assert.equal((await as("alice", "--write-record")).code, 0)
 })
 

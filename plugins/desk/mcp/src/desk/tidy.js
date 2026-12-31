@@ -57,7 +57,7 @@ import { fileURLToPath } from "node:url"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { defineCli, defineCommand } from "../lib/ouro-ui/registry/ouro/ax/ax-command.ts"
 import { runCli } from "../lib/ouro-ui/registry/ouro/ax/cli.ts"
-import { loadFrontmatterParser, organizationFindings, redactedRelPath } from "./organization.js"
+import { loadFrontmatterParser, organizationFindings, redactedRelPath, REDACTED_SEGMENT } from "./organization.js"
 import { operatorNames } from "./naming.js"
 import { crewWorkspace, readCrewRoster } from "./crew-roster.js"
 import { localMember } from "./crew-member.js"
@@ -439,7 +439,9 @@ function stagedPaths(root, relSubtree, spawnGit) {
 // already matched against the `-- relSubtree` pathspec `stagedPaths` ran
 // with, so every one of them is already under `subtree` — there is nothing
 // here left to guard against, and a real blob path can never resolve to
-// `subtree` itself, so its first segment is never empty either.
+// `subtree` itself, so its first segment is never empty either. A fix whose
+// redacted folder sits right in the desk is the exception: it names the
+// whole desk.
 function touchedTopLevelPaths(root, subtree, staged) {
   const relSubtree = relSubtreeArg(root, subtree)
   const names = new Set()
@@ -447,7 +449,7 @@ function touchedTopLevelPaths(root, subtree, staged) {
     const [top] = path.relative(subtree, path.resolve(root, relFromRoot)).split(path.sep)
     names.add(top)
   }
-  return [...names].sort().map((name) => (relSubtree === "." ? name : path.join(relSubtree, name)))
+  return [...names].sort().map((name) => path.join(relSubtree, name))
 }
 
 function safeReaddirEntries(dir) {
@@ -515,11 +517,16 @@ function stagedRenames(stdout) {
 // the same `-- relSubtree` pathspec `stagedPaths` uses, Git only pairs a
 // rename when both its old and new path match, and reports an unpaired side
 // as a plain add or delete instead — never a rename crossing out of scope.
-function stagedTrackRenameTargets(root, subtree, relSubtree, spawnGit) {
-  const result = run(spawnGit, "git", ["-C", root, "diff", "--cached", "--relative", "-z", "-M", "--name-status", "--", relSubtree])
+//
+// With `since`, a commit, the committed renames after it count too, but only
+// those of a track.md: a task that task_update moved between tracks and
+// committed is not a renamed track.
+function trackRenameTargets(root, subtree, relSubtree, since, spawnGit) {
+  const result = run(spawnGit, "git", ["-C", root, "diff", "--cached", "--relative", "-z", "-M", "--name-status", ...(since === null ? [] : [since]), "--", relSubtree])
   if (result.status !== 0) return []
   const targets = new Set()
   for (const record of stagedRenames(result.stdout)) {
+    if (since !== null && path.basename(record.to) !== "track.md") continue
     const [fromTop] = path.relative(subtree, path.resolve(root, record.from)).split(path.sep)
     const [toTop] = path.relative(subtree, path.resolve(root, record.to)).split(path.sep)
     if (!fromTop || !toTop || fromTop === toTop || toTop === "_archive") continue
@@ -535,9 +542,9 @@ function stagedTrackRenameTargets(root, subtree, relSubtree, spawnGit) {
 // missing field is exactly as telling as a wrong one: either way, a genuine
 // `track_update` would have left `track: <the new name>` behind, and a raw
 // `git mv` leaves whatever the card already had, or nothing.
-function renamedTracksWithoutTrackRename(root, subtree, relSubtree, spawnGit) {
+function renamedTracksWithoutTrackRename(root, subtree, relSubtree, since, spawnGit) {
   const mismatched = []
-  for (const trackName of stagedTrackRenameTargets(root, subtree, relSubtree, spawnGit)) {
+  for (const trackName of trackRenameTargets(root, subtree, relSubtree, since, spawnGit)) {
     const trackDir = path.join(subtree, trackName)
     if (!existsSync(path.join(trackDir, "track.md"))) continue
     const hasMismatch = allTaskCards(trackDir).some((taskMd) => taskTrackField(taskMd) !== trackName)
@@ -549,13 +556,14 @@ function renamedTracksWithoutTrackRename(root, subtree, relSubtree, spawnGit) {
 /**
  * Why `--write-record` must refuse right now, or null when step 7's own
  * checks pass and it may proceed:
- *   - nothing at all staged in this session's own desk, and no finding
- *     `--report` listed is gone (`fixed`, their paths relative to `root`) —
- *     there is no tidy to record. The card tools commit what they fix, so a
- *     tidy they did alone leaves nothing staged;
+ *   - nothing at all staged in this session's own desk, and nothing fixed by
+ *     a commit since `--report` (`fixed`, from `committedFixes`) — there is no
+ *     tidy to record. The card tools commit what they fix, so a tidy they did
+ *     alone leaves nothing staged. Git can't tell which session made a commit,
+ *     so another session's fix counts here, as its staged work does above;
  *   - an unstaged change to a tracked file, or an untracked file that is not
  *     ignored, under one of the top-level entries (a track, `_meta`, a loose
- *     file) this run staged or fixed something under — the tidy stages everything it
+ *     file) this run staged something under, or under every one it fixed when nothing is staged — the tidy stages everything it
  *     changes, so one left over there means either a skipped step or this
  *     run's own work still sitting unstaged, and an untouched track's mess
  *     is someone else's, left alone as step 7 says to;
@@ -568,12 +576,14 @@ export function writeRecordProblem(root, subtree, { spawnGit = spawnSync, fixed 
   const staged = stagedPaths(root, relSubtree, spawnGit)
   if (staged === null) return "Git couldn't list what is staged in this session's own desk, so the tidy's own step 7 checks could not run. Run --write-record again."
   if (staged.length === 0 && fixed.length === 0) {
-    return "the tidy's own step 7 checks did not pass: nothing is staged in this session's own desk, and every finding --report listed is still there, so there is no tidy to record."
+    return "the tidy's own step 7 checks did not pass: nothing is staged in this session's own desk, and no commit since --report fixed anything it listed, so there is no tidy to record."
   }
-  if (hasUnstagedWork(root, touchedTopLevelPaths(root, subtree, [...staged, ...fixed]), spawnGit)) {
+  const unfinished = (paths) => hasUnstagedWork(root, touchedTopLevelPaths(root, subtree, paths), spawnGit)
+  // One fix with nothing left over beside it is enough: another may be another session's, which is still working there.
+  if (staged.length > 0 ? unfinished(staged) : fixed.every((fix) => unfinished([fix.path]))) {
     return "the tidy's own step 7 checks did not pass: this session's own desk still has an unstaged change to a tracked file, or an untracked file that is not ignored, under something this run touched. Stage exactly what the tidy changed (never a folder, a pattern or -A), or run --defer if it isn't the tidy's own work, then run --write-record again."
   }
-  const bypassed = renamedTracksWithoutTrackRename(root, subtree, relSubtree, spawnGit)
+  const bypassed = renamedTracksWithoutTrackRename(root, subtree, relSubtree, staged.length > 0 ? null : fixed[0].since, spawnGit)
   if (bypassed.length > 0) {
     const plural = bypassed.length === 1
     return `the tidy's own step 7 checks did not pass: ${bypassed.join(", ")} ${plural ? "has" : "have"} a task card whose track: field doesn't name it — only track_update keeps that in sync, so this looks like a track folder moved by a raw git mv. Fix the field (or redo the move with track_update) and run --write-record again.`
@@ -652,21 +662,33 @@ export function heldReason(status, { spawnGit = spawnSync, now = Date.now() } = 
 
 // ── What the report listed, in the same folder ───────────────────────────
 
-const sameFinding = (a, b) => a.code === b.code && a.path === b.path && a.handle === b.handle
+// Only a redacted path needs the handle to tell two folders apart, and a handle can change when Desk couldn't save its key.
+const sameFinding = (a, b) => a.code === b.code && a.path === b.path && (a.handle === b.handle || !a.path.includes(REDACTED_SEGMENT))
 
 function readReported(gitDir, key) {
   const listed = readJson(path.join(gitDir, REPORTED_FILE))?.[key]
-  return Array.isArray(listed) ? listed.filter((finding) => hasText(finding?.code) && hasText(finding.path)) : []
+  return Array.isArray(listed) ? listed.filter((finding) => hasText(finding?.code) && hasText(finding.path) && hasText(finding.since)) : []
 }
 
 // Adds to what an earlier report listed, so a tidy cut off halfway still counts in the session that finishes it. Paths are redacted already.
-function keepReported(gitDir, key, findings) {
+function keepReported(gitDir, key, findings, since) {
   const file = path.join(gitDir, REPORTED_FILE)
   const earlier = readReported(gitDir, key)
   const added = findings
     .filter((finding) => !REPORT_ONLY_CODES.has(finding.code) && !earlier.some((known) => sameFinding(known, finding)))
-    .map(({ code, path: at, handle }) => ({ code, path: at, handle }))
+    .map(({ code, path: at, handle }) => ({ code, path: at, handle, since }))
   writeFileSync(file, `${JSON.stringify({ ...readJson(file), [key]: [...earlier, ...added] }, null, 2)}\n`)
+}
+
+// The listed findings that are gone and whose path a commit has changed since they were listed, as `{ path, since }`.
+// A finding can also go without one, such as an untracked file moved by hand, and that is work nobody committed.
+function committedFixes(root, listed, current, spawnGit) {
+  return listed.filter((finding) => !current.some((now) => sameFinding(finding, now))).flatMap(({ path: at, since }) => {
+    // Git can't look up a redacted name, so the folder that holds it stands in.
+    const fixedPath = at.split(REDACTED_SEGMENT)[0] || "."
+    const changed = run(spawnGit, "git", ["-C", root, "diff", "--name-only", since, "HEAD", "--", fixedPath])
+    return changed.status === 0 && changed.stdout !== "" ? [{ path: fixedPath, since }] : []
+  })
 }
 
 function forgetReported(gitDir, key) {
@@ -801,7 +823,7 @@ function runTidy({
 
   if (args.mode === "report") {
     removeFile(path.join(gitDir, HOLD_FILE))
-    keepReported(gitDir, own, status.findings)
+    keepReported(gitDir, own, status.findings, run(spawnGit, "git", ["-C", status.root, "rev-parse", "--verify", "HEAD"]).stdout?.trim())
     io.stdout.write(reportText(status, uncommittedPaths(status.root, status.subtree, { spawnGit })))
     return 0
   }
@@ -819,7 +841,7 @@ function runTidy({
     return 0
   }
 
-  const fixed = readReported(gitDir, own).filter((listed) => !status.findings.some((finding) => sameFinding(listed, finding))).map((listed) => listed.path)
+  const fixed = committedFixes(status.root, readReported(gitDir, own), status.findings, spawnGit)
   const problem = writeRecordProblem(status.root, status.subtree, { spawnGit, fixed })
   if (problem !== null) {
     io.stdout.write(`${problem}\n`)
