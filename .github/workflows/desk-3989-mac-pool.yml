@@ -1,0 +1,28 @@
+name: Desk 3989 Mac qualification
+on:
+  push:
+    branches: [lane/devbox-desk-3989-r9bf137df29bab55dc7a5c9f9]
+    paths: [.github/workflows/desk-3989-mac-pool.yml]
+permissions:
+  contents: read
+jobs:
+  hooks:
+    runs-on: macos-latest-xlarge
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --silent
+        working-directory: plugins/desk/mcp
+      - run: |
+          /bin/bash --version
+          node --import ./tests/desk/mcp/__tests__/_isolated_env.mjs --test \
+            tests/desk/mcp/__tests__/runtime/bash_hook_timers.test.js \
+            tests/desk/mcp/__tests__/runtime/busy_machine_hooks.test.js \
+            tests/desk/mcp/__tests__/runtime/claude_session_start_hook.test.js \
+            tests/desk/mcp/__tests__/runtime/copilot_session_start_hook.test.js \
+            tests/desk/mcp/__tests__/runtime/hook_registration.test.js
