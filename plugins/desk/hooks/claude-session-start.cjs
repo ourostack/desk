@@ -108,7 +108,7 @@ async function bootSection() {
       const context = boot.bootContext({ boot: result.boot, maxChars: BOOT_HEAD_CHARS });
       return context.whole && !(require("./lib/staged-answer.cjs").willBeRead() && boot.claimDelivery(paths)) ? "" : context.text;
     }
-    if (result.reason === "ended" && require("./lib/staged-answer.cjs").willBeRead()) return boot.endedBootLine(paths);
+    if (result.reason === "ended") return boot.CHECK_BOOT_LINE;
     return result.reason === "running" ? boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }) : "";
   } catch {
     return "";

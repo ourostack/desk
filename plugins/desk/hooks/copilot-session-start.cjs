@@ -185,7 +185,7 @@ async function bootSection({ folder, sessionId, source }) {
     if (paths === null || boot.wasDelivered(paths)) return "";
     const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, optionalLinesDeadlineMs() - performance.now()) });
     if (result.boot !== null) return require("./lib/staged-answer.cjs").willBeRead() && boot.claimDelivery(paths) ? boot.bootContext({ boot: result.boot }).text : "";
-    if (result.reason === "ended" && require("./lib/staged-answer.cjs").willBeRead()) return boot.endedBootLine(paths);
+    if (result.reason === "ended") return boot.CHECK_BOOT_LINE;
     return result.reason === "running" ? boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }) : "";
   } catch {
     return "";

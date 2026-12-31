@@ -6,6 +6,7 @@
 // session), or the first Desk tool reply (the server, which can wait longer than a hook's time limit). Small files per
 // session, all in Desk's state folder:
 //
+//   <hash>.current    on a retry, the suffix of the current attempt; a detached older boot can only write its own files
 //   <hash>.start      claimed with an exclusive create by whoever starts the boot, so two starters start one boot
 //   <hash>.txt        the boot's text, written to a temporary name and renamed, so a reader never sees half of it
 //   <hash>.delivered  claimed with an exclusive create by whoever hands the text to the agent; the first-prompt hook's claim is
@@ -16,7 +17,7 @@
 // session's folder (Claude: CLAUDE_PROJECT_DIR for both). Nothing here throws: a session must start whether or not its boot did.
 // A boot that cannot start or finish never blocks the agent; the text says so and `desk_status` reports the desk's state.
 
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { execFile, spawn as nodeSpawn } from "node:child_process"
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
@@ -58,7 +59,23 @@ export function autoBootEnabled(env, { allowInTest = false } = {}) {
 /** The files of a session's boot. */
 export function bootPaths({ stateDir, key }) {
   const base = path.join(stateDir, BOOT_RESULT_DIR, createHash("sha256").update(String(key)).digest("hex").slice(0, 32))
-  return { text: `${base}.txt`, start: `${base}.start`, delivered: `${base}.delivered`, ended: `${base}.ended` }
+  return attemptPaths(base, currentAttempt(base))
+}
+
+function currentAttempt(base) {
+  try {
+    const attempt = readFileSync(`${base}.current`, "utf8")
+    if (!/^[a-f0-9]{16}$/u.test(attempt)) throw new Error("Invalid boot attempt")
+    return attempt
+  } catch (error) {
+    if (error.code === "ENOENT") return ""
+    throw error
+  }
+}
+
+function attemptPaths(base, attempt) {
+  const name = attempt ? `${base}.${attempt}` : base
+  return { base, attempt, text: `${name}.txt`, start: `${name}.start`, delivered: `${name}.delivered`, ended: `${name}.ended` }
 }
 
 function pruneStale(dir, now) {
@@ -120,8 +137,15 @@ export function startBoot({ key, folder, sessionId, env, launch, stateDir = reso
   if (key === null || key === undefined) return { state: "failed", paths: null }
   try {
     assertNotRealStateUnderTest(stateDir)
-    const paths = bootPaths({ stateDir, key })
-    if (fresh) for (const file of Object.values(paths)) rmSync(file, { force: true })
+    let paths = bootPaths({ stateDir, key })
+    if (fresh) {
+      const previous = [paths.start, paths.text, paths.delivered, paths.ended]
+      if (previous.some(existsSync)) {
+        paths = attemptPaths(paths.base, randomBytes(8).toString("hex"))
+        writeText(`${paths.base}.current`, paths.attempt)
+        for (const file of previous) rmSync(file, { force: true })
+      }
+    }
     if (!claim(paths.start, JSON.stringify({ at: now(), pid: null }))) return { state: "already", paths }
     pruneStale(path.dirname(paths.start), now())
     const childEnv = { ...env }
@@ -214,6 +238,7 @@ export async function awaitBoot({ paths, waitMs = 0, now = Date.now, pause = sle
       }
     }
     if (text !== null) {
+      if (paths.attempt !== currentAttempt(paths.base)) return { boot: null, reason: "none" }
       const { at } = startRecord(paths)
       let seconds = null
       try {
@@ -228,15 +253,19 @@ export async function awaitBoot({ paths, waitMs = 0, now = Date.now, pause = sle
   }
 }
 
-export function endedBootLine(paths, options) {
-  return claimTelling(paths.ended, options)
-    ? "Desk boot: startup stopped without a result. This desk may be out of date. Start a new session to retry."
-    : ""
+// A session-start hook can finish after its shell gave up. Leave the warning for a prompt or Desk reply that can carry it.
+export const CHECK_BOOT_LINE = "Call desk_status to check whether Desk finished starting before you rely on this copy."
+const BOOT_WARNING = "Desk boot: no result arrived and Desk cannot confirm that the boot is running. This desk may be out of date. Start a new session to retry."
+
+export function endedBootLine(paths, { hold = false, fallback = false } = {}) {
+  if (paths.attempt !== currentAttempt(paths.base)) return ""
+  if (claimTelling(paths.ended, { hold })) return BOOT_WARNING
+  return fallback && !isTold(paths.ended) ? BOOT_WARNING : ""
 }
 
 /** True for one caller per session: the one that may hand the boot to the agent. With `hold`, only until that process ends without having answered. */
 export function claimDelivery(paths, { hold = false } = {}) {
-  return paths !== null && paths !== undefined && claimTelling(paths.delivered, { hold })
+  return paths !== null && paths !== undefined && paths.attempt === currentAttempt(paths.base) && claimTelling(paths.delivered, { hold })
 }
 
 /** Whether the text was already handed over (without claiming it). */
@@ -303,6 +332,7 @@ export function withStartupBoot({
   const key = autoBootEnabled(env, { allowInTest }) ? serverBootKey(env) : null
   if (key === null) return callTool
   let waited = false
+  let warned = null
   const routed = new Set()
   const append = (result, text) => ({ ...result, content: [...(Array.isArray(result?.content) ? result.content : []), { type: "text", text }] })
   return async (call) => {
@@ -320,11 +350,16 @@ export function withStartupBoot({
       }
       if (!wasDelivered(paths)) {
         const { boot, reason } = await awaitBoot({ paths, waitMs: first ? waitMs : 0, pause })
+        if (call?.signal?.aborted) return result
         if (boot !== null && claimDelivery(paths)) {
           result = append(result, bootContext({ boot }).text)
         } else if (reason === "ended") {
-          const warning = endedBootLine(paths)
-          if (warning) result = append(result, warning)
+          // If the disk is full, remember the warning here and retry saving the claim on a later reply.
+          const warning = endedBootLine(paths, { fallback: true })
+          if (warning && warned !== paths.ended) {
+            warned = paths.ended
+            result = append(result, warning)
+          }
         } else if (boot === null && first && existsSync(paths.start)) {
           result = append(result, "Desk's boot has not finished or did not leave a result. Carry on with the operator's request; desk_status reports the desk's state, and the boot's result arrives with a later Desk reply if it finishes.")
         }

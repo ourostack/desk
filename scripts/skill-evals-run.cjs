@@ -2018,7 +2018,12 @@ function bootResult({ directory }) {
     const { id, reason, ambiguity } = onlySession(directory);
     if (id === undefined) return { status: "unknown", reason: ambiguity ?? reason };
     const results = "config/state/ouroboros-skills/desk/boot-results";
-    const name = sha256(`s:${id}`).slice(0, 32);
+    let name = sha256(`s:${id}`).slice(0, 32);
+    if (fs.lstatSync(path.join(directory, results, `${name}.current`), { throwIfNoEntry: false })) {
+      const attempt = boundedText(directory, `${results}/${name}.current`, 16);
+      if (!/^[a-f0-9]{16}$/u.test(attempt)) return { status: "unknown", reason: "unreadable" };
+      name += `.${attempt}`;
+    }
     if (!fs.lstatSync(path.join(directory, results, `${name}.txt`), { throwIfNoEntry: false })) return { status: "missing" };
     const text = boundedText(directory, `${results}/${name}.txt`, maxBootBytes);
     if (text === null) return { status: "unknown", reason: "unreadable" };
