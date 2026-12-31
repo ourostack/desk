@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { deliver } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { readSyncStatus, runPushWorker, runSyncPushCli, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { recordPendingIsolation } from "../../../../../plugins/desk/mcp/src/runtime/unmerged-saves.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
 import { bare, cliIo, commitFiles, git, instantClock, mkCrewFixture, prPublicationServer } from "./_admission_isolation_helpers.js"
 
@@ -55,7 +56,7 @@ async function interrupted(config, stop) {
   const stopped = new Error("stop the old worker")
   await assert.rejects(w.run((cmd, args, opts) => {
     if (cmd === "git") {
-      if (lostRace && args.includes("fetch")) throw stopped
+      if ((lostRace || (sending && stop === "during recording")) && args.includes("fetch")) throw stopped
       if (sending && stop === "before recording" && args.includes("update-ref") && args.includes("refs/remotes/origin/main")) throw stopped
       if (sending && stop === "after recording" && w.read().delivered?.includes(w.first)) {
         updateSyncStatus(desk, env, newer)
@@ -76,7 +77,7 @@ async function interrupted(config, stop) {
           lostRace = true
         }
         git(desk, ["update-ref", "refs/heads/main", newerHead, w.first])
-        if (stop === "before recording") updateSyncStatus(desk, env, newer)
+        if (stop !== "after recording") updateSyncStatus(desk, env, newer)
         if (lostRace) {
           const candidate = args.at(-1).split(":")[0]
           return { status: 1, stdout: "", stderr: `! [remote rejected] ${candidate} -> main (failed to update ref)\n` }
@@ -88,6 +89,7 @@ async function interrupted(config, stop) {
 
   assert.equal(w.onOrigin(html), "one\n")
   assert.equal(git(desk, ["rev-parse", "HEAD"]).trim(), newerHead)
+  if (stop === "during recording") assert.deepEqual(w.read().quarantine, newer.quarantine)
   return { ...w, secondSave, oldTip: bare(origin, ["rev-parse", "main"]).trim() }
 }
 
@@ -128,6 +130,41 @@ export async function racingAttempts(t) {
   assert.equal((await w.run(w.gitSpawn, true)).result, "ok")
   assert.equal(w.onOrigin(html), "two\n")
   assert.equal(w.onOrigin(note), "second note\n")
+  const tip = bare(w.origin, ["rev-parse", "main"]).trim()
+  assert.equal(bare(w.origin, ["rev-list", "--count", `${w.oldTip}..${tip}`]).trim(), "1")
+  await w.run()
+  assert.equal(bare(w.origin, ["rev-parse", "main"]).trim(), tip)
+}
+
+export async function fullReceiptList(t) {
+  const w = await world({ crew: false, prPolicy: false })
+  const tip = bare(w.origin, ["rev-parse", "main"]).trim()
+  const candidates = Array.from({ length: 8 }, (_, i) => String(i + 1).repeat(40))
+  for (const candidate of candidates) {
+    assert.ok(recordPendingIsolation({
+      root: w.desk, env, entry: { candidate, onto: tip, base_head: w.first },
+    }).ok)
+  }
+  w.setGuardConfig({ allowHtml: true })
+  const { io, out } = cliIo()
+  assert.equal(await runSyncPushCli({
+    argv: ["--root", w.desk, "--debounce-ms", "0"], env, io,
+    runWorker: () => w.run((cmd, args, opts) => {
+      assert.ok(cmd !== "git" || !args.includes("push"), "the release must not push without a receipt")
+      return w.gitSpawn(cmd, args, opts)
+    }),
+  }), 1)
+  const reason = /after reconciling the recorded publications with upstream: Desk already tracks 8\/8 unresolved publication receipt\(s\)/u.exec(out.stderr)?.[0]
+  assert.ok(reason, out.stderr)
+  t.diagnostic(`direct release sync CLI: ${reason}`)
+  assert.deepEqual(w.read().pending_isolations.map(entry => entry.candidate), candidates)
+  assert.equal(bare(w.origin, ["rev-parse", "main"]).trim(), tip)
+}
+
+export async function racingCheckpoint() {
+  const w = await interrupted({ crew: false, prPolicy: false }, "during recording")
+  assert.equal((await w.run()).result, "ok")
+  assert.equal(w.onOrigin(html), "two\n")
   const tip = bare(w.origin, ["rev-parse", "main"]).trim()
   assert.equal(bare(w.origin, ["rev-list", "--count", `${w.oldTip}..${tip}`]).trim(), "1")
   await w.run()

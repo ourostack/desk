@@ -497,7 +497,7 @@
   "runtime/sync_worker.test.js": 66.8,
   "runtime/sync_worker_recovery.test.js": 91.7,
   "runtime/sync_worker_recovery_post_push.test.js": 112.1,
-  "runtime/sync_withheld_resume.test.js": 110,
+  "runtime/sync_withheld_resume.test.js": 185,
   "runtime/sync_withheld_resume_conflicts.test.js": 185,
   "runtime/sync_withheld_resume_direct.test.js": 185,
   "runtime/sync_withheld_resume_pr.test.js": 195,

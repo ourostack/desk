@@ -570,7 +570,7 @@
   "tests/desk/mcp/__tests__/runtime/sync_worker.test.js": 36.1,
   "tests/desk/mcp/__tests__/runtime/sync_worker_recovery.test.js": 10.4,
   "tests/desk/mcp/__tests__/runtime/sync_worker_recovery_post_push.test.js": 12.7,
-  "tests/desk/mcp/__tests__/runtime/sync_withheld_resume.test.js": 22,
+  "tests/desk/mcp/__tests__/runtime/sync_withheld_resume.test.js": 38,
   "tests/desk/mcp/__tests__/runtime/sync_withheld_resume_conflicts.test.js": 35,
   "tests/desk/mcp/__tests__/runtime/sync_withheld_resume_direct.test.js": 36,
   "tests/desk/mcp/__tests__/runtime/sync_withheld_resume_pr.test.js": 38,
