@@ -235,11 +235,13 @@ test("a receipt that arrives after the offer was withdrawn still counts, so the 
 })
 
 test("a config that changes while the poll runs stops the offer", async () => {
-  const w = await heldDraft()
-  w.end("h7:build", "h8:review")
-  const issue = w.api.issue
-  w.api.issue = async () => { w.end("h7:build"); return issue() }
-  assert.deepEqual(await w.offers("02:10"), [])
+  for (const left of [["h7:build"], undefined]) {
+    const w = await heldDraft()
+    w.end("h7:build", "h8:review")
+    const issue = w.api.issue
+    w.api.issue = async () => { w.config(left); return issue() }
+    assert.deepEqual(await w.offers("02:10"), [])
+  }
 })
 
 test("a config that can't be read at the end of the poll leaves the offer to the next one", async () => {
@@ -539,6 +541,19 @@ test("a later hold stays with the successor until the author works on the draft 
   }
 })
 
+test("a later hold on a draft its author turned down goes to the successor, with the same reason", async () => {
+  const w = await heldDraft()
+  w.end("h7:build", "h8:review")
+  w.ack((await w.poll("02:10")).wakes[0], "02:11")
+  w.say("02:20", by("maintainer", "Can't continue: no Windows machine", "02:20", 7))
+  w.ack((await w.poll("02:21")).wakes[0], "02:22")
+  w.say("02:30", by("maintainer", wait("h9:sign", "19"), "02:30", 9))
+  w.end("h7:build", "h8:review", "h9:sign")
+  const wakes = (await w.poll("02:32")).wakes
+  assert.deepEqual(wakes.map(({ session }) => session), [DRAIN.session])
+  assert.match(wakes[0].message, /\(h9:sign\)\. Its author says they can't continue/u)
+})
+
 test("a later hold on the issue, alone or with one on the draft, is offered to the author, and the drain is told so", async () => {
   for (const both of [false, true]) {
     const w = await heldDraft()
@@ -565,6 +580,12 @@ test("a drain that is itself offered the draft is told to go on with it", async 
   w.end("h7:build", "h8:review")
   const review = (await w.poll("02:10")).wakes.find(({ id }) => !id.startsWith("draft-"))
   assert.match(review.message, /Draft #12 already has the work for #7\. It is offered to you/u)
+  // The draft offer's receipt arrived and the issue wake's didn't, so only the issue wake comes again.
+  const offer = Object.entries(w.state().drafts.seen[12].offers)[0]
+  w.ack({ id: offer[0], session: DRAIN.session }, "02:11")
+  const again = (await w.poll("02:40")).wakes
+  assert.equal(again.length, 1)
+  assert.match(again[0].message, /Draft #12 already has the work for #7\. It is offered to you/u)
 })
 
 test("when Desk couldn't read the drafts, the issue's wake says to look for one", async () => {
