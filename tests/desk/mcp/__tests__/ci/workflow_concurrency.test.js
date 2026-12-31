@@ -373,6 +373,17 @@ test("the release workflow is never cancelled by a later run", () => {
   assert.doesNotMatch(String(concurrency?.["cancel-in-progress"] ?? ""), /true|pull_request/u)
 })
 
+test("only the short jobs that the rest of a run waits for use the ubuntu-26.04 line, so it stays short", () => {
+  const using = []
+  for (const name of fs.readdirSync(workflows).filter((file) => file.endsWith(".yml"))) {
+    for (const [id, job] of Object.entries(read(name).jobs)) {
+      if (JSON.stringify([job["runs-on"], job.strategy?.matrix]).includes("ubuntu-26.04")) using.push(`${name} ${id}`)
+    }
+  }
+  const expected = ["checkout-copy", "quick-checks", "desk-mcp-tests", "ci-gate", "windows-suite-result"]
+  assert.deepEqual(using.sort(), expected.map((id) => `desk-mcp-tests.yml ${id}`).sort(), "docs/ci.md says which jobs belong in this line")
+})
+
 // One tier (AGENTS.md, "CI tiers"): a pull request runs every leg and job main runs.
 test("a pull request runs every leg, so the release can trust its checks", () => {
   const jobs = read("desk-mcp-tests.yml").jobs
