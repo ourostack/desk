@@ -146,18 +146,37 @@ test("spawnGitSync answers as spawnSync does", (t) => {
     assert.deepEqual([status, signal, stdout, stderr], [0, null, "", ""])
     const absent = spawnGitSync(path.join(root, "no-such-git"), [], { timeout: 30_000 }, { platform })
     assert.deepEqual([absent.status, absent.error.code], [null, "ENOENT"])
+    assert.doesNotMatch(absent.error.message, /\/bin\/sh/u)
   }
 })
 
-test("what ignores being asked to stop is ended too", { skip: process.platform === "win32" && "Windows has no process groups" }, async () => {
+const NO_GROUPS = process.platform === "win32" && "Windows has no process groups"
+
+test("what outlives Git or ignores being asked to stop is ended too", { skip: NO_GROUPS }, async () => {
   const stubborn = "process.on('SIGTERM', () => {}); console.log(process.pid); setInterval(() => {}, 1000)"
-  const parent = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(stubborn)}], { stdio: "inherit" }); setInterval(() => {}, 1000)`
-  const stopped = spawnGitSync(process.execPath, ["-e", parent], { timeout: 5000 })
-  assert.deepEqual([stopped.status, stopped.error.code], [null, "ETIMEDOUT"])
-  const left = Number(stopped.stdout)
-  assert.ok(left > 0, "it never started")
-  const gone = async () => { for (;;) { try { process.kill(left, 0) } catch { return "gone" } await new Promise((resolve) => setTimeout(resolve, 20)) } }
-  assert.equal(await within(10_000, gone()), "gone")
+  const start = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(stubborn)}], { stdio: "inherit" })`
+  for (const [then, status] of [["setInterval(() => {}, 1000)", null], ["process.exit(3)", 3]]) {
+    const stopped = spawnGitSync(process.execPath, ["-e", `${start}; ${then}`], { timeout: 5000 })
+    assert.deepEqual([stopped.status, stopped.error.code, stopped.error.message], [status, "ETIMEDOUT", `spawnSync ${process.execPath} ETIMEDOUT`])
+    const left = Number(stopped.stdout)
+    assert.ok(left > 0, "it never started")
+    const gone = async () => { for (;;) { try { process.kill(left, 0) } catch { return "gone" } await new Promise((resolve) => setTimeout(resolve, 20)) } }
+    assert.equal(await within(10_000, gone()), "gone")
+  }
+})
+
+test("Git doesn't outlive a caller that is ended while it waits", { skip: NO_GROUPS }, async (t) => {
+  const { root, env } = emptyRepo(t)
+  const { port, connection } = await silentServer(t)
+  const caller = spawn(process.execPath, ["--input-type=module", "-e", `
+    const { spawnGitSync } = await import(${JSON.stringify(`${SRC}runtime/spawn-git-sync.js`)})
+    spawnGitSync("git", ["-C", ${JSON.stringify(root)}, "ls-remote", "http://127.0.0.1:${port}/desk.git"], { timeout: 120_000 })
+  `], { env, stdio: "ignore" })
+  const ended = once(caller, "close")
+  const { closed } = await Promise.race([connection, ended.then(() => assert.fail("it never connected"))])
+  caller.kill("SIGINT")
+  await ended
+  assert.equal(await within(20_000, closed), "closed", "the connection's process is still running")
 })
 
 test("an answer that is lost is never an exit code, because Git may have done its work", (t) => {

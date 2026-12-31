@@ -16,6 +16,20 @@ const STOP_GRACE_MS = 2_000
 const STOP_CHECK_MS = 20
 const NETWORK_COMMANDS = new Set(["clone", "fetch", "ls-remote", "pull", "push"])
 
+// Becomes the command, after leaving a watcher in its group. Ctrl-C reaches this process and no longer Git, and a limit kept
+// here ends with this process, so the watcher ends the group when this process is gone. It leaves when the command does.
+const LEAD_GROUP = `command -v "$1" >/dev/null || exit 127
+(
+  while kill -0 $PPID; do
+    kill -0 $$ && sleep 1 || exit
+  done
+  trap "" TERM
+  kill -TERM -$$
+  sleep 2
+  kill -KILL -$$
+) </dev/null >/dev/null 2>&1 &
+exec "$@"`
+
 /** Whether Git talks to a remote for this argument list, which may open with `-c`, `-C` and `--git-dir` pairs. */
 export function reachesRemote(args) {
   let at = 0
@@ -42,9 +56,14 @@ function endGroup(leader) {
 export function spawnGitSync(command, args, options, { platform = process.platform, ...helper } = {}) {
   if (platform === "win32") return spawnThroughChild(command, args, options, helper)
   // Node passes `detached` on for `spawnSync` too, though its documentation names it only for `spawn`.
-  const ran = spawnSync(command, args, { encoding: "utf8", ...options, detached: true })
-  // Without a pid Git never started, and 0 would name this process's own group.
-  if (ran.status === null && ran.pid > 0) endGroup(ran.pid)
+  const lead = { encoding: "utf8", ...options, detached: true }
+  const ran = spawnSync("/bin/sh", ["-c", LEAD_GROUP, "sh", command, ...args], lead)
+  // The shell found no such command: let Node say so in its own words.
+  if (ran.status === 127 && ran.stderr === "") return spawnSync(command, args, lead)
+  // Git can also end by itself while its connection holds on until the limit: then there is an exit code and an error.
+  // Without a pid nothing started, and 0 would name this process's own group.
+  if ((ran.status === null || ran.error) && ran.pid > 0) endGroup(ran.pid)
+  if (ran.error) ran.error.message = ran.error.message.replace("/bin/sh", command)
   return ran
 }
 
