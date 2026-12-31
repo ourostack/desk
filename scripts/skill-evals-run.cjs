@@ -1055,7 +1055,11 @@ let setupGitConfig = null;
 
 function setupGitEnvironment() {
   if (setupGitConfig === null) {
-    const directory = require("./skill-evals-scratch.cjs").processScratch("skill-eval-gitconfig-");
+    // The standalone evidence reader has no helper modules; its temp folder is inside the case scratch.
+    const directory = require.main === module
+      ? fs.mkdtempSync(path.join(os.tmpdir(), "skill-eval-gitconfig-"))
+      : require("./skill-evals-scratch.cjs").processScratch("skill-eval-gitconfig-");
+    if (require.main === module) process.once("exit", () => fs.rmSync(directory, { recursive: true, force: true }));
     setupGitConfig = path.join(directory, "gitconfig");
     fs.writeFileSync(setupGitConfig, isolatedGitConfig);
   }
