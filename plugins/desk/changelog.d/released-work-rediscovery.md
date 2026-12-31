@@ -1,0 +1,1 @@
+Ordinary issue-drain polls offer legitimately released unfinished work again, even without new activity or a named claim owner. Offers preserve unrelated news and failed deliveries, recheck current ownership, waits and stops, and never assign the work. Bounded recovery keeps large or interrupted inventories moving without losing new arrivals.
