@@ -2247,6 +2247,11 @@ for (const [name, body, wakes] of [
   ["another drain's request", "Two cases still fail.\n<!-- ouro-drain-status: peer -->", true],
   ["a claim without the status marker", "Working.\n<!-- ouro-claim: widget-drain -->", true],
   ["a quoted request", "They wrote:\n```\n<!-- ouro-drain-status: widget-drain -->\n```", true],
+  ["the drain's request with CRLF", "Two cases still fail.\r\n<!-- ouro-drain-status: widget-drain -->\r\n", false],
+  ["an answer below an indented quote of the request", "    Two cases still fail.\n    <!-- ouro-drain-status: widget-drain -->\n\nHere is my answer.", true],
+  ["an answer above an indented quote of the request", "Here is my answer to:\n\n    Two cases still fail.\n    <!-- ouro-drain-status: widget-drain -->", true],
+  ["an answer around a preformatted quote of the request", "Here is my answer to:\n<pre>\n<!-- ouro-drain-status: widget-drain -->\n</pre>", true],
+  ["a request signed by two drains", "Two cases still fail.\n<!-- ouro-drain-status: peer -->\n<!-- ouro-drain-status: widget-drain -->", true],
   ["conflicting names", `<!-- ouro-claim: widget-drain -->\n<!-- ouro-drain-status: peer -->\n${DRAIN_STATUS_MARKER}`, true],
 ]) {
   test(`named drain: ${name}`, async () => {
@@ -2274,6 +2279,23 @@ test("a named drain ignores edits to its status, but wakes for a later worker an
   w.issues[0] = { ...issue(1, T(9)), comments: 2 }
   w.comments = async () => [note, { id: 12, body: `From a worker: the answer.\n${DRAIN_STATUS_MARKER}`, created_at: T(9), updated_at: T(9), user: { login: "maintainer" } }]
   assert.equal((await w.poll()).wakes[0].events[0].why, "comment 12 by maintainer")
+})
+
+test("a named drain's question about somebody's pull request doesn't make that pull request its own", async () => {
+  const own = "<!-- ouro-drain-status: widget-drain -->"
+  for (const [body, wakes] of [[`Does #50 cover this?\n${own}`, 1], [`Fixed in #50.\n${own}\n${DRAIN_STATUS_MARKER}`, 0]]) {
+    const w = await world([{ ...issue(1, T(0)), comments: 0 }], { drain: owner })
+    w.api.claimChecks = async () => new Map([[1, false]])
+    await w.poll()
+    const note = { id: 11, body, created_at: T(5), updated_at: T(5), user: { login: "maintainer" } }
+    w.issues[0] = { ...issue(1, T(5)), comments: 1 }
+    w.comments = async (repo, number) => number === 1 ? [note] : []
+    assert.deepEqual((await w.poll()).wakes, [])
+    w.issues[0].updated_at = T(9)
+    w.timeline = async () => [crossReference(T(8), { number: 50, body: "See #1", repository_url: `https://api.github.com/repos/${DRAIN.repo}`, labels: [], pull_request: {} })]
+    w.pull = async () => ({ head: { ref: "somebody/work" } })
+    assert.equal((await w.poll()).wakes.length, wakes, body)
+  }
 })
 
 test("a named drain distinguishes its own and a peer's cross-reference comments", async () => {
