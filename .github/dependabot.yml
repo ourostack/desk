@@ -18,8 +18,9 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
 
-  # A frozen eval fixture (evals/fixtures/README.md). Its lockfile is part of the fingerprint in
-  # evals/engineering-v2-kernel.json, so any update fails the checks until those evals are run again. Nothing ships it.
+  # No pull requests here, not even for security fixes; GitHub still shows the alerts. This is a frozen eval fixture
+  # (evals/fixtures/README.md), and its lockfile is part of the fingerprint in evals/engineering-v2-kernel.json, so any
+  # update fails the checks until those evals are reviewed and run again. Only evals install it.
   - package-ecosystem: npm
     directory: /evals/fixtures/unicode-slug
     schedule:
