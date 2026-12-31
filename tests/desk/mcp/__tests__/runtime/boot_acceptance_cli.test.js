@@ -66,16 +66,18 @@ test("boot acceptance CLI reaches say-hi with an offline agent, and cleans up wi
 })
 
 test("a boot acceptance call ends at its time limit, with the agent it is still running", async () => {
-  // It ends by itself, so a failing test leaves nothing running.
-  const idle = JSON.stringify("setTimeout(() => {}, 60000)")
+  // Both end by themselves and say so, so a limit that ends nothing fails the test and leaves nothing running.
+  const wait = "setTimeout(() => { console.log('ended by itself') }, 60000)"
+  const idle = JSON.stringify(wait)
   const agent = (then, detached) => `const c = require("node:child_process").spawn(process.execPath, ["-e", ${idle}], { detached: ${detached}, windowsHide: true, stdio: "inherit" }); console.log(c.pid); ${then}`
   const call = (then, detached = false) => runBinary({ binary: process.execPath, args: ["-e", agent(then, detached)], cwd: root, env: process.env, timeoutMs: 15000 })
   const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
   // On Windows, Node ends an ordinary child when it exits; only a detached one outlives its agent.
-  const [hung, gone] = await Promise.all([call("setInterval(() => {}, 1000)"), call("c.unref()", windows)])
+  const [hung, gone] = await Promise.all([call(wait), call("c.unref()", windows)])
   const [hungChild, goneChild] = [hung, gone].map((result) => {
     assert.equal(result.timedOut, true)
-    const pid = Number(result.stdout.trim())
+    assert.doesNotMatch(result.stdout, /ended by itself/u)
+    const pid = Number.parseInt(result.stdout, 10)
     assert.ok(pid > 0, `no process number: ${result.stdout}\n${result.stderr}`)
     return pid
   })
