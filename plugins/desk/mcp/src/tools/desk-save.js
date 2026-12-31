@@ -810,6 +810,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (changed.length === 0) {
     if (peerDidChanges(caller, since)) {
       const remaining = unsaved.filter(({ path: file }) => !since.done.has(path.relative(deskRoot, path.resolve(deskRoot, file)).split(path.sep).join("/")))
+      const deskCommit = headSha(deskRoot, spawnGit, lastToChange(deskRoot, [...caller.had], spawnGit))
+      const stale = outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: true })
       const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, ...commitWords(true) }) }
       answer.desk_note = [answer.desk_note, IN_HEAD_NOTE, replaced, ...(remaining.length > 0 ? [UNSAVED_NOTE] : [])].filter(Boolean).join(" ")
       if (remaining.length > 0) {
@@ -817,9 +819,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
         answer.unsaved_paths = remaining
       }
       if (contentAdmission !== null) answer.content_admission = contentAdmission
-      const deskCommit = headSha(deskRoot, spawnGit, lastToChange(deskRoot, [...caller.had], spawnGit))
       const receipt = deskCommit === null ? answer : { ...answer, ...commitHashAnswer({ env, hash: deskCommit, receipt: answer }) }
-      return withOutOfDate(receipt, outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: true }))
+      return withOutOfDate(receipt, stale)
     }
     const answer = { status: "nothing_to_commit" }
     if (unsaved.length > 0) answer.unsaved_paths = unsaved
