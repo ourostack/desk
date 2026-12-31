@@ -220,6 +220,21 @@ for (const [name, rel, status] of [["an open", "house/noise", "paused"], ["a don
   }
 }
 
+for (const [name, rel, status] of [["an open", "house/noise", "processing"], ["an archived, cancelled", "house/_archive/noise", "cancelled"]]) {
+  test(`the call exactly as the answer gives it carries the words to ${name} card`, async () => {
+    const here = await desk()
+    const env = await registered([["home", here]])
+    await card(here, rel, { title: "Boiler is quiet", status })
+    const [found] = (await call(here, "task_create", FOLDED, env)).cards_already_there.cards
+    assert.deepEqual(found.update, { track: "house", slug: "quiet-boiler", into_task: "noise" })
+    const answer = await call(here, "task_update", found.update, env)
+    assert.equal((await readFront(path.join(here, "house/noise/task.md"))).data.status, "processing")
+    assert.match(await fs.readFile(path.join(here, "house/noise/log.md"), "utf8"), /the hall radiator is cold now/u)
+    assert.ok(answer.kept_task)
+    assert.equal(await exists(path.join(here, "house/quiet-boiler")), false)
+  })
+}
+
 test("a fold that can't finish leaves the new card live, and the same call again finishes it with one entry", async () => {
   const here = await desk()
   const env = await registered([["home", here]])

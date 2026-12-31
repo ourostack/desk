@@ -178,7 +178,7 @@ export async function moveTaskWith(update, args) {
   const { deskRoot, person = null, input } = args
   const { expected_hash: expectedHash, expected_mtime: expectedMtime, ...rest } = otherFields(input, TASK_MOVE_FIELDS)
   const guarded = expectedHash !== undefined || expectedMtime !== undefined
-  if (Object.keys(rest).length === 0 && !guarded) return moveTask(args)
+  if (Object.keys(rest).length === 0 && !guarded && (input.into_task === undefined || carried)) return moveTask(args)
   if (given(rest, ["archived_track", "archived_task"])) {
     throw Object.assign(new Error("task_update: Leave out both archive flags when moving a task. The resource update follows the moved card. To change another card, send its resource update separately. Nothing was changed."), { code: "task_update_move_archive_flags" })
   }
