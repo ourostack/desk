@@ -59,7 +59,8 @@ test("#4506: the returned check finishes a staged completion if the automatic re
   })
   assert.ok(stopped)
   assert.equal(pending.status, "archive_pending")
-  assert.match(pending.route_around.summary, /could not finish its commit/u)
+  assert.match(pending.route_around.summary, /hook refused/u)
+  assert.match(pending.route_around.summary, /exit 3/u)
   const [check, recover] = pending.route_around.steps
   const answer = runArgv(check.argv)
   assert.equal(answer.status, 3, answer.stdout || answer.stderr)
