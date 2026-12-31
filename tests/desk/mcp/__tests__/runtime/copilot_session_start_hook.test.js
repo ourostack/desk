@@ -103,7 +103,7 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
   }, fixture)
   const registered = JSON.parse(readFileSync(path.join(plugin, "hooks", "copilot-hooks.json"), "utf8")).hooks.sessionStart[0]
   const command = registered.powershell.replaceAll("${PLUGIN_ROOT}", plugin.replace(/[\\/]$/u, ""))
-  // Loading a module can add 12 s to a start on Windows (#4513), so the command has to work without any.
+  // Without its saved index of installed modules, Windows PowerShell reads them all to find a command that lives in one: 20 s and more (#4513).
   // Only Windows registers the two steps; elsewhere they run one after the other, which still proves the hand-over between them.
   const queue = path.join(root, "desk-start-repairs.jsonl")
   const [shell, args] = process.platform === "win32"
@@ -165,6 +165,20 @@ for (const kind of ["migration", "problem", "tidy"]) {
 
 test("Copilot's sessionStart returns while a repair is running where PowerShell's language is locked down", { skip: process.platform !== "win32" && "Windows PowerShell only" }, () =>
   sessionStartWithRepair("migration", "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; "))
+
+test("Copilot's sessionStart needs no PowerShell module where the language is locked down and there is nothing to repair", { skip: process.platform !== "win32" && "Windows PowerShell only" }, () => {
+  const home = path.join(ROOT, "locked down")
+  mkdirSync(home, { recursive: true })
+  const registered = JSON.parse(readFileSync(path.join(plugin, "hooks", "copilot-hooks.json"), "utf8")).hooks.sessionStart[0]
+  const command = registered.powershell.replaceAll("${PLUGIN_ROOT}", plugin.replace(/[\\/]$/u, ""))
+  const before = "$PSModuleAutoLoadingPreference = 'None'; $ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; "
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `${before}${command}`], {
+    cwd: home, input: JSON.stringify({ sessionId: "locked-down", cwd: home }), encoding: "utf8", timeout: 60000,
+    env: { ...process.env, HOME: home, USERPROFILE: home, XDG_STATE_HOME: path.join(home, "state"), TEMP: home, TMP: home, DESK: "", DESK_FACTORY_HEADLESS: "1" },
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stderr, "")
+})
 
 test("the hook records the session folder under the session id, and the line names the same desk the server will bind", () => {
   const desk = path.join(ROOT, "a-desk")

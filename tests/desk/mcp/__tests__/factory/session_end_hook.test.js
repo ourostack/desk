@@ -100,7 +100,7 @@ test("the worker takes the payload PowerShell leaves in its environment", () => 
 }))
 
 // A worker that Node starts keeps Windows PowerShell's output pipe open, and Copilot waits for that pipe (#4513). `spawnSync` waits for it too.
-// A command that lives in a module can make Windows PowerShell read every installed module first, which took 12 s of Copilot's 3.
+// Without its saved index of installed modules, Windows PowerShell reads them all to find a command that lives in one: 20 s and more, of Copilot's 3.
 for (const { name, before = "", extra = {}, held = false, fallback } of [
   { name: "returns while its worker is still running, and needs no PowerShell module", before: "$PSModuleAutoLoadingPreference = 'None'; ", held: true, fallback: false },
   { name: "still runs the check where PowerShell's language is locked down", before: "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; ", fallback: true },
