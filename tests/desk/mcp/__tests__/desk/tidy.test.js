@@ -1357,6 +1357,20 @@ test("another session's draft beside its own committed fix never blocks this tid
   }
 })
 
+test("--write-record refuses while a hand-made fix waits beside a committed one", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  write(root, "shipping-delays/track.md", "---\ntitle: shipping-delays\n---\n")
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "a second track")
+  await cli(["--report"], { env })
+  await setScope(root)
+  write(root, "shipping-delays/track.md", "---\ntitle: shipping-delays\nscope: late parcels; not refunds\n---\n")
+  assert.match((await cli(["--write-record"], { env })).stdout, /unstaged change to a tracked file/u)
+  git(root, "add", "shipping-delays/track.md")
+  assert.equal((await cli(["--write-record"], { env })).code, 0)
+})
+
 test("a track folder moved by a raw git mv is still caught after a hand commit", async () => {
   const root = scopelessDesk()
   const env = { DESK: root }
@@ -1367,6 +1381,9 @@ test("a track folder moved by a raw git mv is still caught after a hand commit",
   git(root, "mv", "billing-disputes", "invoice-disputes")
   git(root, "commit", "-q", "-m", "rename the track by hand")
   assert.match((await cli(["--write-record"], { env })).stdout, /invoice-disputes has a task card whose track: field/u)
+  write(root, "_meta/unrelated.md", "staged\n")
+  git(root, "add", "_meta/unrelated.md")
+  assert.match((await cli(["--write-record"], { env })).stdout, /invoice-disputes has a task card whose track: field/u, "a staged file doesn't switch the check off")
 })
 
 test("a renamed task whose old name is shown redacted counts, and an untouched one doesn't", async () => {

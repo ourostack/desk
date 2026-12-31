@@ -557,13 +557,13 @@ function renamedTracksWithoutTrackRename(root, subtree, relSubtree, since, spawn
  * Why `--write-record` must refuse right now, or null when step 7's own
  * checks pass and it may proceed:
  *   - nothing at all staged in this session's own desk, and nothing fixed by
- *     a commit since `--report` (`fixed`, from `committedFixes`) — there is no
+ *     a commit since `--report` (`fixed`, from `goneFindings`) — there is no
  *     tidy to record. The card tools commit what they fix, so a tidy they did
  *     alone leaves nothing staged. Git can't tell which session made a commit,
  *     so another session's fix counts here, as its staged work does above;
  *   - an unstaged change to a tracked file, or an untracked file that is not
  *     ignored, under one of the top-level entries (a track, `_meta`, a loose
- *     file) this run staged something under, or under every one it fixed when nothing is staged — the tidy stages everything it
+ *     file) this run staged something under, or under every one it fixed when nothing is staged, or on a path whose finding went without a commit (`uncommitted`) — the tidy stages everything it
  *     changes, so one left over there means either a skipped step or this
  *     run's own work still sitting unstaged, and an untouched track's mess
  *     is someone else's, left alone as step 7 says to;
@@ -571,7 +571,7 @@ function renamedTracksWithoutTrackRename(root, subtree, relSubtree, since, spawn
  *     a task card whose `track:` field doesn't name it — a raw `git mv` of a
  *     track folder instead of `track_update`.
  */
-export function writeRecordProblem(root, subtree, { spawnGit = spawnSync, fixed = [] } = {}) {
+export function writeRecordProblem(root, subtree, { spawnGit = spawnSync, fixed = [], uncommitted = [] } = {}) {
   const relSubtree = relSubtreeArg(root, subtree)
   const staged = stagedPaths(root, relSubtree, spawnGit)
   if (staged === null) return "Git couldn't list what is staged in this session's own desk, so the tidy's own step 7 checks could not run. Run --write-record again."
@@ -580,10 +580,11 @@ export function writeRecordProblem(root, subtree, { spawnGit = spawnSync, fixed 
   }
   const unfinished = (paths) => hasUnstagedWork(root, touchedTopLevelPaths(root, subtree, paths), spawnGit)
   // One fix with nothing left over beside it is enough: another may be another session's, which is still working there.
-  if (staged.length > 0 ? unfinished(staged) : fixed.every((fix) => unfinished([fix.path]))) {
+  if (staged.length > 0 ? unfinished(staged) : fixed.every((fix) => unfinished([fix.path])) || (uncommitted.length > 0 && hasUnstagedWork(root, uncommitted, spawnGit))) {
     return "the tidy's own step 7 checks did not pass: this session's own desk still has an unstaged change to a tracked file, or an untracked file that is not ignored, under something this run touched. Stage exactly what the tidy changed (never a folder, a pattern or -A), or run --defer if it isn't the tidy's own work, then run --write-record again."
   }
-  const bypassed = renamedTracksWithoutTrackRename(root, subtree, relSubtree, staged.length > 0 ? null : fixed[0].since, spawnGit)
+  const since = [null, ...fixed.slice(0, 1).map((fix) => fix.since)]
+  const bypassed = [...new Set(since.flatMap((commit) => renamedTracksWithoutTrackRename(root, subtree, relSubtree, commit, spawnGit)))]
   if (bypassed.length > 0) {
     const plural = bypassed.length === 1
     return `the tidy's own step 7 checks did not pass: ${bypassed.join(", ")} ${plural ? "has" : "have"} a task card whose track: field doesn't name it — only track_update keeps that in sync, so this looks like a track folder moved by a raw git mv. Fix the field (or redo the move with track_update) and run --write-record again.`
@@ -680,15 +681,19 @@ function keepReported(gitDir, key, findings, since) {
   writeFileSync(file, `${JSON.stringify({ ...readJson(file), [key]: [...earlier, ...added] }, null, 2)}\n`)
 }
 
-// The listed findings that are gone and whose path a commit has changed since they were listed, as `{ path, since }`.
-// A finding can also go without one, such as an untracked file moved by hand, and that is work nobody committed.
-function committedFixes(root, listed, current, spawnGit) {
-  return listed.filter((finding) => !current.some((now) => sameFinding(finding, now))).flatMap(({ path: at, since }) => {
+// The listed findings that are gone: `fixed`, as `{ path, since }`, when a commit has changed the path since the finding was listed, and
+// otherwise `uncommitted`, the path alone. An untracked file moved by hand leaves no commit, so it never counts as fixed.
+function goneFindings(root, listed, current, spawnGit) {
+  const gone = { fixed: [], uncommitted: [] }
+  for (const finding of listed) {
+    if (current.some((now) => sameFinding(finding, now))) continue
     // Git can't look up a redacted name, so the folder that holds it stands in.
-    const fixedPath = at.split(REDACTED_SEGMENT)[0] || "."
-    const changed = run(spawnGit, "git", ["-C", root, "diff", "--name-only", since, "HEAD", "--", fixedPath])
-    return changed.status === 0 && changed.stdout !== "" ? [{ path: fixedPath, since }] : []
-  })
+    const at = finding.path.split(REDACTED_SEGMENT)[0] || "."
+    const changed = run(spawnGit, "git", ["-C", root, "diff", "--name-only", finding.since, "HEAD", "--", at])
+    if (changed.status === 0 && changed.stdout !== "") gone.fixed.push({ path: at, since: finding.since })
+    else gone.uncommitted.push(at)
+  }
+  return gone
 }
 
 function forgetReported(gitDir, key) {
@@ -841,8 +846,8 @@ function runTidy({
     return 0
   }
 
-  const fixed = committedFixes(status.root, readReported(gitDir, own), status.findings, spawnGit)
-  const problem = writeRecordProblem(status.root, status.subtree, { spawnGit, fixed })
+  const gone = goneFindings(status.root, readReported(gitDir, own), status.findings, spawnGit)
+  const problem = writeRecordProblem(status.root, status.subtree, { spawnGit, ...gone })
   if (problem !== null) {
     io.stdout.write(`${problem}\n`)
     return 1
