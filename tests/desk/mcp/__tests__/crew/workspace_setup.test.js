@@ -418,7 +418,11 @@ test("start names a personal file that updating the clone would replace, whateve
         git(clone, ["remote", "add", "origin", "https://github.com/acme/team.git"])
       }
       await fs.appendFile(path.join(clone, ".git", "info", "exclude"), "/notes\n")
-      if (repository) await nested(path.join(clone, "notes"))
+      if (submodule && repository) {
+        // The submodule in place, at the commit the team recorded.
+        spawnSync("git", ["clone", "-q", repo.bare, path.join(clone, "notes")])
+        git(path.join(clone, "notes"), ["checkout", "-q", "HEAD~1"])
+      } else if (repository) await nested(path.join(clone, "notes"))
       else if (link) await fs.symlink("nowhere", path.join(clone, "notes"))
       else {
         await fs.mkdir(path.dirname(path.join(clone, mine)), { recursive: true })
