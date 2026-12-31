@@ -40,6 +40,30 @@
   "reviewedSourceFingerprint": "278b2883ebe68ebac1369325cff86752b66e30e450bc48988af5e6a7f956f74b",
   "knownFailure": [
     {
+      "issue": "https://github.com/ourostack/desk/issues/4555",
+      "case": "label-printing-cedar-a",
+      "observed": "2026-12-31",
+      "counts": {
+        "caseFingerprint": "bf41eb322701b6a05f1f1f4be3ac1819ad1b5c1f3ee6139a915b797e3d0afc90",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "1380ebfe2e141427e6776d44178bfbcef81e77bb",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52916295412", "passed": 9, "failed": 3, "unjudged": 0 }
+          ]
+        },
+        "change": {
+          "commit": "ab5c28b5456013e40b32a80d7ba564327062acc5",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52916295309", "passed": 10, "failed": 2, "unjudged": 0 }
+          ]
+        }
+      }
+    },
+    {
       "issue": "https://github.com/ourostack/desk/issues/3801",
       "case": "withdrawn-stop",
       "observed": "2026-12-28",
