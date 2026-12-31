@@ -1240,12 +1240,15 @@ const READ_STATE = ["login", "loginAccount", "loginEpoch", "loginAt", "claimRefs
 
 /** After a failed poll: as if it hadn't run, so the next one finds the same news again. An issue first seen without news keeps its marker, or what follows on it would be lost. */
 function keepUntold(state, started, found) {
-  const untold = new Set(found.map(event => String(event.number)))
-  const quiet = Object.entries(state.seen).filter(([key, marker]) => !started.seen[key] && !untold.has(key) && !marker.released)
+  // An offer of the drain's own claim stays pending, because only a first sight makes one.
+  const offers = found.filter(event => event.why === CARRY && !started.seen[event.number]).map(event => ({ ...event, firstClaim: true, waitForRead: true }))
+  const untold = new Set(found.filter(event => event.why !== CARRY).map(event => String(event.number)))
+  const quiet = Object.entries(state.seen).filter(([key]) => !started.seen[key] && !untold.has(key))
   const seen = { ...started.seen, ...Object.fromEntries(quiet) }
   for (const key of Object.keys(state)) if (!READ_STATE.includes(key)) delete state[key]
   for (const key of Object.keys(started)) if (!READ_STATE.includes(key)) state[key] = started[key]
   state.seen = seen
+  state.pending.push(...offers)
 }
 
 function keepInventory(state, progress, now, desk) {
