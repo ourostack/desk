@@ -1,0 +1,1 @@
+Asked for a small script just to paste into the chat, your agent now pastes it, without running or saving it, where it sometimes sent a plan and waited for your go. Other new work still waits for your go.

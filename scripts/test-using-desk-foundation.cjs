@@ -394,6 +394,8 @@ function main() {
   // (pressure-tested 2026-11-12).
   assertSectionConcepts(section(skill, "Alignment"), [
     /Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
+    // Asked to have a small script pasted, an agent sometimes sent a plan and a go request instead (#4503). Other new work still asks.
+    /For new work \(not a paste-only small script: paste unrun\), end with "Say go and I'll start on <outcome>\.", then stop without edits\./u,
     // An agent pitched a change to an app from its card alone, and the app already did part of it.
     /find and open it or its code, on the desk or not: notes don't show what each user meets today/u,
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
