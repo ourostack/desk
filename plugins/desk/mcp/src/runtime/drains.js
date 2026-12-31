@@ -1051,6 +1051,7 @@ async function refreshReleasedInputs(api, drain, state, listed, recorded, deferr
   for (const [key, marker] of Object.entries(state.seen)) if (releasedWork(marker)) extra.add(Number(key))
   const present = new Set([...listed.issues.map(issue => issue.number), ...deferred.map(item => item.number)])
   const numbers = [...extra].filter(number => !present.has(number))
+  if (!numbers.length) return
   const start = numbers.indexOf(state.nextRelease)
   if (start > 0) numbers.push(...numbers.splice(0, start))
   delete state.nextRelease
@@ -1457,6 +1458,8 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   if (seed?.deferred.length) return seed
   const seen = full ? {} : { ...state.seen }
   const recorded = progress?.recorded ?? []
+  const recording = recorded.length
+  const order = new Map(issues.map((issue, index) => [issue.number, index]))
   const refresh = progress?.refresh
   const complete = key => {
     if (!refresh) return
@@ -1537,6 +1540,13 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
     if (start > 0) todo.push(...todo.splice(0, start))
     delete state.nextPickup
   }
+  if (!pickups && todo.some(item => item.before?.released)) {
+    const releases = todo.filter(item => item.before?.released)
+    const start = releases.findIndex(item => item.issue.number === state.nextRelease)
+    if (start > 0) releases.push(...releases.splice(0, start))
+    delete state.nextRelease
+    todo.splice(0, todo.length, ...todo.filter(item => !item.before?.released), ...releases)
+  }
   const verdicts = pickups ? new Map() : await attribute(api, drain, state, todo.filter((item) => item.scan), now, supplement, canRead, deferred)
   const needsNews = item => !item.baseline && item.before && !item.edited && verdicts.get(item.issue.number)?.kind !== "news"
   const reads = pickups ? [] : todo.filter(item => verdicts.get(item.issue.number)?.kind !== "deferred" && (item.issue.comments > 0 || needsNews(item)))
@@ -1545,6 +1555,13 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   let nextRead = 0
   for (const item of todo) {
     const { issue, key, before } = item
+    if (!pickups && before?.released && !canRead(4)) {
+      state.nextRelease ??= issue.number
+      seen[key] = before
+      deferred.push({ number: issue.number, message: READ_PAUSE.message, code: READ_PAUSE.code })
+      if (!held || issue.updated_at < held) held = issue.updated_at
+      continue
+    }
     if (item === reads[nextRead]) {
       const batch = reads.slice(nextRead, nextRead + NEWS_BATCH)
       nextRead += batch.length
@@ -1648,6 +1665,9 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
     state.cursor = cursor || isoSeconds(now)
     if (full) state.syncedAt = new Date(now).toISOString()
   }
+  const additions = recorded.splice(recording)
+  additions.sort((a, b) => order.get(a.number) - order.get(b.number))
+  recorded.push(...additions)
   return { recorded, deferred }
 }
 

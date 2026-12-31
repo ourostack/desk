@@ -50,7 +50,8 @@ function releasePaused(issue, comments, bodySource) {
   const sources = [{ body: issue.body, user: bodySource && { login: bodySource.login }, id: "body", updated_at: bodySource?.at },
     ...comments].sort((a, b) => (Date.parse(a.updated_at) || 0) - (Date.parse(b.updated_at) || 0) || a.id - b.id)
   for (const source of sources) {
-    const author = source.user?.login?.toLowerCase() ?? "body"
+    const author = source.id !== "body" && source.created_at !== source.updated_at
+      ? undefined : source.user?.login?.toLowerCase()
     const hidden = []
     const lines = withoutFences(source.body ?? "").replace(/<!--[\s\S]*?(?:-->|$)/gu, "").split("\n")
     for (const [index, line] of lines.entries()) {
@@ -62,7 +63,7 @@ function releasePaused(issue, comments, bodySource) {
       if (hidden.length || /^\s*>/u.test(line)) continue
       if (/^(?:(?:the|my|this) (?:hold|stop) (?:is |has been )?(?:lifted|ended|removed)|I (?:lift|end|remove) (?:my|the|this) (?:hold|stop))\b/iu.test(line.trim())) {
         if (!bodySource && [...stops.keys()].some(key => key.startsWith("body:"))) releaseBodyCheck = true
-        const own = [...stops].filter(([, login]) => login === author)
+        const own = author ? [...stops].filter(([, login]) => login === author) : []
         if (own.length === 1) stops.delete(own[0][0])
       } else if (paused.test(line) ||
           /^(?:(?:Please )?stop(?:[.!:]|$| (?:all work|work(?:ing)?|this (?:issue|work))\b)|Do not (?:work|start|continue|resume)(?:[.!:]|$| (?:on this issue|this work|until|yet|work(?:ing)?)\b))/iu.test(line.trim())) {

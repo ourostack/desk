@@ -2772,7 +2772,7 @@ for (const claimAs of [undefined, owner.claimAs]) {
     assert.match(wake.message, /offers, not assignments.*Check current claims, waits and stops/u)
   })
 
-  test(`slow release checks make durable progress without starving news (${claimAs ?? "unnamed"})`, async () => {
+  for (const listing of ["304", "delta", "full"]) test(`slow release checks make durable progress without starving news (${claimAs ?? "unnamed"}, ${listing})`, async () => {
     const numbers = Array.from({ length: 100 }, (_, index) => index + 1)
     const w = await releasedWorld(claimAs, numbers)
     let elapsed = 0
@@ -2784,9 +2784,14 @@ for (const claimAs of [undefined, owner.claimAs]) {
     w.events = async () => { elapsed += 500; return [] }
     const arrival = { ...issue(1000, T(3)), state: "open", labels: [], assignees: [], comments: 0 }
     w.issues.push(arrival)
-    w.api.changedIssues = async () => ({ issues: [arrival] })
+    w.api.changedIssues = async () => ({ issues: listing === "304" ? [arrival] : w.issues })
     const offered = new Set()
     for (let turn = 1; turn <= 8 && offered.size < 100; turn++) {
+      if (listing === "full") {
+        const state = w.state()
+        delete state.syncedAt
+        writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: state }))
+      }
       elapsed = 0
       checked.clear()
       const result = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + turn * 60_000, ackCommand: ["node", "drains.js"], clock: () => elapsed })
@@ -2798,7 +2803,7 @@ for (const claimAs of [undefined, owner.claimAs]) {
         offered.add(event.number)
       }
       for (const wake of result.wakes) ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, now: NOW + turn * 60_000 })
-      w.api.changedIssues = async () => ({ notModified: true })
+      if (listing === "304") w.api.changedIssues = async () => ({ notModified: true })
     }
     assert.equal(offered.size, 100, "rotation eventually offers every release")
   })
@@ -2917,12 +2922,15 @@ for (const claimAs of [undefined, owner.claimAs]) {
       assert.deepEqual(result.errors, [])
       assert.equal(result.wakes.flatMap(wake => wake.events).some(event => event.released), !independent)
     })
-    for (const source of ["body", "edited comment", "different body editor"]) test(`an old lift cannot cancel a new ${source} stop (${claimAs ?? "unnamed"}, queued ${queued})`, async () => {
+    for (const source of ["body", "edited comment", "same-second edited comment", "different comment editor", "different body editor"]) test(`an old lift cannot cancel a new ${source} stop (${claimAs ?? "unnamed"}, queued ${queued})`, async () => {
       const w = await releasedWorld(claimAs)
       if (queued) await w.run(60)
       w.notes[7].push({ id: 81, body: "I lift my hold.", user: { login: "casey" }, created_at: T(3), updated_at: T(3) })
       const stop = "Do not work on this issue until I lift the hold."
-      if (source === "edited comment") w.notes[7].push({ id: 80, body: stop, user: { login: "casey" }, created_at: T(1), updated_at: T(5) })
+      if (source.includes("comment")) {
+        w.notes[7].push({ id: 80, body: stop, user: { login: "casey" }, created_at: T(1), updated_at: source === "same-second edited comment" ? T(3) : T(5) })
+        if (source === "different comment editor") w.notes[7][2].created_at = w.notes[7][2].updated_at = T(6)
+      }
       else {
         Object.assign(w.issues[0], { body: stop, user: { login: "casey" }, created_at: T(0) })
         w.api.editPage = async () => ({ body: stop, updatedAt: T(6), total: 1, hasMore: false,
