@@ -1,0 +1,120 @@
+import { test } from "node:test"
+import { strict as assert } from "node:assert"
+import { renameSync, writeFileSync } from "node:fs"
+import * as path from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
+import { hashOf } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
+import { card, issue, pull, read, until, world } from "./_work_helpers.js"
+
+const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang, and Windows can't pause a process"
+const ID = "home/garden/shed"
+const HASH = hashOf(ID).slice(0, 12)
+const OPEN = card("shed", { steps: [["build", "pending", "—"]] })
+// Appends a tick to its file until it's ended.
+const ticking = (file) => ["node", "-e", `setInterval(() => require("fs").appendFileSync(${JSON.stringify(file)}, "."), 50)`]
+
+test("the agent gets its brief in the work's own folder, and the seat is free again when it ends", { skip }, () => {
+  const { dir, host, publish, refs } = world()
+  publish({ shed: OPEN })
+  const notes = path.join(dir, "notes.md")
+  writeFileSync(notes, "Speak softly, 'please' {worker}.\n")
+  const oak = host("oak", { brief: notes, agent: ["node", "-e", "console.log(process.cwd()); console.log(process.argv[1]); process.exit(3)", "{brief}"] })
+  const run = oak.work("run", ID)
+  assert.equal(run.status, 1)
+  assert.match(run.stdout, new RegExp(`card-${HASH}\\n`, "u"))
+  assert.equal(run.stdout.split(ID).length, 2, "the brief names the work once")
+  assert.match(run.stdout, /Speak softly, 'please' oak-card-/u)
+  assert.match(run.stdout, /exit code 3/u)
+  assert.equal(refs(), "")
+  const own = oak.work("run", ID, "--", "node", "-e", "console.log(process.argv.slice(1).join('|'))", "a b", "--config", "{brief}")
+  assert.equal(own.status, 0, own.stderr)
+  assert.match(own.stdout, /^a b\|--config\|\{brief\}$/mu)
+})
+
+test("a second machine is refused while the first works, and takes over once the first is gone", { skip }, async () => {
+  const { dir, host, publish } = world()
+  publish({ shed: OPEN })
+  const file = path.join(dir, "ticks")
+  const first = host("oak").start("run", ID, "--", ...ticking(file))
+  await until(() => read(file), { say: () => first.text })
+  const elm = host("elm")
+  const refused = elm.work("run", ID, "--", "node", "-e", "console.log('ran')")
+  assert.equal(refused.status, 1)
+  assert.match(refused.stderr, / oak /u)
+  assert.doesNotMatch(refused.stdout, /ran/u)
+  assert.match(elm.ready().waiting[0].reason, /oak/u)
+  first.child.kill("SIGKILL")
+  await until(() => elm.work("run", ID, "--", "node", "-e", "console.log('ran')").status === 0)
+})
+
+test("an agent stands still while its machine can't show it's there, goes on after, and is ended once replaced", { skip }, async () => {
+  const { dir, host, publish, desk } = world()
+  publish({ shed: OPEN })
+  const file = path.join(dir, "ticks")
+  const oak = host("oak").start("run", ID, "--", ...ticking(file))
+  await until(() => read(file), { say: () => oak.text })
+  const still = async () => { const was = read(file).length; await sleep(400); return read(file).length === was }
+  renameSync(desk, `${desk}.away`)
+  const away = Date.now()
+  await until(still)
+  assert.ok(Date.now() - away < 4000 + 400, "before anybody else could start")
+  renameSync(`${desk}.away`, desk)
+  await until(async () => !(await still()))
+
+  oak.child.kill("SIGSTOP")
+  const elm = host("elm")
+  let next
+  await until(async () => {
+    next = elm.start("run", ID, "--", ...ticking(path.join(dir, "other")))
+    return Promise.race([next.ended.then(() => false), until(() => read(path.join(dir, "other"))).then(() => true)])
+  })
+  oak.child.kill("SIGCONT")
+  assert.equal(await oak.ended, 1)
+  assert.match(oak.text, /another agent has it now/u)
+  assert.equal(await still(), true)
+  assert.equal(next.child.exitCode, null)
+})
+
+test("the agent is ended when the card is done or asks for something else, not for its own notes", { skip }, async () => {
+  const { dir, host, publish } = world()
+  publish({ shed: OPEN })
+  const file = path.join(dir, "ticks")
+  const oak = host("oak")
+  const run = () => oak.start("run", ID, "--", ...ticking(file))
+  let seen = run()
+  await until(() => read(file), { say: () => seen.text })
+  publish({ shed: card("shed", { steps: [["build", "in progress", "Half the wall stands"]], asked: "- [x] A blue door" }) })
+  await sleep(1500)
+  assert.equal(seen.child.exitCode, null)
+  publish({ shed: card("shed", { steps: [["build", "in progress", "—"]], outcome: "> No, a green one!" }) })
+  assert.equal(await seen.ended, 1)
+  assert.match(seen.text, /asks for changed/u)
+  writeFileSync(file, "")
+  seen = run()
+  await until(() => read(file), { say: () => seen.text })
+  publish({ shed: card("shed", { status: "done" }) })
+  assert.equal(await seen.ended, 1)
+  assert.match(seen.text, /card is done/u)
+  assert.match(oak.work("run", ID).stderr, /published card is done/u)
+})
+
+test("an issue is claimed first: a predecessor's claim is taken over, anybody else's means no agent", { skip }, () => {
+  const { host, publish, github, refs } = world()
+  publish({ shed: OPEN })
+  github({ refs: { "o/r#1": issue("o/r#1"), "o/r#2": pull("o/r#2") } })
+  const claims = (holder) => ({
+    claim: ["node", "-e", `console.error("held by ${holder}."); process.exit(1)`],
+    takeOver: ["node", "-e", "console.log('took', ...process.argv.slice(1))", "{issue}", "{worker}", "{holder}"],
+    agent: ["node", "-e", "console.log('ran')"],
+  })
+  const mine = `elm-card-${hashOf("o/r#1").slice(0, 12)}-0a1b`
+  const over = host("oak", claims(mine)).work("run", "o/r#1")
+  assert.equal(over.status, 0, over.stderr)
+  assert.match(over.stderr, new RegExp(`took o/r#1 oak-card-\\S+ ${mine}`, "u"))
+  const other = host("ash", claims("somebody-else")).work("run", "o/r#1")
+  assert.equal(other.status, 1)
+  assert.match(other.stderr, /somebody-else/u)
+  assert.doesNotMatch(other.stdout, /ran/u)
+  assert.equal(refs(), "")
+  assert.match(host("ash2", claims("somebody-else")).work("run", "o/r#2").stdout, /ran/u, "a pull request has no claim")
+})

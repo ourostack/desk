@@ -137,11 +137,12 @@ test("a push that arrived without its answer still gives the seat, and one that 
   const { host } = shared()
   const kept = { status: 1, stdout: "", stderr: "connection reset" }
   let lose = "answer"
-  const session = host("a", { push: (run) => { if (lose === "push") return kept; const done = run(); return lose === "answer" ? kept : done } })()
+  let at = NOW
+  const session = host("a", { clock: () => (at += 1000), push: (run) => { if (lose === "push") return kept; const done = run(); return lose === "answer" ? kept : done } })()
   assert.equal(session.record.host, "a")
   assert.equal(session.active(), true)
   lose = "push"
-  assert.equal(session.active(), true)
+  assert.equal(session.active(), null)
   lose = null
   assert.equal(session.active(), true)
   assert.equal(session.overtaken(), null)

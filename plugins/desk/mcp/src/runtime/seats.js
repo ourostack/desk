@@ -7,11 +7,10 @@ import { createHash } from "node:crypto"
 import * as os from "node:os"
 import * as path from "node:path"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
-import { drainsHome } from "./drains.js"
-import { readStates, savePolled } from "./poll-state.js"
+import { drainsHome, readStates, savePolled } from "./poll-state.js"
 import { processGone } from "./process-gone.js"
 
-export const RECENT_MS = 10 * 60_000
+const RECENT_MS = 10 * 60_000
 // Every Git repository has the empty tree, so a seat's commit sends nothing else along.
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 const WORK_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:issues|pull)\/([1-9]\d*)$/u
@@ -45,7 +44,7 @@ function ownedElsewhere(work, tools) {
 export const hashOf = (id) => createHash("sha256").update(id).digest("hex")
 
 /** Every seat somebody shows, or only `ref`'s, as a Map from ref to `{ sha, at, record, live }`. `at` is when this host first saw it like that. */
-export function readSeats({ git, host, env, clock = Date.now, ref = "refs/seats/*" }) {
+export function readSeats({ git, host, env, clock = Date.now, staleMs = RECENT_MS, ref = "refs/seats/*" }) {
   const file = path.join(drainsHome({ env }), "seats-seen.json")
   // A process id from before this machine last started belongs to something else by now.
   const gone = ({ pid, startedAt }) => processGone(pid) || Date.parse(startedAt) < Date.now() - os.uptime() * 1000
@@ -61,25 +60,25 @@ export function readSeats({ git, host, env, clock = Date.now, ref = "refs/seats/
   })
   // One not shown here may be another desk's, so it's only forgotten after a day.
   savePolled(file, before, Object.fromEntries([...Object.entries(before).filter(([, seen]) => clock() - seen.at < 24 * 3_600_000), ...seats]))
-  return new Map(seats.map(([name, seen]) => [name, { ...seen, live: seen.record !== null && clock() - seen.at < RECENT_MS && !(seen.record.host === host && gone(seen.record)) }]))
+  return new Map(seats.map(([name, seen]) => [name, { ...seen, live: seen.record !== null && clock() - seen.at < staleMs && !(seen.record.host === host && gone(seen.record)) }]))
 }
 
 /**
  * Takes `seat` for this session unless its work is someone else's or another live session is on it. Returns `{ reason, owner, host }`
  * when there is nothing to start here. Otherwise returns `{ record, active, overtaken, leave }`: call `active` every so often while the
- * session works (false once another session has the seat), `overtaken` before publishing (it returns `{ reason, owner, host }` when this
+ * session works (false once another session has the seat, null when it couldn't be sent), `overtaken` before publishing (it returns `{ reason, owner, host }` when this
  * session was replaced or the card changed, so it stands down), and `leave` when the session ends. `cardBlob` is the card as this session
  * read it, or null not to compare it: a card changed since then may be finished work. `git(args, { allowFailure })` runs in a clone of the
  * shared Desk.
  */
-export function startSeat({ seat, work, session, host, deskBranch, cardBlob = null, git, env, spawn, clock = Date.now }) {
+export function startSeat({ seat, work, session, host, deskBranch, cardBlob = null, git, env, spawn, clock = Date.now, staleMs = RECENT_MS }) {
   const elsewhere = ownedElsewhere(work, { env, spawn })
   if (elsewhere) return { ...elsewhere, host: null }
   const ref = `refs/seats/${hashOf(seat)}`
   const record = { seat, session, host, pid: process.pid, startedAt: new Date(clock()).toISOString() }
   let mine = ""
   const other = () => {
-    const { sha = "", live = false, record: seen = null } = readSeats({ git, host, env, clock, ref }).get(ref) ?? {}
+    const { sha = "", live = false, record: seen = null } = readSeats({ git, host, env, clock, staleMs, ref }).get(ref) ?? {}
     return { sha, live: live && seen.session !== session, taken: { reason: `running_on:${seen?.host ?? "nobody"}`, owner: seen?.session ?? null, host: seen?.host ?? null } }
   }
   /** Puts a new commit of ours where `expected` is. False means somebody else's is there. */
@@ -121,6 +120,5 @@ export function startSeat({ seat, work, session, host, deskBranch, cardBlob = nu
     leave()
     return blocked
   }
-  // A note that can't be sent is only a missed sighting; the next one follows shortly.
-  return { record, overtaken, leave, active: () => { try { return show(mine) } catch { return true } } }
+  return { record, overtaken, leave, active: () => { try { return show(mine) } catch { return null } } }
 }
