@@ -44,10 +44,11 @@ const release = /^\s*<!-- ouro-claim-release: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 const takenFrom = /^Taken over by \S+ from ([a-zA-Z0-9_.-]+): /u
 const LAPSE_MS = 2 * 3_600_000
 
-function releasePaused(issue, comments) {
+function releasePaused(issue, comments, bodySource) {
   const stops = new Map()
-  const sources = [{ body: issue.body, user: issue.user, id: "body" }, ...comments.toSorted((a, b) =>
-    Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id)]
+  let releaseBodyCheck = false
+  const sources = [{ body: issue.body, user: bodySource && { login: bodySource.login }, id: "body", updated_at: bodySource?.at },
+    ...comments].sort((a, b) => (Date.parse(a.updated_at) || 0) - (Date.parse(b.updated_at) || 0) || a.id - b.id)
   for (const source of sources) {
     const author = source.user?.login?.toLowerCase() ?? "body"
     const hidden = []
@@ -60,6 +61,7 @@ function releasePaused(issue, comments) {
       }
       if (hidden.length || /^\s*>/u.test(line)) continue
       if (/^(?:(?:the|my|this) (?:hold|stop) (?:is |has been )?(?:lifted|ended|removed)|I (?:lift|end|remove) (?:my|the|this) (?:hold|stop))\b/iu.test(line.trim())) {
+        if (!bodySource && [...stops.keys()].some(key => key.startsWith("body:"))) releaseBodyCheck = true
         const own = [...stops].filter(([, login]) => login === author)
         if (own.length === 1) stops.delete(own[0][0])
       } else if (paused.test(line) ||
@@ -68,7 +70,7 @@ function releasePaused(issue, comments) {
       }
     }
   }
-  return stops.size > 0
+  return { held: stops.size > 0, releaseBodyCheck }
 }
 
 // `gh ouro-pr` adds a comment for every claim, renewal, takeover and release, so an issue can hold several claims.
@@ -107,7 +109,7 @@ export const ownClaimComment = (comment, login, claimAs) => Boolean(claimAs) &&
   new RegExp(`^<!-- ouro-claim(?:-release)?: ${claimAs.replaceAll(".", "\\.")} -->\\s*$`, "mu").test(comment.body)
 
 // Only a live claim identifies the drain. Several drains can post with the same GitHub login.
-export function readClaim(drain, issue, everyComment, waits) {
+export function readClaim(drain, issue, everyComment, waits, bodySource) {
   const owned = reply => reply.user?.login?.toLowerCase() === drain.account.toLowerCase()
   // Anybody can comment on a public issue, so a claim or release counts only from the repository's own people, as in `gh ouro-pr`.
   // The drain's own account always counts: GitHub can call it NONE. `gh ouro-pr` makes that exception for one fixed account.
@@ -124,9 +126,11 @@ export function readClaim(drain, issue, everyComment, waits) {
     if (!Number.isSafeInteger(comment.id) || comment.id <= 0 ||
         !(Date.parse(comment.created_at) <= Date.parse(comment.updated_at)) ||
         !(Date.parse(comment.updated_at) <= Date.parse(issue.updated_at))) return { claimed: true }
+    const pause = releasePaused(issue, everyComment, bodySource)
     const releaseHeld = issue.state !== "open" || !Array.isArray(issue.assignees) || issue.assignees.length > 0 ||
-      waits.times || waits.problem || releasePaused(issue, everyComment) || issue.labels?.some(label => held.test(label.name ?? label))
-    return { claimed: true, released: { id: comment.id, at: comment.updated_at, createdAt: comment.created_at }, ...(releaseHeld ? { releaseHeld: true } : {}) }
+      waits.times || waits.problem || pause.held || issue.labels?.some(label => held.test(label.name ?? label))
+    return { claimed: true, released: { id: comment.id, at: comment.updated_at, createdAt: comment.created_at },
+      ...(releaseHeld ? { releaseHeld: true } : {}), ...(pause.releaseBodyCheck ? { releaseBodyCheck: true } : {}) }
   }
   if (!claims.some(item => owned(item.comment))) return {}
   // A held or competing claim isn't ours to advance, but isn't a new assignment either.

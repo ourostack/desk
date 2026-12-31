@@ -333,7 +333,7 @@ export function wakeMessage(repo, events, claimAs) {
     : ""
   const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. Workers answer in separate comments without your named marker.` : ""
   const release = ordinary.some(event => event.released)
-    ? "Released issues are offers, not assignments. Check current claims, waits and stops before starting a worker; leave another worker's issue to them."
+    ? "Released issues are offers, not assignments. Check current claims, waits and stops, then claim available work before starting a worker. A delivery receipt proves no ownership. Leave another worker's issue to them."
     : ""
   return [wakePrefix(repo), first, news, release, handoff, status].filter(Boolean).join(" ")
 }
@@ -1002,14 +1002,14 @@ async function refreshReviews(api, drain, state, listed, progress, recorded, def
 
 // Deadlines and claim retries can fall outside the delta. Re-read those issues without moving
 // the repository cursor; a failure holds only that issue.
-async function includeWakeIssues(api, drain, state, listed, now, { extra, pickups, onlyExtra = false }) {
+async function includeWakeIssues(api, drain, state, listed, now, { extra, pickups }) {
   const present = new Set(listed.issues.map(issue => issue.number))
   // The claim supplement must not undo the review batch limit.
   if (extra) for (const number of state.reviewChecks ?? []) present.add(number)
   const deferred = []
   for (const [key, marker] of Object.entries(state.seen)) {
     const number = Number(key)
-    if (present.has(number) || (!extra?.has(number) && (onlyExtra || !dueReviews(drain, state, key, now, pickups).length))) continue
+    if (present.has(number) || (!extra?.has(number) && !dueReviews(drain, state, key, now, pickups).length)) continue
     listed.untouched = false
     try {
       const hold = quotaHold(api.quota?.(), null, now)
@@ -1031,7 +1031,7 @@ async function includeWakeIssues(api, drain, state, listed, now, { extra, pickup
 // A 304 is a statement about the listing, not the contents of a claim. A same-second edit can
 // replace the handoff or add a hold without changing the listing's timestamp or comment count.
 async function refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead, released = false) {
-  const extra = new Set(state.pending.map(event => event.number))
+  const extra = new Set(state.pending.filter(event => !event.released).map(event => event.number))
   const entries = Object.entries(state.seen)
   if (released || extra.size || recorded.length || entries.some(([key, marker]) => marker.goneAt === undefined &&
       ((claimDue(marker) && !claimAtRest(marker, now)) || dueReviews(drain, state, key, now).length))) {
@@ -1049,11 +1049,26 @@ async function refreshClaimInputs(api, drain, state, listed, recorded, deferred,
 async function refreshReleasedInputs(api, drain, state, listed, recorded, deferred, now, canRead) {
   const extra = new Set(state.pending.filter(event => event.released).map(event => event.number))
   for (const [key, marker] of Object.entries(state.seen)) if (releasedWork(marker)) extra.add(Number(key))
-  const offset = listed.issues.length
-  deferred.push(...await includeWakeIssues(api, drain, state, listed, now, { extra, onlyExtra: true }))
-  if (listed.issues.length > offset) {
-    const result = await recordChanges(api, drain, state, { issues: listed.issues.slice(offset), deferred }, { now, supplement: true, canRead })
-    recorded.push(...result.recorded)
+  const present = new Set([...listed.issues.map(issue => issue.number), ...deferred.map(item => item.number)])
+  const numbers = [...extra].filter(number => !present.has(number))
+  const start = numbers.indexOf(state.nextRelease)
+  if (start > 0) numbers.push(...numbers.splice(0, start))
+  delete state.nextRelease
+  for (const [index, number] of numbers.entries()) {
+    if (!canRead(4)) {
+      state.nextRelease = number
+      for (const number of numbers.slice(index)) deferred.push({ number, message: READ_PAUSE.message, code: READ_PAUSE.code })
+      break
+    }
+    listed.untouched = false
+    try {
+      const issue = await currentIssue(api, drain, state, number, now)
+      const result = await recordChanges(api, drain, state, { issues: [issue], deferred }, { now, supplement: true, canRead })
+      listed.issues.push(issue)
+      recorded.push(...result.recorded)
+    } catch (error) {
+      deferred.push({ number, message: error.message, code: error.code })
+    }
   }
 }
 
@@ -1153,7 +1168,8 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       if (deferred.length > 0) delete state.etag
       else if (listed.newEtag) state.etag = listed.etag
       if (deferred.length > 0) {
-        if (pickups || drain.claimAs || deferred.some(item => state.seen[item.number]?.lookAgain?.times)) delete state.syncedAt
+        if (pickups || (drain.claimAs && deferred.some(item => !state.seen[item.number]?.released)) ||
+            deferred.some(item => state.seen[item.number]?.lookAgain?.times)) delete state.syncedAt
         const refusal = drain.useGhToken && deferred.find(item => item.code === "drains_gh_token_refused")
         const examples = refusal && !deferred.slice(0, 3).includes(refusal) ? [...deferred.slice(0, 2), refusal] : deferred.slice(0, 3)
         const shown = examples.map((item) => `#${item.number} (${item.message})`).join(", ")
@@ -1570,7 +1586,21 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         }
         seen[key].lookAgain = issueWaits(issue, replies, api.login, before?.lookAgain)
         if (issue.comments > 0) seen[key].lookAgain.count = issue.comments
-        if (claims) Object.assign(seen[key], readClaim({ ...drain, account: api.login }, issue, replies, seen[key].lookAgain))
+        if (claims) {
+          let { releaseBodyCheck, ...claim } = readClaim({ ...drain, account: api.login }, issue, replies, seen[key].lookAgain)
+          if (releaseBodyCheck) {
+            const page = await api.editPage(drain.repo, issue.number, { snapshot: true })
+            if (!page || !validPage(page) || page.updatedAt !== issue.updated_at || page.body !== issue.body) {
+              throw Object.assign(new Error("Check the body's stop and its edit history on the next poll before treating a lift as permission."), { code: "drains_issues_deferred" })
+            }
+            // With edits, the reporter alone cannot identify who imposed the body's current stop.
+            const source = page.total === 0 && page.edits.length === 0 && !page.hasMore && validTime(issue.created_at) && isText(issue.user?.login)
+              ? { login: issue.user.login, at: issue.created_at } : undefined
+            claim = readClaim({ ...drain, account: api.login }, issue, replies, seen[key].lookAgain, source)
+            delete claim.releaseBodyCheck
+          }
+          Object.assign(seen[key], claim)
+        }
         if (seen[key].released) {
           const release = seen[key].released
           const same = before?.released?.id === release.id

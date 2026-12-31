@@ -254,6 +254,8 @@ On a wake or retry, Desk rechecks claims and pending assignments missing from th
 
 An open, unassigned issue whose last standing claim was released comes back as `released` on the next ordinary poll after the release was read, even without `claimAs` or any new activity. It remains available until taken; delivery is not a claim. Desk rechecks the issue and comments before each offer, including retries, and combines a release and ordinary news into one entry. A new claim, assignment, closure, wait or stop ends the release offer. An ordinary unassignment is not a release.
 
+A person's lift ends only their own stop, not another person's. If the body has been edited, Desk cannot attribute its stop to the original reporter: remove the ended stop from the body instead. Older lifts do not cancel newer stops.
+
 An independent backlog check must reconcile its own full list of claims and durable worker records before assigning new work. Desk does not change that check's paging, worker dispatch or permissions.
 
 ### Correct a mistaken stop

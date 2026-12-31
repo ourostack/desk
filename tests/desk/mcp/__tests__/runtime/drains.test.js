@@ -2771,6 +2771,37 @@ for (const claimAs of [undefined, owner.claimAs]) {
     assert.match(wake.message, /#99 Issue 99 \(new issue\)/u)
     assert.match(wake.message, /offers, not assignments.*Check current claims, waits and stops/u)
   })
+
+  test(`slow release checks make durable progress without starving news (${claimAs ?? "unnamed"})`, async () => {
+    const numbers = Array.from({ length: 100 }, (_, index) => index + 1)
+    const w = await releasedWorld(claimAs, numbers)
+    let elapsed = 0
+    const checked = new Set()
+    const get = w.api.get
+    w.api.get = async endpoint => { elapsed += 500; return get(endpoint) }
+    const comments = w.comments
+    w.comments = async (...args) => { elapsed += 500; checked.add(args[1]); return comments(...args) }
+    w.events = async () => { elapsed += 500; return [] }
+    const arrival = { ...issue(1000, T(3)), state: "open", labels: [], assignees: [], comments: 0 }
+    w.issues.push(arrival)
+    w.api.changedIssues = async () => ({ issues: [arrival] })
+    const offered = new Set()
+    for (let turn = 1; turn <= 8 && offered.size < 100; turn++) {
+      elapsed = 0
+      checked.clear()
+      const result = await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + turn * 60_000, ackCommand: ["node", "drains.js"], clock: () => elapsed })
+      assert.ok(elapsed < 40_000, `the poll checkpoints inside its turn (${elapsed} ms)`)
+      const events = result.wakes.flatMap(wake => wake.events)
+      if (turn === 1) assert.ok(events.some(event => event.number === 1000), "release reads cannot starve unrelated news")
+      for (const event of events.filter(event => event.released)) {
+        assert.ok(checked.has(event.number), "every offer was verified this turn")
+        offered.add(event.number)
+      }
+      for (const wake of result.wakes) ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, now: NOW + turn * 60_000 })
+      w.api.changedIssues = async () => ({ notModified: true })
+    }
+    assert.equal(offered.size, 100, "rotation eventually offers every release")
+  })
 }
 
 for (const reason of ["interval", "quota", "competing save", "recovery"]) test(`an unnamed queued release requires a current check after ${reason}`, async () => {
@@ -2875,7 +2906,8 @@ for (const claimAs of [undefined, owner.claimAs]) {
     for (const independent of [false, true]) test(`the issue author lifts a body stop ${queued ? "after queuing" : "before offering"} (${claimAs ?? "unnamed"}, independent ${independent})`, async () => {
       const w = await releasedWorld(claimAs)
       if (queued) await w.run(60)
-      Object.assign(w.issues[0], { body: "Do not work on this issue until I lift the hold.", user: { login: "casey" } })
+      Object.assign(w.issues[0], { body: "Do not work on this issue until I lift the hold.", user: { login: "casey" }, created_at: T(0) })
+      w.api.editPage = async () => ({ body: w.issues[0].body, updatedAt: w.issues[0].updated_at, total: 0, edits: [], hasMore: false })
       assert.deepEqual((await w.run(120)).wakes, [])
       if (independent) w.notes[7].push({ id: 80, body: "Stop: I am holding this work.", user: { login: "robin" }, created_at: T(3), updated_at: T(3) })
       w.notes[7].push({ id: 81, body: "I lift my hold.", user: { login: "casey" }, created_at: T(4), updated_at: T(4) })
@@ -2884,6 +2916,25 @@ for (const claimAs of [undefined, owner.claimAs]) {
       const result = await w.run(180)
       assert.deepEqual(result.errors, [])
       assert.equal(result.wakes.flatMap(wake => wake.events).some(event => event.released), !independent)
+    })
+    for (const source of ["body", "edited comment", "different body editor"]) test(`an old lift cannot cancel a new ${source} stop (${claimAs ?? "unnamed"}, queued ${queued})`, async () => {
+      const w = await releasedWorld(claimAs)
+      if (queued) await w.run(60)
+      w.notes[7].push({ id: 81, body: "I lift my hold.", user: { login: "casey" }, created_at: T(3), updated_at: T(3) })
+      const stop = "Do not work on this issue until I lift the hold."
+      if (source === "edited comment") w.notes[7].push({ id: 80, body: stop, user: { login: "casey" }, created_at: T(1), updated_at: T(5) })
+      else {
+        Object.assign(w.issues[0], { body: stop, user: { login: "casey" }, created_at: T(0) })
+        w.api.editPage = async () => ({ body: stop, updatedAt: T(6), total: 1, hasMore: false,
+          edits: [{ id: "edit-stop", editedAt: T(5), editor: { login: source === "body" ? "casey" : "robin" }, deletedAt: null }] })
+        if (source === "different body editor") w.notes[7][2].created_at = w.notes[7][2].updated_at = T(6)
+      }
+      Object.assign(w.issues[0], { comments: w.notes[7].length, updated_at: T(6) })
+      w.api.changedIssues = async () => ({ issues: [w.issues[0], { ...issue(8, T(6)), state: "open", labels: [], assignees: [], comments: 0 }] })
+      const result = await w.run(120)
+      assert.deepEqual(result.errors, [])
+      assert.ok(result.wakes.flatMap(wake => wake.events).every(event => !event.released))
+      assert.ok(result.wakes.flatMap(wake => wake.events).some(event => event.number === 8))
     })
   }
 }
