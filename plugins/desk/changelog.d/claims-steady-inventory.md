@@ -1,1 +1,0 @@
-**Somebody claiming one issue no longer disturbs the rest of an issue drain without `claimAs`.** When Desk learns of a new claim kept in git, it reads only that issue again, so other news arrives in the same poll even if that read fails. What `causeOfferSeconds` tracks keeps its first-seen times and deadlines. Released work somebody has just claimed still isn't offered.

@@ -1,0 +1,1 @@
+On macOS, `drains.js lanes plan` now refuses to judge lanes if `ps` leaves out a running process, even when the list ends on a complete row. A failed check for a process whose folders Desk can't read keeps the hold. On Linux, an exited process waiting for its parent to collect it no longer holds every lane.
