@@ -2615,7 +2615,7 @@ function changedEntries(entries, root, base, contractFingerprint, fail) {
 function findEntry(entries, root, target, fail) {
   const wanted = path.resolve(root, target);
   const entry = entries.find(({ file, suite }) => path.resolve(file) === wanted || suite.id === target);
-  if (!entry) fail(`not an eval suite: ${target}; give a suite id or a file from evals/`);
+  if (!entry) fail(`not an eval suite: ${target}; looked in ${path.join(root, "evals")}; give a suite id or a file from evals/`);
   return entry;
 }
 
@@ -2875,7 +2875,10 @@ async function runCommand(args, api) {
     entries = options.changed ? changedEntries(corpus.entries, root, options.base, api.contractFingerprint, api.fail) : [findEntry(corpus.entries, root, options.target, api.fail)];
   } else {
     if (options.changed) api.fail("--changed cannot run with --input-root; name one private suite file");
-    const file = path.resolve(inputRoot, options.target);
+    let file = path.resolve(inputRoot, options.target);
+    if (!fs.existsSync(file) && !path.isAbsolute(options.target) && !/[\\/]/u.test(options.target) && !options.target.endsWith(".json")) {
+      file = findEntry(api.loadSuites(inputRoot), inputRoot, options.target, api.fail).file;
+    }
     const suite = api.readJson(file);
     // Plugins already have their own root. Never borrow a missing world or fixture from the runner's checkout.
     const { fingerprint } = api.validateSuite(suite, inputRoot, path.relative(inputRoot, file).replaceAll(path.sep, "/"), null, validation);

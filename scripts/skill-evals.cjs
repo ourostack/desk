@@ -554,7 +554,7 @@ function loadSuites(repoRoot) {
   const directory = path.join(repoRoot, "evals");
   if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) fail(`missing evals directory: ${directory}`);
   const files = fs.readdirSync(directory).filter((file) => file.endsWith(".json")).sort();
-  if (files.length === 0) fail("no eval suites found");
+  if (files.length === 0) fail(`no eval suites found in ${directory}`);
   return files.map((file) => ({ file: path.join(directory, file), suite: readJson(path.join(directory, file)) }));
 }
 
@@ -1027,7 +1027,7 @@ async function main(args) {
   }
   if (command === "run") {
     const { runCommand } = require("./skill-evals-run.cjs");
-    return runCommand(args.slice(1), { validateRepo, validateSuite, contractFingerprint, recordResult, readJson, validateReasoningEffort, fail });
+    return runCommand(args.slice(1), { loadSuites, validateRepo, validateSuite, contractFingerprint, recordResult, readJson, validateReasoningEffort, fail });
   }
   if (command === "record") {
     if (!first || second !== "--result" || !extra || args.length !== 4) fail("usage: node scripts/skill-evals.cjs record <suite-file> --result <harness-result.json|->");
