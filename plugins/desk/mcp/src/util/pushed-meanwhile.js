@@ -3,7 +3,9 @@
 // version of the file this branch took in: by history or a merge under way, by publishing it from here, by the steps of a refused save, or because
 // a version this branch made landed there another way. While the default branch still has that version, nobody's push is in the way.
 // A reset, an amend or a rebase can drop that commit from the history. Then the save goes on only if every newer change there was published from here.
-// A save that has every line of a version somebody undid there since is refused too, unless this branch took that undo in.
+// A save that has every line of a version somebody undid there since is refused too, unless this branch took that undo in. All this is only looked at
+// when HEAD's version differs from the default branch's, or when this desk's newest note for the file does. Otherwise the save is an ordinary edit on
+// top of what is there and goes through, even with text that somebody added and took out again, or that a mixed reset took out of HEAD (#4521).
 
 import { createHash } from "node:crypto"
 import { mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs"
