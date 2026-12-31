@@ -767,7 +767,7 @@ if (agent === "desk:worker") {
   assert.equal(corruptAuditRes.desk.publishError, "status_not_blocked")
   assert.equal(corruptAuditRes.desk.cardStatus, null)
   assert.equal(corruptAuditRes.target.headCommit, null)
-  assert.equal(corruptAuditRes.target.unchanged, null)
+  assert.equal(corruptAuditRes.target.unchanged, false)
 
   // Audit also handles desk.git show failure (status !== 0) cleanly -> status_not_blocked.
   const showFailAuditRes = await runLaunch({
