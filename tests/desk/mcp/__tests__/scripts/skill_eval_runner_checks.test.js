@@ -49,6 +49,7 @@ test("dry runs resolve suite IDs and paths from the input root with a separate p
     const missing = preview("not-a-suite")
     assert.notEqual(missing.status, 0)
     assert.match(missing.stderr, /not-a-suite/u)
+    assert.match(missing.stderr, /ENOENT/u)
     assert.ok(missing.stderr.includes(path.join(inputRoot, "evals")), missing.stderr)
 
     for (const target of ["evals/missing.json", "absent.json", path.join(inputRoot, "missing.json")]) {

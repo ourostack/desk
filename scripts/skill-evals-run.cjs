@@ -2886,13 +2886,11 @@ async function runCommand(args, api) {
       try {
         file = findEntry(api.loadSuites(inputRoot), inputRoot, options.target, api.fail).file;
       } catch (error) {
-        if (!/[\\/]/u.test(options.target) && !options.target.endsWith(".json")) throw error;
         try {
           api.readJson(file);
         } catch (fileError) {
           api.fail(`${fileError.message}; ${error.message}; looked in ${path.join(inputRoot, "evals")}`);
         }
-        throw error;
       }
     }
     const suite = api.readJson(file);
