@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert"
 import { appendFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { card, read, until, world } from "./_work_helpers.js"
+import { card, issue, read, until, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
 const open = (slug) => card(slug, { steps: [["build", "pending", "—"]] })
@@ -79,4 +79,21 @@ test("two machines told at the same moment do a card once, each in its own termi
   await until(() => pids(dir).length === 3, { say: () => serves.map(({ text }) => text).join("\n") })
   await sleep(3000)
   assert.equal(pids(dir).length, 3)
+})
+
+test("claimed issues are passed by without a wait each, and GitHub is asked once for all of them, only while there's room", { skip }, async (t) => {
+  const { dir, host, publish, github, asked } = world()
+  publish({ a: card("a", { status: "drafting", next: "Water it." }) })
+  const refs = [1, 2, 3, 4, 5].map((number) => issue(`o/r#${number}`, { createdAt: `2026-12-0${number}T00:00:00Z` }))
+  github({ issues: refs, refs: Object.fromEntries(refs.map((one) => [`o/r#${one.number}`, one])) })
+  const full = path.join(dir, "full")
+  writeFileSync(full, "")
+  const serve = host("oak", { issues: "org:o", agent: staying(dir), settleSeconds: 30, githubSeconds: 60, retrySeconds: 60, retryMaxSeconds: 60, room: ["node", "-e", `process.exit(require("fs").existsSync(${JSON.stringify(full)}) ? 1 : 0)`], watch: [full], claim: ["node", "-e", "process.exit(process.argv[1] === 'o/r#1' ? 0 : 1)", "{issue}"] }).start("serve")
+  t.after(() => { serve.child.kill("SIGKILL"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
+  await sleep(1500)
+  assert.equal(asked(), "")
+  rmSync(full)
+  await until(() => pids(dir).length === 1, { say: () => serve.text })
+  assert.equal(count(serve.text, "refused o/r#"), 4)
+  assert.equal(count(asked(), "is:issue"), 1)
 })

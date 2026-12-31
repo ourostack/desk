@@ -15,7 +15,7 @@ import { loadFrontmatterParser } from "../desk/organization.js"
 import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
-import { cardName, lookAt, openDesk, readConfig, readRefs, WORKED, workHome } from "./work-ready.js"
+import { cardName, lookAt, notRead, openDesk, readConfig, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
@@ -40,7 +40,8 @@ function tellServe(env, id) {
   let socket
   let over = false
   const open = () => {
-    socket = net.connect(socketPath(env)).on("error", () => {}).on("connect", () => socket.write(`${JSON.stringify({ id })}\n`))
+    socket = net.connect(socketPath(env)).on("error", () => {})
+    socket.write(`${JSON.stringify({ id })}\n`)
     socket.on("close", () => { if (!over) setTimeout(open, 1000).unref() })
   }
   open()
@@ -87,7 +88,7 @@ export async function runWork({ id, config, command, env = process.env, out = pr
     }
     const folder = path.join(workHome(env), cardName(id))
     mkdirSync(folder, { recursive: true })
-    if (issue && config.claim && !isPull(id, env)) {
+    if (issue && config.claim) {
       claim({ id, config, worker, folder, env, seat, err })
       shown = Date.now()
       if (seat && seat.active() !== true) throw refused(id, "somebody else took it while it was being claimed")
@@ -158,9 +159,7 @@ export async function runWork({ id, config, command, env = process.env, out = pr
   }
 }
 
-const isPull = (id, env) => { try { return readRefs([id], env).get(id)?.__typename === "PullRequest" } catch { return false } }
-
-/** Claims an issue on GitHub. Refused by an earlier worker of this same work, which the seat has just shown to be gone: takes it over. */
+/** Claims an issue or pull request on GitHub. Refused by an earlier worker of this same work, which the seat has just shown to be gone: takes it over. */
 function claim({ id, config, worker, folder, env, seat, err }) {
   const run = (argv, values = {}) => {
     const [file, ...args] = fill(argv, { issue: id, worker, ...values })
@@ -171,7 +170,7 @@ function claim({ id, config, worker, folder, env, seat, err }) {
   const holder = done.said.match(new RegExp(`[\\w.-]+-${cardName(id)}-[0-9a-f]{4}(?![\\w-])`, "gu"))?.find((name) => name !== worker)
   if (!done.ok && holder && seat && config.takeOver) done = run(config.takeOver, { holder, why: "Its agent has ended: nobody is on its seat." })
   err.write(done.said && `${done.said}\n`)
-  if (!done.ok) throw refused(id, `it couldn't be claimed: ${done.said.split("\n")[0]}`)
+  if (!done.ok) throw refused(id, `it couldn't be claimed: ${done.said.split("\n")[0] || "the claim command failed"}`)
 }
 
 /** Opens workers until it's told to stop, or its own files change, so that whatever keeps it running starts the new version. */
@@ -184,6 +183,8 @@ export async function serveWork({ config, file, script, env = process.env, log, 
   const wait = (fails) => Math.min(seconds("retryMax"), seconds("retry") * 2 ** (fails - 1))
   const connected = new Set()
   const opening = new Map()
+  const github = notRead()
+  const old = () => Date.now() - github.at > seconds("github")
   let queue = []
   let prints = new Map()
   let nextLook = 0
@@ -205,25 +206,30 @@ export async function serveWork({ config, file, script, env = process.env, log, 
     connected.delete(id)
     opening.delete(id)
     log(end?.refused ? `refused ${id}: ${end.refused}` : end?.why ? `stopped ${id}: ${end.why}` : `ended ${id}: ${end ? `exit ${end.code} after ${minutes(end.ms)}` : "its worker is gone"}`)
-    if (!end?.taken) memory[id] = { ...memory[id], ended: Date.now(), look: end?.refused || end?.failed ? "failed" : "compare" }
+    if (!end?.taken) memory[id] = { ...memory[id], had: !end?.refused, ended: Date.now(), look: end?.refused || end?.failed ? "failed" : "compare" }
     if (end?.failed) {
       quick += 1
       if (quick >= 3) openAt = Math.max(openAt, Date.now() + wait(quick - 2))
-    } else if (end && !end.refused) quick = 0
+    } else if (!end?.refused) quick = 0
+    // One that was refused weighs nothing, so the next needn't wait for it to settle.
+    else if (quick < 3) openAt = Date.now()
     event()
   }
 
-  const look = async () => {
-    nextLook = Date.now() + LOOK_MS
+  const look = async (read) => {
+    // Something may have happened on GitHub since it was read, but it's too early to ask again.
+    nextLook = read || old() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
     // Whether a worker that ended got anywhere shows once its card has been read again.
     const judge = (now, sure) => {
-      for (const [id, { look, print, ended, fails = 0 }] of Object.entries(memory)) {
+      for (const [id, { look, print, ended, had, fails = 0 }] of Object.entries(memory)) {
+        // Whether an issue changed can't be told from what GitHub said before its worker ended.
+        if (look === "compare" && ISSUE.test(id) && github.at < ended) continue
         const more = look === "failed" || print === now.get(id) ? fails + 1 : 0
-        if (look) memory[id] = { ended, ...(more > 0 && { fails: more, until: ended + wait(more) }) }
+        if (look) memory[id] = { ended, had, ...(more > 0 && { fails: more, until: ended + wait(more) }) }
         if (sure && !now.has(id)) delete memory[id]
       }
     }
-    const found = await lookAt({ config, env, memory, judge })
+    const found = await lookAt({ config, env, memory, judge, github, read })
     writeStates(memoryFile, memory)
     prints = found.prints
     queue = found.ready
@@ -254,12 +260,15 @@ export async function serveWork({ config, file, script, env = process.env, log, 
     stepping = true
     try {
       for (const [id, at] of opening) if (Date.now() - at > MINUTE) ended(id, { failed: true, refused: "its worker never started" })
-      if (Date.now() >= nextLook) await look()
-      queue = queue.filter(({ id }) => !connected.has(id) && !opening.has(id))
-      if (queue.length > 0 && Date.now() >= openAt) {
-        const fits = room()
+      let fits
+      // GitHub is only read when somebody could be opened.
+      if (Date.now() >= nextLook) await look(old() && (fits = room()))
+      const free = () => (queue = queue.filter(({ id }) => !connected.has(id) && !opening.has(id))).length > 0
+      if (free() && Date.now() >= openAt) {
+        fits ??= room()
         openAt = Date.now() + seconds(fits ? "settle" : "roomRetry")
-        if (fits) open(queue.shift())
+        if (fits && old()) await look(true)
+        if (fits && free()) open(queue.shift())
       }
     } catch (error) {
       log(`couldn't look: ${error.message}`)

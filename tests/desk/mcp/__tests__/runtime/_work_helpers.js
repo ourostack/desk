@@ -24,9 +24,10 @@ function git(cwd, args) {
 
 // Answers searches from `issues` and `pulls`, a query by number from `refs`, and a comparison from `compare`.
 const GH = `#!/usr/bin/env node
-const { readFileSync } = require("node:fs")
+const { appendFileSync, readFileSync } = require("node:fs")
 const world = JSON.parse(readFileSync(${JSON.stringify("@WORLD@")}, "utf8"))
 const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify("@WORLD@.log")}, args.join(" ").slice(0, 60).replaceAll("\\n", " ") + (args.at(-1).startsWith("q=") ? args.at(-1) : "") + "\\n")
 const query = args.find((arg) => arg.startsWith("query=")) ?? ""
 if (world.down) { console.error("no network"); process.exit(1) }
 if (query.includes("search(")) {
@@ -43,11 +44,11 @@ if (query.includes("search(")) {
 
 export const pull = (ref, extra = {}) => {
   const [nameWithOwner, number] = ref.split("#")
-  return { __typename: "PullRequest", number: Number(number), title: `Pull ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/pull/${number}`, createdAt: "2026-12-01T00:00:00Z", headRefName: "topic", headRefOid: "a".repeat(40), mergeable: "MERGEABLE", repository: { nameWithOwner }, autoMergeRequest: null, mergeQueueEntry: null, mergeCommit: null, reviewThreads: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, closingIssuesReferences: { nodes: [] }, ...extra }
+  return { __typename: "PullRequest", number: Number(number), title: `Pull ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/pull/${number}`, createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", headRefName: "topic", headRefOid: "a".repeat(40), mergeable: "MERGEABLE", repository: { nameWithOwner }, autoMergeRequest: null, mergeQueueEntry: null, mergeCommit: null, reviewThreads: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] }, closingIssuesReferences: { nodes: [] }, ...extra }
 }
 export const issue = (ref, { labels = [], comments = [], pulls = [], ...extra } = {}) => {
   const [nameWithOwner, number] = ref.split("#")
-  return { __typename: "Issue", number: Number(number), title: `Issue ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/issues/${number}`, createdAt: "2026-12-01T00:00:00Z", repository: { nameWithOwner }, labels: { nodes: labels.map((name) => ({ name })) }, comments: { nodes: comments.map((body) => ({ body })) }, closedByPullRequestsReferences: { nodes: pulls }, ...extra }
+  return { __typename: "Issue", number: Number(number), title: `Issue ${number}`, state: "OPEN", url: `https://github.com/${nameWithOwner}/issues/${number}`, createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", repository: { nameWithOwner }, assignees: { totalCount: 0 }, labels: { nodes: labels.map((name) => ({ name })) }, comments: { nodes: comments.map((body) => ({ body })) }, closedByPullRequestsReferences: { nodes: pulls }, ...extra }
 }
 
 /** A card's text. `steps` are `[id, state, evidence]`. */
@@ -71,7 +72,7 @@ ${asked}
 
 ${steps ? `## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n${steps.map(([id, state, evidence]) => `| ${id} | — | o/r | ${state} | ${evidence} |`).join("\n")}\n` : ""}`
 
-export const SOON = { debounceSeconds: 0.1, settleSeconds: 0.3, roomRetrySeconds: 0.3, heartbeatSeconds: 0.6, staleSeconds: 4, retrySeconds: 1.5, retryMaxSeconds: 6 }
+export const SOON = { debounceSeconds: 0.1, settleSeconds: 0.3, roomRetrySeconds: 0.3, heartbeatSeconds: 0.6, staleSeconds: 4, retrySeconds: 1.5, retryMaxSeconds: 6, githubSeconds: 0.5 }
 
 export function world(state = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "work-"))
@@ -84,7 +85,7 @@ export function world(state = {}) {
   const bin = path.join(dir, "bin")
   mkdirSync(bin)
   const file = path.join(dir, "github.json")
-  writeFileSync(path.join(bin, "gh"), GH.replace("@WORLD@", file))
+  writeFileSync(path.join(bin, "gh"), GH.replaceAll("@WORLD@", file))
   chmodSync(path.join(bin, "gh"), 0o755)
   const github = (next) => writeFileSync(file, JSON.stringify({ issues: [], pulls: [], refs: {}, ...next }))
   github(state)
@@ -129,7 +130,7 @@ export function world(state = {}) {
     return { home, config, work, start, ready }
   }
   const refs = () => git(path.join(dir, "desk.git"), ["for-each-ref", "--format=%(refname)", "refs/seats/"])
-  return { dir, github, publish, host, refs, desk: path.join(dir, "desk.git") }
+  return { dir, asked: () => read(`${file}.log`), github, publish, host, refs, desk: path.join(dir, "desk.git") }
 }
 
 export async function until(what, { ms = 20_000, say = () => "" } = {}) {

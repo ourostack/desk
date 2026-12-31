@@ -4,7 +4,7 @@ import { renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { hashOf } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
-import { card, issue, pull, read, until, world } from "./_work_helpers.js"
+import { card, read, until, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang, and Windows can't pause a process"
 const ID = "home/garden/shed"
@@ -98,10 +98,9 @@ test("the agent is ended when the card is done or asks for something else, not f
   assert.match(oak.work("run", ID).stderr, /published card is done/u)
 })
 
-test("an issue is claimed first: a predecessor's claim is taken over, anybody else's means no agent", { skip }, () => {
-  const { host, publish, github, refs } = world()
+test("an issue or pull request is claimed first: a predecessor's claim is taken over, anybody else's means no agent", { skip }, () => {
+  const { host, publish, refs } = world()
   publish({ shed: OPEN })
-  github({ refs: { "o/r#1": issue("o/r#1"), "o/r#2": pull("o/r#2") } })
   const claims = (holder) => ({
     claim: ["node", "-e", `console.error("held by ${holder}."); process.exit(1)`],
     takeOver: ["node", "-e", "console.log('took', ...process.argv.slice(1))", "{issue}", "{worker}", "{holder}"],
@@ -116,5 +115,4 @@ test("an issue is claimed first: a predecessor's claim is taken over, anybody el
   assert.match(other.stderr, /somebody-else/u)
   assert.doesNotMatch(other.stdout, /ran/u)
   assert.equal(refs(), "")
-  assert.match(host("ash2", claims("somebody-else")).work("run", "o/r#2").stdout, /ran/u, "a pull request has no claim")
 })

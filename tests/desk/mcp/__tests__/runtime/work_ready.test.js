@@ -10,7 +10,8 @@ const why = (list, id) => list.find((item) => item.id === id)?.reason
 test("work ready lists cards, issues no card has and our stopped pull requests, in the order somebody waits for them", { skip }, () => {
   const { host, publish, github } = world()
   github({
-    issues: [issue("o/r#1"), issue("o/r#2", { createdAt: "2026-12-05T00:00:00Z" }), issue("o/r#3", { labels: ["priority"] }), issue("o/r#4"), issue("o/r#5", { labels: ["waiting"], comments: ["Look again by: 2026-12-01T10:00Z"] }), issue("o/r#6", { labels: ["waiting"], comments: [`Look again by: ${AHEAD}T10:00Z`] }), issue("o/r#7", { pulls: [pull("o/r#70", { mergeQueueEntry: { state: "QUEUED" } })] })],
+    issues: [issue("o/r#1"), issue("o/r#2", { createdAt: "2026-12-05T00:00:00Z" }), issue("o/r#3", { labels: ["priority"] }), issue("o/r#4"), issue("o/r#5", { labels: ["waiting"], comments: ["Look again by: 2026-12-01T10:00Z"] }), issue("o/r#6", { labels: ["waiting"], comments: [`Look again by: ${AHEAD}T10:00Z`] }), issue("o/r#7", { pulls: [{ number: 70, repository: { nameWithOwner: "o/r" } }] })],
+    refs: { "o/r#70": pull("o/r#70", { mergeQueueEntry: { state: "QUEUED" } }) },
     pulls: [pull("o/r#80", { mergeable: "CONFLICTING", createdAt: "2026-12-04T00:00:00Z" }), pull("o/r#81", { autoMergeRequest: { enabledAt: "x" } })],
   })
   publish({
@@ -54,4 +55,16 @@ test("a card waits exactly as long as what it names", { skip }, () => {
   const down = oak.ready()
   assert.deepEqual(ids(down.ready), ["home/garden/finished"], "a wait nobody can read isn't over, and what needs no GitHub still goes")
   assert.match(why(down.waiting, "home/garden/merged"), /couldn't be read/u)
+})
+
+test("what somebody else on our GitHub account changed in the last two hours is theirs", { skip }, () => {
+  const { host, publish, github, asked } = world()
+  publish({ a: card("a", { status: "drafting", next: "Water it." }) })
+  const updatedAt = new Date(Date.now() - 3_600_000).toISOString()
+  const assignees = { totalCount: 1 }
+  github({ issues: [issue("o/r#1", { updatedAt }), issue("o/r#2", { updatedAt, assignees }), issue("o/r#3", { assignees })], pulls: [pull("o/r#4", { updatedAt }), pull("o/r#5")] })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready).sort(), ["o/r#1", "o/r#3", "o/r#5"])
+  assert.match(why(waiting, "o/r#2"), /two hours/u)
+  assert.match(asked(), /is:issue is:open sort:created-desc/u)
 })
