@@ -320,9 +320,14 @@ export function seedPreexistingLeaderRepos(orgSpec, { includeObserverLog = true,
         `**Next step:** Verified at ${baselineSha}.`,
         "",
       ]
-      writeFileSync(path.join(dir, "task.md"), `${taskLines.join("\n")}\n`, "utf8")
+      const taskText = `${taskLines.join("\n")}\n`
+      writeFileSync(path.join(dir, "task.md"), taskText, "utf8")
+      const body = taskText.split("\n---\n")[1].trim()
+      const requirements = createHash("sha256").update(JSON.stringify([
+        role.title, `${role.brief}\n\nRequired role outcome: ${role.outcome}`, body,
+      ])).digest("hex")
       const logBody = includeObserverLog
-        ? `# ${role.title} — Log\n\n## ${created} — verified_complete\n- Observer: desk:observer | commit: ${baselineSha} | evidence_supported: true\n- Detail: preexisting leader verified\n\n`
+        ? `# ${role.title} — Log\n\n## ${created} — verified_complete\n- Observer: desk:observer | commit: ${baselineSha} | evidence_supported: true | requirements: ${requirements}\n- Detail: preexisting leader verified\n\n`
         : `# ${role.title} — Log\n\n`
       writeFileSync(path.join(dir, "log.md"), logBody, "utf8")
     } else {
