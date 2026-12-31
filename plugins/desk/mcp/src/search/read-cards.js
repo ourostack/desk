@@ -58,6 +58,8 @@ function describe(file, slug) {
     // A card whose frontmatter can't be read is still a card: its folder names it.
   }
   const said = (value) => (typeof value === "string" ? value.trim() : "")
+  // Its work went on in a card on another desk, so asking again belongs there.
+  if (said(data.merged_into) !== "" && said(data.status) === "cancelled") return null
   return {
     title: said(data.title) || slug,
     status: said(data.status),
@@ -85,7 +87,8 @@ function readCards(base, take) {
       for (const slug of folders(parent)) {
         const rel = path.join(parent, slug, "task.md")
         try {
-          take({ track, slug, rel, archived, trackArchived, ...describe(path.join(base, rel), slug) })
+          const described = describe(path.join(base, rel), slug)
+          if (described !== null) take({ track, slug, rel, archived, trackArchived, ...described })
         } catch (error) {
           if (!missing(error)) unread = true
         }

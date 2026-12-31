@@ -174,7 +174,7 @@ function prepare(root, binding, env) {
   const base = read(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).replace(/^refs\/remotes\/origin\//u, "")
   requireSafe(isStateBranchName(branch) && branch !== base && isStateBranchName(base),
     "Switch to a named feature branch: Desk cannot open a pull request from the default branch.")
-  const head = read(["rev-parse", "--verify", "HEAD"])
+  let head = read(["rev-parse", "--verify", "HEAD"])
   const target = read(["rev-parse", "--verify", `refs/remotes/origin/${base}`])
   const checkLocal = () => {
     const location = read(["rev-parse", "--show-toplevel", "--absolute-git-dir", "HEAD"]).split("\n")
@@ -197,7 +197,9 @@ function prepare(root, binding, env) {
     `Check gh pr list --head ${branch}: Desk could not verify one open pull request from this branch to ${base}.`)
     return pr.url
   }
-  const { tip, remoteHead } = remoteSnapshot(read, { branch, base })
+  const snapshot = remoteSnapshot(read, { branch, base })
+  const { tip } = snapshot
+  let { remoteHead } = snapshot
   requireSafe(tip === target || fetchBase(git, base), remoteFailure(branch))
   const within = (older, newer) => git(["merge-base", "--is-ancestor", older, newer]).status === 0
   requireSafe(!remoteHead || within(remoteHead, head),
@@ -217,7 +219,7 @@ function prepare(root, binding, env) {
   }
   const known = readToolCommits(root)
   // The commits this write is the first to put in the pull request, other than the ones Desk's own tools made.
-  const own = read(["rev-list", head, `^${prior ? remoteHead : baseHead}`, `^${tip}`]).split("\n").filter(sha => sha && !known.has(sha)).length
+  let own = read(["rev-list", head, `^${prior ? remoteHead : baseHead}`, `^${tip}`]).split("\n").filter(sha => sha && !known.has(sha)).length
   checkLocal()
   const expected = new Map()
   const relative = file => path.relative(root, file).split(path.sep).join("/")
@@ -255,7 +257,7 @@ function prepare(root, binding, env) {
   function beforeStage(files) {
     requireSafe(!holdsStaged(files), "Commit or restore the staged changes to this card first: this call didn't make them.")
   }
-  const lane = { head, base, publish, capture, moveCapture, beforeStage, holdsStaged, listing, own, opened: prior === null,
+  const lane = { head, base, landed: [], publish, capture, moveCapture, beforeStage, holdsStaged, listing, own, opened: prior === null,
     leftOut: () => git(["status", "--porcelain"]).stdout.trim() !== "" }
   function publish(top, commit) {
     const publication = { kind: "linked", head: commit, parent: head, base, baseHead, branch, remoteHead, own, repo: repo.full, url: prior }
@@ -287,6 +289,12 @@ function prepare(root, binding, env) {
         "Inspect the pull request and run git status: the pull request or local branch changed.")
       recordToolCommit(root, process.env, commit)
       lane.receipt = { branch, base, head: commit, url }
+      lane.landed.push(commit)
+      // A task folded into another is several saves in one call: each builds on the one just verified.
+      lane.head = head = remoteHead = commit
+      prior = url
+      own = 0
+      expected.clear()
       return { ok: true, stderr: "", published: true, commit }
     } catch (error) {
       if (!pushStarted) return stopped(error, false)
@@ -449,7 +457,7 @@ export async function withWorktreePublication(root, binding, env, invoke) {
   const { branch, url, head } = lane.receipt
   try {
     updateSyncStatus(root, env, { worktree_pr: lane.receipt })
-    clearCheckout({ root, env, save: { kind: "linked", head } })
+    for (const landed of lane.landed) clearCheckout({ root, env, save: { kind: "linked", head: landed } })
   } catch {
     // The verified receipt still belongs in this reply if status storage is unavailable.
   }

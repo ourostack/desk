@@ -258,7 +258,36 @@ test("a merge publishes its accompanying edit in a member desk in a single push"
   assert.equal(result.desk_push, "published", JSON.stringify(result))
   assert.match(git(origin, ["show", `main:desks/tester/${history}`]), /Same trip\./u)
   assert.equal(pushes, 1)
-  assert.equal(git(worktree, ["status", "--porcelain"]), "")
+  // The older card's entry is a log like any other: the push worker publishes it.
+  assert.equal(git(worktree, ["status", "--porcelain"]), "?? desks/tester/track/keeper/log.md")
+})
+
+for (const archived of [false, true]) test(`a task folded into ${archived ? "an archived" : "a finished"} one publishes that one's return and the move from a worktree`, async () => {
+  const { origin, root, worktree } = await fixture({ policy: false, track: true })
+  const steps = "\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| labels | - | - | delivered | - |\n| shelf | - | - | delivered | - |\n"
+  const keeper = path.join(root, "track/keeper/task.md")
+  await fs.writeFile(keeper, (await fs.readFile(keeper, "utf8")).replace(/^status: .*$/mu, "status: done") + steps)
+  if (archived) {
+    await fs.mkdir(path.join(root, "track/_archive"))
+    git(root, ["add", "."])
+    git(root, ["mv", "track/keeper", "track/_archive/keeper"])
+  }
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Finish the keeper"])
+  git(root, ["push", "-q", "origin", "main"])
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["reset", "-q", "--hard", "origin/main"])
+  const result = await TOOL_IMPLS.task_update({ deskRoot: worktree, schedulePush() {},
+    input: { ...mergeInput, return_reason: "The labels fell off", step: { id: "labels", state: "pending" } } })
+  assert.equal(result.desk_push, "published", JSON.stringify(result))
+  const kept = git(origin, ["show", "main:track/keeper/task.md"])
+  assert.match(kept, /^status: processing$/mu)
+  assert.match(kept, /\| labels \|.*\| pending \|/u)
+  assert.match(kept, /\| shelf \|.*\| delivered \|/u)
+  assert.match(await fs.readFile(path.join(worktree, "track/keeper/log.md"), "utf8"), /was folded into this task/u)
+  assert.match(git(origin, ["show", `main:${history}`]), /merged_into: keeper/u)
+  assert.equal(git(origin, ["ls-tree", "main", "--", "track/existing/task.md", "track/_archive/keeper/task.md"]), "")
+  assert.equal(git(worktree, ["status", "--porcelain", "--", "track/keeper/task.md", "track/existing"]), "")
 })
 
 test("a merge keeps the source edit local when main has a newer source", async () => {
@@ -268,7 +297,7 @@ test("a merge keeps the source edit local when main has a newer source", async (
   git(root, ["push", "-q", "origin", "main"])
   const result = await TOOL_IMPLS.task_update({
     deskRoot: worktree, input: { ...mergeInput, note: "Our note." },
-    schedulePush() { assert.fail("the update must not schedule a separate push") },
+    schedulePush() {},
   })
   assert.equal(git(origin, ["rev-parse", "main"]), git(root, ["rev-parse", "HEAD"]))
   assert.match(result.commit.reason, /Their source edit.*Our note/su)

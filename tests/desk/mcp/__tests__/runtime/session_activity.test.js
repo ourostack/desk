@@ -101,16 +101,6 @@ test("the last focus declaration counts, and the history is read across chunk bo
   assert.deepEqual({ focus: next.focus, fresh: next.fresh }, { focus: null, fresh: false })
 })
 
-test("a task_create that only showed the cards already there is not a focus", async () => {
-  const file = await history([
-    start("a", "task_focus", { track: "t", slug: "old" }, 0),
-    finish("a", 0),
-    start("b", "task_create", { track: "t", slug: "new", title: "New", focus: true }, 1),
-    finish("b", 1, JSON.stringify({ status: "not_created", cards: [] })),
-  ])
-  assert.deepEqual((await findFocus(file)).focus, { track: "t", slug: "old" })
-})
-
 test("a final report is the last message with text, and an unfinished line or empty message is skipped", async () => {
   const report = "Done.\n\nAsked: ship it.\nDelivered: PR merged.\nAccept or send back?"
   assert.equal(await endsWithFinalReport(await history([event("assistant.message", { content: report }, 1)])), true)

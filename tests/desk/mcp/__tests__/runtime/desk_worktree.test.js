@@ -204,7 +204,8 @@ for (const race of ["none", "edit", "retry"]) test(`a linked task merge sends th
   const result = await call("task_update", race === "retry" ? merge : { ...merge, note: "One change.", log: "A log entry.", status: "cancelled" })
   if (race !== "none") {
     assert.match(readFileSync(join(lane, merged), "utf8"), /Another writer/u)
-    assert.equal(provider.pushes.length, 0)
+    // A retry's first call had already pushed the older card's entry; the edit and the move stay here.
+    assert.equal(provider.pushes.length, race === "retry" ? 1 : 0)
     assert.equal(result.desk_pr, undefined)
     assert.match(git(lane, "show", `:${merged}`), /One change/u)
     assert.doesNotMatch(JSON.stringify(result), /Send only the merge again/u)
@@ -218,6 +219,25 @@ for (const race of ["none", "edit", "retry"]) test(`a linked task merge sends th
   assert.match(git(origin, "show", `${branch}:track/keeper/_iterations/2026-01-01-existing/log.md`), /A log entry/u)
   assert.match(git(origin, "ls-tree", "--name-only", `${branch}:track/keeper/_iterations/2026-01-01-existing`), /^\.desk-place-log-/mu)
   assert.equal(git(origin, "ls-tree", branch, "--", card), "")
+  assert.equal(git(lane, "status", "--porcelain"), "")
+})
+
+test("one call from a pull request's worktree brings an archived task back and folds the new one into it", async t => {
+  const { lane, origin, provider, call } = fixture(t)
+  git(lane, "sparse-checkout", "add", "/track/keeper/", "/track/_archive/keeper/")
+  mkdirSync(join(lane, "track/_archive/keeper"), { recursive: true })
+  writeFileSync(join(lane, "track/_archive/keeper/task.md"), readFileSync(join(lane, card), "utf8").replace("processing", "done"))
+  git(lane, "add", "track/_archive/keeper/task.md")
+  git(lane, "commit", "-qm", "Keeper")
+  const result = await call("task_update", { ...task, into_task: "keeper", return_reason: "It broke again" })
+  assert.equal(result.desk_push, "pull_request", JSON.stringify(result))
+  assert.equal(result.commit, undefined, JSON.stringify(result))
+  assert.equal(provider.creates, 1)
+  assert.equal(git(origin, "rev-parse", branch), git(lane, "rev-parse", "HEAD"))
+  assert.match(git(origin, "show", `${branch}:track/keeper/task.md`), /^status: processing$/mu)
+  assert.match(git(origin, "show", `${branch}:track/keeper/log.md`), /was folded into this task/u)
+  assert.match(git(origin, "show", `${branch}:track/keeper/_iterations/2026-01-01-existing/merged-task.md`), /merged_into: keeper/u)
+  assert.equal(git(origin, "ls-tree", branch, "--", card, "track/_archive/keeper/task.md"), "")
   assert.equal(git(lane, "status", "--porcelain"), "")
 })
 

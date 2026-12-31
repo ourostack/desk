@@ -902,7 +902,7 @@ const PROPOSAL_LABELS = { outcome: "Outcome", assumptions: "Assumptions", recomm
  *   - refuses a `slug` that can't be a folder name; one that looks like it
  *     holds a secret is shown once first (`taken-names.js`).
  *
- * Over MCP the first call answers with the cards already there and makes nothing (`cards-first.js`).
+ * Over MCP the answer also shows the cards already there, with the call that folds this one into each (`cards-first.js`).
  *
  * On a Git desk, commits exactly the file it wrote right after staging it. A
  * commit failure never loses the write: it comes back as `commit: { status:
@@ -999,9 +999,8 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   if (await pathExists(archived) || worktreePublication()?.listing(archived)) {
     throw Object.assign(new Error(`task_create: Use task_update (unarchive: true) to bring it back if it is the same work, or choose another slug if it isn't: ${track}/${slug} already exists in the archive. To bring it back, call task_update ${JSON.stringify({ track, slug, unarchive: true, status: "processing", return_reason: "agent_error" })} with a \`log\` of what they said now; \`return_reason\` is "changed_ask" if they now want something different.`), { code: "task_create_true_to_bring_it_back" })
   }
-  // Only a call over MCP brings `cardsFirst`: code that imports this function makes its card at once.
-  const look = await cardsFirst?.({ deskRoot, person, input: values, env, session, signal })
-  if (look?.answer) return look.answer
+  // Only a call over MCP brings `cardsFirst`, which looks before the new card is there to be found.
+  const shown = await cardsFirst?.({ deskRoot, person, input: values, env, session, signal })
 
   const ts = nowIso()
   const data = {
@@ -1035,7 +1034,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   const place = await chatPlace(env, deskRoot)
   await writeMarkdown(filePath, data, body)
   const companions = savePlace(place, filePath, "task", { lane: worktreePublication() })
-  const result = { status: "created", path: relPath(deskRoot, filePath) }
+  const result = { status: "created", path: relPath(deskRoot, filePath), ...(shown && { cards_already_there: shown }) }
   if (isGitRepository(path.dirname(filePath), spawnGit)) {
     const { commit, published, ref } = commitCard(filePath, `task_create: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
     if (commit) result.commit = commit
@@ -1046,7 +1045,6 @@ export async function task_create({ deskRoot, input, person = null, search, stat
     }
   }
   search?.noteChange(relPath(deskRoot, filePath))
-  if (look?.notRead?.length > 0) result.desks_not_read = look.notRead
   if (nameNote !== undefined) result.name_note = nameNote
   if (proposalNote !== undefined) result.proposal_note = proposalNote
   if (stepNotes.length > 0) result.steps_notes = stepNotes
@@ -1332,7 +1330,7 @@ async function otherOpenCards(root, own, everyDesk) {
   return cards.flat()
 }
 
-export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh }) {
+export async function task_update({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, finalize = requestTaskFinalize, fetchFn, ghApi, gh, carriedSteps = [] }) {
   const values = input ?? {}
   // A field this tool does not read would otherwise be dropped in silence, and the agent would believe the card changed.
   const unknown = Object.keys(values).filter((key) => !TASK_UPDATE_FIELDS.includes(key))
@@ -1373,7 +1371,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const lane = worktreePublication()
   const logCompanions = []
   const prepareLog = () => prepareCardLog({ deskRoot, person, track, slug, text: logText, childSession: values.child_session, admission: contentAdmission, search, schedulePush, spawnGit, env, logCompanions })
-  if (logText !== undefined && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
+  if (logText !== undefined && carriedSteps.length === 0 && Object.keys(values).every((key) => ["track", "slug", "display_label", "content_home", "log", "child_session"].includes(key))) {
     logged = (await prepareLog())()
     if (lane) {
       const failure = stageAndCommitCard(path.join(deskRoot, logged.path), `task_update: ${track}/${slug}`, spawnGit, logCompanions, `${track}/${slug}`, deskRoot)
@@ -1477,9 +1475,11 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   // The card's own text is edited first, so a section or a correction and a step, resource or finish in the same call all see one table.
   const editText = (content) => {
     const corrected = corrections === undefined ? { body: content } : correctBody(content, corrections, localDate())
-    return { ...corrected, body: section === undefined ? corrected.body : replaceSection(corrected.body, section.heading, section.markdown) }
+    const replaced = section === undefined ? corrected.body : replaceSection(corrected.body, section.heading, section.markdown)
+    const kept = new Set((readSteps(replaced).rows ?? []).map(({ id }) => id))
+    return { ...corrected, body: inOrder(carriedSteps.filter(({ id }) => !kept.has(id))).reduce((body, item) => applyStep(body, item, "task_update", [], () => null).body, replaced) }
   }
-  const tablesEdited = step !== undefined || section !== undefined || corrections !== undefined
+  const tablesEdited = carriedSteps.length > 0 || step !== undefined || section !== undefined || corrections !== undefined
   const seenBody = editText(seen.content).body
   step = sentBackStep(step, seenBody, values.return_reason)
   const withStep = step === undefined ? seenBody : applyStep(seenBody, step, "task_update", seenRepos, stepVerdict({ ...seen.data, ...(frontmatter ?? {}) }.repos, { spawnGit, homeDir: env.HOME, deskRoot })).body

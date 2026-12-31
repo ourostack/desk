@@ -705,9 +705,7 @@ for (const staged of [false, true]) test(`track_update leaves another session's 
 
 test("a stopped update can be compared, then saved by itself, after another card and a staged file moved on", async t => {
   const { provider, call, origin, lane, base, options: { env } } = fixture(t)
-  const second = { track: "track", slug: "second", title: "Second" }
-  assert.equal((await call("task_create", second)).status, "not_created")
-  assert.equal((await call("task_create", second)).status, "created")
+  assert.equal((await call("task_create", { track: "track", slug: "second", title: "Second" })).status, "created")
   const before = git(lane, "rev-parse", "HEAD")
   const ref = `refs/heads/${branch}`
   const stop = provider.remoteChecks + 2

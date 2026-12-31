@@ -99,7 +99,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 import { createInterface } from "node:readline"
 
-import { addNullable, addUnavailable, applyLimits, dedupePrRefs, declaredFocus, deskCallStatus, deskSavePaths, flagEmptyUsage, madeNoCard, sanitizePlugins, shellBinding, usageAbsent, usageOrNull, withRequestedModel } from "./derive-common.js"
+import { addNullable, addUnavailable, applyLimits, dedupePrRefs, declaredFocus, deskCallStatus, deskSavePaths, flagEmptyUsage, sanitizePlugins, shellBinding, usageAbsent, usageOrNull, withRequestedModel } from "./derive-common.js"
 import { parseDeskTaskLine } from "./desk-task-line.js"
 import { hostFlagsFor } from "./host-flags.js"
 import { ENUMS, LIMITS, LOCAL_SCHEMA, PATTERNS, isPlainObject } from "./schema.js"
@@ -407,7 +407,7 @@ function createThreadProcessor({ agentIndex, meta }) {
     const code = exitCode(text)
     const outcome = code !== null && code !== 0 ? "error" : "ok"
     // Output saying the command is still running (`Process running with session ID N`) is not a result: nothing is credited for it.
-    const credited = outcome === "ok" && !RUNNING_HEADER.test(text.slice(0, 1000)) && !(pending.desk !== null && madeNoCard(text))
+    const credited = outcome === "ok" && !RUNNING_HEADER.test(text.slice(0, 1000))
     if (!pending.isSpawn) intervals.push({ kind: "tool", agent: agentIndex, tool: pending.kind, outcome, start: pending.start, end: ts })
     toolCallCounts.set(pending.kind, (toolCallCounts.get(pending.kind) ?? 0) + 1)
     if (outcome !== "ok") toolFailureCounts.set(pending.kind, (toolFailureCounts.get(pending.kind) ?? 0) + 1)
