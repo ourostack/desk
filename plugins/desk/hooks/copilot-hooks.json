@@ -69,7 +69,7 @@
       {
         "type": "command",
         "bash": "node \"${PLUGIN_ROOT}/hooks/session-end.cjs\" copilot",
-        "powershell": "try { $env:DESK_SESSION_END = (New-Object IO.StreamReader([Console]::OpenStandardInput())).ReadToEnd(); Start-Process -ErrorAction Stop -WindowStyle Hidden -FilePath node -ArgumentList \"`\"${PLUGIN_ROOT}/hooks/session-end.cjs`\" copilot --worker\" } catch { node \"${PLUGIN_ROOT}/hooks/session-end.cjs\" copilot }",
+        "powershell": "try { $deskEnd = (New-Object IO.StreamReader([Console]::OpenStandardInput())).ReadToEnd(); $env:DESK_SESSION_END = $deskEnd; Start-Process -ErrorAction Stop -WindowStyle Hidden -FilePath node -ArgumentList \"`\"${PLUGIN_ROOT}/hooks/session-end.cjs`\" copilot --worker\" } catch { if ($deskEnd) { $OutputEncoding = New-Object Text.UTF8Encoding; $deskEnd | node \"${PLUGIN_ROOT}/hooks/session-end.cjs\" copilot } else { node \"${PLUGIN_ROOT}/hooks/session-end.cjs\" copilot } }",
         "timeoutSec": 3
       }
     ],

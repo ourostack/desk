@@ -20,7 +20,7 @@ const WAIT_MS = 60000
 
 test("each host registers exactly one session-end command, and it is session-end.cjs", () => {
   assert.deepEqual(copilot.sessionEnd, [
-    { type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', powershell: 'try { $env:DESK_SESSION_END = (New-Object IO.StreamReader([Console]::OpenStandardInput())).ReadToEnd(); Start-Process -ErrorAction Stop -WindowStyle Hidden -FilePath node -ArgumentList "`"${PLUGIN_ROOT}/hooks/session-end.cjs`" copilot --worker" } catch { node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot }', timeoutSec: 3 },
+    { type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', powershell: 'try { $deskEnd = (New-Object IO.StreamReader([Console]::OpenStandardInput())).ReadToEnd(); $env:DESK_SESSION_END = $deskEnd; Start-Process -ErrorAction Stop -WindowStyle Hidden -FilePath node -ArgumentList "`"${PLUGIN_ROOT}/hooks/session-end.cjs`" copilot --worker" } catch { if ($deskEnd) { $OutputEncoding = New-Object Text.UTF8Encoding; $deskEnd | node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot } else { node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot } }', timeoutSec: 3 },
   ])
   assert.deepEqual(claude.SessionEnd, [
     { hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/session-end.cjs" claude', timeout: 5 }] },
@@ -98,26 +98,35 @@ test("a worker PowerShell starts reads the payload from its environment", () => 
 }))
 
 // A worker that Node starts keeps Windows PowerShell's output pipe open, and Copilot waits for that pipe (#4513). `spawnSync` waits for it too.
-for (const language of ["FullLanguage", "ConstrainedLanguage"]) {
-  const locked = language === "ConstrainedLanguage"
-  test(`on Windows, Copilot's registered command in ${language} ${locked ? "still runs the check" : "returns while its worker is still running"}`, { skip: process.platform !== "win32" && "Windows PowerShell only" }, () => scratch(async (ctx) => {
+for (const { name, before = "", extra = {}, held = false, fallback } of [
+  { name: "returns while its worker is still running", held: true, fallback: false },
+  { name: "still runs the check where PowerShell's language is locked down", before: "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; ", fallback: true },
+  { name: "still runs the check when PowerShell can't start the worker", before: "function Start-Process { throw 'refused' }; ", fallback: true },
+  { name: "still runs the check for a payload longer than an environment variable holds", extra: { finalMessage: "é".repeat(40000) } },
+]) {
+  test(`on Windows, Copilot's registered session-end command ${name}`, { skip: process.platform !== "win32" && "Windows PowerShell only" }, () => scratch(async (ctx) => {
     const desk = path.join(ctx.base, "bureau privé")
     await fs.mkdir(path.join(desk, "_meta"), { recursive: true })
     await fs.mkdir(path.join(desk, "_archive"))
     await unpushedDesk({ ...ctx, desk })
     const go = path.join(ctx.base, "go")
-    const hold = path.join(ctx.base, "hold-worker.cjs")
-    await fs.writeFile(hold, `if (process.argv.includes("--worker")) for (let n = 0; n < 900 && !require("node:fs").existsSync(${JSON.stringify(go)}); n++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)\n`)
-    if (locked) await fs.writeFile(go, "")
-    const env = { ...ctx.env, NODE_OPTIONS: `--require ${JSON.stringify(hold.replaceAll("\\", "/"))}` }
+    const direct = path.join(ctx.base, "direct")
+    const preload = path.join(ctx.base, "preload.cjs")
+    await fs.writeFile(preload, `const fs = require("node:fs")
+if (!process.argv.includes("--worker")) fs.writeFileSync(${JSON.stringify(direct)}, "")
+else for (let n = 0; n < 900 && !fs.existsSync(${JSON.stringify(go)}); n++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+`)
+    if (!held) await fs.writeFile(go, "")
+    const env = { ...ctx.env, NODE_OPTIONS: `--require ${JSON.stringify(preload.replaceAll("\\", "/"))}` }
     delete env.DESK
     const command = copilot.sessionEnd[0].powershell.replaceAll("${PLUGIN_ROOT}", plugin.replace(/[\\/]$/u, ""))
-    const input = JSON.stringify({ sessionId: ID, cwd: desk, timestamp: Date.now(), reason: "complete" })
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `${locked ? "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; " : ""}${command}`], { cwd: desk, env, input, encoding: "utf8", timeout: 30000 })
+    const input = JSON.stringify({ sessionId: ID, cwd: desk, timestamp: Date.now(), reason: "complete", ...extra })
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `${before}${command}`], { cwd: desk, env, input, encoding: "utf8", timeout: 30000 })
     assert.equal(result.error, undefined, "the host was still waiting for the worker")
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stdout, "")
-    if (!locked) assert.notEqual(readSyncStatus({ root: desk, env })?.reason, "unpushed_at_session_end", "the command returned before its worker ran the check")
+    if (fallback !== undefined) assert.equal(await fs.access(direct).then(() => true, () => false), fallback, "whether PowerShell fell back to the hook itself")
+    if (held) assert.notEqual(readSyncStatus({ root: desk, env })?.reason, "unpushed_at_session_end", "the command returned before its worker ran the check")
     await fs.writeFile(go, "")
     assert.equal(await until(async () => readSyncStatus({ root: desk, env })?.reason === "unpushed_at_session_end"), true, "the worker ran the unpushed check")
   }))

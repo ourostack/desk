@@ -233,7 +233,7 @@ function validateFactoryHooks(claude, copilot) {
   // only the lightweight turn-end gate (turn-end.cjs): since Epoch 3 no factory hook runs at session start or after a turn.
   const sessionEnd = {
     claude: [{ hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/session-end.cjs" claude', timeout: 5 }] }],
-    copilot: [{ type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', powershell: 'try { $env:DESK_SESSION_END = (New-Object IO.StreamReader([Console]::OpenStandardInput())).ReadToEnd(); Start-Process -ErrorAction Stop -WindowStyle Hidden -FilePath node -ArgumentList "`"${PLUGIN_ROOT}/hooks/session-end.cjs`" copilot --worker" } catch { node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot }', timeoutSec: 3 }],
+    copilot: [{ type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', powershell: 'try { $deskEnd = (New-Object IO.StreamReader([Console]::OpenStandardInput())).ReadToEnd(); $env:DESK_SESSION_END = $deskEnd; Start-Process -ErrorAction Stop -WindowStyle Hidden -FilePath node -ArgumentList "`"${PLUGIN_ROOT}/hooks/session-end.cjs`" copilot --worker" } catch { if ($deskEnd) { $OutputEncoding = New-Object Text.UTF8Encoding; $deskEnd | node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot } else { node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot } }', timeoutSec: 3 }],
   };
   if (!sameJson(claude.hooks?.SessionEnd, sessionEnd.claude)) errors.push("factory-hooks SessionEnd must register only session-end.cjs, which runs the unpushed check (M4-6 Part 3)");
   if (!sameJson(copilot.hooks?.sessionEnd, sessionEnd.copilot)) errors.push("factory-hooks sessionEnd must register only session-end.cjs, which runs the unpushed check (M4-6 Part 3)");

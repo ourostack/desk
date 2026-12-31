@@ -3,7 +3,8 @@
 // Session end, the one command each host registers for it. On Windows every registered command is its own PowerShell process,
 // about 0.75 s before any work, so the unpushed-commit check (sync-end.cjs) runs in a detached worker too.
 // The hook reads the payload once and hands it to one detached worker (`--worker`) that runs the check, so it exits well inside the
-// host's timeout however slow loading Desk or Git is (see detach-worker.cjs). Nothing the host does depends on it. The factory's
+// host's timeout however slow loading Desk or Git is (see detach-worker.cjs). For Copilot on Windows, PowerShell does that part itself
+// (`workerInput` below). Nothing the host does depends on it. The factory's
 // capture (factory-end.cjs) is not registered: it runs only where someone registers it.
 
 const path = require("node:path");
@@ -20,7 +21,8 @@ function runJobs({ host, payload, env = process.env }) {
 }
 
 // On Windows a process Node starts inherits PowerShell's output pipe, and Copilot waits for that pipe, so there PowerShell starts the
-// worker itself (copilot-hooks.json). `Start-Process` can't give it stdin, so the payload comes in the environment.
+// worker itself (copilot-hooks.json). The payload comes in the environment, because redirecting the worker's stdin would make
+// `Start-Process` pass that pipe on too.
 function workerInput(stdin, env = process.env) {
   const payload = env.DESK_SESSION_END;
   delete env.DESK_SESSION_END;
