@@ -1,4 +1,3 @@
-import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { appendFileSync, existsSync, promises as fs, readFileSync, writeFileSync } from "node:fs"
@@ -13,6 +12,8 @@ import { joinTexts } from "../../../../../plugins/desk/mcp/src/util/newer-text.j
 import { assertRoute } from "./_route_around.js"
 import { git, push, TRACK, LOG, TABLE, HEADER, entry, fixture, updateTrack, log, count, clean, FENCE, behind, refusing, saveFile } from "./_stale_checkouts.js"
 
+// The tests, given to `test` one by one: a Windows machine needs them in several files (stale_track_and_log_part1.test.js and on).
+export function tests(test) {
 // A desk checkout on another branch publishes to main. What another session put on main since that branch left it must
 // still be there afterwards, and so must this session's words (#3479).
 
@@ -1825,3 +1826,4 @@ for (const [what, change, says] of [
   assert.equal(main(LOG), before)
   assert.equal(await fs.readFile(path.join(mine, LOG), "utf8"), here)
 })
+}

@@ -136,7 +136,7 @@ export function shareCopilotPackageCache({ homeDir, sharedDir }) {
   const caches = path.join(homeDir, "Library", "Caches", "copilot")
   mkdirSync(caches, { recursive: true })
   mkdirSync(sharedDir, { recursive: true })
-  symlinkSync(sharedDir, path.join(caches, "pkg"))
+  symlinkSync(path.resolve(sharedDir), path.join(caches, "pkg"), "junction")
 }
 
 const PLUGINS = ["desk", "superpowers", "plain-language"]
