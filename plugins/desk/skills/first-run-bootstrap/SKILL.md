@@ -77,7 +77,7 @@ Entrance B must never route into Entrance A choices or initialize over the exist
 
 ### Converged endpoint
 
-Both entrances end at one Desk, one active plugin chain, admitted MCPs (the Desk server and the `desk-web` browser), startup foundations present, and the operator ready to resume or start the first real job from the same durable workspace. Later healthy sessions resume through ordinary `session-start` flow instead of replaying onboarding.
+Both entrances end at one Desk, one active plugin chain, an admitted Desk MCP server with its browser tools, startup foundations present, and the operator ready to resume or start the first real job from the same durable workspace. Later healthy sessions resume through ordinary `session-start` flow instead of replaying onboarding.
 
 The factory's contribution question is not part of onboarding: nothing asks it at an endpoint or at session start. When the operator asks to contribute, follow "Factory consent" in `desk:session-start`'s `details.md`.
 
@@ -85,7 +85,7 @@ The public RFC stays optional and on demand. Use it when the operator wants desi
 
 ## Completion evidence
 
-Record which entrance ran, the source and destination state, the active Desk roots and declarations, MCP (including `desk-web`) and startup readiness, the durable task resumed or first job started, and any explicitly retained legacy capability. For Entrance B, include the rollback ref and pre-migration inventory.
+Record which entrance ran, the source and destination state, the active Desk roots and declarations, MCP (including the browser tools) and startup readiness, the durable task resumed or first job started, and any explicitly retained legacy capability. For Entrance B, include the rollback ref and pre-migration inventory.
 
 ## Cross-references
 

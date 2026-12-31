@@ -220,7 +220,7 @@ test("with no node and nvm-windows installed, the PowerShell message says to ins
 // Git Bash takes Windows paths with forward slashes, so the reported path is written that way.
 const SCRIPT = path.join(plugin, "hooks", "node-missing.sh")
 const forwardSlashes = (file) => file.split(path.sep).join("/")
-const FOUND = (file) => `To fix this, restart the app or background service that started this session, or open a new terminal and start the session from there; there is nothing to install. Desk needs Node.js ${floor} or newer. It is installed at ${file}, but it is not on this session's PATH, because the app or service that started this session was started before Node was installed (or with an older PATH), so the Desk tool servers (desk, desk-web) cannot run and Desk tools do not work in this session.`
+const FOUND = (file) => `To fix this, restart the app or background service that started this session, or open a new terminal and start the session from there; there is nothing to install. Desk needs Node.js ${floor} or newer. It is installed at ${file}, but it is not on this session's PATH, because the app or service that started this session was started before Node was installed (or with an older PATH), so the Desk tool server cannot run and Desk tools do not work in this session.`
 
 // The Windows branch uses `${var//\\//}`, which only bash has, so these run the script under bash whatever sh is.
 function windowsShellHook(environment) {

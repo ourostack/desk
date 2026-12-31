@@ -101,7 +101,7 @@ test("an uncommitted edit to a file the remote also changed is left alone, and n
   assert.equal(result.state, "unresolved")
   assert.equal(result.cause, "local_changes")
   assert.deepEqual(result.conflicted, ["seed.md"])
-  assert.match(result.diagnostic, /status` to see them/u)
+  assert.match(result.diagnostic, /status --ignored` to see them/u)
   assert.equal(await fs.readFile(path.join(root, "seed.md"), "utf8"), "seed\nfrom local\n")
   assert.equal(git(root, ["rev-parse", "HEAD"]), before)
   assert.equal(git(root, ["stash", "list"]), "")
