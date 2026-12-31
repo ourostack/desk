@@ -36,7 +36,7 @@ import { withCreatedDirs } from "../util/created-dirs.js"
 import { copyIndex, lockIndex } from "../util/index-lock.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { renameWithRetry } from "../util/rename-retry.js"
-import { isGitRepository, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges, stagedEntries, setIndexEntries, repositoryPrefix, headOf, literalPath, entryLines, emptyTree } from "../util/git-stage.js"
+import { isGitRepository, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges, changedBetween, setIndexEntries, repositoryPrefix, headOf, literalPath, entryLines } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { git, same, treeLines } from "../util/cas-commit.js"
 import { commitFailure, withNext } from "../util/route-around.js"
@@ -462,19 +462,25 @@ function beforeMove({ root, from, to, cards = [], allowDirty, spawnGit, plannedH
   move.occupied = under(move.git.to).length > 0
   if (allowDirty) move.before = under(move.git.from)
   move.entries = held
+  move.original = entryLines(held)
   // A private commit can leave a new file looking exactly like an intentional staged
   // deletion. Compare against the actual parent of the refused move, not a guess from the file name.
   move.retryRef = `refs/worktree/desk-move-from/${createHash("sha256").update(move.prefix + move.git.from).digest("hex")}`
   const prior = git(spawnGit, root, ["rev-parse", "--verify", "--quiet", move.retryRef])
   if (prior.ok) {
     move.prior = prior.stdout.trim()
-    const scope = [move.git.from, move.git.to, ...cards.map((file) => gitSpelling(root, relPath(root, file), held))].map(literalPath)
-    const old = stagedEntries(root, scope, spawnGit, move.prior)
-    const current = stagedEntries(root, scope, spawnGit, move.head)
-    if (!old || !current) move.unknown = true
+    const scope = [move.git.from, move.git.to, ...cards.map((file) => gitSpelling(root, relPath(root, file), held))]
+    const saved = git(spawnGit, root, ["cat-file", "blob", move.prior])
+    if (!saved.ok) move.unknown = true
     else {
-      const edited = new Set(old.map(({ path }) => path))
-      move.stale = current.find((item) => !edited.has(item.path))?.path.slice(move.prefix.length)
+      const { head, index } = JSON.parse(saved.stdout)
+      const changed = changedBetween(root, scope, head, move.head, move.original, spawnGit)
+      if (changed === null) move.unknown = true
+      else {
+        const byName = (lines) => new Map(lines.map((line) => [line.slice(line.indexOf("\t") + 1), line]))
+        const was = byName(index), now = byName(move.original)
+        move.stale = changed.find((file) => was.get(file) === now.get(file))
+      }
     }
   } else if (prior.status !== 1) move.unknown = true
   return move
@@ -604,19 +610,19 @@ const deletedEntry = (entry) => ({ ...entry, mode: "0", sha: "0".repeat(entry.sh
 function restoreIndex({ root, move, saved, paths, spawnGit }) {
   // With no path, Git would list every file.
   if (paths.length === 0) return true
-  const now = indexEntries(root, paths.map(literalPath), spawnGit)
-  if (now === null) return false
-  const ours = (file) => {
-    const installed = move.installed.get(file)
-    const current = now.find((entry) => entry.path === file)
-    return installed && (installed.mode === "0" ? !current : same(current, installed))
-  }
-  const key = (entry) => `${entry.mode} ${entry.sha} ${entry.stage} ${entry.path}`
-  const [held, kept] = [now, saved].map((entries) => new Set(entries.map(key)))
-  const changed = saved.filter((entry) => !held.has(key(entry)) && ours(entry.path))
-  // An entry that wasn't there goes first, so a file that was in conflict gets its versions back in place of the one that settled it.
-  const gone = now.filter((entry) => !kept.has(key(entry)) && ours(entry.path)).map(deletedEntry)
-  return changed.length + gone.length === 0 || setIndexEntries(root, fromTop(move, [...gone, ...changed]), spawnGit)
+  return changeIndex(root, move, paths, spawnGit, (now) => {
+    const key = (entry) => `${entry.mode} ${entry.sha} ${entry.stage} ${entry.path}`
+    const [held, kept] = [now, saved].map((entries) => new Set(entries.map(key)))
+    const indexed = new Set(now.map((entry) => entry.path))
+    const ours = (file) => {
+      const installed = move.installed.get(file)
+      return installed && (installed.mode === "0" ? !indexed.has(file) : held.has(key(installed)))
+    }
+    const changed = saved.filter((entry) => !held.has(key(entry)) && ours(entry.path))
+    // Remove a replacement before reinstating the conflict stages it displaced.
+    const gone = now.filter((entry) => !kept.has(key(entry)) && ours(entry.path)).map(deletedEntry)
+    return [...gone, ...changed]
+  })
 }
 
 // How a refusal ends once the move is put back.
@@ -712,28 +718,37 @@ function captureAdd(root, paths, spawnGit, all = false) {
 
 // Like an archive, update a copy of the latest index while holding its lock. Only
 // change entries that are still as we found them. Git mv carries the others along.
-function keepStaging(root, move, before, wanted, spawnGit) {
-  if (!wanted.length) return
+function changeIndex(root, move, paths, spawnGit, changes) {
   const index = path.join(checkoutOf(root).dir, "index")
   const prepared = `${index}.desk-${process.pid}`
-  const fail = () => gitStepFailed("add", "staging the move's edits", "Git refused the index update")
-  if (lockIndex(index, "archiving in this checkout") !== "locked") throw fail()
+  if (lockIndex(index, "archiving in this checkout") !== "locked") return false
   try {
-    const now = indexEntries(root, wanted.map((entry) => literalPath(entry.path)), spawnGit)
-    if (!now) throw fail()
-    const byPath = (entries) => new Map(entries.map((entry) => [entry.path, entry]))
-    const was = byPath(before), current = byPath(now)
-    const apply = wanted.filter((entry) => same(current.get(entry.path), was.get(entry.path)))
-    if (!apply.length) return
+    const now = indexEntries(root, paths.map(literalPath), spawnGit)
+    if (!now) return false
+    const apply = changes(now)
+    if (!apply.length) return true
     if (lstatSync(index, { throwIfNoEntry: false })) copyIndex(index, prepared)
-    if (!setIndexEntries(root, fromTop(move, apply), inIndex(spawnGit, prepared))) throw fail()
+    if (!setIndexEntries(root, fromTop(move, apply), inIndex(spawnGit, prepared))) return false
     renameWithRetry(prepared, index)
-    const back = move.moves.map(([from, to]) => [to, from]).reverse()
-    for (const entry of movedEntries(apply, back)) move.installed.set(entry.path, entry)
+    return true
   } finally {
     try { removeWithRetry(prepared, { force: true }) }
     finally { removeWithRetry(`${index}.lock`, { force: true }) }
   }
+}
+
+function keepStaging(root, move, before, wanted, spawnGit) {
+  if (!wanted.length) return
+  const byPath = (entries) => new Map(entries.map((entry) => [entry.path, entry]))
+  const was = byPath(before)
+  const back = move.moves.map(([from, to]) => [to, from]).reverse()
+  const updated = changeIndex(root, move, wanted.map((entry) => entry.path), spawnGit, (now) => {
+    const current = byPath(now)
+    const apply = wanted.filter((entry) => same(current.get(entry.path), was.get(entry.path)))
+    for (const entry of movedEntries(apply, back)) move.installed.set(entry.path, entry)
+    return apply
+  })
+  if (!updated) throw gitStepFailed("add", "staging the move's edits", "Git refused the index update")
 }
 
 const isBlobOf = (sha, bytes) => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") === sha
@@ -782,10 +797,13 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
   }
   // Nothing was committed. It returns only when the move could not be put back.
   const refuse = async (what, old) => {
-    if (what === "committed") {
-      const before = move.head || emptyTree(root, spawnGit)
-      if (!before || !git(spawnGit, root, ["update-ref", move.retryRef, before]).ok) {
-        throw refusedMeanwhile(`${tool}: Check the move at ${shownRelPath(deskRoot, move.to)} against HEAD before retrying. Another commit won and Git refused to record the version Desk checked. Nothing was committed`)
+    if (what !== "staged") {
+      // The checked index can already hold a draft. Record its object IDs alongside
+      // HEAD even if the comparison failed: either may be older than the winning commit.
+      const input = JSON.stringify({ head: move.head, index: move.original })
+      const before = git(spawnGit, root, ["hash-object", "-w", "--stdin"], { input })
+      if (!before.ok || !git(spawnGit, root, ["update-ref", move.retryRef, before.stdout.trim()]).ok) {
+        throw refusedMeanwhile(`${tool}: Check the move at ${shownRelPath(deskRoot, move.to)} against HEAD before retrying. Git refused to record the version Desk checked. Nothing was committed`)
       }
     }
     if (await putBack({ root, move, written, old, spawnGit })) throw refusedMeanwhile(`${tool}: Run the move again: ${meanwhile(what)}. ${putBackWords(move)}`)

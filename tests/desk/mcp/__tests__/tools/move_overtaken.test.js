@@ -1086,3 +1086,60 @@ for (const [place, open] of Object.entries(PLACES)) test(`a merge in ${place} pr
   assert.match(git(root, ["ls-tree", "HEAD", file]), /^100755 /u)
   assert.equal(git(root, ["status", "--porcelain"]), "")
 })
+
+for (const [operation, { from, to, run }] of Object.entries(OPERATIONS)) {
+  test(`${operation} retry never commits earlier staging over a winning log`, async () => {
+    const { root } = await desk()
+    const log = `${from}/log.md`
+    appendFileSync(path.join(root, log), "LOCAL\n")
+    git(root, ["add", log])
+    await assert.rejects(run(root, racing(checked, () => commitLine(root, log)), { allow_dirty: true }), REFUSED)
+    assert.equal(git(root, ["show", `:${log}`]), `${LOG}LOCAL`)
+    await assert.rejects(run(root, spawnSync, { allow_dirty: true }), /log\.md/u)
+    assert.match(committed(root, log), /LOCAL[\s\S]*THEIRS/u)
+    git(root, ["restore", "--staged", "--worktree", "--source=HEAD", "--", log])
+    assert.equal((await run(root, spawnSync)).commit, undefined)
+    assert.match(committed(root, `${to}/log.md`), /LOCAL[\s\S]*THEIRS/u)
+  })
+}
+
+test("retry after a failed comparison protects a first committed log", async () => {
+  const { root } = await desk()
+  const { run } = OPERATIONS["a task move"]
+  const log = "from/job/log.md"
+  git(root, ["rm", "-q", log])
+  git(root, ["commit", "-qm", "No log"])
+  let winner
+  const race = racing(checked, () => {
+    commitLine(root, log, "")
+    winner = git(root, ["rev-parse", "HEAD"])
+  })
+  const fail = (cmd, args, opts) => winner && args.includes("ls-tree") && args.includes(winner) ? BOOM : race(cmd, args, opts)
+  await assert.rejects(run(root, fail), REFUSED)
+  await assert.rejects(run(root, spawnSync), /log\.md/u)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), winner)
+  assert.match(committed(root, log), /THEIRS/u)
+})
+
+test("a writer cannot slip a staged edit between rollback's last index read and write", async () => {
+  const { root } = await desk()
+  const file = "from/job/task.md"
+  const blob = git(root, ["hash-object", "-w", "--stdin"], { input: "STAGED\n" })
+  const race = racing(checked, () => commitLine(root, "from/job/log.md"))
+  let attempt
+  const stage = ["update-index", "--cacheinfo", `100644,${blob},${file}`]
+  const spawnGit = (cmd, args, opts) => {
+    if (!attempt && args.includes("--index-info") && existsSync(path.join(root, file))) {
+      attempt = spawnSync("git", ["-C", root, ...stage], { encoding: "utf8" })
+    }
+    return race(cmd, args, opts)
+  }
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), REFUSED)
+  if (attempt.status !== 0) {
+    assert.match(attempt.stderr, /index\.lock/u)
+    git(root, stage)
+  }
+  assert.equal(git(root, ["show", `:${file}`]), "STAGED")
+  assert.equal(committed(root, file), card("Job").trim())
+  assert.equal(readFileSync(path.join(root, file), "utf8"), card("Job"))
+})
