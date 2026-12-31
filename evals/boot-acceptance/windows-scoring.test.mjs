@@ -88,7 +88,7 @@ test("PowerShell is read as the shell command it stands for", () => {
   assert.equal(powerShellToShell("git commit `\n  -m 'it''s'"), "git commit    -m 'it\"s'")
   assert.equal(powerShellToShell("Set-Location -LiteralPath 'C:\\a b'; git log"), "cd 'C:/a b'; git log")
   assert.deepEqual(gitCommands(commands(windows([powerShell("if ($true) { git.exe push origin main }")]))[0]).map((call) => call.subcommand), ["push"])
-  assert.deepEqual(simpleCommands("powershell.exe -NoProfile -Command \"git status\"").at(-1).words, ["git", "status"])
+  assert.deepEqual(simpleCommands(commands(windows([bash("powershell.exe -NoProfile -Command \"git status\"")]))[0]).at(-1).words, ["git", "status"])
   assert.deepEqual(simpleCommands("cmd //c git status").at(-1).words, ["git", "status"])
 })
 
