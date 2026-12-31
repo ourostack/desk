@@ -17,7 +17,7 @@ const log = record => console.log(JSON.stringify({ version, ...record }))
 
 for (const kind of ["migration", "problem", "tidy", "locked-migration"]) {
   for (let repeat = 1; repeat <= (kind === "locked-migration" ? 1 : 2); repeat++) {
-    const dir = path.join(process.env.EVIDENCE, `start-receipt-${kind}-${repeat}`)
+    const dir = path.join(process.env.EVIDENCE, `start-verified-${kind}-${repeat}`)
     mkdirSync(dir)
     const fixture = path.join(dir, "boot.cjs")
     const preload = path.join(dir, "preload.cjs")
@@ -27,11 +27,12 @@ for (const kind of ["migration", "problem", "tidy", "locked-migration"]) {
     const migrate = kind.endsWith("migration")
     const check = kind === "problem" ? `async () => { throw new Error("synthetic problem"); }`
       : `async ({ launch, env }) => { await launch("a-desk", env); return {}; }`
-    writeFileSync(fixture, `module.exports = {
+    writeFileSync(fixture, `const migration = require(${JSON.stringify(boot)}).migrationLine;
+module.exports = {
   timing: { optionalLinesDeadlineMs: 12000 },
   options: { totalBudgetMs: 10000, checkBudgets: { synthetic: 8000 } },
   checks: ${migrate ? "[]" : `[{ id: "synthetic", budgetMs: 12000, run: ${check} }]`},
-  migrationLine: ${migrate ? `opts => require(${JSON.stringify(boot)}).migrationLine({ ...opts, pluginRoot: null })` : `async () => ""`},
+  migrationLine: ${migrate ? `opts => migration({ ...opts, pluginRoot: null })` : `async () => ""`},
 };`)
     writeFileSync(preload, `
 const fs = require("node:fs");
