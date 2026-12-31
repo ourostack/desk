@@ -24,18 +24,23 @@ if (process.argv[2] === "identity") {
 
 if (process.argv[2] === "save") {
   const { desk_save } = await import(pathToFileURL(path.join(plugin, "mcp", "src", "tools", "desk-save.js")))
+  const cases = path.join(process.env.OBSERVE_SAVE_ROOT ?? process.env.EVIDENCE, "save-cases")
+  mkdirSync(cases)
+  process.env.GIT_CEILING_DIRECTORIES = cases
   for (const kind of ["broken-config", "broken-HEAD", "not-a-repository", "healthy"]) {
-    const cwd = path.join(root, "home", `save-${kind}`)
+    const cwd = path.join(cases, kind)
     mkdirSync(cwd)
     if (kind !== "not-a-repository") {
       git(cwd, "init", "-q")
       git(cwd, "config", "user.name", "Synthetic observer")
       git(cwd, "config", "user.email", "observer@example.invalid")
     }
-    if (kind === "broken-config") appendFileSync(path.join(cwd, ".git", "config"), "\n[broken\n")
+    const config = path.join(cwd, ".git", "config")
+    const configBytes = kind === "broken-config" ? readFileSync(config) : null
+    if (configBytes) appendFileSync(config, "\n[broken\n")
     if (kind === "broken-HEAD") writeFileSync(path.join(cwd, ".git", "HEAD"), "broken\n")
-    assert.ok(kind === "not-a-repository" || kind === "healthy" ||
-      spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, timeout: 10000 }).status !== 0)
+    if (kind === "healthy") assert.equal(path.resolve(git(cwd, "rev-parse", "--show-toplevel")), cwd)
+    else assert.notEqual(spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, timeout: 10000 }).status, 0)
     const text = "synthetic note\n"
     const result = await desk_save({
       deskRoot: cwd,
@@ -45,6 +50,11 @@ if (process.argv[2] === "save") {
     const contents = readFileSync(path.join(cwd, "note.md"), "utf8")
     assert.equal(contents, text)
     print({ kind, contents, result })
+    if (configBytes) {
+      writeFileSync(config, configBytes)
+      const retry = await desk_save({ deskRoot: cwd, input: { paths: ["note.md"], message: "After repair" }, schedulePush: () => {} })
+      print({ kind: "repaired-config", result: retry, committedText: git(cwd, "show", "HEAD:note.md") })
+    }
   }
 }
 
@@ -114,7 +124,7 @@ if (process.argv.includes("--worker") && /[\\\\/]session-end\\.cjs$/u.test(proce
       const env = {
         ...process.env, PSModuleAnalysisCachePath: cache,
         NODE_OPTIONS: `--require=${JSON.stringify(preload)}`, PROBE_RECEIPT: receipt, PROBE_CWD: cwd,
-        DESK_ROOT: cwd,
+        DESK: cwd,
       }
       if (kind === "indexed") {
         const seed = await launch(`${label}-seed`, '$ExecutionContext.SessionState.LanguageMode; Get-Module -ListAvailable | Out-Null; Start-Sleep -Seconds 8', "", env)

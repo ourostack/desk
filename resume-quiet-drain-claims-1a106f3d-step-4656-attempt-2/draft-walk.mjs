@@ -16,7 +16,7 @@ const hold = key => `Look again by: 2026-12-27T18:00Z\nHold: ${key}`
 const observer = { login: "observer", type: "User" }
 
 async function world(name, body, primary = 7) {
-  const dir = path.join(process.env.EVIDENCE, `draft-${name}-walk2`)
+  const dir = path.join(process.env.EVIDENCE, `draft-${name}-walk3`)
   mkdirSync(dir)
   console.log(JSON.stringify({ version, scenario: name, state: dir }))
   const paths = { config: path.join(dir, "config.json"), state: path.join(dir, "state.json") }
@@ -34,6 +34,11 @@ async function world(name, body, primary = 7) {
     pull: async () => draft,
     comments: async () => [],
     issueEvents: async () => [],
+    timeline: async () => [],
+    get: async route => {
+      assert.equal(route, `/repos/${repo}/issues/${primary}`)
+      return { body: issue }
+    },
     pullCommits: async () => [{ sha: "1".repeat(40), commit: { message: `Synthetic change\n\nSession: ${author}`,
       author: { date: date(-9).toISOString() }, committer: { date: date(-8).toISOString() } } }],
     issue: async (_repo, number) => {

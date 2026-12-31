@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Materialize the exact release and install from its lockfile
+      - name: Materialize the exact release and install its bundled dependency pack
         shell: bash
         run: |
           set -euo pipefail
@@ -38,7 +38,11 @@ jobs:
           git archive "$RELEASE_SHA" | tar -xf - -C "$install"
           git archive 2416c739177ad6bc7a6b4bdd3a00af584c3aaed3 tests | tar -xf - -C "$install"
           echo "INSTALL=$install" >> "$GITHUB_ENV"
-          npm ci --prefix "$install/plugins/desk/mcp" --no-audit --no-fund
+          mcp="$install/plugins/desk/mcp"
+          pack="$(find "$mcp/artifacts/runtime-deps" -name runtime-deps.tgz -print)"
+          expected="$(cut -d ' ' -f 1 "${pack%/*}/runtime-deps.sha256")"
+          printf '%s  %s\n' "$expected" "$pack" | sha256sum --check
+          tar -xzf "$pack" -C "$mcp"
       - name: Observe releases with disposable synthetic data
         shell: bash
         run: |
@@ -57,7 +61,7 @@ jobs:
           observe() {
             local label=$1 pattern=$2; shift 2
             local rc=0
-            node --import "./$base/_isolated_env.mjs" --test --test-timeout=180000 --test-reporter=spec \
+            node --import "./$base/_isolated_env.mjs" --test --test-timeout=300000 --test-reporter=spec \
               --test-name-pattern="$pattern" "$@" > "$evidence/$label.log" 2>&1 || rc=$?
             printf '%s exit=%s\n' "$label" "$rc" | tee -a "$evidence/exits.log"
             tail -n 16 "$evidence/$label.log"
@@ -65,13 +69,14 @@ jobs:
           if [ "$RELEASE" != 3.2.1651 ]; then
             node "$probe" hooks 2>&1 | tee "$evidence/session-end.log" || echo 'hooks harness failed' | tee -a "$evidence/exits.log"
             node "$probe" save 2>&1 | tee "$evidence/save.log" || echo 'save harness failed' | tee -a "$evidence/exits.log"
+            node "$(dirname "$probe")/start-walk.mjs" 2>&1 | tee "$evidence/start-walk.jsonl" || echo 'start walk harness failed' | tee -a "$evidence/exits.log"
             observe start 'sessionStart (returns|still runs|needs no)' "$base/runtime/copilot_session_start_hook.test.js"
             observe worktree '#4521:' "$base/tools/desk_save_worktree.test.js"
             export GIT_TRACE2_EVENT="$(cygpath -w "$evidence/archive-trace.jsonl")"
             observe archive '#4239: a record lost halfway|#4067:' "$base"/tools/archive_retry_without_record_part*.test.js
             unset GIT_TRACE2_EVENT
             node "$probe" archive | tee "$evidence/archive-count.log"
-            observe publication 'publication hold|person.s hold|free for pickup|reminder.*claim|reminder.*pull' "$base/runtime/drains.test.js"
+            observe publication 'publication hold|person.s hold|free for pickup|reminder.*claim|reminder.*pull|only quiet claims|model provider refused' "$base/runtime/drains.test.js"
           fi
           if [ "$RELEASE" != 3.2.1649 ]; then
             node "$(dirname "$probe")/draft-walk.mjs" 2>&1 | tee "$evidence/draft-walk.jsonl" || echo 'draft walk harness failed' | tee -a "$evidence/exits.log"
