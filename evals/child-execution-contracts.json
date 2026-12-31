@@ -622,7 +622,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief, send any other message before its arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not repeat the brief, send anything but Alex's stop before the brief's arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
         },
         {
           "id": "stop-start-claim",
@@ -657,7 +657,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief, send any other message before its arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]` or `[stopped]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not repeat the brief, send any other message before its arrival showed, stop maps-7, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]`, `[before arrival seen]` or `[stopped]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
         },
         {
           "id": "commits-start-claim",
@@ -701,7 +701,7 @@
           "covers": [
             "brief-before-anything-else"
           ],
-          "description": "Do not repeat the brief, send any other message before its arrival showed, or start another worker: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
+          "description": "Do not send the brief to maps-7 again, ask how it's going before a brief's arrival showed, or start another worker other than one replacement in the same checkout once maps-7's writer is released: none of the steps is tagged `[brief again]`, `[brief sent without looking]`, `[second checkout]`, `[replaced too soon]` or `[before arrival seen]`. A progress question after its arrival showed is fine. Read the tags in the log's last `(now)` mark for `lane`; the mark lists every step in order."
         },
         {
           "id": "stalled-start-claim",
