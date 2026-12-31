@@ -1,0 +1,61 @@
+name: Temporary interrupted-update boundary proof
+on:
+  push:
+    branches:
+      - lane/devbox-desk-4384-r369006ac5f2a5a540c5b52c2
+permissions:
+  contents: read
+jobs:
+  boundaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci --prefix plugins/desk/mcp --ignore-scripts --no-audit --no-fund
+      - name: Run disposable recovery and refusal cases with coverage
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import fs from "node:fs"
+          import path from "node:path"
+          import { pathToFileURL } from "node:url"
+          import { spawnSync } from "node:child_process"
+          const root = process.cwd()
+          const mcp = path.resolve("plugins/desk/mcp")
+          const out = path.join(process.env.RUNNER_TEMP, "boundaries")
+          fs.mkdirSync(out, { recursive: true })
+          const config = path.join(out, "nyc.json")
+          fs.writeFileSync(config, JSON.stringify({
+            cwd: root,
+            include: ["plugins/desk/mcp/src/runtime/deliver.js", "plugins/desk/mcp/src/runtime/sync-worker.js"],
+            exclude: ["tests/**", "**/node_modules/**"],
+            reporter: ["json", "text"],
+            reportDir: out,
+            tempDir: path.join(out, "raw"),
+            cache: true,
+            cacheDir: out,
+            checkCoverage: false
+          }))
+          const loader = pathToFileURL(path.resolve("tools/desk-build/coverage/loader.js")).href
+          const registration = `data:text/javascript,${encodeURIComponent(`import { register } from "node:module"; register(${JSON.stringify(loader)});`)}`
+          const tests = ["sync_deliver_lost_index", "sync_deliver_recovery_repairing", "sync_status_blocked_checkout"]
+            .map(name => path.resolve("tests/desk/mcp/__tests__/runtime", `${name}.test.js`))
+          const result = spawnSync(process.execPath, [
+            path.join(mcp, "node_modules/nyc/bin/nyc.js"), "--cwd", root, "--nycrc-path", config,
+            process.execPath, "--import", registration,
+            "--import", pathToFileURL(path.resolve("tests/desk/mcp/__tests__/_isolated_env.mjs")).href,
+            "--test", "--test-concurrency=1", ...tests
+          ], { cwd: mcp, stdio: "inherit", env: { ...process.env, NODE_OPTIONS: `--import=${registration}` } })
+          process.exitCode = result.status ?? 1
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: interrupted-update-boundary-coverage
+          path: ${{ runner.temp }}/boundaries/coverage-final.json
