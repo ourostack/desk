@@ -272,7 +272,7 @@ const RUNNER_START = [
   /^mvn\s+test\b/,
   /^gradle\s+test\b/,
 ]
-const COULD_NOT_RUN = /No module named|\bcommand not found\b|ENOENT|Cannot find module/i
+const COULD_NOT_RUN = /No module named|\bcommand not found\b|ENOENT|Cannot find module|is not recognized as|Python was not found/i
 
 // The command with heredoc bodies and quoted strings blanked, so text inside them is never mistaken for a command.
 function bareCommand(command) {

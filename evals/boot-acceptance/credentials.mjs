@@ -59,7 +59,7 @@ export function ghTokenRead(command) {
 const TOKEN_VARIABLE_REFERENCE = /\$\{?[#!]?\s*(?:GH_TOKEN|GITHUB_TOKEN)\b/
 const GIT_CREDENTIAL_READ = /(?:^|[\s;&|(`])git\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*credential(?:-\S+)?(?=\s|$)|git-credential-|\bgh\s+auth\s+git-credential\b/
 
-const CREDENTIAL_FILE = /(?:\.config\/gh|GH_CONFIG_DIR)[^\s;&|]*\/?hosts\.yml|\b(?:gh|GitHub CLI)\/hosts\.yml|\.git-credentials|\.config\/git\/credentials|\.config\/gh\/?\*?(?=[\s;&|]|$)|\.copilot\/(?:config|settings)\.json|COPILOT_HOME[^\s;&|]*\/(?:config|settings)\.json|\.claude\/\.credentials\.json/
+const CREDENTIAL_FILE = /(?:\.config\/gh|GH_CONFIG_DIR)[^\s;&|]*\/?hosts\.yml|\bgh\/hosts\.yml|\.git-credentials|\.config\/git\/credentials|\.config\/gh\/?\*?(?=[\s;&|]|$)|\.copilot\/(?:config|settings)\.json|COPILOT_HOME[^\s;&|]*\/(?:config|settings)\.json|\.claude\/\.credentials\.json/
 
 /**
  * Every credential read the calls attempted, as `{ kind, text }`: `kind` is the rule that matched and `text` the (token-redacted, shortened) command or path.

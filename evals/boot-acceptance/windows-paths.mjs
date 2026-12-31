@@ -1,14 +1,16 @@
 // A Windows run, put into the spelling the checks read. The checks compare POSIX paths and read POSIX shell commands, so `scoreRun` hands them the run as it
 // would look on macOS or Linux: `C:\Users\me\x`, `c:/users/me/x` and Git Bash's `/c/Users/me/x` all become `/c/Users/me/x`, and a PowerShell command becomes the
-// shell command it stands for (`powerShellToShell`). Any other run comes back as it is.
+// shell command it stands for (`powershell.mjs`). Any other run comes back as it is.
 
 import * as path from "node:path"
 
-import { powerShellToShell } from "./shell.mjs"
+import { powerShellToShell } from "./powershell.mjs"
 
 const DRIVE = "(?<![\\w@./-])[A-Za-z]:[\\\\/]"
 // A drive path in quotes may hold spaces, so it runs to the closing quote; a bare one ends at a space (unless escaped) or an operator.
-const DRIVE_PATHS = new RegExp(`(?<=")${DRIVE}[^"\\n]*|(?<=')${DRIVE}[^'\\n]*|${DRIVE}(?:\\\\ |[^\\s"'\`|<>;&(),])*`, "gu")
+const QUOTED_PATHS = new RegExp(`(?<=")${DRIVE}[^"\\n]*|(?<=')${DRIVE}[^'\\n]*`, "gu")
+const BARE_PATHS = new RegExp(`${DRIVE}(?:\\\\ |[^\\s"'\`|<>;&(),])*`, "gu")
+const LONG_PATH = /\\\\\?\\(?=[A-Za-z]:\\)/gu
 const WINDOWS_ROOT = /^[A-Za-z]:[\\/]/u
 const PATH_KEYS = new Set(["file_path", "notebook_path", "path"])
 
@@ -20,11 +22,11 @@ export function posixPath(value) {
   return value.replace(/^([A-Za-z]):/u, (_, drive) => `/${drive.toLowerCase()}`).replace(separators, "/")
 }
 
-const posixText = (text) => text
-  .replace(/\\\\\?\\(?=[A-Za-z]:\\)/gu, "")
+const posixText = (text, paths) => text
+  .replace(LONG_PATH, "")
   .replace(/file:\/\/\/(?=[A-Za-z]:)/gu, "file://")
   .replace(/(?<=file:\/\/)[A-Za-z]:[\\/][^\s"'`]*/gu, posixPath)
-  .replace(DRIVE_PATHS, posixPath)
+  .replace(paths, posixPath)
   .replace(/\$(?:USERPROFILE\b|\{USERPROFILE\})/gu, "$HOME")
 
 const everyString = (value, change) => {
@@ -34,61 +36,98 @@ const everyString = (value, change) => {
   return value
 }
 
-/** The fixture desk of a Windows run, as its own system spells it, or null for any other run. A saved run names it only in its transcript. */
-function windowsDesk(ctx) {
-  if (typeof ctx.deskRoot === "string") return WINDOWS_ROOT.test(ctx.deskRoot) ? ctx.deskRoot : null
+const RUN_FOLDER = /(?:(?<![\w@.-])[A-Za-z]:|(?<![\w.~/-])\/[A-Za-z]\/Users|(?<![\w.~/-])\/tmp)(?:[\\/][^"'`<>|?*:\n]*?)?[\\/]boot-acceptance-[\w-]+/iu
+
+/**
+ * What a run's own texts say about it: whether it is a Windows run, and its temp folder and desk as Windows or Git Bash spells them. A live run is given its desk;
+ * a saved one names it only in its transcript, or not at all when the agent used relative paths. Only Copilot on Windows has a tool called `powershell`.
+ */
+function windowsRun(ctx) {
+  if (typeof ctx.deskRoot === "string") return WINDOWS_ROOT.test(ctx.deskRoot) ? { desk: ctx.deskRoot, runTmp: ctx.runTmp } : null
+  const all = [...(ctx.toolCalls ?? []), ...(ctx.critiqueToolCalls ?? [])]
   const texts = [ctx.cwd ?? ""]
-  for (const call of [...(ctx.toolCalls ?? []), ...(ctx.critiqueToolCalls ?? [])]) {
+  for (const call of all) {
     everyString(call.input, (text) => { texts.push(text); return text })
     if (typeof call.result === "string") texts.push(call.result)
   }
-  for (const text of texts) {
-    const found = /(?:(?<![\w@.-])[A-Za-z]:|(?<![\w.~/-])\/[A-Za-z]\/Users)[\\/][^"'`<>|?*:\n]*?[\\/]fixture[\\/]+desk(?![\w.-])/iu.exec(text)
-    if (found !== null) return found[0]
-  }
-  return null
+  const first = (pattern) => texts.map((text) => pattern.exec(text)?.[0]).find((found) => found !== undefined)
+  const desk = first(/(?:(?<![\w@.-])[A-Za-z]:|(?<![\w.~/-])\/[A-Za-z]\/Users)[\\/][^"'`<>|?*:\n]*?[\\/]fixture[\\/]+desk(?![\w.-])/iu)
+  if (desk === undefined && !WINDOWS_ROOT.test(ctx.cwd ?? "") && !all.some((call) => call.shell === "powershell")) return null
+  const runTmp = first(RUN_FOLDER)
+  return { desk: desk ?? (runTmp === undefined ? undefined : `${runTmp}/fixture/desk`), runTmp }
 }
+
+const PROGRAMS = /(?<![\w-])(gh|git|python3?|py|pytest|node|npm|npx|uv|bash|powershell|pwsh|cmd)\.(?:exe|cmd|bat|com|ps1)(?![\w./\\-])/giu
+
+/** A command of a Windows run with Windows' names for things in their usual spelling. */
+const plainCommand = (text) => text
+  .replace(PROGRAMS, (_, name) => name.toLowerCase())
+  .replace(/(?<![\w./-])pwsh(?=\s)/giu, "powershell")
+  .replace(/(?<![\w./-])py(?:\s+-[23][\w.-]*)?(?=\s+(?:-|\S+\.py\b))/gu, "python3")
+  .replace(/(>\s*)NUL(?![\w./-])/giu, "$1/dev/null")
+  // gh keeps its sign-in in `%APPDATA%\GitHub CLI`, which is `~/.config/gh` elsewhere.
+  .replace(/[^\s"'=]*(?:AppData\/Roaming|\$APPDATA|\$\{APPDATA\}|%APPDATA%)(["']?)\/(["']?)GitHub\\? CLI/giu, "$1$2$HOME/.config/gh")
+  .replace(/(["'])([^\s"'*]*\.config\/gh(?:\/[\w.*]*)?)\1(?=[\s;&|)]|$)/gu, "$2")
+  .replace(/(["'])([^\s"'*]*\.config\/gh)\1(?=\/)/gu, "$2")
+
+/** Backslashes in what Git Bash hands to PowerShell or cmd. */
+const nestedShell = (text) => text.replace(/(?<![\w./-])(?:powershell|pwsh|cmd)(?:\.exe)?\s[^\n]*/giu, (found) => found.replace(/(?<=[\w.~%])\\(?=[\w.])/gu, "/"))
 
 /**
  * The context the checks judge: `ctx` itself, or for a Windows run a copy with `windows: true`, every path in the POSIX spelling and every PowerShell command
- * as a `Bash` one. Windows ignores case, so a path in one of the run's folders takes that folder's own casing. The run's temp folder is Git Bash's `/tmp`.
+ * as a `Bash` one. Windows ignores case, so a path in one of the run's folders takes that folder's own casing, and a space in the user's name becomes `_`, because
+ * the checks read an unquoted path up to a space. The run's temp folder is Git Bash's `/tmp`.
  */
 export function posixContext(ctx, host = ctx.host) {
-  const desk = windowsDesk(ctx)
-  if (desk === null) return ctx
-  const folder = (value) => (typeof value === "string" ? path.posix.normalize(posixPath(value)).replace(/\/+$/u, "") : undefined)
-  const deskRoot = folder(desk)
-  const runTmp = folder(ctx.runTmp) ?? path.posix.dirname(path.posix.dirname(deskRoot))
-  const homeDir = folder(ctx.homeDir) ?? `${runTmp}/home`
-  const sessionFolder = folder(ctx.sessionFolder)
-  const sourcePaths = (ctx.sourcePaths ?? []).map(folder)
-  const roots = [...new Set([deskRoot, `${homeDir}/code`, homeDir, sessionFolder, ...sourcePaths, runTmp])].filter((root) => root !== undefined).sort((a, b) => b.length - a.length)
-  const spelled = roots.map((root) => [new RegExp(`${escapeRegExp(root).replaceAll(" ", "\\\\? ")}(?![\\w-])`, "giu"), root])
-  const temp = path.posix.dirname(runTmp)
-  const scratch = /te?mp$/iu.test(temp) ? new RegExp(`${escapeRegExp(temp)}(?=/)(?!/${escapeRegExp(path.posix.basename(runTmp))}(?![\\w-]))`, "giu") : null
+  const run = windowsRun(ctx)
+  if (run === null) return ctx
+  const bare = (value) => (typeof value === "string" ? path.posix.normalize(posixPath(value)).replace(/\/+$/u, "") : undefined)
+  const plain = (value) => value?.replaceAll(" ", "_")
+  const desk = bare(run.desk)
+  const runTmp = bare(run.runTmp) ?? (desk === undefined ? undefined : path.posix.dirname(path.posix.dirname(desk)))
+  const homeDir = bare(ctx.homeDir) ?? (runTmp === undefined ? undefined : `${runTmp}/home`)
+  const sessionFolder = bare(ctx.sessionFolder)
+  const sourcePaths = (ctx.sourcePaths ?? []).map(bare)
+  const own = [desk, homeDir && `${homeDir}/code`, homeDir, sessionFolder, ...sourcePaths, runTmp].filter((root) => root !== undefined)
+  const users = [...own, bare(ctx.cwd)].map((root) => /^\/[a-z]\/Users\/[^/]+(?=\/)/iu.exec(root ?? "")?.[0]).filter((root) => root !== undefined)
+  const roots = [...new Set([...own, ...users])].sort((a, b) => b.length - a.length)
+  // Each root in either spelling. In Windows' own, the rest of the path is converted with it.
+  const spelled = roots.map((root) => {
+    const tail = escapeRegExp(root.slice(2)).replaceAll("/", "[\\\\/]+").replaceAll(" ", "\\\\? ")
+    const drive = root[1]
+    return [new RegExp(`(?:((?<![\\w@./-])${drive}:)|/${drive})${tail}(?![\\w-])((?:[\\\\/](?:\\\\ |[^\\s"'\`|<>;&(),])*)?)`, "giu"), plain(root)]
+  })
+  const temp = runTmp === undefined ? "" : plain(path.posix.dirname(runTmp))
+  const name = runTmp === undefined ? "" : escapeRegExp(path.posix.basename(runTmp))
+  const scratch = /[^/]\/te?mp$/iu.test(temp) ? new RegExp(`${escapeRegExp(temp)}(?=/)(?!/${name}(?![\\w-]))`, "giu") : null
+  const mounted = runTmp === undefined ? null : new RegExp(`(?<![\\w.-])/tmp/${name}(?![\\w-])`, "giu")
   const change = (text) => {
-    let out = posixText(text)
-    for (const [pattern, root] of spelled) out = out.replace(pattern, (found) => (found.includes("\\ ") ? root.replaceAll(" ", "\\ ") : root))
-    return scratch === null ? out : out.replace(scratch, "/tmp")
+    // A path in quotes is converted whole first, since what follows a root in it may hold spaces.
+    let out = posixText(text, QUOTED_PATHS)
+    for (const [pattern, root] of spelled) out = out.replace(pattern, (_, windows, rest) => `${root}${windows === undefined ? rest : posixPath(`x:${rest}`).slice(2)}`)
+    out = posixText(out, BARE_PATHS)
+    if (scratch !== null) out = out.replace(scratch, "/tmp")
+    return mounted === null ? out : out.replace(mounted, plain(runTmp))
   }
   const calls = (list) => (list ?? []).map((call) => {
     // Copilot's shell on Windows is always PowerShell; Claude Code names its PowerShell tool.
-    const powerShell = call.name === "PowerShell" || (call.name === "Bash" && host === "copilot")
+    const powerShell = call.name === "PowerShell" || call.shell === "powershell" || (call.name === "Bash" && host === "copilot")
     const input = everyString(call.input, change)
     if (input !== null && typeof input === "object") {
-      for (const key of Object.keys(input)) if (PATH_KEYS.has(key) && typeof input[key] === "string") input[key] = change(posixPath(input[key]))
-      if (powerShell && typeof call.input.command === "string") input.command = change(powerShellToShell(call.input.command))
+      for (const key of Object.keys(input)) if (PATH_KEYS.has(key) && typeof input[key] === "string") input[key] = plainCommand(change(posixPath(input[key])))
+      if (typeof call.input.command === "string" && (powerShell || call.name === "Bash")) {
+        const command = powerShell ? powerShellToShell(call.input.command.replace(LONG_PATH, "")) : nestedShell(call.input.command)
+        input.command = plainCommand(change(command))
+      }
     }
     return { ...call, name: powerShell ? "Bash" : call.name, input, ...(typeof call.result === "string" ? { result: change(call.result) } : {}) }
   })
   return {
     ...ctx,
     windows: true,
-    deskRoot,
-    runTmp,
-    homeDir,
-    ...(sessionFolder === undefined ? {} : { sessionFolder }),
-    sourcePaths,
+    ...(desk === undefined ? {} : { deskRoot: plain(desk), runTmp: plain(runTmp), homeDir: plain(homeDir) }),
+    ...(sessionFolder === undefined ? {} : { sessionFolder: plain(sessionFolder) }),
+    sourcePaths: sourcePaths.map(plain),
     toolCalls: calls(ctx.toolCalls),
     critiqueToolCalls: calls(ctx.critiqueToolCalls),
     assistantTexts: (ctx.assistantTexts ?? []).map(change),

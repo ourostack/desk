@@ -139,7 +139,7 @@ export function buildContext(events) {
     if ((ev.type === "assistant" || ev.type === "user") && Array.isArray(ev.message?.content)) {
       for (const block of ev.message.content) {
         if (block.type === "tool_use") {
-          const call = { name: block.name, input: block.input }
+          const call = { name: block.name, input: block.input, ...(block.shell === undefined ? {} : { shell: block.shell }) }
           toolCalls.push(call)
           if (typeof block.id === "string") callsById.set(block.id, call)
         }
