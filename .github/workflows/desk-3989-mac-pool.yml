@@ -1,0 +1,13 @@
+name: Desk 3989 Mac pool probe
+on:
+  push:
+    branches: [lane/devbox-desk-3989-r9bf137df29bab55dc7a5c9f9]
+    paths: [.github/workflows/desk-3989-mac-pool.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest-xlarge
+    timeout-minutes: 1
+    steps:
+      - run: echo ok
