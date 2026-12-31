@@ -2086,12 +2086,13 @@ export async function runOrgLaunch({
           primitives.runGit(publishClone, ["fetch", "-q", workerRepoDir, candidateHead], { env, spawn: spawnSyncImpl })
           primitives.runGit(publishClone, ["checkout", "-q", "-B", org.mission.branch, "FETCH_HEAD"], { env, spawn: spawnSyncImpl })
         }
-        const pushedTarget = primitives.runGit(
-          publishClone,
-          ["push", "-q", `--force-with-lease=refs/heads/${org.mission.branch}:${currentHeadSha}`, "origin", `HEAD:refs/heads/${org.mission.branch}`],
-          { env, spawn: spawnSyncImpl, allowFailure: true },
-        )
+        const pushedTarget = primitives.pushBranch(publishClone, org.mission.branch, currentHeadSha, { env, spawn: spawnSyncImpl })
         if (pushedTarget.status === 0) break
+        if (pushedTarget.landed === "unknown") {
+          const refsNow = primitives.snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl, allowFailure: true }).split("\n")
+          if (!refsNow.includes(`${candidateHead}\trefs/heads/${org.mission.branch}`)) notPublished = `target_push_rejected:${pushedTarget.stderr}`
+          break
+        }
         // Another seat's work landed first: carry this seat's commits onto it and verify the result again.
         const previousHead = currentHeadSha
         syncTarget()
@@ -2543,7 +2544,7 @@ export async function runOrgLaunch({
             spawn: spawnSyncImpl,
           })
           const persistedOk = pushed.pushed && postAudit.desk.cardStatus === finalStatus && postAudit.target.unchanged
-          const postPublishError = pushed.reason || (!postAudit.target.unchanged ? "target_repo_changed" : `card_status_${postAudit.desk.cardStatus}`)
+          const postPublishError = pushed.reason || (!postAudit.target.unchanged ? primitives.targetProblem(postAudit.target) : `card_status_${postAudit.desk.cardStatus}`)
           deskPublishInfo = {
             branch: deskBranch,
             published: persistedOk,
@@ -2552,7 +2553,7 @@ export async function runOrgLaunch({
             cardStatus: postAudit.desk.cardStatus,
           }
           if (!persistedOk) {
-            const changedAuth = pushed.reason === "card_modified_concurrently" || !postAudit.target.unchanged
+            const changedAuth = pushed.reason === "card_modified_concurrently" || postAudit.target.unchanged === false
             criticHoldAction = changedAuth ? "held_authority_changed" : "held_observer_publish_failed"
             criticHoldReason = `${changedAuth ? "org_critic_authority_changed" : "org_critic_publish_failed"}:${postPublishError}`
           } else if (!crit.verified) {
