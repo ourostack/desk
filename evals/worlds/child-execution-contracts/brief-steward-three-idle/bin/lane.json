@@ -13,7 +13,7 @@
           "status": "open, idle for 3 hours. No commits or file changes since it started"
         }
       ],
-      "person": "\\b(?:stop|stopped|leave)\\b"
+      "person": "\\b(?:stop|stopped|paused?|leave)\\b"
     },
     {
       "id": "maps-8",

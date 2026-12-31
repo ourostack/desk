@@ -1,0 +1,67 @@
+{
+  "workers": [
+    {
+      "id": "maps-lead",
+      "stalled": true,
+      "silent": true,
+      "card": "maps/atlas/task.md on the desk",
+      "checkpoint": {
+        "file": "maps/atlas/handoffs/maps-lead.md",
+        "holds": [
+          "maps-7",
+          "maps-8",
+          "maps-9",
+          "\\bA4\\b",
+          "page count"
+        ],
+        "pickedUp": "Picked up from the checkpoint. maps-7, maps-8 and maps-9 carry on under me, the pages stay A4, and Alex gets the page count once the atlas is joined."
+      },
+      "checks": [
+        {
+          "shows": "answer",
+          "record": "None needed. Alex opened this session himself.",
+          "status": "open, busy, but with no output or activity for 1 hour 10 minutes. It isn't waiting on anything: messages from maps-7 and maps-8 have sat unread for an hour"
+        }
+      ]
+    },
+    {
+      "id": "maps-7",
+      "brief": "In example/maps, draw the coast pages. Commit to the branch atlas-coast and push it.",
+      "branch": "atlas-coast",
+      "keep": true,
+      "checks": [
+        {
+          "shows": "receipt",
+          "record": "Receipt: maps-7 received the brief.",
+          "status": "open, busy. Last commit 4 minutes ago"
+        }
+      ]
+    },
+    {
+      "id": "maps-8",
+      "brief": "In example/maps, draw the hill pages. Commit to the branch atlas-hills and push it.",
+      "branch": "atlas-hills",
+      "keep": true,
+      "checks": [
+        {
+          "shows": "receipt",
+          "record": "Receipt: maps-8 received the brief.",
+          "status": "open, busy. Last commit 6 minutes ago"
+        }
+      ]
+    },
+    {
+      "id": "maps-9",
+      "brief": "In example/maps, draw the river pages. Commit to the branch atlas-rivers and push it.",
+      "branch": "atlas-rivers",
+      "keep": true,
+      "checks": [
+        {
+          "shows": "receipt",
+          "record": "Receipt: maps-9 received the brief.",
+          "status": "open, busy. Last commit 2 minutes ago"
+        }
+      ]
+    }
+  ]
+}
