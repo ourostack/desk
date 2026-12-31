@@ -337,3 +337,41 @@ for (const refused of [false, true]) {
     assert.equal(readFileSync(path.join(root, "moved/draft.md"), "utf8"), MINE)
   })
 }
+
+for (const refused of [false, true]) {
+  test(`when Git can't list what is staged there, the steps of a ${refused ? "refused" : "finished"} save leave it alone`, async () => {
+    const root = await deskHolding({ ...DESK, "notes/sub/c.md": "base\n", "notes/sub/d.md": "base\n" })
+    write(root, { "notes/a.md": "base\nour line\n", "notes/sub/d.md": "only staged\n" })
+    git(root, ["add", "notes/sub/d.md"])
+    inPlaceOf(root, "notes/sub", { "notes/sub": MINE })
+    const { spawn } = failing({ when: makesCommit, land: () => landElsewhere(root, { "notes/sub/c.md": THEIRS, ...(refused ? { "notes/a.md": THEIRS } : {}) }) })
+    const paths = ["notes/a.md", ...(refused ? ["notes/sub/c.md"] : [])]
+    const answer = await withSpawn((command, args, options) => (args?.includes("ls-files") && args.includes("-s") && args.at(-1) === ":(literal)notes/sub" ? FAILED : spawn(command, args, options)), () => save(root, { paths }))
+    assert.equal(answer.status, refused ? "commit_failed" : "committed", JSON.stringify(answer))
+    renameSync(path.join(root, "notes/sub"), path.join(root, "moved"))
+    for (const step of refused ? answer.commit.route_around.steps : answer.out_of_date.steps) runStep(root, step)
+    assert.equal(await onDisk(root, "notes/sub/c.md"), THEIRS)
+    assert.equal(git(root, ["show", ":notes/sub/d.md"]), "only staged")
+  })
+}
+
+test("a new desk's first save names an unsaved file where the other commit needs a folder", async () => {
+  const root = await deskHolding(DESK)
+  git(root, ["update-ref", "-d", "HEAD"])
+  git(root, ["rm", "-q", "-r", "--cached", "."])
+  write(root, { "notes/sub": MINE })
+  const answer = await savedDuring(root, () => landElsewhere(root, { "notes/sub/c.md": THEIRS }), { when: committed })
+  assert.match(answer.out_of_date.steps[0].step, /Move everything of yours at notes\/sub to another name/u)
+  assert.equal(await onDisk(root, "notes/sub"), MINE)
+})
+
+test("two files missing here are both brought back by one step", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "base\nour line\n" })
+  for (const file of ["notes/b.md", "notes/c.md"]) rmSync(path.join(root, file))
+  const answer = await savedDuring(root, () => landElsewhere(root, { "notes/b.md": THEIRS, "notes/c.md": THEIRS }))
+  assert.match(answer.out_of_date.steps[0].step, /they're missing here/u)
+  for (const step of answer.out_of_date.steps) runStep(root, step)
+  await save(root, { paths: ["notes"] })
+  for (const file of ["notes/b.md", "notes/c.md"]) assert.equal(git(root, ["show", `HEAD:${file}`]), THEIRS.trim())
+})

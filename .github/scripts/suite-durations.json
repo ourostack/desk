@@ -590,7 +590,7 @@
   "tools/desk_save_other_commits_later.test.js": 120,
   "tools/desk_save_other_commits_named.test.js": 125,
   "tools/desk_save_other_commits_same_checkout.test.js": 140,
-  "tools/desk_save_out_of_date.test.js": 8,
+  "tools/desk_save_out_of_date.test.js": 13,
   "tools/desk_save_taken_back.test.js": 65,
   "tools/desk_save_tidy.test.js": 43,
   "tools/desk_save_worktree.test.js": 85.7,

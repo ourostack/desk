@@ -887,7 +887,7 @@ function classifyPaths(deskRoot, paths, changedSet, spawnGit) {
   const normalized = paths.map((p) => ({
     raw: p,
     rel: path.relative(deskRoot, path.resolve(deskRoot, p)).split(path.sep).join("/"),
-    isDir: lstatSync(path.resolve(deskRoot, p), { throwIfNoEntry: false })?.isDirectory() === true,
+    isDir: entryOnDisk(path.resolve(deskRoot, p))?.isDirectory() === true,
   }))
   const explicit = new Set(normalized.map((entry) => entry.rel))
   const unchanged = []
