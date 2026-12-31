@@ -30,25 +30,46 @@ jobs:
         with:
           node-version: 22
       - name: Materialize the exact release and install its bundled dependency pack
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          install="$RUNNER_TEMP/desk-4656-$RELEASE"
-          mkdir "$install"
-          git archive "$RELEASE_SHA" | tar -xf - -C "$install"
-          git archive 2416c739177ad6bc7a6b4bdd3a00af584c3aaed3 tests | tar -xf - -C "$install"
-          echo "INSTALL=$install" >> "$GITHUB_ENV"
-          mcp="$install/plugins/desk/mcp"
-          pack="$(find "$mcp/artifacts/runtime-deps" -name runtime-deps.tgz -print)"
-          expected="$(cut -d ' ' -f 1 "${pack%/*}/runtime-deps.sha256")"
-          printf '%s  %s\n' "$expected" "$pack" | sha256sum --check
-          tar -xzf "$pack" -C "$mcp"
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $install = Join-Path $env:RUNNER_TEMP "desk-4656-$env:RELEASE"
+          $evidence = Join-Path $env:RUNNER_TEMP 'evidence'
+          New-Item -ItemType Directory -Path $install, $evidence | Out-Null
+          $progressFile = Join-Path $evidence 'install-progress.log'
+          $tar = Join-Path $env:WINDIR 'System32\tar.exe'
+          $releaseArchive = Join-Path $install 'plugins.tar'
+          $testsArchive = Join-Path $install 'tests.tar'
+          try {
+            'Exporting release plugins' | Add-Content $progressFile
+            git archive --format=tar --output=$releaseArchive $env:RELEASE_SHA plugins
+            'Extracting release plugins' | Add-Content $progressFile
+            & $tar -xf $releaseArchive -C $install
+            'Exporting comparison tests' | Add-Content $progressFile
+            git archive --format=tar --output=$testsArchive 2416c739177ad6bc7a6b4bdd3a00af584c3aaed3 tests
+            & $tar -xf $testsArchive -C $install
+            $mcp = Join-Path $install 'plugins\desk\mcp'
+            $pack = @(Get-ChildItem (Join-Path $mcp 'artifacts\runtime-deps') -Recurse -File -Filter 'runtime-deps.tgz')
+            if ($pack.Count -ne 1) { throw "Expected one bundled dependency pack; found $($pack.Count)." }
+            $expected = ((Get-Content (Join-Path $pack[0].DirectoryName 'runtime-deps.sha256') -Raw).Trim() -split '\s+')[0]
+            $actual = (Get-FileHash $pack[0].FullName).Hash
+            if ($actual -ne $expected) { throw 'Bundled dependency checksum mismatch.' }
+            "Verified bundled dependencies: $actual" | Add-Content $progressFile
+            & $tar -xzf $pack[0].FullName -C $mcp
+            "INSTALL=$install" >> $env:GITHUB_ENV
+            'Release installed' | Add-Content $progressFile
+          } catch {
+            "Install failed: $($_.Exception.Message)" | Add-Content $progressFile
+            throw
+          }
       - name: Observe releases with disposable synthetic data
         shell: bash
         run: |
           set -euo pipefail
           probe="$GITHUB_WORKSPACE/resume-quiet-drain-claims-1a106f3d-step-4656-attempt-2/observe.mjs"
           evidence="$RUNNER_TEMP/evidence"
+          INSTALL="$(cygpath -u "$INSTALL")"
           mkdir -p "$evidence" "$INSTALL/home/local" "$INSTALL/home/roaming" "$INSTALL/home/tmp"
           export HOME="$(cygpath -w "$INSTALL/home")" USERPROFILE="$(cygpath -w "$INSTALL/home")"
           export LOCALAPPDATA="$(cygpath -w "$INSTALL/home/local")" APPDATA="$(cygpath -w "$INSTALL/home/roaming")"
