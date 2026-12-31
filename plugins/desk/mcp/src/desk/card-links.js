@@ -9,7 +9,7 @@ const REPO = /^(?:https:\/\/(?:www\.)?github\.com\/|(?:ssh:\/\/)?git@github\.com
 const DATED = /^\s*[-*]\s+\**\d{4}-\d\d-\d\d\b/u
 
 // The card's words that claim to be true now: its next step, then its body without the progress log and other dated entries.
-function currentText(content) {
+export function currentText(content) {
   const kept = [nextStepText(content) ?? ""]
   let past = false
   let log = false
@@ -21,7 +21,7 @@ function currentText(content) {
   return kept.join("\n")
 }
 
-const cardRepos = (repos) => new Map((Array.isArray(repos) ? repos : []).map((repo) => REPO.exec(repo?.url ?? repo?.name ?? "")).filter(Boolean).map(([, owner, name]) => [`${owner}/${name}`.toLowerCase(), { owner, name }]))
+export const cardRepos = (repos) => new Map((Array.isArray(repos) ? repos : []).map((repo) => REPO.exec(repo?.url ?? repo?.name ?? "")).filter(Boolean).map(([, owner, name]) => [`${owner}/${name}`.toLowerCase(), { owner, name }]))
 
 /** Every distinct pull request and issue the card's current words name, in order, as `{ links: [{ owner, name, number }], unnamed: ["#12"] }`; `unnamed` are bare numbers on a card without exactly one GitHub repository. For a part of a card, `whole` is all of it, so a number it links in full elsewhere is known; the card's own repository comes first. */
 export function linksIn(content, repos, whole = content) {

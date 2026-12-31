@@ -481,8 +481,8 @@ test("the smallest desk_context reply still says to name a gap right before the 
     input: { ...input, title: "Daily report", body: `Sam: "Export every report automatically."\n\n${"Notes. ".repeat(200)}\n\n**Next step:** ${next}` },
   })
   const { task, budget } = await desk_context({ deskRoot: root, input: { ...input, token_budget: 200 } })
-  assert.deepEqual([budget.token_budget, budget.char_budget], [225, 900])
-  assert.ok(budget.used_chars <= 900, `expected used_chars (${budget.used_chars}) <= 900`)
+  assert.deepEqual([budget.token_budget, budget.char_budget], [240, 960])
+  assert.ok(budget.used_chars <= 960, `expected used_chars (${budget.used_chars}) <= 960`)
   assert.match(task.content, /Export every report automatically\./u)
   assert.equal(task.next_step, next)
   assert.ok(task.still_waiting)

@@ -9,8 +9,8 @@ import * as path from "node:path"
 import { stopsWith } from "../../../../../plugins/desk/mcp/src/runtime/boot.js"
 import { desk_context } from "../../../../../plugins/desk/mcp/src/tools/context.js"
 import { linksIn, settledLinks, stepRuns } from "../../../../../plugins/desk/mcp/src/tools/settled-links.js"
-import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { taskFocus } from "../../../../../plugins/desk/mcp/src/tools/task-focus.js"
+import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 
 const pull = (state, closedAt = null) => ({ __typename: "PullRequest", state, closedAt })
@@ -285,7 +285,7 @@ test("a PR named only in a truncated step stays identifiable when GitHub did not
 })
 
 test("an unchecked reference too long to show is counted, never cut into another PR number", async () => {
-  const ref = `sample/${"p".repeat(90)}#12345`
+  const ref = `sample/${"p".repeat(400)}#12345`
   const { deskRoot, input } = await cardWith(`${steps(`| test | — | pumps | in progress | ${runUrl(1)} ${ref} |`)}\n\n**Next step:** Wait for checks.`)
   const gh = async (args) => args[1] === "graphql" ? fakeGh()(args) : runReply(1, "failure")
   const { task, budget } = await desk_context({ deskRoot, input: { ...input, token_budget: 200 }, gh })
@@ -467,3 +467,470 @@ for (const [how, last, signal] of [["ends by itself", "", null], ["is told to en
     for (let waited = 0; running() && waited < 20_000; waited += 100) await new Promise((resolve) => setTimeout(resolve, 100))
     assert.equal(running(), false)
   })
+
+test("a small context keeps both reminders and only whole link results that fit", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "water", slug: "new-pump" }
+  const file = path.join(deskRoot, "water", "new-pump", "task.md")
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  const merged = { issueOrPullRequest: pull("MERGED", "2026-02-03T10:20:30Z") }
+  const numbers = Array.from({ length: 12 }, (_, index) => index + 11)
+  const gh = async () => ({ stdout: JSON.stringify({ data: Object.fromEntries(numbers.map((_, index) => [`l${index}`, merged])) }) })
+  const call = { deskRoot, input, gh }
+  const tiny = () => desk_context({ ...call, input: { ...input, token_budget: 200 } })
+  const write = refs => fs.writeFile(file, `---\nstatus: processing\n---\n**Next step:** Handed off to the installation worker.\n\n${refs}\n`)
+  const check = ({ task, budget, track_context }) => {
+    const { before_editing, before_handover, settled_links, frontmatter, content } = task
+    const trackChars = (track_context?.title?.length ?? 0) + (track_context?.scope?.length ?? 0) + (track_context?.excerpt?.length ?? 0)
+    const actual = JSON.stringify({ before_editing, before_handover, settled_links }).length + JSON.stringify(frontmatter).length + content.length + trackChars
+    assert.ok(actual <= budget.char_budget, `${actual} characters returned for ${budget.char_budget} available`)
+    assert.equal(budget.used_chars, actual)
+    assert.equal(budget.truncated, true)
+    assert.match(before_editing, /coordinate before editing/iu)
+    assert.match(before_handover, /not just in the log\.$/u)
+    assert.ok(settled_links.not_shown > 0)
+    assert.equal((settled_links.links?.length ?? 0) + settled_links.not_shown, numbers.length)
+  }
+  const refs = numbers.map(number => `sample/pumps#${number}`).join(" ")
+  await write(refs)
+  const full = await desk_context(call)
+  const small = await tiny()
+  check(small)
+  assert.equal(full.task.settled_links.links.length, numbers.length)
+  assert.equal(full.task.settled_links.not_shown, undefined)
+  assert.equal(small.task.before_handover, full.task.before_handover)
+  assert.equal(small.task.before_editing, full.task.before_editing)
+  assert.ok(small.task.settled_links.links.length > 0)
+  assert.deepEqual(small.task.settled_links.links, full.task.settled_links.links.slice(0, small.task.settled_links.links.length))
+  await write(`${refs} sample/${"x".repeat(800)}#99`)
+  const partial = await tiny()
+  check(partial)
+  assert.equal(partial.task.settled_links.unchecked_omitted, 1)
+  assert.match((await desk_context(call)).task.settled_links.not_checked, /#99/u)
+  await fs.writeFile(path.join(deskRoot, "water", "track.md"), `---\ntitle: Water\nscope: ${"pumps ".repeat(60)}\n---\n`)
+  check(await tiny())
+})
+
+test("a 200-token context counts the frontmatter it returns beside notices and flags an omitted object", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "water", slug: "new-pump", token_budget: 200 }
+  const file = path.join(deskRoot, input.track, input.slug, "task.md")
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  const merged = { issueOrPullRequest: pull("MERGED", "2026-02-03T10:20:30Z") }
+  const gh = async () => ({ stdout: JSON.stringify({ data: { l0: merged, l1: merged, l2: merged } }) })
+  const read = async (length, next, tokens = 200) => {
+    const padding = "x".repeat(length - JSON.stringify({ status: "processing", padding: "" }).length)
+    await fs.writeFile(file, `---\nstatus: processing\npadding: ${padding}\n---\n**Next step:** ${next}\n\nsample/pumps#11 sample/pumps#12 sample/pumps#13\n`)
+    const { task, budget } = await desk_context({ deskRoot, input: { ...input, token_budget: tokens }, gh })
+    const { before_editing, before_handover, settled_links } = task
+    const actual = JSON.stringify({ before_editing, before_handover, settled_links }).length + JSON.stringify(task.frontmatter).length + task.content.length
+    assert.equal(budget.used_chars, actual)
+    assert.ok(actual <= budget.char_budget)
+    assert.match(before_handover, /not just in the log\.$/u)
+    return { task, budget }
+  }
+  const assigned = "Handed off to the installation worker."
+  const small = await read(187, assigned)
+  assert.equal(JSON.stringify(small.task.frontmatter).length, 187)
+  assert.match(small.task.before_editing, /coordinate before editing/iu)
+  assert.equal(small.budget.truncated, true)
+  const oversized = await read(1200, assigned)
+  assert.equal(oversized.task.frontmatter_truncated, true)
+  assert.equal(oversized.budget.truncated, true)
+  assert.equal(oversized.task.before_editing, small.task.before_editing)
+  assert.equal(oversized.task.settled_links.links.length, 3, "links don't make room for a frontmatter that is left out anyway")
+  assert.equal((await read(1200, "Review the filter.")).task.before_editing, undefined)
+  const roomy = await read(1200, assigned, 4000)
+  assert.equal(JSON.stringify(roomy.task.frontmatter).length, 1200)
+  assert.equal(roomy.budget.truncated, false)
+  assert.equal(roomy.task.settled_links.links.length, 3)
+})
+
+test("the smallest context holds every notice at once, keeps the reminders whole and says what it left out", async () => {
+  const { deskRoot, input } = await cardWith(`${steps(`| check | — | pumps | in progress | ${runUrl(1)} ${runUrl(2)} |`)}\n\n**Next step:** Wait for sample/pumps#7, sample/pumps#9 and sample/unknown#2.`)
+  const pr = { ...pull("OPEN"), number: 42, headRefName: "fix/issue-8" }
+  const gh = async (args) => args[1] === "graphql"
+    ? { stdout: JSON.stringify({ data: { l0: { issueOrPullRequest: pull("MERGED", "2026-02-03T10:20:30Z") }, l1: { issueOrPullRequest: { __typename: "Issue", state: "OPEN", closedByPullRequestsReferences: { nodes: [pr] } } } } }) }
+    : runReply(Number(args.at(-1).split("/").at(-1)), "failure")
+  const current = path.join(deskRoot, "own")
+  const file = path.join(deskRoot, input.track, input.slug, "task.md")
+  await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("Wait for", "Fit it. It waits for"))
+  const inspect = async () => ({ current, branch: "main", trees: [{ dir: current, branch: "main" }, { dir: "other", branch: "work/new-pump", sessions: 1 }] })
+  const call = { deskRoot, input, gh, inspect, statusContext: { launchCwd: current } }
+  const full = await desk_context(call)
+  assert.match(full.task.before_editing, /sample\/pumps#42/u)
+  assert.equal(full.budget.truncated, false)
+  const { task, budget } = await desk_context({ ...call, input: { ...input, token_budget: 200 } })
+  const { before_editing, before_handover, still_waiting, settled_links, step_runs, step_runs_not_shown, frontmatter, content } = task
+  assert.equal(before_handover, full.task.before_handover)
+  assert.equal(still_waiting, full.task.still_waiting)
+  assert.match(before_editing, /^Possible overlap\..*coordinate before editing\.$/u)
+  assert.equal(settled_links.links.length + settled_links.not_shown, 1)
+  assert.equal(step_runs.length + step_runs_not_shown.completed, 2)
+  assert.equal(budget.truncated, true)
+  const actual = JSON.stringify({ still_waiting, before_handover, before_editing, settled_links, step_runs, step_runs_not_shown }).length + JSON.stringify(frontmatter).length + content.length
+  assert.ok(actual <= budget.char_budget, `${actual} > ${budget.char_budget}`)
+  assert.equal(budget.used_chars, actual)
+})
+
+test("an oversized open PR pointer still leaves room for handover and reports truncation", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const file = path.join(deskRoot, "water", "new-pump", "task.md")
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, `---\nstatus: processing\n---\n**Next step:** Fix sample/${"x".repeat(900)}#12.\n`)
+  const gh = async () => ({ stdout: JSON.stringify({ data: { l0: { issueOrPullRequest: { ...pull("OPEN"), headRefName: "fix/issue-12" } } } }) })
+  const { task, budget } = await desk_context({ deskRoot, input: { track: "water", slug: "new-pump", token_budget: 200 }, gh })
+  assert.match(task.before_editing, /coordinate before editing/iu)
+  assert.match(task.before_handover, /not just in the log\.$/u)
+  assert.equal(budget.truncated, true)
+  const actual = JSON.stringify({ before_editing: task.before_editing, before_handover: task.before_handover }).length + JSON.stringify(task.frontmatter).length + task.content.length
+  assert.ok(actual <= budget.char_budget)
+  assert.equal(budget.used_chars, actual)
+})
+
+test("blank Git origin preserves a focused creation, its card-only notice and genuine failure on a duplicate", async () => {
+  const { callTool } = await import("../../../../../plugins/desk/mcp/src/server.js")
+  const { createFocusHolder } = await import("../../../../../plugins/desk/mcp/src/runtime/desk-session.js")
+  const deskRoot = await mkTempDeskRoot()
+  const launchCwd = await mkTempDeskRoot()
+  await fs.mkdir(path.join(launchCwd, ".git"))
+  await fs.writeFile(path.join(launchCwd, ".git", "HEAD"), "ref: refs/heads/main\n")
+  await fs.writeFile(path.join(launchCwd, ".git", "config"), '[remote "origin"]\nurl = ""\n')
+  const focus = createFocusHolder()
+  const ctx = { deskRoot, statusContext: { launchCwd, focus } }
+  const task = { track: "water", slug: "replace-filter" }
+  const input = { ...task, title: "Replace filter", repos: [{ name: "sample/pumps" }], focus: true, body: "**Next step:** Handed off to the installation worker." }
+  const created = await callTool({ ...ctx, name: "task_create", input })
+  const result = JSON.parse(created.content[0].text)
+  assert.deepEqual(focus.get(), task)
+  const file = path.join(deskRoot, task.track, task.slug, "task.md")
+  const card = await fs.readFile(file, "utf8")
+  assert.equal(result.status, "created", result.message)
+  assert.match(result.before_editing, /handoff/iu)
+  const resumed = await callTool({ ...ctx, name: "desk_context", input: task })
+  assert.equal(JSON.parse(resumed.content[0].text).task.before_editing, result.before_editing)
+  focus.set(null)
+  const duplicate = await callTool({ ...ctx, name: "task_create", input: { ...input, body: "Do not replace this card." } })
+  assert.equal(duplicate.isError, true)
+  assert.equal(JSON.parse(duplicate.content[0].text).code, "task_create_task_already_exists_at")
+  assert.equal(focus.get(), null)
+  assert.equal(await fs.readFile(file, "utf8"), card)
+})
+
+test("a follow-up sees another checkout on focused creation and resume, without a claim or issue", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "water", slug: "replace-filter", title: "Replace filter", repos: [{ name: "sample/pumps" }] }
+  const current = path.join(deskRoot, "own")
+  const other = path.join(deskRoot, "private-location")
+  for (const dir of [current, other]) {
+    await fs.mkdir(path.join(dir, ".git"), { recursive: true })
+    await fs.writeFile(path.join(dir, ".git", "HEAD"), "ref: refs/heads/main\n")
+    await fs.writeFile(path.join(dir, ".git", "config"), '[remote "origin"]\nurl = https://github.com/sample/pumps.git\n')
+  }
+  let branch = "work/replace-filter"
+  const inspect = async dir => ({
+    current: dir, branch: dir === current ? "my/replace-filter" : branch,
+    trees: [{ dir: current, branch: "my/replace-filter" }, { dir: other, branch }],
+  })
+  const statusContext = { launchCwd: current, focus: { set() {} } }
+  const call = { deskRoot, input, statusContext, inspect }
+  const created = await task_create({ ...call, input: { ...input, focus: true } })
+  assert.match(created.before_editing, /worktree list/u)
+  assert.doesNotMatch(created.before_editing, /private-location|work\/|owner|claimed/u)
+  const peer = { ...call, statusContext: { launchCwd: other } }
+  const [a, b] = await Promise.all([taskFocus(call), desk_context(peer)])
+  assert.equal(a.before_editing, created.before_editing)
+  assert.equal(b.task.before_editing, a.before_editing)
+  assert.match(a.before_editing, /coordinate/iu)
+  const file = path.join(deskRoot, "water", "replace-filter", "task.md")
+  const original = await fs.readFile(file, "utf8")
+  await fs.writeFile(file, `${original}\nFor comparison see sample/valves#19.\n`)
+  const comparison = async () => ({ stdout: JSON.stringify({ data: { l0: { issueOrPullRequest: { ...pull("OPEN"), headRefName: "fix/another" } } } }) })
+  assert.equal((await taskFocus({ ...call, gh: comparison })).before_editing, created.before_editing)
+  await fs.writeFile(file, `${original}\n**Next step:** Replace the filter. For comparison see sample/valves#19.\n`)
+  assert.equal((await desk_context({ ...call, gh: comparison })).task.before_editing, created.before_editing)
+  await fs.writeFile(file, `${original}\n**Next step:** Replace the filter. For comparison see sample/pumps#19.\n`)
+  assert.equal((await desk_context({ ...call, gh: comparison })).task.before_editing, created.before_editing)
+  await fs.writeFile(file, `${original}\n**Next step:** For comparison, see sample/pumps#19.\n`)
+  assert.equal((await taskFocus({ deskRoot, input, gh: comparison })).before_editing, undefined)
+  await fs.writeFile(file, original)
+  for (branch of ["review/replace-filter", "work/replace-filter-tests", "main"]) {
+    assert.equal((await taskFocus(call)).before_editing, undefined)
+  }
+  const resources = "## Resources\n| Exact resource / generation identity | Owning task / attempt / generation | Active writers / consumers | Intended disposition | Evidence pointer | Terminal disposition details |\n|---|---|---|---|---|---|\n"
+  branch = "topic/other-name"
+  await fs.writeFile(file, `${original}\n${resources}| branch:sample/pumps#topic/other-name | step install | - | remove | - | - |\n`)
+  assert.match((await taskFocus(call)).before_editing, /resource on this card/u)
+  await fs.writeFile(file, `${original}\n${resources}| worktree:${other} | step install | - | remove | - | named transfer |\n`)
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  await fs.writeFile(file, `${original}\n**Next step:** Fix https://github.com/sample/pumps/issues/17.\n`)
+  branch = "work/issue-17-pump"
+  const offline = async () => ({ timedOut: true, stdout: "" })
+  assert.match((await taskFocus({ ...call, gh: offline })).before_editing, /issue #17/u)
+  branch = "work/issue-170"
+  const mine = async () => ({ stdout: JSON.stringify({ data: { l0: { issueOrPullRequest: { ...pull("OPEN"), headRefName: "my/replace-filter" } } } }) })
+  assert.equal((await taskFocus({ ...call, gh: mine })).before_editing, undefined)
+  const fork = async () => ({ stdout: JSON.stringify({ data: { l0: { issueOrPullRequest: {
+    ...pull("OPEN"), headRefName: "my/replace-filter", headRepository: { nameWithOwner: "fork/pumps" },
+  } } } }) })
+  assert.match((await taskFocus({ ...call, gh: fork })).before_editing, /sample\/pumps#17/u)
+  await fs.writeFile(file, `${original}\n**Next step:** Fix https://github.com/sample/valves/issues/17.\n`)
+  branch = "work/issue-17-pump"
+  assert.equal((await taskFocus({ ...call, gh: offline })).before_editing, undefined)
+  await fs.writeFile(file, original)
+  branch = "work/replace-filter"
+  await fs.writeFile(file, original.replace("sample/pumps", "sample/valves"))
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  await fs.writeFile(file, original)
+  await fs.utimes(path.join(other, ".git", "HEAD"), new Date(0), new Date(0))
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  assert.equal((await taskFocus({ ...call, inspect: async () => { throw new Error("git unavailable") } })).before_editing, undefined)
+  assert.equal((await taskFocus({ ...call, inspect: () => new Promise(() => {}) })).before_editing, undefined)
+})
+
+test("a matching checkout offers a read-only comparison and an optional handoff for the current card", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const root = await fs.realpath(await mkTempDeskRoot())
+  const project = path.join(root, "project")
+  const other = path.join(root, "private-location")
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], {
+    cwd, encoding: "utf8", timeout: 10000, env: { ...process.env, GIT_ALLOW_PROTOCOL: "" },
+  }).trim()
+  await fs.mkdir(project)
+  git(project, "init", "-q", "-b", "main")
+  git(project, "config", "remote.origin.url", "https://github.com/sample/labels.git")
+  await fs.writeFile(path.join(project, "label.txt"), "Small\n")
+  git(project, "add", "label.txt")
+  git(project, "commit", "-qm", "Initial label")
+  git(project, "worktree", "add", "-q", "-b", "private-worker/adjust-label", other)
+  const input = { track: "packing", slug: "adjust-label" }
+  const folder = path.join(deskRoot, input.track, input.slug)
+  await fs.mkdir(folder, { recursive: true })
+  const card = "---\nstatus: processing\nrepos:\n  - name: sample/labels\n---\n**Next step:** Change the small label to medium.\n"
+  await fs.writeFile(path.join(folder, "task.md"), card)
+  const call = { deskRoot, input, statusContext: { launchCwd: project } }
+  const focus = async () => (await taskFocus(call)).before_editing
+  assert.match(await focus(), /worktree list/u, "a concurrent start is only a lead")
+  await fs.writeFile(path.join(project, "notes.txt"), "Another change\n")
+  git(project, "add", "notes.txt")
+  git(project, "commit", "-qm", "Local notes")
+  await fs.writeFile(path.join(other, "label.txt"), "Medium\n")
+  const uncertain = await focus()
+  const inspect = notice => git(project, .../`git (diff HEAD\.\.\.[0-9a-f]+ --)`/u.exec(notice)[1].split(" "))
+  assert.equal(inspect(uncertain), "", "the local branch is ahead, but the peer has uncommitted work")
+  assert.match(git(other, "status", "--porcelain"), /label\.txt/u)
+  assert.match(uncertain, /uncommitted/iu)
+  assert.match(uncertain, /only.*(?:independent|separate|distinct)/iu)
+  for (const risk of [/partial/iu, /empty/iu, /fail/iu, /unclear|uncertain/iu]) {
+    assert.match(uncertain.split(". ").find(sentence => /coordinate/iu.test(sentence)), risk)
+  }
+  assert.doesNotMatch(uncertain, /different, proceed/iu)
+  git(other, "commit", "-qam", "Private subject")
+  const peer = git(other, "rev-parse", "HEAD")
+  await fs.writeFile(path.join(folder, "task.md"), card.replace("medium.", "medium and add a barcode."))
+  const partial = await focus()
+  assert.doesNotMatch(inspect(partial), /barcode/u)
+  assert.match(partial, /coordinate.*partial/iu)
+  assert.deepEqual(await fs.readdir(folder), ["task.md"])
+  await fs.writeFile(path.join(folder, "task.md"), card)
+  const [notice, context] = await Promise.all([focus(), desk_context({ ...call, input: { ...input, token_budget: 200 } })])
+  assert.equal(context.task.before_editing, notice)
+  assert.match(context.task.before_handover, /each thing they asked for/u)
+  assert.ok(context.budget.used_chars <= context.budget.char_budget)
+  const { before_editing, before_handover, frontmatter, content } = context.task
+  assert.equal(context.budget.used_chars, JSON.stringify({ before_editing, before_handover }).length + JSON.stringify(frontmatter).length + content.length)
+  assert.doesNotMatch(notice, /private|fixture@|label\.txt|Small|Medium/iu)
+  assert.match(inspect(notice), /-Small\n\+Medium/u)
+  assert.match(notice, /(?:verified|confirmed) (?:duplicate|overlap)/iu)
+  assert.match(notice, /if .*volunteer.*(?:share|sharing)/iu)
+  assert.doesNotMatch(notice, /task lead|accepted|assigned to/iu)
+  const update = JSON.parse(/`task_update` (\{.+\})/u.exec(notice)[1])
+  assert.deepEqual(Object.keys(update).sort(), ["log", "slug", "track"])
+  assert.equal(update.track, input.track)
+  assert.equal(update.slug, input.slug)
+  assert.ok(update.log.includes(peer.slice(0, 12)))
+  assert.match(update.log, /defer.*I (?:offer|volunteer) to verify/iu)
+  assert.deepEqual(await fs.readdir(folder), ["task.md"], "inspection did not log or change the task")
+  assert.equal(await fs.readFile(path.join(folder, "task.md"), "utf8"), card)
+  const logged = await task_update({ deskRoot, input: update, spawnGit: () => ({ status: 1 }), schedulePush: () => assert.fail("unexpected publication") })
+  assert.equal(logged.status, "logged")
+  assert.ok((await fs.readFile(path.join(folder, "log.md"), "utf8")).includes(update.log))
+  git(other, "branch", "-m", "review/adjust-label")
+  assert.equal(await focus(), undefined)
+  git(other, "branch", "-m", "work/adjust-label-size")
+  assert.equal(await focus(), undefined)
+  assert.equal(git(other, "rev-parse", "HEAD"), peer)
+  assert.equal(git(project, "status", "--porcelain"), "")
+  assert.equal(git(other, "status", "--porcelain"), "")
+})
+
+test("safe later comparisons survive equal or unreadable tips without exposing legacy names", async () => {
+  const current = await mkTempDeskRoot()
+  const refs = path.join(current, ".git", "refs", "heads")
+  await fs.mkdir(path.join(refs, "topic"), { recursive: true })
+  await fs.writeFile(path.join(current, ".git", "HEAD"), "ref: refs/heads/main\n")
+  await fs.writeFile(path.join(refs, "main"), "a".repeat(40))
+  await fs.writeFile(path.join(refs, "topic", "adjust-label"), "b".repeat(40))
+  await fs.writeFile(path.join(current, ".git", "config"), '[remote "origin"]\nurl = https://github.com/sample/labels.git\n')
+  const inspect = async () => ({
+    current, branch: "main",
+    trees: [{ dir: current, branch: "main" }, { dir: "other", branch: "topic/adjust-label", sessions: 1 }],
+  })
+  const card = { content: "", data: { repos: [{ name: "sample/labels" }] } }
+  for (const track of ["sk-private", "quoted`name"]) {
+    const result = await settledLinks({ card, task: { track, slug: "adjust-label", launchCwd: current }, inspect })
+    assert.match(result.before_editing, /worktree list/u)
+    assert.doesNotMatch(result.before_editing, /task_update|private|quoted|git diff/u)
+  }
+  const task = { track: "packing", slug: "adjust-label", launchCwd: current }
+  assert.match((await settledLinks({ card, task, inspect })).before_editing, /git diff/u)
+  const mixed = async () => {
+    const local = await inspect()
+    local.trees.unshift({ dir: "missing", branch: "missing/adjust-label", sessions: 1 },
+      { dir: "same", branch: "same/adjust-label", sessions: 1 })
+    return local
+  }
+  await fs.mkdir(path.join(refs, "same"))
+  await fs.writeFile(path.join(refs, "same", "adjust-label"), "a".repeat(40))
+  const { before_editing: offered } = await settledLinks({ card, task, inspect: mixed })
+  const command = /`git (diff HEAD\.\.\.[0-9a-f]+ --)`/u.exec(offered)[1]
+  assert.ok(command.includes("b".repeat(40)))
+  await fs.mkdir(path.join(current, ".git", "objects"))
+  assert.throws(() => execFileSync("git", command.split(" "), { cwd: current, timeout: 10000, stdio: "pipe", env: { ...process.env, GIT_ALLOW_PROTOCOL: "" } }),
+    error => Number.isInteger(error.status) && error.status !== 0)
+  assert.match(offered, /coordinate.*fail/iu)
+  await fs.writeFile(path.join(refs, "topic", "adjust-label"), "not-a-commit")
+  const fallback = (await settledLinks({ card, task, inspect: mixed })).before_editing
+  assert.match(fallback, /worktree list/u)
+  assert.doesNotMatch(fallback, /git diff|task_update/u)
+})
+
+test("current handoffs and delegated steps distinguish assignment from work; callbacks and reviews stay quiet", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "water", slug: "replace-filter" }
+  const file = path.join(deskRoot, "water", "replace-filter", "task.md")
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  const write = (body, status = "processing") => fs.writeFile(file, `---\nstatus: ${status}\n---\n${body}\n`)
+  const call = { deskRoot, input }
+  await write("**Next step:** Handed off to the installation worker for implementation.")
+  const focused = await taskFocus(call)
+  const resumed = await desk_context({ ...call, input: { ...input, token_budget: 200 } })
+  assert.match(focused.before_editing, /handoff.*confirm/iu)
+  assert.match(focused.before_handover, /each thing they asked for/u)
+  assert.equal(resumed.task.before_editing, focused.before_editing)
+  assert.equal(resumed.task.before_handover, focused.before_handover)
+  assert.ok(resumed.budget.used_chars <= resumed.budget.char_budget)
+  const callback = await taskFocus({ ...call, input: { ...input, turn_end: { kind: "done", shipped: "abc1234" } } })
+  assert.equal(callback.before_editing, undefined)
+  assert.equal(callback.before_handover, focused.before_handover)
+  await fs.writeFile(file, "---\nstatus: processing\nupdated: 2001-01-01T00:00:00Z\n---\n**Next step:** Handed off to an installation worker.\n")
+  assert.equal((await desk_context(call)).task.before_editing, undefined)
+  const steps = "## Steps\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| fit-filter | - | pumps | in progress | task:water/install-kit |"
+  await write(steps)
+  assert.match((await taskFocus(call)).before_editing, /fit-filter.*delegated|delegated.*fit-filter/iu)
+  const pair = `${steps}\n| raise-flag | - | flags | in progress | task:water/send-flag |`
+  await write(`**Next step:** Work on raise-flag.\n\n${pair}`)
+  assert.match((await taskFocus(call)).before_editing, /raise-flag/u)
+  await write(pair)
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  for (const body of [steps.replace("in progress", "delivered"), steps.replace("water/install-kit", "water/replace-filter"),
+    "**Next step:** Assigned to the reviewer for review.", "**Next step:** Review the implementation.\n\n" + steps,
+    "## Progress log\n- 2025-01-01: Handed off to another worker.", "**Next step:** Build the filter."]) {
+    await write(body)
+    assert.equal((await taskFocus(call)).before_editing, undefined)
+  }
+  await write("**Next step:** Assigned to the installation worker.", "done")
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  await write("**Next step:** Assigned to the installation worker.")
+  await fs.mkdir(path.join(deskRoot, "water", "_archive"))
+  await fs.rename(path.dirname(file), path.join(deskRoot, "water", "_archive", input.slug))
+  assert.equal((await desk_context(call)).task.before_editing, undefined)
+})
+
+test("only the latest implementation handoff counts, and a worker never gets its own assignment back as a conflict", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "water", slug: "replace-filter" }
+  const dir = path.join(deskRoot, "water", "replace-filter")
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(path.join(dir, "task.md"), "---\nstatus: processing\n---\n**Next step:** Fit the filter.\n")
+  const log = path.join(dir, "log.md")
+  const call = { deskRoot, input }
+  const date = new Date()
+  const stamp = new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16).replace("T", " ")
+  const logEntry = (text, at = stamp) => fs.writeFile(log, `## ${at}\n\nChild session: private-worker\n\n${text}\n`)
+  await logEntry("Assigned to install the filter.")
+  const focus = await taskFocus(call)
+  assert.match(focus.before_editing, /log.*confirm/iu)
+  assert.doesNotMatch(focus.before_editing, /private-worker/u)
+  assert.equal((await desk_context(call)).task.before_editing, focus.before_editing)
+  assert.equal((await taskFocus({ ...call, env: { COPILOT_AGENT_SESSION_ID: "private-worker" } })).before_editing, undefined)
+  assert.equal((await desk_context({ ...call, env: { AGENCY_SESSION_ID: "private-worker" } })).task.before_editing, undefined)
+  for (const text of ["Delegated S2 to S4", "Assigned to implement flag mounting, then send for review.", "Implement flag mounting, then send for review."]) {
+    await logEntry(text)
+    assert.equal((await desk_context(call)).task.before_editing, focus.before_editing)
+    assert.equal((await taskFocus(call)).before_editing, focus.before_editing)
+  }
+  for (const text of ["Assigned to review the filter.", "Assigned to verify the change.", "Delegated S2 to S4 for verification only.", "Verify flag mounting.", "Implementation finished.", "Build failed."]) {
+    await logEntry(text)
+    assert.equal((await desk_context(call)).task.before_editing, undefined)
+  }
+  await logEntry("Assigned to implement.", "2001-01-01 01:01")
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  assert.equal((await desk_context(call)).task.before_editing, undefined)
+  await logEntry("Assigned to fit the filter.")
+  await fs.writeFile(path.join(dir, "task.md"), "---\nstatus: processing\n---\n**Next step:** Review the filter.\n")
+  assert.equal((await desk_context(call)).task.before_editing, undefined)
+})
+
+test("only an open implementation linked to this work prompts coordination, in the existing GitHub read", async () => {
+  const deskRoot = await mkTempDeskRoot()
+  const input = { track: "water", slug: "replace-filter" }
+  const file = path.join(deskRoot, "water", "replace-filter", "task.md")
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, "---\nstatus: processing\n---\n**Next step:** Fix sample/pumps#17.\n")
+  const pr = { ...pull("OPEN"), number: 42, headRefName: "fix/issue-17" }
+  const issue = { __typename: "Issue", state: "OPEN", closedByPullRequestsReferences: { nodes: [pr] } }
+  let item = issue
+  let calls = 0
+  const gh = async (args) => {
+    calls++
+    assert.match(args[5], /closedByPullRequestsReferences\(first: \d+\)/u)
+    const data = { l0: { issueOrPullRequest: item }, l1: { issueOrPullRequest: { ...pull("OPEN"), headRefName: "fix/another" } } }
+    return { stdout: JSON.stringify({ data }) }
+  }
+  const call = { deskRoot, input, gh }
+  const focused = await taskFocus(call)
+  assert.match(focused.before_editing, /sample\/pumps#42.*coordinate/iu)
+  assert.equal(calls, 1)
+  await fs.writeFile(file, "---\nstatus: processing\n---\n**Next step:** Fix sample/pumps#17, using sample/pumps#88 for comparison.\n")
+  assert.equal((await taskFocus(call)).before_editing, focused.before_editing)
+  item = { ...issue, closedByPullRequestsReferences: { nodes: [] } }
+  assert.equal((await desk_context(call)).task.before_editing, undefined, "the only open PR is for comparison")
+  item = { ...pr, number: 17 }
+  assert.match((await desk_context(call)).task.before_editing, /sample\/pumps#17/u)
+  item = { ...pr, number: 17, headRefName: "review/issue-17" }
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  item = pull("MERGED", "2026-02-03T10:20:30Z")
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  item = { __typename: "Issue", state: "OPEN" }
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  await fs.writeFile(file, "---\nstatus: processing\n---\n## Outcome\nFix sample/pumps#17.\n")
+  item = issue
+  assert.match((await taskFocus(call)).before_editing, /sample\/pumps#42/u)
+  item = { ...issue, closedByPullRequestsReferences: { nodes: [{ ...pr, repository: { nameWithOwner: "sample/valves" } }] } }
+  assert.equal((await taskFocus(call)).before_editing, undefined)
+  item = { ...issue, closedByPullRequestsReferences: { nodes: {} } }
+  await fs.writeFile(file, "---\nstatus: processing\n---\n**Next step:** Handed off to another worker for sample/pumps#17.\n")
+  assert.match((await taskFocus(call)).before_editing, /handoff/iu)
+  await fs.writeFile(file, "---\nstatus: processing\n---\n**Next step:** Fix sample/pumps#17.\n")
+  const priorCalls = calls
+  const partial = await task_create({ ...call, input: { ...input, slug: "new-job", title: "New job", focus: true, body: "Fix sample/pumps#17" } })
+  assert.equal(partial.status, "created")
+  assert.equal(partial.before_editing, undefined)
+  assert.equal(calls, priorCalls, "creating a card doesn't add a network round trip")
+  const failed = await taskFocus({ ...call, gh: async () => { throw new Error("offline") } })
+  assert.equal(failed.before_editing, undefined)
+  assert.match(failed.settled_links.not_checked, /sample\/pumps#17/u)
+  await fs.appendFile(file, "\n## Background\nFor comparison see sample/pumps#8.\n")
+  assert.equal((await taskFocus({ ...call, gh: fakeGh() })).before_editing, undefined)
+})

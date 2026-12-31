@@ -24,11 +24,12 @@ export const DESK_CONTEXT_FIELDS = ["track", "slug", "token_budget"]
 
 const DEFAULT_TOKEN_BUDGET = 4000
 const MIN_TOKEN_BUDGET = 200
-// The reminders are never cut and need most of 200 tokens, so a smaller ask gets this much. The reply's `budget` states it.
-const SMALLEST_REPLY_TOKENS = 225
+// The reminders and a short overlap notice are never cut and need more than 200 tokens, so a smaller ask gets this much. The reply's `budget` states it.
+const SMALLEST_REPLY_TOKENS = 240
 const MAX_TOKEN_BUDGET = 32000
 const CHARS_PER_TOKEN = 4
 const MAX_ARTIFACT_FILES = 40
+const SHORT_OVERLAP = "Possible overlap. Check this task and coordinate before editing."
 
 const LOG_ENTRY_HEADING = /^## (\d{4}-\d\d-\d\d(?: \d\d:\d\d)?)\s*$/u
 const LOG_ENTRY_BULLET = /^[-*+][ \t]+(\d{4}-\d\d-\d\d(?: \d\d:\d\d)?):(?:[ \t]+|$)/u
@@ -173,18 +174,22 @@ async function readTrackContext(deskRoot, person, track, trackArchived, maxChars
   }
 }
 
-async function readLogTail(deskRoot, person, taskDir, maxChars) {
+async function readLog(deskRoot, person, taskDir) {
   const rel = deskRelativePath(deskRoot, path.join(taskDir, "log.md"))
   let raw
   try {
     const logFile = await readableFile(deskRoot, rel, { person })
-    if (!logFile) return null
+    if (!logFile) return {}
     raw = await fs.readFile(logFile, "utf8")
   } catch (error) {
     if (!error.code) throw error
     return { unavailable: "Desk couldn't read the log. Check that it's accessible, then retry desk_context. The owner's decision is unknown." }
   }
-  const all = parseLogEntries(raw)
+  return { rel, all: parseLogEntries(raw) }
+}
+
+function logTail({ rel, all }, maxChars) {
+  if (all === undefined) return {}
   const review = decisionReview(all, maxChars)
   const selected = []
   let used = review ? JSON.stringify(review).length : 0
@@ -242,59 +247,82 @@ async function readMatchingLessons(deskRoot, person, taskQuery, maxChars) {
   }
 }
 
-// A missing lookup must not crowd a finished run out of a short answer. Keep each result and its URL together.
-function fitStepRuns(whole, charBudget, cardReserve, unchecked) {
-  const runs = whole.step_runs
-  if (!runs || JSON.stringify(whole).length <= charBudget) return
+// Shorten what GitHub said about the card's links until the notices fit `limit`. Keep the PR facts ahead of the note, and count what is left out.
+function fitSettledLinks(whole, limit, unchecked) {
+  const over = () => JSON.stringify(whole).length - limit
+  const settled = whole.settled_links
+  if (!settled || over() <= 0) return
+  delete settled.note
+  if (settled.not_checked) settled.not_checked = unchecked.join(", ")
+  if (settled.links && over() > 0) {
+    const links = settled.links
+    settled.links = []
+    settled.not_shown = links.length
+    let space = -over()
+    for (const link of links) {
+      space -= JSON.stringify(link).length + 1
+      if (space < 0) break
+      settled.links.push(link)
+      settled.not_shown -= 1
+    }
+  }
+  if (settled.not_checked && over() > 0) {
+    settled.not_checked = ""
+    settled.unchecked_omitted = unchecked.length
+    const space = -over()
+    for (const ref of unchecked) {
+      const next = settled.not_checked ? `${settled.not_checked}, ${ref}` : ref
+      if (next.length > space) continue
+      settled.not_checked = next
+      settled.unchecked_omitted -= 1
+    }
+    if (!settled.not_checked) delete settled.not_checked
+  }
+}
+
+/**
+ * Fit the notices around the card, and return whether anything was cut. The reminders stay whole, and an overlap stays visible even when
+ * only its short form fits. Links make room for the frontmatter and unfinished steps. Runs come before it: a missing lookup must not crowd a finished run out of
+ * a short answer, and each result stays with its URL.
+ */
+function fitNotices(whole, charBudget, fieldsSize, cardReserve, unchecked) {
+  const size = () => JSON.stringify(whole).length
+  const { step_runs: runs, settled_links: settled } = whole
+  // The reminders, the overlap notice and the counts of everything else.
+  const least = () => JSON.stringify({
+    ...whole,
+    ...(settled ? { settled_links: { links: [], not_shown: settled.links?.length, unchecked_omitted: unchecked.length } } : {}),
+    ...(runs ? { step_runs: [], step_runs_not_shown: { completed: runs.length, unavailable: runs.length } } : {}),
+  }).length + JSON.stringify({}).length
+  const room = charBudget - fieldsSize
+  const limit = runs || least() > room ? charBudget - JSON.stringify({}).length : room
+  if (size() <= limit) return false
+  if (whole.before_editing && least() > charBudget) whole.before_editing = SHORT_OVERLAP
+  if (!runs) {
+    fitSettledLinks(whole, limit, unchecked)
+    return true
+  }
   const completed = runs.filter((run) => run.status === "completed")
   const unavailable = runs.filter((run) => run.status === "unavailable")
   const left = { completed: completed.length, unavailable: unavailable.length }
   whole.step_runs = []
   whole.step_runs_not_shown = left
-  // At the smallest budget the reminders and a PR note alone can be too long. Keep the PR facts ahead of the note.
-  const settled = whole.settled_links
-  if (settled && JSON.stringify(whole).length > charBudget) {
-    delete settled.note
-    if (settled.not_checked) settled.not_checked = unchecked.join(", ")
-    if (settled.links && JSON.stringify(whole).length > charBudget) {
-      const links = settled.links
-      settled.links = []
-      settled.not_shown = links.length
-      let space = charBudget - JSON.stringify(whole).length
-      for (const link of links) {
-        space -= JSON.stringify(link).length + 1
-        if (space < 0) break
-        settled.links.push(link)
-        settled.not_shown -= 1
-      }
-    }
-    if (settled.not_checked && JSON.stringify(whole).length > charBudget) {
-      settled.not_checked = ""
-      settled.unchecked_omitted = unchecked.length
-      const space = charBudget - JSON.stringify(whole).length
-      for (const ref of unchecked) {
-        const next = settled.not_checked ? `${settled.not_checked}, ${ref}` : ref
-        if (next.length > space) continue
-        settled.not_checked = next
-        settled.unchecked_omitted -= 1
-      }
-      if (!settled.not_checked) delete settled.not_checked
-    }
-  }
-  let remaining = charBudget - JSON.stringify(whole).length
+  fitSettledLinks(whole, limit, unchecked)
+  let remaining = limit - size()
   for (const run of [...completed, ...unavailable]) {
-    const size = JSON.stringify(run).length + 1
-    if (size > remaining || (whole.step_runs.length > 0 && size + cardReserve > remaining)) continue
+    const length = JSON.stringify(run).length + 1
+    if (length > remaining || (whole.step_runs.length > 0 && length + cardReserve > remaining)) continue
     whole.step_runs.push(run)
     left[run.status] -= 1
-    remaining -= size
+    remaining -= length
   }
+  return true
 }
 
 /**
  * desk_context({ deskRoot, input, person }) -> Promise<object>
  */
-export async function desk_context({ deskRoot, input = {}, person = null, env, gh }) {
+export async function desk_context({ deskRoot, input = {}, person = null, statusContext = {}, env, gh, inspect }) {
   if (Object.hasOwn(input, "desk") || Object.hasOwn(input, "desks")) {
     throw Object.assign(new Error("desk_context: Use desk_search with `desks: [registered name]` to read the target task.md and log.md. desk_context only reads the current desk."), { code: "desk_context_current_only" })
   }
@@ -308,13 +336,15 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
     throw Object.assign(new Error(`desk_context: Check the track and slug with desk_search, then try again: card not found at ${track}/${slug}.`), { code: "desk_context_card_not_found" })
   }
 
-  const [card, revision] = await Promise.all([readMarkdown(found.file), fileRevision(found.file)])
+  const taskDir = path.dirname(found.file)
+  const [card, revision, savedLog] = await Promise.all([readMarkdown(found.file), fileRevision(found.file), readLog(deskRoot, person, taskDir)])
   for (const reason of [card.data.pause_reason, card.data.pause_at_cancellation]) {
     if (typeof reason?.operator_words === "string") reason.operator_words = redactCredentialLikeText(reason.operator_words)
   }
-  const { answer, unchecked } = await cardLinkDetails({ card, env, gh })
+  const entry = savedLog.all?.at(-1)
+  const task = found.archived ? undefined : { track, slug, launchCwd: statusContext.launchCwd, latest: entry && `${entry.stamp}: ${entry.text}` }
+  const { answer, unchecked } = await cardLinkDetails({ card, env, gh, inspect, task })
   const whole = { ...beforeHandover({ found, card }), ...answer }
-  const taskDir = path.dirname(found.file)
   const relCard = deskRelativePath(deskRoot, found.file)
   const title = typeof card.data.title === "string" ? redactCredentialLikeText(card.data.title) : null
   const status = typeof card.data.status === "string" ? card.data.status : null
@@ -323,17 +353,24 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
   const cleanBody = redactCredentialLikeText(card.content.trim())
 
   const cardCap = Math.floor(charBudget * 0.55)
-  const frontmatterChars = Math.min(Math.floor(cardCap * 0.35), JSON.stringify(card.data).length)
-  fitStepRuns(whole, charBudget, frontmatterChars + 80, unchecked)
+  const metadataSize = JSON.stringify(card.data).length
+  // A long frontmatter takes at most this much of the card's share, so the body still gets the rest when there is room.
+  const metadataShare = Math.min(Math.floor(cardCap * 0.35), metadataSize)
+  const steps = unfinishedSteps(card.content)?.map(redactCredentialLikeText)
+  const stepSize = steps ? JSON.stringify(steps).length : 0
+  const stepsAllowed = stepSize <= Math.floor(charBudget * 0.15)
+  const noticesCut = fitNotices(whole, charBudget, metadataSize + (stepsAllowed ? stepSize : 0), metadataShare + 80, unchecked)
   const wholeUsed = JSON.stringify(whole).length
-  let remaining = Math.max(0, charBudget - wholeUsed)
+  let remaining = charBudget - wholeUsed
 
   // 1. Task card body (up to 55% of total budget).
-  const steps = unfinishedSteps(card.content)?.map(redactCredentialLikeText)
-  const stepChars = steps ? JSON.stringify(steps).length : 0
-  const stepsTruncated = stepChars > Math.min(remaining, Math.floor(charBudget * 0.15))
-  const fieldsUsed = frontmatterChars + (stepsTruncated ? 0 : stepChars)
-  const bodyCap = Math.max(whole.step_runs ? 0 : 80, Math.min(remaining, cardCap) - fieldsUsed)
+  const stepsTruncated = !stepsAllowed || stepSize > remaining - JSON.stringify({}).length
+  const stepsUsed = stepsTruncated ? 0 : stepSize
+  // Return the whole object or say it was left out. A partial object could look like missing card data.
+  const omitFrontmatter = metadataSize > remaining - stepsUsed
+  const frontmatter = omitFrontmatter ? {} : card.data
+  const fieldsUsed = JSON.stringify(frontmatter).length + stepsUsed
+  const bodyCap = Math.max(0, Math.min(remaining - fieldsUsed, cardCap - metadataShare - stepsUsed))
   const budgetedBody = truncateText(cleanBody, bodyCap)
   const cutReview = decisionReview(cutPassages(cleanBody, budgetedBody), Math.min(remaining - fieldsUsed - budgetedBody.text.length, Math.floor(charBudget * 0.15)), CARD_REVIEW_NOTE)
   const cardUsed = fieldsUsed + budgetedBody.text.length + (cutReview ? JSON.stringify(cutReview).length : 0)
@@ -341,13 +378,15 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
 
   // 2. Parent track.md scope (up to 15% of total budget or remaining).
   const trackCap = Math.min(remaining, Math.max(160, Math.floor(charBudget * 0.15)))
-  const trackContext = await readTrackContext(deskRoot, person, track, found.trackArchived, trackCap)
-  const trackUsed = trackContext ? (trackContext.title?.length ?? 0) + (trackContext.scope?.length ?? 0) + (trackContext.excerpt?.length ?? 0) : 0
+  const parent = await readTrackContext(deskRoot, person, track, found.trackArchived, trackCap)
+  const parentChars = (parent?.title?.length ?? 0) + (parent?.scope?.length ?? 0) + (parent?.excerpt?.length ?? 0)
+  const trackContext = parentChars <= remaining ? parent : null
+  const trackUsed = trackContext ? parentChars : 0
   remaining = Math.max(0, remaining - trackUsed)
 
   // 3. Tail of log.md (up to 60% of what remains).
   const logCap = Math.floor(remaining * 0.6)
-  const { log, unavailable, usedChars: logUsed = 0 } = await readLogTail(deskRoot, person, taskDir, logCap) ?? {}
+  const { log, usedChars: logUsed = 0 } = logTail(savedLog, logCap)
   remaining = Math.max(0, remaining - logUsed)
 
   // 4. Matching shelved lessons from LESSONS.md (up to 65% of what remains).
@@ -369,10 +408,11 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
   }
   const filesTruncated = boundedFiles.length < rawFiles.length
 
-  const usedChars = wholeUsed + Math.min(charBudget - Math.min(charBudget, wholeUsed), cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed)
+  const usedChars = wholeUsed + cardUsed + trackUsed + logUsed + lessonsUsed + artifactUsed
   const anyTruncated = Boolean(
-    whole.step_runs_not_shown ||
+    noticesCut || omitFrontmatter ||
     budgetedBody.truncated || stepsTruncated ||
+    parent !== trackContext ||
     trackContext?.truncated ||
     log?.truncated || log?.decision_review?.truncated ||
     (lessonsRaw && lessonsRaw.not_shown > 0) ||
@@ -400,13 +440,14 @@ export async function desk_context({ deskRoot, input = {}, person = null, env, g
       ...(steps && !stepsTruncated ? { unfinished_steps: steps } : {}),
       ...(cutReview ? { decision_review: cutReview } : {}),
       ...whole,
-      frontmatter: card.data,
+      frontmatter,
+      ...(omitFrontmatter ? { frontmatter_truncated: true } : {}),
       content: budgetedBody.text,
-      truncated: budgetedBody.truncated || stepsTruncated,
+      truncated: omitFrontmatter || budgetedBody.truncated || stepsTruncated,
     },
     ...(trackContext ? { track_context: trackContext } : {}),
     ...(log ? { log_tail: log } : {}),
-    ...(unavailable ? { log_unavailable: unavailable } : {}),
+    ...(savedLog.unavailable ? { log_unavailable: savedLog.unavailable } : {}),
     ...(lessonsRaw ? {
       lessons: {
         path: lessonsRaw.path,

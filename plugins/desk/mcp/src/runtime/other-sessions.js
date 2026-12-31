@@ -8,9 +8,10 @@
 // slow is skipped, so the lines say less and never fail or hold boot past `BUDGET_MS`.
 
 import { execFile, execFileSync } from "node:child_process"
-import { readFileSync, statSync } from "node:fs"
+import { promises as fs, readFileSync, statSync } from "node:fs"
 import * as path from "node:path"
 import { promisify } from "node:util"
+import { gitCheckoutOf } from "../util/paths.js"
 
 const run = promisify(execFile)
 
@@ -154,6 +155,77 @@ function span(ms) {
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`
 
+export const reviewBranch = (branch) => /(?:^|\/)(?:review(?:er)?|re-review|audit|verify|verification|validate|validation|probe)(?:[/-]|$)/iu.test(branch)
+export const recentWork = (at, now = Date.now()) => Number.isFinite(at) && Math.floor(at) <= now && now - at < QUIET_MS
+const issueOf = (branch) => /(?:^|\/)(?:issue|gh)[/-](\d+)(?:[/-]|$)/iu.exec(branch)?.[1]
+
+// A worktree is a lead, never a claim. Compare exact issue numbers or multi-word outcomes, not files or repo names.
+export function worktreeNotice({ trees, current, now, slug, issues, resources, repo, compare }) {
+  const mine = trees.find(tree => tree.dir === current)?.branch
+  if (!mine || reviewBranch(mine)) return undefined
+  const outcome = slug ?? mine.split("/").at(-1)
+  const numbers = issues ?? [issueOf(mine)].filter(Boolean)
+  let fallback
+  for (const tree of trees) {
+    if (tree.dir === current || tree.bare || reviewBranch(tree.branch)) continue
+    const number = issueOf(tree.branch)
+    const issue = number && numbers.includes(number)
+    const sameOutcome = /^[a-z0-9]+(?:-[a-z0-9]+)+$/u.test(outcome) && tree.branch.split("/").at(-1) === outcome
+    if (!issue && !sameOutcome && !resources?.includes(`worktree:${tree.dir}`) && !resources?.includes(`branch:${repo}#${tree.branch}`)) continue
+    const activity = tree.activity === undefined ? lastGitActivity(tree.dir) : tree.activity
+    if (!(tree.sessions > 0 || recentWork(activity, now))) continue
+    const action = compare?.(tree.branch)
+    if (action) return action
+    const match = issue ? `issue #${number}` : sameOutcome ? "the same task name" : "a resource on this card"
+    fallback ??= `Another worktree matches ${match}. Check \`git worktree list\` and coordinate before editing any uncertain or overlapping parts.`
+    if (!compare) break
+  }
+  return fallback
+}
+
+// Read only the short metadata files Git maintains for registered worktrees. No Git or process-list spawn on intake.
+async function metadata(file) {
+  const info = await fs.lstat(file)
+  return info.isFile() && info.size <= 4096 ? (await fs.readFile(file, "utf8")).trim() : ""
+}
+
+async function registeredTrees(cwd) {
+  const checkout = gitCheckoutOf(await fs.realpath(cwd))
+  if (!checkout || path.basename(checkout.commonDir) !== ".git") return null
+  const { top: current, commonDir, gitDir = commonDir } = checkout
+  const folder = path.join(commonDir, "worktrees")
+  const entries = await fs.readdir(folder, { withFileTypes: true }).catch(() => [])
+  const peers = entries.filter(entry => entry.isDirectory()).slice(0, MAX_CANDIDATES).map(entry => path.join(folder, entry.name))
+  const trees = await Promise.all([...new Set([commonDir, gitDir, ...peers])].map(async admin => {
+    try {
+      const branch = /^ref: refs\/heads\/(.+)$/u.exec(await metadata(path.join(admin, "HEAD")))?.[1]
+      if (!branch) return null
+      const pointer = admin === commonDir ? commonDir : await metadata(path.join(admin, "gitdir"))
+      const dir = path.dirname(path.resolve(admin, pointer))
+      if (path.basename(pointer) !== ".git" || gitDirOf(dir) !== admin) return null
+      return { dir, branch }
+    } catch {
+      return null // A peer can disappear while its registration is being read.
+    }
+  }))
+  const branch = trees.find(tree => tree?.dir === current)?.branch
+  return branch ? { trees: trees.filter(Boolean), current, branch } : null
+}
+
+export async function localWorktrees(cwd, inspect = registeredTrees) {
+  if (!cwd) return null
+  let timer
+  try {
+    // A few small files, but a loaded machine can take a while to get to them.
+    const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), 500) })
+    return await Promise.race([inspect(cwd), deadline])
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** The lines for the agent: what is where, then the rules. `trees` carry `dir`, `branch`, `activity` (ms or null) and `sessions` (how many other sessions run there). */
 export function describe({ trees, current, home, now, sessions = trees.reduce((total, tree) => total + tree.sessions, 0) }) {
   const rules = "Rules while others work here: in a shared checkout (the main one, or any folder another session uses) never stash, reset, clean, switch branches or delete files you did not create, even when asked to tidy it; never touch, move or remove another session's worktree. Do that work in your own worktree instead (`git worktree add <dir> -b <branch> origin/main`), and remove only what you created."
@@ -182,7 +254,8 @@ export function describe({ trees, current, home, now, sessions = trees.reduce((t
   const listed = shownTrees.slice(0, SHOWN)
   const more = shownTrees.length - listed.length + quiet
   const head = `Other work on this machine in this repo: ${plural(trees.length, "worktree")}, ${sessions === null ? "session count unknown" : plural(sessions, "other running session")}.`
-  return [head, ...listed.map((tree) => line(tree, trees.indexOf(tree))), ...(more > 0 ? [`- and ${plural(more, "more worktree")}, quiet for a day or more or past this list; \`git worktree list\` shows them`] : []), rules]
+  const notice = worktreeNotice({ trees, current, now })
+  return [head, ...(notice ? [notice] : []), ...listed.map((tree) => line(tree, trees.indexOf(tree))), ...(more > 0 ? [`- and ${plural(more, "more worktree")}, quiet for a day or more or past this list; \`git worktree list\` shows them`] : []), rules]
 }
 
 async function sessionsByWorktree({ trees, env, platform, inspect }) {

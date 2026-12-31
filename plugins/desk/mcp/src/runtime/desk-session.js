@@ -1039,6 +1039,7 @@ export function createDeskSession(deps) {
   // `search` null leaves the search engine out: a write then changes only its files, which the engine's watcher or next read picks up.
   function statusContext(search) {
     return {
+      launchCwd: resolvedInputs?.project,
       root: context.root,
       activation: context.activation,
       runtime: context.runtime,

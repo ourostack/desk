@@ -60,7 +60,7 @@ import { openArchiveMoveSession as openArchiveMoveDefault } from "./archive-move
 import { nextStepOf } from "../desk/active-tasks.js"
 import { redactCredentialLikeText } from "../util/redact.js"
 import { focusNote, shelvedLessons } from "./task-focus.js"
-import { stepRuns } from "./settled-links.js"
+import { settledLinks, stepRuns } from "./settled-links.js"
 import { applyStep, nextStepGaps, readSteps, readyOf, setDerived, stepAdvice } from "../desk/steps.js"
 import { deriveSteps, unsettledSteps } from "../desk/step-delivery.js"
 import { isHosted } from "../runtime/hosted.js"
@@ -902,7 +902,7 @@ const PROPOSAL_LABELS = { outcome: "Outcome", assumptions: "Assumptions", recomm
  *
  * Returns: { status: "created", path: "<track>/<slug>/task.md", name_note?, proposal_note?, commit?, desk_commit?, desk_push?, desk_pushed?, desk_note? }
  */
-export async function task_create({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi }) {
+export async function task_create({ deskRoot, input, person = null, search, statusContext = {}, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault, fetchFn, ghApi, gh, inspect }) {
   const values = input ?? {}
   const { track, slug, title } = values
   if (!Object.hasOwn(values, "track")) {
@@ -1065,6 +1065,7 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   }
   // Focusing a new task loads the person's shelved lessons, as task_focus does.
   if (values.focus === true) {
+    Object.assign(result, await settledLinks({ card: { data, content: body }, env, gh, inspect, task: { track, slug, creating: true, launchCwd: statusContext.launchCwd } }))
     const lessons = await shelvedLessons({ deskRoot, person, task: [track, slug, data.title, values.body].join(" ") })
     if (lessons !== undefined) result.shelved_lessons = lessons
   }

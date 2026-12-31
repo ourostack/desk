@@ -395,7 +395,7 @@ function sharedGitDir(gitDir) {
   return common ? canonicalPath(path.resolve(gitDir, common)) : null
 }
 
-function gitCheckoutOf(dir) {
+export function gitCheckoutOf(dir) {
   const found = nearestGit(dir)
   if (!found?.stats) return null
   const { top, dot, stats } = found
