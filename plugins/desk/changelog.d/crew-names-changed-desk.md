@@ -1,0 +1,1 @@
+Crew's cross-desk editing guidance now requires the handoff reply itself to name whose desk or draft changed and who requested it, as well as the change and whether it reached remote main. Commit and pull request attribution, preservation of the owner's other work and the distinction from the owner's endorsement stay unchanged.
