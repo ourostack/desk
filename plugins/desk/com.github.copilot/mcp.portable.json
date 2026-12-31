@@ -9,15 +9,6 @@
       ],
       "env": {},
       "cwd": "./"
-    },
-    "desk-web": {
-      "type": "stdio",
-      "command": "node",
-      "args": [
-        "${PLUGIN_ROOT}/mcp/web.cjs"
-      ],
-      "env": {},
-      "cwd": "./"
     }
   }
 }

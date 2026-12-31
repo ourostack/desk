@@ -3,8 +3,10 @@
 // Desk must never depend on which Node a host or shell puts first on PATH. This file finds the best installed Node and runs index.js in it:
 // - It lists Node binaries on PATH and under the usual version managers: nvm, fnm, Volta, asdf, mise and Homebrew on macOS and Linux; nvm-windows, fnm, Volta, mise and Program Files on Windows.
 // - It keeps the ones that satisfy engines.node in package.json and prefers the newest whose module ABI has a shipped Desk runtime pack (the same support matrix index.js reads), so index.js never has to restart itself. With no packed ABI installed, it takes the newest compatible Node.
-// - When the running Node is that choice, index.js runs in this process. Otherwise index.js runs as a child with inherited stdio, forwarded signals and its exit code passed through.
+// - When the running Node is that choice, index.js runs in this process. Otherwise index.js runs as a child on the same streams, with forwarded signals and its exit code passed through.
 // - When no compatible Node exists, this file answers the MCP handshake itself: it lists every Desk tool and answers each call with degraded:node_missing and the install command for this machine.
+//
+// Desk's browser tools are on the same server; browser-front.cjs starts their process on the first browser call.
 //
 // It must parse and run on very old Node (8 and later), so it uses ES5 syntax only (var, function, no arrow functions, template literals, destructuring or optional chaining) and only the child_process, fs, os, path and url built-ins.
 //
@@ -617,27 +619,45 @@ function newestDesk(options) {
 // ---- running index.js ----
 
 // Load index.js (an ES module) in this process and start it through its own entrypoint guard, which serves diagnostic mode on any startup exception. The import is built at run time so that very old Node can still parse this file.
-function importIndex(indexFile, args) {
+// `streams` ({ input, output }) stand in for this process's stdin and stdout.
+function importIndex(indexFile, args, streams) {
   var load = new Function("specifier", "return import(specifier)");
   return load(require("url").pathToFileURL(indexFile).href).then(function (index) {
     return index.runIfEntrypoint({
       argv: [process.execPath, indexFile],
       // Keep the entrypoint guard's options (crash handlers, exit on stdin close): Desk runs in this process exactly as if index.js were the entry point.
       launch: function (options) {
-        return index.main(Object.assign({}, options, { argv: args }));
+        return index.main(Object.assign({}, options, { argv: args }, streams));
+      },
+      startDiagnostic: function (options) {
+        return index.startStartupExceptionDiagnostic(Object.assign({}, options, streams));
       }
     });
   });
 }
 
+// How long a child's last output gets after it ends. Chosen 2026-12-31 for #4460; a pipe is normally empty within milliseconds.
+var LAST_OUTPUT_MS = 1000;
+
+// The child's stdin and stdout go through `input` and `output`.
 function reexec(options) {
   return new Promise(function (resolve) {
     var child;
     try {
-      child = options.spawn(options.node, [options.indexFile].concat(options.args), { stdio: "inherit", env: options.env, cwd: options.cwd, windowsHide: true });
+      child = options.spawn(options.node, [options.indexFile].concat(options.args), { stdio: ["pipe", "pipe", "inherit"], env: options.env, cwd: options.cwd, windowsHide: true });
     } catch (error) {
       resolve(options.onSpawnError(error));
       return;
+    }
+    // A child that could not start leaves the input to the responder.
+    if (child.pid !== undefined) {
+      // A write to a child that just ended; its exit ends this process.
+      child.stdin.on("error", function () {});
+      options.input.pipe(child.stdin);
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", function (chunk) {
+        options.output.write(chunk);
+      });
     }
     var handlers = {};
     FORWARDED_SIGNALS.forEach(function (signal) {
@@ -660,11 +680,26 @@ function reexec(options) {
       detach();
       resolve(options.onSpawnError(error));
     });
-    child.on("exit", function (code, signal) {
+    var left = false;
+    function leave(code, signal) {
+      if (left) return;
+      left = true;
       detach();
       if (signal) options.kill(process.pid, signal);
       else options.exit(code);
       resolve();
+    }
+    child.on("exit", function (code, signal) {
+      // "close" comes after the last of the child's output, unless something the child started still holds that output open. The host then gets what is still queued here.
+      var timer = setTimeout(function () {
+        leave(code, signal);
+      }, LAST_OUTPUT_MS);
+      child.on("close", function () {
+        options.output.write("", function () {
+          clearTimeout(timer);
+          leave(code, signal);
+        });
+      });
     });
   });
 }
@@ -692,7 +727,46 @@ function frontAnswers(env, mcpRoot) {
   return { version: plugin && VERSION_PATTERN.test(plugin.version) ? plugin.version : "0.0.0", tools: catalog.tools };
 }
 
-function start(o, stderr, serve) {
+// The host's streams with Desk's browser tools on them (browser-front.cjs). A hosted Desk runs away from the person's machine and has no browser to offer, and a copy without its tool list keeps the plain streams.
+function withBrowser(o, stderr, plain) {
+  var env = either(o.env, process.env);
+  var mcpRoot = either(o.mcpRoot, __dirname);
+  var catalog = readJson(path.join(mcpRoot, "web-catalog.json"));
+  if (either(env.DESK_HOSTED, "0") !== "0" || !catalog || !Array.isArray(catalog.tools)) return plain;
+  var platform = either(o.platform, process.platform);
+  var arch = either(o.arch, process.arch);
+  var current = either(o.current, { path: process.execPath, version: process.version, abi: process.versions.modules });
+  // Read now: a host can remove this copy or its working folder while the chat is open.
+  var own = readOwn(mcpRoot, platform, arch);
+  var cwd = null;
+  try {
+    cwd = process.cwd();
+  } catch (error) { /* the folder is already gone */ }
+  var front = require("./browser-front.cjs");
+  var made = front.browserFront({
+    stdin: plain.input,
+    stdout: plain.output,
+    stderr: stderr,
+    tools: catalog.tools,
+    available: function () {
+      return made.node !== null;
+    },
+    launch: function () {
+      var root = mcpRoot;
+      if (!fs.existsSync(path.join(mcpRoot, "web.cjs"))) {
+        var newest = newestDesk({ mcpRoot: mcpRoot, current: made.node, platform: platform, arch: arch, scanRoot: o.scanRoot, own: own });
+        if (newest !== null) root = path.join(newest.pluginRoot, "mcp");
+      }
+      var command = front.browserLaunch({ mcpRoot: root, node: made.node.path, cwd: cwd, env: env });
+      return either(o.spawn, childProcess.spawn)(command.command, command.args, command.options);
+    }
+  });
+  // The Node for the browser process; start() changes it when this one is too old, to null when it finds no other.
+  made.node = current;
+  return made;
+}
+
+function start(o, stderr, serve, host) {
   var env = either(o.env, process.env);
   var platform = either(o.platform, process.platform);
   var homeDir = o.homeDir !== undefined ? o.homeDir : either(either(env.HOME, env.USERPROFILE), os.homedir());
@@ -720,6 +794,7 @@ function start(o, stderr, serve) {
   // The selection can run other Nodes to read their versions, which takes many seconds on a busy machine. When this Node would do, the search always ends with some Node, so the host is answered first and the search waits. Otherwise the search comes first, because its result can be the "install Node" answer.
   var front = idleMs > 0 && o.importIndex === undefined && satisfies(current.version, readPackage(mcpRoot).range) ? frontAnswers(env, mcpRoot) : null;
   var selection = front === null ? select() : null;
+  if (selection !== null && !satisfies(current.version, selection.range)) host.node = selection.node;
 
   if (selection !== null && selection.node === null) {
     var major = packedMajor(selection.packAbis);
@@ -782,8 +857,8 @@ function start(o, stderr, serve) {
         env: Object.assign({}, env, { DESK_MCP_LAUNCH_CWD: launchCwd }),
         idleMs: idleMs,
         spawn: o.spawn,
-        stdin: o.stdin,
-        stdout: o.stdout,
+        stdin: host.input,
+        stdout: host.output,
         stderr: stderr,
         exit: o.exit,
         signals: o.signals,
@@ -806,7 +881,7 @@ function start(o, stderr, serve) {
 
   if (selection.node.current) {
     return Promise.resolve().then(function () {
-      return either(o.importIndex, importIndex)(indexFile, args);
+      return either(o.importIndex, importIndex)(indexFile, args, host);
     }).catch(function (error) {
       return bootstrapFailed(serve, stderr, "could not start index.js", error);
     });
@@ -818,6 +893,8 @@ function start(o, stderr, serve) {
     args: args,
     env: env,
     cwd: launchCwd,
+    input: host.input,
+    output: host.output,
     stderr: stderr,
     spawn: either(o.spawn, childProcess.spawn),
     signals: either(o.signals, process),
@@ -831,11 +908,13 @@ function start(o, stderr, serve) {
 function run(options) {
   var o = either(options, { chdir: process.chdir });
   var stderr = either(o.stderr, process.stderr);
+  var host = { input: either(o.stdin, process.stdin), output: either(o.stdout, process.stdout) };
   function serve(payload, initialLines) {
-    return serveDegraded({ stdin: either(o.stdin, process.stdin), stdout: either(o.stdout, process.stdout), payload: payload, initialLines: initialLines });
+    return serveDegraded({ stdin: host.input, stdout: host.output, payload: payload, initialLines: initialLines });
   }
   try {
-    return start(o, stderr, serve);
+    host = withBrowser(o, stderr, host);
+    return start(o, stderr, serve, host);
   } catch (error) {
     return bootstrapFailed(serve, stderr, "bootstrap failed before it could start Desk", error);
   }
