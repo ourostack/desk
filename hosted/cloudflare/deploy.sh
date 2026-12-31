@@ -38,7 +38,7 @@ ship() {
   done
 }
 
-# Waits, for 20 minutes at most, until nobody is connected. Not being able to tell counts as somebody.
+# Waits, for about 20 minutes, until nobody is connected. Not being able to tell counts as somebody.
 quiet() {
   if [ -z "${CLOUDFLARE_LOGS_TOKEN:-}" ]; then echo "CLOUDFLARE_LOGS_TOKEN is not set, so this does not look whether someone is connected"; return 0; fi
   local until=$((SECONDS + 20 * 60))

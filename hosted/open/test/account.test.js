@@ -217,7 +217,7 @@ test("a sign-in left waiting for the owner connects nobody's Claude without aski
   assert.equal((await service.rows(`SELECT 1 FROM ways_in WHERE person = '${newcomer.oid}'`)).length, 0, "and no desk was made");
 });
 
-test("someone signing in or making a desk is noted as using Desk, before any app asks for anything", async () => {
+test("someone signing in or making a desk is noted as using Desk, before any app asks for anything", async (t) => {
   const people = async () => (await service.rows("SELECT 1 FROM in_use WHERE kind = 'person'")).length;
   // Started afresh each time, because a person is noted once a minute at most.
   const fresh = async () => { await service.stop(); await service.start(); await service.rows("DELETE FROM in_use"); };
@@ -230,10 +230,27 @@ test("someone signing in or making a desk is noted as using Desk, before any app
   assert.equal(await people(), 0, "pages anyone can open say nothing");
   const page = await web.visit(address.replace(/^https?:\/\/[^/]+/, service.url));
   assert.equal(await people(), 1);
+  await fresh();
+  const { fetch } = globalThis;
+  let left;
+  const back = t.mock.method(globalThis, "fetch", async (...asked) => {
+    if (String(asked[0]).startsWith(`${service.url}/callback?`)) {
+      left = await people();
+      await fresh();
+    }
+    return fetch(...asked);
+  });
   const make = await web.press(page, "Continue");
+  back.mock.restore();
+  assert.equal(left, 1, "on the way to signing in");
+  assert.equal(await people(), 1, "and on coming back");
   await fresh();
   await web.press(make, "Make my desk");
   assert.equal(await people(), 1);
+  const { web: theirs } = await open(service.ouro.person);
+  await fresh();
+  assert.match((await theirs.visit(`${service.url}/account`)).html, /Sign out everywhere/);
+  assert.equal(await people(), 1, "and on their own page, already signed in");
 });
 
 test("signing out everywhere stops Claude and every page at once, and keeps the notes", async () => {

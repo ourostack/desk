@@ -489,7 +489,7 @@
       "errors": [
         {
           "code": "in-use",
-          "means": "The line starts BUSY: a person's client called in the last 15 minutes, a desk without containers included, or a Crew's container is up; exit 75.",
+          "means": "The line starts BUSY: in about the last 15 minutes a person's client called, or someone signed in or used a page of my.ouro.bot that needs signing in, or a Crew's container is up; exit 75.",
           "fix": "Wait, and run it again in a few minutes."
         },
         {

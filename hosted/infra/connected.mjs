@@ -56,7 +56,7 @@ async function ask(what, path, body) {
 // Whether a person asked the Worker without containers for something in the last RECENT minutes, by the database's own clock.
 async function openInUse() {
   const [result, history] = await Promise.all([
-    ask("my.ouro.bot's database", `d1/database/${DATABASE}/query`, { sql: "SELECT kind, unixepoch() - at AS ago FROM in_use" }),
+    ask("my.ouro.bot's database", `d1/database/${DATABASE}/query`, { sql: "SELECT kind, unixepoch() - at AS ago, unixepoch() AS now FROM in_use" }),
     ask("Cloudflare's list of my.ouro.bot's deploys", "workers/scripts/ouro-desk-open/deployments").catch((error) => error),
   ]);
   const rows = result?.[0]?.results;
@@ -64,14 +64,24 @@ async function openInUse() {
   const ago = Object.fromEntries(rows.map((row) => [row.kind, row.ago]));
   if (ago.person <= NOTED) return true;
   if (history instanceof Error) throw history;
+  if (!rows.length) throw untold("no version of my.ouro.bot has said that it notes who uses it");
+  // By the database's clock too, since this machine's can be wrong.
+  const now = rows[0].now * 1000;
   // Newest first, up to the one that was already live when the time looked at began.
   const deploys = (history?.deployments ?? []).map(({ created_on, versions }) => ({ at: Date.parse(created_on), versions: versions.map((one) => one.version_id) })).sort((a, b) => b.at - a.at);
-  const before = deploys.findIndex(({ at }) => at <= Date.now() - LIVE * 1000);
+  const before = deploys.findIndex(({ at }) => at <= now - LIVE * 1000);
   if (before < 0) throw untold("Cloudflare's list of my.ouro.bot's deploys doesn't go back far enough");
-  const [now] = deploys;
-  for (const id of new Set(deploys.slice(0, before + 1).flatMap(({ versions }) => versions))) {
+  // Until when each of them was live.
+  const until = new Map();
+  let end = now;
+  for (const { at, versions } of deploys.slice(0, before + 1)) {
+    for (const id of versions) if (!until.has(id)) until.set(id, end);
+    end = at;
+  }
+  for (const [id, last] of until) {
     if (ago[id] === undefined) throw untold(`version ${id.slice(0, 8)} of my.ouro.bot was live in the last ${LIVE / 60} minutes and hasn't said that it notes who uses it`);
-    if (now.versions.includes(id) && ago[id] > KEEPING_TRACK) throw untold(`my.ouro.bot last said that it notes who uses it ${Math.round(ago[id] / 60)} minutes ago`);
+    const silent = ago[id] - (now - last) / 1000;
+    if (silent > KEEPING_TRACK) throw untold(`version ${id.slice(0, 8)} of my.ouro.bot had not said for ${Math.round(silent / 60)} minutes that it notes who uses it`);
   }
   return false;
 }
