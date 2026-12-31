@@ -2883,7 +2883,17 @@ async function runCommand(args, api) {
     if (options.changed) api.fail("--changed cannot run with --input-root; name one private suite file");
     let file = path.resolve(inputRoot, options.target);
     if (!fs.existsSync(file)) {
-      file = findEntry(api.loadSuites(inputRoot), inputRoot, options.target, api.fail).file;
+      try {
+        file = findEntry(api.loadSuites(inputRoot), inputRoot, options.target, api.fail).file;
+      } catch (error) {
+        if (!/[\\/]/u.test(options.target) && !options.target.endsWith(".json")) throw error;
+        try {
+          api.readJson(file);
+        } catch (fileError) {
+          api.fail(`${fileError.message}; ${error.message}; looked in ${path.join(inputRoot, "evals")}`);
+        }
+        throw error;
+      }
     }
     const suite = api.readJson(file);
     // Plugins already have their own root. Never borrow a missing world or fixture from the runner's checkout.

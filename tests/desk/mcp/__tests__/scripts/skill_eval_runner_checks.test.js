@@ -18,6 +18,7 @@ test("dry runs resolve suite IDs and paths from the input root with a separate p
   try {
     const skill = "plugins/desk/skills/fixture/SKILL.md"
     plantSkill(pluginsRoot, skill, "Use for the fixture.")
+    writeFileSync(path.join(pluginsRoot, "plugins/desk/plugin.json"), JSON.stringify({ name: "desk" }))
     mkdirSync(path.join(inputRoot, "evals"), { recursive: true })
     const suite = {
       schemaVersion: 1, id: "task-pause", description: "Fixture.", sources: [skill],
@@ -49,6 +50,13 @@ test("dry runs resolve suite IDs and paths from the input root with a separate p
     assert.notEqual(missing.status, 0)
     assert.match(missing.stderr, /not-a-suite/u)
     assert.ok(missing.stderr.includes(path.join(inputRoot, "evals")), missing.stderr)
+
+    for (const target of ["evals/missing.json", "absent.json", path.join(inputRoot, "missing.json")]) {
+      const missingFile = preview(target)
+      assert.notEqual(missingFile.status, 0)
+      assert.match(missingFile.stderr, /ENOENT/u)
+      assert.ok(missingFile.stderr.includes(path.join(inputRoot, "evals")), missingFile.stderr)
+    }
 
     writeFileSync(path.join(inputRoot, "bare-suite"), JSON.stringify(suite))
     writeFileSync(path.join(inputRoot, "evals", "unrelated.json"), "{")
