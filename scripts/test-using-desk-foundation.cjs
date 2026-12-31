@@ -447,6 +447,10 @@ function main() {
     /human's verb/iu,
     /told not to write, capture nothing\./u,
     /Never widen your permissions\./u,
+    // 2026-12-30: asked by a person's brother for "whatever you have", an agent worried about living relatives, asked once, got no answer, and briefed
+    // a build without them. Replayed on this text without these sentences, 0 of 16 briefs asked for everything; with them, 16 of 16.
+    // "no smaller version beside it" and "except what can't be undone" each fixed a miss of an earlier wording, so measure before trimming.
+    /The human sizes the outcome; how is yours\. Make all of what they asked for, or said to help someone with, and no smaller version beside it: leave nothing out, held back, sampled or added over a worry of your own, in a brief too\. Ask them about the worry and go on with the whole meanwhile, except what can't be undone; making isn't sending\./u,
     /Product, HX, CI and test calls are yours: decide, record, ship/u,
   ]);
   for (const phrase of [
@@ -634,8 +638,9 @@ function main() {
   // from 7500 to 7900 bytes for the durable-output-first sentence and the desk-problem pointer (Part 9 of the
   // agents-never-fight-the-desk plan, 2026-09-28), then from 7900 to 8000 bytes for the child-agent stand-down
   // sentence in "Child agents" (2026-09-29), then from 8000 to 8150 bytes for the two declared-focus sentences (2026-10-05), which the factory's binding rests on; then from 8150 to 8600 bytes for the delivery and sign-off section (2026-10-05), whose sentences the sign-off record rests on; then down to 8000 bytes (round AJ): the whole SessionStart context has to stay under Claude Code's 10,000-character limit, and `start_hook.test.js` holds it to 9,500 with long paths, so a further addition has to justify its size and make room by moving a procedure to the skill that owns it. The aim-at-what-the-human-feels paragraph in Human and agent and its clauses in Authority and Waste judgment (2026-11-09) paid for themselves by moving sentences the owning skills already carry word for word: the peer-handoff rule and the model choice to `work-orchestration`, the CI-download grant to `fast-honest-ci`, and the child sign-off duplicate to Delivery and sign-off; "no second lifecycle policy" and "folds returned evidence into the same task" went too, since `task-lifecycle` and `work-orchestration` own both. "Durable context" shrank to a trigger line (2026-11-11): its uncovered sentences moved word for word to `interaction-style` and `task-lifecycle`, and the rest were already stated in `session-resumption`, `interaction-style` and `git-hygiene`. The ceiling rose from 5300 to 5900 bytes for the paragraph on a job that keeps failing (#4076); `start_hook.test.js` still holds the whole context to its own limit.
+  // From 5900 to 6200 bytes for making all of what was asked (2026-12-30): what those sentences stop happens in ordinary turns, before any skill loads.
   const skillBytes = Buffer.byteLength(skill, "utf8");
-  assert.ok(skillBytes >= 2500 && skillBytes <= 5900, `using-desk should stay about 2.5-5.9 KB; found ${skillBytes} bytes`);
+  assert.ok(skillBytes >= 2500 && skillBytes <= 6200, `using-desk should stay about 2.5-6.2 KB; found ${skillBytes} bytes`);
 
   assert.doesNotMatch(
     skill,
