@@ -251,7 +251,7 @@ function crewTail({ git, checkpoint, countingOpen, changes, theirs, receipt, hea
 
 // A squash leaves all the original ids on this side of the fork. Walk the *whole* local
 // chain, including commits that cherry-pick would omit, before replacing that history.
-export function publishedCrewBatch({ root, env, git, head, target, branch, delivered, inspectOnly, proof = {} }) {
+export function publishedCrewBatch({ root, env, git, head, target, branch, delivered, inspectOnly, proof = {}, isolationTip }) {
   const fork = git(["merge-base", head, target], undefined, local)
   const base = fork.stdout.trim()
   if (failed(fork) || !OBJECT_ID.test(base)) return hold("The Crew branches have no verified common ancestor; check their history with git merge-base HEAD '@{upstream}'")
@@ -265,12 +265,23 @@ export function publishedCrewBatch({ root, env, git, head, target, branch, deliv
   const quarantine = status?.quarantine
   // A partial publication cannot authorize checkout recovery, but its exact
   // head and remote tip can still identify the saves with unsent files.
-  if (inspectOnly && quarantine?.base_head === head && quarantine.remote_tip === target &&
-      [status.pending_isolations, status.unmerged_saves].every(list => list == null || (Array.isArray(list) && list.length === 0)) &&
+  if (inspectOnly && quarantine?.base_head === head && OBJECT_ID.test(quarantine.remote_tip) &&
+      (status.unmerged_saves == null || (Array.isArray(status.unmerged_saves) && status.unmerged_saves.length === 0)) &&
       Array.isArray(quarantine.withheld_commits) && Array.isArray(quarantine.skipped_commits)) {
-    const unsent = new Set([...quarantine.withheld_commits, ...quarantine.skipped_commits])
-    if (unsent.size && [...unsent].every(id => OBJECT_ID.test(id)))
-      return { state: "diverged", waiting: unsent.size }
+    const receipts = status.pending_isolations ?? []
+    if (Array.isArray(receipts) && receipts.every(entry => OBJECT_ID.test(entry?.candidate) && OBJECT_ID.test(entry.onto) &&
+      OBJECT_ID.test(entry.base_head) && Array.isArray(entry.delivered) && entry.released_paths?.length &&
+      git(["merge-base", "--is-ancestor", entry.base_head, head], undefined, local).status === 0)) {
+      const tips = receipts.map(entry => isolationTip?.(entry))
+      const current = quarantine.remote_tip === target ||
+        (tips.includes(target) && git(["merge-base", "--is-ancestor", quarantine.remote_tip, target], undefined, local).status === 0)
+      if (current && tips.every(Boolean)) {
+        const published = new Set(receipts.flatMap(entry => entry.delivered))
+        const unsent = new Set([...quarantine.withheld_commits.filter(id => !published.has(id)), ...quarantine.skipped_commits])
+        if (unsent.size && [...unsent].every(id => OBJECT_ID.test(id)))
+          return { state: "diverged", waiting: unsent.size }
+      }
+    }
   }
   if (status?.partial_delivery || status?.quarantine ||
       [status?.pending_isolations, countingOpen ? null : status?.unmerged_saves].some(list => list != null && (!Array.isArray(list) || list.length)))

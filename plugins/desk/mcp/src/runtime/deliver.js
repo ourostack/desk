@@ -1682,7 +1682,10 @@ function followCrewBatch({ root, env, spawnGit, git, upstream, head, target, del
       !(remote.status === 0 ? remote.stdout.trim() === tracking : remote.status === 1 && branch === "main") ||
       ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"].some(key => process.env[key]))
     return { state: "diverged", reason: "publication_unverified", detail: "Crew sync requires the original checkout tracking origin’s default branch; check git branch -vv and any Git directory overrides" }
-  const published = publishedCrewBatch({ root, env, git, head, target, branch, delivered, inspectOnly, proof })
+  const published = publishedCrewBatch({
+    root, env, git, head, target, branch, delivered, inspectOnly, proof,
+    isolationTip: entry => publishedIsolationTip(git, entry, target),
+  })
   if (inspectOnly) return published
   if (published === "local") return { state: "diverged" }
   if (recovery) {
