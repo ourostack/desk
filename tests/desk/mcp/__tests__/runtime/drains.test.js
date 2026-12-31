@@ -2499,6 +2499,7 @@ const claimPost = (id, name, when, login) => ouroPrPost(id, `Claimed by ${name}:
 const releasePost = (id, name, when) => ouroPrPost(id, `Released by ${name}.`, `claim-release: ${name}`, when)
 const by = (author_association, post) => ({ ...post, author_association, user: { login: "somebody" } })
 const savedClaim = (id, when) => ({ ...claim(id, `Ready for review: ${work}`, when), created_at: when })
+const isoAt = minutes => new Date(NOW + minutes * 60_000).toISOString()
 const hoursOn = hours => new Date(Date.parse(T(0)) + hours * HOUR).toISOString().replace(".000Z", "Z")
 
 for (const claimAs of [undefined, owner.claimAs]) {
@@ -3420,29 +3421,112 @@ for (const [repos, fresh] of [[1, 5], [6, 1]]) test(`a claims list that hangs de
   }
 })
 
-test("a list that names a claim Desk didn't know of is heard before anything is told, and a repeated read that runs out of time loses nothing", async t => {
-  for (const late of [false, true]) {
+test("a claim Desk didn't know of leaves what it tracks as due unchanged", async () => {
+  const reports = []
+  for (const claimed of [false, true]) {
+    const drain = { ...DRAIN, causeOfferSeconds: 600 }
     const commits = {}
-    const w = await gitWorld([unassigned(7, T(0), { comments: 2 })], commits, { 7: [claimPost(1, "peer", T(0)), releasePost(2, "peer", T(0))] }, DRAIN)
+    const w = await gitWorld([unassigned(7, T(0))], commits, {}, drain)
+    const report = async minutes => (await w.poll(NOW + minutes * 60_000)).causeState[drain.repo]
+    await report(0)
+    w.listChanges()
+    if (claimed) commits[7] = [claimPost(1, "peer", T(2))]
+    w.issues.push(unassigned(9, T(2)))
+    reports.push([await report(2), await report(3)])
+  }
+  assert.deepEqual(reports[1], reports[0])
+  assert.deepEqual(reports[1][0].causes.map(cause => [cause.number, cause.firstObservedAt]), [[7, isoAt(0)], [9, isoAt(2)]])
+  assert.equal(reports[1][0].causes[1].firstOfferDeadline, isoAt(12))
+})
+
+test("a claim Desk didn't know of holds back only its own issue, and only that issue is read again", async t => {
+  const token = { ...DRAIN, useGhToken: true }
+  for (const [second, drain] of [["works", DRAIN], ["works", token], ["fails", DRAIN], ["can't connect", DRAIN], ["can't connect", token], ["hangs", DRAIN]]) {
+    const commits = {}
+    const comments = { 6: [claimPost(3, "peer", T(0)), releasePost(4, "peer", T(0))], 7: [claimPost(1, "peer", T(0)), releasePost(2, "peer", T(0))], 8: [] }
+    const w = await gitWorld([unassigned(6, T(0), { comments: 2 }), unassigned(7, T(0), { comments: 2 }), unassigned(8, T(0))], commits, comments, drain)
     await w.poll()
     w.listChanges()
-    commits[7] = [claimPost(3, "other", T(1))]
-    w.issues.push(unassigned(9, T(1)))
-    const list = w.api.changedIssues
+    commits[7] = [claimPost(5, "other", T(1))]
+    commits[10] = [claimPost(6, "peer", T(1)), releasePost(7, "peer", T(1))]
+    comments[8].push(personSays(20, T(1)))
+    Object.assign(w.issues[2], { comments: 1, updated_at: T(1) })
+    w.issues.push(unassigned(9, T(1)), unassigned(10, T(1), { body: "Do not work on this issue." }))
+    const asked = []
+    const { changedIssues, get, claimRefs, comments: readComments } = w.api
     let elapsed = 0
-    let lists = 0
-    if (late) {
-      t.mock.timers.enable({ apis: ["setTimeout"] })
-      w.api.changedIssues = async (...args) => {
-        if (++lists === 2) { elapsed += 45_000; t.mock.timers.tick(45_000) }
-        return list(...args)
+    let listed = false
+    w.api.changedIssues = async (...args) => (asked.push("list"), changedIssues(...args))
+    w.api.comments = async (repo, number, ...rest) => (asked.push(`comments ${number}`), readComments(repo, number, ...rest))
+    w.api.claimRefs = async (...args) => { asked.length = listed ? asked.length : 0; const answer = await claimRefs(...args); listed = true; return answer }
+    w.api.get = async route => {
+      if (listed) {
+        asked.push(route.split("/").at(-1))
+        if (second === "fails") throw Object.assign(new Error("Wait for the next poll."), { status: 502 })
+        if (second === "hangs") { elapsed += 45_000; t.mock.timers.tick(45_000) }
       }
+      return get(route)
     }
-    const told = async (minutes, clock) => (await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + minutes * 60_000, ackCommand: [], clock })).wakes.flatMap(wake => wake.events.map(event => [event.number, event.why]))
-    assert.deepEqual(await told(1, () => elapsed), late ? [] : [[9, "new issue"]])
+    const connect = async (...args) => {
+      const calls = () => listed ? { total: 3, notModified: 1 } : { total: 100, notModified: 40 }
+      // A connection that checks a token can fail after it has called GitHub.
+      if (listed && second === "can't connect") throw Object.assign(new Error("Wait for the next poll."), drain.useGhToken && { usage: { calls } })
+      const counted = calls()
+      return { ...await w.connect(...args), calls: () => counted }
+    }
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const out = await pollDrains({ paths: w.paths, connect, now: NOW + 60_000, ackCommand: [], clock: () => elapsed })
     t.mock.timers.reset()
-    w.api.changedIssues = list
-    if (late) assert.deepEqual(await told(2), [[9, "new issue"]])
+    assert.deepEqual(out.wakes.flatMap(wake => wake.events.map(event => `${event.number} ${event.why}`)).sort(), ["6 released", "8 comment 20 by person", "9 new issue"], second)
+    assert.equal(out.errors.length, second === "works" ? 0 : 1, second)
+    if (second === "works") assert.deepEqual(asked, ["7", "10", "comments 7"])
+    assert.deepEqual(w.state().calls, second === "can't connect" && !drain.useGhToken ? { total: 100, notModified: 40 } : { total: 103, notModified: 41 }, second)
+    Object.assign(w.api, { changedIssues, get })
+    for (const wake of out.wakes) ackWake({ paths: w.paths, repo: wake.repo, wake: wake.id, now: NOW + 60_000 })
+    assert.deepEqual((await toldBy(w)).filter(([number]) => number !== 6), [], second)
+    assert.equal(w.state().history.some(event => event.number === 10), false, second)
+  }
+})
+
+test("an issue Desk couldn't read gives no reminder until it's read, whether or not another has a claim Desk didn't know of", async () => {
+  for (const claimed of [false, true]) for (const moved of [false, true]) {
+    const commits = {}
+    const wait = { ...statusComment(1, T(0)), body: `Look again by: 2026-11-13T06:02Z\n${DRAIN_STATUS_MARKER}` }
+    const w = await gitWorld([unassigned(7, T(0), { comments: 1 }), unassigned(8, T(0))], commits, { 7: [wait] }, DRAIN)
+    await w.poll()
+    w.listChanges()
+    if (moved) Object.assign(wait, { body: `Look again by: 2026-11-20T06:02Z\n${DRAIN_STATUS_MARKER}`, updated_at: T(1) })
+    w.issues[0].updated_at = T(1)
+    if (claimed) commits[8] = [claimPost(5, "peer", T(1))]
+    const { comments } = w.api
+    w.api.comments = async (repo, number, ...rest) => {
+      if (number === 7) throw Object.assign(new Error("Wait for the next poll."), { status: 502 })
+      return comments(repo, number, ...rest)
+    }
+    const polls = []
+    for (const minutes of [3, 4, 5]) {
+      polls.push((await w.poll(NOW + minutes * 60_000)).wakes.flatMap(wake => wake.events.map(event => [event.number, event.why])))
+      w.api.comments = comments
+    }
+    assert.deepEqual(polls, [[], moved ? [] : [[7, "look-again time passed"]], []], `${claimed}, ${moved}`)
+  }
+})
+
+test("a new issue whose claim Desk didn't know of still gives its reminder once", async () => {
+  for (const fails of [false, true]) {
+    const commits = {}
+    const w = await gitWorld([unassigned(8, T(0))], commits, {}, DRAIN)
+    await w.poll()
+    w.listChanges()
+    commits[10] = [claimPost(6, "peer", T(1)), releasePost(7, "peer", T(1))]
+    w.issues.push(unassigned(10, T(1), { body: "Look again by: 2026-11-13T05:00Z" }))
+    const { get } = w.api
+    if (fails) w.api.get = async () => { throw Object.assign(new Error("Wait for the next poll."), { status: 502 }) }
+    const polls = [await toldBy(w)]
+    w.api.get = get
+    polls.push(await toldBy(w), await toldBy(w))
+    const told = [[10, "look-again time passed"]]
+    assert.deepEqual(polls, fails ? [[], told, []] : [told, [], []])
   }
 })
 
