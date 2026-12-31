@@ -771,7 +771,7 @@ const prView = async (hub, url) => ghJson(await hub(["pr", "view", url, "--json"
  * would add; it throws a Failed when a teammate's change makes the write wrong. On a conflict it runs again on the new
  * default branch; a rebuild with nothing left to add, or that fails, closes the pull request.
  */
-async function landByPullRequest({ git, base, origin, write, message, body, prefix, stamp, hub, wait, result, reuse, created, validate }) {
+async function landByPullRequest({ git, base, origin, write, message, body, commitMessage = message, prefix, stamp, hub, wait, result, reuse, created, validate }) {
   if (origin === null) throw new Failed("pull_request", "this workspace's shared writes land through a GitHub pull request, and this clone's origin is not on GitHub")
   const start = git(["rev-parse", "HEAD"]).stdout
   const method = await mergeMethod(hub, origin)
@@ -811,7 +811,7 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
       return false
     }
     paths = rebuilt
-    commitAll(git, paths, message)
+    commitAll(git, paths, commitMessage)
     const lease = remoteBranch(git, name)
     git.mustPush(name, [`--force-with-lease=refs/heads/${name}:${lease}`])
     pushed = true
@@ -826,7 +826,7 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
         back()
         return { unchanged: true }
       }
-      commitAll(git, paths, message)
+      commitAll(git, paths, commitMessage)
       git.mustPush(name)
       pushed = true
       ours = git(["rev-parse", "HEAD"]).stdout
@@ -874,7 +874,9 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
     const commit = state.mergeCommit?.oid ?? null
     // GitHub merged it: a fetch that fails now leaves the change in effect, unconfirmed by this clone.
     const fetched = git(["fetch", "--quiet", git.remote, `+refs/heads/${base}:refs/remotes/origin/${base}`], { network: true })
-    if (!fetched.ok) return { commit, unfetched: firstLine(fetched.stderr) }
+    if (!fetched.ok) {
+      return { commit, unfetched: firstLine(fetched.stderr) || "git fetch failed", first: "Put right what stopped Git from downloading the merged change, such as a lost connection or a locked file: `reason` has Git's own words" }
+    }
     try {
       moveToBase(git, ["merge", "--quiet", "--ff-only", `origin/${base}`], base, "fetch")
     } catch (error) {
@@ -903,14 +905,12 @@ const notConfirmed = (result, base, missing, what, next) => ({ ...result, state:
 // updated. What stopped it (`first`) comes before updating, because `git pull` would replace a file in the way. Git's own words go in
 // `reason`, not in the message a person reads.
 const unconfirmedResult = (result, landed, state, done, next) => {
-  const lead = landed.first ? `${landed.first}. Then update this copy and check its status.` : "Update this copy of the workspace and check its status once the network is back."
-  const why = landed.first ? "This computer's copy was left as it was." : "This computer could not download it afterwards to double-check, probably a brief network problem."
-  return { ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `${lead} ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. ${why} ${next}` }
+  return { ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `${landed.first}. Then update this copy and check its status. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer's copy was left as it was. ${next}` }
 }
 
 // The desk's own pull request merged, and this clone couldn't take it in, so the run stopped before the roster row: the
 // person isn't on the roster yet. The rerun updates the clone itself, with the look for files in the way; an adopter's reviewed inventory is then out of date.
-const rowMissingResult = (result, landed, desk, again) => ({ ...result, state: "failed", stage: "fetch", commit: landed.commit, reason: landed.unfetched, message: `${landed.first ? `${landed.first}. Then` : "Once the network is back,"} ${again} to add the roster row. Not joined yet: GitHub merged the pull request ${result.pr}, so ${desk}/ is in, but this computer's copy could not be updated, so the roster row was not added.` })
+const rowMissingResult = (result, landed, desk, again) => ({ ...result, state: "failed", stage: "fetch", commit: landed.commit, reason: landed.unfetched, message: `${landed.first}. Then ${again} to add the roster row. Not joined yet: GitHub merged the pull request ${result.pr}, so ${desk}/ is in, but this computer's copy could not be updated, so the roster row was not added.` })
 
 // A pull request left open, with GitHub's reason in plain words and the next step.
 function openResult(result, landed, base, lead) {
@@ -1298,12 +1298,15 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
         return missing.map((rel) => `${desk}/${rel}`)
       }
       const deskMessage = `Crew: ${adopting ? "adopt" : "add"} ${alias}'s desk`
+      // On the commit as well as in the pull request: a rerun reads whose desk it is from the commit that added the files, and only a squash gives that commit the pull request's text.
+      const deskMark = `${IDENTITY_TRAILER}: ${identity}${adopting ? `\n${ADOPTION_TRAILER}: ${desk}` : ""}`
+      const deskCommit = `${deskMessage}\n\n${deskMark}`
       if (pullRequestOnly(git, checkout.base)) {
         // The team's .desk/publication.json requires a pull request for every write to the default branch, so the desk goes through one too.
         const deskPrefix = `crew/join-desk-${alias}-`
-        const deskBody = `${deskMessage}.\n\nOpened by Crew's crew.js. It is merged at once: this team publishes through pull requests, and the desk's only writer is its owner.\n\n${IDENTITY_TRAILER}: ${identity}${adopting ? `\n${ADOPTION_TRAILER}: ${desk}` : ""}`
+        const deskBody = `${deskMessage}.\n\nOpened by Crew's crew.js. It is merged at once: this team publishes through pull requests, and the desk's only writer is its owner.\n\n${deskMark}`
         const deskReuse = adopting ? undefined : await openPullRequest(checkout.hub, status.origin, { account: result.account, base: checkout.base, branch: new RegExp(`^${escaped(deskPrefix)}[0-9a-z]+$`, "u"), identity, paths: files })
-        const landedDesk = await landByPullRequest({ git, base: checkout.base, origin: status.origin, write: writeDesk, message: deskMessage, body: deskBody, prefix: deskPrefix, stamp: now(), hub: checkout.hub, wait, result, reuse: deskReuse, created })
+        const landedDesk = await landByPullRequest({ git, base: checkout.base, origin: status.origin, write: writeDesk, message: deskMessage, body: deskBody, commitMessage: deskCommit, prefix: deskPrefix, stamp: now(), hub: checkout.hub, wait, result, reuse: deskReuse, created })
         if (landedDesk.open !== undefined) return openResult(result, landedDesk, checkout.base, `Not joined yet: ${desk}/ is not in ${checkout.base} yet, and `)
         if (landedDesk.unfetched !== undefined) return rowMissingResult(result, landedDesk, desk, `run the same command again${adopting ? " to update this copy, review a fresh adoption preview and confirm --adopt-existing again" : ""}`)
         result.deskPr = result.pr
@@ -1311,7 +1314,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
         delete result.reused
       } else {
         // The member's own desk: they are its only writer, so it goes straight to the default branch.
-        await landByPush({ git, base: checkout.base, write: writeDesk, message: `${deskMessage}\n\n${IDENTITY_TRAILER}: ${identity}${adopting ? `\n${ADOPTION_TRAILER}: ${desk}` : ""}`, created })
+        await landByPush({ git, base: checkout.base, write: writeDesk, message: deskCommit, created })
       }
       deskPushed = true
     }

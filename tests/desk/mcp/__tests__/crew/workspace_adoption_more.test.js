@@ -475,22 +475,17 @@ test("adoption into a workspace that requires pull requests adds the missing tem
   assert.deepEqual(readCrewRoster(repo.clone).map((row) => row.alias), ["test-founder", "newbie"])
 })
 
-test("an adopted desk whose pull request merged while a file kept the clone behind is finished against a fresh preview, as its message says", async () => {
+for (const method of ["squash", "merge", "rebase"]) test(`an adopted desk whose pull request merged (${method}) while a file kept the clone behind is finished against a fresh preview, as its message says`, async () => {
   const repo = await startWorkspaceFixture()
   await pushFromElsewhere(repo, { ...MINE, ".desk/publication.json": "{\"mode\":\"pull-request\"}\n" }, "someone's folder")
   git(repo.clone, ["pull", "-q", "--ff-only", repo.bare, "main"])
   writeFileSync(path.join(repo.clone, ".git", "info", "exclude"), "notes\n")
   const notes = path.join(repo.clone, "notes")
   writeFileSync(notes, "mine\n")
-  const fake = ghFor(repo)
+  const fake = ghFor(repo, { methods: { [method]: true } })
   const gh = async (args, options) => {
     const answer = await fake.gh(args, options)
-    if (args[0] === "pr" && args[1] === "merge" && answer.code === 0) {
-      // GitHub's squash carries the message it was given, which names the adoption to the rerun.
-      const squash = git(repo.bare, ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit-tree", "main^{tree}", "-p", "main^", "-m", args[args.indexOf("--subject") + 1], "-m", args[args.indexOf("--body") + 1]])
-      git(repo.bare, ["update-ref", "refs/heads/main", squash])
-      teammateSync(repo, (dir) => writeFileSync(path.join(dir, "notes"), "theirs\n"))
-    }
+    if (args[0] === "pr" && args[1] === "merge" && answer.code === 0) teammateSync(repo, (dir) => writeFileSync(path.join(dir, "notes"), "theirs\n"))
     return answer
   }
   const reviewed = (await previewOf(repo)).revision

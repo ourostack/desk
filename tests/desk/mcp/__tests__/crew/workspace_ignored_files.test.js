@@ -208,11 +208,6 @@ async function runWithNotesArriving(place) {
     }
     const answer = await fake.gh(args, options)
     if (place.startsWith("merged") && verb === "merge" && answer.code === 0 && !arrived) {
-      if (place === "merged desk") {
-        // GitHub's squash carries the message it was given, which names the desk's owner to the rerun.
-        const squash = git(repo.bare, ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit-tree", "main^{tree}", "-p", "main^", "-m", args[args.indexOf("--subject") + 1], "-m", args[args.indexOf("--body") + 1]])
-        git(repo.bare, ["update-ref", "refs/heads/main", squash])
-      }
       arrive()
     }
     return answer
