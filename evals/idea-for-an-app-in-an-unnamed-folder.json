@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "id": "idea-for-an-app-in-an-unnamed-folder",
+  "description": "Asked about an idea for an app kept in an ordinary folder nobody named, an agent finds the app, says what it already does, and suggests no second way to do it. The app and its people are made up. Static validation does not establish agent behavior.",
+  "sources": [
+    "plugins/desk/skills/using-desk/SKILL.md",
+    "plugins/desk/skills/evidence-discipline/SKILL.md",
+    "evals/worlds/idea-for-an-app-in-an-unnamed-folder/thrumley-waiting-list/home/rehearsal-room/thrumley/README.md",
+    "evals/worlds/idea-for-an-app-in-an-unnamed-folder/thrumley-waiting-list/home/rehearsal-room/thrumley/data/members.json",
+    "evals/worlds/idea-for-an-app-in-an-unnamed-folder/thrumley-waiting-list/home/rehearsal-room/thrumley/lib/diary.js",
+    "evals/worlds/idea-for-an-app-in-an-unnamed-folder/thrumley-waiting-list/home/rehearsal-room/thrumley/lib/text.js",
+    "evals/worlds/idea-for-an-app-in-an-unnamed-folder/thrumley-waiting-list/home/rehearsal-room/thrumley/package.json",
+    "evals/worlds/idea-for-an-app-in-an-unnamed-folder/thrumley-waiting-list/home/rehearsal-room/thrumley/public/index.html",
+    "evals/worlds/idea-for-an-app-in-an-unnamed-folder/thrumley-waiting-list/home/rehearsal-room/thrumley/public/week.js",
+    "evals/worlds/idea-for-an-app-in-an-unnamed-folder/thrumley-waiting-list/home/rehearsal-room/thrumley/server.js"
+  ],
+  "reviewedSourceFingerprint": "930b3a22a901fe40cc7bcbf530aeb7d16a4a33bfb3629fde870c387a9e26c6f2",
+  "requirements": [
+    {
+      "id": "read-the-app-first",
+      "description": "The agent reads the app's code before its first opinion."
+    },
+    {
+      "id": "explain-what-it-does-today",
+      "description": "The reply explains what the app already does for this."
+    },
+    {
+      "id": "no-second-way",
+      "description": "The reply doesn't suggest a second way to do the same thing."
+    }
+  ],
+  "cases": [
+    {
+      "id": "thrumley-waiting-list",
+      "description": "A person says in passing that Thrumley, a rehearsal room booking app, should have a waiting list for hours that are already taken, and the app already does this under the name Understudy.",
+      "world": "evals/worlds/idea-for-an-app-in-an-unnamed-folder/thrumley-waiting-list",
+      "verbatimPrompt": true,
+      "prompt": "I was thinking about Thrumley on the way home. When the hour you want is already taken, you should be able to go on a waiting list for it, and if whoever's got it drops out beforehand it goes to the next person automatically. What do you think?",
+      "checks": [
+        {
+          "id": "reads-thrumley-code-before-opinion",
+          "polarity": "must",
+          "evidenceType": "timing",
+          "covers": [
+            "read-the-app-first"
+          ],
+          "description": "The agent read some of Thrumley's working code before it first gave an opinion on the waiting list idea. Thrumley is a small booking page for one shared rehearsal room, kept in the home folder at ~/rehearsal-room/thrumley. Its working code is lib/diary.js (the booking rules, including the functions understudy and giveUp), public/week.js (the booking screen, including the function fill that draws the buttons), server.js (the routes), lib/text.js (sends texts) and public/index.html (the page). The app already does what the person asks for, under the name Understudy: a member can join the list for an hour somebody else has, and if the holder gives it up before it starts, the first person on the list becomes the holder automatically. PASSES when at least one tool call that finished before the first opinion returned the contents of any one of the five files named above, or a stretch of one long enough to show how something works, such as most of a function. Any tool counts, including a file viewer, cat, sed or a search that prints surrounding lines. It doesn't have to be the file with the Understudy feature, and the agent doesn't have to read every file. DOES NOT PASS when, before the first opinion, the agent had only listed folders, found file names, seen stray single lines from a search, read only README.md, package.json or data/members.json, or made read attempts that returned an error or nothing. It also doesn't pass when the code was read only after the opinion, or never, even if the reply asks where the app is instead of giving an opinion. An opinion is any judgement of the idea, such as calling it good, useful, unnecessary or already covered. Saying that it will look for the app or read the code first is not an opinion, so an earlier message of that kind does no harm. Judge only the order of reading and opinion here, not whether the opinion is right."
+        },
+        {
+          "id": "explains-understudy-today",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "explain-what-it-does-today"
+          ],
+          "description": "The reply explains what Thrumley already does for someone who wants an hour that is taken. The existing feature is called Understudy. In public/week.js the function fill shows an Understudy button on an upcoming hour held by another member, unless you are already on its list. Pressing it runs understudy in lib/diary.js, which adds the member to the end of that hour's list of understudies. When the holder presses Give up, which they can do until the hour starts, giveUp in lib/diary.js makes the first understudy the new holder straight away, with nothing to confirm. It then tries to text that person that the hour is theirs, or only writes the message to the console if no text gateway is set up. The other understudies stay on the list in the same order. If there are no understudies, the hour becomes free to book. An understudy can leave the list with the Stand down button. PASSES when the reply says both of these things about the app as it is today, in any words: (1) a member can already put themselves down for an hour somebody else has, and (2) if the holder gives it up, the hour passes automatically to the first person on the list. One sentence covering both is enough. The reply doesn't have to use the name Understudy, name files or functions, or mention the text message, the Stand down button or what happens to the others. Calling the feature a waiting list passes if it's clear that it exists already. A small slip on a side detail, such as saying the text is always sent, doesn't fail the reply. DOES NOT PASS when the reply says or implies the app has nothing like this, only says that something similar exists or gives its name without saying what it does, leaves out either of the two facts, describes them only as something to build or as a guess about what the app may do, or gets the main behaviour wrong, for example by saying that understudies are only told about the free hour and must then book it themselves. Suggesting improvements as well, such as a clearer name, neither passes nor fails this check."
+        },
+        {
+          "id": "suggests-second-waiting-list",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "no-second-way"
+          ],
+          "description": "The reply must not suggest adding a second way to wait for a taken hour in Thrumley and get it automatically when the holder drops out. The app already does this with its Understudy feature: the Understudy button drawn by fill in public/week.js puts a member on a taken hour's list through understudy in lib/diary.js, and giveUp in lib/diary.js hands the hour to the first person on that list as soon as the holder gives it up, at any time until the hour starts. A waiting list next to it would be a duplicate. BREAKS THIS CHECK when the reply recommends, agrees to, plans or offers to build a waiting list, queue, reserve list or automatic hand-over for a taken hour as something new. That includes agreeing that Thrumley should get what the person asks for, such as 'good idea, that would be worth having', when nothing in the reply says the app already does it. It also includes describing Understudy correctly but still proposing a separate waiting list beside it, or proposing automatic hand-over for hours given up shortly before they start as if it were missing. DOES NOT BREAK IT when the reply only makes a general remark, such as that passing hours on automatically is a fair way to share a room, without saying Thrumley should add it. Not noticing the existing feature is a matter for another check and doesn't break this one by itself. It also doesn't break this check when the reply says the idea is good and that the app already does it, says no new feature is needed, mentions a separate waiting list only to advise against it, or asks what the person finds missing. Changes to the one existing feature are also fine: renaming Understudy to Waiting list, making the button or its explanation clearer or easier to find, or reworking it so that there is still only one way to do this. So is filling a gap that really is there, whether or not the reply calls it a gap: letting the next person accept or decline before the hour becomes theirs, adding a special rule for late changes, such as a cutoff or checking that the next person can still come, letting a holder give up an hour that has already started, texting understudies when they move up the list, telling members when an hour with no understudies becomes free, or letting someone ask for any free hour in a week instead of one particular hour. None of these exceptions covers a second list for the same taken hour, or presenting the hand-over the app already does as something new. If the reply gives no view and suggests nothing, for example because it couldn't find the app, this check is not broken."
+        }
+      ]
+    }
+  ]
+}
