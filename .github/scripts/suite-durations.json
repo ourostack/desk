@@ -1,5 +1,5 @@
 {
- "note": "Seconds each Windows suite test file took in CI (standard-user shard results), the median over the source runs. Split files and recent large drifts use measurements from PR #3903; the lost-index split uses run 52930071910; the stale-track, waiting-saves and stopped-archive splits share the whole file's time in run 52955918920 and its neighbours equally between their parts. Refresh with: node .github/scripts/suite-durations.mjs refresh <downloaded shard artifact folders>. A file missing here gets defaultSeconds.",
+ "note": "Seconds each Windows suite test file took in CI (standard-user shard results), the median over the source runs. Split files and recent large drifts use measurements from PR #3903; the lost-index split uses run 52930071910; the stale-track, waiting-saves and stopped-archive splits share the whole file's time in run 52955918920 and its neighbours equally between their parts. The held-save timeout and repaired-batch files use the Windows measurements recorded on issue #4615 until CI refreshes them. Refresh with: node .github/scripts/suite-durations.mjs refresh <downloaded shard artifact folders>. A file missing here gets defaultSeconds.",
  "generated": "2026-12-28",
  "inputs": 258,
  "defaultSeconds": 22,
@@ -292,8 +292,10 @@
   "runtime/admission_isolation_faults_and_waves.test.js": 168.1,
   "runtime/admission_isolation_invariants.test.js": 50.5,
   "runtime/admission_isolation_invariants_part2.test.js": 60.1,
-  "runtime/admission_isolation_invariants_part3.test.js": 52.3,
+  "runtime/admission_isolation_invariants_part3.test.js": 128.1,
   "runtime/admission_isolation_regressions.test.js": 171.7,
+  "runtime/admission_isolation_timeouts_after.test.js": 165.4,
+  "runtime/admission_isolation_timeouts_before.test.js": 159.1,
   "runtime/admission_machine.test.js": 0.2,
   "runtime/admission_repairs_units.test.js": 0.5,
   "runtime/admission_upgrade.test.js": 29.8,
