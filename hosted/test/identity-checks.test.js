@@ -650,6 +650,18 @@ test("Apple renewal reports local authentication and DNS failures as unsent", as
   }
 });
 
+test("Apple renewal does not mistake Graph's answers for local authentication failures", async (t) => {
+  for (const [failure, expected] of [
+    ['ERROR: Bad Request({"message":"AADSTS700024"})', "refused"],
+    ['ERROR: Service Unavailable({"message":"AADSTS700024"}) HTTP 503', "unclear"],
+  ]) {
+    const { go, cloud } = setup(t);
+    cloud.patchFailure = failure;
+    const run = await go({ renewApple: true });
+    assert.equal(run.results.find(({ check }) => check === "apple-renewal").code, expected);
+  }
+});
+
 test("I4: when the provider's Key ID matches neither recorded key, or Graph shows none, nothing is sent (live-unknown)", async (t) => {
   for (const keyId of ["KEYIDZZZZZ", undefined]) {
     const { go, cloud } = setup(t);

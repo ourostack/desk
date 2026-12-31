@@ -368,7 +368,7 @@ async function renewApple(ctx) {
       await graphPatch(ctx, `identity/identityProviders/${providerId}`, JSON.stringify(body));
     } catch (error) {
       const stderr = String(error?.stderr ?? "");
-      if (error?.unsent || error?.code === "no-connection" || (!error?.status && !/\b(?:HTTP\s*)?5\d\d\b/i.test(stderr) && /(?:AADSTS\d+|does not exist in MSAL token cache|(?:failed to resolve|name resolution|nodename nor servname provided)[^\n]*graph\.microsoft\.com)/i.test(stderr))) {
+      if (error?.unsent || error?.code === "no-connection" || (!error?.status && !/\b(?:HTTP\s*)?[45]\d\d\b/i.test(stderr) && /^ERROR: (?:AADSTS\d+|User '[^'\n]*' does not exist in MSAL token cache|.*(?:failed to resolve|name resolution|nodename nor servname provided)[^\n]*graph\.microsoft\.com)/im.test(stderr))) {
         ctx.log(`apple-renewal: the update to slot ${send} wasn't made. ${error.message}`);
         return result("apple-renewal", "unreached");
       }
