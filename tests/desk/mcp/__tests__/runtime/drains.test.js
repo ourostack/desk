@@ -5516,6 +5516,31 @@ test("a counted comment without readable claim evidence cannot release a pending
   assert.deepEqual(w.state().pending, [])
 })
 
+test("a claim edited a second after its issue's update is read, and one edited a minute later waits", async () => {
+  // On 2026-12-31 a live drain held seven issues for hours: GitHub stamped each claim edit a second after its issue.
+  const w = await causeWorld([], owner)
+  await w.run("poll", 0)
+  w.issues.push({ ...issue(7, T(0)), comments: 0 })
+  await w.run("poll", 1)
+  const peer = claim(71, "Working.", T(1), "peer")
+  Object.assign(w.issues[0], { comments: 1, updated_at: T(1) })
+  w.comments = async () => [{ ...peer, updated_at: T(2) }]
+  const later = await w.run("poll", 2)
+  assert.equal(later.errors[0]?.code, "drains_comments_incomplete")
+  assert.equal(w.state().seen[7].updatedAt, T(0))
+  w.comments = async () => [{ ...peer, updated_at: T(1).replace(":00Z", ":01Z") }]
+  const read = await w.run("poll", 3)
+  assert.deepEqual(read.errors, [])
+  assert.deepEqual(read.wakes[0].events.map(event => event.why), ["comment 71 by maintainer"])
+  ackWake({ paths: w.paths, repo: owner.repo, wake: read.wakes[0].id, now: NOW })
+  // The drain's own status comment later moves the issue; the claim it already read is not news again.
+  Object.assign(w.issues[0], { comments: 2, updated_at: T(5) })
+  w.comments = async () => [{ ...peer, updated_at: T(1).replace(":00Z", ":01Z") }, { ...statusComment(72, T(5), "maintainer"), body: "Triaged.\n<!-- ouro-drain-status: widget-drain -->" }]
+  const quiet = await w.run("poll", 4)
+  assert.deepEqual(quiet.errors, [])
+  assert.deepEqual(quiet.wakes.map(wake => wake.events.map(event => event.why)), [])
+})
+
 test("a reader reply survives a closing PR and still brings the other quiet claim first", async () => {
   const w = await world([7, 8].map(number => ({ ...issue(number, T(0)), comments: 1 })), { drain: owner })
   const notes = { 7: [claim(71, "Working.")], 8: [claim(81, `Tested on ${work}.`)] }
