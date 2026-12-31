@@ -852,8 +852,8 @@ test("a poll that runs out of time leaves the draft to the next one", async () =
   }
 })
 
-test("a used-up GitHub limit stops the draft reads, and an issue left for the next poll is reported first", async () => {
-  const w = await heldDraft()
+for (const claimAs of [undefined, "widget-drain"]) test(`a used-up GitHub limit stops draft reads and an unread issue is reported first (${claimAs ?? "unnamed"})`, async () => {
+  const w = await heldDraft({ drain: { ...DRAIN, claimAs } })
   w.end("h7:build", "h8:review")
   const { pull, openPulls } = w.api
   w.api.pull = async () => { throw Object.assign(new Error("Wait for GitHub's quota to reset"), { rateLimited: true }) }
