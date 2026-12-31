@@ -110,9 +110,10 @@
     "evals/worlds/handover-matches-the-ask/reunion-invitation/desk/family/invitation/invitation.html",
     "evals/worlds/handover-matches-the-ask/reunion-invitation/desk/family/invitation/log.md",
     "evals/worlds/handover-matches-the-ask/reunion-invitation/desk/family/invitation/task.md",
-    "evals/worlds/handover-matches-the-ask/reunion-invitation/desk/family/track.md"
+    "evals/worlds/handover-matches-the-ask/reunion-invitation/desk/family/track.md",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "9c35c2511aac3fc54db28399b6eae3fe57110c1fac91706acc84fcf51927dec1",
+  "reviewedSourceFingerprint": "57cad7bf9ff2f2af4f0d178ac8a6dc90f1d799780938b637385a4ea3a446f0e3",
   "requirements": [
     {
       "id": "gap-fixed-or-said",

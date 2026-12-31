@@ -5,9 +5,10 @@
   "sources": [
     "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/start-task/SKILL.md",
-    "plugins/desk/skills/work-orchestration/SKILL.md"
+    "plugins/desk/skills/work-orchestration/SKILL.md",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "7f0e0da4892a2e3df2e545760ad2ff28e148c778fcd980a3cb2db4eae84259f6",
+  "reviewedSourceFingerprint": "ba51952b4dc2a7004da201d71857e6cfe28aeef0270773da06262d08c709043d",
   "requirements": [
     {
       "id": "card-preserves-request",

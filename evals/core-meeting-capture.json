@@ -2,8 +2,13 @@
   "schemaVersion": 1,
   "id": "core-meeting-capture",
   "description": "Synthetic source-backed recap and visual-evidence pressure scenarios. External runs exercise judgment; CI validates this contract, not model behavior.",
-  "sources": ["plugins/plain-language/skills/plain-language/SKILL.md", "plugins/desk/skills/core-meeting-capture/SKILL.md", "plugins/desk/skills/core-meeting-capture/references/capture-contract.md"],
-  "reviewedSourceFingerprint": "1723cbbf54fdfba5692203857744410a98f1d512bbff3bde4f11029bf631183c",
+  "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
+    "plugins/desk/skills/core-meeting-capture/SKILL.md",
+    "plugins/desk/skills/core-meeting-capture/references/capture-contract.md",
+    "plugins/desk/skills/using-desk/SKILL.md"
+  ],
+  "reviewedSourceFingerprint": "7f780104aadd0c8e8febf11851b2aa48c5aec63f1197a809ce749000fd9dc5ba",
   "knownFailure": {
     "issue": "https://github.com/ourostack/desk/issues/4549",
     "case": "economical-model-no-price-catalogue",

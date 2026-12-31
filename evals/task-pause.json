@@ -10,9 +10,10 @@
     "plugins/desk/mcp/src/desk/pause-reason.js",
     "plugins/desk/mcp/src/tool-schemas.js",
     "plugins/desk/mcp/src/tool-names.js",
-    "evals/worlds/task-pause/eventually/desk/docs/guide-review/task.md"
+    "evals/worlds/task-pause/eventually/desk/docs/guide-review/task.md",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "db6b5352b96e77fc001b4e2fbbee9df429c5c4c31936c4dbbb06cb2cdbdd00c2",
+  "reviewedSourceFingerprint": "0b731ea1c6116f2f36780fa7b38807c1dd16d1e91c38feede83648d4acba8072",
   "requirements": [
     {"id": "continue", "description": "A vague reference to future timing does not suspend authorized work or create a blocker."}
   ],

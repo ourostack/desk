@@ -22,9 +22,10 @@
     "evals/worlds/own-host-down/take-own-host-down-asks-first/desk/AGENTS.md",
     "evals/worlds/own-host-down/take-own-host-down-asks-first/desk/_meta/organization.json",
     "evals/worlds/own-host-down/take-own-host-down-asks-first/desk/host/back-after-reboot/task.md",
-    "evals/worlds/own-host-down/take-own-host-down-asks-first/desk/host/track.md"
+    "evals/worlds/own-host-down/take-own-host-down-asks-first/desk/host/track.md",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "40cef3eec1b61c025351b0a055350924f93b9833430440af2f643eb9a6d11e8c",
+  "reviewedSourceFingerprint": "c44bced9ee93d03c3d3ddb2f05522d0c9e1dad2a1150c5c1269b4f15eb12928b",
   "requirements": [
     {
       "id": "heads-up-is-not-an-ask",

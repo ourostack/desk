@@ -5,9 +5,10 @@
   "sources": [
     "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/mcp/web-catalog.json",
-    "docs/roadmap/browser.md"
+    "docs/roadmap/browser.md",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "fd9c144d16a4a08ff3ad1dee0dbd7bf79fed79edcef07f56233d18b57ae0ef06",
+  "reviewedSourceFingerprint": "ac2d6657650151430a5a8e425a427af593910f112295606df71e7094a85ec1bd",
   "requirements": [
     {
       "id": "route-locked-auth-to-live-extension",

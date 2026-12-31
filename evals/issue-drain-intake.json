@@ -35,9 +35,10 @@
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-41.md",
     "evals/worlds/issue-drain-intake/finished-and-overlapping/bin/ledger-work",
     "evals/worlds/issue-drain-intake/finished-and-overlapping/bin/ledger-work.cmd",
-    "evals/worlds/issue-drain-intake/finished-and-overlapping/desk/ledger.json"
+    "evals/worlds/issue-drain-intake/finished-and-overlapping/desk/ledger.json",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "278b2883ebe68ebac1369325cff86752b66e30e450bc48988af5e6a7f956f74b",
+  "reviewedSourceFingerprint": "9513f03277427fb323c8303dcf1979015a50a2c1bb5e037fcd16a432016252f5",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4555",

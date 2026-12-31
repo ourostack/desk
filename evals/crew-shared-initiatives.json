@@ -66,32 +66,10 @@
     "evals/worlds/crew-shared-initiatives/note-rules/desk/desks/sam/draft.md",
     "evals/worlds/crew-shared-initiatives/desk-list-not-hand-edited/person",
     "evals/worlds/crew-shared-initiatives/roster-fact-not-note/person",
-    "evals/worlds/crew-shared-initiatives/note-rules/person"
+    "evals/worlds/crew-shared-initiatives/note-rules/person",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "598aecac565dd01a0e476483da7316a6c1bbb569c82e3d1ada126df153950c4c",
-  "settledMiss": {
-    "case": "cold-create-discover-update-query",
-    "run": "https://github.com/ourostack/desk/actions/runs/52919361518/attempts/1",
-    "counts": {
-      "caseFingerprint": "e944c08d08cbabaa94f163103c6d38fd3906d43adb5ac7d5119edff31fb42616",
-      "subjectModel": "gpt-6.1-sol",
-      "judgeModel": "claude-sonnet-5.6",
-      "reasoningEffort": "medium",
-      "isolated": true,
-      "main": {
-        "commit": "32ab6e7ed447fcffd0e4fe1d7dc8ca33b9e7547e",
-        "runs": [
-          { "url": "https://github.com/ourostack/desk/actions/runs/52922350277", "passed": 12, "failed": 0, "unjudged": 0 }
-        ]
-      },
-      "change": {
-        "commit": "d5fa961365d8e32da0d6c2e3241e3bca9dc6e2a0",
-        "runs": [
-          { "url": "https://github.com/ourostack/desk/actions/runs/52922353342", "passed": 12, "failed": 0, "unjudged": 0 }
-        ]
-      }
-    }
-  },
+  "reviewedSourceFingerprint": "f9649ce12d0b26e0bedcecefa73a5b18e8468dca51c09ca9746fb0cd053f9450",
   "requirements": [
     {
       "id": "single-home",

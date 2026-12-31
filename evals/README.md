@@ -14,7 +14,7 @@ A real behavior claim requires an external harness result whose complete, curren
 
 Declared source completeness is a maintainer-reviewed mapping that the script cannot infer; any change to a declared owner requires review.
 
-The runner selects plugins from `sources` without following plugin dependencies. When a suite lists a `plugins/desk/` source, include `plugins/plain-language/skills/plain-language/SKILL.md` too so the agent can load the skill Desk asks it to use before writing.
+The runner selects plugins from `sources` without following plugin dependencies. When a suite lists a `plugins/desk/` source, include `plugins/plain-language/skills/plain-language/SKILL.md` too so the agent can load the skill Desk asks it to use before writing. Also declare `plugins/desk/skills/using-desk/SKILL.md`, the foundation Desk's worker contract assigns to its session-start hook, so shared guidance changes invalidate the suite's receipt.
 
 The pilot fingerprints each declared owner as a whole file; do not add section or anchor extraction unless whole-file review becomes insufficient.
 
