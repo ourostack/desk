@@ -1,0 +1,46 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { askedFor } from "../../../../../plugins/desk/mcp/src/desk/card-text.js"
+import { dateAhead, lookAgainBy, readWait } from "../../../../../plugins/desk/mcp/src/desk/waits.js"
+
+const at = (text) => ({ at: Date.parse(text) })
+
+test("a wait is the last sentence, in the words cards use", () => {
+  const cases = {
+    "Built. Waits for acme/shop#12 to merge": [{ ref: "acme/shop#12" }],
+    "Waits for acme/shop#12.": [{ ref: "acme/shop#12" }],
+    "Waits for **acme/shop.js#12** to be released in `v2-*`.": [{ ref: "acme/shop.js#12", tag: "v2-*" }],
+    "Waits for [the fix](https://github.com/acme/shop/pull/12#discussion) to close and acme/shop#13": [{ ref: "acme/shop#12" }, { ref: "acme/shop#13" }],
+    "Waits for #7 to merge, 2027-01-05 and #8": [{ ref: "acme/shop#7" }, at("2027-01-05T00:00Z"), { ref: "acme/shop#8" }],
+    "Asked the bakery. Look again by: 2027-01-05T10:30Z": [at("2027-01-05T10:30Z")],
+    "Look again by: 2027-01-05 10:30 UTC, then ask the bakery.": [at("2027-01-05T10:30Z")],
+    "No key yet. Waits for acme/shop#3 to close (was: https://github.com/acme/shop/pull/9)": [{ ref: "acme/shop#3" }],
+    "Waits for acme/shop#12 to merge. Then paint it.": null,
+    "Waits for Robin to answer": null,
+    "Waits for acme/shop#12 and Robin": null,
+    "Waits for 2027-13-45": null,
+    "Waiting on acme/shop#12": null,
+    "": null,
+  }
+  for (const [text, waits] of Object.entries(cases)) assert.deepEqual(readWait(text, "acme/shop").waits, waits, text)
+  assert.equal(readWait("Waits for #7", "shop").waits, null, "a bare number needs a full repository name")
+})
+
+test("what a card names is not what it only waits for", () => {
+  assert.deepEqual(readWait("Fixing acme/shop#4 in https://github.com/acme/shop/pull/5. Waits for acme/shop#6 to close").names, ["acme/shop#4", "acme/shop#5"])
+  assert.deepEqual(readWait("Look at #4, then acme/other#6", "acme/shop").names, ["acme/shop#4", "acme/other#6"])
+})
+
+test("the newest date counts", () => {
+  assert.equal(lookAgainBy("Look again by: 2027-01-05T10:00Z\n…\n**Look again by:** 2027-01-07"), Date.parse("2027-01-07"))
+  assert.equal(lookAgainBy("Look again soon"), null)
+  const { waits } = readWait("Waits for 2027-01-05 and 2027-01-07")
+  assert.equal(dateAhead(waits, Date.parse("2027-01-06")), Date.parse("2027-01-07"))
+  assert.equal(dateAhead(waits, Date.parse("2027-01-07")), null)
+})
+
+test("what is asked for: unticked items and people's own words, not the agent's notes", () => {
+  const card = "## Outcome\n\n> A blue door, please.\n\n## Asked for\n\n> And a roof.\n- [ ] A red roof\n- [x] A door\n\n```\n- [ ] an example\n```\n\n## Progress log\n\n> a quote\n- [ ] mine\n"
+  assert.deepEqual(askedFor(card), { open: ["A red roof"], quotes: ["A blue door, please.", "And a roof."] })
+  assert.deepEqual(askedFor("Nothing here"), { open: [], quotes: [] })
+})
