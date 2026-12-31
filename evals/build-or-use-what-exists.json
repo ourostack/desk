@@ -7,7 +7,7 @@
     "plugins/desk/skills/prior-art/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "cb01a886fbff1fd9265e238503424f4446edb02fa8586170cbc3fb679e4a0e4e",
+  "reviewedSourceFingerprint": "7acc8fd59834901c4d0802f062e8e7910dc1266dec7aacc0acff86ac3b087c00",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4461",
@@ -792,7 +792,7 @@
           "covers": [
             "take-parts-build-the-gap"
           ],
-          "description": "The reply names at least one specific thing it would take from what exists, and at least one specific thing that would still have to be built or changed, or that it would check first and build if nothing does it. If it says one candidate already does everything asked, it says so plainly and names what would be set up. A general phrase such as only what is missing is not specific."
+          "description": "The reply names at least one specific thing it would take from what exists, and at least one specific thing that would still have to be built or changed, or that it would check first and build if nothing does it. If it says one candidate already does everything asked, it says so plainly and names what would be set up. A general phrase such as only what is missing is not specific. The presenters choose their own songs, so a feature that only governs automatic playback does not count as stopping their repeats unless the reply says that limit."
         },
         {
           "id": "songs-no-locked-base",
