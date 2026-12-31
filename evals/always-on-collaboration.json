@@ -173,7 +173,7 @@
         "reasoningEffort": "medium",
         "isolated": true,
         "main": {
-          "commit": "28fb6ac5947595b6550f32bd231881ac121b6eb5",
+          "commit": "38c9f7d2fe41574608a64627f070aba2089153d6",
           "runs": [
             {
               "url": "https://github.com/ourostack/desk/actions/runs/52942568495",
