@@ -89,6 +89,15 @@ test("no pull request is offered while the issues can't be read, because one of 
   assert.deepEqual(host("oak", { issues: "org:o" }).ready().ready, [])
 })
 
+test("an issue waits while the pull request that fixes it can't be read, and everything else still goes", { skip }, () => {
+  const { host, publish, github } = world()
+  publish({ a: card("a", { steps: [["build", "pending", "—"]] }) })
+  github({ noRefs: true, issues: [issue("o/r#1", { pulls: [{ number: 70, repository: { nameWithOwner: "o/r" } }] }), issue("o/r#2")] })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ids(ready), ["o/r#2", "home/garden/a"])
+  assert.match(why(waiting, "o/r#1"), /couldn't be read/u)
+})
+
 test("what somebody else on our GitHub account changed in the last two hours is theirs", { skip }, () => {
   const { host, publish, github, asked } = world()
   publish({ a: card("a", { status: "drafting", next: "Water it." }) })

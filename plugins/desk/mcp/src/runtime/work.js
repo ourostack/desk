@@ -253,13 +253,14 @@ export async function serveWork({ config, file, script, env = process.env, log, 
   }
 
   const look = async (read) => {
+    const begun = Date.now()
     // Something may have happened on GitHub since it was read, but it's too early to ask again.
     nextLook = read || old() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
     // Whether a worker that ended got anywhere shows once its card has been read again.
     const judge = (now, sure) => {
       for (const [id, { look, print, ended, fails = 0 }] of Object.entries(memory)) {
-        // Whether an issue changed can't be told from what GitHub said before its worker ended.
-        if (look === "compare" && ISSUE.test(id) && (github.at < ended || (!sure && !now.has(id)))) continue
+        // Whether a worker changed anything can't be told from what was read before it ended.
+        if (look === "compare" && (ended > begun || (ISSUE.test(id) && (github.at < ended || (!sure && !now.has(id)))))) continue
         const more = look === "failed" || print === now.get(id) ? fails + 1 : 0
         if (look) memory[id] = { ended, ...(more > 0 && { fails: more, until: ended + wait(more) }) }
         if (sure && !now.has(id)) delete memory[id]

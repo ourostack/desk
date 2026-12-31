@@ -1,9 +1,10 @@
 // What a fresh agent could start on now, in order, and what everything else waits for: the cards of the desks in a `work` config, open issues
 // no unfinished card has, and our own open pull requests that stopped moving. Reads the published desks and GitHub, and changes neither.
-import { spawnSync } from "node:child_process"
+import { execFile, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { promisify } from "node:util"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { dateAhead, lookAgainBy, readWait } from "../desk/waits.js"
 import { SETTLED } from "../desk/steps.js"
@@ -87,21 +88,24 @@ const ISSUES = search(100, "... on Issue{number title state url createdAt update
 const PULLS = `${search(50, "...pull")} ${PULL}`
 const refOf = (node) => `${node.repository.nameWithOwner}#${node.number}`
 
-function gh(args, env, { partial = false } = {}) {
-  const done = spawnSync("gh", ["api", ...args], { encoding: "utf8", env: ghLoopEnv(env, "work"), timeout: 120_000, maxBuffer: 1 << 28, windowsHide: true })
-  if (done.status !== 0 && !(partial && done.stdout.startsWith("{"))) throw new AxError({ code: "work-github-unreadable", exit: 2, thing: "work", problem: `GitHub couldn't be read: ${(done.stderr || done.error?.message || "no answer").trim()}`, fix: "see that gh auth status is fine on this machine" })
+// Not spawnSync: a big search takes a minute, and `work serve` has to hear its workers meanwhile.
+async function gh(args, env, { partial = false } = {}) {
+  const asked = promisify(execFile)("gh", ["api", ...args], { encoding: "utf8", env: ghLoopEnv(env, "work"), timeout: 120_000, maxBuffer: 1 << 28, windowsHide: true })
+  asked.child.stdin?.end()
+  const done = await asked.catch((error) => error)
+  if (done instanceof Error && !(partial && done.stdout?.startsWith("{"))) throw new AxError({ code: "work-github-unreadable", exit: 2, thing: "work", problem: `GitHub couldn't be read: ${(done.stderr || done.message).trim()}`, fix: "see that gh auth status is fine on this machine" })
   return JSON.parse(done.stdout)
 }
-const searched = (query, q, env) => gh(["graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `q=${q} sort:created-desc`], env).flatMap((page) => page.data.search.nodes)
+const searched = async (query, q, env) => (await gh(["graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `q=${q} sort:created-desc`], env)).flatMap((page) => page.data.search.nodes)
 
 /** What GitHub says of each `owner/repo#number`: an issue or pull request, or null when there is none. One it couldn't tell is left out. */
-export function readRefs(refs, env) {
+async function readRefs(refs, env) {
   const known = new Map()
   for (let at = 0; at < refs.length; at += 40) {
     const some = refs.slice(at, at + 40).map((ref) => ({ ref, parts: /^(.+)\/(.+)#(\d+)$/u.exec(ref) }))
     const fields = "issueOrPullRequest(number:$){__typename ... on Issue{number title state url} ...pull} releases(first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isDraft}}"
     const asked = some.map(({ parts: [, owner, name, number] }, index) => `a${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${fields.replace("$", number)}}`)
-    const { data, errors = [] } = gh(["graphql", "-f", `query=query{${asked.join(" ")}} ${PULL}`], env, { partial: true })
+    const { data, errors = [] } = await gh(["graphql", "-f", `query=query{${asked.join(" ")}} ${PULL}`], env, { partial: true })
     const unsure = new Set(errors.filter(({ type }) => type !== "NOT_FOUND").map(({ path: where }) => where?.[0]))
     some.forEach(({ ref }, index) => {
       const found = data?.[`a${index}`]
@@ -124,7 +128,7 @@ export function stoppedBy(pull) {
 
 const UNREAD = "GitHub couldn't be read"
 /** What is still ahead of `wait`, or null when it's over. Closed without merging is over too: nothing more would come. */
-function ahead(wait, { refs, now, env, branch }) {
+async function ahead(wait, { refs, now, env, branch }) {
   if (wait.at !== undefined) return wait.at > now ? iso(wait.at) : null
   const { ref, tag } = wait
   const found = refs.get(ref)
@@ -136,7 +140,7 @@ function ahead(wait, { refs, now, env, branch }) {
   const glob = new RegExp(`^${tag.split("*").map((part) => part.replace(/[\\^$.|?+()[\]{}]/gu, "\\$&")).join(".*")}$`, "u")
   const release = found.releases.find(({ tagName, isDraft }) => !isDraft && glob.test(tagName))
   try {
-    const { status } = release ? gh([`repos/${ref.split("#")[0]}/compare/${found.mergeCommit.oid}...${encodeURIComponent(release.tagName)}?per_page=1`], env) : {}
+    const { status } = release ? await gh([`repos/${ref.split("#")[0]}/compare/${found.mergeCommit.oid}...${encodeURIComponent(release.tagName)}?per_page=1`], env) : {}
     return ["ahead", "identical"].includes(status) ? null : `the release of ${ref} in ${tag}`
   } catch {
     return `the release of ${ref} (${UNREAD})`
@@ -149,7 +153,7 @@ const cardRefs = (card) => rowsOf(card).flatMap(({ state, waits, names }) => [..
 const held = ({ rows, next, repos }) => (rows?.length > 0 ? rows.filter((row) => !SETTLED.includes(row.state)) : [{ evidence: next, repo: null }]).flatMap((row) => readWait(row.evidence, row.repo ?? repos[0]?.name).names)
 
 /** `{ reason }` for a card to start on now, else `{ waits, at }`: what for, and the first date that could change it. */
-function judgeCard(card, known) {
+async function judgeCard(card, known) {
   if (!WORKED.includes(card.status)) return { waits: `it is ${card.status}` }
   if (card.waits_on.length > 0) return { waits: `it waits for ${card.waits_on.join(", ")}` }
   const rows = rowsOf(card)
@@ -161,7 +165,7 @@ function judgeCard(card, known) {
       waits.push(`${what} is blocked: ${evidence}`)
       continue
     }
-    const left = (named ?? []).map((wait) => ahead(wait, known)).filter(Boolean)
+    const left = (await Promise.all((named ?? []).map((wait) => ahead(wait, known)))).filter(Boolean)
     const pulls = state === "in review" ? names.map((ref) => ({ ref, pull: known.refs.get(ref) })) : []
     for (const { ref, pull } of pulls) {
       if (pull === undefined) left.push(`${ref} (${UNREAD})`)
@@ -211,20 +215,18 @@ export async function lookAt({ config, env, memory = {}, judge = () => {}, githu
     for (const [ref, seat] of readSeats({ git, host: config.host, env, staleMs: config.staleSeconds * 1000 })) if (seat.live) seats.set(ref, seat)
   }
   if (read) Object.assign(github, { ...notRead(), at: now })
-  const attempt = (ask) => { try { return ask() } catch (error) { if (!github.problems.includes(error.message)) github.problems.push(error.message); return [] } }
+  const attempt = async (ask) => { try { return await ask() } catch (error) { if (!github.problems.includes(error.message)) github.problems.push(error.message); return [] } }
   if (read && config.issues) {
     // Both or neither: with one of them missing, an issue and its pull request could each get an agent.
-    attempt(() => {
-      const found = searched(ISSUES, `${config.issues} is:issue is:open`, env)
-      if (config.desks.length > 0) github.pulls = searched(PULLS, `${config.issues} is:pr is:open author:@me`, env)
-      github.issues = found
+    await attempt(async () => {
+      [github.issues, github.pulls] = await Promise.all([searched(ISSUES, `${config.issues} is:issue is:open`, env), config.desks.length > 0 ? searched(PULLS, `${config.issues} is:pr is:open author:@me`, env) : []])
     })
     for (const pull of github.pulls) github.refs.set(refOf(pull), { __typename: "PullRequest", ...pull })
   }
   const { issues, pulls, refs, problems } = github
   // What cards name is read as soon as a card names it, and again with the rest.
   const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap(fixes)])].filter((ref) => !refs.has(ref))
-  for (const [ref, found] of attempt(() => readRefs(unread, env))) refs.set(ref, found)
+  for (const [ref, found] of await attempt(() => readRefs(unread, env))) refs.set(ref, found)
 
   const onCards = new Map(cards.flatMap((card) => held(card).map((ref) => [ref.toLowerCase(), card.id])))
   const branches = new Set([...cards.map(({ id }) => id), ...issues.map(refOf)].map(cardName))
@@ -236,13 +238,13 @@ export async function lookAt({ config, env, memory = {}, judge = () => {}, githu
     return at > now && !claim?.body.includes(cardName(refOf(node))) && { waits: `somebody changed it less than two hours ago, so it's looked at again at ${iso(at)}`, at }
   }
   const items = [
-    ...cards.map((card) => ({ id: card.id, title: card.title ?? card.slug, group: card.asked.open.length > 0 ? 0 : 3, print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...(card.text === null ? { waits: "its task.md can't be read" } : judgeCard(card, { refs, now, env, branch: cardName(card.id) })) })),
+    ...await Promise.all(cards.map(async (card) => ({ id: card.id, title: card.title ?? card.slug, group: card.asked.open.length > 0 ? 0 : 3, print: JSON.stringify([card.status, card.rows, card.next, card.asked]), ...(card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, now, env, branch: cardName(card.id) })) }))),
     ...issues.map((issue) => {
       const id = refOf(issue)
       const own = [...fixes(issue).map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN"), ...pulls.filter((pull) => pull.headRefName === cardName(id))]
       const labels = issue.labels.nodes.map(({ name }) => name)
       const said = issue.comments.nodes.map(({ body }) => body).filter((body) => !body.includes("ouro-claim"))
-      return { id, title: issue.title, group: FIRST.some((label) => labels.includes(label)) ? 1 : 2, created: issue.createdAt, print: JSON.stringify([labels, said, own.map((pull) => [refOf(pull), pull.headRefOid])]), ...((!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || (issue.assignees.totalCount > 0 && busy(issue)) || judgeIssue(issue, own, now)) }
+      return { id, title: issue.title, group: FIRST.some((label) => labels.includes(label)) ? 1 : 2, created: issue.createdAt, print: JSON.stringify([labels, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), ...((!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || (issue.assignees.totalCount > 0 && busy(issue)) || judgeIssue(issue, own, now)) }
     }),
     ...pulls.filter((pull) => free(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (!free(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
       const stopped = stoppedBy(pull)

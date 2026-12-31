@@ -120,3 +120,13 @@ test("a worker that dies before it says anything is noticed at once and tried ag
   await until(() => pids(dir).length === 1, { say: () => serve.text })
   assert.match(serve.text, /ended before it started/u)
 })
+
+test("serve hears its workers while a slow GitHub is being read", { skip }, async (t) => {
+  const { host, publish, github } = world()
+  publish({ a: open("a"), b: open("b") })
+  github({ slow: 3000 })
+  const serve = host("oak", { issues: "org:o", agent: ["node", "-e", "setTimeout(() => {}, 1000)"] }).start("serve")
+  t.after(() => serve.child.kill("SIGKILL"))
+  await until(() => /opened[^]*opened/u.test(serve.text), { say: () => serve.text })
+  assert.match(serve.text, /opened[^]*ended[^]*opened/u)
+})

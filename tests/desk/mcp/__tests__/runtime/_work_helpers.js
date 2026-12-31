@@ -28,6 +28,7 @@ const { appendFileSync, readFileSync } = require("node:fs")
 const world = JSON.parse(readFileSync(${JSON.stringify("@WORLD@")}, "utf8"))
 const args = process.argv.slice(2)
 appendFileSync(${JSON.stringify("@WORLD@.log")}, args.join(" ").slice(0, 60).replaceAll("\\n", " ") + (args.at(-1).startsWith("q=") ? args.at(-1) : "") + "\\n")
+if (world.slow) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, world.slow)
 const query = args.find((arg) => arg.startsWith("query=")) ?? ""
 if (world.down) { console.error("no network"); process.exit(1) }
 if (query.includes("search(")) {
@@ -35,6 +36,7 @@ if (query.includes("search(")) {
   const nodes = args.some((arg) => arg.startsWith("q=") && arg.includes("is:pr")) ? world.pulls : world.issues
   console.log(JSON.stringify([{ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } }]))
 } else if (query) {
+  if (world.noRefs) { console.error("502"); process.exit(1) }
   const data = {}
   for (const [, alias, owner, name, number] of query.matchAll(/(a\\d+):repository\\(owner:"([^"]+)",name:"([^"]+)"\\)\\{issueOrPullRequest\\(number:(\\d+)\\)/g)) {
     data[alias] = { issueOrPullRequest: world.refs[owner + "/" + name + "#" + number] ?? null, releases: { nodes: world.releases ?? [] } }
