@@ -18,9 +18,10 @@ const workflow = (name) => load(readFileSync(path.join(repo, ".github/workflows"
 const ruleset = JSON.parse(readFileSync(path.join(repo, ".github/rulesets/main-requires-ci.json"), "utf8"))
 const required = ruleset.rules.find((rule) => rule.type === "required_status_checks").parameters.required_status_checks
 
-// The one required check whose name is an expression: it reports as "Windows suite" only for a pull request that is not a draft.
 // Skips only a pull request run that was cancelled, so a replaced run takes no runner for its gating jobs (#4585).
 const UNLESS_CANCELLED = "${{ !cancelled() || github.event_name != 'pull_request' }}"
+
+// The one required check whose name is an expression: it reports as "Windows suite" only for a pull request that is not a draft.
 const WINDOWS_NAME = "${{ github.event_name != 'pull_request' && 'Windows suite runs separately' || github.event.pull_request.draft && 'Windows suite starts when this is ready' || 'Windows suite' }}"
 
 test("every required check is a job in a workflow that runs on every pull request, and never skips", () => {
