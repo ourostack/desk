@@ -544,28 +544,28 @@
       "errors": [
         {
           "code": "no-settings",
-          "means": "The check's settings file is missing or lacks a value it needs, so nothing was tried; exit 78.",
+          "means": "The check's settings file is missing, or has no address or no letters command, so nothing was tried; exit 78.",
           "fix": "Fill in ~/.ouro/sign-up-check/settings.json as hosted/open/README.md describes, then run it again."
         },
         {
           "code": "settings-not-read",
           "means": "Microsoft's sign-in settings could not be read through az, so no code was entered; exit 78.",
-          "fix": "Sign az in as an admin of the tenant, or correct the az command in the settings, then run it again."
+          "fix": "Read the line: if az gave no access, sign it in or correct the az command in the settings; if Microsoft didn't answer, leave az alone and look again later."
         },
         {
           "code": "microsoft-error",
           "means": "Newcomers get an error on Microsoft's page; exit 1.",
-          "fix": "If a second look says so too and it comes after the code, ask the owner whether to run node newcomers.mjs off, which lets people in without the daily limit."
+          "fix": "Look again until it comes on a line without 'seen at', which means a new try, then tell the owner. Only they decide on node hosted/open/newcomers.mjs off, which lets people in without the daily limit."
         },
         {
           "code": "no-code",
           "means": "Microsoft's emailed code did not arrive in time, though the mailbox could be read; exit 1.",
-          "fix": "Run it once more, and if it says so again tell the owner that newcomers get no code."
+          "fix": "Look again until it comes on a line without 'seen at', which means a new try, then tell the owner that newcomers get no code."
         },
         {
           "code": "question-half-set-up",
           "means": "Microsoft has only part of what makes it ask Desk about newcomers; exit 1.",
-          "fix": "Ask the owner, then run node newcomers.mjs off and after it node newcomers.mjs on."
+          "fix": "Ask the owner, then run node hosted/open/newcomers.mjs off and after it node hosted/open/newcomers.mjs on."
         },
         {
           "code": "desk-refuses-newcomers",
@@ -575,7 +575,7 @@
         {
           "code": "account-made",
           "means": "The code signed the check in without Desk being asked, so it may have made an account, and later looks try nothing; exit 1 or 78.",
-          "fix": "Delete the user the line names in Entra, then run node hosted/open/sign-up-check.mjs again."
+          "fix": "Ask the owner. Then delete that one user in Entra, run node hosted/open/newcomers.mjs off, then on, and only then this check with the word again. The line holds a private address."
         },
         {
           "code": "already-looking",
@@ -587,13 +587,13 @@
     {
       "id": "cli:node hosted/open/sign-up-check.mjs again",
       "group": "hosted-cli-identity",
-      "when": "Letting the sign-up check try the whole way once more, after deleting the account that an earlier look made by accident",
+      "when": "Clearing what the sign-up check remembers, only after the user it made was deleted and newcomers.mjs was run with off and then on",
       "effect": "write",
       "errors": [
         {
           "code": "unknown-word",
           "means": "A word other than again was given, so nothing was tried or cleared; exit 2.",
-          "fix": "Run node hosted/open/sign-up-check.mjs again, spelled just so, or without a word for a look."
+          "fix": "Run node hosted/open/sign-up-check.mjs with the word again after it to clear what it remembers, or with no word for a look."
         }
       ]
     }
