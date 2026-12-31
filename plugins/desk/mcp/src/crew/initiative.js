@@ -8,7 +8,7 @@
 import { cpSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
-import { crewWorkspace } from "../desk/crew-roster.js"
+import { crewWorkspaceForActions } from "../desk/crew-roster.js"
 
 const TRACKS = "_shared/tracks"
 // A card is the file a folder's reader opens first. README.md is the layout; the older names are accepted because an
@@ -119,7 +119,7 @@ const placeholders = (text) => [...text.matchAll(/<[A-Z][^<>\n]*>/gu)].length
 function context(repo, now) {
   const top = toplevel(repo)
   if (top === null) return { result: { state: "not_git", code: "not_git", repo, message: notGit(repo) } }
-  if (!crewWorkspace(top).crew) return { result: { state: "not_crew", code: "not_crew", repo: top, message: NOT_CREW } }
+  if (!crewWorkspaceForActions(top).crew) return { result: { state: "not_crew", code: "not_crew", repo: top, message: NOT_CREW } }
   return { top, date: new Date(now()).toISOString().slice(0, 10) }
 }
 

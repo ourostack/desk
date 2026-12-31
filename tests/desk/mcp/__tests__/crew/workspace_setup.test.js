@@ -11,7 +11,8 @@ import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
 import { CIT_SHAPED, PR, bareGit, branches, fakeGh, git, mainFiles, noWait, onMain, pushFromElsewhere, teamRepo, toBare } from "./_fixtures.js"
-import { crewStatus, startWorkspace } from "../../../../../plugins/desk/mcp/src/crew/workspace.js"
+import { crewStatus, joinWorkspace, startWorkspace } from "../../../../../plugins/desk/mcp/src/crew/workspace.js"
+import { newInitiative } from "../../../../../plugins/desk/mcp/src/crew/initiative.js"
 import { checkMeetings } from "../../../../../plugins/desk/mcp/src/crew/meetings.js"
 import { crewWorkspace, readCrewRoster } from "../../../../../plugins/desk/mcp/src/desk/crew-roster.js"
 
@@ -20,6 +21,64 @@ const TOOLING = { repo: "acme/team-tooling", path: "plugins/team", plugin: "team
 const startCit = (repo, extra = {}) => ({ repo: repo.clone, spawnGit: repo.spawnGit, gh: fakeGh(repo.bare).gh, tooling: TOOLING, wait: noWait, now: NOW, ...extra })
 
 const bytes = (bare, file) => spawnSync("git", ["--git-dir", bare, "show", `main:${file}`]).stdout
+
+test("an unrelated desks folder is not a crew and start leaves it alone", async () => {
+  const repo = await teamRepo({ "desks/chairs.md": "Furniture\n" })
+  const before = git(repo.clone, ["rev-parse", "HEAD"])
+  assert.equal((await crewStatus({ repo: repo.clone })).state, "not_crew")
+  assert.equal((await joinWorkspace({ repo: repo.clone, identity: "member", alias: "member" })).state, "not_crew")
+  assert.equal(newInitiative({ repo: repo.clone, slug: "example" }).state, "not_crew")
+  for (const apply of [false, true]) {
+    const result = await startWorkspace(startCit(repo, { apply }))
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /desks.*out of the way.*start again/u)
+    assert.match(result.message, /Nothing was written/u)
+  }
+  assert.equal(await fs.readFile(path.join(repo.clone, "desks/chairs.md"), "utf8"), "Furniture\n")
+  assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), before)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
+test("start refuses a desks file, case variant, or link without touching it", async (t) => {
+  for (const name of ["desks", "Desks"]) {
+    const repo = await teamRepo({ [name]: "Furniture\n" })
+    const result = await startWorkspace(startCit(repo, { apply: true }))
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, new RegExp(name, "u"))
+    assert.equal(await fs.readFile(path.join(repo.clone, name), "utf8"), "Furniture\n")
+    assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+  }
+  if (process.platform === "win32") return t.diagnostic("Creating symlinks requires extra privileges on Windows")
+  for (const target of ["furniture", "missing"]) {
+    const repo = await teamRepo({ "furniture/chairs.md": "Furniture\n" })
+    await fs.symlink(target, path.join(repo.clone, "desks"))
+    git(repo.clone, ["add", "desks"])
+    git(repo.clone, ["commit", "-m", "Add link"])
+    const result = await startWorkspace(startCit(repo, { apply: true }))
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /desks.*out of the way/u)
+    assert.equal(await fs.readlink(path.join(repo.clone, "desks")), target)
+    assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+  }
+})
+
+test("a legacy crew with an empty roster remains a crew", async () => {
+  const repo = await teamRepo({ "_meta/desks.md": "| alias | identity |\n|---|---|\n", "desks/_template/AGENTS.md": "# {{alias}}\n" })
+  assert.equal((await crewStatus({ repo: repo.clone })).state, "crew")
+  assert.equal((await startWorkspace(startCit(repo))).state, "already_crew")
+  assert.equal((await joinWorkspace({ repo: repo.clone, identity: "member", alias: "member" })).state, "plan")
+})
+
+test("start stops if an unrelated desks folder arrives from the default branch", async () => {
+  const repo = await teamRepo({ "README.md": "Team\n" })
+  await pushFromElsewhere(repo, { "desks/chairs.md": "Furniture\n" })
+  const result = await startWorkspace(startCit(repo, { apply: true }))
+  assert.notEqual(result.state, "already_crew", result.message)
+  assert.notEqual(result.state, "published", result.message)
+  assert.match(result.message, /desks/u)
+  assert.equal(onMain(repo.bare, "desks/chairs.md"), "Furniture\n")
+  assert.equal(onMain(repo.bare, "_meta/crew.json"), null)
+})
 
 test("start on an existing team repository: the plan lists what it adds and the folders outside Crew's shape, and writes nothing", async () => {
   const repo = await teamRepo(CIT_SHAPED)

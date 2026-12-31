@@ -206,7 +206,7 @@ test("the template is copied whole: hidden and nested files, and only {{alias}} 
 })
 
 test("a workspace whose desks/ folder has no roster file yet gets one with the first row", async () => {
-  const repo = await teamRepo({ "desks/_template/AGENTS.md": "# {{alias}}\n" })
+  const repo = await teamRepo({ "_meta/crew.json": "{\"schema_version\":1}\n", "desks/_template/AGENTS.md": "# {{alias}}\n" })
   const result = await joinWorkspace(join(repo, { apply: true, gh: fakeGh(repo.bare).gh }))
   assert.equal(result.state, "joined", result.message)
   assert.match(onMain(repo.bare, "_meta/desks.md"), /\| alias \| identity \| path \| repo \| worker_variant \| write_subtree \|\n\|[-|]+\|\n\| newbie \| newbie_example \| desks\/newbie \| acme\/team \| crew \| desks\/newbie \|\n$/u)

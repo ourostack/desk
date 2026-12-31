@@ -392,7 +392,7 @@ test("a short roster row, a roster that does not exist yet and a stale pull-requ
   const plan = await joinWorkspace(join(short, { adoptExisting: git(short.clone, ["rev-parse", "HEAD"]) }))
   assert.equal(plan.state, "plan", plan.message)
 
-  const bare = await teamRepo({ "desks/_template/AGENTS.md": "# {{alias}}\n", [`${DESK}/notes.md`]: "mine\n" })
+  const bare = await teamRepo({ "_meta/crew.json": "{\"schema_version\":1}\n", "desks/_template/AGENTS.md": "# {{alias}}\n", [`${DESK}/notes.md`]: "mine\n" })
   const revision = git(bare.clone, ["rev-parse", "HEAD"])
   const none = await joinWorkspace(join(bare, { adoptExisting: revision }))
   assert.equal(none.state, "plan", none.message)

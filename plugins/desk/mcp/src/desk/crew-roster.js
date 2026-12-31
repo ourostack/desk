@@ -131,6 +131,29 @@ export function crewWorkspace(deskRoot) {
   return desks ? { crew: true, roster: [] } : { crew: false, roster: null }
 }
 
+// Actions must not call a folder alone a crew. Keep the conservative workspace
+// check for unreadable or damaged metadata, and for legacy empty rosters.
+export function crewWorkspaceForActions(deskRoot) {
+  const workspace = crewWorkspace(deskRoot)
+  if (!workspace.crew) return workspace
+  const meta = path.join(deskRoot, "_meta")
+  try {
+    lstatSync(meta)
+    if (!isDirectory(meta)) return workspace
+  } catch (error) {
+    if (error.code !== "ENOENT") return workspace
+  }
+  for (const name of ["desks.md", "crew.json"]) {
+    try {
+      lstatSync(path.join(meta, name))
+      return workspace
+    } catch (error) {
+      if (error.code !== "ENOENT") return workspace
+    }
+  }
+  return { crew: false, roster: null }
+}
+
 function isFile(file) {
   try {
     return statSync(file).isFile()

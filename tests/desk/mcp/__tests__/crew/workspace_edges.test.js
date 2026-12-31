@@ -69,6 +69,7 @@ test("status of things that are not a clone", async () => {
 
 test("tooling inside the workspace is found by either plugin manifest; other folders and files are not tooling", async () => {
   const repo = await teamRepo({
+    "_meta/crew.json": "{\"schema_version\":1}\n",
     "desks/_template/AGENTS.md": "x",
     "plugins/README.md": "not a plugin",
     "plugins/aaa-notes/notes.md": "not a plugin either",
@@ -205,7 +206,7 @@ test("join: a roster file with no roster table gets one; extra columns are left 
 })
 
 test("join: a roster row that cannot merge leaves the desk pushed and the pull request open", async () => {
-  const repo = await teamRepo({ "desks/_template/AGENTS.md": "# {{alias}}\n" })
+  const repo = await teamRepo({ "_meta/crew.json": "{\"schema_version\":1}\n", "desks/_template/AGENTS.md": "# {{alias}}\n" })
   const { gh } = fakeGh(repo.bare, { merge: () => ({ code: 1, stderr: "blocked" }), view: BLOCKED })
   const result = await joinWorkspace({ repo: repo.clone, spawnGit: repo.spawnGit, gh, identity: "a_example", alias: "a", apply: true, wait: noWait, now: NOW })
   assert.equal(result.state, "pr_open")
@@ -217,7 +218,7 @@ test("join: a roster row that cannot merge leaves the desk pushed and the pull r
 })
 
 test("join refuses a dirty clone and a clone with no origin", async () => {
-  const repo = await teamRepo({ "desks/_template/AGENTS.md": "# {{alias}}\n" })
+  const repo = await teamRepo({ "_meta/crew.json": "{\"schema_version\":1}\n", "desks/_template/AGENTS.md": "# {{alias}}\n" })
   await fs.writeFile(path.join(repo.clone, "scratch.txt"), "x")
   const dirty = await joinWorkspace({ repo: repo.clone, spawnGit: repo.spawnGit, identity: "a_example", alias: "a", apply: true })
   assert.equal(dirty.state, "refused")
@@ -226,6 +227,8 @@ test("join refuses a dirty clone and a clone with no origin", async () => {
   spawnSync("git", ["init", "-q", "-b", "main", dir])
   await fs.mkdir(path.join(dir, "desks", "_template"), { recursive: true })
   await fs.writeFile(path.join(dir, "desks", "_template", "AGENTS.md"), "x")
+  await fs.mkdir(path.join(dir, "_meta"))
+  await fs.writeFile(path.join(dir, "_meta", "crew.json"), "{\"schema_version\":1}\n")
   git(dir, ["-c", "user.email=m@example.com", "-c", "user.name=M", "add", "-A"])
   git(dir, ["-c", "user.email=m@example.com", "-c", "user.name=M", "commit", "-qm", "seed"])
   const local = await joinWorkspace({ repo: dir, identity: "a_example", alias: "a", apply: true })

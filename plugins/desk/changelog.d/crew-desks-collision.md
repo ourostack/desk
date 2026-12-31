@@ -1,0 +1,1 @@
+Crew no longer mistakes an unrelated `desks` folder for a workspace. Starting a crew names the existing path and asks for it to be moved out of the way, without changing its contents. Older crews with a roster remain recognized.
