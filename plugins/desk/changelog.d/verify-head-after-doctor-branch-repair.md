@@ -1,1 +1,0 @@
-When `desk_doctor` switches a desk back to its state branch, the same reply now reports ready once Git verifies the new HEAD. If HEAD still cannot be verified, Desk reports the switch without saying the desk is ready, and keeps checking in the background.
