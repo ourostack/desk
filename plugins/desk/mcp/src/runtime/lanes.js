@@ -41,18 +41,20 @@ export function runCommand(file, args, { cwd, env = process.env, timeoutMs = 60_
  */
 export async function listLaneProcesses({ platform, uid, run = runCommand, readLink, readDir, self = process.pid }) {
   if (platform === "win32") return { processes: [], cwdReadable: false, unreadable: [] }
+  const procPids = async () => (await readDir("/proc").catch(() => [])).filter((name) => /^\d+$/u.test(name)).map(Number)
+  const before = platform === "linux" ? await procPids() : []
   const ps = await run("ps", ["-axo", "pid=,ppid=,uid=,rss=,command="])
   if (!ps.ok) throw new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem: `no lane was judged: ps refused to list this host's processes and said ${ps.stderr || "nothing"}`, fix: "Run ps -axo pid=,ppid=,uid=,rss=,command= yourself to see why it fails, then run lanes plan again." })
   const incomplete = (problem) => new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem, fix: "Run lanes plan again when this host's process list can be read." })
   if (!ps.stdout.trim()) throw incomplete("no lane was judged: ps returned an empty process list")
   let present = null
   if (platform === "linux") {
-    const after = await readDir("/proc").catch(() => null)
-    if (!after) throw incomplete("no lane was judged: /proc did not provide a process list")
-    // A process that appeared during the read is also uncertain, so wait rather than assume ps saw it.
-    const listed = new Set(ps.stdout.split("\n").map((line) => /^\s*(\d+)\s+\d+\s+\d+\s+\d+\s+.*$/u.exec(line)?.[1]).filter(Boolean))
-    if (after.some((pid) => /^\d+$/u.test(pid) && !listed.has(pid))) throw incomplete("no lane was judged: the ps list has no complete row for a process in /proc")
-    present = new Set(after.map(Number))
+    present = new Set(await procPids())
+    if (!before.length || !present.size) throw incomplete("no lane was judged: /proc did not provide a process list")
+    // On a busy Linux host ps can stop early and still exit 0. Only a process there both before and after must be in its
+    // list: others start and end all the time.
+    const listed = new Set(ps.stdout.split("\n").map((line) => Number(/^\s*(\d+)\s+\d+\s+\d+\s+\d+\s/u.exec(line)?.[1])))
+    if (before.some((pid) => present.has(pid) && !listed.has(pid))) throw incomplete("no lane was judged: ps left out a process that /proc shows was running throughout")
   }
   const cwds = new Map()
   const files = new Map()

@@ -480,7 +480,7 @@ test("lanes plan refuses an empty or shortened successful Linux process list in 
         readDir: async (dir) => dir === "/proc" ? ["1", "10", "51"] : [],
         readLink: async (file) => file === "/proc/10/cwd" || file === "/proc/51/cwd" ? WT : "/",
       })
-      await assert.rejects(steadyProcesses(list, async () => {}), cut ? /ps list has no complete row for a process in \/proc/u : /ps returned an empty process list/u)
+      await assert.rejects(steadyProcesses(list, async () => {}), cut ? /ps left out a process that \/proc shows was running throughout/u : /ps returned an empty process list/u)
     }
   }
 })
@@ -510,12 +510,15 @@ test("whole Linux lists let a finished idle lane end", async () => {
   assert.equal((await planLanes({ ...steady, ...fakes(), cards: [DONE] })).end.length, 1)
 })
 
-test("a Linux process appearing during the read makes the plan wait", async () => {
-  await assert.rejects(listLaneProcesses({
-    platform: "linux", uid: 501,
-    run: async () => ({ ok: true, stdout: "1 0 501 1 init\n10 1 501 1 claude", stderr: "" }),
-    readDir: async () => ["1", "10", "51"],
-  }), /ps list has no complete row for a process in \/proc/u)
+test("Linux processes that start or end during a read don't stop the plan", async () => {
+  const proc = [["1", "10", "40"], ["1", "10", "51"]]
+  const { processes } = await listLaneProcesses({
+    platform: "linux", uid: 501, self: 99,
+    run: async () => ({ ok: true, stdout: "1 0 501 1 init\n10 1 501 1 claude\n60 1 501 1 ps", stderr: "" }),
+    readDir: async (dir) => dir === "/proc" ? proc.shift() : [],
+    readLink: async () => "/",
+  })
+  assert.deepEqual(processes.map(({ pid }) => pid), [1, 10, 60])
 })
 
 test("Linux refuses an unreadable process inventory but preserves an outright ps failure", async () => {
@@ -561,6 +564,6 @@ test("lanes plan reports an unverifiable Linux process list without printing a p
   })
   assert.equal(code, 1)
   assert.equal(out, "")
-  assert.match(err, /no lane was judged: the ps list has no complete row for a process in \/proc/u)
+  assert.match(err, /no lane was judged: ps left out a process that \/proc shows was running throughout/u)
   assert.match(err, /Run lanes plan again/u)
 })
