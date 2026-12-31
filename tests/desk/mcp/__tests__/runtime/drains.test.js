@@ -3309,6 +3309,38 @@ test("the drain's own claim in git doesn't wake it, and a peer's does, once, whe
   assert.deepEqual((await w.poll()).wakes, [])
 })
 
+for (const [how, answer] of [["a 502", () => Response.json({}, { status: 502 })], ["a dropped connection", () => { throw new TypeError("fetch failed") }]])
+  for (const failing of [2, 3]) test(`news isn't lost when read ${failing} of the claims list in a poll fails with ${how}`, async () => {
+    const own = claimPost(1, owner.claimAs, hoursOn(-5))
+    const w = await gitWorld([claimedIssue(hoursOn(-5), { number: 4, comments: 1 }), ...[6, 7, 8].map(number => ({ ...issue(number, T(0)), comments: 0 }))], {}, { 4: [own] })
+    w.listChanges()
+    await w.poll()
+    const { comments, events } = w
+    const said = { 5: [], 7: [] }
+    w.comments = async (repo, number) => said[number] ?? comments(repo, number)
+    w.events = async (repo, number) => number === 8 ? [labelEvent(T(1), "bug")] : events(repo, number)
+    const say = (number, id, when) => {
+      said[number].push({ id, body: "Still broken.", created_at: when, updated_at: when, user: { login: "person" } })
+      Object.assign(w.issues.find(item => item.number === number), { comments: said[number].length, updated_at: when })
+    }
+    say(7, 20, T(1))
+    Object.assign(w.issues.find(item => item.number === 6), { title: "Edited", updated_at: T(1) })
+    w.issues.find(item => item.number === 8).updated_at = T(1)
+    w.issues.push({ ...issue(9, T(1)), comments: 0 }, { ...issue(5, T(1)), comments: 0, labels: [{ name: "drain: triaged" }] })
+    const works = w.api.claimRefs
+    const { claimRefs: fails } = await gitApi(answer)
+    let reads = 0
+    w.api.claimRefs = (...args) => ++reads === failing ? fails(...args) : works(...args)
+    const out = [await w.poll(NOW + 60_000)]
+    assert.equal(reads, failing)
+    assert.equal(out[0].errors.length, 1)
+    w.api.claimRefs = works
+    say(5, 21, T(2))
+    for (const minutes of [2, 3, 240]) out.push(await w.poll(NOW + minutes * 60_000))
+    const told = out.flatMap(({ wakes }) => wakes.flatMap(wake => wake.events)).filter(event => event.number !== 4)
+    assert.deepEqual(told.map(event => `#${event.number} ${event.why}`).sort(), ["#5 comment 21 by person", "#6 title or body edited", "#7 comment 20 by person", "#8 labeled bug", "#9 new issue"])
+  })
+
 for (const [name, { assigned, then, offered }] of Object.entries({
   "is offered on the next poll, though the issue hasn't changed": { offered: true },
   "isn't once somebody was assigned after it": { assigned: T(3) },

@@ -1147,6 +1147,9 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
   let api = null
   let left = null
   let observation
+  // A shared pickup keeps its own journal, and nothing is news before the first inventory.
+  const started = !drain.pickupJournal && state.seeded ? structuredClone(state) : null
+  let found = []
   try {
     const sameAccount = state.loginAccount === undefined ? !drain.account || state.login === drain.account : state.loginAccount === (drain.account ?? null)
     const knownLogin = !verifyLogin && sameAccount && (drain.account || state.loginEpoch) && state.loginAt && now - Date.parse(state.loginAt) < LOGIN_MS ? state.login : undefined
@@ -1175,6 +1178,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     const { deferred, recorded } = listed.untouched
       ? { deferred: [], recorded: [] }
       : await recordChanges(api, drain, state, listed, { now, pickups, canRead, progress })
+    found = recorded
     if (!pickups && (state.refresh || state.reviewChecks)) {
       await refreshReviews(api, drain, state, listed, progress, recorded, deferred, now, canRead)
     } else delete state.reviewChecks
@@ -1218,7 +1222,8 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       state.lastErrorCode = left.code
     }
   } catch (error) {
-    keepInventory(state, progress, now, desk)
+    if (progress.refresh) keepInventory(state, progress, now, desk)
+    else if (started) keepUntold(state, started, found)
     failedPoll(drain, state, error)
     // A failed second pass must not replace a successful first listing with a later one.
     if (pickups && !state.seeded && state.seedRemaining && state.seedWindow) observation = { cycle: "failed" }
@@ -1227,8 +1232,19 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
   return observation
 }
 
+const READ_STATE = ["login", "loginAccount", "loginEpoch", "loginAt", "claimRefs", "scans", "scanTurn"]
+
+/** After a failed poll: as if it hadn't run, so the next one finds the same news again. An issue first seen without news keeps its marker, or what follows on it would be lost. */
+function keepUntold(state, started, found) {
+  const untold = new Set(found.map(event => String(event.number)))
+  const quiet = Object.entries(state.seen).filter(([key, marker]) => !started.seen[key] && !untold.has(key) && !marker.released)
+  const seen = { ...started.seen, ...Object.fromEntries(quiet) }
+  for (const key of Object.keys(state)) if (!READ_STATE.includes(key)) delete state[key]
+  for (const key of Object.keys(started)) if (!READ_STATE.includes(key)) state[key] = started[key]
+  state.seen = seen
+}
+
 function keepInventory(state, progress, now, desk) {
-  if (!progress.refresh) return
   state.refresh = progress.refresh
   delete state.etag
   if (progress.original) {
@@ -2156,7 +2172,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
         prior.scanTurn = state.scanTurn
         delete prior.etag
       }
-      if (checkpoint) keepInventory(prior, checkpoint, now, desk)
+      if (checkpoint?.refresh) keepInventory(prior, checkpoint, now, desk)
       failedPoll(drain, prior, error)
       finishPoll(prior, api, now)
       return { state: prior, observation: { cycle: "failed" } }
