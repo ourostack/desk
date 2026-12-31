@@ -65,7 +65,7 @@ if (process.argv[2] === "hooks") {
   const evidence = process.env.EVIDENCE
   const { hooks } = read(path.join(plugin, "hooks", "copilot-hooks.json"))
   assert.equal(hooks.sessionEnd[0].timeoutSec, 3)
-  const cwd = path.join(root, "home", "end-workspace")
+  const cwd = path.join(evidence, "end-workspace")
   mkdirSync(cwd)
   git(cwd, "init", "-q")
   const preload = path.join(evidence, "worker-receipt.cjs")
@@ -113,7 +113,7 @@ if (process.argv.includes("--worker") && /[\\\\/]session-end\\.cjs$/u.test(proce
       const receipt = path.join(evidence, `${label}-receipt.jsonl`)
       const env = {
         ...process.env, PSModuleAnalysisCachePath: cache,
-        NODE_OPTIONS: `--require "${preload}"`, PROBE_RECEIPT: receipt, PROBE_CWD: cwd,
+        NODE_OPTIONS: `--require=${JSON.stringify(preload)}`, PROBE_RECEIPT: receipt, PROBE_CWD: cwd,
         DESK_ROOT: cwd,
       }
       if (kind === "indexed") {

@@ -66,7 +66,7 @@ jobs:
             node "$probe" hooks 2>&1 | tee "$evidence/session-end.log" || echo 'hooks harness failed' | tee -a "$evidence/exits.log"
             node "$probe" save 2>&1 | tee "$evidence/save.log" || echo 'save harness failed' | tee -a "$evidence/exits.log"
             observe start 'sessionStart (returns|still runs|needs no)' "$base/runtime/copilot_session_start_hook.test.js"
-            observe worktree '.' "$base"/tools/desk_save_after_reset_part*.test.js
+            observe worktree '#4521:' "$base/tools/desk_save_worktree.test.js"
             export GIT_TRACE2_EVENT="$(cygpath -w "$evidence/archive-trace.jsonl")"
             observe archive '#4239: a record lost halfway|#4067:' "$base"/tools/archive_retry_without_record_part*.test.js
             unset GIT_TRACE2_EVENT
@@ -74,6 +74,7 @@ jobs:
             observe publication 'publication hold|person.s hold|free for pickup|reminder.*claim|reminder.*pull' "$base/runtime/drains.test.js"
           fi
           if [ "$RELEASE" != 3.2.1649 ]; then
+            node "$(dirname "$probe")/draft-walk.mjs" 2>&1 | tee "$evidence/draft-walk.jsonl" || echo 'draft walk harness failed' | tee -a "$evidence/exits.log"
             observe drafts 'claim kept in git|confirmed non-delivery|passing mention|explained|reapplied|last hold has ended|claim discovery|strictest' "$base/runtime/held_drafts.test.js"
           fi
       - uses: actions/upload-artifact@v4
