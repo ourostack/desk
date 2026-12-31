@@ -1612,6 +1612,27 @@ test("under the idle proxy a full desk_status that is still being worked out kee
   assert.deepEqual(kept, [true, false])
 })
 
+for (const changed of [true, false]) {
+  test(`under the idle proxy a recheck that finds the settings ${changed ? "changed ends the hold with the status work it cancels" : "unchanged leaves that work and its hold alone"} (#4475)`, async (t) => {
+    const keepAlive = setInterval(() => {}, 1000)
+    t.after(() => clearInterval(keepAlive))
+    const runtime = fakeRuntime()
+    const kept = []
+    let policy
+    const { session, root } = await makeSession(t, {
+      runtime, resolveInputs: async () => inputs({ root, policy }),
+      replaceStalled: { afterMs: 120_000, ask() {}, keep: (waiting) => { kept.push(waiting) } },
+    })
+    await session.admission.refresh()
+    runtime.callTool = () => new Promise(() => {})
+    assert.equal(payload(await session.callTool({ name: "desk_status", input: { detail: true } })).detail_pending, true)
+    assert.deepEqual(kept, [true])
+    if (changed) policy = { ...unsupported, changed: true }
+    await session.admission.refresh({ force: true })
+    assert.equal(kept.at(-1), !changed)
+  })
+}
+
 test("under the idle proxy a full desk_status asked for during a start keeps the server only until that start ends (#4475)", async (t) => {
   const { session, kept, finish, ready } = await heldSession(t)
   await session.callTool({ name: "desk_status", input: { detail: true } })

@@ -273,6 +273,8 @@ export function createDeskSession(deps) {
     retireStatusRun(Object.assign(new Error("Call desk_status again: runtime status context ended"), { code: "desk_session_call_desk_status_again_runtime_2" }))
     statusRun = null
     lastStatusDetail = null
+    detailOwed = false
+    releaseHold()
   }
 
   function retireStatusRun(reason) {
