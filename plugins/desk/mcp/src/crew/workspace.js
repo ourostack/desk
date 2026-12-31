@@ -863,7 +863,6 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
     try {
       moveToBase(git, ["merge", "--quiet", "--ff-only", `origin/${base}`], base, "fetch")
     } catch (error) {
-      if (!(error instanceof Failed)) throw error
       // It merged, so this must not read as a failed write.
       return { commit, unfetched: error.message, first: error.first ?? `Fix what stopped Git from updating this copy of the workspace (${error.message})` }
     }

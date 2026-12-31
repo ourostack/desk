@@ -319,6 +319,30 @@ test("commits whose bytes the current upstream holds are accepted though the adm
   assert.throws(() => assertPublishedContentBase(root, { policy_commit: base, policy_sha256: policySha(root) }, "task_update"), /content_home_unpublished_base/u)
 })
 
+test("a commit by hand of versions already published is accepted where it stands, and one that changes nothing is not", async (t) => {
+  const { root, base } = await aheadOfBase(t)
+  const held = git(root, ["rev-parse", "HEAD"])
+  const admission = { policy_commit: base, policy_sha256: policySha(root) }
+  const tip = publishElsewhere(root, { "held.md": "Held.\n" })
+  writeFileSync(path.join(root, "staged.md"), "About to be saved.\n")
+  git(root, ["add", "staged.md"])
+  assertPublishedContentBase(root, admission, "desk_save")
+  assert.equal(git(root, ["rev-parse", "HEAD"]), held)
+  assert.equal(git(root, ["diff", "--cached", "--name-only"]), "staged.md")
+  git(root, ["reset", "-q"])
+  assertPublishedContentBase(root, admission, "desk_save")
+  assert.equal(git(root, ["rev-parse", "HEAD"]), tip)
+
+  writeFileSync(path.join(root, "held.md"), "Held, then more.\n")
+  git(root, ["commit", "-qam", "Newer"])
+  git(root, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+  git(root, ["checkout", "-q", "-B", "main", held])
+  assertPublishedContentBase(root, admission, "desk_save")
+  assert.equal(git(root, ["rev-parse", "HEAD"]), held)
+  git(root, ["commit", "-q", "--allow-empty", "-m", "Nothing"])
+  assert.throws(() => assertPublishedContentBase(root, admission, "desk_save"), /content_home_unpublished_base/u)
+})
+
 test("a base that cannot be read at all is named, and no admission means no check", async (t) => {
   const root = await fixture(t)
   assert.equal(assertPublishedContentBase(root, null, "task_update"), undefined)

@@ -3,7 +3,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as path from "node:path"
 import { CIT_SHAPED, bareGit, fakeGh, git, mainFiles, noWait, pushFromElsewhere, startedTeamRepo, teamRepo } from "./_fixtures.js"
@@ -91,24 +91,24 @@ test("a merge this copy can't take in afterwards still counts as published, and 
 })
 
 // Git in which, before each of the run's pushes to main, a teammate pushes that content (null: the push is refused).
-function racedGit(repo, pushes) {
+function racedGit(repo, pushes, put) {
   const waiting = [...pushes]
   return (cmd, args, options) => {
     if (args.includes("push") && args.includes("HEAD:refs/heads/main") && waiting.length > 0) {
       const next = waiting.shift()
       if (next === null) return { status: 1, stdout: "", stderr: "remote: Permission denied" }
-      teammatePushes(repo, next)
+      teammatePushes(repo, next, put)
     }
     return repo.spawnGit(cmd, args, options)
   }
 }
 
-function teammatePushes(repo, content) {
+function teammatePushes(repo, content, put = writeFileSync) {
   const other = path.join(repo.base, `teammate-${content.length}`)
   assert.equal(spawnSync("git", ["clone", "-q", repo.bare, other]).status, 0)
   git(other, ["config", "user.email", "other@example.com"])
   git(other, ["config", "user.name", "Other"])
-  writeFileSync(path.join(other, "local.env"), content)
+  put(path.join(other, "local.env"), content)
   git(other, ["add", "local.env"])
   git(other, ["commit", "-q", "-m", "teammate change"])
   git(other, ["push", "-q", "origin", "main"])
@@ -134,6 +134,20 @@ test("a join that fails after taking in a teammate's identical file leaves the i
   assert.equal(result.stage, "push")
   assert.equal(git(repo.clone, ["ls-files", "local.env"]), "")
   assert.equal(kept(), THEIRS)
+})
+
+// Making a link needs a right that Windows doesn't give every account.
+test("a join that fails after taking in a teammate's identical link leaves the ignored link where it was", { skip: process.platform === "win32" }, async () => {
+  const repo = await startedTeamRepo()
+  appendFileSync(path.join(repo.clone, ".git", "info", "exclude"), "local.env\n")
+  const link = path.join(repo.clone, "local.env")
+  const makeLink = (file, target) => symlinkSync(target, file)
+  makeLink(link, "shared.env")
+  const result = await join(repo, racedGit(repo, ["shared.env", null, null, null, null, null], makeLink))
+  assert.equal(result.state, "failed", result.message)
+  assert.equal(result.stage, "push")
+  assert.equal(git(repo.clone, ["ls-files", "local.env"]), "")
+  assert.equal(readlinkSync(link), "shared.env")
 })
 
 test("a rebuilt pull request that takes in a teammate's file stops before it replaces the ignored one, and keeps an identical one when it stays open", async () => {

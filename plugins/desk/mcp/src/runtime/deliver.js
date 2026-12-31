@@ -52,6 +52,7 @@ import { replayDiagnostic, scrubGitFailureDetail } from "./argv-safe-reason.js"
 import { remoteIdentityEnv } from "./remote-identity.js"
 import { confirmedUnpublishedError, fetchUpstream, publicationPolicy, publicationRecovery, publishedChangesMatch, publishPullRequest } from "./pr-publication.js"
 import { abandonedComment, bindCrewReplay, clearPendingIsolation, closeSaved, pinCrewReplay, publishedCrewBatch, readPendingIsolations, recordPendingIsolation, retireCrewReplays, savesFor } from "./unmerged-saves.js"
+import { readSyncStatus } from "./sync-worker.js"
 import { attributeDeskPath, formatBlockingSummary, hasStructuredAdmissionRefusal, owningTasksOf, parseAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
 import { readOnlyEnv, unchanged } from "../util/read-only-git.js"
 
@@ -2637,10 +2638,10 @@ function buildIsolatedCommit({ topGit, gitDir, effectiveOnto, head, candidateHea
 
 /**
  * Delivers the next batch of local commits to the upstream branch. Never throws. Returns
- * `{ state: "nothing" | "delivered" | "partial" | "failed", delivered, skipped, checkout, reason?, error?, ... }`:
+ * `{ state: "nothing" | "delivered" | "partial" | "superseded" | "failed", delivered, skipped, checkout, reason?, error?, ... }`:
  * `delivered` lists the local commits now on the remote (as themselves or as a resolved copy), `skipped` the ones with
  * a conflict Desk could not resolve (`{ commit, paths }`), and `checkout` whether the shared checkout now matches the
- * remote (see `catchUp`). `oldCopies` collects the files where a replayed save held an old copy and main's was kept. `more` means the worker should check the remaining saves before following the remote.
+ * remote (see `catchUp`). `superseded` means the branch moved off the captured head during the replay, so the worker should start from its new tip. `oldCopies` collects the files where a replayed save held an old copy and main's was kept. `more` means the worker should check the remaining saves before following the remote.
  * When an admission guard refuses specific changed paths through a structured refusal protocol,
  * Desk isolates those paths (restoring them to `onto`'s exact state), revalidates the complete resulting candidate
  * through the unchanged authoritative guard, and publishes only admissible changes while keeping refused commits/bytes
@@ -2860,13 +2861,28 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         more = batch.length < waiting.length
         const tip = more ? batch.at(-1) : head
         // Another worker on this checkout can publish everything while this one replays. Its push moves the tracking ref, which is a file to read.
-        let seen = onto
+        // Git still lists saves it merged with a remote edit, or squash-merged earlier, so its record of what it delivered counts too. That
+        // record is cleared once the checkout has moved past the saves, which `superseded` says instead.
+        const waitingIds = new Set(commits)
+        let seen = null
+        let superseded = false
         const landed = () => {
-          const target = promoted || crewWorkspace ? null : readUpstreamRefs(root)
-          if (!target || target.tracking !== upstream.tracking || target.target === seen) return false
-          seen = target.target
-          const left = readUndeliveredCommits({ root, spawnGit, delivered, head, upstream: seen, patchIds, patient: true })
-          return left.ok && left.commits.length === 0
+          const target = promoted ? null : readUpstreamRefs(root)
+          if (!target || target.tracking !== upstream.tracking || target.target === onto) return false
+          const recorded = readSyncStatus({ root, env })?.delivered
+          const known = [...new Set([...delivered, ...(Array.isArray(recorded) ? recorded : [])])]
+          const evidence = `${target.target} ${known.join(" ")}`
+          if (evidence !== seen) {
+            seen = evidence
+            const left = readUndeliveredCommits({ root, spawnGit, delivered: known, head, upstream: target.target, patchIds, patient: true })
+            if (left.ok && !left.commits.some(id => waitingIds.has(id))) {
+              delivered = known
+              return true
+            }
+          }
+          superseded = target.branch === upstream.branch && target.head !== head &&
+            git(["merge-base", "--is-ancestor", head, target.head], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }).status === 1
+          return superseded
         }
         built = replay({
           git, spawnGit, paths, onto, commits: batch, prefix, unread, landed,
@@ -2874,6 +2890,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         })
         if (built.landed || landed()) {
           removeWorktree(git, paths)
+          if (superseded) return { state: "superseded", delivered: [], skipped: [] }
           continue
         }
         if (more && built.replayed?.length === 0 && built.skipped.length === batch.length) {
