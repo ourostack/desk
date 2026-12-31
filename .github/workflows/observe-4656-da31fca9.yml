@@ -1,0 +1,84 @@
+name: Observe Desk releases for 4656
+on:
+  push:
+    branches: [probe/4656-da31fca9]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 3.2.1649
+            sha: d0964721bd30fd11c9cb0d426d912b5913388283
+          - version: 3.2.1650
+            sha: ddb2d1f215580e4db42729b2164364651a51f6c7
+          - version: 3.2.1651
+            sha: 2416c739177ad6bc7a6b4bdd3a00af584c3aaed3
+    env:
+      RELEASE: ${{ matrix.version }}
+      RELEASE_SHA: ${{ matrix.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Materialize the exact release and install from its lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          install="$RUNNER_TEMP/desk-4656-$RELEASE"
+          mkdir "$install"
+          git archive "$RELEASE_SHA" | tar -xf - -C "$install"
+          git archive 2416c739177ad6bc7a6b4bdd3a00af584c3aaed3 tests | tar -xf - -C "$install"
+          echo "INSTALL=$install" >> "$GITHUB_ENV"
+          npm ci --prefix "$install/plugins/desk/mcp" --no-audit --no-fund
+      - name: Observe releases with disposable synthetic data
+        shell: bash
+        run: |
+          set -euo pipefail
+          probe="$GITHUB_WORKSPACE/resume-quiet-drain-claims-1a106f3d-step-4656-attempt-2/observe.mjs"
+          evidence="$RUNNER_TEMP/evidence"
+          mkdir -p "$evidence" "$INSTALL/home/local" "$INSTALL/home/roaming" "$INSTALL/home/tmp"
+          export HOME="$(cygpath -w "$INSTALL/home")" USERPROFILE="$(cygpath -w "$INSTALL/home")"
+          export LOCALAPPDATA="$(cygpath -w "$INSTALL/home/local")" APPDATA="$(cygpath -w "$INSTALL/home/roaming")"
+          export TEMP="$(cygpath -w "$INSTALL/home/tmp")" TMP="$(cygpath -w "$INSTALL/home/tmp")"
+          export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+          export EVIDENCE="$(cygpath -w "$evidence")"
+          cd "$INSTALL"
+          node "$probe" identity | tee "$evidence/identity.log"
+          base=tests/desk/mcp/__tests__
+          observe() {
+            local label=$1 pattern=$2; shift 2
+            local rc=0
+            node --import "./$base/_isolated_env.mjs" --test --test-timeout=180000 --test-reporter=spec \
+              --test-name-pattern="$pattern" "$@" > "$evidence/$label.log" 2>&1 || rc=$?
+            printf '%s exit=%s\n' "$label" "$rc" | tee -a "$evidence/exits.log"
+            tail -n 16 "$evidence/$label.log"
+          }
+          if [ "$RELEASE" != 3.2.1651 ]; then
+            node "$probe" hooks 2>&1 | tee "$evidence/session-end.log" || echo 'hooks harness failed' | tee -a "$evidence/exits.log"
+            node "$probe" save 2>&1 | tee "$evidence/save.log" || echo 'save harness failed' | tee -a "$evidence/exits.log"
+            observe start 'sessionStart (returns|still runs|needs no)' "$base/runtime/copilot_session_start_hook.test.js"
+            observe worktree '.' "$base"/tools/desk_save_after_reset_part*.test.js
+            export GIT_TRACE2_EVENT="$(cygpath -w "$evidence/archive-trace.jsonl")"
+            observe archive '#4239: a record lost halfway|#4067:' "$base"/tools/archive_retry_without_record_part*.test.js
+            unset GIT_TRACE2_EVENT
+            node "$probe" archive | tee "$evidence/archive-count.log"
+            observe publication 'publication hold|person.s hold|free for pickup|reminder.*claim|reminder.*pull' "$base/runtime/drains.test.js"
+          fi
+          if [ "$RELEASE" != 3.2.1649 ]; then
+            observe drafts 'claim kept in git|confirmed non-delivery|passing mention|explained|reapplied|last hold has ended|claim discovery|strictest' "$base/runtime/held_drafts.test.js"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desk-4656-${{ matrix.version }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence
+          retention-days: 14
