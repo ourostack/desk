@@ -21,7 +21,7 @@
 // a clone of a GitHub repository it signs in as the signed-in gh account that can push to it (never simply the active
 // one), and reaches https://github.com/<owner>/<name> with that account's token, whatever remote spelling the clone uses.
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
@@ -29,6 +29,7 @@ import { CREW_ROSTER_FILE, crewWorkspace, markdownTables } from "../desk/crew-ro
 import { CREW_CONFIG_FILE, parseCrewConfig, readCrewConfig } from "../desk/crew-config.js"
 import { ghRunner, signedInAccounts } from "../factory/flush.js"
 import { memberMessage, memberSourceLabel, resolveMember } from "../desk/crew-member.js"
+import { inCheckoutsWay } from "../runtime/deliver.js"
 import { hasCloudLine, withCloudLine, withoutAiCredit } from "../runtime/merge-credit.js"
 import { resolveActivationConfigPath, resolveDeskRootWithSource } from "../util/paths.js"
 import { readOnlyEnv } from "../util/read-only-git.js"
@@ -68,6 +69,14 @@ class Failed extends Error {
   constructor(stage, reason) {
     super(reason)
     this.stage = stage
+  }
+}
+
+// An update that stopped because it could replace a file Git has no copy of; `first` is what to do before updating.
+class HeldBack extends Failed {
+  constructor(stage, reason, first) {
+    super(stage, reason)
+    this.first = first
   }
 }
 
@@ -118,6 +127,9 @@ function gitIn(cwd, spawnGit) {
   run.connect = (next) => {
     link = next
   }
+  run.inWay = (from, to) => inCheckoutsWay({ root: cwd, from, to, spawnGit })
+  // The untracked files a move turned into tracked ones, by path, as they were before it.
+  run.adopted = new Map()
   Object.defineProperty(run, "remote", { get: () => link.remote })
   return run
 }
@@ -548,6 +560,33 @@ function remoteHead(git) {
 
 const fetchBase = (git, base) => git.must(["fetch", "--quiet", git.remote, `+refs/heads/${base}:refs/remotes/origin/${base}`], "fetch", "", { network: true })
 
+// Runs `args`, which moves the clone's files to origin's `base`, unless a file Git has no copy of is in the way: Git
+// writes over an ignored one without a word (#4284).
+function moveToBase(git, args, base, stage) {
+  // A clone with no commit yet starts from the empty tree.
+  const from = git(["rev-parse", "--verify", "--quiet", "HEAD"]).stdout || git.must(["hash-object", "-t", "tree", "--stdin"], stage)
+  const inWay = git.inWay(from, `origin/${base}`)
+  if (inWay === null) throw new HeldBack(stage, "Git did not say whether the update would replace a file it has no copy of, so nothing was updated", "Run `git status --ignored` in this copy of the workspace and move any file of yours that the team's branch also has")
+  const names = inWay.lost.join(", ")
+  if (names !== "") throw new HeldBack(stage, `updating this clone would replace ${names}, and Git has no other copy; move or rename what is named here first`, `Move or rename ${names} in this copy of the workspace, because updating it would replace what is there and Git has no other copy`)
+  for (const name of inWay.same) {
+    const file = path.join(inWay.top, name)
+    const stat = lstatSync(file)
+    git.adopted.set(file, stat.isSymbolicLink() ? { link: readlinkSync(file) } : { bytes: readFileSync(file), mode: stat.mode })
+  }
+  git.must(args, stage)
+}
+
+// Going back to an older commit deletes a file a newer one had made tracked, even one that was here before the run.
+function putBackAdopted(git) {
+  for (const [file, { link, bytes, mode }] of git.adopted) {
+    if (lstatSync(file, { throwIfNoEntry: false })) continue
+    mkdirSync(path.dirname(file), { recursive: true })
+    if (link !== undefined) symlinkSync(link, file)
+    else writeFileSync(file, bytes, { mode })
+  }
+}
+
 // Checks the clone can take a write, signs in (`connect`), and brings the clone up to date with origin. Returns how
 // the change can land.
 async function prepareCheckout(git, connect) {
@@ -565,7 +604,7 @@ async function prepareCheckout(git, connect) {
   // A clone with no commit (a first push GitHub took although its answer was lost) simply takes origin's branch.
   const born = git(["rev-parse", "--verify", "--quiet", "HEAD"]).ok
   if (born && !git(["merge-base", "--is-ancestor", "HEAD", `origin/${base}`]).ok) return { refused: `Push or drop this clone's commits first: it has commits that are not on origin/${base}` }
-  git.must(["merge", "--quiet", "--ff-only", `origin/${base}`], "fetch")
+  moveToBase(git, ["merge", "--quiet", "--ff-only", `origin/${base}`], base, "fetch")
   return { mode: "remote", base, hub }
 }
 
@@ -590,6 +629,7 @@ function restore(git, base, ref, paths, folders, branch) {
   const outermost = [...folders].filter((folder) => ![...folders].some((other) => folder.startsWith(`${other}/`)))
   if (outermost.length > 0) git(["clean", "-fdq", "--", ...outermost])
   if (paths.length > 0) git(["clean", "-fdq", "--", ...paths])
+  putBackAdopted(git)
 }
 
 const ghText = (answer) => String(answer.stdout).trim()
@@ -681,7 +721,7 @@ async function landByPush({ git, base, write, message, created }) {
     for (let attempt = 1; attempt <= PUSH_TRIES; attempt += 1) {
       if (attempt > 1) {
         fetchBase(git, base)
-        git.must(["reset", "--quiet", "--hard", `origin/${base}`], "reset")
+        moveToBase(git, ["reset", "--quiet", "--hard", `origin/${base}`], base, "reset")
       }
       paths = write()
       if (paths === null) return { unchanged: true }
@@ -727,6 +767,7 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
   const back = () => {
     git.must(["switch", "--quiet", base], "branch")
     git(["branch", "-D", name])
+    putBackAdopted(git)
   }
   // The pull request has nothing left to do: close it and its branch.
   const abandon = async (why) => {
@@ -741,7 +782,7 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
   // whatever was pushed onto it before. False when the default branch already has the change: the pull request closes.
   const rebuild = async () => {
     fetchBase(git, base)
-    git.must(["reset", "--quiet", "--hard", `origin/${base}`], "reset")
+    moveToBase(git, ["reset", "--quiet", "--hard", `origin/${base}`], base, "reset")
     let rebuilt
     try {
       rebuilt = write()
@@ -819,7 +860,12 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
     // GitHub merged it: a fetch that fails now leaves the change in effect, unconfirmed by this clone.
     const fetched = git(["fetch", "--quiet", git.remote, `+refs/heads/${base}:refs/remotes/origin/${base}`], { network: true })
     if (!fetched.ok) return { commit, unfetched: firstLine(fetched.stderr) }
-    git.must(["merge", "--quiet", "--ff-only", `origin/${base}`], "fetch")
+    try {
+      moveToBase(git, ["merge", "--quiet", "--ff-only", `origin/${base}`], base, "fetch")
+    } catch (error) {
+      // It merged, so this must not read as a failed write.
+      return { commit, unfetched: error.message, first: error.first ?? `Fix what stopped Git from updating this copy of the workspace (${error.message})` }
+    }
     return { commit: commit ?? git(["rev-parse", "HEAD"]).stdout, ours }
   } catch (error) {
     if (pushed && result.pr === undefined) unpush()
@@ -838,9 +884,14 @@ function failedResult(result, error, extra = "") {
 // words); `next` is the person's next step.
 const notConfirmed = (result, base, missing, what, next) => ({ ...result, state: "failed", stage: "verify", reason: `${base} does not hold ${missing.join(", ")}`, message: `Check what the team's ${base} branch holds, then run the same command again. Not confirmed: GitHub says the pull request ${result.pr} merged, but that branch does not have ${what}. ${next}` })
 
-// GitHub merged the pull request, and this clone could not fetch the default branch to read it back; Git's own words
-// go in `reason`, not in the message a person reads.
-const unconfirmedResult = (result, landed, state, done, next) => ({ ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `Update this copy of the workspace and check its status once the network is back. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. ${next}` })
+// GitHub merged the pull request, and this clone could not fetch the default branch to read it back, or could not be
+// updated. What stopped it (`first`) comes before updating, because `git pull` would replace a file in the way. Git's own words go in
+// `reason`, not in the message a person reads.
+const unconfirmedResult = (result, landed, state, done, next) => {
+  const lead = landed.first ? `${landed.first}. Then update this copy and check its status.` : "Update this copy of the workspace and check its status once the network is back."
+  const why = landed.first ? "This computer's copy was left as it was." : "This computer could not download it afterwards to double-check, probably a brief network problem."
+  return { ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `${lead} ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. ${why} ${next}` }
+}
 
 // A pull request left open, with GitHub's reason in plain words and the next step.
 function openResult(result, landed, base, lead) {

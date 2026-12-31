@@ -3634,8 +3634,13 @@ function untrackedInWay(git, from, to, env) {
 }
 
 /** The files at `root` that moving its checkout from `from` to `to` would destroy, ignored ones included; null when Git did not answer. `env` is what the command that moves it adds. */
-export function lostToCheckout({ root, from, to, spawnGit = spawnSync, env = { GIT_LFS_SKIP_SMUDGE: process.env.GIT_LFS_SKIP_SMUDGE } }) {
-  return untrackedInWay(runner(spawnGit, root), from, to, env)?.lost ?? null
+export function lostToCheckout(move) {
+  return inCheckoutsWay(move)?.lost ?? null
+}
+
+/** As `lostToCheckout`, with the untracked files that already are the incoming ones: `{ lost, same, top }`, `same` relative to `top`. */
+export function inCheckoutsWay({ root, from, to, spawnGit = spawnSync, env = { GIT_LFS_SKIP_SMUDGE: process.env.GIT_LFS_SKIP_SMUDGE } }) {
+  return untrackedInWay(runner(spawnGit, root), from, to, env)
 }
 
 // Which of these paths already are on disk what the target holds. A file matches by
