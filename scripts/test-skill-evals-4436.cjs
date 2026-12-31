@@ -177,11 +177,10 @@ function missingPermissionPair() {
 
 // A brief seldom names the skill, so a child's own start has to.
 function childrenOnBothHostsAreTold() {
-  const pointer = /Before a tool's message makes you stop or tell another agent to stop, read `desk-problem`/u;
   const env = { ...process.env, DESK_FACTORY_HEADLESS: "" };
   const claude = spawnSync(process.execPath, [path.join(root, "plugins/desk/hooks/claude-child-start.cjs")], { env, encoding: "utf8", input: "{}" });
-  assert.match(JSON.parse(claude.stdout).hookSpecificOutput.additionalContext, pointer);
-  assert.match(require("../plugins/desk/hooks/lib/child-agent.cjs").CHILD_AGENT_LINE, pointer);
+  assert.match(JSON.parse(claude.stdout).hookSpecificOutput.additionalContext, /Read `desk-problem` before messages stop you\./u);
+  assert.match(require("../plugins/desk/hooks/lib/child-agent.cjs").CHILD_AGENT_LINE, /Before a tool's message makes you stop or tell another agent to stop, read `desk-problem`/u);
 }
 
 function heldBackHasTheSameSecondRoute() {
