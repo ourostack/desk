@@ -1668,8 +1668,8 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const appendLog = logText === undefined ? null : await prepareLog()
   lane?.capture(filePath, serializeMarkdown(merged, newBody))
   if (appendLog) logged = appendLog(filePath)
-  // A card written for a step goes through a temporary file and a rename, so a reader never sees it half written.
-  await writeMarkdown(filePath, merged, newBody, { atomic: step !== undefined || stepsNow !== null || resourceRows !== undefined })
+  // A card goes through a temporary file and a rename, so a reader never sees it half written.
+  await writeMarkdown(filePath, merged, newBody, { atomic: true })
   const finishes = TERMINAL_STATUSES.has(merged.status) && (!TERMINAL_STATUSES.has(existing.data.status) || uncommittedDoneOnDisk)
   const open = openResources(newBody)
   const resourceWrite = resourceRows !== undefined || !isDeepStrictEqual(openResources(existing.content), open)

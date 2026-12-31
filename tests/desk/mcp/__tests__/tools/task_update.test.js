@@ -138,6 +138,27 @@ test("task_update appends to body with a blank-line separator", async () => {
   )
 })
 
+test("a failed ordinary card write leaves the previous card whole", async () => {
+  const root = await mkTempDeskRoot()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "s", title: "T", body: "Original body" } })
+  const file = await fs.realpath(path.join(root, "t", "s", "task.md"))
+  const before = await fs.readFile(file, "utf8")
+  const writeFile = fs.writeFile
+  fs.writeFile = async (target, data, ...options) => {
+    if (target === file || String(target).startsWith(`${file}.`)) {
+      await writeFile(target, String(data).slice(0, 10), ...options)
+      throw new Error("interrupted write")
+    }
+    return writeFile(target, data, ...options)
+  }
+  try {
+    await assert.rejects(task_update({ deskRoot: root, input: { track: "t", slug: "s", note: "New note" } }), /interrupted write/u)
+  } finally {
+    fs.writeFile = writeFile
+  }
+  assert.equal(await fs.readFile(file, "utf8"), before)
+})
+
 test("task_update appends without a separator to empty or blank-line-terminated bodies", async () => {
   const root = await mkTempDeskRoot()
   const emptyPath = path.join(root, "t", "empty", "task.md")
