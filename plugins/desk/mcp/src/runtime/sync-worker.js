@@ -317,9 +317,13 @@ function* stillHeldBack(checkout) {
   const file = (name) => lstatSync(path.join(top.trimEnd(), name), { throwIfNoEntry: false })
   const here = paths.filter((name) => theirs.get(name)?.[0].startsWith("100") && file(name)?.isFile())
   const hashes = here.length > 0 ? yield ["-C", top.trimEnd(), "hash-object", "--", ...here] : ""
-  const same = new Set(hashes === null ? [] : here.filter((name, at) => hashes.split("\n")[at] === theirs.get(name)[2]))
+  let same = hashes === null ? [] : here.filter((name, at) => hashes.split("\n")[at] === theirs.get(name)[2])
+  // An ignored file is somebody's own, so one that only runs, or doesn't, where the incoming one differs still holds the update back.
+  const ignored = new Set(status.split("\0").filter((row) => row.startsWith("!! ")).map((row) => row.slice(3)))
+  const otherMode = process.platform === "win32" ? [] : same.filter((name) => ignored.has(name) && Boolean(file(name).mode & 0o100) !== (theirs.get(name)[0] === "100755"))
+  if (otherMode.length > 0 && (yield ["config", "--type=bool", "core.fileMode"])?.trim() !== "false") same = same.filter((name) => !otherMode.includes(name))
   // A file that already holds what is coming, or is gone where it is being deleted, is finished.
-  paths = paths.filter((name) => !same.has(name) && (theirs.has(name) || file(name)))
+  paths = paths.filter((name) => !same.includes(name) && (theirs.has(name) || file(name)))
   return paths.length > 0 ? { ...checkout, paths } : null
 }
 
@@ -699,6 +703,8 @@ export function readSyncStatus({ root, env }) {
 
 const localChanges = checkout => checkout?.state === "behind" && checkout.reason === "local_changes"
 export const gitTimedOut = checkout => checkout?.state === "behind" && checkout.reason === "git_timed_out"
+/** True while a check that ran out of time beside a level upstream still speaks for this checkout: the branch hasn't moved since. */
+const uncheckedAt = (checkout, refs) => gitTimedOut(checkout) && Boolean(checkout.level_at) && checkout.level_at === refs?.head
 const stuck = checkout => localChanges(checkout) || gitTimedOut(checkout) || checkout?.reason === "index_unverified"
 
 /** What session start and a save say about a checkout that can't be updated: from the first refusal, and naming only what still holds it back. */
@@ -715,9 +721,10 @@ export function staleCheckoutWarning({ root, env, recorded = readSyncStatus({ ro
   if (recent && !early) return null
   const refs = readUpstreamRefs(root)
   const level = refs && refs.head === refs.target
-  if (level && !unverified) return null
+  const unchecked = uncheckedAt(checkout, refs)
+  if (level && !unverified && !unchecked) return null
   const lag = counts === undefined ? aheadBehindCounts({ root, spawnGit: spawnSync }) : counts
-  if (lag?.behind === 0 && !unverified) return null
+  if (lag?.behind === 0 && !unverified && !unchecked) return null
   const behind = lag?.behind === 0 ? "level with"
     : Number.isSafeInteger(lag?.behind) && lag.behind > 0 ? `${lag.behind} commit${lag.behind === 1 ? "" : "s"} behind`
       : "an unknown number of commits behind"
@@ -725,6 +732,7 @@ export function staleCheckoutWarning({ root, env, recorded = readSyncStatus({ ro
   const desk = `Desk ${path.basename(path.resolve(root))} is ${behind} the last fetched ${upstream}.`
   const since = Number.isFinite(Date.parse(checkout.since)) ? checkout.since : "an unknown time"
   if (unverified) return `${desk} ${checkout.detail}. Desk has not updated it since ${since}. ${INDEX_RECOVERY}`
+  if (unchecked) return `${desk} Desk has not been able to check its files since ${since} because ${checkout.detail}. A background worker tries again with more time. If this stays, call desk_doctor.`
   if (gitTimedOut(checkout)) return `${desk} Files read from this checkout are out of date. Desk has not updated it since ${since} because ${checkout.detail}. A background worker tries again with more time. If this stays, call desk_doctor.`
   const inspect = `Review them with git -C ${shellQuote(root)} status --ignored before syncing; keep intentional restorations and staged or unstaged edits.`
   const paths = Array.isArray(checkout.paths) ? checkout.paths : []
@@ -1902,7 +1910,7 @@ export async function runSyncPushCli({ argv = process.argv.slice(2), env = proce
         const after = readSyncStatus({ root, env })
         // Workers run at once and share the record: a sibling may have moved the checkout up since one of them saw it behind, so Git decides.
         const behind = ran?.result === "behind" || (ran?.result === "ok" && after?.checkout?.state === "behind")
-        const stillBehind = behind && (after?.checkout?.reason === "index_unverified" || !holdsUpstream({ root, spawnGit }))
+        const stillBehind = behind && (after?.checkout?.reason === "index_unverified" || uncheckedAt(after?.checkout, readUpstreamRefs(root)) || !holdsUpstream({ root, spawnGit }))
         const outcome = behind && !stillBehind ? { result: "ok" } : ran
         if (stillBehind) {
           const reason = outcome.reason ?? after?.checkout?.reason

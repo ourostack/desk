@@ -546,12 +546,15 @@ for (const [why, next, spawnGit] of [
   assert.equal(await read(desk, "one.md"), "added\n")
 })
 
-for (const proven of [true, false]) test(`#4384: a file such an update added and somebody then deleted stays deleted when the old index is ${proven ? "" : "not "}proven`, { skip: noChangeTimes }, async () => {
+// With the old index proven, nothing shows whether the update never wrote its only file or somebody deleted it.
+for (const proven of [true, false]) test(`#4384: a file such an update added and that is gone ${proven ? "is named when the old index is proven" : "stays deleted when the old index is not proven"}`, { skip: noChangeTimes }, async () => {
   const { desk } = await onlyAdded("one.md")
   const at = proven ? 1 : new Date()
   await fs.utimes(path.join(desk, ".git/index"), at, at)
   await fs.unlink(path.join(desk, "one.md"))
-  assert.equal(catchUpBehind({ root: desk }).state, "current")
+  const result = catchUpBehind({ root: desk })
+  assert.deepEqual([result.state, result.reason], proven ? ["behind", "index_unverified"] : ["current", undefined])
+  if (proven) assert.match(result.detail, /whether it never wrote one\.md or somebody deleted it since/u)
   assert.deepEqual(status(desk), ["D  one.md"])
 })
 
@@ -638,4 +641,92 @@ test("#4384: after a switch interrupts the recovery, a file edited since is kept
   assert.equal(await read(desk, "edited.md"), "my draft\n")
   assert.equal(await read(desk, "added.md"), "added\n")
   assert.ok(!existsSync(path.join(desk, ".git/desk-files-put-back")))
+})
+
+test("#4384: a file somebody takes out of the index between Desk's two looks stays out, and so does the next commit", { skip: noChangeTimes }, async () => {
+  const { desk } = await lostIndex()
+  git(desk, ["add", "--", "added.md"])
+  let removed = false
+  const spawnGit = (cmd, args, opts) => {
+    const result = spawnSync(cmd, args, opts)
+    if (!removed && args.includes("diff-tree") && args.includes("--stdin")) {
+      assert.ok(!existsSync(path.join(desk, ".git/index.lock")))
+      removed = true
+      git(desk, ["rm", "-q", "--cached", "--", "added.md"])
+    }
+    return result
+  }
+  catchUpBehind({ root: desk, spawnGit })
+  assert.ok(removed)
+  assert.deepEqual(staged(desk), ["D\tadded.md"])
+  assert.equal(await read(desk, "added.md"), "added\n")
+  git(desk, ["commit", "-qm", "stop tracking it"])
+  assert.equal(git(desk, ["diff", "--name-status", "HEAD~1", "HEAD"]).trim(), "D\tadded.md")
+})
+
+for (const reached of ["none of them", "only the first"]) for (const later of [false, true]) test(`#4384: two updates in a row that lost their index, with ${reached} written, are finished${later ? " when another commit arrives" : ""}`, { skip: noChangeTimes }, async () => {
+  const { desk, elsewhere } = await behind()
+  loseIndex(desk)
+  if (reached === "only the first") {
+    for (const name of ["changed.md", "added.md", "edited.md", "untouched.md"]) await write(desk, name, git(desk, ["show", `HEAD:${name}`]))
+    await fs.unlink(path.join(desk, "removed.md"))
+  }
+  await nextSecond()
+  await upstream(desk, elsewhere, { "changed.md": "changed.md three\n" })
+  await nextSecond()
+  loseIndex(desk)
+  await write(desk, "mine.md", "my draft\n")
+  if (later) await upstream(desk, elsewhere, { "other.md": "unrelated\n" })
+  assert.equal(catchUpBehind({ root: desk }).state, later ? "caught_up" : "current")
+  level(desk)
+  assert.deepEqual(status(desk), [" M mine.md"])
+  assert.equal(await read(desk, "mine.md"), "my draft\n")
+  assert.equal(await read(desk, "changed.md"), "changed.md three\n")
+  assert.equal(await read(desk, "edited.md"), "edited.md two\n")
+  assert.equal(await read(desk, "added.md"), "added\n")
+  assert.ok(!existsSync(path.join(desk, "removed.md")))
+})
+
+for (const choice of ["bring it back", "keep it deleted"]) test(`#4384: a missing addition nothing can explain is named, and the command to ${choice} works`, { skip: noChangeTimes }, async () => {
+  const { desk, elsewhere } = await mkShared()
+  await upstream(desk, elsewhere, { "z.txt": "one\n" })
+  git(desk, ["pull", "-q", "--ff-only"])
+  await nextSecond()
+  await upstream(desk, elsewhere, { "a.sh": "added\n", "z.txt": "two\n" })
+  loseIndex(desk)
+  await write(desk, "draft.md", "my draft\n")
+  const before = status(desk)
+  const result = catchUpBehind({ root: desk })
+  assert.deepEqual([result.state, result.reason], ["behind", "index_unverified"])
+  assert.match(result.detail, /whether it never wrote a\.sh or somebody deleted it since/u)
+  assert.deepEqual(status(desk), before)
+  const command = choice === "bring it back" ? ["restore", "--staged", "--worktree", "--", "a.sh"] : ["commit", "-qm", "delete it", "--", "a.sh"]
+  assert.ok(result.detail.includes(`git ${command.filter(word => !["-qm", "delete it"].includes(word)).join(" ")}`), result.detail)
+  git(desk, command)
+  catchUpBehind({ root: desk })
+  assert.deepEqual(status(desk), ["?? draft.md"])
+  assert.equal(await read(desk, "draft.md"), "my draft\n")
+  assert.equal(await read(desk, "z.txt"), "two\n")
+  assert.equal(existsSync(path.join(desk, "a.sh")), choice === "bring it back")
+})
+
+test("#4384: an ignored file made during a recovery isn't written over when a switch undoes it", { skip: noChangeTimes }, async () => {
+  const { desk } = await lostIndex({ written: [], removed: false })
+  await write(desk, ".git/info/exclude", "/removed.md\n")
+  git(desk, ["branch", "other"])
+  let switched = false
+  const result = catchUpBehind({ root: desk, spawnGit: (cmd, args, opts) => {
+    const answer = spawnSync(cmd, args, opts)
+    if (!switched && recovers(args)) {
+      switched = true
+      assert.ok(!existsSync(path.join(desk, "removed.md")))
+      writeFileSync(path.join(desk, "removed.md"), "only here\n")
+      git(desk, ["symbolic-ref", "HEAD", "refs/heads/other"])
+    }
+    return answer
+  } })
+  assert.ok(switched)
+  assert.deepEqual([result.state, result.reason], ["behind", "index_unverified"])
+  assert.match(result.detail, /could not put these files back: .*removed\.md/u)
+  assert.equal(await read(desk, "removed.md"), "only here\n")
 })

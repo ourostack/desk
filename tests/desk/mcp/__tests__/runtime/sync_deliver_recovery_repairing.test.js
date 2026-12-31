@@ -6,7 +6,7 @@ import { spawn, spawnSync } from "node:child_process"
 import { removeTree } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { bare, commit, git, instantClock, mkShared, subjectsOnOrigin, intercept, mkDiverged, requireLinear, write, card } from "./_sync_delivery.js"
-import { blockedRef, deskPushNote, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { blockedRef, deskPushNote, deskPushReceipt, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { catchUpBehind, deliver, deliveryPaths, mergeDeskText, readUndeliveredCommits, undeliveredCommits } from "../../../../../plugins/desk/mcp/src/runtime/deliver.js"
 import { syncWorkspace } from "../../../../../plugins/desk/mcp/src/runtime/session-sync.js"
 import { compactStatus } from "../../../../../plugins/desk/mcp/src/runtime/status-compact.js"
@@ -255,22 +255,22 @@ test("#3731: keeps the note of such a move until its index is finished", async t
     waits(answering("diff-index", { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }), "behind", "git_timed_out")
     assert.ok(!existsSync(`${index}.lock`))
   })
-  // Desk goes on as it would without the note, because these may not pass. Without diff-index it can't tell what is staged, so it doesn't call the desk current (#4384).
+  // These may pass, but until they do the index is unfinished, so Desk doesn't call the desk current (#4384).
   for (const call of ["diff-index", "hash-object", "commit-tree", "update-index"]) await t.test(`${call} is refused`, () => {
-    waits(answering(call, { status: 128, stdout: "", stderr: "refused" }), ...(call === "diff-index" ? ["behind", "index_unverified"] : ["current", undefined]))
+    waits(answering(call, { status: 128, stdout: "", stderr: "refused" }), "behind", "index_unverified")
     assert.ok(!existsSync(`${index}.lock`))
   })
   await t.test("Git breaks off", () => {
     waits({ spawnGit(cmd, args, opts) {
       if (args.includes("diff-tree")) throw new Error("broke off")
       return spawnSync(cmd, args, opts)
-    } }, "current", undefined)
+    } }, "behind", "index_unverified")
     assert.ok(!existsSync(`${index}.lock`))
   })
   await t.test("the index cannot be locked", { skip: process.platform === "win32" || process.getuid() === 0 }, async () => {
     const folder = path.join(desk, ".git")
     await fs.chmod(folder, 0o555)
-    try { waits({}, "current", undefined) } finally { await fs.chmod(folder, 0o755) }
+    try { waits({}, "behind", "index_unverified") } finally { await fs.chmod(folder, 0o755) }
   })
   assert.equal(catchUpBehind({ root: desk }).state, "current")
   assert.equal(staged(desk), "")
@@ -431,4 +431,88 @@ for (const moment of ["before Desk looks", "before Desk takes the lock"]) test(`
   assert.deepEqual(catchUpBehind({ root: desk }), { state: "caught_up" })
   assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "one\n")
   assert.equal(git(desk, ["status", "--porcelain"]), "")
+})
+
+for (const [what, call, answer, words, summary] of [
+  ["Git refuses to back up its index", "commit-tree", { status: 128, stdout: "", stderr: "refused" }, /Desk has not updated it since/u, /stopped before its index was installed|could not/u],
+  ["Git is too slow to compare it", "diff-index", { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }, /has not been able to check its files since/u, /^Desk could not check this checkout\./u],
+]) test(`#4384: a level desk whose last update isn't finished because ${what} is not called current by status or a save, until a retry finishes it`, async () => {
+  const { desk } = await lateMove()
+  const checkout = catchUpBehind({ root: desk, spawnGit: (cmd, args, opts) => args.includes(call) ? answer : spawnSync(cmd, args, opts) })
+  assert.equal(checkout.state, "behind")
+  const since = new Date(Date.now() - 3_601_000).toISOString()
+  updateSyncStatus(desk, process.env, { checkout: { ...checkout, since } })
+  const look = async () => {
+    const full = await desk_status({ deskRoot: desk, env: process.env })
+    return { full: full.sync.checkout_warning ?? "", compact: compactStatus(full), saved: deskPushReceipt({ root: desk, env: process.env, published: true }).desk_note ?? "" }
+  }
+  const stuck = await look()
+  for (const said of [stuck.full, stuck.saved]) {
+    assert.ok(said.includes(`Desk ${path.basename(desk)} is level with`), said)
+    assert.ok(said.includes(since), said)
+    assert.match(said, words)
+  }
+  assert.match(stuck.compact.summary, summary)
+  await syncWorkspace({ root: desk, env: process.env, scheduleDelivery: () => null })
+  assert.equal(staged(desk), "")
+  const after = await look()
+  assert.deepEqual([after.full, after.saved], ["", ""])
+  assert.doesNotMatch(after.compact.summary, summary)
+})
+
+test("#4384: a version staged over an interrupted write stays staged when upstream moves on to another one", async () => {
+  const { desk, elsewhere } = await behindBy(root => write(root, "z.txt", "two\n"))
+  dieAt(desk, ["update-ref", "-m"], "before")
+  await fs.rm(path.join(desk, ".git/index.lock"), { force: true })
+  assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
+  await write(desk, "z.txt", "three\n")
+  git(desk, ["add", "z.txt"])
+  await write(desk, "z.txt", "two\n")
+  await commit(elsewhere, "z.txt", "four\n", "a newer edit")
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  for (const attempt of ["first", "next"]) {
+    assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["z.txt"] }, attempt)
+    assert.equal(git(desk, ["show", ":z.txt"]), "three\n")
+    assert.equal(readFileSync(path.join(desk, "z.txt"), "utf8"), "two\n")
+  }
+  git(desk, ["commit", "-qm", "my version"])
+  assert.equal(git(desk, ["show", "HEAD:z.txt"]), "three\n")
+})
+
+for (const next of ["puts the file back", "changes it again"]) test(`#4384: words Git leaves out when it stores an interrupted write are kept when upstream ${next}`, async () => {
+  const { desk, elsewhere } = await mkShared()
+  const publish = async text => {
+    for (const name of ["note.md", "crlf.md"]) await write(elsewhere, name, text)
+    git(elsewhere, ["add", "-A"])
+    git(elsewhere, ["commit", "-qm", text.trim()])
+    git(elsewhere, ["push", "-q"])
+    git(desk, ["fetch", "-q"])
+  }
+  await write(elsewhere, ".gitattributes", "note.md ident\ncrlf.md text eol=crlf\n")
+  await publish("starting text\n")
+  git(desk, ["pull", "-q", "--ff-only"])
+  await publish("older $Id$\n")
+  dieAt(desk, ["update-ref", "-m"], "before")
+  await fs.rm(path.join(desk, ".git/index.lock"), { force: true })
+  const text = name => readFileSync(path.join(desk, name), "utf8")
+  const genuine = text("note.md")
+  assert.match(genuine, /^older \$Id: [0-9a-f]+ \$\n$/u)
+  const mine = "older $Id: local draft only $\n"
+  await write(desk, "note.md", mine)
+  const latest = next === "puts the file back" ? "starting text\n" : "newer text\n"
+  await publish(latest)
+  const result = catchUpBehind({ root: desk })
+  assert.equal(text("note.md"), mine)
+  if (next === "changes it again") {
+    assert.deepEqual(result, { state: "behind", reason: "local_changes", paths: ["note.md"] })
+    await write(desk, "note.md", genuine)
+    assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+    assert.equal(text("note.md"), latest)
+    assert.equal(git(desk, ["status", "--porcelain"]), "")
+  } else {
+    assert.equal(result.state, "caught_up")
+    assert.equal(git(desk, ["status", "--porcelain"]), " M note.md\n")
+  }
+  assert.equal(text("crlf.md"), latest.replace("\n", "\r\n"))
 })

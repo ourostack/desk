@@ -408,7 +408,7 @@ export async function runSessionSyncCli({ argv = process.argv.slice(2), env = pr
       name: "session-sync.js",
       summary: "Sync the desk with its remote; print the diagnostic when the sync does not resolve. Always exits 0 for a sync outcome.",
       effect: "private",
-      output: "nothing when synced, else the diagnostic block",
+      output: "nothing when synced, else the diagnostic block and what keeps this checkout behind",
       flags: {
         root: { type: "string", description: "The desk to sync; the DESK env var when left out." },
         publication: { type: "string", description: "How commits reach the remote; `deferred` leaves the push for later." },
@@ -422,7 +422,7 @@ export async function runSessionSyncCli({ argv = process.argv.slice(2), env = pr
           return {}
         }
         const result = await syncFn({ root, env })
-        if (result.state === "unresolved") lines = `${result.diagnostic}\n`
+        lines = [result.state === "unresolved" && result.diagnostic, result.checkout_warning].filter(Boolean).map((said) => `${said}\n`).join("")
         return {}
       },
     }),

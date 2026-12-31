@@ -128,3 +128,28 @@ test("#4384: a failed push keeps when an index that can't be verified first bloc
     assert.equal(readSyncStatus({ root: desk, env }).checkout.since, since)
   }
 })
+
+test("#4384: an ignored script that differs from the incoming one only in its permission stays named, beside a push conflict too", { skip: process.platform === "win32" }, async () => {
+  const { desk, elsewhere } = await mkShared()
+  for (const name of ["run.sh", "out/run.sh"]) await write(elsewhere, name, "#!/bin/sh\n")
+  git(elsewhere, ["add", "-A"])
+  git(elsewhere, ["commit", "-qm", "scripts"])
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  git(desk, ["fetch", "-q"])
+  await write(desk, ".git/info/exclude", "/run.sh\n/out/\n")
+  for (const name of ["run.sh", "out/run.sh"]) {
+    await write(desk, name, "#!/bin/sh\n")
+    await fs.chmod(path.join(desk, name), 0o755)
+  }
+  await runPushWorker({ root: desk, env, clock: instantClock, fileProblem: () => assert.fail("no filing") })
+  assert.deepEqual(readSyncStatus({ root: desk, env }).checkout.paths.toSorted(), ["out/run.sh", "run.sh"])
+  updateSyncStatus(desk, env, current => ({ checkout: { ...current.checkout, since: new Date(Date.now() - 3_601_000).toISOString() } }))
+  for (const conflict of [false, true]) {
+    if (conflict) updateSyncStatus(desk, env, { blocked: true, reason: "conflict", paths: ["notes/shared.md"], unpushed: 1, blocked_count_source: git(desk, ["rev-parse", "HEAD"]).trim() })
+    const { sync } = await desk_status({ deskRoot: desk, env })
+    assert.deepEqual(sync.checkout.paths.toSorted(), ["out/run.sh", "run.sh"])
+    assert.match(deskPushReceipt({ root: desk, env, hasPendingLocal: true }).desk_note, /(?:: |, )run\.sh/u)
+  }
+  await fs.chmod(path.join(desk, "run.sh"), 0o644)
+  assert.deepEqual((await desk_status({ deskRoot: desk, env })).sync.checkout.paths, ["out/run.sh"])
+})
