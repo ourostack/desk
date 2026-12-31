@@ -181,7 +181,7 @@ export function watchGitHead(gitDir, options, listener) {
 /**
  * Build a session. `deps` carries everything index.js resolved or was given:
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
- * replaceStalled (`{ afterMs, ask(), keep(waiting) }` when the idle proxy can replace a server stuck starting: after that long in one step of the first start, a reply asks it to. Before that long in any step, a call turned away asks it to keep this server until that tool is called again, and desk_status until the start ends, or with `detail: true` until the detail has been given. Otherwise null),
+ * replaceStalled (`{ afterMs, ask(), keep(waiting) }` when the idle proxy can replace a server stuck starting: after that long in one step of the first start, a reply asks it to. Before that long in any step, a call turned away asks it to keep this server until that tool is called again, and desk_status until the start ends, or with `detail: true` until the detail has been worked out. Otherwise null),
  * args, authorityProviders, readinessStateHome, deskStateDir, git, watch, timers, stderr, notifyToolsChanged, launcher.
  */
 function switchFailureReason(snapshot) {
@@ -439,7 +439,7 @@ export function createDeskSession(deps) {
   // What the idle proxy is asked to keep this server for: the tools turned away and not called again yet, and a start somebody was told about.
   const turnedAway = new Set()
   let askedAboutStart = false
-  // The full desk_status detail was asked for and is still being worked out. An idle stop would lose it, and the next server would start on it from nothing.
+  // The full desk_status detail was asked for and is still being worked out. An idle stop would lose it, and the next server would start on it from nothing. It ends with the work, not with the next call, which may never come: the proxy waits one more idle time after that.
   let detailOwed = false
   let held = false
 
@@ -1392,7 +1392,7 @@ export function createDeskSession(deps) {
       ...(payload.detail_pending === true ? { pending: PENDING_STATUS_FIELDS.filter((field) => payload[field] === undefined) } : {}),
     }
     if (input?.detail === true && deps.replaceStalled) {
-      detailOwed = !disposed && !stepOverdue() && (payload.detail_pending === true || (snapshot.state === "admitting" && detailFrom === null && payload.status_error === undefined))
+      detailOwed = !disposed && !stepOverdue() && payload.detail_pending === true && statusRun !== null
       if (detailOwed) hold()
     }
     // Compact unless asked: the full payload is tens of KB, and an agent only wants "ready or not, and what do I do".
@@ -1456,17 +1456,15 @@ export function createDeskSession(deps) {
             (lastStatusDetail === null || lastStatusDetail.seq < run.seq)) lastStatusDetail = { payload, at: run.at, seq: run.seq }
         return { payload }
       })
-      .catch((error) => {
-        // Nothing is left to lose. An abandoned run doesn't count: the one that replaced it still owes the detail.
+      .catch((error) => ({ error }))
+      .finally(() => {
+        retainStatusReader(run)
+        // An abandoned run ends nothing: the one that replaced it still owes the detail.
         if (statusRun === run) {
+          statusRun = null
           detailOwed = false
           releaseHold()
         }
-        return { error }
-      })
-      .finally(() => {
-        retainStatusReader(run)
-        if (statusRun === run) statusRun = null
       })
     statusRun = run
     return run

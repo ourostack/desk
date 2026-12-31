@@ -1591,7 +1591,7 @@ test("under the idle proxy desk_status keeps a server only until its start ends 
   assert.deepEqual(kept, [true, false])
 })
 
-test("under the idle proxy a full desk_status that is still being worked out keeps the server until it has been given (#4475)", async (t) => {
+test("under the idle proxy a full desk_status that is still being worked out keeps the server only until that work ends, whether or not anyone asks again (#4475)", async (t) => {
   const keepAlive = setInterval(() => {}, 1000)
   t.after(() => clearInterval(keepAlive))
   const runtime = fakeRuntime()
@@ -1607,27 +1607,24 @@ test("under the idle proxy a full desk_status that is still being worked out kee
   assert.deepEqual(kept, [true])
   work.resolve({ content: [{ type: "text", text: JSON.stringify({ status: "ok", local_db: { state: "worked out" } }) }] })
   await flush()
-  await status({})
-  assert.deepEqual(kept, [true], "the full detail has not been given yet")
+  assert.deepEqual(kept, [true, false], "nobody has asked again, and the server can go idle")
   assert.equal((await status({ detail: true })).local_db.state, "worked out")
   assert.deepEqual(kept, [true, false])
 })
 
-test("under the idle proxy a full desk_status asked for during a start keeps the server past that start (#4475)", async (t) => {
+test("under the idle proxy a full desk_status asked for during a start keeps the server only until that start ends (#4475)", async (t) => {
   const { session, kept, finish, ready } = await heldSession(t)
   await session.callTool({ name: "desk_status", input: { detail: true } })
   finish()
   await ready()
-  assert.deepEqual([kept.includes(true), kept.includes(false)], [true, false])
-  await session.callTool({ name: "desk_status", input: { detail: true } })
-  assert.equal(kept.at(-1), false)
+  assert.deepEqual([kept[0], kept.at(-1)], [true, false])
 })
 
 test("under the idle proxy a full desk_status asked for during a start that fails keeps nothing once it has failed (#4475)", async (t) => {
   const failing = Promise.withResolvers()
   const { session, kept } = await heldSession(t, () => failing.promise)
   await session.callTool({ name: "desk_status", input: { detail: true } })
-  assert.deepEqual(kept, [true, true])
+  assert.deepEqual(kept, [true])
   failing.reject(new Error("the runtime is broken"))
   await waitUntil(() => session.context.startupDone && session.context.phase === null)
   assert.equal(kept.at(-1), false)
