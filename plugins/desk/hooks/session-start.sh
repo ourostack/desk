@@ -16,7 +16,7 @@ desk_read=3
 . "$desk_root/hooks/lib/save-input"
 if [ -z "$desk_in" ]; then exec node "$desk_hook"; fi
 desk_out=$desk_runs/$desk_run
-if ! { rm -f "$desk_out" "$desk_out.taken" && true > "$desk_out"; } 2>/dev/null; then umask "$desk_umask"; exec node "$desk_hook" < "$desk_in"; fi
+if ! { { { [ ! -e "$desk_out.taken" ] && [ ! -L "$desk_out.taken" ]; } || rm -f "$desk_out.taken"; } && true > "$desk_out"; } 2>/dev/null; then umask "$desk_umask"; exec node "$desk_hook" < "$desk_in"; fi
 exec 4< "$desk_out"
 {
   if [ -n "$BASH_VERSION" ]; then set -m; fi
@@ -28,15 +28,25 @@ exec 4< "$desk_out"
     rm -f "$desk_out.taken"
     echo done
   } < "$desk_in" 2> /dev/null &
-  { sleep "$desk_wait"; echo late; sleep 5; echo last; } < /dev/null 2> /dev/null 4<&- &
+  if [ -z "$BASH_VERSION" ]; then
+    { sleep "$desk_wait"; echo late; sleep 5; echo last; } < /dev/null 2> /dev/null 4<&- &
+  fi
 } | {
-  read -r desk_end
+  if [ -n "$BASH_VERSION" ]; then
+    read -r -t "$desk_wait" desk_end || desk_end=late
+  else
+    read -r desk_end
+  fi
   if [ "$desk_end" = late ]; then
     if (set -C; : > "$desk_out.taken") 2> /dev/null; then
       # Node ended meanwhile, and its clean-up came before this file.
       if [ ! -e "$desk_out" ]; then rm -f "$desk_out.taken"; fi
     else
-      read -r desk_end
+      if [ -n "$BASH_VERSION" ]; then
+        read -r -t 5 desk_end || true
+      else
+        read -r desk_end
+      fi
     fi
   fi
   desk_answer=
