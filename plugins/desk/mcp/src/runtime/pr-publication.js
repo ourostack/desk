@@ -5,6 +5,7 @@ import { ghEnvFor } from "./remote-identity.js"
 import { ghLoopEnv } from "./gh-loop.js"
 import { shellQuote } from "../util/shell-quote.js"
 import { redactCredentialLikeText } from "../util/redact.js"
+import { pushLanded } from "./push-landed.js"
 import { hasStructuredAdmissionRefusal, summarizePushFailure } from "./admission-isolation.js"
 
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
@@ -289,6 +290,8 @@ function publishOne({ git, spawnGit, root, upstream, head, onto, policy, clock =
   // Neither does what this checkout's own hook refuses, and it did not get as far as the remote.
   const hookRefused = pushed.hookRefused === true && !deterministicAdmissionRefusal
   if (pushed.status !== 0 && !deterministicAdmissionRefusal && !hookRefused) { limit = REPEAT_PUSH_MS; pushed = git(pushArgs, limit) }
+  // Cut off, the push may still have reached the remote.
+  if (pushed.status === null && pushLanded((args) => git(args, FIRST_PUSH_MS), upstream.remote, `refs/heads/${branch}`, head) === "landed") pushed = { status: 0 }
   if (pushed.status !== 0) {
     const fullStderr = String(pushed.stderr ?? "")
     const pushTo = `refs/heads/${branch}`

@@ -42,7 +42,7 @@ const maxBootBytes = 256 * 1024;
 const readerLimitMs = 60000;
 
 const usage = `usage: node scripts/skill-evals.cjs run <suite-file|suite-id|--changed> [--dry-run|--no-receipt] [--subject-model <model>] [--judge-model <model>] [--reasoning-effort <level>] [--subject-reasoning-effort <level>] [--judge-reasoning-effort <level>] [--self-judge] [--harness <copilot-compatible-command>] [--base <ref>] [--concurrency <n>] [--timeout-seconds <n>] [--suite-timeout-seconds <n>] [--case <id[,id...]>] [--keep <directory>] [--input-root <dir>] [--plugins-root <dir>] [--allow-stale-sources] [--isolated] [--one-attempt]
---dry-run lists suites, case counts and models without starting a model or writing files.
+--dry-run lists suites, case counts, plugins and models without starting a model or writing files.
 --no-receipt runs the models and skips the receipt. --case, --allow-stale-sources, different reasoning efforts, and reading the plugins and the suite from different trees (one of --input-root/--plugins-root, or the two pointing at different checkouts) also skip the receipt; the same checkout for both still earns one.
 --allow-stale-sources runs a suite whose reviewedSourceFingerprint no longer matches its sources (e.g. an old skill against new cases), for a deliberate cross-version comparison; no receipt.
 --one-attempt gives each case one agent run and one question to the judge, for a comparison whose lost runs must stay lost. It needs --keep, and each keep folder takes one such run: starting again there is refused, whether or not the first run reached a verdict.
@@ -2018,7 +2018,13 @@ function bootResult({ directory }) {
     const { id, reason, ambiguity } = onlySession(directory);
     if (id === undefined) return { status: "unknown", reason: ambiguity ?? reason };
     const results = "config/state/ouroboros-skills/desk/boot-results";
-    const name = sha256(`s:${id}`).slice(0, 32);
+    let name = sha256(`s:${id}`).slice(0, 32);
+    if (fs.lstatSync(path.join(directory, results, `${name}.current`), { throwIfNoEntry: false })) {
+      const attempt = boundedText(directory, `${results}/${name}.current`, 16);
+      if (!/^[a-f0-9]{16}$/u.test(attempt)) return { status: "unknown", reason: "unreadable" };
+      name += `.${attempt}`;
+    }
+    if (fs.lstatSync(path.join(directory, results, `${name}.retired`), { throwIfNoEntry: false })) return { status: "unknown", reason: "unreadable" };
     if (!fs.lstatSync(path.join(directory, results, `${name}.txt`), { throwIfNoEntry: false })) return { status: "missing" };
     const text = boundedText(directory, `${results}/${name}.txt`, maxBootBytes);
     if (text === null) return { status: "unknown", reason: "unreadable" };
@@ -2893,6 +2899,12 @@ async function runCommand(args, api) {
     return;
   }
   entries = selectCases(entries, options.cases);
+  if (options.pluginsRoot !== null) {
+    const empty = entries.filter(({ suite }) => pluginDirectories(suite, pluginsRoot).length === 0);
+    if (empty.length > 0) {
+      api.fail(`no plugin would load for suite(s): ${empty.map(({ suite }) => suite.id).join(", ")}. No model started. Add a file from the plugin under test to each suite's \`sources\` (plugins/<name>/..., with plugin.json in that plugin directory under --plugins-root), review its cases and update reviewedSourceFingerprint, then rerun with --dry-run.`);
+    }
+  }
   // Before a model starts, confirm every skill under test has a usable description. A skill the agent can't see in its skill
   // list can't be matched to the task, so a round against it proves nothing; name the skill and stop rather than spend one.
   const descriptionProblems = entries.flatMap((entry) => skillDescriptionProblems(entry.suite, pluginsRoot, inputRoot).map((source) => `  ${entry.suite.id}: ${source} has an empty or missing \`description:\` in its front matter`));
@@ -2903,7 +2915,8 @@ async function runCommand(args, api) {
     console.log(`Dry run: no models started; no files written.\nModels: ${describeModels(options)}`);
     for (const entry of entries) {
       const count = entry.selectedCases.length;
-      console.log(`${entry.suite.id}: ${count} case${count === 1 ? "" : "s"}${needsReview(entry) ? "; review changed sources before running" : ""}`);
+      const plugins = pluginDirectories(entry.suite, pluginsRoot).map((directory) => path.relative(pluginsRoot, directory).replaceAll(path.sep, "/"));
+      console.log(`${entry.suite.id}: ${count} case${count === 1 ? "" : "s"}; plugins: ${plugins.join(", ") || "none"}${needsReview(entry) ? "; review changed sources before running" : ""}`);
     }
     return;
   }

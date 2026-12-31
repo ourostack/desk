@@ -11,6 +11,7 @@ import { scrubPublicGitText } from "./argv-safe-reason.js"
 import { canonicalKey, signHeartbeat, verifyHeartbeat } from "./keeper-identity.js"
 import { progressOf } from "./outcomes.js"
 import { drainsHome, readStates, writeStates } from "./poll-state.js"
+import { stoppable } from "./spawn-git-sync.js"
 import { checkDeliveryConfig, deliverFindings, waitIdentity } from "./keeper-delivery.js"
 
 const PEER_QUIET_MS = 30 * 60_000
@@ -269,7 +270,7 @@ export function beat({ dir, host, now, identity, context }) {
 }
 
 const GIT_TIMEOUT_MS = 30_000
-const git = (repo, args, input) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", input, timeout: GIT_TIMEOUT_MS, windowsHide: true })
+const git = (repo, args, input) => stoppable(spawnSync)("git", ["-C", repo, ...args], { encoding: "utf8", input, timeout: GIT_TIMEOUT_MS, windowsHide: true })
 
 function publicationFailure(step, { status, error, stderr }, input) {
   // Skip traces and echoed stdin. Spawn errors can include the command, and stdout carries object IDs.

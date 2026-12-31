@@ -1,0 +1,1 @@
+On Windows, Copilot session end no longer runs past its 3-second limit, and loses its check for unpushed work, when Windows PowerShell has no saved index of its installed modules. Session start no longer waits for a boot repair or problem report to finish, except where PowerShell is locked down (ConstrainedLanguage); it still starts and finishes in the background.

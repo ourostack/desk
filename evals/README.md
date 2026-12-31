@@ -4,7 +4,7 @@ For the live MCP-only recall check, run `node scripts/eval-desk-recall.mjs` from
 
 These files are behavior contracts for external agent runs.
 
-Regex prose checks can remain textually correct while composed runtime behavior regresses; these cases preserve external-run contracts, while CI validates schema, coverage, and source freshness only.
+CI checks the schema, coverage and source fingerprints. The required [Validate skills job](../docs/ci.md) checks for current receipts separately, so the other tests can finish while a draft waits for evaluation. The release checks the receipts again before publishing.
 
 CI does not run or judge a model.
 
@@ -13,6 +13,8 @@ CI does not run or judge a model.
 A real behavior claim requires an external harness result whose complete, current receipt passes `verify`.
 
 Declared source completeness is a maintainer-reviewed mapping that the script cannot infer; any change to a declared owner requires review.
+
+The runner selects plugins from `sources` without following plugin dependencies. When a suite lists a `plugins/desk/` source, include `plugins/plain-language/skills/plain-language/SKILL.md` too so the agent can load the skill Desk asks it to use before writing. Also declare `plugins/desk/skills/using-desk/SKILL.md`, the foundation Desk's worker contract assigns to its session-start hook, so shared guidance changes invalidate the suite's receipt.
 
 The pilot fingerprints each declared owner as a whole file; do not add section or anchor extraction unless whole-file review becomes insufficient.
 
