@@ -2,7 +2,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import {
   inspectStateBranch, isStateBranchName, repairStateBranch, runGit, stateBranchProblem, STATE_BRANCH_REPAIR,
@@ -120,6 +120,45 @@ test("runGit runs git asynchronously, drops Git location variables and never rej
   assert.equal(typeof (await runGit({ cwd: "/", args: ["--version"], env: undefined })).ok, "boolean")
 })
 
+test("#4284: an ignored file the state branch would replace stops the switch and is named", async () => {
+  const fixture = await makeGitDesk("desk-state-branch-ignored-")
+  const { desk } = fixture
+  git(desk, "checkout", "-q", "main")
+  writeFile(path.join(desk, "local.env"), "theirs\n")
+  git(desk, "add", "local.env")
+  git(desk, "commit", "-qm", "add local.env")
+  git(desk, "checkout", "-q", "--detach", "HEAD~1")
+  writeFile(path.join(desk, ".git/info/exclude"), "/local.env\n")
+  writeFile(path.join(desk, "local.env"), "mine\n")
+  const inspection = await inspectStateBranch({ root: desk, branch: "main" })
+  assert.equal(inspection.repairable, true)
+  // A hook can leave GIT_DIR naming another repository; the check has to look at the one the switch changes.
+  const elsewhere = await makeGitDesk("desk-state-branch-elsewhere-")
+  const before = process.env.GIT_DIR
+  process.env.GIT_DIR = path.join(elsewhere.desk, ".git")
+  let refused
+  try {
+    refused = await repairStateBranch({ inspection })
+  } finally {
+    if (before === undefined) delete process.env.GIT_DIR
+    else process.env.GIT_DIR = before
+  }
+  assert.deepEqual([refused.repaired, readFileSync(path.join(desk, "local.env"), "utf8")], [false, "mine\n"])
+  assert.match(stateBranchProblem(inspection, { failedRepair: refused }).fix, /would replace local\.env/u)
+  const unanswered = await repairStateBranch({ inspection, filesInWay: () => null })
+  assert.match(unanswered.message, /did not say/u)
+  // HEAD is read after the look for files, however long that takes.
+  const moved = await repairStateBranch({ inspection, filesInWay: () => {
+    git(desk, "commit", "-q", "--allow-empty", "-m", "meanwhile")
+    return []
+  } })
+  assert.equal(moved.reason, "head_moved")
+  git(desk, "checkout", "-q", "--detach", "HEAD~1")
+  // The same bytes lose nothing.
+  writeFile(path.join(desk, "local.env"), "theirs\n")
+  assert.equal((await repairStateBranch({ inspection })).repaired, true)
+})
+
 test("a HEAD that moves between the check and the switch aborts the repair", async () => {
   const fixtureState = { sha: "a".repeat(40) }
   const git = ({ args }) => {
@@ -145,7 +184,7 @@ test("a switch that leaves commits off every local branch reports them", async (
     assert.fail(`unexpected git ${key}`)
   }
   const inspection = { checked: true, ok: false, repairable: true, kind: "detached", branch: "main", toplevel: "/repo", gitDir: "/repo/.git", head: { branch: null, sha: "c".repeat(40) }, blockers: [] }
-  const repaired = await repairStateBranch({ inspection, git })
+  const repaired = await repairStateBranch({ inspection, git, filesInWay: () => [] })
   assert.equal(repaired.line, `repaired: detached HEAD → main (was ${"c".repeat(12)}); git noted 2 commit(s) not on a local branch: 1234567, 89abcde`)
 })
 
