@@ -356,10 +356,11 @@ const workerRow = "51 1 501 8 node server.js\n"
 const macFiles = `p10\nfcwd\nn${WT}\n`
 const both = { ok: true, stdout: "10\n99\n51\n" }
 const idle = { ok: true, stdout: "10\n99\n" }
-function macList({ before = both, table = agentRows + workerRow, files = macFiles, after = both } = {}, previous) {
+function macList({ before = both, table = agentRows + workerRow, files = macFiles, after = both, gone = [] } = {}, previous) {
   const probes = [before, after]
   return listLaneProcesses({
     platform: "darwin", uid: 501, self: 99, previous,
+    gone: (pid) => gone.includes(pid),
     run: async (file) => {
       if (file === "pgrep") return probes.shift()
       if (file === "lsof") return { ok: true, stdout: files }
@@ -374,9 +375,21 @@ test("macOS holds an unreadable worker unless the follow-up confirms its exit", 
     assert.deepEqual(steady.unreadable, [{ pid: 51, command: "node server.js" }], JSON.stringify(after))
     assert.equal((await planLanes({ ...steady, ...fakes(), cards: [DONE] })).end.length, 0)
   }
-  const exited = await macList({ after: idle })
+  const exited = await macList({ after: idle, gone: [51] })
   assert.deepEqual(exited.unreadable, [])
   assert.equal((await planLanes({ ...exited, ...fakes(), cards: [DONE] })).end.length, 1)
+})
+
+test("a clean cut after the planner in pgrep cannot erase a worker from either macOS read", async () => {
+  const hidden = { after: idle }
+  const visible = { files: `${macFiles}p51\nfcwd\nn${WT}\n` }
+  for (const reads of [[hidden, visible], [visible, hidden], [hidden, hidden]]) {
+    const steady = await steadyProcesses((previous) => macList(reads.shift(), previous), async () => {})
+    const { hold, end } = await planLanes({ ...steady, ...fakes(), cards: [DONE] })
+    assert.equal(end.length, 0)
+    assert.match(hold[0].why, /51 node/u)
+  }
+  await assert.rejects(macList({ table: agentRows, after: idle }), /ps left out process 51/u)
 })
 
 test("macOS refuses a clean cut between rows on either read, even if lsof cannot see the missing worker", async () => {
@@ -396,7 +409,7 @@ test("macOS refuses a clean cut between rows on either read, even if lsof cannot
 
 test("macOS tolerates churn and keeps a worker that arrived during the first read", async () => {
   const files = `${macFiles}p51\nfcwd\nn${WT}\n`
-  const first = { before: { ok: true, stdout: "10\n99\n40\n" }, table: agentRows, files }
+  const first = { before: { ok: true, stdout: "10\n99\n40\n" }, table: agentRows, files, gone: [40] }
   const reads = [first, { files }]
   const steady = await steadyProcesses((previous) => macList(reads.shift(), previous), async () => {})
   assert.match((await planLanes({ ...steady, ...fakes(), cards: [DONE] })).hold[0].why, /51 node/u)
@@ -681,8 +694,8 @@ test("a Linux process that exits while its folders are read holds nothing, unles
   }
 })
 
-test("only a confirmed Linux zombie releases the hold of a process still in /proc", async () => {
-  for (const [state, end] of [["Z (zombie)", 1], ["S (sleeping)", 0], ["unknown", 0]]) {
+test("only a confirmed Linux zombie with no remaining workers releases the hold of a process still in /proc", async () => {
+  for (const [state, threads, end] of [["Z (zombie)", 1, 1], ["Z (zombie)", 2, 0], ["Z (zombie)", 10, 0], ["Z (zombie)", null, 0], ["S (sleeping)", 1, 0], ["unknown", 1, 0]]) {
     for (const code of ["EACCES", "ENOENT"]) {
       const list = () => listLaneProcesses({
         platform: "linux", uid: 501, self: 99,
@@ -691,11 +704,11 @@ test("only a confirmed Linux zombie releases the hold of a process still in /pro
         readLink: async (file) => { if (file === "/proc/51/cwd") throw error(code); return WT },
         readText: async (file) => {
           assert.equal(file, "/proc/51/status")
-          return `Name:\tworker\nState:\t${state}\nPid:\t51\n`
+          return `Name:\tworker\nState:\t${state}\nPid:\t51\n${threads === null ? "" : `Threads:\t${threads}\n`}`
         },
       })
       const steady = await steadyProcesses(list, async () => {})
-      assert.equal((await planLanes({ ...steady, ...fakes(), cards: [DONE] })).end.length, end, `${state}, ${code}`)
+      assert.equal((await planLanes({ ...steady, ...fakes(), cards: [DONE] })).end.length, end, `${state}, threads: ${threads}, ${code}`)
     }
   }
 })

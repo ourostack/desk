@@ -14,6 +14,7 @@ import { readResources } from "../desk/resources.js"
 import { readSteps, SETTLED } from "../desk/steps.js"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { insidePath, samePath } from "./native-path.js"
+import { processGone } from "./process-gone.js"
 import { spawnGitAsync } from "./spawn-git-async.js"
 import { reachesRemote } from "./spawn-git-sync.js"
 import { readOnlyEnv } from "../util/read-only-git.js"
@@ -42,7 +43,7 @@ export function runCommand(file, args, { cwd, env = process.env, timeoutMs = 60_
  * cannot be read and are not counted. `missed` are processes that started during the read and ps doesn't list.
  * Check ps against independent PID lists on either side of it, from /proc on Linux and pgrep on macOS.
  */
-export async function listLaneProcesses({ platform, uid, run = runCommand, readLink, readDir, readText = readFile, self = process.pid, previous }) {
+export async function listLaneProcesses({ platform, uid, run = runCommand, readLink, readDir, readText = readFile, self = process.pid, previous, gone = processGone }) {
   if (platform === "win32") return { processes: [], cwdReadable: false, unreadable: [] }
   const procPids = async () => (await readDir("/proc").catch(() => [])).filter((name) => /^\d+$/u.test(name)).map(Number)
   const macPids = async () => {
@@ -91,13 +92,15 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
         files.get(pid).push(line.slice(1))
       }
     }
-    // The second inventory also checks for exits since lsof. An empty or failed read proves no exit.
+    // A PID in either list was seen after ps. Absence from both is not proof of exit: pgrep can stop between rows too.
     living = new Set(await macPids())
     missed = [...new Set([...files.keys(), ...living])].filter((pid) => !listed.has(pid))
     for (const pid of missed) {
       if (before.includes(pid) || previous?.has(pid)) throw incomplete(`no lane was judged: ps left out process ${pid}, which was running throughout`)
     }
-    if (!living.size && before.some((pid) => !listed.has(pid))) throw incomplete("no lane was judged: pgrep could not confirm whether the processes missing from ps exited")
+    for (const pid of before) {
+      if (!listed.has(pid) && !gone(pid)) throw incomplete(`no lane was judged: ps left out process ${pid} and its exit could not be confirmed`)
+    }
   }
   const processes = []
   for (const match of rows) {
@@ -119,11 +122,11 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
   }
   const exited = new Set()
   for (const { pid } of mine) {
-    if (living.size && !living.has(pid)) exited.add(pid)
+    if (living.size && !living.has(pid) && (platform === "linux" || gone(pid))) exited.add(pid)
     else if (platform === "linux") {
-      // A zombie stays in /proc until its parent reaps it, but owns no folders or files.
+      // After pthread_exit the main thread can be a zombie while other threads still own files.
       const status = await readText(`/proc/${pid}/status`, "utf8").catch(() => "")
-      if (/(?:^|\n)State:[ \t]+Z\b/u.test(status)) exited.add(pid)
+      if (/(?:^|\n)State:[ \t]+Z\b/u.test(status) && /(?:^|\n)Threads:[ \t]+1\n/u.test(status)) exited.add(pid)
     }
   }
   const active = (proc) => !exited.has(proc.pid)

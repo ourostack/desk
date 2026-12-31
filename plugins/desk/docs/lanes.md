@@ -23,7 +23,7 @@ A lane no card names holds, whatever its pull request says. Its agent records `w
 
 **Then nothing in it may be unsaved:**
 
-- **Its processes.** Exactly one agent session runs in the worktree. No other process works in it or has a file open there (desk #2931). That rules out a dev server, an editor or a drain target. If Desk can't read the folders of a process you own, it holds every lane unless it can confirm the process exited. A Linux zombie holds nothing: it has exited even though its parent hasn't collected it. If `ps` leaves out a process that was running throughout the read, no lane is judged. Run the plan again.
+- **Its processes.** Exactly one agent session runs in the worktree. No other process works in it or has a file open there (desk #2931). That rules out a dev server, an editor or a drain target. If Desk can't read the folders of a process you own, it holds every lane unless it can confirm the process exited. On macOS it checks a missing process ID directly, without sending a signal. On Linux a zombie holds nothing once it has no other threads. A worker thread can still have files open after the main thread exits. If `ps` leaves out a process that was running throughout the read, no lane is judged. Run the plan again.
 - **Its Git state:**
   - no merge, rebase, cherry-pick, revert or bisect is in progress;
   - `git fetch` succeeded;
