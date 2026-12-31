@@ -611,6 +611,8 @@ export function createDeskSession(deps) {
     context.personInput = personInput
     context.activation = activation.activationStatus
     context.stateBranchName = activation.stateBranch
+    const branchRepair = context.branchRepair
+    const pendingBranchRepair = branchRepair?.root === deskRoot && branchRepair.branch === activation.stateBranch
     resolvedInputs = inputs
     resolvedOwnershipKey = key
     const policy = activation.readinessPolicy
@@ -656,14 +658,25 @@ export function createDeskSession(deps) {
         branchProblem = stateBranchProblem(inspection, { failedRepair: repaired, automatic: startup })
       }
     }
-    if (!inspection.ok && branchProblem === null) branchProblem = stateBranchProblem(inspection, { automatic: startup })
-    const checkedHead = await watchHead(inspection.gitDir, observedHead?.certain === true)
+    let checkedHead = await watchHead(inspection.gitDir, observedHead?.certain === true && !pendingBranchRepair)
+    const headUnverified = () => checkedHead === null
+      ? pendingBranchRepair
+      : !checkedHead.certain || !observedHead?.certain || observedHead.identity !== checkedHead.identity ||
+        (pendingBranchRepair && inspection.ok && !inspection.head?.sha)
+    if (pendingBranchRepair && repairs.length > 0 && headUnverified() && !disposed && context.root?.root === deskRoot) {
+      // The switch already happened. Retry only its verification, within the
+      // same admission attempt, without trusting a sample that raced the check.
+      observedHead = await sampleHead(headBinding ?? bindHead(branchRepair.gitDir), true)
+      if (disposed) return null
+      inspection = await inspectStateBranch({ root: deskRoot, branch: activation.stateBranch, git })
+      checkedHead = await watchHead(inspection.gitDir, false, true)
+    }
     if (disposed || context.root?.root !== deskRoot) return null
-    if (checkedHead !== null && (!checkedHead.certain || !observedHead?.certain ||
-        observedHead.identity !== checkedHead.identity)) {
-      inspection = { ...inspection, ok: false }
+    if (!inspection.ok && branchProblem === null) branchProblem = stateBranchProblem(inspection, { automatic: startup })
+    if (headUnverified()) {
+      inspection = { ...inspection, ok: false, kind: "head_unverified" }
       branchProblem = headUncertainOutcome()
-      if (checkedHead.certain && headBinding !== null) {
+      if (checkedHead?.certain && observedHead?.identity !== checkedHead.identity && headBinding !== null) {
         signalHead(headBinding, { certain: false, reason: "head_changed_during_inspection" })
       }
     }
@@ -696,6 +709,11 @@ export function createDeskSession(deps) {
     // A signal can revoke this inspection while authority work is
     // awaited. Only the queued, fresh Git attempt may restore readiness.
     if (context.stateBranch.ok === false) return { state: "degraded", ...headUncertainOutcome(), repair }
+    if (pendingBranchRepair) {
+      // Only the ready outcome about to settle can vouch for the repair.
+      branchRepair.readyAttempt = admission.snapshot().attempts + 1
+      if (branchRepair.replied) context.branchRepair = null
+    }
     return { state: "ready", repair }
   }
 
@@ -835,21 +853,35 @@ export function createDeskSession(deps) {
       }
     }
   }
-  async function sampleHead(binding) {
+  async function withinHeadBudget(pending, waitMs = 500) {
+    let budget
+    const timeout = new Promise(resolve => {
+      budget = setTimeout(() => resolve({ certain: false, reason: "head_sample_budget" }), waitMs)
+      budget.unref?.()
+    })
+    try { return await Promise.race([pending, timeout]) }
+    finally { clearTimeout(budget) }
+  }
+  async function sampleHead(binding, waitForPending = false) {
+    // At repair verification, a watcher may own the sampler. Let it finish,
+    // but do not use its observation in place of a fresh sample.
+    if (waitForPending) {
+      const deadline = performance.now() + 500
+      let remaining
+      while (headSample !== null && currentHead(binding) && (remaining = deadline - performance.now()) > 0) {
+        const observed = await withinHeadBudget(headSample, remaining)
+        if (observed.reason === "head_sample_budget") return observed
+      }
+    }
+    if (!currentHead(binding)) return { certain: false, reason: "head_cancelled" }
     // A timeout is a freshness result, not cancellation of kernel work. One
     // retained operation globally prevents overlap even across root rebinding.
     if (headSample !== null || headDescriptors.size !== 0) return { certain: false, reason: "head_sample_pending" }
     const pending = readHead(binding)
     headSample = pending
-    let budget
-    const timeout = new Promise(resolve => {
-      budget = setTimeout(() => resolve({ certain: false, reason: "head_sample_budget" }), 500)
-      budget.unref?.()
-    })
     // No new sample may replace this owner before its finalizer settles.
     pending.finally(() => { headSample = null }).catch(() => {})
-    try { return await Promise.race([pending, timeout]) }
-    finally { clearTimeout(budget) }
+    return withinHeadBudget(pending)
   }
   function signalHead(binding, observation) {
     // Callers fence awaited observations and native callbacks; closeHeadWatch
@@ -922,7 +954,7 @@ export function createDeskSession(deps) {
     }
     return headBinding
   }
-  async function watchHead(gitDir, previousCertain) {
+  async function watchHead(gitDir, previousCertain, waitForPending = false) {
     if (disposed) return null
     if (typeof gitDir !== "string") {
       if (previousCertain) {
@@ -937,7 +969,7 @@ export function createDeskSession(deps) {
       return null
     }
     let binding = bindHead(gitDir)
-    let observation = await sampleHead(binding)
+    let observation = await sampleHead(binding, waitForPending)
     if (observation.reason === "head_destination_changed" && currentHead(binding)) {
       // This is reached only after the current authoritative Git inspection.
       // Same spelling is not same destination; discard old callbacks/timers.
@@ -945,7 +977,7 @@ export function createDeskSession(deps) {
       headBinding = { generation: ++headGeneration, root: context.root.root, gitDir, destination: null,
         verified: null, signal: null, dirty: false, request: null, timer: null }
       binding = headBinding
-      observation = await sampleHead(binding)
+      observation = await sampleHead(binding, waitForPending)
     }
     if (!currentHead(binding)) return null
     if (observation.certain) {
@@ -1293,7 +1325,8 @@ export function createDeskSession(deps) {
   function refusal(name, requirement, input) {
     const snapshot = admission.snapshot()
     let { code, fix, blockers } = snapshot
-    if (launcher?.mode !== "refuse" && requirement === "write" && context.stateBranch?.ok === false) {
+    if (launcher?.mode !== "refuse" && requirement === "write" && context.stateBranch?.ok === false &&
+        context.stateBranch.kind !== "head_unverified") {
       ({ code, fix, blockers } = stateBranchProblem(context.stateBranch, { automatic: !context.startupDone }))
     } else if (launcher?.blocksWrites && requirement === "write" && requirementMet("authority", context)) {
       ({ code, fix } = launcherReadOnlyOutcome(launcher))
@@ -1587,8 +1620,22 @@ export function createDeskSession(deps) {
       return jsonResult({ status: "refused", repair: STATE_BRANCH_REPAIR, code: problem.code, blockers: problem.blockers, fix: problem.fix }, true)
     }
     context.pendingRepairs.push(recordRepair(repaired.line))
+    const verification = { root: context.root.root, branch, gitDir: inspection.gitDir, readyAttempt: null, replied: false }
+    context.branchRepair = verification
+    // A gate timeout returns the current snapshot, not an outcome from the
+    // running attempt. It must not return readiness from before the switch.
+    context.stateBranch = { ...context.stateBranch, ok: false, kind: "head_unverified" }
+    invalidateStatus()
+    if (admission.snapshot().state === "ready") admission.fail({ ...headUncertainOutcome(), repair: repaired.line })
     release()
-    const snapshot = await admission.refresh({ force: true, waitMs: GATE_WAIT_MS })
+    let snapshot = await admission.refresh({ force: true, waitMs: GATE_WAIT_MS })
+    verification.replied = true
+    if (context.branchRepair === verification && verification.readyAttempt !== null) context.branchRepair = null
+    if (snapshot.state === "ready" && verification.readyAttempt !== snapshot.attempts) {
+      // Admission can be ready for different inputs without verifying this repair.
+      const unverified = headUncertainOutcome()
+      snapshot = { ...unverified, state: `degraded:${unverified.code}` }
+    }
     // When admission after the switch is not ready, say why. The answer is often pasted into a public report, so it
     // carries only the error's name, message and code, with credentials and machine paths redacted; desk_status
     // {detail:true} keeps the full diagnostic.
