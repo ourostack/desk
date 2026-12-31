@@ -48,10 +48,8 @@ const taskAt = (dir) => {
 async function run(receipt, args, update) {
   try {
     const result = await update(args)
-    if (receipt.begun) {
-      const file = cardFile(receipt.steps)
-      receipt.ended({ complete: !(result.commit?.status ?? result.update?.commit?.status), result, card: { file, hash: fileHash(file) } })
-    }
+    const file = cardFile(receipt.steps)
+    receipt.ended({ complete: !(result.commit?.status ?? result.update?.commit?.status), result, card: { file, hash: fileHash(file) } })
     return result
   } catch (error) {
     receipt.ended({ problem: error.message })
@@ -63,7 +61,8 @@ async function run(receipt, args, update) {
 async function alreadySaved({ deskRoot, person = null, input }, { steps, result, card }) {
   const note = "Desk had already saved this same call, so it didn't save it again. Send it once more only if you want a second copy."
   const file = existsSync(card.file) ? card.file : (await findCard({ deskRoot, person, ...taskAt(path.dirname(card.file)) }))?.file
-  const answer = { status: "already_saved", path: shownRelPath(deskRoot, file ?? card.file), ...(result.to === undefined ? {} : { from: result.from, to: shownRelPath(deskRoot, path.dirname(file ?? card.file)) }) }
+  const place = file ?? card.file
+  const answer = { status: "already_saved", path: shownRelPath(deskRoot, place), ...(result.to === undefined ? {} : { from: result.from, to: shownRelPath(deskRoot, path.dirname(place)) }) }
   if (file === undefined) return { ...answer, already_saved_note: `Look for the card with desk_search: this call was saved at \`path\`, and the card has moved since. ${note}` }
   if (fileHash(file) === card.hash) return { ...result, ...answer, already_saved_note: note }
   const text = plain(readFileSync(file, "utf8"))
@@ -83,12 +82,12 @@ async function alreadySaved({ deskRoot, person = null, input }, { steps, result,
 /** The answer when Desk can't finish the save: what landed, and what the caller does. */
 function unfinished({ deskRoot }, { steps, result, problem }) {
   const files = [...new Set(steps.flatMap((step) => step.part === "move" ? [step.from, step.to] : [step.file]))].filter((file) => existsSync(file))
+  const why = problem ?? result?.commit?.reason
   return {
-    ...(result?.commit ? { commit: result.commit, next: result.next } : {}),
     status: "unfinished",
     saved: Object.fromEntries(steps.map((step) => [step.part, step.landed ?? "unknown"])),
     files: files.map((file) => shownRelPath(deskRoot, file)),
-    summary: `task_update: Read \`files\`, send only what is missing, then save them with desk_save \`paths\`: this same call stopped before it finished, and Desk can't safely finish it.${steps.some(({ part }) => part === "move") ? " Check the task's row in each track.md too." : ""}${problem ? ` It stopped with: ${problem}` : ""}`,
+    summary: `task_update: Read \`files\`, send only what is missing, then save them with desk_save \`paths\`: this same call stopped before it finished, and Desk can't safely finish it.${steps.some(({ part }) => part === "move") ? " Check the task's row in each track.md too." : ""}${why ? ` It stopped with: ${why}` : ""}`,
   }
 }
 

@@ -13,6 +13,7 @@ import { task_create } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { commitAll, gitStatus, initGit, mkTrack } from "../tools/_move_fixture.js"
 import { git, makeGitDesk } from "./_admission_fixtures.js"
 import { mkTempRoot } from "../_temp_roots.js"
+import { removeTreeSync } from "../_remove_tree.js"
 
 const DAY = 24 * 60 * 60 * 1000
 const GONE = 2 ** 30
@@ -114,12 +115,20 @@ test("a log entry whose server died before queueing its commit is queued by the 
   }
 })
 
-test("a session that defers its pushes commits the log itself when it finishes a save", async () => {
+test("a session that defers its pushes commits what it finishes itself, the log too", async () => {
   const { root, send, crash, once } = await desk()
+  const env = { ...process.env, DESK_PUBLICATION: "deferred" }
+  for (const change of [{ note: WORDS.note }, { to_track: "other" }, { track: "other", to_track: "work" }]) {
+    await send({ ...SLOW, ...change }, { heard: false })
+    crash()
+    // As the server calls it, with Desk's own push.
+    const again = await send({ ...SLOW, ...change }, { env, schedulePush: undefined })
+    assert.deepEqual([again.status, again.desk_push], ["updated", "deferred"], JSON.stringify(again))
+  }
   const input = { ...SLOW, log: WORDS.log }
   await send(input, { heard: false })
   crash()
-  const again = await send(input, { env: { ...process.env, DESK_PUBLICATION: "deferred" } })
+  const again = await send(input, { env })
   assert.deepEqual([again.log.commit, again.log.desk_push], ["committed", "deferred"], JSON.stringify(again))
   assert.equal(git(root, "status", "--short", "--", "work/slow/log.md"), "")
   once("work", "slow", { log: WORDS.log })
@@ -155,15 +164,19 @@ test("a call that died before its first write runs from the start", async () => 
   once("work", "slow", { note: WORDS.note })
 })
 
-test("a commit that went in before the server died is not made again", async () => {
-  const { root, send, crash } = await desk()
-  const input = { ...SLOW, note: WORDS.note }
-  await send(input, { heard: false })
-  crash()
-  const head = git(root, "rev-parse", "HEAD")
-  const again = await send(input)
-  assert.equal(again.status, "updated", JSON.stringify(again))
-  assert.equal(git(root, "rev-parse", "HEAD"), head)
+test("a card that was written, and committed on Git, before the server died is not written or committed again", async () => {
+  for (const [onGit, noted] of [[true, true], [true, false], [false, true], [false, false]]) {
+    const { root, send, crash, once } = await desk({ onGit })
+    const input = { ...SLOW, note: WORDS.note }
+    await send(input, { heard: false })
+    // The server can die between the write and noting it.
+    crash((record) => { record.steps[0].done = noted })
+    const head = onGit ? git(root, "rev-parse", "HEAD") : null
+    const again = await send(input)
+    assert.equal(again.status, "updated", JSON.stringify(again))
+    once("work", "slow", input)
+    if (onGit) assert.equal(git(root, "rev-parse", "HEAD"), head)
+  }
 })
 
 test("a status change finishes the track's row and commits it with the card", async () => {
@@ -404,6 +417,22 @@ test("an archived task renamed with a resource's outcome gets that outcome when 
   assert.match(readFileSync(path.join(root, "work", "_archive", "older", "task.md"), "utf8"), /named transfer: QA acknowledged/u)
 })
 
+test("an archived task's resource outcome whose commit failed is finished by the same call", async () => {
+  const { root, send, block, clear } = await desk()
+  const identity = "branch:o/widgets#shared"
+  const old = path.join(root, "work", "_archive", "past")
+  mkdirSync(old, { recursive: true })
+  writeFileSync(path.join(old, "task.md"), `---\nstatus: done\n---\n${applyResource("", { identity, disposition: "retained-with-trigger", details: "Owner QA", review_on: "2000-01-01" }, "task_update", "work/past").body}`)
+  commitAll(root)
+  const input = { track: "work", slug: "past", archived_track: false, archived_task: true, resource: { identity, disposition: "named transfer", details: "QA acknowledged" } }
+  block()
+  assert.equal((await send(input)).commit.status, "failed")
+  clear()
+  const again = await send(input)
+  assert.deepEqual([again.status, again.path], ["updated", "work/_archive/past/task.md"], JSON.stringify(again))
+  assert.match(git(root, "show", "HEAD:work/_archive/past/task.md"), /named transfer: QA acknowledged/u)
+})
+
 test("a merge that stopped after the card's update goes on to merge", async () => {
   const { root, send, block, clear } = await desk({ slugs: ["slow", "keeper"] })
   const input = { ...SLOW, into_task: "keeper", note: WORDS.note }
@@ -426,18 +455,18 @@ test("on a branch that publishes to the default one, half a merge is left to the
   writeFileSync(path.join(root, "ops", "keeper", "task.md"), "---\nschema_version: 1\ntitle: Keeper\nstatus: active\n---\n\n# Keeper\n")
   git(root, "add", "-A")
   git(root, "commit", "-m", "keeper")
-  const { send, crash } = helpers(root, fixture.root)
+  const { send } = helpers(root, fixture.root)
   const input = { track: "ops", slug: "harbor-lights", into_task: "keeper", note: WORDS.note }
   // Only the card's half of a merge has landed.
   const { block, clear } = blockCommits(root)
   block()
   assert.equal((await send(input, { heard: false })).commit.status, "failed")
   clear()
-  crash()
   git(root, "switch", "-c", "elsewhere")
   const again = await send(input)
   assert.equal(again.status, "unfinished", JSON.stringify(again))
   assert.deepEqual(again.saved, { card: true })
+  assert.match(again.summary, /It stopped with: .*the hook said no/su)
 })
 
 test("the answer to a finished save tells the truth about a card that has changed since", async () => {
@@ -606,7 +635,7 @@ test("a record that can no longer be changed on the disk is kept in memory", asy
   const last = receipt({ ...SLOW, note: "another" })
   await last.find({ deskRoot: root, person: null })
   last.begin({ part: "card" })
-  rmSync(stateDir, { recursive: true, force: true })
+  removeTreeSync(stateDir)
   last.wrote("card", "the commit")
   last.ended({ complete: true, result: {} })
   assert.equal((await receipt({ ...SLOW, note: "another" }).find({ deskRoot: root, person: null })).complete, true)

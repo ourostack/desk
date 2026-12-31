@@ -2879,6 +2879,23 @@ test("an answer that comes while nobody waits is kept for the same call sent aga
     assert.deepEqual(statusFor(h, 3), status)
     assert.deepEqual(toolCalls(child).map((message) => message.id), sent)
   }
+  // It outlives the server that gave it, and the next one announcing its records doesn't drop it.
+  const kept = await updating(t, { announced: false })
+  await kept.h.advance(WAIT)
+  kept.child.say(DONE(2))
+  await kept.h.flush()
+  kept.child.leave(1)
+  await kept.h.flush()
+  await kept.h.host(CALL(7))
+  const next = kept.h.last()
+  assert.notEqual(next, kept.child)
+  next.say(RESUMED)
+  await kept.h.flush()
+  next.ipc("updates", { dir: kept.dir })
+  next.leave(1)
+  await kept.h.flush()
+  await kept.h.host(UPDATE(3))
+  assert.deepEqual(statusFor(kept.h, 3), ["updated"])
   // An error is passed on as it is.
   const { h, child } = await updating(t, { announced: false })
   await h.advance(WAIT)

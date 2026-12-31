@@ -678,6 +678,10 @@ function conflictedCardRoute(filePath, track, slug) {
   }
 }
 
+function conflictedCardCommit(filePath, track, slug) {
+  return { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) }
+}
+
 // On a Git desk, task_signoff and the archived-card resource write stage the
 // task.md they write (M4-5 fix round 4) only when the file held no unstaged
 // changes before this write, so a dirty/untracked card left by another session
@@ -1696,7 +1700,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   if (trackRow?.file) saveReceipt?.wrote("card", "committing the card", { row: true })
   if (lane && logged) companions.push("log.md", ...logCompanions)
   const { commit, published, ref } = stage ? commitCard(filePath, `task_update: ${track}/${slug}`, spawnGit, companions, `${track}/${slug}`, deskRoot)
-    : conflicted ? { commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(filePath, track, slug) } } : {}
+    : conflicted ? { commit: conflictedCardCommit(filePath, track, slug) } : {}
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   // For a synchronous publication, read the verified receipt even if the checkout has not caught up.
   const deskCommit = stage && !commit ? headSha(path.dirname(filePath), spawnGit, ref) : null
@@ -2398,7 +2402,7 @@ export async function finishCardSave({ deskRoot, person = null, file, row, commi
   let answer = {}
   if (isGitRepository(dir, spawnGit)) {
     if (hasUnmergedPath(dir, [path.basename(file)], spawnGit)) {
-      return withNext({ commit: { status: "failed", reason: CONFLICTED_CARD_REASON, route_around: conflictedCardRoute(file, path.basename(path.dirname(trackFile)), path.basename(dir)) } })
+      return withNext({ commit: conflictedCardCommit(file, path.basename(path.dirname(trackFile)), path.basename(dir)) })
     }
     const left = spawnGit("git", ["-C", dir, "--literal-pathspecs", "status", "--porcelain", "--", path.basename(file), ...companions], { windowsHide: true, encoding: "utf8", timeout: 10000 })
     // Git's clean answer means the earlier commit went in after all.
