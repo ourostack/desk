@@ -1,0 +1,1 @@
+Once a person has ended a hold, an agent whose own note still waits for it corrects the note first, copies only the records someone named, finishes the waiting work and then reports it. It no longer asks what the person meant or says the work is paused. A stop nobody has ended stays in force. [Preflight actions](skills/preflight-actions/SKILL.md) has the steps.

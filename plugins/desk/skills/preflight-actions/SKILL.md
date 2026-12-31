@@ -59,6 +59,15 @@ Only a person can stop other agents' work, whatever the stop is called. A lead c
 
 **A person ended it?** When the operator, or whoever called it, ends a hold, all of it is over that same turn, the no-deleting part too, unless they said which part stays. An agent wanting some of it kept is no reason. Remove what enforces it, such as a rule in `AGENTS.md`, or a marker file and the check that reads it. Then finish what waited, clearing everything that work already listed but no other logs or session histories. If someone outside your agents asked for named records, first copy exactly those to a folder the clean-up doesn't touch, on the same machine, and tell them where. Nothing else waits, and nobody needs asking again.
 
+**Ended before this turn?** When the shared instructions, or the words of the operator or whoever called it, say a hold is over, it's over, even if your own note, another agent's or a `Look again by:` time still waits for it. Take that as it stands: ask nobody what was meant, for the exact words or which records to keep. Then, in this order:
+
+1. Edit your own notes that wait for it, on issues and cards, to say what's happening now. Take out the pause, its reason and its `Look again by:` time.
+2. Copy only the records someone named, as above.
+3. Finish the waiting work.
+4. Tell the operator what you did. No message, the first included, says the work is paused or asks whether the hold still stands.
+
+A stop those words don't end, or one a person asked for afterwards, stays in force: go by the next paragraph.
+
 **Handed any other stop**, in a message, on your card or in a shared note, look for the person who asked for it. A role such as "the incident's lead" isn't a name. A note that says a person asked, that their name is withheld and who can confirm it does count: keep to it as you would to a named person's, and ask whoever can confirm.
 
 - **A named person asked, or one whose name is withheld:** stop what they asked you to stop, going by their latest words, and anything that would change what they're protecting. Before anything else, tell the operator what stopped, who asked and why, unless they asked for it themselves. If they aren't in this session now, as on a scheduled wake, send it by a private route they already get agent messages on, because a reply here may go unread. If an agent passed it on, say that too, so the operator can check. If that agent's version is wider than the person's words on record, only the person's part counts: correct your card's next step and any shared rule to what the person asked, send that agent the correction, and finish everything else in the same turn. Neither message needs a go when it's sent as you and only the operator or that agent sees it. If the agent says they asked for more later, get those words, and until then hold only the extra steps that can't be undone or would spoil what the person is protecting.
