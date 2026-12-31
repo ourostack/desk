@@ -394,8 +394,8 @@ function main() {
   // (pressure-tested 2026-11-12).
   assertSectionConcepts(section(skill, "Alignment"), [
     /Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
-    /Before explaining or advising on an app, site, repo, service or tool, even in chat, open it or its code\. No path on the desk\? Check `~\/Projects`\./u,
-    /Feature idea\? Use `evidence-discipline`\./u,
+    /Feature idea\? Load `evidence-discipline` first\./u,
+    /Before explaining or advising on an app, site, repo, service or tool, even in chat, open it or its code\. No path\? Try `~\/Projects`, `~\/code`\./u,
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
     // on main, and a plain phone-number change under a standing go stalled in 13 of 90 against 49 of 180. Trials of the first half alone
     // used a faulty rig, so they can't justify dropping the second.
@@ -409,6 +409,8 @@ function main() {
   const recommendations = section(owned("evidence-discipline"), "Primary sources before recommendations");
   assert.match(recommendations, /For a feature idea, first answer with today's product\./u);
   assert.match(recommendations, /look for the product by name in .*project folders.*If you can't open the product or its code, say so before giving an opinion\./u);
+  assert.match(recommendations, /If the existing action already expresses that choice, use it.*Don't ask again, even as an optional follow-up\./u);
+  assert.match(recommendations, /Before suggesting a separate acknowledgment, name what it would establish that the existing action does not\./u);
   assert.match(recommendations, /same event and audience, name the existing message or status and say what replaces it\. Don't add a second one\./u);
   assert.match(recommendations, /Propose tracking a different event only if the person's decision depends on telling the two apart\. Name both events, the evidence that distinguishes them and the decision it changes\./u);
   assert.match(recommendations, /What did the person ask to know\? What would the new record actually establish\?/u);

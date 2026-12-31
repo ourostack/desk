@@ -1,6 +1,6 @@
 ---
 name: evidence-discipline
-description: Use before a recommendation or claim that depends on external, mutable or unverified facts, before quoting an estimate, when the answer you have arrived at is complex, when writing factual claims into a PR, card, handoff or brief, before poll loops, ending processes or writing code that does, copying sign-in state, claiming a precedent or durability, writing tests or choosing what to test on, when an agent offers, approves or tells you to use a person's own account or login for a test, when a computer, service or sign-in you depend on doesn't answer or is far slower than usual, and when desk records disagree with a live source. Not needed for a routine status read from its source.
+description: Use before weighing a feature idea, before a recommendation or claim that depends on external, mutable or unverified facts, before quoting an estimate, when the answer you have arrived at is complex, when writing factual claims into a PR, card, handoff or brief, before poll loops, ending processes or writing code that does, copying sign-in state, claiming a precedent or durability, writing tests or choosing what to test on, when an agent offers, approves or tells you to use a person's own account or login for a test, when a computer, service or sign-in you depend on doesn't answer or is far slower than usual, and when desk records disagree with a live source. Not needed for a routine status read from its source.
 ---
 
 # Evidence discipline
@@ -39,7 +39,11 @@ Secondary sources may locate primary evidence, frame questions or reveal competi
 
 **Do not hand back while material evidence remains readable.** Reading, verification and synthesis are agent work, not decision points. Before returning a research-backed recommendation, pull every reasonably available primary-source thread that could change the answer, verify each load-bearing claim directly and name the remaining unknowns, so the human receives a decision rather than an invitation to authorize more research.
 
-**For a feature idea, first answer with today's product.** If the desk search turns up only notes or nothing, look for the product by name in the user's project folders (such as `~/Projects` and `~/code`). If needed, check connected repositories. Open the part the question is about. If you can't open the product or its code, say so before giving an opinion. Keep any advice conditional: an empty search doesn't mean the feature is missing.
+**For a feature idea, first answer with today's product.** Before giving even a quick opinion, open the part the question is about. With no path, look for the product by name in the user's project folders (such as `~/Projects` and `~/code`), then in connected repositories if needed. Desk notes alone can't show what the product does today. If you can't open the product or its code, say so before giving an opinion. Keep any advice conditional: an empty search doesn't mean the feature is missing.
+
+**Would the person be saying the same thing twice?** Describe the existing action and the proposed one in the person's words. If the existing action already expresses that choice, use it. Make the choice or its result clearer where it happens. Don't ask again, even as an optional follow-up. If you suggest a different control, say which one it replaces.
+
+Before suggesting a separate acknowledgment, name what it would establish that the existing action does not. For example, seeing an offer isn't accepting it. If acceptance matters, give the person a clear choice and record it once.
 
 Trace what each person does and sees. If they ask how to tell whether something happened, show where to look, what triggers that record and what it proves. The question alone doesn't show that the record is wrong.
 
