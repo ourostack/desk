@@ -7,6 +7,7 @@
 // capture (factory-end.cjs) is not registered: it runs only where someone registers it.
 
 const path = require("node:path");
+const { Readable } = require("node:stream");
 const { limitWorker, startDetached } = require("./detach-worker.cjs");
 const syncEnd = require("./sync-end.cjs");
 
@@ -18,11 +19,19 @@ function runJobs({ host, payload, env = process.env }) {
   return syncEnd.runHook({ host, payload, env });
 }
 
+// On Windows a process Node starts inherits PowerShell's output pipe, and Copilot waits for that pipe, so there PowerShell starts the
+// worker itself (copilot-hooks.json). `Start-Process` can't give it stdin, so the payload comes in the environment.
+function workerInput(stdin, env = process.env) {
+  const payload = env.DESK_SESSION_END;
+  delete env.DESK_SESSION_END;
+  return payload === undefined ? stdin : Readable.from([payload]);
+}
+
 // The command line of the entry file `hooks/session-end.cjs`.
 function main(argv = process.argv, stdin = process.stdin) {
   const host = argv[2];
   const work = argv[3] === "--worker"
-    ? (limitWorker(), syncEnd.readInput(stdin, 5000).then((payload) => runJobs({ host, payload })))
+    ? (limitWorker(), syncEnd.readInput(workerInput(stdin), 5000).then((payload) => runJobs({ host, payload })))
     : syncEnd.readInput(stdin).then((payload) => payload === null || headless(process.env) ? null : startDetached(ENTRY, [host, "--worker"], payload));
   work.then(() => process.exit(0), () => process.exit(0));
 }
