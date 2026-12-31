@@ -226,7 +226,7 @@ import { createInterface } from "node:readline"
 import { SHORT_SHA, createCommitResolver } from "./commit-resolve.js"
 import { normalizeRow, readSessionCommitTimes, readSessionRecord, readSessionRefs, readSessionRows } from "./copilot-usage.js"
 import { ENUMS, LIMITS, LOCAL_SCHEMA, PATTERNS, validPluginSource } from "./schema.js"
-import { addNullable, compareByStart, createHumanTurns, comparePrRefs, countOrNull, declaredFocus, dedupePrRefs, deskCallStatus, deskSavePaths, flagEmptyUsage, shellBinding, usageAbsent, withRequestedModel } from "./derive-common.js"
+import { addNullable, compareByStart, createHumanTurns, comparePrRefs, countOrNull, declaredFocus, dedupePrRefs, deskCallStatus, deskSavePaths, flagEmptyUsage, madeNoCard, shellBinding, usageAbsent, withRequestedModel } from "./derive-common.js"
 import { hostFlagsFor } from "./host-flags.js"
 import { parseDeskTaskLine } from "./desk-task-line.js"
 import { normalizeTimestamp } from "./time.js"
@@ -623,8 +623,9 @@ function createSessionFold() {
       if (!pending.spawns && !subagentByCall.has(toolCallId)) {
         addTimed({ kind: "tool", agent: pending.agent, tool: pending.kind, outcome }, pending.start, at, "tool_durations")
       }
-      if (pending.desk !== null) deskToolCalls.push({ ...pending.desk, agent: pending.agent, ok: outcome === "ok" })
-      if (pending.focus !== null && outcome === "ok") focusCalls.push({ agent: pending.agent, ...pending.focus })
+      const didIt = outcome === "ok" && !(pending.desk !== null && madeNoCard(data.result?.content))
+      if (pending.desk !== null) deskToolCalls.push({ ...pending.desk, agent: pending.agent, ok: didIt })
+      if (pending.focus !== null && didIt) focusCalls.push({ agent: pending.agent, ...pending.focus })
       if (pending.writes !== null && data.success === true) fileWrites.push(...pending.writes.map((write) => ({ ...write, agent: pending.agent })))
       // Only a recognised exit code of 0 counts: a failed `gh pr create` can still print an existing PR's URL. The result is matched for a PR URL and dropped.
       if (pending.prCreate && data.success === true && data.shellExecution?.exitCode === 0) {

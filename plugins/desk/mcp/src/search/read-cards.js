@@ -113,7 +113,7 @@ const SOURCE = `
 `
 
 /**
- * Reads one desk's cards on its own thread, so a folder that never answers holds up neither the server nor Node's few file threads.
+ * Reads one desk's cards on its own thread, so a folder that never answers holds up neither the server's work nor Node's few file threads. (The server's exit still waits for a read the folder never answers, as it does for any other file read.)
  * `cards` fills as they are read; `ended` settles to whether part of the desk couldn't be read; `stop` ends it early.
  */
 export function startReading(base) {

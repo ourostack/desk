@@ -1216,9 +1216,10 @@ test("task_create with focus: true is a focusCall as well as a deskToolCall; foc
     ...run("c7", 13, "desk-task_create", { track: "desk-plugin", slug: "plain" }),
     ...run("c8", 15, "desk-task_update", { track: "desk-plugin", slug: "updated", focus: true }),
     ...run("c9", 17, "desk-task_create", "not an object"),
+    ...run("c10", 19, "desk-task_create", { track: "desk-plugin", slug: "only-shown", focus: true }, { result: { content: JSON.stringify({ status: "not_created", cards: [] }) } }),
   ])
   assert.deepEqual(events.focusCalls, [{ agent: 0, at: at(1), track: "desk-plugin", slug: "new-task" }])
-  assert.deepEqual(events.deskToolCalls.map((entry) => [entry.slug, entry.ok]), [["new-task", true], ["parked", true], ["truthy", true], ["failed", false], ["bad", true], ["plain", true], ["updated", true]])
+  assert.deepEqual(events.deskToolCalls.map((entry) => [entry.slug, entry.ok]), [["new-task", true], ["parked", true], ["truthy", true], ["failed", false], ["bad", true], ["plain", true], ["updated", true], ["only-shown", false]])
   assert.equal(JSON.stringify(events.focusCalls).includes(SENTINEL), false)
   assert.equal(JSON.stringify(facts).includes("new-task"), false)
   assertValid(facts)

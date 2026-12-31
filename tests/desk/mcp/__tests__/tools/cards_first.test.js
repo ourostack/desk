@@ -114,7 +114,31 @@ test("ten closest by title and outcome from every desk, finished and archived to
     desk: "reports", path: path.join(other, "flat/noise/task.md"), status: "done", title: "Banging boiler at night",
     update: { desk: other, track: "flat", slug: "noise", status: "processing", return_reason: "agent_error" },
   })
-  assert.match(by("Boiler banging").update, /whole track is archived.*(?:git )?mv _archive\/old old/su)
+  const back = by("Boiler banging").update
+  assert.match(back, /^Its whole track is archived\. From .*(?:git )?mv _archive\/old old/su)
+  assert.ok(back.includes(`From ${other}, bring the track back`), back)
+})
+
+test("a card this session can't write to is handed to a session that can, before anything it would do there", async () => {
+  const [here, other] = [await desk(), await desk()]
+  const env = await registered([["home", here], ["team", other]])
+  await fs.mkdir(path.join(here, "desks/rosa"), { recursive: true })
+  await card(other, "_archive/old/boiler", { title: "Boiler banging", status: "done" })
+  const { answer } = await cardsFirst({ deskRoot: here, person: "rosa", input: NEW, env })
+  assert.equal(answer.cards.length, 1)
+  assert.match(answer.cards[0].update, /^This session can't write to the team desk\. Give this to a session there with the person's words, or tell the person if you can't: Its whole track is archived\. .*call task_update \{"track":"old"/su)
+})
+
+test("on a Crew desk the track's other cards are said to be in the member's folder", async () => {
+  const here = await desk()
+  const env = await registered([["home", here]])
+  await fs.mkdir(path.join(here, "_meta"), { recursive: true })
+  await fs.writeFile(path.join(here, "_meta/crew.json"), JSON.stringify({ version: 1 }))
+  await fs.writeFile(path.join(here, "_meta/desks.md"), "| alias | role | identity | desk |\n|---|---|---|---|\n| rosa | member | sample-member | desks/rosa |\n")
+  for (let n = 0; n < 12; n++) await card(here, `desks/rosa/house/room-${n}`, { title: `Boiler ${n}` })
+  const { answer } = await cardsFirst({ deskRoot: here, person: "rosa", input: NEW, env })
+  assert.ok(answer.cards.every((entry) => entry.path.startsWith("desks/rosa/house/")))
+  assert.match(answer.other_open_cards.how, /at desks\/rosa\/house\/<slug>\/task\.md\./u)
 })
 
 test("the call it gives puts the new words on an archived card of another desk and only the failed step back", async () => {

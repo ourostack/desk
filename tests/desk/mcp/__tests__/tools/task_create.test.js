@@ -513,7 +513,7 @@ test("task_create refuses a slug that sits in the archive, names the fix and wri
   await fs.writeFile(path.join(archived, "task.md"), "---\ntitle: Old\nstatus: done\n---\n", "utf8")
   await assert.rejects(
     task_create({ deskRoot: root, input: { track: "t", slug: "old-job", title: "Again" } }),
-    (error) => error.message === "task_create: Use task_update (unarchive: true) to bring it back, or choose another slug: t/old-job already exists in the archive. To work on it again, bring it back with task_update (unarchive: true), then task_update with return_reason. To start different work, choose another slug.",
+    (error) => error.message === 'task_create: Use task_update (unarchive: true) to bring it back if it is the same work, or choose another slug if it isn\'t: t/old-job already exists in the archive. To bring it back, call task_update {"track":"t","slug":"old-job","unarchive":true,"status":"processing","return_reason":"agent_error"} with a `log` of what they said now; `return_reason` is "changed_ask" if they now want something different.',
   )
   assert.equal(await exists(path.join(root, "t", "old-job")), false)
   const made = await task_create({ deskRoot: root, input: { track: "t", slug: "brand-new", title: "New" } })

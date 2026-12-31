@@ -851,10 +851,12 @@ test("task_create with focus: true is a focusCall as well as a deskToolCall; foc
     output(14, "c7", "ok"),
     call(15, "c8", "task_update", { track: "desk-plugin", slug: "updated", focus: true }, "mcp__desk__"),
     output(16, "c8", "ok"),
+    call(17, "c9", "task_create", { track: "desk-plugin", slug: "only-shown", focus: true }, "mcp__desk__"),
+    output(18, "c9", `Wall time: 0.2 seconds\nOutput:\n${JSON.stringify([{ type: "text", text: JSON.stringify({ status: "not_created", cards: [] }, null, 2) }])}`),
   ]
   const { facts, events } = await deriveRoot(home, lines)
   assert.deepEqual(events.focusCalls, [{ agent: 0, at: at(1), track: "desk-plugin", slug: "new-task" }])
-  assert.deepEqual(events.deskToolCalls.map((entry) => [entry.slug, entry.ok]), [["new-task", true], ["parked", true], ["truthy", true], ["failed", false], ["bad", true], [undefined, true], ["plain", true], ["updated", true]])
+  assert.deepEqual(events.deskToolCalls.map((entry) => [entry.slug, entry.ok]), [["new-task", true], ["parked", true], ["truthy", true], ["failed", false], ["bad", true], [undefined, true], ["plain", true], ["updated", true], ["only-shown", false]])
   assert.equal(JSON.stringify(events.focusCalls).includes(SENTINEL), false)
   assert.equal(JSON.stringify(facts).includes("new-task"), false)
   assert.deepEqual(validateLocalFacts(facts), { ok: true, errors: [] })

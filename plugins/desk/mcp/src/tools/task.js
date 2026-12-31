@@ -992,12 +992,12 @@ export async function task_create({ deskRoot, input, person = null, search, stat
   const nameNote = takeName({ tool: "task_create", field: "slug", name: slug, result: validateName(slug), rename: "task_update `to_slug`", where: [track] })
   if (await pathExists(filePath) || worktreePublication()?.listing(filePath)) {
     throw Object.assign(new Error(
-      `task_create: Use task_update on the task that has this name if it is the same work, or choose another slug if it isn't: task already exists at ${relPath(deskRoot, filePath)}`), { code: "task_create_task_already_exists_at" })
+      `task_create: Use task_update on the task that has this name if it is the same work, or choose another slug if it isn't: task already exists at ${relPath(deskRoot, filePath)}. For the same work, call task_update ${JSON.stringify({ track, slug })} with a \`log\` of what they said now; if it is done, add "status":"processing" and a \`return_reason\`.`), { code: "task_create_task_already_exists_at" })
   }
   // A delivered task sits in the archive under its own slug; creating over it would start the job again with a clean record.
   const archived = await resolveWriteTarget({ deskRoot, person, segments: [track, "_archive", slug] })
   if (await pathExists(archived) || worktreePublication()?.listing(archived)) {
-    throw Object.assign(new Error(`task_create: Use task_update (unarchive: true) to bring it back, or choose another slug: ${track}/${slug} already exists in the archive. To work on it again, bring it back with task_update (unarchive: true), then task_update with return_reason. To start different work, choose another slug.`), { code: "task_create_true_to_bring_it_back" })
+    throw Object.assign(new Error(`task_create: Use task_update (unarchive: true) to bring it back if it is the same work, or choose another slug if it isn't: ${track}/${slug} already exists in the archive. To bring it back, call task_update ${JSON.stringify({ track, slug, unarchive: true, status: "processing", return_reason: "agent_error" })} with a \`log\` of what they said now; \`return_reason\` is "changed_ask" if they now want something different.`), { code: "task_create_true_to_bring_it_back" })
   }
   // Only a call over MCP brings `cardsFirst`: code that imports this function makes its card at once.
   const look = await cardsFirst?.({ deskRoot, person, input: values, env, session, signal })

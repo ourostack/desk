@@ -89,6 +89,12 @@ function closest(cards, wanted) {
 
 const shorten = (line, chars) => (line.length <= chars ? line : `${line.slice(0, chars).replace(/\s+\S*$/u, "")}…`)
 
+/** `rel` is under the member's folder on a Crew desk. This session's own desk needs no full path. */
+function shownPath(desk, rel) {
+  const file = path.join(personPrefix(desk.path, desk.person), rel)
+  return desk.current ? path.relative(desk.path, file).split(path.sep).join("/") : file
+}
+
 function show(card, { session, env }) {
   const { desk, track, slug } = card
   const file = path.join(personPrefix(desk.path, desk.person), card.rel)
@@ -100,14 +106,14 @@ function show(card, { session, env }) {
   }
   const reached = desk.current || takesDesk({ desk, writer: session.person, env })
   let update = call
-  if (!reached) update = `From a session on the ${desk.name} desk, call task_update ${JSON.stringify({ ...call, desk: undefined })}: this session can't write there.`
-  if (card.trackArchived) {
-    const back = card.whole ? trackBackCommand({ deskRoot: desk.path, file, track, slug }) : "Bring the track's folder out of _archive"
-    update = `Its whole track is archived. ${back}. Then ${reached ? "" : `from a session on the ${desk.name} desk, `}call task_update ${JSON.stringify(reached ? call : { ...call, desk: undefined })}.`
+  if (!reached || card.trackArchived) {
+    const back = card.whole ? trackBackCommand({ deskRoot: desk.path, file, track, slug, from: desk.path }) : "Bring the track's folder out of _archive"
+    const written = JSON.stringify(reached ? call : { ...call, desk: undefined })
+    update = `${reached ? "" : `This session can't write to the ${desk.name} desk. Give this to a session there with the person's words, or tell the person if you can't: `}${card.trackArchived ? `Its whole track is archived. ${back}. Then call` : "Call"} task_update ${written}.`
   }
   return {
     desk: desk.name,
-    path: desk.current ? path.relative(desk.path, file).split(path.sep).join("/") : file,
+    path: shownPath(desk, card.rel),
     status: [card.status || "no status", ...(card.archived || card.trackArchived ? ["archived"] : [])].join(", "),
     title: redactTitle(card.title),
     ...(card.outcome && { outcome: shorten(redactCredentialLikeText(card.outcome), OUTCOME_CHARS) }),
@@ -119,7 +125,7 @@ function show(card, { session, env }) {
 /** The rest of the track's open cards, one short line each: a big track has dozens. */
 function othersInTrack(cards, { track }) {
   const { desk } = cards[0]
-  const file = `${desk.current ? "" : `${personPrefix(desk.path, desk.person)}${path.sep}`}${track}/<slug>/task.md`
+  const file = shownPath(desk, path.join(track, "<slug>", "task.md"))
   return {
     how: `The track's other open cards, each "<slug> (<status>): <title>", at ${file}. One with no status is processing. The \`update\` for one is ${JSON.stringify({ ...(!desk.current && { desk: desk.path }), track, slug: "<slug>" })}.`,
     cards: cards.map((card) => `${card.slug}${card.status === "processing" ? "" : ` (${card.status || "status missing"})`}: ${shorten(redactTitle(card.title), SHORT_TITLE_CHARS)}`),
@@ -127,12 +133,13 @@ function othersInTrack(cards, { track }) {
 }
 
 const STEP = '"step":{"id":"<the part that failed>","state":"in progress","evidence":"<what they say is wrong>"}'
+const NEW_STEP = '"step":{"id":"<the new part>","state":"pending"}'
 
 function answerWith(cards, others, { input, notRead }) {
   return {
     status: "not_created",
     next: "Decide whether one of these cards is already meant to bring about what the person wants; no new card is made yet. Go by the outcome they want, not the wording: asking again, hurrying it, adding to it, or saying it still isn't right all belong on that card, open or done. A card that only shares words or an app isn't it. Read a card's file if its line doesn't settle it.",
-    if_it_is_one_of_these: `Make no new card. Call task_update with that card's \`update\` and a \`log\` of the date, who asked, their own words, and what didn't work. Its \`return_reason\` "agent_error" says what was delivered doesn't hold up, whether or not the cause is known yet; make it "changed_ask" if they now want something different. If only part of a card with \`delivered_steps\` failed, add ${STEP}; the rest stays delivered.${input.focus === true ? " If the card is on this desk, then call task_focus for it." : ""}`,
+    if_it_is_one_of_these: `Make no new card. Call task_update with that card's \`update\` and a \`log\` of the date, who asked, their own words, and what didn't work. A \`return_reason\` of "agent_error" says what was delivered doesn't hold up, so keep it while the cause isn't known; make it "changed_ask" if they now want something different, or "external" if something outside broke it. On a card with \`delivered_steps\`, name the part: if one failed, add ${STEP} and the rest stays delivered; if they want one more, add ${NEW_STEP}. A paused or blocked card stays so: add "status":"processing" if they want it carried on now and nothing stops it.${input.focus === true ? " If the card is on this desk, then call task_focus for it." : ""}`,
     if_it_is_none_of_these: "Make the same task_create call again: it makes the card.",
     ...(notRead.length > 0 && { desks_not_read: notRead }),
     cards,
