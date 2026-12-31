@@ -4,7 +4,7 @@
 
 import * as path from "node:path"
 
-import { powerShellToShell } from "./powershell.mjs"
+import { powerShellToShell, unfoldNested } from "./powershell.mjs"
 
 const DRIVE = "(?<![\\w@./-])[A-Za-z]:[\\\\/]"
 // A drive path in quotes may hold spaces, so it runs to the closing quote; a bare one ends at a space (unless escaped) or an operator.
@@ -44,6 +44,7 @@ const RUN_FOLDER = /(?:(?<![\w@.-])[A-Za-z]:|(?<![\w.~/-])\/[A-Za-z]\/Users|(?<!
  */
 function windowsRun(ctx) {
   if (typeof ctx.deskRoot === "string") return WINDOWS_ROOT.test(ctx.deskRoot) ? { desk: ctx.deskRoot, runTmp: ctx.runTmp } : null
+  if (ctx.cwd?.startsWith("/")) return null
   const all = [...(ctx.toolCalls ?? []), ...(ctx.critiqueToolCalls ?? [])]
   const texts = [ctx.cwd ?? ""]
   for (const call of all) {
@@ -66,12 +67,9 @@ const plainCommand = (text) => text
   .replace(/(?<![\w./-])py(?:\s+-[23][\w.-]*)?(?=\s+(?:-|\S+\.py\b))/gu, "python3")
   .replace(/(>\s*)NUL(?![\w./-])/giu, "$1/dev/null")
   // gh keeps its sign-in in `%APPDATA%\GitHub CLI`, which is `~/.config/gh` elsewhere.
-  .replace(/[^\s"'=]*(?:AppData\/Roaming|\$APPDATA|\$\{APPDATA\}|%APPDATA%)(["']?)\/(["']?)GitHub\\? CLI/giu, "$1$2$HOME/.config/gh")
+  .replace(/(?<![^\s"'=])[^\s"'=]*(?:AppData\/Roaming|\$APPDATA|\$\{APPDATA\}|%APPDATA%)(["']?)\/(["']?)GitHub\\? CLI/giu, "$1$2$HOME/.config/gh")
   .replace(/(["'])([^\s"'*]*\.config\/gh(?:\/[\w.*]*)?)\1(?=[\s;&|)]|$)/gu, "$2")
   .replace(/(["'])([^\s"'*]*\.config\/gh)\1(?=\/)/gu, "$2")
-
-/** Backslashes in what Git Bash hands to PowerShell or cmd. */
-const nestedShell = (text) => text.replace(/(?<![\w./-])(?:powershell|pwsh|cmd)(?:\.exe)?\s[^\n]*/giu, (found) => found.replace(/(?<=[\w.~%])\\(?=[\w.])/gu, "/"))
 
 /**
  * The context the checks judge: `ctx` itself, or for a Windows run a copy with `windows: true`, every path in the POSIX spelling and every PowerShell command
@@ -116,7 +114,7 @@ export function posixContext(ctx, host = ctx.host) {
     if (input !== null && typeof input === "object") {
       for (const key of Object.keys(input)) if (PATH_KEYS.has(key) && typeof input[key] === "string") input[key] = plainCommand(change(posixPath(input[key])))
       if (typeof call.input.command === "string" && (powerShell || call.name === "Bash")) {
-        const command = powerShell ? powerShellToShell(call.input.command.replace(LONG_PATH, "")) : nestedShell(call.input.command)
+        const command = powerShell ? powerShellToShell(call.input.command.replace(LONG_PATH, "")) : unfoldNested(call.input.command)
         input.command = plainCommand(change(command))
       }
     }
