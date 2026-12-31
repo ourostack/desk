@@ -71,7 +71,7 @@ const notRun = (host, stdout, turn = {}) => notRunProblem({ host, turn: { status
 
 test("a Copilot that did nothing is no run, and one that answered is", () => {
   assert.match(notRun("copilot", "", { stderr: "a library is missing" }), /stopped before it did anything \(exit code 1\): a library is missing/u)
-  assert.match(notRun("copilot", lines({ type: "session.start", data: {} }, { type: "result", exitCode: 1 })), /stopped before it did anything/u)
+  assert.match(notRun("copilot", lines({ type: "session.start", data: {} }, { type: "user.message", data: {} }, { type: "assistant.turn_start", data: {} }, { type: "result", exitCode: 1 })), /stopped before it did anything/u)
   assert.match(notRun("copilot", "", { timedOut: true }), /did nothing before its time limit/u)
   assert.equal(notRun("copilot", lines({ type: "assistant.message", data: { content: "hi" } }, { type: "result", exitCode: 0 })), null)
 })
@@ -86,6 +86,8 @@ test("each way Claude Code says its sign-in was refused is no run, and other err
     "Your organization has disabled API key authentication",
     "Your account does not have access to Claude. Please login again or contact your administrator.",
     "API Error: Could not load credentials from any providers",
+    "Your ANTHROPIC_API_KEY belongs to a disabled organization · Update or unset the environment variable",
+    "API Error: 400 This organization has been disabled.",
   ]) assert.match(ended(said) ?? "", /refused its sign-in/u, said)
   assert.match(ended("New words for it", { api_error_status: 401 }), /refused its sign-in: New words for it/u)
   assert.equal(ended("API Error: 529 Overloaded", { api_error_status: 529 }), null)

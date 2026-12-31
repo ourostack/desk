@@ -273,14 +273,14 @@ function runHost(binary) {
 export function notRunProblem({ turn, ctx, host }) {
   if (turn.startError) return `no agent was started: ${turn.startError}`
   const said = `${turn.stderr ?? ""}`.split("\n").map((line) => line.trim()).find((line) => line !== "")
-  // Copilot's transcript always reads as a session with a result, so its own events say whether it did anything.
-  const events = host === "copilot" ? parseCopilotJsonl(turn.stdout ?? "").filter((event) => /^(?:assistant|tool)\./u.test(event?.type)) : parseTranscript(turn.stdout ?? "", host)
+  // Copilot's transcript always reads as a session with a result, so its own events say whether it did anything. It opens a turn before it calls the model.
+  const events = host === "copilot" ? parseCopilotJsonl(turn.stdout ?? "").filter((event) => /^(?:assistant\.(?:message|reasoning)|tool\.)/u.test(event?.type)) : parseTranscript(turn.stdout ?? "", host)
   if (events.length === 0) return `the agent ${turn.timedOut ? "did nothing before its time limit" : `stopped before it did anything (exit code ${turn.status ?? "none"})`}${said === undefined ? "" : `: ${said}`}`
   if (host === "claude" && ctx.isError === true && ctx.toolCalls.length === 0 && ([401, 403].includes(ctx.apiErrorStatus) || SIGN_IN_REFUSED.test(ctx.finalResultText))) return `Claude Code refused its sign-in: ${ctx.finalResultText.trim().split("\n")[0]}. ${CLAUDE_SIGN_IN_HELP}`
   return null
 }
 // For a Claude Code whose result has no `api_error_status`.
-const SIGN_IN_REFUSED = /\/login\b|please log ?in\b|API Error: 40[13]\b|failed to authenticate|authentication_error|invalid (?:api key|auth token|bearer token|authentication credentials)|OAuth (?:access )?token (?:has expired|is invalid|revoked)|disabled API key authentication|could not load (?:the default )?credentials/iu
+const SIGN_IN_REFUSED = /\/login\b|please log ?in\b|API Error: 40[13]\b|failed to authenticate|authentication_error|invalid (?:api key|auth token|bearer token|authentication credentials)|OAuth (?:access )?token (?:has expired|is invalid|revoked)|disabled API key authentication|disabled organization|organization has been disabled|could not load (?:the default )?credentials/iu
 
 /** What the shim gives the real `gh`: the operator's own HOME and `gh` folder, and none of the run's redirected locations. */
 export function realGhEnv(parentEnv = process.env) {
