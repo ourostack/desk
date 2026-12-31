@@ -83,7 +83,7 @@ export function openDesk({ repo, branch }, env, limit = () => 60_000) {
 const PULL = `fragment pull on PullRequest{number title state url createdAt updatedAt headRefName headRefOid mergeable repository{nameWithOwner}
  autoMergeRequest{enabledAt} mergeQueueEntry{state} mergeCommit{oid} comments(last:10){nodes{body}} reviewThreads(first:50){nodes{isResolved}}
  commits(last:1){nodes{commit{statusCheckRollup{state}}}} closingIssuesReferences(first:5){nodes{number state repository{nameWithOwner}}}}`
-const search = (size, nodes) => `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:${size},after:$endCursor){pageInfo{hasNextPage endCursor} nodes{${nodes}}}}`
+const search = (size, nodes) => `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:${size},after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{${nodes}}}}`
 const ISSUES = search(100, "... on Issue{number title state url createdAt updatedAt repository{nameWithOwner} assignees(first:1){totalCount} labels(first:30){nodes{name}} comments(last:30){nodes{body}} closedByPullRequestsReferences(first:5,includeClosedPrs:false){nodes{number repository{nameWithOwner}}}}")
 const PULLS = `${search(50, "...pull")} ${PULL}`
 const refOf = (node) => `${node.repository.nameWithOwner}#${node.number}`
@@ -96,7 +96,18 @@ async function gh(args, env, { partial = false } = {}) {
   if (done instanceof Error && !(partial && done.stdout?.startsWith("{"))) throw new AxError({ code: "work-github-unreadable", exit: 2, thing: "work", problem: `GitHub couldn't be read: ${(done.stderr || done.message).trim()}`, fix: "see that gh auth status is fine on this machine" })
   return JSON.parse(done.stdout)
 }
-const searched = async (query, q, env) => (await gh(["graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `q=${q} sort:created-desc`], env)).flatMap((page) => page.data.search.nodes)
+/** Everything a search finds, newest first. GitHub gives 1,000 at most, so what's older is asked for again. */
+async function searched(query, q, env) {
+  const found = new Map()
+  for (let older = ""; ;) {
+    const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `q=${q} sort:created-desc${older}`], env)
+    const nodes = pages.flatMap((page) => page.data.search.nodes)
+    const before = found.size
+    for (const node of nodes) found.set(refOf(node), node)
+    if (found.size === before || !(pages[0].data.search.issueCount > nodes.length)) return [...found.values()]
+    older = ` created:<=${nodes.at(-1).createdAt}`
+  }
+}
 
 /** What GitHub says of each `owner/repo#number`: an issue or pull request, or null when there is none. One it couldn't tell is left out. */
 async function readRefs(refs, env) {

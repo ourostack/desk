@@ -33,8 +33,9 @@ const query = args.find((arg) => arg.startsWith("query=")) ?? ""
 if (world.down) { console.error("no network"); process.exit(1) }
 if (query.includes("search(")) {
   if (world.noIssues && args.at(-1).includes("is:issue")) { console.error("502"); process.exit(1) }
-  const nodes = args.some((arg) => arg.startsWith("q=") && arg.includes("is:pr")) ? world.pulls : world.issues
-  console.log(JSON.stringify([{ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } }]))
+  const until = / created:<=(\\S+)/.exec(args.at(-1))?.[1] ?? "9"
+  const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt))
+  console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
 } else if (query) {
   if (world.noRefs) { console.error("502"); process.exit(1) }
   const data = {}

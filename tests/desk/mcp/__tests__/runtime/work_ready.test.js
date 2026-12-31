@@ -122,3 +122,10 @@ test("what can't be told is said, and nothing falls out of the list", { skip }, 
   assert.match(why(waiting, "o/r#1"), /blocked/u)
   assert.match(why(waiting, "home/garden/broken"), /can't be read/u)
 })
+
+test("issues past the most that one GitHub search gives are read too", { skip }, () => {
+  const { host, github, publish } = world()
+  publish({ a: card("a", { status: "drafting", next: "Water it." }) })
+  github({ most: 2, issues: [1, 2, 3, 4, 5].map((number) => issue(`o/r#${number}`, { createdAt: `2026-12-0${number}T00:00:00Z` })) })
+  assert.deepEqual(host("oak", { issues: "org:o" }).ready().ready.map(({ id }) => id), [5, 4, 3, 2, 1].map((number) => `o/r#${number}`))
+})
