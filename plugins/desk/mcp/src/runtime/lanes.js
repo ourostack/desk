@@ -39,14 +39,21 @@ export function runCommand(file, args, { cwd, env = process.env, timeoutMs = 60_
  * This host's processes as `{ pid, ppid, rssKb, command, cwd, files }`: `cwd` is null where it cannot be read and `files`
  * are the paths it has open. `unreadable` lists this user's processes that are still alive but whose folders cannot be
  * read: any of them may be working in a lane, so the plan ends nothing while there are some. Other users' processes
- * cannot be read and are not counted. `missed` are the processes that started while Linux was read and ps doesn't list. A
- * list that isn't whole throws. One ps and one lsof (macOS) read the whole table; Linux runs one ps and
- * reads /proc in-process.
+ * cannot be read and are not counted. `missed` are processes that started during the read and ps doesn't list.
+ * Check ps against independent PID lists on either side of it, from /proc on Linux and pgrep on macOS.
  */
-export async function listLaneProcesses({ platform, uid, run = runCommand, readLink, readDir, self = process.pid }) {
+export async function listLaneProcesses({ platform, uid, run = runCommand, readLink, readDir, readText = readFile, self = process.pid, previous }) {
   if (platform === "win32") return { processes: [], cwdReadable: false, unreadable: [] }
   const procPids = async () => (await readDir("/proc").catch(() => [])).filter((name) => /^\d+$/u.test(name)).map(Number)
-  const before = platform === "linux" ? await procPids() : []
+  const macPids = async () => {
+    // -a includes pgrep's ancestors. This planner must be there even when every worker has exited.
+    const result = await run("pgrep", ["-a", ".*"], { raw: true })
+    const text = String(result.stdout)
+    if (!result.ok || !/^(?:\d+\n)+$/u.test(text)) return []
+    const pids = text.trim().split("\n").map(Number)
+    return pids.includes(self) ? pids : []
+  }
+  const before = platform === "linux" ? await procPids() : await macPids()
   // -ww: without it, an exported COLUMNS shortens every row on Linux.
   const ps = await run("ps", ["-axwwo", "pid=,ppid=,uid=,rss=,command="], { raw: true })
   if (!ps.ok) throw new AxError({ code: "process-list-failed", exit: 1, thing: "lanes plan", problem: `no lane was judged: ps refused to list this host's processes and said ${ps.stderr || "nothing"}`, fix: "Run ps -axwwo pid=,ppid=,uid=,rss=,command= yourself to see why it fails, then run lanes plan again." })
@@ -56,13 +63,14 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
   // ps ends every row with a newline. Part of a row could pass for something else: `codex-server` cut to `codex` is an agent.
   if (!table.endsWith("\n")) throw incomplete("no lane was judged: the process list from ps stops partway through a row")
   const rows = table.split("\n").map((line) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)(?:\s+(.*))?$/su.exec(line)).filter(Boolean)
+  const listed = new Set(rows.map((row) => Number(row[1])))
   let missed = []
+  let living = new Set()
   if (platform === "linux") {
     const after = new Set(await procPids())
     if (!before.length || !after.size) throw incomplete("no lane was judged: /proc did not provide a process list")
     // On a busy Linux host ps can stop early and still exit 0. A process in /proc both before and after must be in its
     // list, unless this user may not look at it (hidepid=1): ps skips those too. Others start and end all the time.
-    const listed = new Set(rows.map((row) => Number(row[1])))
     missed = [...after].filter((pid) => !listed.has(pid))
     for (const pid of missed.filter((each) => before.includes(each))) {
       if (await readDir(`/proc/${pid}`).then(() => true, (error) => !["ENOENT", "ESRCH", "EPERM", "EACCES"].includes(error.code))) throw incomplete(`no lane was judged: ps left out process ${pid}, which /proc shows was running throughout`)
@@ -72,6 +80,7 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
   const files = new Map()
   const failed = new Set()
   if (platform === "darwin") {
+    if (!before.length) throw incomplete("no lane was judged: pgrep did not provide a process list")
     const lsof = await run("lsof", ["-n", "-P", "-Fpfn"])
     let pid = null
     let fd = null
@@ -82,6 +91,13 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
         files.get(pid).push(line.slice(1))
       }
     }
+    // The second inventory also checks for exits since lsof. An empty or failed read proves no exit.
+    living = new Set(await macPids())
+    missed = [...new Set([...files.keys(), ...living])].filter((pid) => !listed.has(pid))
+    for (const pid of missed) {
+      if (before.includes(pid) || previous?.has(pid)) throw incomplete(`no lane was judged: ps left out process ${pid}, which was running throughout`)
+    }
+    if (!living.size && before.some((pid) => !listed.has(pid))) throw incomplete("no lane was judged: pgrep could not confirm whether the processes missing from ps exited")
   }
   const processes = []
   for (const match of rows) {
@@ -90,7 +106,7 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
     let cwd = cwds.get(pid) ?? null
     let open = files.get(pid) ?? []
     if (platform === "linux") {
-      const lost = (error) => { if (error.code !== "ENOENT") failed.add(pid); return null }
+      const lost = () => { failed.add(pid); return null }
       cwd = await readLink(`/proc/${pid}/cwd`).catch(lost)
       const fds = (await readDir(`/proc/${pid}/fd`).catch(lost)) ?? []
       open = (await Promise.all(fds.map((fd) => readLink(`/proc/${pid}/fd/${fd}`).catch(() => null)))).filter((file) => file?.startsWith("/"))
@@ -98,16 +114,20 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
     processes.push({ pid, ppid: Number(match[2]), uid: Number(match[3]), rssKb: Number(match[4]), command: match[5] ?? "", cwd, files: open })
   }
   const mine = processes.filter((proc) => proc.uid === uid && failed.has(proc.pid))
-  // A process that has exited since ps has no working folder to read; only one still alive is unknown.
-  let living = new Set()
   if (mine.length && platform === "linux") {
-    const left = await procPids()
-    living = new Set(left.length ? left : mine.map((proc) => proc.pid))
-  } else if (mine.length) {
-    const alive = await run("ps", ["-o", "pid=", "-p", mine.map((proc) => proc.pid).join(",")])
-    living = new Set(alive.stdout.split(/\s+/u).filter(Boolean).map(Number))
+    living = new Set(await procPids())
   }
-  return { processes, missed, cwdReadable: true, unreadable: mine.filter((proc) => living.has(proc.pid)).map(({ pid, command }) => ({ pid, command })) }
+  const exited = new Set()
+  for (const { pid } of mine) {
+    if (living.size && !living.has(pid)) exited.add(pid)
+    else if (platform === "linux") {
+      // A zombie stays in /proc until its parent reaps it, but owns no folders or files.
+      const status = await readText(`/proc/${pid}/status`, "utf8").catch(() => "")
+      if (/(?:^|\n)State:[ \t]+Z\b/u.test(status)) exited.add(pid)
+    }
+  }
+  const active = (proc) => !exited.has(proc.pid)
+  return { processes: processes.filter(active), missed, cwdReadable: true, unreadable: mine.filter(active).map(({ pid, command }) => ({ pid, command })) }
 }
 
 /**
@@ -118,8 +138,8 @@ export async function listLaneProcesses({ platform, uid, run = runCommand, readL
 export async function steadyProcesses(list, settle) {
   const first = await list()
   await settle()
-  const second = await list()
   const seen = new Set([...first.processes.map((proc) => proc.pid), ...(first.missed ?? [])])
+  const second = await list(seen)
   const steady = (proc) => seen.has(proc.pid)
   return { ...second, processes: second.processes.filter(steady), unreadable: second.unreadable.filter(steady) }
 }
@@ -130,7 +150,7 @@ export function hostLanes(env, platform = process.platform) {
     ? spawnGitAsync("git", args, { cwd, env, timeout: options?.timeoutMs ?? 60_000, windowsHide: true }).then(({ status, stdout, stderr, error }) => ({ ok: status === 0, stdout: stdout.trim(), stderr: (stderr || error?.message || "").trim() }))
     : runCommand("git", args, { cwd, env: args[0] === "status" ? readOnlyEnv(env) : env, ...options })
   return {
-    listProcesses: () => steadyProcesses(() => listLaneProcesses({ platform, uid: process.getuid?.(), readLink: readlink, readDir: readdir }), () => new Promise((resolve) => setTimeout(resolve, 3000))),
+    listProcesses: () => steadyProcesses((previous) => listLaneProcesses({ platform, uid: process.getuid?.(), readLink: readlink, readDir: readdir, previous }), () => new Promise((resolve) => setTimeout(resolve, 3000))),
     readCards: (desks) => readDeskCards(desks.map((desk) => desk.replace(/^~(?=$|[\\/])/u, os.homedir())), { git }),
     git,
     gh: (cwd, args) => runCommand("gh", args, { cwd, env }),

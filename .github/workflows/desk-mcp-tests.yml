@@ -910,6 +910,10 @@ jobs:
         working-directory: plugins/desk/mcp
         run: npm ci
 
+      - name: Check lane planning with macOS ps, pgrep and lsof
+        if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
+        run: node --import ./tests/desk/mcp/__tests__/_isolated_env.mjs --test ./tests/desk/mcp/__tests__/runtime/lanes.test.js
+
       # A member's session in a Crew workspace clone binds the clone and writes as that member (see Crew member binding).
       - name: Run the member-binding tests
         if: ${{ !cancelled() && steps.scope.outputs.code == 'true' }}
