@@ -243,6 +243,53 @@ test("every folder family stays out of the checkout and goes on a normal exit, a
   }
 })
 
+test("a stopped run's own temp folders go at the next start, and a finished run leaves none", { skip: process.platform === "win32", timeout: 120000 }, async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "scratch-process-"))
+  const checkout = path.join(base, "checkout")
+  const temp = path.join(base, "temp")
+  const children = []
+  // The git settings every run makes, and the sockets and filter an isolated run makes on Linux.
+  const program = `
+    const fs = require("node:fs"), path = require("node:path")
+    const [mode, repo] = process.argv.slice(1)
+    fs.mkdirSync(repo)
+    require(${JSON.stringify(runnerPath)}).commitBaseline(repo)
+    require(${JSON.stringify(path.join(repository, "scripts", "skill-evals-walls-linux.cjs"))}).modelSocketPath()
+    process.send(fs.readdirSync(process.env.TMPDIR))
+    if (mode === "finish") process.disconnect()
+    else setInterval(() => {}, 1000)
+  `
+  const start = async (mode, name) => {
+    const child = spawn(process.execPath, ["-e", program, mode, path.join(base, name)], { detached: true, stdio: ["ignore", "ignore", "inherit", "ipc"], env: { ...process.env, TMPDIR: temp } })
+    children.push(child)
+    const exit = once(child, "exit")
+    const [made] = await Promise.race([once(child, "message"), exit.then(([code]) => assert.fail(`the fixture run ended early with ${code}`))])
+    return { child, exit, made }
+  }
+  const kinds = names => names.map(name => name.replace(/-[^-]+$/u, "")).sort()
+  const both = ["skill-eval-gitconfig", "skill-eval-walls"]
+  try {
+    fs.mkdirSync(checkout)
+    fs.mkdirSync(temp)
+    const finished = await start("finish", "finished")
+    assert.deepEqual(kinds(finished.made), both)
+    assert.deepEqual((await finished.exit)[0], 0)
+    assert.deepEqual(fs.readdirSync(temp), [])
+
+    const live = await start("hold", "live")
+    const stopped = await start("hold", "stopped")
+    stopped.child.kill("SIGKILL")
+    await stopped.exit
+    assert.deepEqual(kinds(fs.readdirSync(temp)), [...both, ...both].sort())
+    const next = openAndFinish(checkout, temp)
+    assert.equal(next.status, 0, next.stderr)
+    assert.deepEqual(fs.readdirSync(temp).sort(), live.made.sort())
+  } finally {
+    await killGroups(children)
+    removeTreeSync(base)
+  }
+})
+
 const deadStart = process.platform === "darwin" ? "darwin:2020-01-01T00:00:00.000Z" : "linux:00000000-0000-0000-0000-000000000001:1"
 function deadScratch(root, name, isolated) {
   const directory = path.join(root, `skill-eval-${name}`)
