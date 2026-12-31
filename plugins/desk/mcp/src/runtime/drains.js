@@ -30,6 +30,8 @@ export { DRAIN_STATUS_MARKER }
 const DRAIN_LABEL_PREFIX = "drain:"
 const CROSS_REFERENCE_SLACK_MS = 120_000
 const CLAIM_SLACK_MS = 60_000
+// GitHub can stamp a comment edit a second after the issue update the same write made.
+const SAME_WRITE_MS = 2_000
 const HISTORY = 200
 /** The drain's turn: from a wake's delivery (a minute of lead, for a drain that acts before the delivery is acknowledged) to this long after. A label or state change by the polling account inside it is the drain's own work. */
 const TURN_LEAD_MS = 60_000
@@ -796,8 +798,10 @@ async function commentNews(api, repo, issue, rules, comments, tail) {
 async function changedByOthers(api, repo, issue, before, rules, edited, replies, unread) {
   if (edited) return edited
   const since = before.updatedAt
+  // Replies a claim read accepted up to SAME_WRITE_MS past the issue were read then, so they are not news now.
+  const readThrough = beforeTime(since, before.readThrough) ? before.readThrough : since
   // A claim commit has no part in the issue's own time, so `isNew` says whether it came since.
-  const comments = replies.filter((comment) => comment.isNew ?? comment.updated_at > since)
+  const comments = replies.filter((comment) => comment.isNew ?? comment.updated_at > readThrough)
   const tail = {}
   const said = await commentNews(api, repo, issue, rules, comments, tail)
   if (said) return said
@@ -1725,9 +1729,13 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           whole = true
         }
         const unreadClaim = claims && replies.some(reply => typeof reply.body !== "string" || (reply.user !== null && !isText(reply.user?.login)) ||
-          !validTime(reply.updated_at) || beforeTime(issue.updated_at, reply.updated_at))
+          !validTime(reply.updated_at) || (validTime(issue.updated_at) && Date.parse(reply.updated_at) - Date.parse(issue.updated_at) > SAME_WRITE_MS))
         if (unreadClaim || (whole && issue.comments > 0 && (replies.length !== issue.comments || distinctComments(replies) !== issue.comments))) {
           throw Object.assign(new Error("Wait for GitHub to return all the issue comments on the next poll."), { code: "drains_comments_incomplete" })
+        }
+        if (claims) {
+          const latest = replies.reduce((at, reply) => beforeTime(at, reply.updated_at) ? reply.updated_at : at, issue.updated_at)
+          if (latest !== issue.updated_at) seen[key].readThrough = latest
         }
         const comments = replies
         let unread = false
