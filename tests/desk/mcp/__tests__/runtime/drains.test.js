@@ -3315,7 +3315,7 @@ test("the drain's own claim in git doesn't wake it, and a peer's does, once, whe
 const badGateway = () => Response.json({}, { status: 502 })
 const dropped = () => { throw new TypeError("fetch failed") }
 const refusedToken = () => { throw Object.assign(new Error("Set GH_TOKEN."), { code: "drains_gh_token_refused" }) }
-for (const [drain, how, answer, readings] of [[owner, "a 502", badGateway, [2, 3]], [owner, "a dropped connection", dropped, [2, 3]], [DRAIN, "a refused token", refusedToken, [2]]])
+for (const [drain, how, answer, readings] of [[owner, "a 502", badGateway, [2, 3]], [owner, "a dropped connection", dropped, [2, 3]], [{ ...DRAIN, account: owner.account, useGhToken: true }, "a refused token", refusedToken, [1]]])
   for (const failing of readings) test(`news isn't lost when read ${failing} of the claims list in a poll fails with ${how} (${drain.claimAs ?? "unnamed"})`, async () => {
     const own = claimPost(1, owner.claimAs, hoursOn(-5))
     const w = await gitWorld([claimedIssue(hoursOn(-5), { number: 4, comments: 1 }), ...[6, 7, 8].map(number => ({ ...issue(number, T(0)), comments: 0 }))], {}, { 4: [own] }, drain)
@@ -3340,6 +3340,7 @@ for (const [drain, how, answer, readings] of [[owner, "a 502", badGateway, [2, 3
     const out = [await w.poll(NOW + 60_000)]
     assert.equal(reads, failing)
     assert.equal(out[0].errors.length, 1)
+    assert.deepEqual(out[0].wakes, [])
     w.api.claimRefs = works
     say(5, 21, T(2))
     for (const minutes of [2, 3, 240]) out.push(await w.poll(NOW + minutes * 60_000))
@@ -3362,6 +3363,59 @@ test("a drain without a name gets its news on the first poll, whatever the claim
     assert.deepEqual([out.errors, out.wakes[0].events.map(event => event.why)], [[], ["comment 20 by person", "new issue"]], how)
     assert.equal(reads, 2, `${how}: once a poll, as a hung read can take most of its time`)
     assert.deepEqual(await toldBy(w), [], how)
+  }
+})
+
+for (const [repos, fresh] of [[1, 5], [6, 1]]) test(`a claims list that hangs delays no news of ${repos} drain(s) without a name`, async t => {
+  for (const claimIn of [undefined, "git"]) for (const hangs of claimIn ? [true] : [false, true]) {
+    const drains = Array.from({ length: repos }, (_, n) => ({ ...DRAIN, repo: `acme/widgets-${n}` }))
+    const w = await gitWorld([unassigned(7, T(0), { comments: 2 })], claimIn ? { 7: [claimPost(3, "peer", T(0))] } : {}, {}, DRAIN)
+    writeFileSync(w.paths.config, JSON.stringify({ drains }))
+    const said = Array.from({ length: fresh }, (_, n) => [n + 20, [personSays(n + 200, T(1))]])
+    const notes = { 7: [claimPost(1, "peer", T(0)), releasePost(2, "peer", T(0))], ...Object.fromEntries(said) }
+    w.comments = async (_, number) => notes[number]
+    const run = (minutes, clock) => pollDrains({ paths: w.paths, connect: w.connect, now: NOW + minutes * 60_000, ackCommand: [], ...(clock ? { clock } : {}) })
+    w.issues[0].updated_at = T(0)
+    await run(0)
+    w.listChanges()
+    w.issues.push(...said.map(([number]) => unassigned(number, T(1), { comments: 1 })))
+    let elapsed = 0
+    const pass = ms => { elapsed += ms; t.mock.timers.tick(ms) }
+    w.comments = async (_, number) => (pass(2_500), notes[number])
+    if (hangs) w.api.claimRefs = async () => { pass(30_000); throw new Error("The operation was aborted due to timeout") }
+    if (claimIn) w.api.keptClaims = async () => new Map()
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    const { wakes } = await run(1, () => elapsed)
+    t.mock.timers.reset()
+    const told = [...(claimIn ? [] : ["7 released"]), ...said.map(([number]) => `${number} new issue`)]
+    assert.deepEqual(wakes.map(wake => [wake.repo, wake.events.map(event => `${event.number} ${event.why}`).sort()]).sort(), drains.map(({ repo }) => [repo, told.toSorted()]), `${claimIn ?? "no claim"}, hangs ${hangs}`)
+    if (!claimIn) assert.equal(wakes.every(wake => /can't be read/u.test(wake.message)), hangs)
+  }
+})
+
+test("a list that names a claim Desk didn't know of is heard before anything is told, and a repeated read that runs out of time loses nothing", async t => {
+  for (const late of [false, true]) {
+    const commits = {}
+    const w = await gitWorld([unassigned(7, T(0), { comments: 2 })], commits, { 7: [claimPost(1, "peer", T(0)), releasePost(2, "peer", T(0))] }, DRAIN)
+    await w.poll()
+    w.listChanges()
+    commits[7] = [claimPost(3, "other", T(1))]
+    w.issues.push(unassigned(9, T(1)))
+    const list = w.api.changedIssues
+    let elapsed = 0
+    let lists = 0
+    if (late) {
+      t.mock.timers.enable({ apis: ["setTimeout"] })
+      w.api.changedIssues = async (...args) => {
+        if (++lists === 2) { elapsed += 45_000; t.mock.timers.tick(45_000) }
+        return list(...args)
+      }
+    }
+    const told = async (minutes, clock) => (await pollDrains({ paths: w.paths, connect: w.connect, now: NOW + minutes * 60_000, ackCommand: [], clock })).wakes.flatMap(wake => wake.events.map(event => [event.number, event.why]))
+    assert.deepEqual(await told(1, () => elapsed), late ? [] : [[9, "new issue"]])
+    t.mock.timers.reset()
+    w.api.changedIssues = list
+    if (late) assert.deepEqual(await told(2), [[9, "new issue"]])
   }
 })
 
@@ -3817,6 +3871,34 @@ async function toldOfHeldBack({ first, happens = () => {}, how, when = "before",
   return { told, w }
 }
 const waysBack = [["one failed read", undefined, "before"], ["a refusal after it", 403, "before"], ["a change during the refusal", 403, "during"]]
+
+test("an issue the released Desk held back is told after the upgrade as it would have been before", async () => {
+  for (const [name, first, happens, labels, told] of [
+    ["a peer's claim", [claimPost(1, "peer", T(1))], undefined, [], []],
+    ["a comment", [claimPost(1, "peer", T(1))], personSays(20, T(3)), [], ["comment 20 by person"]],
+    ["a comment on an issue the drain filed", [claimPost(1, "peer", T(1))], personSays(20, T(3)), [{ name: "drain: triaged" }], ["comment 20 by person"]],
+    ["the drain's own claim", [claimPost(1, owner.claimAs, T(1))], undefined, [], ["carry on"]],
+    ["nobody's claim", [claimPost(1, "peer", T(1)), about(2, "withdraws", 1, T(1))], undefined, [], ["new issue"]],
+  ]) for (const unread of [false, true]) {
+    const comments = { 9: [] }
+    const w = await gitWorld([issue(8, T(0))], { 9: first }, comments)
+    await w.poll()
+    w.listChanges()
+    const readAgain = failReads(w)
+    w.issues.push(unassigned(9, T(1), { labels }))
+    await w.poll()
+    const states = readDrainStates(w.paths.state)
+    states[owner.repo].seen[9].unjudged = true
+    writeFileSync(w.paths.state, JSON.stringify(states))
+    if (unread) assert.deepEqual(await toldBy(w), [], name)
+    if (happens) {
+      comments[9].push(happens)
+      Object.assign(w.issues[1], { comments: 1, updated_at: T(3) })
+    }
+    readAgain()
+    assert.deepEqual([await toldBy(w), await toldBy(w)], [told.map(why => [9, why]), []], `${name}, ${unread}`)
+  }
+})
 
 for (const [way, how, when] of waysBack) {
   test(`what a person says on a held-back issue the drain filed wakes it once, never as new, whoever has the issue (${way})`, async () => {
@@ -5009,6 +5091,26 @@ test("a comment whose author has no account any more still wakes a drain without
   assert.deepEqual(wake.events.map(event => event.why), ["comment 71 by nobody"])
 })
 
+test("what a deleted account says on an issue is told once, wherever its claim is kept, and never frees it", async () => {
+  const nobody = post => ({ ...post, user: null })
+  for (const drain of [DRAIN, owner]) for (const claimIn of ["comments", "git"]) for (const [what, post] of [["comment", personSays(20, T(1))], ["release", releasePost(20, "peer", T(1))]]) {
+    const claimed = claimPost(1, "peer", T(0))
+    const notes = claimIn === "git" ? [] : [claimed]
+    const w = await gitWorld([unassigned(7, T(0), { comments: notes.length })], claimIn === "git" ? { 7: [claimed] } : {}, { 7: notes }, drain)
+    await w.poll()
+    w.listChanges()
+    const say = post => { notes.push(post); Object.assign(w.issues[0], { comments: notes.length, updated_at: post.updated_at }) }
+    say(nobody(post))
+    const why = `${drain.claimAs ?? "unnamed"}, ${what}, claimed in ${claimIn}`
+    assert.deepEqual([await toldBy(w), await toldBy(w)], [[[7, "comment 20 by nobody"]], []], why)
+    say(personSays(21, T(2)))
+    assert.deepEqual([await toldBy(w), await toldBy(w)], [[[7, "comment 21 by person"]], []], why)
+  }
+  const notes = [claimPost(1, "peer", T(0)), releasePost(2, "peer", T(0)), nobody(claimPost(3, "other", T(0)))]
+  const w = await gitWorld([unassigned(7, T(0), { comments: 3 })], {}, { 7: notes }, DRAIN)
+  assert.deepEqual([await toldBy(w), await toldBy(w)], [[], []], "a claim nobody signs still takes released work")
+})
+
 test("a counted comment without readable claim evidence cannot release a pending assignment", async () => {
   const w = await causeWorld([], owner)
   await w.run("poll", 0)
@@ -5017,7 +5119,7 @@ test("a counted comment without readable claim evidence cannot release a pending
   const peer = claim(71, "Working.", T(1), "peer")
   w.issues[0].comments = 1
   w.issues[0].updated_at = T(1)
-  for (const incomplete of [{ body: undefined }, { body: null }, { user: null }, { updated_at: undefined }]) {
+  for (const incomplete of [{ body: undefined }, { body: null }, { user: undefined }, { updated_at: undefined }]) {
     w.comments = async () => [{ ...peer, ...incomplete }]
     const out = await w.run("poll", 2)
     assert.deepEqual(out.wakes.map(wake => wake.events.map(event => event.number)), [])

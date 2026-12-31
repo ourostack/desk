@@ -63,10 +63,10 @@ export function claimsToJudge({ refs, unlisted }, number, before, answer) {
   const has = start => answer?.ids.some(id => id.startsWith(start))
   // An answer without the commit the list names is older than the list, so it doesn't say who has the issue now.
   if (has(refs[number]) && (!unlisted || !before?.claimRef || has(before.claimRef))) {
-    const first = before?.unjudged?.claims
-    const firstAt = answer.ids.findIndex(id => id.startsWith(first))
-    // A history that no longer has the commit seen first can't say what came after it.
-    const judged = first === undefined ? answer.ids.indexOf(before?.claimRef) : firstAt < 0 ? answer.ids.length : firstAt
+    const { unjudged } = before ?? {}
+    const firstAt = unjudged ? answer.ids.findIndex(id => id.startsWith(unjudged.claims)) : answer.ids.indexOf(before?.claimRef)
+    // A history that no longer has the commit seen first, or a record that doesn't name it, can't say what came after it.
+    const judged = unjudged && firstAt < 0 ? answer.ids.length : firstAt
     return {
       replies: answer.claims.map(claim => ({ ...claim, isNew: claim.changed > judged })),
       marker: { claimRef: answer.ids.at(-1), claimListed: refs[number], keptClaims: answer.claims },
@@ -84,8 +84,8 @@ export function claimsToJudge({ refs, unlisted }, number, before, answer) {
 }
 
 /** The newest claim commit of every issue in the repository that has one, by number, in one request. GitHub doesn't move an issue's own time for a claim commit, so this is how a drain hears of one. */
-export async function readClaimRefs(get, repo, etag) {
-  const answer = await get(`/repos/${repo}/git/matching-refs/ouro-claims/`, { etag }).catch(error => {
+export async function readClaimRefs(get, repo, etag, stop) {
+  const answer = await get(`/repos/${repo}/git/matching-refs/ouro-claims/`, { etag, stop }).catch(error => {
     // GitHub's answer for a repository without commits.
     if (error.status === 409) return { body: [] }
     throw error
@@ -220,9 +220,10 @@ function claimsIn(drain, everyComment) {
   const owned = byDrain(drain)
   // Anybody can comment on a public issue, so a claim or release counts only from the repository's own people, as in `gh ouro-pr`.
   // The drain's own account always counts: GitHub can call it NONE. `gh ouro-pr` makes that exception for one fixed account.
-  const comments = everyComment.filter(comment => owned(comment) || ["OWNER", "MEMBER", "COLLABORATOR"].includes(comment.author_association))
+  const comments = everyComment.filter(comment => owned(comment) || (comment.user && ["OWNER", "MEMBER", "COLLABORATOR"].includes(comment.author_association)))
   const claims = []
-  for (const comment of comments) {
+  // GitHub names no author once an account is deleted. Such a claim still counts, and such a release doesn't, so neither makes work look free.
+  for (const comment of everyComment.filter(comment => !comment.user || comments.includes(comment))) {
     if (!comment.body?.includes("<!-- ouro-claim:")) continue
     const text = withoutFences(comment.body).trimEnd()
     for (const [, name] of text.matchAll(claimed)) claims.push({ comment, text, name })
