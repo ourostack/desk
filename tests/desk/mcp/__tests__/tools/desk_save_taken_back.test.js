@@ -423,6 +423,26 @@ test("a peer-completed save credits the change even when another supplied file w
   assert.equal(inHead(root, "notes/b.md"), "base\n")
 })
 
+test("a peer-completed save does not discard a supplied file changed by another commit", async () => {
+  const root = await deskHolding(TWO_FILES)
+  const { spawn, landed } = failing({
+    when: (args) => args.includes("add") && args.includes("--sparse"),
+    after: true,
+    land: () => {
+      git(root, ["commit", "-q", "-m", "theirs", "--", "notes/a.md"])
+      landElsewhere(root, { "notes/b.md": THEIRS })
+    },
+  })
+  const answer = await withSpawn(spawn, () => save(root, {
+    files: [{ path: "notes/a.md", content: OURS }, { path: "notes/b.md", content: "base\n" }],
+  }))
+  assert.ok(landed())
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  assert.ok(answer.commit?.route_around?.overtaken.includes("notes/b.md"), JSON.stringify(answer))
+  assert.equal(await onDisk(root, "notes/b.md"), "base\n")
+  assert.equal(inHead(root, "notes/b.md"), THEIRS)
+})
+
 for (const tidy of [false, true]) {
   test(`a ${tidy ? "tidy" : "save"} completed by two peer commits credits a snapshot holding both changes`, async () => {
     const root = await deskHolding(TWO_FILES)
