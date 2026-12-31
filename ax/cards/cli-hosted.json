@@ -539,7 +539,7 @@
     {
       "id": "cli:node hosted/open/sign-up-check.mjs",
       "group": "hosted-cli-identity",
-      "when": "Finding out whether someone new can sign up at my.ouro.bot by email right now, by trying it in a real browser and stopping before an account is made",
+      "when": "Finding out whether someone new can sign up at my.ouro.bot by email right now, by really trying it and stopping before an account is made. Keep every line it prints out of public places",
       "effect": "write",
       "errors": [
         {
@@ -555,12 +555,12 @@
         {
           "code": "microsoft-error",
           "means": "Newcomers get an error on Microsoft's page; exit 1.",
-          "fix": "Look again until it comes on a line without 'seen at', which means a new try, then tell the owner. Only they decide on node hosted/open/newcomers.mjs off, which lets people in without the daily limit."
+          "fix": "If the line has 'seen at', tell the owner now. If not, look once more, and tell them if that is DOWN too. Only they decide on node hosted/open/newcomers.mjs off, which drops the daily limit."
         },
         {
           "code": "no-code",
           "means": "Microsoft's emailed code did not arrive in time, though the mailbox could be read; exit 1.",
-          "fix": "Look again until it comes on a line without 'seen at', which means a new try, then tell the owner that newcomers get no code."
+          "fix": "If the line has 'seen at', tell the owner now that newcomers get no code. If not, look once more, and tell them if that is DOWN too."
         },
         {
           "code": "question-half-set-up",
