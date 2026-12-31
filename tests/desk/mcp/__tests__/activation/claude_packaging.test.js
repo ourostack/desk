@@ -450,7 +450,7 @@ test("Claude SessionStart injects the full Desk foundation once without scanning
   assert.equal(countOccurrences(startup, foundation), 1)
   for (const phrase of [
     "Within the human's intent",
-    "the agent owns execution",
+    "own execution, verification and recovery",
     "Never be silently confused",
   ]) {
     assert.equal(countOccurrences(startup, phrase), 1)
