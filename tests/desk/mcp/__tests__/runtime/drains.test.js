@@ -6009,6 +6009,71 @@ test("a claim edited a second after its issue's update is read, and one edited a
   assert.deepEqual(quiet.wakes.map(wake => wake.events.map(event => event.why)), [])
 })
 
+for (const seconds of [0, 1, 2]) {
+  for (const claimAs of [undefined, owner.claimAs]) test(`a peer release at +${seconds}s is offered (${claimAs ?? "unnamed"})`, async () => {
+    const row = unassigned(7, T(0), { comments: 1 })
+    const notes = [claimPost(70, "peer", T(0))]
+    const w = await world([row], { drain: { ...DRAIN, claimAs } })
+    w.comments = async () => notes
+    w.api.get = async () => ({ body: row })
+    w.api.claimChecks = async () => new Map([[7, false]])
+    await w.poll()
+    const at = T(1).replace(":00Z", `:0${seconds}Z`)
+    notes.push(releasePost(71, "peer", at))
+    Object.assign(row, { comments: 2, updated_at: T(1) })
+    const polls = []
+    for (const minutes of [1, 2, 3, 150]) polls.push(await w.poll(NOW + minutes * 60_000))
+    assert.deepEqual(polls.flatMap(result => result.errors), [])
+    assert.equal(w.state().seen[7].released?.id, 71)
+    assert.equal(polls.flatMap(result => result.wakes.flatMap(wake => wake.events)).find(event => event.released)?.why, "released")
+  })
+
+  test(`an own ready claim edited at +${seconds}s is carried on`, async () => {
+    const row = unassigned(7, T(0), { comments: 1 })
+    const note = claim(71, "Working.", T(0))
+    const w = await world([row], { drain: owner })
+    w.comments = async () => [note]
+    w.api.claimChecks = async () => new Map([[7, false]])
+    await w.poll()
+    Object.assign(note, claim(71, `Ready for review: ${work}`, T(1).replace(":00Z", `:0${seconds}Z`)))
+    row.updated_at = T(1)
+    const polls = []
+    for (const minutes of [1, 2, 3, 150]) polls.push(await w.poll(NOW + minutes * 60_000))
+    assert.deepEqual(polls.flatMap(result => result.errors), [])
+    assert.equal(w.state().seen[7].claim?.id, 71)
+    assert.deepEqual(polls.flatMap(result => result.wakes.flatMap(wake => wake.events.filter(event => event.carryOn).map(event => [event.why, event.carryOn.id]))), [["carry on", 71]])
+  })
+}
+
+test("a separate status is proof within the same-write window, but not beyond it", () => {
+  const row = unassigned(7, T(1))
+  const prior = claimPost(70, owner.claimAs, T(0))
+  for (const seconds of [0, 1, 2, 3]) {
+    const at = T(1).replace(":00Z", `:0${seconds}Z`)
+    const status = { ...statusComment(71, at), body: `Tested on ${work}\n${DRAIN_STATUS_MARKER}`, created_at: T(0) }
+    const result = readClaim(owner, row, [prior, status], {})
+    assert.equal(result.claim?.id, seconds <= 2 ? 71 : undefined)
+    if (seconds <= 2) assert.equal(result.claim.commit, revision)
+  }
+})
+
+test("an unnamed drain tells a skewed comment once across a status-only update", async () => {
+  const row = unassigned(7, T(0))
+  const notes = []
+  const w = await world([row])
+  w.comments = async () => notes
+  await w.poll()
+  notes.push(personSays(71, T(1).replace(":00Z", ":01Z")))
+  Object.assign(row, { comments: 1, updated_at: T(1) })
+  const first = await w.poll(NOW + 60_000)
+  assert.deepEqual(first.wakes.flatMap(wake => wake.events.map(event => event.why)), ["comment 71 by person"])
+  notes.push(statusComment(72, T(2)))
+  Object.assign(row, { comments: 2, updated_at: T(2) })
+  const second = await w.poll(NOW + 120_000)
+  assert.deepEqual(second.errors, [])
+  assert.deepEqual(second.wakes, [])
+})
+
 test("a reader reply survives a closing PR and still brings the other quiet claim first", async () => {
   const w = await world([7, 8].map(number => ({ ...issue(number, T(0)), comments: 1 })), { drain: owner })
   const notes = { 7: [claim(71, "Working.")], 8: [claim(81, `Tested on ${work}.`)] }

@@ -4,6 +4,8 @@ import { hasReview, remainingReview } from "./issue-waits.js"
 
 export const CARRY = "carry on"
 export const RELEASED = "released"
+// GitHub can stamp a comment edit a second after the issue update the same write made.
+export const SAME_WRITE_MS = 2_000
 export const releasedWork = marker => Boolean(marker?.released) && !marker.releaseHeld && marker.goneAt === undefined
 // `marker.pull` is the last answer about the claim's pull requests: the merged ones' names once none is open, or true when a wake
 // found one that keeps the claim out, until the claim is read again. A claim that names a pull request stays out until it merged.
@@ -264,7 +266,7 @@ export function lostTo(drain, everyComment) {
 }
 
 // A claim commit doesn't move the issue's own time.
-const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number.isSafeInteger(id) && id > 0 && Date.parse(at) <= Date.parse(issue.updated_at))
+const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number.isSafeInteger(id) && id > 0 && Date.parse(at) - Date.parse(issue.updated_at) <= SAME_WRITE_MS)
 
 // Only a live claim identifies the drain. Several drains can post with the same GitHub login.
 export function readClaim(drain, issue, everyComment, waits, bodySource) {
