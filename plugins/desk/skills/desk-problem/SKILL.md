@@ -61,8 +61,7 @@ For example, `gh api` answers a request for a coloured job log with "the respons
 Your reply to the person carries the result, even when a file has it too:
 
 - **Refused:** which account was refused what, what is still unknown because of it, and who has to allow it. If you don't know the person, name the role, such as the repository's administrator.
-- **Held back:** what the tool withheld and why, such as a private key in the log, and what is still unknown.
-- **You got it:** what you found. For a failed job, that's the step that failed and why.
+- **Held back:** what the tool withheld and why, and what is still unknown.
 
 When you hand work on, quote the message exactly and say which kind it is, so a message about display never becomes a ban and a real refusal arrives whole. To end a turn blocked on a refusal, start `resume` with `Refused: "<exact message>" for <accounts that asked>.`, then the step the person takes. When you inherit a stop, check it against the message it came from. If no message or person is behind it, find out before you obey it or drop it.
 
