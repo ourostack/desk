@@ -300,7 +300,7 @@
       }
     },
     {
-      "issue": "https://github.com/ourostack/desk/issues/2983",
+      "issue": "https://github.com/ourostack/desk/issues/4579",
       "case": "note-peer-hold",
       "observed": "2026-12-30",
       "counts": {
