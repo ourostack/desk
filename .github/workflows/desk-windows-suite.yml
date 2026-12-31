@@ -22,6 +22,16 @@ on:
         type: string
         required: false
         default: ""
+      # desk-mcp-tests.yml sets this for a pull request: its required "Windows suite" job runs the verdict itself, so the verdict waits for one runner, not two.
+      judged-by-caller:
+        type: boolean
+        required: false
+        default: false
+    outputs:
+      code:
+        value: ${{ jobs.scope.outputs.code }}
+      shards:
+        value: ${{ jobs.scope.outputs.shards }}
   workflow_dispatch:
     inputs:
       only:
@@ -276,13 +286,13 @@ jobs:
             windows-archive-receipt-control-observations.json
           if-no-files-found: error
 
-  # One result that stands for the whole Windows suite; desk-mcp-tests.yml reports it to a pull request under the required name. It judges the per-file results the
+  # One result that stands for the whole Windows suite, on main and on a dispatch; on a pull request the caller's required job runs these same steps instead. It judges the per-file results the
   # standard-user shards uploaded (not the shards' job conclusions), so a shard that never ran, was cancelled or reported a failed test
   # fails it. The elevated diagnostic is not counted. A dispatch of only some files reports under another name, so it can't pass the required check.
   windows-suite-result:
     name: ${{ inputs.only != '' && 'Part of the Windows suite' || 'Windows suite' }}
     needs: [scope, windows-suite]
-    if: ${{ always() }}
+    if: ${{ always() && !inputs.judged-by-caller }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

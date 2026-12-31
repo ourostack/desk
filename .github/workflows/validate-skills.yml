@@ -34,62 +34,105 @@ jobs:
           cache-dependency-path: plugins/desk/mcp/package-lock.json
 
       - name: Install Desk MCP dependencies
+        id: dependencies
         working-directory: plugins/desk/mcp
         run: npm ci
 
+      # Once setup succeeds, each check reports its own result even if another check fails.
       - name: Validate skill repository
+        if: &installed ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: node scripts/validate-skills.cjs
 
       - name: Check the portable Agent Plugins 1.0.0 preview of every plugin
+        if: *installed
         run: node scripts/check-agent-plugins-preview.cjs
 
       - name: Check plugin dependencies track release channels
+        if: *installed
         run: node scripts/check-dependency-channels.cjs
 
       - name: Check every changed plugin ships a new version
+        if: *installed
         env:
           # A dispatched run has no pull request base, so it compares against main.
           DESK_RELEASE_BASE: ${{ github.event_name == 'workflow_dispatch' && 'origin/main' || '' }}
         run: node scripts/check-release-integrity.cjs
 
       - name: Validate skill eval contracts
-        run: node scripts/test-skill-evals.cjs && node scripts/skill-evals.cjs validate && node scripts/test-skill-evals-cache-warm.cjs && node scripts/test-skill-evals-3376.cjs && node scripts/test-skill-evals-3334.cjs
+        if: *installed
+        run: node scripts/test-skill-evals.cjs
+
+      - name: Test evaluation cache warming
+        if: *installed
+        run: node scripts/test-skill-evals-cache-warm.cjs
+
+      - name: Test the evaluation runner
+        if: *installed
+        run: node scripts/test-skill-evals-3376.cjs
+
+      - name: Test evaluation worktrees
+        if: *installed
+        run: node scripts/test-skill-evals-3334.cjs
 
       - name: Check the always-on context budget
+        if: *installed
         run: node scripts/check-context-budget.mjs
 
       - name: Validate Plain Language
-        run: node scripts/test-plain-language-plugin.cjs && node scripts/test-plain-language-hook.cjs
+        if: *installed
+        run: node scripts/test-plain-language-plugin.cjs
+
+      - name: Validate the Plain Language hook
+        if: *installed
+        run: node scripts/test-plain-language-hook.cjs
 
       - name: Validate Desk content contracts
+        if: *installed
         run: node scripts/test-desk-contracts.cjs
 
       - name: Validate PR visual-proof gate
+        if: *installed
         run: node --test scripts/test-pr-visual-proof.cjs
 
       - name: Validate V2 onboarding paths
+        if: *installed
         run: node scripts/test-v2-onboarding-paths.cjs
 
       - name: Validate upstream source steward
+        if: *installed
         run: node scripts/test-upstream-sources.cjs
 
       - name: Validate the scheduled Superpowers refresh
-        run: node scripts/test-refresh-superpowers.cjs && node scripts/test-superpowers-upstream-pr.cjs
+        if: *installed
+        run: node scripts/test-refresh-superpowers.cjs
+
+      - name: Validate the Superpowers refresh pull request
+        if: *installed
+        run: node scripts/test-superpowers-upstream-pr.cjs
 
       - name: Validate Claude config directory references
+        if: *installed
         run: node scripts/test-claude-config-dir.cjs
 
       - name: Validate Desk healthy-path docs
+        if: *installed
         run: node scripts/test-desk-docs.cjs
 
       - name: Validate Desk session-start migrations
+        if: *installed
         run: node scripts/test-desk-migrations.cjs
 
       - name: Keep test files out of the shipped Desk plugin
+        if: *installed
         run: node scripts/test-desk-tests-location.cjs
 
       - name: Check the Desk release commits every file it bumps
+        if: *installed
         run: node scripts/test-desk-release-staging.cjs
+
+      - name: Require current skill evaluation receipts
+        if: *installed
+        run: node scripts/skill-evals.cjs validate
 
   claude-code-load:
     name: Claude Code plugin load

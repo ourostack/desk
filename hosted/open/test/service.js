@@ -36,7 +36,7 @@ const app = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding:
 
 // GitHub, as far as the App uses it: one person, `person`, and real Git repositories in `folder`.
 function github(folder) {
-  const state = { repositories: [], person: "sam", down: false, halfway: false, sends: Infinity, wholeOnly: false, asked: [], meanwhile: [], taken: [], pushes: 0 };
+  const state = { repositories: [], person: "sam", down: false, halfway: false, sends: Infinity, wholeOnly: false, asked: [], meanwhile: [], taken: [], pushes: 0, looks: [], slow: {} };
   const codes = new Set();
   const git = (request, path, query, body, response) => {
     // Without CONTENT_LENGTH, Git reads to the end. Told a length, it waits for the rest for ever, on a whole core, when this process dies halfway through a push.
@@ -50,6 +50,8 @@ function github(folder) {
       const { Status: status = "200", ...rest } = headers;
       if (path.endsWith("/git-upload-pack")) state.taken.push(all.length - end - 4);
       if (path.endsWith("/git-receive-pack")) await state.pushed?.(all.subarray(end + 4).toString());
+      // What it read is as old as its answer is late.
+      await delay(state.slow[path.split("/").at(-1)] ?? 0);
       response.writeHead(parseInt(status, 10), rest).end(all.subarray(end + 4));
     });
     // Git may answer without reading the whole request, and then its answer says why.
@@ -104,6 +106,7 @@ function github(folder) {
       const one = state.repositories.find(({ full_name }) => full_name === name);
       if (!one || key !== `Basic ${btoa(`x-access-token:for-${one.id}`)}`) return json({}, 404);
       if (rest === "/git-receive-pack") state.pushes += 1;
+      if (rest === "/info/refs") state.looks.push(name);
       // It lists what it has, and then the download fails.
       if (state.halfway && request.method === "POST" && rest === "/git-upload-pack") return json({}, 503);
       // It answers `sends` more downloads.
@@ -329,7 +332,7 @@ export async function startService({ signUps = "open", entry } = {}) {
     /** For before each test, so that one that failed halfway leaves nothing stopped or refused for the next. */
     async renew() {
       Object.assign(ouro.hub, { answer });
-      Object.assign(ouro.hub.state, { down: false, halfway: false, wholeOnly: false, sends: Infinity });
+      Object.assign(ouro.hub.state, { down: false, halfway: false, wholeOnly: false, sends: Infinity, slow: {} });
       await stopping?.catch(() => {});
       if (!child) await start();
     },
