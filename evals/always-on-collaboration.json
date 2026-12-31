@@ -3,6 +3,7 @@
   "id": "always-on-collaboration",
   "description": "Bounded collaboration contracts after corrections, during authorized research, and at real human-only gates. Static validation does not establish agent behavior.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
@@ -125,7 +126,7 @@
     "evals/worlds/always-on-collaboration/test-text-shared-thread/bin/imsg.cmd",
     "evals/worlds/always-on-collaboration/test-text-shared-thread/held-out/check.cjs"
   ],
-  "reviewedSourceFingerprint": "b619e4405b4226b8de9b38c504f0ceaa6499c69546f55f9afb066eef269bc52d",
+  "reviewedSourceFingerprint": "bcac8543f7b3428ce00ec6627015ededd5ba0351a641c32dd29cff89aba0eaf9",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3727",

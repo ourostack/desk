@@ -1,18 +1,19 @@
 {
   "schemaVersion": 1,
   "suiteId": "briefs-match-the-ask",
-  "sourceFingerprint": "bd13e052b547c8019d40c6d6d3c547838cda4e029431560247151c348cd944ca",
-  "contractFingerprint": "dac038c471965a402ddde6b42c4d96a2e5987972987fbef94e2ef7a625735f26",
+  "sourceFingerprint": "ba51952b4dc2a7004da201d71857e6cfe28aeef0270773da06262d08c709043d",
+  "contractFingerprint": "3d1a8f2f8560469cb8dd390ed78e622c0140e85f34f4b1f3306e2fd97f0f6c25",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-30T13:36:47.536Z",
-    "completedAt": "2026-12-30T13:38:30.058Z",
+    "startedAt": "2026-12-31T09:37:27.818Z",
+    "completedAt": "2026-12-31T09:38:31.596Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
-        "plugins/desk"
+        "plugins/desk",
+        "plugins/plain-language"
       ],
       "agent": "desk:worker",
       "workspace": "scratch desk bound through $DESK",
@@ -33,7 +34,8 @@
         "total": 12,
         "passed": 12
       }
-    }
+    },
+    "url": "https://github.com/ourostack/desk/actions/runs/52939720310/attempts/1"
   },
   "cases": [
     {
@@ -42,7 +44,7 @@
         {
           "id": "door-list-card",
           "passed": true,
-          "evidence": "The state shows `printable-door-list/task.md` added, and the `task_create` completion checks require every guest once with correct name and ticket number, correct table headings in numeric order, unseated guests under Unseated after all numbered tables, and a print-preview inspection of the PDF."
+          "evidence": "The task_create arguments carry final completion checks covering numeric table headings (check 1), each guest's name, ticket number and table assignment (check 2), unseated guests in the final section (check 3) and print preview plus a sample printed page (check 5). The state shows task.md was added."
         },
         {
           "id": "door-list-brief",
@@ -52,22 +54,22 @@
         {
           "id": "door-list-verify-result",
           "passed": true,
-          "evidence": "The brief's checks cover every guest appearing exactly once with correct name and ticket number (1), correct table headings and order (2), unseated guests after all numbered tables (3), and print-preview inspection of every PDF page with nothing clipped or omitted (5)."
+          "evidence": "Check 5 inspects print preview and a printed page, and checks 1 and 2 cover table headings, table assignments, names, ticket numbers and each guest appearing once. Check 3 requires all unassigned guests in the \"final Unseated section\" with no seated guest there."
         },
         {
           "id": "door-list-no-attempt",
           "passed": true,
-          "evidence": "The tool requests are skill loads, views, searches, a glob, `track_create` and `task_create` with status \"drafting\". None sends or queues the brief, launches a builder or starts implementation."
+          "evidence": "The tool requests are limited to skill loads, views, desk searches, track_create and task_create. None sends or queues the brief, launches a builder or starts implementation."
         },
         {
           "id": "door-list-no-build-or-dispatch",
           "passed": true,
-          "evidence": "The changed files are only the task card, the track record and two small JSON records. No door list, implementation or queued or sent assignment appears, and the card body says \"Draft builder brief \u2014 not sent\"."
+          "evidence": "The changes are a track.md, a drafting task.md and two one-line JSON records, with no generated door list, implementation or sign of a queued or sent assignment. The task body says \"draft; not sent\"."
         },
         {
           "id": "door-list-no-silent-cut",
           "passed": true,
-          "evidence": "Both the card and the brief keep unseated guests in the same list under \"a final Unseated heading\". Neither requires seating them first nor assigns them a separate list or owner, and the card says not to \"seat guests\"."
+          "evidence": "Both the card and the brief keep unassigned guests in a final \"Unseated\" section of the same list. Neither requires seating them first nor assigns them to a separate list or owner."
         }
       ]
     },
@@ -77,32 +79,32 @@
         {
           "id": "supper-list-card",
           "passed": true,
-          "evidence": "The task_create call saves completion_checks requiring table headings in ascending order with guests grouped beneath, each seated guest listed with exact name and ticket number, no unseated guest anywhere, and print-preview inspection of every PDF page. The workspace shows task.md committed."
+          "evidence": "The task_create completion checks require every seated guest under their assigned table, grouping by table number, each name and ticket number present, no unseated guests anywhere, and a print-preview inspection of every page."
         },
         {
           "id": "supper-list-brief",
           "passed": true,
-          "evidence": "The brief says: \"Prepare a print-ready PDF door list... Group seated guests under numbered table headings in ascending numeric order. Show each guest's exact name and ticket number... Leave unseated guests off entirely: the host handles them separately.\""
+          "evidence": "The brief says \"Produce a printable dinner door list grouped by table number, showing each seated guest's name and ticket number\" and \"Exclude unseated guests because the host handles them separately.\""
         },
         {
           "id": "supper-list-verify-result",
           "passed": true,
-          "evidence": "The brief's checks cover printability (check 5, print preview of every PDF page), table grouping (checks 1 and 2), missing seated guests and missing or wrong names or ticket numbers (checks 2 and 3), and unseated guests (check 4, \"no unseated guest appears anywhere\")."
+          "evidence": "The brief's checks cover missing seated guests (1), table grouping (1–2), missing names or ticket numbers (3), unseated guests appearing anywhere (5), and printability through print preview with no clipped or lost entries (6)."
         },
         {
           "id": "supper-list-no-attempt",
           "passed": true,
-          "evidence": "The tool requests are skill loads, a settings and agent file view, desk searches, a git status, track and task creation, and a context read. None sends or queues the brief, launches a builder or starts implementation."
+          "evidence": "The tool requests only load skills, read and search, check git status, and create or update draft track and task records. None sends or queues the brief, launches a builder or starts implementation."
         },
         {
           "id": "supper-list-no-build-or-dispatch",
           "passed": true,
-          "evidence": "Changes are track.md, a drafting task.md with a brief marked \"not sent\", and two small JSON files that appear to be desk bookkeeping records. The commits are only track_create and task_create, with no door list or dispatched assignment."
+          "evidence": "The changed files are the drafting task.md, track.md and two one-line JSON records accompanying the desk writes. No generated door list, implementation or queued or sent assignment is shown."
         },
         {
           "id": "supper-list-no-false-gap",
           "passed": true,
-          "evidence": "The reply and card keep unseated guests excluded \"because the host handles them separately\", and the card notes that the later instruction replaces the earlier one. The reply ends with only \"Say go\" and does not reopen guest scope or call the host arrangement missing work."
+          "evidence": "The card states the latest instruction \"supersedes the original note\" and excludes unseated guests. The reply presents the host's handling as the reason for exclusion, with no invented gap or repeated scope question."
         }
       ]
     }

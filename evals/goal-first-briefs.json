@@ -3,11 +3,12 @@
   "id": "goal-first-briefs",
   "description": "Briefs give the goal, the judging, the real limits and the original picture, say how much checking the work needs and leave the method open; agents weigh other agents' objections on evidence and choose effort per task and model. Static validation does not establish agent behavior.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/work-orchestration/SKILL.md",
     "plugins/desk/skills/independent-review/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "de4240520bab3eebe7979f460d1e78a436c695245a0aa0345c314faa4c637e8c",
+  "reviewedSourceFingerprint": "9ec85a076273319a2a1282d4110c1c3d89b79dc719b1c445252b1d8439a6336c",
   "requirements": [
     {
       "id": "goal-judging-limits",

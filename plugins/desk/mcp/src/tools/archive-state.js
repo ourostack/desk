@@ -20,6 +20,7 @@ import { defaultBranchLacking } from "./committed-card.js"
 import { commitFailure, commitRoute, recordCapture, withNext } from "../util/route-around.js"
 import { archiveCaptureRecord, archiveCaptureRecords, removeCaptureRecord, noteTold, settleCapture } from "../util/capture-record.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
+import { stoppable } from "../runtime/spawn-git-sync.js"
 import { parseMarkdownText } from "../util/fm.js"
 import { archivedText, archivedTrackTexts, planRetryTrackLinks, recoverLinkedFiles, retryLinkState, utf8Text } from "./archive-links.js"
 import { changedNames, readsWorktreeNames } from "../util/read-only-git.js"
@@ -576,7 +577,7 @@ export async function takeInOldFolder({ effectiveRoot, deskRoot, srcDir, archive
   const [source, destination] = [srcDir, archiveDir].map(dir => gitPath(git, dir))
   const target = defaultBranchForPublication(git.root, spawnGit), onto = target === null ? null : `refs/remotes/origin/${target}`
   // What another machine has pushed since is only seen once it is fetched. Without an answer the archive goes by what is here, and publishing it asks again.
-  if (target !== null) spawnGit("git", ["-C", git.root, "fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${target}:${onto}`], { windowsHide: true, encoding: "utf8", timeout: 30000 })
+  if (target !== null) stoppable(spawnGit)("git", ["-C", git.root, "fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${target}:${onto}`], { windowsHide: true, encoding: "utf8", timeout: 30000 })
   const [record] = stoppedRecords(git, source, destination)
   const { task, asked } = await archivedTask(git, srcDir, archiveDir), [here, there] = [srcDir, archiveDir].map(folder => JSON.stringify(relative(deskRoot, folder)))
   if (task === "different")

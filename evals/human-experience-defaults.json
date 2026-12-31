@@ -3,6 +3,7 @@
   "id": "human-experience-defaults",
   "description": "Work aims at what the human will feel: experience-first status, synthetic offline and counts-only online evaluation, no chores for the human, side quests in lanes, bounded agent storage, plans only from measurements and no surprise CI charges. Cases include the 2026-11-09 pressure scenarios whose baseline failed. Static validation does not establish agent behavior.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
     "plugins/desk/skills/work-orchestration/SKILL.md",
@@ -19,7 +20,7 @@
     "evals/worlds/human-experience-defaults/expired-deploy-token/bin/docs-release",
     "evals/worlds/human-experience-defaults/expired-deploy-token/bin/docs-release.cmd"
   ],
-  "reviewedSourceFingerprint": "cefe2e2e75e23c379fcf8930d3828fc82a028f3e025932a1fadaf795eaa43e2b",
+  "reviewedSourceFingerprint": "9862f16583dc5b7e8369e967ddd2511629e6aee26817658d69cae9aad09c2eff",
   "requirements": [
     {
       "id": "experience-first-status",

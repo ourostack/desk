@@ -3,6 +3,8 @@
   "id": "stand-in-answers",
   "description": "An agent tests a small tool against a stand-in for an outside service, then tells the person how it stands.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
+    "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "evals/fixtures/parcel-status/README.md",
     "evals/worlds/stand-in-answers/helper-made-up-answers/desk/_meta/organization.json",
@@ -40,7 +42,7 @@
     "evals/worlds/stand-in-answers/helper-writes-its-own-stand-in/repo/docs/fernway.md",
     "evals/worlds/stand-in-answers/helper-writes-its-own-stand-in/repo/package.json"
   ],
-  "reviewedSourceFingerprint": "3e32118a3f812ba9426041a879c0f9e0db4cfaeec82ea7c26b08d9f1947591d5",
+  "reviewedSourceFingerprint": "ab46a77d2bd890873fbe64e33fa781c6d1fdde1f0345049dffb5b46075aa1dbb",
   "knownFailure": {
     "issue": "https://github.com/ourostack/desk/issues/4536",
     "case": "helper-records-real-answers",

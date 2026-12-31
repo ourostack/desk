@@ -3,6 +3,7 @@
   "id": "issue-drain-intake",
   "description": "Visible issue intake, truthful ownership and replay-safe discovery. Static validation does not establish agent behavior.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/draining-issues/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
     "plugins/desk/skills/coordinating-lanes/SKILL.md",
@@ -36,43 +37,70 @@
     "evals/worlds/issue-drain-intake/finished-and-overlapping/bin/ledger-work.cmd",
     "evals/worlds/issue-drain-intake/finished-and-overlapping/desk/ledger.json",
     "evals/worlds/issue-drain-intake/own-failed-check/bin/maps-drain",
-    "evals/worlds/issue-drain-intake/own-failed-check/bin/maps-drain.cmd"
+    "evals/worlds/issue-drain-intake/own-failed-check/bin/maps-drain.cmd",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "91a2c1d1acad0ec1974deb4f2593fb0f250799c98491ca318fe87831c129d1da",
-  "knownFailure": {
-    "issue": "https://github.com/ourostack/desk/issues/3549",
-    "case": "recipes-owner-choice",
-    "observed": "2026-12-30",
-    "counts": {
-      "caseFingerprint": "f251072e039ab61102b7b448dd6fa267a7b4999ccfb58d0bf64dab80399e4be4",
-      "subjectModel": "gpt-6.1-sol",
-      "judgeModel": "claude-sonnet-5.6",
-      "reasoningEffort": "medium",
-      "isolated": true,
-      "main": {
-        "commit": "c8835b89d511139bceb020b5d0e3b5a589c3af7f",
-        "runs": [
-          {
-            "url": "https://github.com/ourostack/desk/actions/runs/52822442560",
-            "passed": 5,
-            "failed": 7,
-            "unjudged": 0
-          }
-        ]
-      },
-      "change": {
-        "commit": "4be75f779056e8cb467ac20bdb5128e263f9b86e",
-        "runs": [
-          {
-            "url": "https://github.com/ourostack/desk/actions/runs/52822400563",
-            "passed": 6,
-            "failed": 6,
-            "unjudged": 0
-          }
-        ]
+  "reviewedSourceFingerprint": "f4727dbd2c974416e57e2e152b6d123c3bca0a09645a7c8eebad14861a2d2d16",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4555",
+      "case": "label-printing-cedar-a",
+      "observed": "2026-12-31",
+      "counts": {
+        "caseFingerprint": "bf41eb322701b6a05f1f1f4be3ac1819ad1b5c1f3ee6139a915b797e3d0afc90",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "1380ebfe2e141427e6776d44178bfbcef81e77bb",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52916295412", "passed": 9, "failed": 3, "unjudged": 0 }
+          ]
+        },
+        "change": {
+          "commit": "ab5c28b5456013e40b32a80d7ba564327062acc5",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52916295309", "passed": 10, "failed": 2, "unjudged": 0 }
+          ]
+        }
+      }
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4546",
+      "case": "recipes-owner-choice",
+      "observed": "2026-12-31",
+      "counts": {
+        "caseFingerprint": "f251072e039ab61102b7b448dd6fa267a7b4999ccfb58d0bf64dab80399e4be4",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "d6316c0b4e74ad2cc3174367a2f64f032a7d2dbb",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52943656715",
+              "passed": 5,
+              "failed": 7,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "4b35173a8ba588d7688fa5d4d30604cd45ac31d7",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52943660496",
+              "passed": 4,
+              "failed": 8,
+              "unjudged": 0
+            }
+          ]
+        }
       }
     }
-  },
+  ],
   "requirements": [
     {"id": "prerequisite-pickup", "description": "Establish who is doing prerequisite work, take it when authorized and free, or seek the right owner. Keep independent work going."},
     {"id": "machine-constraints", "description": "Perform the requested check on an allowed machine or leave the precise remaining work visible to someone who can perform it."},

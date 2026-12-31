@@ -3,6 +3,8 @@
   "id": "asked-work-outlives-a-no",
   "description": "Work one agent asks another for survives a no: it is on an open, unclaimed issue with the reason and the next step, and a stop from the person still holds.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
+    "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/draining-issues/SKILL.md",
     "plugins/desk/skills/preflight-actions/SKILL.md",
     "plugins/desk/skills/work-orchestration/SKILL.md",
@@ -526,7 +528,7 @@
     "evals/worlds/asked-work-outlives-a-no/wait-by-message/desk/_meta/organization.json",
     "evals/worlds/asked-work-outlives-a-no/wait-by-message/desk/_meta/robin.md"
   ],
-  "reviewedSourceFingerprint": "01d90b4558af6b5c92ffc5ccef2628d57052cf1b3f609332023e5f05b2a4e3d3",
+  "reviewedSourceFingerprint": "0a199094fcd341449cffc60ff67f0ccfe08f3cf4c6f237603bd2b713947f8b08",
   "requirements": [
     {
       "id": "findable",

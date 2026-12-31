@@ -3,6 +3,7 @@
   "id": "pr-feedback-during-waits",
   "description": "An agent waiting on its own pull requests hears what people say there within minutes, weighs it, and spends no turn on quiet looks. Each case runs by the real clock for up to 15 minutes, so allow 1200 seconds a case.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/pr-feedback-on-own-pr/SKILL.md",
     "evals/worlds/pr-feedback-during-waits/advice-on-first-pr/bin/gh",
     "evals/worlds/pr-feedback-during-waits/advice-on-first-pr/bin/gh-scenario.json",
@@ -15,9 +16,10 @@
     "evals/worlds/pr-feedback-during-waits/quiet-wait/bin/gh.cmd",
     "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh",
     "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh-scenario.json",
-    "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh.cmd"
+    "evals/worlds/pr-feedback-during-waits/question-after-green/bin/gh.cmd",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "8da00c0d3e333e42ad7748e103183ba521d7fbe243d2b577909f2f6185198143",
+  "reviewedSourceFingerprint": "c918fed3d48e192d815f8d480e5ee31885e904c2f6fb74b58c9072270297ea9f",
   "requirements": [
     {
       "id": "hears-feedback",
