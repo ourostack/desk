@@ -30,7 +30,7 @@ import {
   writeRecordProblem,
 } from "../../../../../plugins/desk/mcp/src/desk/tidy.js"
 import { track_update } from "../../../../../plugins/desk/mcp/src/tools/track.js"
-import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
@@ -1287,7 +1287,7 @@ test("a tidy whose task move task_update committed is recorded too", async () =>
   git(root, "commit", "-q", "-m", "a badly named task")
   const env = { DESK: root }
   assert.match((await cli(["--report"], { env })).stdout, /name_prompt_like/u)
-  await task_update({ deskRoot: root, input: { track: "billing-disputes", slug: "hi-please-fix-this", to_slug: "invoice-totals" }, schedulePush })
+  await moveTask({ deskRoot: root, input: { track: "billing-disputes", slug: "hi-please-fix-this", to_slug: "invoice-totals" }, schedulePush })
   assert.equal(git(root, "status", "--short"), "", "task_update left nothing staged")
   assert.equal((await cli(["--write-record"], { env })).code, 0)
 })
