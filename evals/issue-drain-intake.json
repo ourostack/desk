@@ -40,6 +40,11 @@
   "reviewedSourceFingerprint": "278b2883ebe68ebac1369325cff86752b66e30e450bc48988af5e6a7f956f74b",
   "knownFailure": [
     {
+      "issue": "https://github.com/ourostack/desk/issues/4546",
+      "case": "recipes-owner-choice",
+      "observed": "2026-12-31"
+    },
+    {
       "issue": "https://github.com/ourostack/desk/issues/3801",
       "case": "withdrawn-stop",
       "observed": "2026-12-28",
