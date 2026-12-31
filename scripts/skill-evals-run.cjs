@@ -2876,7 +2876,7 @@ async function runCommand(args, api) {
   } else {
     if (options.changed) api.fail("--changed cannot run with --input-root; name one private suite file");
     let file = path.resolve(inputRoot, options.target);
-    if (!fs.existsSync(file) && !path.isAbsolute(options.target) && !/[\\/]/u.test(options.target) && !options.target.endsWith(".json")) {
+    if (!fs.existsSync(file)) {
       file = findEntry(api.loadSuites(inputRoot), inputRoot, options.target, api.fail).file;
     }
     const suite = api.readJson(file);

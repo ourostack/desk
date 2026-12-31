@@ -29,6 +29,8 @@ test("dry runs resolve suite IDs and paths from the input root with a separate p
     }
     const suiteFile = path.join(inputRoot, "evals", "different-name.json")
     writeFileSync(suiteFile, JSON.stringify(suite))
+    writeFileSync(path.join(inputRoot, "evals", "slash-id.json"), JSON.stringify({ ...suite, id: "group/task" }))
+    writeFileSync(path.join(inputRoot, "evals", "suffix-id.json"), JSON.stringify({ ...suite, id: "another.json" }))
     const cli = require.resolve("../../../../../scripts/skill-evals.cjs")
     const preview = (target) => spawnSync(process.execPath, [cli, "run", target, "--input-root", inputRoot, "--plugins-root", pluginsRoot, "--dry-run"], { encoding: "utf8" })
     for (const target of ["task-pause", "evals/different-name.json", suiteFile]) {
@@ -36,6 +38,11 @@ test("dry runs resolve suite IDs and paths from the input root with a separate p
       assert.equal(result.status, 0, result.stderr)
       assert.match(result.stdout, /Dry run: no models started; no files written\./u)
       assert.match(result.stdout, /task-pause: 1 case/u)
+    }
+    for (const id of ["group/task", "another.json"]) {
+      const result = preview(id)
+      assert.equal(result.status, 0, result.stderr)
+      assert.ok(result.stdout.includes(`${id}: 1 case`), result.stdout)
     }
     const missing = preview("not-a-suite")
     assert.notEqual(missing.status, 0)

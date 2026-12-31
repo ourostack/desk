@@ -2983,6 +2983,7 @@ isolation.confined = (command, { env, previewPort }) => {
       recordResult: () => {},
     };
     const secondCheckout = scratch.make(".validate-wiring-");
+    fs.writeFileSync(path.join(secondCheckout, "suite.json"), "{}");
     runCommand(["suite.json", "--input-root", secondCheckout], stopApi).catch(() => {});
     assert.equal(seen[0], path.resolve(process.cwd()),
       "with --input-root and no --plugins-root the plugins default to this repo (where the subject loads them), not the input checkout; a private suite with no plugins/ of its own still validates against this repo");
@@ -2998,6 +2999,7 @@ isolation.confined = (command, { env, previewPort }) => {
     // synchronously, before the first await, so a fire-and-forget call captures it here (like the --input-root wiring check above).
     const { runCommand } = require("./skill-evals-run.cjs");
     const checkout = scratch.make(".prevalidate-");
+    fs.writeFileSync(path.join(checkout, "suite.json"), "{}");
     const api = (receiptRoots) => ({
       fail: (m) => { throw new Error(m); },
       validateReasoningEffort: () => {},
