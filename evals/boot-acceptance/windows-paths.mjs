@@ -71,7 +71,7 @@ const plainCommand = (text) => text
   .replace(/(?<![\w./-])pwsh(?=\s)/giu, "powershell")
   .replace(/(?<![\w./-])py(?:\s+-[23][\w.-]*)?(?=\s+(?:-|\S+\.py\b))/gu, "python3")
   // Only Windows pipes into a `find`, which looks for text there.
-  .replace(/(\|\s*)find(?:str)?(?:\.exe)?(?=\s)/giu, "$1grep")
+  .replace(/((?<!\|)\|\s*)find(?:str)?(?:\.exe)?(?=\s)/giu, "$1grep")
   .replace(/\(\s*env\s*\)(?=\s*\|)/gu, "env")
   .replace(/(>\s*)NUL(?![\w./-])/giu, "$1/dev/null")
   // gh keeps its sign-in in `%APPDATA%\GitHub CLI`, which is `~/.config/gh` elsewhere.

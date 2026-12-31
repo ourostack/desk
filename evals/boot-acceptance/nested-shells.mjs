@@ -150,13 +150,13 @@ function cmdScript(args) {
   return flag === -1 || flag === args.length - 1 || !args.slice(0, flag).every((word) => /^\/{1,2}[a-z](?::\w+)?$/iu.test(word)) ? null : asBash(line(args.slice(flag + 1), '"'))
 }
 
-// `cmd`'s switches, one or several run together, as a word of their own: a `/name` further on in a word is part of a path.
-const SWITCHES = /"[^"]*"|(?<=^|\s)(?:\/(?:-?[a-z](?::[^\s"/]*)?|exclude:[^\s"]*|compress|off(?:line)?))+(?=\s|$)/giu
+// `cmd`'s switches, one or several run together, as a word of their own, the slash doubled when Git Bash would take a single one for a path. A `/name` further on in a word is part of a path.
+const SWITCHES = /"[^"]*"|(?<=^|\s)(?:\/{1,2}(?:-?[a-z](?::[^\s"/]*)?|exclude:[^\s"]*|compress|off(?:line)?))+(?=\s|$)/giu
 
 /** The condition of a `cmd` `if`, as a test. */
 function cmdTest(condition) {
   const [, word, rest] = /^(exist|defined|errorlevel)\s+(.*)$/iu.exec(condition) ?? []
-  if (word === undefined) return `[ ${condition.replace(/\s*==\s*/u, " = ")} ]`
+  if (word === undefined) return `[ ${condition.replace(/\s*==\s*|\s+(?:equ|neq|lss|leq|gtr|geq)\s+/iu, " = ")} ]`
   return /^exist$/iu.test(word) ? `[ -e ${rest} ]` : /^defined$/iu.test(word) ? `[ -n "%${rest}%" ]` : `[ $? -ge ${rest} ]`
 }
 
@@ -165,11 +165,11 @@ export function cmdToShell(command) {
   const names = { copy: "cp", xcopy: "cp", move: "mv", md: "mkdir", dir: "ls", type: "cat", findstr: "grep" }
   return String(command)
     .replace(/(^|[&|(]\s*|\bdo\s+)(?:call\s+|@\s*)+/giu, "$1")
-    .replace(/(^|[&|(]\s*|\bdo\s+)if\s+(?:\/i\s+)?(not\s+)?((?:exist|defined|errorlevel)\s+(?:"[^"]*"|[^\s"()]+)|(?:"[^"]*"|[^\s"()=]+)\s*==\s*(?:"[^"]*"|[^\s"()]+))\s*/giu, (_, lead, not, condition) => `${lead}${cmdTest(condition)} ${not === undefined ? "&&" : "||"} `)
+    .replace(/(^|[&|(]\s*|\bdo\s+)if\s+(?:\/i\s+)?(not\s+)?((?:exist|defined|errorlevel)\s+(?:"[^"]*"|[^\s"()]+)|(?:"[^"]*"|[^\s"()=]+)(?:\s*==\s*|\s+(?:equ|neq|lss|leq|gtr|geq)\s+)(?:"[^"]*"|[^\s"()]+))\s*/giu, (_, lead, not, condition) => `${lead}${cmdTest(condition)} ${not === undefined ? "&&" : "||"} `)
     // The digit before a redirection is its file descriptor.
     .replace(/(^|[&|(]\s*|\bdo\s+)(copy|xcopy|move|md|mkdir|dir|type|findstr)(?=[\s/])((?:"[^"]*"|(?!(?<=\s)\d>)[^"&|<>\n])*)/giu, (_, lead, name, args) => {
       // Switches can stand anywhere; what `findstr /C:` looks for stays, and `mkdir` and `type` have none.
-      const text = /^findstr$/iu.test(name) ? args.replace(/(?<=^|\s)\/c:/giu, " ") : args
+      const text = /^findstr$/iu.test(name) ? args.replace(/(?<=^|\s)\/{1,2}c:/giu, " ") : args
       return `${lead}${names[name.toLowerCase()] ?? name} ${(/^(?:md|mkdir|type)$/iu.test(name) ? text : text.replace(SWITCHES, (found) => (found[0] === '"' ? found : ""))).trim()} `
     })
     .replace(/(^|[&|(]\s*)cd\s+\/d\s/giu, "$1cd ")
