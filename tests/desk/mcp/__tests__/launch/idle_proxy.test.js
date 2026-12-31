@@ -1274,6 +1274,11 @@ test("a failed or closed private channel after a restore was sent retires the se
   await sendFails.flush()
   assert.equal(next.ended, true, "a restore that could not be sent leaves the server unproven")
   assert.equal(delivered(next, PING), 0)
+  next.ipc("binding", { binding: "from-a-retired-server" })
+  next.leave(0)
+  await sendFails.flush()
+  assert.notEqual(sendFails.last(), next)
+  assert.notEqual(sendFails.last().binding, "from-a-retired-server", "nothing a retired server says still counts")
 
   const closed = harness({ ipc: true })
   const old = await idleWithFocus(closed)
@@ -1444,6 +1449,20 @@ test("the host's stream ending during the hold, or a signal, ends the server wit
   await h.flush()
   assert.deepEqual(h.exits, [0])
   assert.equal(h.timers.size, 0)
+})
+
+test("a channel that closes after the host left during a restore does not move the server's kill deadline", async () => {
+  const h = harness({ ipc: true })
+  const held = await resumedAfter(h, await idleWithFocus(h))
+  held.hello()
+  h.stdin.emit("end")
+  held.emit("disconnect")
+  await h.advance(GRACE)
+  assert.deepEqual(held.killed, ["SIGKILL"])
+  assert.equal(h.timers.size, 0, "one deadline, and nothing left waiting after it")
+  held.leave(null, "SIGKILL")
+  await h.flush()
+  assert.deepEqual(h.exits, [0])
 })
 
 // A generation that cannot hand its focus over still served calls: a capable successor learns the prior focus is unknown, never that there was none.

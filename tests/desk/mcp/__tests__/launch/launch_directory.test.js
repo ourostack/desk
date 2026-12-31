@@ -576,9 +576,10 @@ test("a server stuck in its first step asks the idle proxy for a new one, after 
   const fixture = await makeGitDesk("desk-stalled-start-")
   const sent = []
   const step = Promise.withResolvers()
+  const calls = [["a-call", Date.now() + 60 * 60_000]]
   const session = await startInProcess({
     argv: [], cwd: fixture.desk,
-    env: isolatedEnv(fixture, { DESK: fixture.desk, DESK_NEWEST_RELEASE: "0", DESK_MCP_LAUNCH_CWD: fixture.desk, DESK_FOCUS_HANDOFF_TOKEN: "test", DESK_MCP_STALLS: "1" }),
+    env: isolatedEnv(fixture, { DESK: fixture.desk, DESK_NEWEST_RELEASE: "0", DESK_MCP_LAUNCH_CWD: fixture.desk, DESK_FOCUS_HANDOFF_TOKEN: "test", DESK_MCP_STALLS: "1", DESK_MCP_OWED: JSON.stringify({ start: 0, calls }) }),
     offload: () => step.promise,
     handoffChannel: Object.assign(new EventEmitter(), { send(message, done) { sent.push(message); done() } }),
   })
@@ -593,7 +594,7 @@ test("a server stuck in its first step asks the idle proxy for a new one, after 
   ahead = 21 * 60_000
   await session.call("desk_status")
   const [{ owed, ...request }, ...more] = asked()
-  assert.deepEqual([request, more, owed.calls], [{ desk: "focus-handoff", v: 1, token: "test", op: "stalled" }, [], []])
+  assert.deepEqual([request, more, owed.calls], [{ desk: "focus-handoff", v: 1, token: "test", op: "stalled" }, [], calls], "the call the last server owed goes to the next one too")
   assert.ok(owed.start > Date.now(), "the new server is kept for the start somebody was told about")
 })
 

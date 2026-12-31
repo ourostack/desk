@@ -442,7 +442,7 @@ function createIdleProxy(options) {
   // The channel failed after something that could have changed the server's focus was sent: this server may or may not hold it, and can't be told. It is ended and its successor is told the focus is unknown.
   function retire() {
     var g = gen;
-    if (windowTimer !== null) options.clearTimer(windowTimer);
+    options.clearTimer(windowTimer);
     windowTimer = null;
     var spent = options.now() - hold.origin;
     hold = null;
@@ -482,7 +482,7 @@ function createIdleProxy(options) {
     g.carried = true;
     handoff = null;
     sendIpc(g, request, function () {
-      if (hold === null || g !== gen || hold.restoreId !== request.id) return;
+      if (hold === null || stopping || g !== gen || hold.restoreId !== request.id) return;
       restoreEnded("restore_failed");
     });
   }
@@ -514,7 +514,8 @@ function createIdleProxy(options) {
     if (g !== gen) return;
     // Once its stdin is closed, a server closes the channel by leaving, and its exit reports that.
     if (g.snapId !== null && !g.stdinEnded) snapshotFailed(g, "the channel closed");
-    if (hold === null) return;
+    // A server already being ended has its kill deadline.
+    if (hold === null || stopping) return;
     if (hold.phase === "support") {
       handoff = { unknown: "channel_closed" };
       logHandoff("channel_closed");

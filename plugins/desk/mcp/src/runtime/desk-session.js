@@ -446,7 +446,7 @@ export function createDeskSession(deps) {
 
   // One call, whichever chat sends it. Hashed, because it is handed to the next server. The order an agent gives the fields in doesn't matter.
   function callKey(name, input) {
-    return createHash("sha256").update(JSON.stringify([name, Object.entries(input ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex").slice(0, 16)
+    return createHash("sha256").update(JSON.stringify([name, Object.entries(input).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex").slice(0, 16)
   }
 
   function owed() {
