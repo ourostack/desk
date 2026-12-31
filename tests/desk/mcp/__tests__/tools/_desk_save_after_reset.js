@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
-import { git, remoteFixture, push, follow, refused, diverged, posix, cutOffAnswer } from "./_desk_save_worktree.js"
+import { git, remoteFixture, push, follow, refused, diverged, posix, cutOffAnswer, refusingHook } from "./_desk_save_worktree.js"
 
 export function tests(test) {
 const published = async ({ write, save, show }, text) => {

@@ -90,3 +90,10 @@ export const cutOffAnswer = (lands) => {
     return { status: null, stdout: "", stderr: "" }
   }
 }
+
+export const refusingHook = async (root) => {
+  const hook = path.join(root, ".git", "hooks", "pre-commit")
+  await fs.mkdir(path.dirname(hook), { recursive: true })
+  await fs.writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+  return hook
+}

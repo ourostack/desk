@@ -10,7 +10,7 @@ import { fitsCommandLine } from "../../../../../plugins/desk/mcp/src/util/git-st
 import { removeTree } from "../_remove_tree.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { assertRoute } from "./_route_around.js"
-import { git, remoteFixture, push, follow, refused, diverged, posix, cutOffAnswer } from "./_desk_save_worktree.js"
+import { git, remoteFixture, push, follow, refused, diverged, posix, cutOffAnswer, refusingHook } from "./_desk_save_worktree.js"
 
 async function fixture({ diverged = false, pullRequest = false } = {}) {
   const base = await mkTempDeskRoot()
@@ -925,13 +925,6 @@ test("a push that was undone before this branch ever had it doesn't stop a save"
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   assert.equal(show("a.md"), "a\nmine\nmore")
 })
-
-const refusingHook = async (root) => {
-  const hook = path.join(root, ".git", "hooks", "pre-commit")
-  await fs.mkdir(path.dirname(hook), { recursive: true })
-  await fs.writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 })
-  return hook
-}
 
 test("a push that undoes a save stands even when the save's commit on this branch failed", posix, async () => {
   const { root, write, published, show, save, pushLatest } = await diverged({ "a.md": "a\n" })
