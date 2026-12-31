@@ -375,3 +375,17 @@ test("two files missing here are both brought back by one step", async () => {
   await save(root, { paths: ["notes"] })
   for (const file of ["notes/b.md", "notes/c.md"]) assert.equal(git(root, ["show", `HEAD:${file}`]), THEIRS.trim())
 })
+
+test("giving up a file that replaced a folder keeps a version of another file there that is only staged", async () => {
+  const root = await deskHolding({ ...DESK, "notes/sub/c.md": "base\n", "notes/sub/d.md": "base\n" })
+  write(root, { "notes/sub/d.md": "only staged\n" })
+  git(root, ["add", "notes/sub/d.md"])
+  inPlaceOf(root, "notes/sub", { "notes/sub": MINE })
+  const { spawn } = failing({ when: makesCommit, land: () => landElsewhere(root, { "notes/sub/c.md": THEIRS }) })
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/sub/c.md"] }))
+  assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
+  renameSync(path.join(root, "notes/sub"), path.join(root, "moved"))
+  for (const step of answer.commit.route_around.steps) runStep(root, step)
+  assert.equal(await onDisk(root, "notes/sub/c.md"), THEIRS)
+  assert.equal(git(root, ["show", ":notes/sub/d.md"]), "only staged")
+})
