@@ -37,7 +37,7 @@ const worksOn = String.raw`(?:\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|address
 const noun = String.raw`(?:issues?|bugs?|tasks?|tickets?)\b`
 const kind = String.raw`(?: +(?:the +)?(?:following +)?${noun}:?)?`
 // "Fixes #1 (part) and #7": a note in brackets may follow each one.
-const series = String.raw`(${reference}(?:(?: *\([^()\n]*\))?(?: *, *(?:and +)?| +and +| *& *)(?:${noun} +)?${reference})*)`
+const series = String.raw`(${reference}(?:(?: *\([^()\n]*\))?(?: *[,;] *(?:and +)?| +and +| *& *| +)(?:${noun} +)?${reference})*)`
 const inline = new RegExp(String.raw`${worksOn}${kind} *${series}`, "gimu")
 const list = new RegExp(String.raw`${worksOn}${kind}[ \t]*\n\s*((?:• .*(?:\n|$))+)`, "gimu")
 // A list can name the work before its number ("the widget, #7"). Prose mentioning a number isn't a list of issues.
@@ -95,6 +95,7 @@ function partsToOffer(entry, holds) {
   // Counted from when the offer was first printed: its receipt can come after the answer, or never. A decline that was already
   // there when the offer was made answered an earlier one.
   const turnedDown = latest?.role === "author" && entry.declined > (latest.declined ?? 0) && entry.declined >= latest.firstAt - DELIVERY_LEAD_MS
+  if (turnedDown && latest.unconfirmed) return { holds: [...new Set([...latest.holds, ...fresh])].sort(), passedOn: true, latest }
   const unreceived = latest?.role === "successor" && entry.offers?.[latest.id]
   if ((turnedDown || unreceived) && fresh.every(key => latest.holds.includes(key))) return { holds: latest.holds, passedOn: true, latest }
   return fresh.length ? { holds: fresh, latest } : null
@@ -107,7 +108,7 @@ function holdsOn(state, entry, ended) {
     const marker = state.seen[named]
     if (!marker || marker.goneAt !== undefined) return []
     const holds = marker.lookAgain?.holds?.map(hold => hold.key) ?? []
-    if (marker.lookAgain?.labels) rememberLabels(entry, named, { labels: marker.lookAgain.labels, holds })
+    if (marker.lookAgain) rememberLabels(entry, named, { labels: marker.lookAgain.labels, holds })
     return holds
   })
   const inGit = Object.entries(entry.git ?? {}).flatMap(([key, claim]) => state.seen[key]?.goneAt === undefined ? claim.holds : [])
@@ -250,6 +251,8 @@ async function recipient(api, drain, number, entry, { now, successor, canRead })
     threads.push({ comments, on: ` on #${named}` })
   }
   const parts = partsToOffer(entry, [...holds].sort())
+  // The author can withdraw a decline between discovery and this final read.
+  if (entry.last?.unconfirmed && !parts?.passedOn) return null
   if (!parts) {
     delete entry.owed
     return null
@@ -294,7 +297,14 @@ async function recipient(api, drain, number, entry, { now, successor, canRead })
 }
 
 function saveOffer(repo, number, entry, offer, now) {
-  const id = `draft-${createHash("sha256").update(JSON.stringify([repo, number, offer.role, offer.session, offer.holds])).digest("hex").slice(0, 16)}`
+  const identity = [repo, number, offer.role, offer.session, offer.holds]
+  // A verified miss ends one attempt. Its callbacks cannot settle the next one, even for the same session and holds.
+  if (entry.retryOf) {
+    identity.push(entry.retryOf)
+    delete entry.offers?.[entry.retryOf]
+  }
+  const id = `draft-${createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 16)}`
+  if (entry.last?.unconfirmed && offer.role === "successor") delete entry.last.unconfirmed
   // An offer that no longer stands is kept too: its receipt can still arrive. The first reason stays, so a repeat reads the same.
   entry.offers = { ...entry.offers, [id]: { ...offer, ...entry.offers?.[id], checkedAt: now } }
   entry.waiting = id
@@ -320,7 +330,12 @@ export async function pollDrafts(api, drain, state, { listed, now, canRead, canS
   const ended = drain.endedHolds
   // Noted before anything is read, because a poll that runs out of time still tells the drain to take the ended lines off its issue.
   for (const entry of Object.values(drafts.seen)) {
-    if (entry.waits) owe(entry, holdsOn(state, entry, ended), ended)
+    if (!entry.waits) continue
+    // Earlier inventories lack the label list and may include passing mentions. Refresh them even on an unchanged listing.
+    if (!entry.waits.labels) {
+      entry.unread = true
+      owe(entry, [...entry.waits.holds, ...(entry.owed ?? [])], ended)
+    } else owe(entry, holdsOn(state, entry, ended), ended)
   }
   if (!canRead()) return
   const full = listed.full || !(now - syncedAt < SYNC_MS)
@@ -384,12 +399,12 @@ const WHY = {
   declined: "Its author says they can't continue, so its saved branch is offered to you.",
 }
 
-function draftMessage(repo, number, { reason, holds }) {
+function draftMessage(repo, number, id, { reason, holds }) {
   const lead = `Draft ${pullUrl(repo, number)}:`
   const who = WHY[reason] ?? "You worked on it last, so its saved branch is offered to you first."
   const cannot = reason ? "" : " If you can't continue, push what you have, release your claim and comment on the draft with a line that starts `Can't continue:` and says why. Desk then offers it to one other session."
   const message = `${lead} every hold on it has ended (${holds.join(", ")}). ${who} First read the draft, the issue it names and their newest comments. Stop if somebody else has claimed it, in any words, or pushed to it, or if another wait or instruction still applies. Then claim the issue the way the repository does, continue from the pushed branch, and remove only the \`Look again by:\` and \`Hold:\` lines of those holds, wherever they still are on the draft and the issue, with any waiting label that was only for them. This is not an approval: don't mark the draft ready or merge it because of this message. The usual review and publication rules still apply.${cannot}`
-  return { replaces: lead, message }
+  return { replaces: lead, message: `${message} Offer ID: ${id}.` }
 }
 
 // What the drain should do about a draft that already has the work of an issue whose hold ended.
@@ -433,15 +448,15 @@ export function draftWakes(drain, state, now, configured, done) {
     if ((offer.role !== "author" && state.targetGone?.candidate) || standing({ holds: [...waits.holds, ...offer.holds], other: waits.other }, current.endedHolds ?? [])) continue
     offer.printedAt = now
     offer.firstAt ??= now
-    wakes.push({ id, occurrence: id, repo: drain.repo, session: offer.session, ...draftMessage(drain.repo, number, offer), done: done(drain.repo, id, offer.session) })
+    wakes.push({ id, occurrence: id, repo: drain.repo, session: offer.session, ...draftMessage(drain.repo, number, id, offer), done: done(drain.repo, id, offer.session) })
   }
   return wakes
 }
 
-export function draftOffer(state, id, session) {
+export function draftOffer(state, id, session, error) {
   for (const entry of Object.values(state?.drafts?.seen ?? {})) {
     const offer = entry.offers?.[id]
-    if (offer && (!session || offer.session === session)) return { entry, id, offer }
+    if (offer && offer.session === session && !(error && entry.retryOf === id)) return { entry, id, offer }
   }
   return null
 }
@@ -476,8 +491,9 @@ export function settleDraft(state, id, session, error) {
   if (!entry || (error && error !== "not delivered")) return { ok: true, changed: false, reason: "no matching draft offer is waiting" }
   delete entry.last.unconfirmed
   if (!error) return { ok: true, changed: true, reason: "confirmed the draft offer's delivery" }
-  // Restore the original offer, including its receipt address, so late success still wins before a retry.
+  // Keep the old receipt address until a new attempt is reserved, so late success can still cancel the retry.
   const { holds } = entry.last
+  entry.retryOf = id
   entry.offered = entry.offered.filter(key => !holds.includes(key))
   entry.owed = [...new Set([...(entry.owed ?? []), ...holds])]
   entry.offers = { ...entry.offers, [id]: entry.last }

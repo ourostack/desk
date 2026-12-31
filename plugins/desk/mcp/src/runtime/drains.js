@@ -2485,7 +2485,7 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     notice.deliveredAt = new Date(now).toISOString()
     return { ok: true, changed: true, reason: "recorded only the owner alert's delivery" }
   }
-  const draft = wake.startsWith("draft-") ? draftOffer(state, wake, expected) : undefined
+  const draft = wake.startsWith("draft-") ? draftOffer(state, wake, expected, error) : undefined
   if (draft === null) return settleDraft(state, wake, expected, error)
   const toAuthor = draft?.offer.role === "author"
   const claimed = error && CLAIMED_BATCH.test(error)

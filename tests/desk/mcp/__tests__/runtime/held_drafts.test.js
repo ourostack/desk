@@ -356,7 +356,8 @@ test("finds every issue the draft says it is for, however it is written, and no 
   for (const body of ["Addresses #7", "**Issue:** #7", "Part of #1 and #7", "Fixes [#7](https://github.com/acme/widgets/issues/7)", "Fixes #1, #2, #3 & #7", "For https://github.com/acme/widgets/issues/7",
     "Fixes:\n- #7", "## Fixes\r\n\r\n* [ ] #1\r\n* the widget, #7", "Fixes [the sticky widget](https://github.com/acme/widgets/issues/7)", "Fixes <https://github.com/acme/widgets/issues/7>", "Implements #7", "Fixes GH-7", "This is for #7",
     "Fixes issue #7", "Closes the bug #7.", "Contributes to #7", "Tracking issue: #7", "Fixes #1 (part) and #7",
-    "Fixes issues:\n- #7", "Fixes the following issues:\n- #7", "Fixes #1, issue #7", "Fixes #1 (see #2) and #7", "Fixes:\n- #1 (see #2) and #7"]) {
+    "Fixes issues:\n- #7", "Fixes the following issues:\n- #7", "Fixes #1, issue #7", "Fixes #1 (see #2) and #7", "Fixes:\n- #1 (see #2) and #7",
+    "Fixes:\n- #1; #7", "Fixes:\n- #1 #7"]) {
     const w = await heldDraft({ draft: { body: `${body}\n\n${wait("h7:build")}` } })
     w.issue.body = wait("h9:sign")
     const { issue } = w
@@ -370,6 +371,31 @@ test("finds every issue the draft says it is for, however it is written, and no 
     w.api.issue = async (_repo, number) => number === 7 ? assert.fail("read an issue the draft isn't for") : { number, state: "closed" }
     w.end("h7:build", "h8:review")
     assert.deepEqual(await w.offers("02:10"), [AUTHOR], body)
+  }
+})
+
+test("an upgrade rechecks unchanged drafts with old issue lists and label decisions", async () => {
+  for (const [body, issues, other, expected] of [
+    [`Fixes:\n- #1 (see #7)\n${wait("h7:build")}`, [1, 7], false, [AUTHOR]],
+    [`Fixes the bug\n- seen in #7\n${wait("h7:build")}`, [7], false, [AUTHOR]],
+    ["", [], true, [AUTHOR]],
+    ["Fixes #1", [1], true, []],
+  ]) {
+    const w = await heldDraft({ draft: { body, labels: other ? [{ name: "waiting" }] : [] }, comments: [] })
+    const states = readDrainStates(w.paths.state)
+    states[REPO].drafts = { syncedAt: at("02:05"), seen: { 12: {
+      updatedAt: w.draft.updated_at, offered: [], unread: false, labels: { 12: [] },
+      issues, waits: { holds: other ? [] : ["h7:build"], other }, ...(other && body && { owed: ["h7:build"] }),
+    } } }
+    writeFileSync(w.paths.state, JSON.stringify(states))
+    w.api.issue = async (_repo, n) => n === 7 ? { ...w.issue, body: wait("h9:sign") } : { state: "closed" }
+    if (!body) {
+      const id = "a".repeat(40)
+      w.api.claimRefs = async () => ({ refs: { 12: id.slice(0, 12) } })
+      w.kept = { 12: [by("maintainer", wait("h7:build"), "00:10", id)] }
+    }
+    w.end("h7:build")
+    assert.deepEqual(await w.offers("03:10"), expected, body)
   }
 })
 
@@ -407,13 +433,59 @@ test("only confirmed non-delivery to the exact session reopens an uncertain draf
     w.changed("02:31")
     w.comments[7] = [claim("worker-9", "02:31", 6)]
     assert.equal(w.ack(wake, "02:32", "not delivered").changed, true)
+    assert.equal(w.ack(wake, "02:32", "not delivered").changed, false)
+    assert.equal(w.ack(wake, "02:32", "session archived").changed, false)
     assert.deepEqual(await w.offers("02:33"), [], "another worker has it")
     w.comments[7] = []
-    const again = await w.poll("02:45")
-    assert.deepEqual(again.wakes, [wake])
-    w.ack(wake, "02:46")
+    const { wakes: [retry, ...others] } = await w.poll("02:45")
+    assert.deepEqual([retry.session, others], [session, []])
+    assert.notEqual(retry.id, wake.id)
+    assert.ok(retry.message.includes(retry.id) && retry.done.includes(retry.id))
+    w.ack(retry, "02:46", "held: this issue batch was already claimed")
+    w.commits.push(commit(HELPER, "02:47"))
+    assert.equal(w.ack(wake, "02:47").changed, false)
     assert.equal(w.ack(wake, "02:47", "not delivered").changed, false)
     assert.deepEqual(await w.offers("03:00"), [])
+    assert.equal(w.ack(retry, "03:01").changed, true)
+    assert.deepEqual(await w.offers("03:03"), [])
+  }
+})
+
+test("only a decline that still stands on the final read settles the author's uncertain offer", async () => {
+  for (const withdrawn of [true, false]) {
+    const w = await heldDraft()
+    await w.heldIssue(wait("h7:build"))
+    w.end("h7:build", "h8:review")
+    const [wake] = (await w.poll("02:10")).wakes.filter(wake => wake.session === AUTHOR)
+    w.ack(wake, "02:11", "held: this issue batch was already claimed")
+    const before = w.comments[12]
+    w.say("02:20", by("maintainer", "Can't continue: no build machine", "02:20", 8))
+    if (withdrawn) {
+      const { comments } = w.api
+      w.api.comments = async (repo, number) => {
+        const read = await comments(repo, number)
+        if (number === 12) {
+          w.comments[12] = [...before, by("maintainer", wait("h9:sign"), "02:20", 9)]
+          w.commits = [commit(HELPER, "02:20")]
+        }
+        return read
+      }
+      w.end("h7:build", "h8:review", "h9:sign")
+    }
+    const { wakes, status } = await w.poll("02:22")
+    const offers = wakes.filter(wake => wake.id.startsWith("draft-"))
+    const review = wakes.find(wake => wake.events)
+    if (withdrawn) {
+      assert.deepEqual(offers, [])
+      assert.match(status.join("\n"), /draft offers unconfirmed/u)
+      assert.match(review.message, /Don't start the work/u)
+    } else {
+      assert.deepEqual(offers.map(wake => wake.session), [DRAIN.session])
+      assert.doesNotMatch(status.join("\n"), /draft offers unconfirmed/u)
+      assert.match(review.message, /continue from the draft's branch/u)
+      w.ack(offers[0], "02:23")
+    }
+    assert.ok(!(await w.poll("02:40")).wakes.some(wake => wake.id.startsWith("draft-")))
   }
 })
 
@@ -602,6 +674,19 @@ test("the issue inventory remembers a label's hold when the draft check fails an
   w.issue = { ...w.issue, body: "The widget sticks.", updated_at: iso("02:12") }
   w.delta = { issues: [w.issue] }
   assert.ok((await w.offers("02:13")).includes(AUTHOR))
+})
+
+test("an issue label removed with its hold and then applied again blocks the draft", async () => {
+  const w = await heldDraft()
+  const labels = [{ name: "waiting" }]
+  w.end("h7:build")
+  await w.heldIssue(wait("h7:build"), "02:05", labels)
+  await w.heldIssue("The widget sticks.", "02:10")
+  await w.heldIssue("The widget sticks.", "02:15", labels)
+  w.end("h7:build", "h8:review")
+  const { wakes, status } = await w.poll("02:20")
+  assert.deepEqual(wakes, [])
+  assert.match(status.join("\n"), /waiting label on #7/u)
 })
 
 test("a decline answers only the offer it followed, however late the receipts are", async () => {

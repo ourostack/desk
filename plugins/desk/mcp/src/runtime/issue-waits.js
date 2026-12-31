@@ -96,7 +96,7 @@ export function issueWaits(issue, comments, login, previous) {
     waits.holds = [...holds.values()]
     for (const item of waits.holds) if (offered.has(item.key)) item.offered = true
   } else if (labelled(issue, waitLabel)) waits.problem ??= "missing"
-  if (holds.size) {
+  if (holds.size || previous?.labels) {
     const labels = waitLabels(issue)
     if (labels.length) waits.labels = labels
   }
