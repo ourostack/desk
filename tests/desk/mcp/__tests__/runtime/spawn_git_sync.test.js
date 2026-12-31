@@ -165,18 +165,29 @@ test("what outlives Git or ignores being asked to stop is ended too", { skip: NO
   }
 })
 
-test("Git doesn't outlive a caller that is ended while it waits", { skip: NO_GROUPS }, async (t) => {
-  const { root, env } = emptyRepo(t)
-  const { port, connection } = await silentServer(t)
-  const caller = spawn(process.execPath, ["--input-type=module", "-e", `
-    const { spawnGitSync } = await import(${JSON.stringify(`${SRC}runtime/spawn-git-sync.js`)})
-    spawnGitSync("git", ["-C", ${JSON.stringify(root)}, "ls-remote", "http://127.0.0.1:${port}/desk.git"], { timeout: 120_000 })
-  `], { env, stdio: "ignore" })
-  const ended = once(caller, "close")
-  const { closed } = await Promise.race([connection, ended.then(() => assert.fail("it never connected"))])
-  caller.kill("SIGINT")
-  await ended
-  assert.equal(await within(20_000, closed), "closed", "the connection's process is still running")
+test("nothing outlives a caller that is ended while it waits", { skip: NO_GROUPS }, async (t) => {
+  // The second has ended by itself and left its connection open.
+  for (const code of ["connect()", `require("node:child_process").spawn(process.execPath, ["-e", connect.toString() + "connect()"], { stdio: "inherit" }); setTimeout(() => process.exit(3), 1000)`]) {
+    const { port, connection } = await silentServer(t)
+    const command = `function connect() { require("node:net").connect(${port}, "127.0.0.1") }; ${code}`
+    const caller = spawn(process.execPath, ["--input-type=module", "-e", `
+      const { spawnGitSync } = await import(${JSON.stringify(`${SRC}runtime/spawn-git-sync.js`)})
+      spawnGitSync(process.execPath, ["-e", ${JSON.stringify(command)}], { timeout: 120_000 })
+    `], { stdio: "ignore" })
+    const ended = once(caller, "close")
+    const { closed } = await Promise.race([connection, ended.then(() => assert.fail("it never connected"))])
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    caller.kill("SIGINT")
+    await ended
+    assert.equal(await within(20_000, closed), "closed", "the connection's process is still running")
+  }
+})
+
+test("the watcher leaves once Git has answered", { skip: NO_GROUPS }, async () => {
+  const { status, pid } = spawnGitSync(process.execPath, ["-e", "setTimeout(() => {}, 1000)"], { timeout: 120_000 })
+  assert.equal(status, 0)
+  const gone = async () => { for (;;) { try { process.kill(-pid, 0) } catch { return "gone" } await new Promise((resolve) => setTimeout(resolve, 20)) } }
+  assert.equal(await within(20_000, gone()), "gone")
 })
 
 test("an answer that is lost is never an exit code, because Git may have done its work", (t) => {

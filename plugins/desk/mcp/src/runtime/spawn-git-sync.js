@@ -17,11 +17,15 @@ const STOP_CHECK_MS = 20
 const NETWORK_COMMANDS = new Set(["clone", "fetch", "ls-remote", "pull", "push"])
 
 // Becomes the command, after leaving a watcher in its group. Ctrl-C reaches this process and no longer Git, and a limit kept
-// here ends with this process, so the watcher ends the group when this process is gone. It leaves when the command does.
-const LEAD_GROUP = `command -v "$1" >/dev/null || exit 127
+// here ends with this process, so the watcher ends the group when this process is gone. A SIGCONT, which nothing
+// else minds, says the answer is in. One sent before the `trap` is missed, so once the command has ended the limit counts too.
+const LEAD_GROUP = `left=$1; shift
+command -v "$1" >/dev/null || exit 127
 (
+  trap exit CONT
   while kill -0 $PPID; do
-    kill -0 $$ && sleep 1 || exit
+    kill -0 $$ || { [ $left -gt 0 ] && left=$((left - 1)); } || exit
+    sleep 1 || exit
   done
   trap "" TERM
   kill -TERM -$$
@@ -52,17 +56,28 @@ function endGroup(leader) {
   }
 }
 
+function dismissWatcher(leader) {
+  try {
+    process.kill(-leader, "SIGCONT")
+  } catch {
+    // It has left already.
+  }
+}
+
 /** `spawnSync` with text output, for a command that can wait on a server: at its `timeout` everything it started is stopped. */
 export function spawnGitSync(command, args, options, { platform = process.platform, ...helper } = {}) {
   if (platform === "win32") return spawnThroughChild(command, args, options, helper)
   // Node passes `detached` on for `spawnSync` too, though its documentation names it only for `spawn`.
   const lead = { encoding: "utf8", ...options, detached: true }
-  const ran = spawnSync("/bin/sh", ["-c", LEAD_GROUP, "sh", command, ...args], lead)
+  const ran = spawnSync("/bin/sh", ["-c", LEAD_GROUP, "sh", String(Math.ceil((options.timeout ?? 0) / 1000)), command, ...args], lead)
   // The shell found no such command: let Node say so in its own words.
   if (ran.status === 127 && ran.stderr === "") return spawnSync(command, args, lead)
   // Git can also end by itself while its connection holds on until the limit: then there is an exit code and an error.
   // Without a pid nothing started, and 0 would name this process's own group.
-  if ((ran.status === null || ran.error) && ran.pid > 0) endGroup(ran.pid)
+  if (ran.pid > 0) {
+    if (ran.status === null || ran.error) endGroup(ran.pid)
+    else dismissWatcher(ran.pid)
+  }
   if (ran.error) ran.error.message = ran.error.message.replace("/bin/sh", command)
   return ran
 }
