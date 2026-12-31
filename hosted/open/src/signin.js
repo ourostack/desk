@@ -58,8 +58,8 @@ export async function ask(request, env) {
 
 /** Whether Ouro's sign-in is up, as far as we can tell from here. Only signing in needs it: an app's own access is renewed without it. */
 const answers = (env) => fetch(`${env.ENTRA_URL}/discovery/v2.0/keys`, { signal: AbortSignal.timeout(5000) }).then(({ status }) => status < 500, () => false);
-async function notWorking(env, headers, back) {
-  await count(env, false, "error_sign_in_down");
+async function notWorking(env, headers, back, person = true) {
+  if (person) await count(env, false, "error_sign_in_down");
   return show("Signing in isn't working right now", `<p>This is a fault on our side, and nothing changed. If an app already has your desk, it still works there.</p><p>${back ? "Try again later, from the same page." : "Later, go back to the app you came from and connect again."}</p>`, { status: 503, headers });
 }
 
@@ -68,7 +68,7 @@ export const byPerson = (request) => request.headers.get("sec-fetch-dest") === "
 
 // To Ouro's sign-in, for an app's request `wanted` or for our own page at `back`. Its "create" page also signs in people who already have an account, so everyone gets the same one, except someone who has just said they have a desk (`prompt` "login"). `change` is what the sign-in is for when it is about a desk they are signed in to already (account.js). `person` is false when it may be a program that asked.
 export async function toSignIn(env, wanted, headers, back, { change, prompt = "create", again, person = true } = {}) {
-  if (!(await answers(env))) return notWorking(env, headers, back);
+  if (!(await answers(env))) return notWorking(env, headers, back, person);
   // Microsoft would turn them away as a newcomer (newcomers.js), though they have a desk.
   if (change?.step === "new" && (await fullToday(env))) return show("You can't add a way to sign in right now", `<p>Desk takes a limited number of new sign-ins each day, and there's no room for more today. Places open again ${placesOpen()}. The way you sign in now still works.</p>${goBack}`, { status: 429, headers });
   if (person) await sentToSignIn(env);
