@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { archiveWhileLocked, git, interrupted, retry, taskWithLog, lockedArchive } from "./_archive_state_helpers.js"
 import { prepareArchivedCardPublication } from "../../../../../plugins/desk/mcp/src/tools/archive-state.js"
+import { realGit } from "./_real_git.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof"
 for (const [name,unrelated,batch] of [
@@ -75,7 +76,7 @@ test("#4031: another version staged at publication stays staged",async () => {
       appendFileSync(path.join(f.root,file),"another version\n")
       git(f.root,"add","--",file)
     }
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }})
   assert.equal(staged,true)
   assert.equal(result.status,"archive_pending")
@@ -93,7 +94,7 @@ test("#4031: the first publication holds the index lock through its update",asyn
       competing = spawnSync("git",["-C",f.root,"update-index","--add","--cacheinfo",
         `100644,${f.sha},${destination}/log.md`],{encoding:"utf8"})
     }
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }})
   assert.notEqual(competing.status,0)
   assert.match(competing.stderr,/index\.lock/u)
@@ -123,7 +124,7 @@ test("#4031: the next archive clears the lock of one that was stopped",async () 
     import { task_archive } from ${JSON.stringify(tools)}
     await task_archive({deskRoot:${JSON.stringify(f.root)},input:{track:"t",slug:"mode-proof"},schedulePush() {},spawnGit(command,args,options) {
       if (args.includes("--index-info")) process.kill(process.pid,"SIGKILL")
-      return spawnSync(command,args,options)
+      return realGit(command,args,options)
     }})`],{encoding:"utf8"})
   const lock = path.join(f.root,".git","index.lock")
   assert.match(await fs.readFile(lock,"utf8"),/^Desk process \d+ is archiving in this checkout\./u,stopped.stderr)
@@ -136,7 +137,7 @@ test("#4031: the next archive clears the lock of one that was stopped",async () 
 test("#4031: an archive whose Git was killed can run again in the same process",async () => {
   const f = await taskWithLog()
   const pending = await retry(f,{spawnGit(command,args,options) {
-    if (!args.includes("--index-info")) return spawnSync(command,args,options)
+    if (!args.includes("--index-info")) return realGit(command,args,options)
     writeFileSync(`${options.env.GIT_INDEX_FILE}.lock`,"")
     return {status:null,signal:"SIGKILL",stdout:"",stderr:""}
   }})
@@ -183,7 +184,7 @@ test("#4031: a report on an archived card keeps a version staged at the last mom
       staged = true
       git(f.root,"update-index","--cacheinfo",`100644,${f.sha},${key}`)
     }
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }})
   await fs.writeFile(file,after)
   const result = await state.publish(after,"report")
@@ -293,7 +294,7 @@ test(`#3790: a brief lock does not authorize a second write after ${fault}`,asyn
       change()
       return {status:128,stderr:"fatal: Unable to create '/desk/.git/index.lock': File exists.",error:new Error("interrupted")}
     }
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }}) : await briefLock(f,change)
   assert.equal(writes,fault === "lost reply" ? 1 : 0)
   assert.equal(result.status,"archive_pending")
@@ -312,7 +313,7 @@ test(`#3790: an archive recovers after an index lock outlasts the wait${saved ? 
       held = true
       writeFileSync(lock,"other writer",{flag:"wx"})
     }
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }})
   assert.equal(held,true)
   assert.equal(result.status,"archive_pending")
@@ -444,7 +445,7 @@ test("#3790: a track edit staged just before the archive stages its move is kept
       staged = true
       git(f.root,"update-index","--cacheinfo",`100644,${draft},t/track.md`)
     }
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }})
   assert.ok(staged)
   assert.equal(result.status,"archive_pending")

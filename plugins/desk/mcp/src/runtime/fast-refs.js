@@ -5,7 +5,7 @@
 
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { appendFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { appendFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, utimesSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { inflateSync } from "node:zlib"
@@ -116,6 +116,8 @@ function plainCheckout(root, active) {
 }
 
 const answer = (stdout) => ({ status: 0, signal: null, error: undefined, stdout: `${stdout}\n`, stderr: "" })
+const OWN_REF = /^refs\/worktree\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/u
+const quiet = (arg) => arg === "-q" || arg === "--quiet"
 const same = (args, ...wanted) => args.length === wanted.length && args.every((arg, i) => arg === wanted[i])
 
 // A git-path that always lives in the shared git folder or in the checkout's own one, as Git itself decides.
@@ -671,10 +673,20 @@ export function fastGitAnswer(root, args, input, env) {
       const sha = branch === undefined ? null : refValue(dirs.commonDir, `refs/heads/${branch}`)
       return sha === null ? null : answer(sha)
     }
-    if (args.length === 4 && args[0] === "rev-parse" && args[1] === "--verify" && args[2] === "-q" && /^refs\/heads\/[A-Za-z0-9._\/-]+$/u.test(args[3]) && !args[3].includes("..")) {
+    if (args.length === 4 && args[0] === "rev-parse" && args[1] === "--verify" && quiet(args[2]) && /^refs\/(?:heads|remotes)\/[A-Za-z0-9._\/-]+$/u.test(args[3]) && !args[3].includes("..") && !args[3].endsWith("/HEAD")) {
       const sha = refValue(dirs.commonDir, args[3])
       return sha === null ? null : answer(sha)
     }
+    // Git never packs these: each is a file in this checkout's own folder, or doesn't exist.
+    if (args.length === 4 && args[0] === "rev-parse" && args[1] === "--verify" && quiet(args[2]) && OWN_REF.test(args[3])) {
+      const file = path.join(dirs.gitDir, args[3])
+      if (lstatSync(file, { throwIfNoEntry: false }) === undefined) return { ...answer(""), status: 1, stdout: "" }
+      const sha = readText(file).trim()
+      return SHA.test(sha) ? answer(sha) : null
+    }
+    // Git has nothing to do for one of these that isn't there.
+    if (args.length === 3 && args[0] === "update-ref" && args[1] === "-d" && OWN_REF.test(args[2]))
+      return lstatSync(path.join(dirs.gitDir, args[2]), { throwIfNoEntry: false }) === undefined ? { ...answer(""), stdout: "" } : null
     if (same(args, "stripspace") && typeof input === "string") return { ...answer(""), stdout: stripspace(input) }
     if (same(args, "hash-object", "--stdin") && (Buffer.isBuffer(input) || typeof input === "string")) {
       return configSilentOn(dirs, "objectformat", active) ? answer(blobSha(asBuffer(input))) : null
@@ -683,6 +695,16 @@ export function fastGitAnswer(root, args, input, env) {
         isPlainPath(args[2]) && (Buffer.isBuffer(input) || typeof input === "string") && atRepoTop(root, dirs)) {
       const buf = asBuffer(input)
       return cleanFiltersSilent(dirs, active)(args[2], buf) ? answer(blobSha(buf)) : null
+    }
+    // Bytes Git already keeps need no second write, only the new date Git gives them so that no clean-up takes them.
+    const named = args.length === 5 && args[2] === "--path" && isPlainPath(args[3])
+    if (args[0] === "hash-object" && args[1] === "-w" && args.at(-1) === "--stdin" && (args.length === 3 || named) &&
+        (Buffer.isBuffer(input) || typeof input === "string") && !hasEnvVar(active, "GIT_OBJECT_DIRECTORY") && configSilentOn(dirs, "objectformat", active)) {
+      const buf = asBuffer(input), sha = blobSha(buf)
+      if (readLooseObject(dirs.commonDir, sha) === null || (named && !(atRepoTop(root, dirs) && cleanFiltersSilent(dirs, active)(args[3], buf)))) return null
+      const now = new Date()
+      utimesSync(path.join(dirs.commonDir, "objects", sha.slice(0, 2), sha.slice(2)), now, now)
+      return answer(sha)
     }
     const lsStage = parsePathspecCommand(args, ["ls-files", "-s"], active)
     if (lsStage !== null && lsStage.nul && atRepoTop(root, dirs)) {

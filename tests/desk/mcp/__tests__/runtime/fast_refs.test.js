@@ -5,7 +5,7 @@ import { after, test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { deflateSync } from "node:zlib"
@@ -127,6 +127,56 @@ test("fastGitAnswer answers branch, commit and path questions from files", async
     assert.equal(fastGitAnswer(root, ["config", "--get", "remote.origin.url"]), null)
     writeFileSync(path.join(git, "config"), '[include]\n\tpath = x\n[remote "origin"]\n\turl = u\n')
     assert.equal(fastGitAnswer(root, ["config", "--get", "remote.origin.url"]), null)
+  })
+})
+
+test("a checkout's own refs and the remote's are answered as Git answers them, from the main checkout and a linked one", async () => {
+  await quiet(() => {
+    const root = initRepo("fast-refs-own-")
+    put(path.join(root, "a.md"), "a\n")
+    run(root, ["add", "."])
+    run(root, ["commit", "-q", "-m", "seed"])
+    const linked = path.join(mkTempRoot("fast-refs-own-linked-"), "w")
+    run(root, ["worktree", "add", "-q", "--detach", linked])
+    run(root, ["update-ref", "refs/worktree/desk-x/one", "HEAD"])
+    run(linked, ["update-ref", "refs/worktree/desk-x/two", "HEAD"])
+    run(root, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+    run(root, ["pack-refs", "--all"])
+    for (const top of [root, linked]) for (const how of ["-q", "--quiet"]) for (const name of ["refs/worktree/desk-x/one", "refs/worktree/desk-x/two", "refs/worktree/none", "refs/remotes/origin/main"]) {
+      const args = ["rev-parse", "--verify", how, name]
+      const git = spawnSync("git", ["-C", top, ...args], { encoding: "utf8" }), fast = fastGitAnswer(top, args)
+      assert.deepEqual([fast?.status, fast?.stdout], [git.status, git.stdout], `${name} in ${top === root ? "the main checkout" : "a linked one"}`)
+    }
+    assert.equal(fastGitAnswer(root, ["update-ref", "-d", "refs/worktree/none"])?.status, 0)
+    assert.equal(fastGitAnswer(root, ["update-ref", "-d", "refs/worktree/desk-x/one"]), null, "one that is there is Git's to delete")
+    // A folder, a name for another ref and the remote's HEAD are Git's to read.
+    run(root, ["symbolic-ref", "refs/worktree/desk-x/link", "refs/heads/main"])
+    for (const name of ["refs/worktree/desk-x", "refs/worktree/desk-x/link", "refs/worktree/../heads/main", "refs/remotes/origin/HEAD"])
+      assert.equal(fastGitAnswer(root, ["rev-parse", "--verify", "-q", name]), null, name)
+  })
+})
+
+test("bytes Git already keeps aren't written again, and get the date a second write gives them", async () => {
+  await quiet(() => {
+    const root = initRepo("fast-refs-kept-"), bytes = "kept\r\ntwice\n"
+    put(path.join(root, "a.md"), "a\n")
+    run(root, ["add", "."])
+    const plain = ["hash-object", "-w", "--stdin"], named = ["hash-object", "-w", "--path", "t/log.md", "--stdin"]
+    for (const args of [plain, named]) assert.equal(fastGitAnswer(root, args, bytes), null, "the first write is Git's")
+    const sha = spawnSync("git", ["-C", root, ...plain], { encoding: "utf8", input: bytes }).stdout
+    const kept = path.join(root, ".git/objects", sha.slice(0, 2), sha.trim().slice(2)), old = new Date("2020-01-01T00:00:00Z")
+    for (const args of [plain, named]) {
+      utimesSync(kept, old, old)
+      assert.equal(fastGitAnswer(root, args, bytes)?.stdout, sha)
+      assert.ok(statSync(kept).mtimeMs > Date.now() - 60000)
+    }
+    // Rules for the file's name can change what Git stores.
+    put(path.join(root, ".gitattributes"), "*.md text\n")
+    assert.equal(fastGitAnswer(root, named, bytes), null)
+    assert.equal(fastGitAnswer(root, plain, bytes, { GIT_OBJECT_DIRECTORY: path.join(root, "elsewhere") }), null)
+    chmodSync(kept, 0o644)
+    writeFileSync(kept, "damaged")
+    assert.equal(fastGitAnswer(root, plain, bytes), null)
   })
 })
 

@@ -4,7 +4,6 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { spawnSync } from "node:child_process"
 import { archiveFixture, archiveWhileLocked, git, retry, taskWithLog } from "./_archive_state_helpers.js"
 import { mkTempDeskRoot } from "./_helpers.js"
 import { assertRoute } from "./_route_around.js"
@@ -16,6 +15,7 @@ import { removeTree } from "../_remove_tree.js"
 import { callTool } from "../../../../../plugins/desk/mcp/src/server.js"
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { setConsent } from "../../../../../plugins/desk/mcp/src/factory/outbox.js"
+import { realGit } from "./_real_git.js"
 
 const source = "t/mode-proof", destination = "t/_archive/mode-proof", trackCard = "t/track.md"
 const cancelled = {input:{track:"t",slug:"mode-proof",outcome:"cancelled"}}
@@ -248,7 +248,7 @@ test("#4056: the same call finishes an archive that stopped before it wrote the 
 const savedDuringHash = (root,file) => {
   let edited = false
   return (command,args,options) => {
-    const answer = spawnSync(command,args,options)
+    const answer = realGit(command,args,options)
     if (!edited && args.includes("hash-object") && args.includes(file)) {
       edited = true
       appendFileSync(path.join(root,file),"Another writer\n")
@@ -691,7 +691,7 @@ test("#4056: a card that is a link keeps its link, and the archive finishes",asy
 
 // Git refuses one of its reads, as when its index can't be opened.
 const refusing = matches => (command,args,options) =>
-  matches(args) ? {status:128,stdout:"",stderr:"fatal: index file open failed"} : spawnSync(command,args,options)
+  matches(args) ? {status:128,stdout:"",stderr:"fatal: index file open failed"} : realGit(command,args,options)
 
 test("#4056: when Git can't read what an earlier run staged, a retry changes nothing",() => lockedTwice(async f => {
   const before = saved(f)
@@ -927,7 +927,7 @@ test(`#4056: a card version ${known ? "written before" : "never written"} that a
   else await setConsent(extra.env,{store:STORE,contribute:false,account:"example-user"})
   let edited = false
   const spawnGit = (command,args,options) => {
-    const result = spawnSync(command,args,options)
+    const result = realGit(command,args,options)
     if (!edited && args.includes("hash-object") && args.includes(`${destination}/task.md`) && String(options.input) !== own) {
       edited = true
       appendFileSync(card,"Another writer\n")

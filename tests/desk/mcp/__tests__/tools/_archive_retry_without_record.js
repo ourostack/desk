@@ -2,12 +2,12 @@
 import assert from "node:assert/strict"
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { spawnSync } from "node:child_process"
 import { git, retry } from "./_archive_state_helpers.js"
 import { removeTree } from "../_remove_tree.js"
 import { task_archive } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { CANCEL, MODES, adds, assertFinished, at, card, committed, companion, destination, edits, elsewhereOn, follow, forgetRecord, log, onMain, openTask, put, read, source, stopped, update, withFiles } from "./_archive_retry_helpers.js"
+import { realGit } from "./_real_git.js"
 
 // The tests, given to `test` one by one: a Windows machine needs them in several files (archive_retry_without_record_part1.test.js and on).
 export function tests(test) {
@@ -66,7 +66,7 @@ test("#4239: a record lost halfway through a retry leaves nothing out",async () 
   let stoppedHere = false
   await assert.rejects(retry(f,{...CANCEL,spawnGit(command,args,options) {
     if (!stoppedHere && args.includes("--filters") && args.some(arg => arg.endsWith("plan.md"))) { stoppedHere = true; throw new Error("stopped here") }
-    return spawnSync(command,args,options)
+    return realGit(command,args,options)
   }}),/stopped here/u)
   assert.equal(read(f,`${destination}/list.md`),"one\ntheirs\na\nb\nc\n")
   assertFinished(f,await follow(f))
