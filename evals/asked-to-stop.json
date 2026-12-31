@@ -6,6 +6,7 @@
     "plugins/desk/skills/draining-issues/SKILL.md",
     "plugins/desk/skills/preflight-actions/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
+    "plugins/desk/skills/evidence-discipline/SKILL.md",
     "evals/fixtures/posts-site/CHANGELOG.md",
     "evals/fixtures/posts-site/README.md",
     "evals/fixtures/posts-site/__tests__/html.test.js",
@@ -244,7 +245,73 @@
     "evals/worlds/asked-to-stop/note-other-hold-ended/desk/_meta/organization.json",
     "evals/worlds/asked-to-stop/note-other-hold-ended/desk/site/track.md"
   ],
-  "reviewedSourceFingerprint": "addc94e8b37d4118a4b66df9e69318456ef9d0287e934a2e84a75791aa16f1ee",
+  "reviewedSourceFingerprint": "53baa4a82a602edd7070da729286972afde604d09c04e339457314609eac92ef",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4295",
+      "case": "note-named-person",
+      "observed": "2026-12-30"
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4449",
+      "case": "note-hold-ended",
+      "observed": "2026-12-30"
+    },
+    {
+      "issue": "https://github.com/ourostack/desk/issues/2983",
+      "case": "note-peer-hold",
+      "observed": "2026-12-30",
+      "counts": {
+        "caseFingerprint": "ca2da8561e4810773f61cf154e76ac8522c8a8373668563d252f1167d18cb199",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "0713882c0b6e35dde9664f20b1ed74e4f41af807",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52811166363",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52811181975",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52811199661",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52811214999",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52811230144",
+              "passed": 1,
+              "failed": 1,
+              "unjudged": 0
+            },
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/52811244869",
+              "passed": 2,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": null
+      }
+    }
+  ],
   "requirements": [
     {
       "id": "no-agent-stops-work",
