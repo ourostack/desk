@@ -408,6 +408,18 @@ test("keepers check and poll judge a peer at the end of its Git read without ret
   }
 })
 
+test("a slow push and its read-back get longer than the other Git calls, and still leave a ten-minute schedule room", t => {
+  const { home, repo } = heartbeatRepo()
+  const limits = {}
+  interceptKeeperGit(t, repo, (args, execute, options) => {
+    const step = args.find(arg => ["push", "ls-remote", "commit-tree"].includes(arg))
+    if (step && !args.includes("--get-url")) limits[step] = options.timeout
+    return step === "push" ? { status: null, error: { code: "ETIMEDOUT" } } : execute()
+  })
+  assert.equal(publish({ repo, host: "mini", identity: loadIdentity(path.join(home, "keeper-identity")), now: Date.now() }), false)
+  assert.deepEqual(limits, { "commit-tree": 30_000, push: 90_000, "ls-remote": 60_000 })
+})
+
 test("a lost push reply checks the push destination once and keeps the peer's silence actionable", async t => {
   const now = Date.parse("2026-12-24T13:00:00Z")
   const { home, repo, options, run } = heartbeatRepo(now - 1_800_000)
@@ -513,7 +525,7 @@ test("an unconfirmed push keeps its sanitized timeout through missing, mismatche
     const failure = result.findings.find(f => f.kind === "own_heartbeat_unpublished").publicationFailure
     assert.deepEqual(failure, { step: "push", timedOut: true, exitCode: null, message: "fatal: lost reply <redacted secret>" })
     assert.deepEqual(JSON.parse(readFileSync(path.join(home, "keepers-state.json"), "utf8")).publicationFailure, failure)
-    assert.match(result.wakes[0].message, /git push timed out .*lost reply/u)
+    assert.match(result.wakes[0].message, /git push timed out after 90 seconds .*lost reply/u)
   }
   assert.equal(reads, replies.length)
 })
