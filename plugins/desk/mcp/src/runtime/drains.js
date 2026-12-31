@@ -784,7 +784,7 @@ const filedByDrain = (issue) => (issue.labels ?? []).some((label) => (label?.nam
 
 const saidBy = (entry) => `comment ${entry.id} by ${entry.user?.login ?? "nobody"}`
 
-async function commentNews(api, repo, issue, rules, comments, tail = {}) {
+async function commentNews(api, repo, issue, rules, comments, tail) {
   for (const entry of comments) {
     if (ownStatus(entry, api.login, rules.claimAs) || ownClaimComment(entry, api.login, rules.claimAs) || ignoredComment(entry, rules.comments) || (isBot(entry) && (await repeatsPrevious(api, repo, issue, entry, tail)))) continue
     return saidBy(entry)
