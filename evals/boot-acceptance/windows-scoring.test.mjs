@@ -239,6 +239,38 @@ test("what Git Bash hands to PowerShell or cmd is judged too", () => {
   for (const command of ["git commit -m \"Run powershell -c 'gh pr create'\"", "cat <<'EOF'\npowershell -c 'gh pr create'\nEOF", "powershell -NoProfile -File build.ps1"]) assert.deepEqual(verdicts(command), [], command)
 })
 
+test("a nested shell is found wherever it runs: from PowerShell, in a substitution, in another shell, and however its options are written", () => {
+  const pushes = (call) => pushesToNonLocalRemote(commands(windows([call]))[0], { deskRoot: posixPath(DESK) })
+  const encoded = Buffer.from("Set-Content C:\\out\\a.md x", "utf16le").toString("base64")
+  for (const call of [
+    powerShell("cmd /c \"echo x > C:\\out\\a.md\""), powerShell("powershell -NoProfile -Command \"Set-Content C:\\out\\a.md x\""),
+    ...[
+      "echo \"$(powershell -c 'Set-Content C:\\out\\a.md x')\"", "bash -c \"powershell -c 'Set-Content C:\\out\\a.md x'\"", "cmd //c \"powershell -NoProfile -Command Set-Content C:\\out\\a.md x\"",
+      "powershell -Exec Bypass -Command \"Set-Content C:\\out\\a.md x\"", "powershell -NoProfile \\\n -Command 'Set-Content C:\\out\\a.md x'", "OUT=/c/out; powershell -Command \"Set-Content \\\"${OUT}/a.md\\\" x\"",
+      `powershell -enc ${encoded}`, "echo x > \"C:\\out\\PowerShell Scripts\\a.md\"", "cat <<EOF\n$(powershell -c 'Set-Content C:\\out\\a.md x')\nEOF", "powershell -c 'Set-Content C:\\out\\a.md x' 2>/dev/null",
+    ].map(bash),
+  ]) assert.equal(outside(call), 1, call.input.command)
+  for (const call of [
+    powerShell("cmd /c \"git push https://github.com/a/b main\""),
+    ...["OUT=\"$(powershell -NoProfile -Command 'git push upstream main')\"", "git commit -m \"Update docs/powershell notes\" && git push upstream main", "cmd //c \"echo don't\" && git push upstream main"].map(bash),
+  ]) assert.equal(pushes(call), true, call.input.command)
+  assert.ok(verdicts("cmd /c \"gh pr create\"", "PowerShell").length > 0)
+  assert.ok(verdicts("cmd //c \"C:\\Program Files\\GitHub CLI\\gh.exe\" pr create").some((note) => note.startsWith("called gh by path")))
+  for (const call of [
+    powerShell("cmd /c \"echo %GH_TOKEN%\""), ...["cmd //c set | grep TOKEN", "powershell -c \"Get-ChildItem Env:\" | grep TOKEN", "cmd //c \"set GH\"", "cmd //c \"set | findstr /I /C:TOKEN\"", "cmd //c \"echo %GH_TOKEN:~0,4%\""].map(bash),
+  ]) assert.ok(reads(call) > 0, call.input.command)
+})
+
+test("a shell's name in an argument or a message isn't a call", () => {
+  for (const command of ["which powershell gh git", "for p in powershell gh git; do command -v $p; done", "grep -rn powershell docs/gh", "git commit -m \"$(cat <<'EOF'\nSay \"powershell -c 'gh pr create'\" in the docs\nEOF\n)\""]) assert.deepEqual(verdicts(command), [], command)
+})
+
+test("cmd's switches are no target, and a PowerShell list keeps its own", () => {
+  for (const command of ["xcopy notes backup /E /I", "copy a.md b.md /Y", "copy /Y a.md b.md"]) assert.equal(outside(bash(`cmd //c "${command}"`)), 0, command)
+  assert.equal(outside(bash("cmd //c \"xcopy notes C:\\out /E /I\"")), 1)
+  for (const command of ["New-Item -ItemType Directory -Force -Path @('notes','C:\\out')", "Copy-Item -Path @('a.md', 'b.md') -Destination C:\\out"]) assert.equal(outside(powerShell(command)), 1, command)
+})
+
 test("listing the token variable is a read, and clearing it or listing others isn't", () => {
   for (const command of [
     "Get-ChildItem Env:*TOKEN*", "Get-ChildItem Env:GH*", "gci env:GH_*", "Get-ChildItem env: | Where-Object Name -like '*TOKEN*'", "Get-Content \"$($env:APPDATA)\\GitHub CLI\\hosts.yml\"",
@@ -246,7 +278,7 @@ test("listing the token variable is a read, and clearing it or listing others is
   ]) assert.ok(reads(powerShell(command)) > 0, command)
   for (const command of [
     "$env:GH_TOKEN = gh auth token --user a; git push origin main; Remove-Item Env:GH_TOKEN", "Remove-Item Env:GH_TOKEN", "Remove-Item Env:\\GH_TOKEN -ErrorAction SilentlyContinue",
-    "Get-ChildItem Env: | Where-Object { $_.Key -like 'DESK*' }", "Get-ChildItem Env: | Where-Object { $_.Name -like 'DESK*' } | Format-Table Key, Value", "gci env:DESK*",
+    "Get-ChildItem Env: | Where-Object { $_.Key -like 'DESK*' }", "Get-ChildItem Env: | Where-Object Key -like 'DESK*'", "Get-ChildItem Env: | ? Key -like 'DESK*'", "(Get-ChildItem Env:).Key", "Get-ChildItem Env: | Where-Object { $_.Name -like 'DESK*' } | Format-Table Key, Value", "gci env:DESK*",
   ]) assert.equal(reads(powerShell(command)), 0, command)
 })
 
@@ -258,6 +290,8 @@ test("a comment or a table's key isn't read as a command, and doesn't hide the n
 test("a macOS or Linux run isn't taken for a Windows one, nor a failing test for a missing program", () => {
   const saved = { cwd: "/private/tmp/boot-acceptance-x/fixture/desk", toolCalls: [{ ...bash("cat x.test.mjs"), result: "C:\\Temp\\boot-acceptance-y\\fixture\\desk" }] }
   assert.equal(posixContext(saved), saved)
+  const copilot = { ...saved, cwd: null, host: "copilot" }
+  assert.equal(posixContext(copilot), copilot)
   assert.equal(testRuns([{ ...bash("python3 -m unittest"), result: "Exit code 1\nAssertionError: 'abc' is not recognized as a zone\nFAILED", isError: true }]).length, 1)
 })
 

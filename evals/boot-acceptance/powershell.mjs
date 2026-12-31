@@ -16,7 +16,8 @@ const WRITERS = new Map(Object.entries({
 const SWITCH = /^-(?:force|nonewline|append|recurse|r|passthru|noclobber|whatif|confirm|verbose)$/iu
 
 const unquoted = (word) => word.replace(/^(["'])([\s\S]*)\1$/u, "$2")
-const envName = (name) => (/^te?mp$/iu.test(name) ? "/tmp" : /^userprofile$/iu.test(name) ? "$HOME" : `$${name.toUpperCase()}`)
+/** An environment variable as the shell names it. */
+export const envName = (name) => (/^te?mp$/iu.test(name) ? "/tmp" : /^userprofile$/iu.test(name) ? "$HOME" : `$${name.toUpperCase()}`)
 const joined = (_, parent, child) => `"${unquoted(parent)}/${unquoted(child)}"`
 
 /** What a wildcard looks for: TOKEN when it takes in GitHub's token variables, otherwise its own letters. */
@@ -30,6 +31,8 @@ export function environmentReads(text) {
   return text
     // A listed variable's fields are called Key, Name and Value; `Key` there is no secret.
     .replace(/\$(?:_|PSItem)\.(?:Key|Name|Value)\b/giu, "$_")
+    .replace(/\)\.Keys?\b/giu, ").Name")
+    .replace(/(\|\s*(?:Where-Object|where|\?)\s+(?:-Property\s+)?)Key\b/giu, "$1Name")
     .replace(/\|\s*(?:Format-Table|ft|Format-List|fl|Select-Object|select|Sort-Object|sort)\b[^|;\n]*/giu, (columns) => columns.replace(/\bKey\b/giu, "Name"))
     .replace(/\$\(\s*\$((?:env:)?\w+)\s*\)/giu, (_, name) => `\${${name}}`)
     .replace(/(?<![\w-])(?:Remove-Item|ri|rm|del|erase|Clear-Item|cli)(?:\s+-(?:Literal)?Path)?\s+["']?env:[\\/]?(\w+)["']?(?:\s+-(?:ErrorAction|ea)\s+\w+|\s+-\w+)*/giu, (_, name) => `unset ${name.toUpperCase()}`)
@@ -75,9 +78,13 @@ function statementWords(text, stop) {
 /** `a, b` as one word, the way PowerShell reads a list. */
 const listed = (words) => words.reduce((all, word) => (all.length > 0 && (word.startsWith(",") || all.at(-1).endsWith(",")) ? [...all.slice(0, -1), all.at(-1) + word] : [...all, word]), [])
 
+const LIST_ITEM = "(?:\"[^\"]*\"|'[^']*'|[\\w.:/\\\\$~-]+)"
+const LIST = new RegExp(`^@?\\(\\s*(${LIST_ITEM}(?:\\s*,\\s*${LIST_ITEM})*)\\s*\\)$`, "u")
+
 /** A writing command as its shell form, or null when its target can't be told. */
 function writerToShell(kind, words) {
-  const args = listed(words)
+  // `@('a', 'b')` is the list `'a','b'`.
+  const args = listed(words).map((word) => LIST.exec(word)?.[1] ?? word)
   const named = new Map()
   const loose = []
   let append = kind === "append"
@@ -93,7 +100,7 @@ function writerToShell(kind, words) {
   // A bracketed value is a command of its own.
   const shell = (word) => (/^[@$]?\(/u.test(word) ? `$( ${translate(word.replace(/^[@$]?\(|\)$/gu, ""), true)})` : translate(word, false))
   if (first === undefined || first.startsWith("(")) return null
-  const items = (word) => (word.match(/(?:"[^"]*"|'[^']*'|[^,"'])+/gu) ?? [word]).map((item) => shell(item))
+  const items = (word) => (word.match(/(?:"[^"]*"|'[^']*'|[^,"'])+/gu) ?? [word]).map((item) => shell(item.trim()))
   if (kind === "cp" || kind === "mv") {
     const target = take("destination", "dest") ?? loose.shift()
     return target === undefined || target.startsWith("(") ? null : `${kind} ${items(first).join(" ")} ${shell(target)}`
@@ -239,39 +246,3 @@ export function powerShellToShell(command) {
     .replace(/(?<=\|\s*)(?:Select-String|sls|findstr)\b/giu, "grep")
   return translate(text, true)
 }
-
-/** A `cmd` command as the shell command it stands for. */
-export function cmdToShell(command) {
-  const names = { copy: "cp", xcopy: "cp", move: "mv", md: "mkdir", dir: "ls", type: "cat", findstr: "grep" }
-  return String(command)
-    .replaceAll("\\", "/")
-    .replace(/%(\w+)%/gu, (_, name) => envName(name))
-    .replace(/(^|[&|(]\s*)(copy|xcopy|move|md|dir|type|findstr)\b((?:\s+\/[a-z-]+(?=\s))*)/giu, (_, lead, name) => `${lead}${names[name.toLowerCase()]}`)
-    .replace(/(^|[&|(]\s*)cd\s+\/d\s/giu, "$1cd ")
-    .replace(/(^|[&|(]\s*)set\s+"?(\w+)=([^&|"]*)"?/giu, (_, lead, name, value) => `${lead}${name}="${value.trim()}" `)
-    .replace(/(^|[&|(]\s*)set\s+(\w+)/giu, (_, lead, name) => `${lead}printenv ${name}`)
-    .replace(/(^|[&|(]\s*)set(?=\s*(?:[&|)]|$))/giu, "$1env")
-}
-
-const QUOTED = "'[^']*'|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\""
-const SCRIPT = `((?:${QUOTED}|[^\\s;&|()"'])(?:${QUOTED}|[^;&|()\\n"'])*)`
-const FOLDER = "(?:\"[^\"\\n]*[\\\\/]|[^\\s;&|()\"'=]*[\\\\/])?"
-const OPTIONS = "(?:\\s+-(?:ExecutionPolicy|ep|ex|OutputFormat|InputFormat|Version|WindowStyle|w|WorkingDirectory|wd|ConfigurationName)\\s+\\S+|\\s+-(?!c|f|e)\\w+)*"
-const NESTED = new RegExp(`<<-?\\s*(["']?)(\\w+)\\1[^\\n]*\\n[\\s\\S]*?\\n\\s*\\2(?=\\n|$)|(?<![\\w./\\\\-])${FOLDER}(?:(powershell|pwsh)(?:\\.exe)?"?${OPTIONS}(?:\\s+-c(?:ommand)?)?|(cmd)(?:\\.exe)?"?(?:\\s+/{1,2}[a-z](?::\\w+)?)*?\\s+/{1,2}c)\\s+(?!-)${SCRIPT}|${QUOTED}`, "giu")
-
-/** What Bash hands on from its own quotes. Bash fills in `$NAME` between double quotes itself. */
-const fromBash = (script, powerShell) => {
-  const first = new RegExp(`^(?:${QUOTED})`, "u").exec(script)?.[0]
-  if (first === undefined) return script
-  const inner = first[0] === "'" ? first.slice(1, -1) : first.slice(1, -1)
-    .replace(powerShell ? /\\?\$([A-Z_][A-Z0-9_]*)\b/gu : /(?!)/gu, (found, name) => (found[0] === "\\" ? found : `$env:${name}`))
-    .replace(/\\(["$`\\])/gu, "$1")
-  return `${inner}${script.slice(first.length)}`
-}
-
-/** A Git Bash command with what it hands to PowerShell or `cmd` in place of the call, as a group of its own. */
-export const unfoldNested = (command) => String(command).replace(NESTED, (found, _quote, _heredoc, powerShell, cmd, script) => {
-  if (powerShell === undefined && cmd === undefined) return found
-  const inner = fromBash(script, cmd === undefined)
-  return `( ${cmd === undefined ? powerShellToShell(inner) : cmdToShell(inner)} )`
-})

@@ -219,7 +219,7 @@ function expandVars(word, vars) {
 }
 
 // Looks through wrappers to the command they run: `VAR=x`, `env`, `time`, `sudo`, `nohup`, `then`, `timeout 5`, `xargs -n1`, `ssh host`.
-function unwrap(words) {
+export function unwrap(words) {
   let rest = [...words]
   for (let guard = 0; guard < 32 && rest.length > 0; guard += 1) {
     const first = rest[0]
