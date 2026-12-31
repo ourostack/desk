@@ -2,7 +2,11 @@ name: Desk 3989 native hook proof
 on:
   push:
     branches: [lane/devbox-desk-3989-r9bf137df29bab55dc7a5c9f9]
-    paths: [.github/workflows/desk-3989-hook-proof.yml]
+    paths:
+      - .github/workflows/desk-3989-hook-proof.yml
+      - plugins/desk/hooks/lib/save-input
+      - plugins/desk/hooks/session-start.sh
+      - tests/desk/mcp/__tests__/runtime/bash_hook_timers.test.js
 permissions:
   contents: read
 jobs:

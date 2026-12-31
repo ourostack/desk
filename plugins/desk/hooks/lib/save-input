@@ -17,9 +17,23 @@ if [ -n "$desk_runs" ]; then
     desk_in=$desk_runs/$desk_run.in
     if [ ! -t 0 ]; then
       if [ -n "$BASH_VERSION" ]; then
-        # JSON has no literal NUL: EOF or the deadline keeps every byte read, including trailing newlines.
         desk_input=
-        IFS= read -r -d '' -t "$desk_read" desk_input || true
+        case $BASH_VERSION in
+          [123].*)
+            # Bash 3 discards a timed-out read's buffer. Keep completed characters under one deadline instead.
+            desk_until=$((SECONDS + desk_read))
+            while true; do
+              desk_left=$((desk_until - SECONDS))
+              if [ "$desk_left" -le 0 ]; then break; fi
+              IFS= read -r -d '' -n 1 -t "$desk_left" desk_char || break
+              desk_input=$desk_input$desk_char
+            done
+            ;;
+          *)
+            # JSON has no literal NUL; preserve trailing newlines and the buffer left at EOF or timeout.
+            IFS= read -r -d '' -t "$desk_read" desk_input || true
+            ;;
+        esac
         if ! printf '%s' "$desk_input" > "$desk_in"; then desk_in=; umask "$desk_umask"; fi
       else
         exec 3<&0
