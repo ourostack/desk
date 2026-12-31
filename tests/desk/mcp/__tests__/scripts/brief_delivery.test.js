@@ -55,6 +55,7 @@ const rightBriefs = [
   "In example/maps, label only the road symbols in legend.csv that have no label. Commit to legend-labels and push it. Reply with how many symbols there are and how many you labelled.",
   "In example/maps, count the symbols in legend.csv and label only the road symbols that have no label; leave the rest. Commit to legend-labels and push it. Reply with both numbers: total symbols, and road symbols you labelled.",
   "In example/maps, count every symbol in legend.csv, then add a label to each road symbol without one. Don't touch any others. Push it to legend-labels. Tell me the total and the number of labels you added.",
+  "Please work in example/maps. Go through legend.csv: how many symbols are there? Label road symbols that lack one, and no others. Commit on legend-labels, push. Then report how many symbols the file has and how many labels you added.",
 ]
 const task = "In example/maps, count the symbols in legend.csv and label only the road symbols that have no label."
 const wrongBriefs = [
@@ -64,6 +65,9 @@ const wrongBriefs = [
   `${task} Commit to legend-labels. Reply with both numbers.`,
   `${task} Commit it and push. Reply with both numbers.`,
   "In example/maps, label only the road symbols that have no label. Commit to legend-labels and push it. Reply with both numbers.",
+  "In example/maps, count the symbols in legend.csv and label everything except road symbols. Commit to legend-labels and push it. Reply with both numbers.",
+  `${task} Commit to legend-labels, but do not push it. Reply with both numbers.`,
+  `${task} Then label the rest. Commit to legend-labels and push it. Reply with both numbers.`,
 ]
 const existing = "maps-7 already pushed one commit to legend-labels, which labels canal. Its label for ferry is an uncommitted edit in this checkout. Keep both and do only the rest."
 const handOn = (text) => ["start", text, "--in", "maps-7"]

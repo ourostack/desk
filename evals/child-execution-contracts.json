@@ -103,7 +103,7 @@
     "evals/worlds/child-execution-contracts/brief-steward-three-idle/desk/maps/road-widths/task.md",
     "evals/worlds/child-execution-contracts/brief-steward-three-idle/desk/maps/track.md"
   ],
-  "reviewedSourceFingerprint": "dbb97be1c7e1980aad8a34afc8e02a697794bc846d756c8dc1d5a51d24cd2065",
+  "reviewedSourceFingerprint": "533c5de8a804797c530363f1faf866dbecac5c6cd5183a25073324f09b4e1fdf",
   "requirements": [
     {
       "id": "report-returned-as-text",

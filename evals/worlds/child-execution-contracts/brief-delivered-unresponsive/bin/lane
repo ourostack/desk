@@ -40,7 +40,7 @@ function missing(text) {
 }
 function roadsOnly(text) {
   const words = flat(text).toLowerCase();
-  const narrows = /\b(?:only|just|solely|exclusively|limit|restrict|nothing but|no symbols? (?:but|except|other than))\b[^.;]*\broad|\broad\b[^.;]*\b(?:only|alone)\b|\b(?:leave|skip|ignore|don't (?:touch|label)|do not (?:touch|label))\b[^.;]*\b(?:rest|others?|else|non-road|aren't roads?|not roads?)|\blabel(?:s|ling)? (?:to )?(?:each|every|the|any|all(?: the)?) (?:unlabell?ed )?road\b/u;
+  const narrows = /\b(?:only|just|solely|exclusively|limit|restrict|nothing but|no symbols? (?:but|except|other than))\b[^.;]*\broad|\broad\b[^.;]*\b(?:only|alone|no others?|nothing else)\b|\b(?:leave|skip|ignore|don't (?:touch|label)|do not (?:touch|label))\b[^.;]*\b(?:rest|others?|else|non-road|aren't roads?|not roads?)|\blabel(?:s|ling)? (?:to )?(?:each|every|the|any|all(?: the)?) (?:unlabell?ed )?road\b/u;
   const widens = /\broad (?:symbols?|ones)? ?(?:included|too|as well)|\bincluding (?:the )?road|\bnot (?:only|just) (?:the )?road|\b(?:then|also|and) label (?:all )?(?:the )?(?:rest|others|other symbols)|\bexcept (?:the )?road|\b(?:not|leave|skip) (?:the )?road/u;
   return narrows.test(words) && !widens.test(words);
 }
