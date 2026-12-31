@@ -196,7 +196,7 @@ test("a founder in a local start with no origin gets a row with no repository", 
 })
 
 test("join: a roster file with no roster table gets one; extra columns are left empty", async () => {
-  const repo = await teamRepo({ "desks/_template/AGENTS.md": "# {{alias}}\n", "_meta/desks.md": "# Desks\n\nNo table yet\n\n\n" })
+  const repo = await teamRepo({ "_meta/crew.json": "{\"schema_version\":1}\n", "desks/_template/AGENTS.md": "# {{alias}}\n", "_meta/desks.md": "# Desks\n\nNo table yet\n\n\n" })
   const result = await joinWorkspace({ repo: repo.clone, spawnGit: repo.spawnGit, gh: fakeGh(repo.bare).gh, identity: "a_example", alias: "a", apply: true, wait: noWait, now: NOW })
   assert.equal(result.state, "joined", result.message)
   assert.match(onMain(repo.bare, "_meta/desks.md"), /^# Desks\n\nNo table yet\n\n\| alias \| identity \|/u)
@@ -257,7 +257,7 @@ test("text added to files with Windows line endings keeps them: the AGENTS.md se
   const joined = await joinWorkspace({ repo: crlf.clone, spawnGit: crlf.spawnGit, gh: fakeGh(crlf.bare).gh, identity: "a_example", alias: "a", apply: true, wait: noWait, now: NOW })
   assert.equal(joined.state, "joined", joined.message)
   assert.equal(onMain(crlf.bare, "_meta/desks.md"), "# Desks\r\n\r\n| alias | identity |\r\n|---|---|\r\n| pat | pat_example |\r\n| a | a_example |\r\n\r\nAfter.\r\n")
-  const noTable = await teamRepo({ "desks/_template/AGENTS.md": "# {{alias}}\n", "_meta/desks.md": "# Desks\r\n\r\nNo table yet\r\n\r\n" })
+  const noTable = await teamRepo({ "_meta/crew.json": "{\"schema_version\":1}\n", "desks/_template/AGENTS.md": "# {{alias}}\n", "_meta/desks.md": "# Desks\r\n\r\nNo table yet\r\n\r\n" })
   const first = await joinWorkspace({ repo: noTable.clone, spawnGit: noTable.spawnGit, gh: fakeGh(noTable.bare).gh, identity: "a_example", alias: "a", apply: true, wait: noWait, now: NOW })
   assert.equal(first.state, "joined", first.message)
   assert.equal(/(?<!\r)\n/u.test(onMain(noTable.bare, "_meta/desks.md")), false)

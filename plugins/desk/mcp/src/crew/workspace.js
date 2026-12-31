@@ -66,6 +66,7 @@ const PLATFORM_INSTALL = `agency plugin install github:ourostack/desk:plugins/de
 const PLATFORM = { install: { copilot: PLATFORM_INSTALL }, about: "Install or update Desk and Crew with platform.install.copilot: it keeps both on their channels, so every later session starts on the newest release with no restart or further step. Run it once per machine, and again to bring an older install up to date." }
 
 const NOT_CREW_MESSAGE = "This repository is not a Crew workspace yet. To make it one, start a crew in it with crew:start-crew, which adds Crew's layout and keeps everything already here; then teammates join it with crew:join-crew."
+const UNCERTAIN_CREW_MESSAGE = "Check whether desks/ and _meta/ belong to an existing Crew workspace; if not, move the conflicting paths out of the way and run start again. Nothing was written."
 
 class Failed extends Error {
   constructor(stage, reason) {
@@ -258,6 +259,7 @@ export async function crewStatus({ repo, identity, spawnGit = spawnSync, session
   if (top === null) return { state: "not_git", repo, message: notGit(repo) }
   const workspace = crewWorkspaceForActions(top)
   const { origin, base } = workspaceFacts(top, spawnGit)
+  if (workspace.uncertain) return { state: "refused", code: "crew_metadata_uncertain", repo: top, message: UNCERTAIN_CREW_MESSAGE }
   if (!workspace.crew) return { state: "not_crew", repo: top, message: NOT_CREW_MESSAGE }
   const config = readCrewConfig(top)
   const declared = config.tooling ?? inRepoPlugin(top, base)
@@ -973,9 +975,9 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   const parsed = parseCrewConfig(JSON.stringify(declaration))
   const result = { action, repo: top, setup: parsed.setup, declaration: { tooling: parsed.tooling } }
   const connect = () => connectTo(git, origin, { gh, result })
-  if (crewWorkspaceForActions(top).crew) return finishStart({ action, top, git, apply, connect, result, origin })
-  const desks = rootName(top, "desks")
-  if (desks !== null) return refuse(`Move ${desks} out of the way and run start again: it already exists, and starting a crew never overwrites it`)
+  const workspace = crewWorkspaceForActions(top)
+  if (workspace.crew) return finishStart({ action, top, git, apply, connect, result, origin })
+  if (workspace.uncertain) return { action, state: "refused", code: "crew_metadata_uncertain", repo: top, message: UNCERTAIN_CREW_MESSAGE }
   if (parsed.problems.length > 0) return refuse(parsed.problems.join("; "))
   if (founder !== undefined) {
     const problem = aliasProblem(founder.alias)
@@ -994,7 +996,10 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   if (founder !== undefined) {
     for (const [rel, content] of Object.entries(TEMPLATE_FILES)) files[`${deskOf(founder.alias)}/${rel}`] = render(content, founder)
   }
-  const conflicts = [...Object.keys(files), ROSTER].filter((rel) => present(top, rel)).sort()
+  const desks = rootName(top, "desks")
+  const conflicts = [...Object.keys(files), ROSTER].filter((rel) => present(top, rel))
+  if (desks !== null) conflicts.push(desks)
+  conflicts.sort()
   if (conflicts.length > 0) return refuse(`Move ${conflicts.join(", ")} out of the way and run start again: it already exists, and starting a crew never overwrites a file`)
   const agentsProblem = rootAgentsProblem(top, git)
   if (agentsProblem !== null) return refuse(agentsProblem)

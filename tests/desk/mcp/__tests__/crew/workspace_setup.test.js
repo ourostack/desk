@@ -69,6 +69,24 @@ test("a legacy crew with an empty roster remains a crew", async () => {
   assert.equal((await joinWorkspace({ repo: repo.clone, identity: "member", alias: "member" })).state, "plan")
 })
 
+test("a declaration still identifies a crew when its desks folder is missing", async () => {
+  const repo = await teamRepo({ "_meta/crew.json": "{\"schema_version\":1}\n", "_meta/desks.md": "| alias | identity |\n|---|---|\n" })
+  assert.equal((await crewStatus({ repo: repo.clone })).state, "crew")
+  assert.equal((await startWorkspace(startCit(repo))).state, "already_crew")
+})
+
+test("a routing registry beside desks is not called a crew or moved", async () => {
+  const registry = "# Routing\n\n| desk | path |\n|---|---|\n| chairs | desks/chairs |\n"
+  const repo = await teamRepo({ "_meta/desks.md": registry, "desks/chairs.md": "Furniture\n" })
+  assert.notEqual((await crewStatus({ repo: repo.clone })).state, "crew")
+  const result = await startWorkspace(startCit(repo, { apply: true }))
+  assert.equal(result.state, "refused", result.message)
+  assert.match(result.message, /desks/u)
+  assert.equal(await fs.readFile(path.join(repo.clone, "_meta/desks.md"), "utf8"), registry)
+  assert.equal(await fs.readFile(path.join(repo.clone, "desks/chairs.md"), "utf8"), "Furniture\n")
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
 test("start stops if an unrelated desks folder arrives from the default branch", async () => {
   const repo = await teamRepo({ "README.md": "Team\n" })
   await pushFromElsewhere(repo, { "desks/chairs.md": "Furniture\n" })

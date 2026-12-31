@@ -131,24 +131,38 @@ export function crewWorkspace(deskRoot) {
   return desks ? { crew: true, roster: [] } : { crew: false, roster: null }
 }
 
-// Actions must not call a folder alone a crew. Keep the conservative workspace
-// check for unreadable or damaged metadata, and for legacy empty rosters.
+// Actions require a declaration or a roster, while ambiguous metadata still
+// fails closed rather than inviting a start over a damaged workspace.
 export function crewWorkspaceForActions(deskRoot) {
   const workspace = crewWorkspace(deskRoot)
-  if (!workspace.crew) return workspace
+  if (typeof deskRoot !== "string" || deskRoot === "") return workspace
   const meta = path.join(deskRoot, "_meta")
+  const roster = readCrewRoster(deskRoot)
+  let declared = false
+  try {
+    const config = JSON.parse(readFileSync(path.join(meta, "crew.json"), "utf8"))
+    declared = config !== null && typeof config === "object" && !Array.isArray(config) &&
+      ((Number.isInteger(config.schema_version) && config.schema_version >= 1) ||
+       (config.tooling !== null && typeof config.tooling === "object" && !Array.isArray(config.tooling)))
+  } catch {
+    // Missing or unreadable declarations are handled below.
+  }
+  if (declared || (roster !== null && (workspace.crew || roster.some((row) => row.alias !== "")))) {
+    return { crew: true, roster: roster ?? [] }
+  }
+  if (!workspace.crew) return workspace
   try {
     lstatSync(meta)
-    if (!isDirectory(meta)) return workspace
+    if (!isDirectory(meta)) return { crew: false, roster: null, uncertain: true }
   } catch (error) {
-    if (error.code !== "ENOENT") return workspace
+    if (error.code !== "ENOENT") return { crew: false, roster: null, uncertain: true }
   }
   for (const name of ["desks.md", "crew.json"]) {
     try {
       lstatSync(path.join(meta, name))
-      return workspace
+      return { crew: false, roster: null, uncertain: true }
     } catch (error) {
-      if (error.code !== "ENOENT") return workspace
+      if (error.code !== "ENOENT") return { crew: false, roster: null, uncertain: true }
     }
   }
   return { crew: false, roster: null }
