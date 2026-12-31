@@ -25,9 +25,11 @@ function lastWrite(input) {
 
 // True or false when the disk shows it, null when it can't.
 function landed(step) {
+  // A move is put back when somebody else changed its files meanwhile.
+  if (step.part === "move" && existsSync(path.join(step.from, "task.md")) && !existsSync(step.to)) return false
   if (step.done) return true
   if (step.part === "log") return existsSync(step.file) && readFileSync(step.file, "utf8").includes(step.id)
-  if (step.part === "move") return existsSync(path.join(step.from, "task.md")) && !existsSync(step.to) ? false : null
+  if (step.part === "move") return null
   const now = fileHash(step.file)
   return now === step.after ? true : now === step.before ? false : null
 }

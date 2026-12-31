@@ -297,6 +297,80 @@ test("a move whose commit went in, or that was never on Git, needs nothing more"
   }
 })
 
+test("a move is finished around what others committed since, and never over it", async () => {
+  const input = { ...SLOW, to_slug: "renamed" }
+  const card = ["work", "renamed", "task.md"]
+  const add = (root, ...file) => writeFileSync(path.join(root, ...file), `${readFileSync(path.join(root, ...file), "utf8")}\nSomebody's line.\n`)
+  const commitOnly = (root, ...file) => git(root, "commit", "--no-verify", "-m", "later", "--only", "--", file.join("/"))
+
+  // The move went in, and its card and its track changed after that.
+  const landed = await desk()
+  await landed.send(input, { heard: false })
+  landed.crash()
+  add(landed.root, ...card)
+  add(landed.root, "work", "track.md")
+  commitAll(landed.root)
+  const head = git(landed.root, "rev-parse", "HEAD")
+  assert.equal((await landed.send(input)).status, "updated")
+  assert.equal(git(landed.root, "rev-parse", "HEAD"), head)
+
+  // The move didn't go in, and somebody committed its card at the new place.
+  const beside = await desk()
+  beside.block()
+  assert.equal((await beside.send(input)).commit.status, "failed")
+  beside.clear()
+  add(beside.root, ...card)
+  commitOnly(beside.root, ...card)
+  const finished = await beside.send(input)
+  assert.equal(finished.status, "updated", JSON.stringify(finished))
+  assert.equal(git(beside.root, "status", "--short", "--", "work/slow", "work/renamed", "work/track.md"), "")
+  assert.match(git(beside.root, "show", "HEAD:work/renamed/task.md"), /Somebody's line/u)
+
+  // The move didn't go in, and somebody committed the track card it edits.
+  const across = await desk()
+  across.block()
+  assert.equal((await across.send(input)).commit.status, "failed")
+  across.clear()
+  add(across.root, "work", "track.md")
+  commitOnly(across.root, "work", "track.md")
+  const held = await across.send(input)
+  assert.equal(held.status, "commit_failed", JSON.stringify(held))
+  assert.match(held.commit.reason, /another commit changed these paths first/u)
+  assert.equal(typeof held.next, "string")
+})
+
+test("a move that was put back runs again", async () => {
+  const { root, send, block, clear } = await desk()
+  const input = { ...SLOW, to_slug: "renamed" }
+  block()
+  assert.equal((await send(input)).commit.status, "failed")
+  clear()
+  git(root, "reset", "--hard", "-q")
+  assert.deepEqual([existsSync(path.join(root, "work", "slow", "task.md")), existsSync(path.join(root, "work", "renamed"))], [true, false])
+  const again = await send(input)
+  assert.deepEqual([again.status, again.to], ["updated", "work/renamed"], JSON.stringify(again))
+  assert.equal(again.already_saved_note, undefined)
+})
+
+test("on a branch that publishes to the default one, a finished move is published once", async () => {
+  const fixture = await makeGitDesk("desk-move-publish-")
+  const root = fixture.desk
+  git(root, "config", "user.name", "Desk Test")
+  git(root, "config", "user.email", "desk-test@example.invalid")
+  git(root, "switch", "-c", "elsewhere")
+  const { send, crash } = helpers(root, fixture.root)
+  const input = { track: "ops", slug: "harbor-lights", to_slug: "renamed" }
+  const first = await send(input, { heard: false })
+  assert.equal(first.status, "updated", JSON.stringify(first))
+  crash()
+  git(root, "fetch", "origin")
+  const main = git(root, "rev-parse", "origin/main")
+  const again = await send(input)
+  assert.deepEqual([again.status, again.to], ["updated", "ops/renamed"], JSON.stringify(again))
+  git(root, "fetch", "origin")
+  assert.equal(git(root, "rev-parse", "origin/main"), main)
+})
+
 test("a move that stopped partway is left to the caller, and one that never started runs", async () => {
   const { root, send, crash } = await desk({ onGit: false })
   const input = { ...SLOW, to_slug: "renamed" }
