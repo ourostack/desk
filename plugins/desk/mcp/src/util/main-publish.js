@@ -395,8 +395,8 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const joined = new Set()
   const over = new Map()
   const brought = new Map()
-  const publishedFrom = (commit) => {
-    if (!logs) rememberPublished({ gitDir, top, files: full.filter((file) => !NEWER_TEXT_FILE.test(file)), wanted, commit, branch: checkout.branch, merging, spawnGit })
+  const publishedFrom = (commit, made) => {
+    if (!logs) rememberPublished({ gitDir, top, files: full.filter((file) => !NEWER_TEXT_FILE.test(file)), wanted, commit, made, branch: checkout.branch, merging, spawnGit })
   }
   const localCapture = () => ({ root: top, relPaths: full, entries: [...entries].map(([file, entry]) => ({ ...entry, path: file, stage: "0" })), wanted, message, spawnGit, keepLocal })
   const guarded = keepNewer.map((rel) => path.posix.join(prefix, rel))
@@ -461,7 +461,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       }
       if (others.length > 0) {
         const branch = `${REMOTE}/${defaultBranch}`
-        const found = pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, branch: checkout.branch, held: headLines, onto, previous, wanted: savedLines, files: others, full })
+        const found = pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, branch: checkout.branch, held: headLines, onto, previous, wanted: savedLines, before: asked.before, files: others, full })
         if (found === null) return fail(relPaths, `Git gave no history of these files to compare with ${branch}`, "a Git call failed or was cut off", `git -C ${root} diff ${remoteRef}`, "nothing was published; retry the write")
         const { files, unseen } = found
         const underWay = files.length > 0 && gitUnderWay(gitDir)
@@ -526,7 +526,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         if (logs) logs.takeIn(onto)
         else rememberVersion({ top, files: [...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file)), commit: onto, spawnGit })
         const answer = publishedAnswer(git, onto, localCapture())
-        publishedFrom(onto)
+        publishedFrom(onto, [])
         return { ...answer, ...readers, ...joinedAnswer({ joined, brought, over }, defaultBranch), ...branchOnly }
       }
       const commit = git(["commit-tree", tree, "-p", onto, "-m", message]).stdout.trim()
@@ -539,7 +539,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       } catch (error) {
         return fail(relPaths, error.message, "the repository's publication policy cannot be read", `git -C ${root} show ${onto}:.desk/publication.json`, "nothing was published; repair the policy through a pull request")
       }
-      if (others.length > 0) rememberSent({ gitDir, files: others, wanted, onto, head, branch: checkout.branch, merging })
+      if (others.length > 0) rememberSent({ gitDir, files: others, wanted, onto, commit, head, branch: checkout.branch, merging })
       let target
       let publication
       if (policy !== null) {
@@ -583,7 +583,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       git(["update-ref", remoteRef, target])
       logs?.takeIn(target)
       const answer = publishedAnswer(git, target, localCapture(), commit)
-      publishedFrom(target)
+      publishedFrom(target, [commit, publication?.merge])
       // The branch may stay behind what it just published, so the next save from here must know that version as its own.
       const own = logs ? [] : [...new Set([...guarded, ...[...entries.keys()].filter((file) => NEWER_TEXT_FILE.test(file))])]
       const landed = own.length > 0 ? treeLines(spawnGit, top, target, own) : []
