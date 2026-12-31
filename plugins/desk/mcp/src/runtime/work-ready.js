@@ -171,7 +171,10 @@ async function ahead(wait, { refs, now, env, branch }) {
 const rowsOf = (card) => openRows(card).map((row) => ({ ...row, ...readWait(row.evidence, row.repo ?? card.repos[0]?.name) }))
 const cardRefs = (card) => rowsOf(card).flatMap(({ state, waits, names }) => [...(waits ?? []).flatMap(({ ref }) => ref ?? []), ...(state === "in review" ? names : [])])
 /** The issues and pull requests an unfinished card has: those its unfinished steps name, not those it only waits for. Without a steps table its next step is its one step. */
-const held = ({ rows, next, repos }) => (rows?.length > 0 ? rows.filter((row) => !SETTLED.includes(row.state)) : [{ evidence: next, repo: null }]).flatMap((row) => readWait(row.evidence, row.repo ?? repos[0]?.name).names)
+const held = ({ rows, next, repos }) => (rows?.length > 0 ? rows.filter((row) => !SETTLED.includes(row.state)) : [{ evidence: next, repo: null }]).flatMap((row) => {
+  const { waits, names } = readWait(row.evidence, row.repo ?? repos[0]?.name)
+  return names.filter((name) => !waits?.some(({ ref }) => ref?.toLowerCase() === name.toLowerCase()))
+})
 
 /** `{ reason }` for a card to start on now, else `{ waits, at }`: what for, and the first date that could change it. */
 async function judgeCard(card, known) {
@@ -282,7 +285,7 @@ export async function lookAt({ config, env, memory = {}, judge = () => {}, githu
   for (const { id, title, group, created = "", reason, waits, at: date = Infinity } of items) {
     const seat = seats.get(`refs/seats/${hashOf(id)}`)
     const { fails, until = 0, look } = memory[id] ?? {}
-    const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : look ? "its agent has just ended, and GitHub hasn't been read since" : until > now ? `retry at ${iso(until)}: ${fails} ${fails === 1 ? "try" : "tries"} got no further` : null)
+    const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : look ? "its agent has just ended, and work serve hasn't looked at it since" : until > now ? `retry at ${iso(until)}: ${fails} ${fails === 1 ? "try" : "tries"} got no further` : null)
     at = Math.min(at, date, seat ? seat.at + config.staleSeconds * 1000 : Infinity, until > now ? until : Infinity)
     if (why) waiting.push({ id, title, reason: why })
     else ready.push({ id, title, reason, group, created })

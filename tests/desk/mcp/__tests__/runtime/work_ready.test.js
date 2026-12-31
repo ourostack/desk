@@ -151,3 +151,12 @@ test("a published _meta/work-stopped.md stops everything, and taking it away sta
   publish({ "_meta/work-stopped.md": null })
   assert.deepEqual(oak.ready().ready.map(({ id }) => id), ["o/r#1", "home/garden/a"])
 })
+
+test("an issue that a step filed elsewhere and waits for stays ready", { skip }, () => {
+  const { host, github, publish } = world()
+  github({ issues: [issue("o/r#4")], refs: { "o/r#4": issue("o/r#4") } })
+  publish({ a: card("a", { steps: [["build", "pending", "Filed as O/r#4 for whoever owns the pump. Waits for o/r#4 to close"]] }) })
+  const { ready, waiting } = host("oak", { issues: "org:o" }).ready()
+  assert.deepEqual(ready.map(({ id }) => id), ["o/r#4"])
+  assert.match(why(waiting, "home/garden/a"), /waits for o\/r#4/u)
+})

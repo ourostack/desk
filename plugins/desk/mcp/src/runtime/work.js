@@ -233,6 +233,8 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
   let queue = []
   let prints = new Map()
   let nextLook = 0
+  // Whether a look went without GitHub because nobody could be opened then.
+  let owed = false
   let openAt = 0
   let quick = 0
   let problems = ""
@@ -241,7 +243,7 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
 
   const plan = () => {
     clearTimeout(timer)
-    const open = !opening ? (queue.length > 0 ? openAt : Infinity) : connected.has(opening.id) ? Infinity : opening.at + MINUTE
+    const open = !opening ? (queue.length > 0 || owed ? openAt : Infinity) : connected.has(opening.id) ? Infinity : opening.at + MINUTE
     if (!stepping) timer = setTimeout(step, Math.max(0, Math.min(nextLook, open) - Date.now()))
   }
   const event = () => {
@@ -253,8 +255,13 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
     if (opening?.id === id) opening = null
     // The queue may be from before it ended. The next look decides about it again.
     queue = queue.filter((next) => next.id !== id)
+    if (!end?.taken) {
+      const { fails = 0 } = memory[id] ?? {}
+      const now = Date.now()
+      memory[id] = end?.refused || end?.failed ? { ended: now, fails: fails + 1, until: now + wait(fails + 1) } : { ...memory[id], ended: now, look: true }
+      writeStates(memoryFile, memory)
+    }
     log(end?.refused ? `refused ${id}: ${end.refused}` : end?.why ? `stopped ${id}: ${end.why}` : `ended ${id}: ${end ? `exit ${end.code} after ${minutes(end.ms)}` : "its worker is gone"}`)
-    if (!end?.taken) memory[id] = { ...memory[id], ended: Date.now(), look: end?.refused || end?.failed ? "failed" : "compare" }
     if (end?.failed) {
       quick += 1
       if (quick >= 3) openAt = Math.max(openAt, Date.now() + wait(quick - 2))
@@ -265,14 +272,13 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
   const look = async (read) => {
     const begun = Date.now()
     // Something may have happened on GitHub since it was read, but it's too early to ask again.
-    if (!read && old() && openAt > Date.now()) nextLook = openAt
-    else nextLook = read || old() || !asks() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
+    nextLook = read || old() || !asks() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
     // Whether a worker that ended got anywhere shows once its card has been read again.
     const judge = (now, sure) => {
       for (const [id, { look, print, ended, fails = 0 }] of Object.entries(memory)) {
         // Whether a worker changed anything can't be told from what was read before it ended.
-        if (look === "compare" && (ended > begun || (ISSUE.test(id) && (github.at < ended || (!sure && !now.has(id)))))) continue
-        const more = look === "failed" || print === now.get(id) ? fails + 1 : 0
+        if (look && (ended > begun || (ISSUE.test(id) && (github.at < ended || (!sure && !now.has(id)))))) continue
+        const more = print === now.get(id) ? fails + 1 : 0
         if (look) memory[id] = { ended, ...(more > 0 && { fails: more, until: ended + wait(more) }) }
         if (sure && !now.has(id)) delete memory[id]
       }
@@ -314,7 +320,14 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
     try {
       if (opening && !connected.has(opening.id) && Date.now() - opening.at >= MINUTE) ended(opening.id, { failed: true, refused: "its worker never started" })
       // GitHub is only read when somebody could be opened.
-      if (Date.now() >= nextLook) await look(old() && !opening && Date.now() >= openAt && room())
+      const due = Date.now() >= nextLook
+      if (due || owed) {
+        const could = old() && !opening && Date.now() >= openAt
+        const read = could && room()
+        if (could && !read) openAt = Date.now() + seconds("roomRetry")
+        owed = old() && !read
+        if (due || read) await look(read)
+      }
       const free = () => (queue = queue.filter(({ id }) => !connected.has(id))).length > 0 && !opening
       if (free() && Date.now() >= openAt) {
         let fits = room()
@@ -349,7 +362,6 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
         if (!started) continue
         if (opening?.id === id) opening = null
         openAt = Math.max(openAt, Date.now() + Math.max(seconds("settle"), quick >= 3 ? wait(quick - 2) : 0))
-        if (old()) nextLook = Math.min(nextLook, openAt)
         plan()
       }
     }).on("close", () => { if (id) ended(id, end) })
