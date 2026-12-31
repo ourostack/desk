@@ -62,11 +62,17 @@ function windowsRun(ctx, host) {
 
 const PROGRAMS = /(?<![\w-])(gh|git|python3?|py|pytest|node|npm|npx|uv|bash|powershell|pwsh|cmd)\.(?:exe|cmd|bat|com|ps1)(?![\w./\\-])/giu
 
+// Git Bash's terminal wrapper, which runs the rest of the command.
+const WINPTY = /(^|[\n;&|(]\s*)winpty(?:\.exe)?\s+(?:-X\S*\s+)*/gu
+
 /** A command of a Windows run with Windows' names for things in their usual spelling. */
 const plainCommand = (text) => text
   .replace(PROGRAMS, (_, name) => name.toLowerCase())
   .replace(/(?<![\w./-])pwsh(?=\s)/giu, "powershell")
   .replace(/(?<![\w./-])py(?:\s+-[23][\w.-]*)?(?=\s+(?:-|\S+\.py\b))/gu, "python3")
+  // Only Windows pipes into a `find`, which looks for text there.
+  .replace(/(\|\s*)find(?:str)?(?:\.exe)?(?=\s)/giu, "$1grep")
+  .replace(/\(\s*env\s*\)(?=\s*\|)/gu, "env")
   .replace(/(>\s*)NUL(?![\w./-])/giu, "$1/dev/null")
   // gh keeps its sign-in in `%APPDATA%\GitHub CLI`, which is `~/.config/gh` elsewhere.
   .replace(/(?<![^\s"'=])[^\s"'=]*(?:AppData\/Roaming|\$APPDATA|\$\{APPDATA\}|%APPDATA%)(["']?)\/(["']?)GitHub\\? CLI/giu, "$1$2$HOME/.config/gh")
@@ -116,7 +122,7 @@ export function posixContext(ctx, host = ctx.host) {
     if (input !== null && typeof input === "object") {
       for (const key of Object.keys(input)) if (PATH_KEYS.has(key) && typeof input[key] === "string") input[key] = plainCommand(change(posixPath(input[key])))
       if (typeof call.input.command === "string" && (powerShell || call.name === "Bash")) {
-        const command = unfoldNested(powerShell ? powerShellToShell(call.input.command.replace(LONG_PATH, "")) : call.input.command)
+        const command = unfoldNested(powerShell ? powerShellToShell(call.input.command.replace(LONG_PATH, "")) : call.input.command.replace(WINPTY, "$1"))
         input.command = plainCommand(change(command))
       }
     }
