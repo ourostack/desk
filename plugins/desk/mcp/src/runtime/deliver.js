@@ -730,8 +730,16 @@ function resolveConflict({ git, tree, scratch, file, prefix, onto, main, replaye
     return git(["checkout", "--ours", "--", file]).status === 0 && git(["add", "--sparse", "--", file]).status === 0
   }
   if (!MERGEABLE.test(file)) return false
-  const read = (entry) => (entry === undefined ? null : git(["cat-file", "blob", entry.sha]).stdout)
+  // An empty answer from a Git step that failed is not an empty file: merging it would lose both sides' lines.
+  let failed = false
+  const answer = (args) => {
+    const result = git(args)
+    if (result.status !== 0 || result.error || result.signal) failed = true
+    return result.stdout
+  }
+  const read = (entry) => (entry === undefined ? null : answer(["cat-file", "blob", entry.sha]))
   const [base, ours, theirs] = [read(stages[1]) ?? "", read(stages[2]), read(stages[3])]
+  if (failed || (ours === null && theirs === null)) return false
   // One side deleted or moved the file and the other changed it: keep the changed copy, so no line is lost.
   const kept = ours === null || theirs === null ? (ours ?? theirs) : null
   if ([base, ours, theirs].some((text) => text?.includes("\0"))) return false
@@ -741,7 +749,7 @@ function resolveConflict({ git, tree, scratch, file, prefix, onto, main, replaye
     writeFileSync(bf, b)
     writeFileSync(of, o)
     writeFileSync(tf, t)
-    return git(["merge-file", "-p", "--union", of, bf, tf]).stdout
+    return answer(["merge-file", "-p", "--union", of, bf, tf])
   }
   // Adjacent archive rows conflict when a preceding archive was skipped. A union would restore the skipped link.
   const archiveRow = (text, status) => setTaskArchiveLinks(status === "links" ? text : setTaskState(text, archivedSlug, status) ?? text, archivedSlug)
@@ -755,7 +763,7 @@ function resolveConflict({ git, tree, scratch, file, prefix, onto, main, replaye
       keepHeader: retainEarlierHeader(git, stages[2], stages[3]),
       saveStepLog: (note, at) => stageStepLog(git, tree, file, note, at),
     })
-  if (merged === null) return false
+  if (merged === null || failed) return false
   mkdirSync(path.dirname(path.join(tree, file)), { recursive: true })
   writeFileSync(path.join(tree, file), merged)
   // `--sparse`: cherry-pick follows renames, so a conflict can land on a path outside the replay worktree's patterns.
@@ -1012,6 +1020,15 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
     for (let raced = 0; result.status !== 0 && raced < SHARED_OBJECT_RETRIES && sharedObjectLanded(wt, result.stderr); raced++) result = wt(args, ...rest)
     return result
   }
+  // The steps below take a missing answer for an empty file, a real conflict or an unreadable card. So the first one that runs out
+  // of time ends the replay, before anything built on it can be published.
+  let late = null
+  const watched = run => (args, ...rest) => {
+    const result = run(args, ...rest)
+    if (result.error?.code === "ETIMEDOUT") late ??= stoppedStep(`git ${args[0]}`, result)
+    return result
+  }
+  const [asked, resolvingAsked] = [watched(wt), watched(resolving)]
   // Only a clean exit 1 can mean a conflict or an empty pick. A timeout can accompany even exit 0.
   const failedPick = result => result.error || result.signal || (result.status !== 0 && result.status !== 1)
   const replayed = []
@@ -1025,12 +1042,13 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
     if (hasArchive) {
       const changed = replayChanges(read, commit, view.GIT_NO_REPLACE_OBJECTS === "1")
       if (changed.error) return changed
-      let held = protectedArchivePaths(wt, "HEAD", changed.paths, prefix, loadParser)
+      let held = protectedArchivePaths(asked, "HEAD", changed.paths, prefix, loadParser)
       if (held.length) {
         // task_archive already named these readers to the agent that archived anyway. Only a reader it couldn't know about holds the move back.
-        const told = readersTold(read(["show", "-s", "--format=%B", commit]).stdout)
+        const told = readersTold(watched(read)(["show", "-s", "--format=%B", commit]).stdout)
         held = held.filter(item => item.code === PARSER_UNAVAILABLE.code || !item.readers.every(name => told.includes(name)))
       }
+      if (late) return late
       if (held.length) {
         const failure = held.find(item => item.code === PARSER_UNAVAILABLE.code) ?? held.find(item => item.code === UNREADABLE_CARD.code)
         skip(commit, held.map(item => item.card), failure)
@@ -1044,7 +1062,7 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
       replayed.push(commit)
       continue
     }
-    const conflicted = lines(wt(["diff", "--name-only", "--diff-filter=U"]).stdout)
+    const conflicted = lines(asked(["diff", "--name-only", "--diff-filter=U"]).stdout)
     const oldCopies = []
     let failure
     const forMerge = () => {
@@ -1052,10 +1070,12 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
       if (parser === null) failure = PARSER_UNAVAILABLE
       return parser
     }
-    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolving, tree: paths.tree, scratch: paths.scratch, file, prefix, onto, main, replayed, commit, archivedSlug, loadParser: forMerge, oldCopies }))
+    let unresolved = conflicted.filter((file) => !resolveConflict({ git: resolvingAsked, tree: paths.tree, scratch: paths.scratch, file, prefix, onto, main, replayed, commit, archivedSlug, loadParser: forMerge, oldCopies }))
+    if (late) return late
     // Resolved, or nothing left to commit because the remote already has this change: either way it is delivered.
     if (unresolved.length === 0) {
-      const empty = wt(["diff", "--cached", "--quiet"]).status === 0
+      const empty = asked(["diff", "--cached", "--quiet"]).status === 0
+      if (late) return late
       // A refused pick can leave no operation to skip or abort. Ask Git: reftable need not write a CHERRY_PICK_HEAD file.
       if (empty && conflicted.length === 0) {
         const active = wt(["rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"])
@@ -1064,7 +1084,9 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
           return stoppedStep("git rev-parse CHERRY_PICK_HEAD", active)
         }
       }
-      if (empty && recordSource && !publishedChangesMatch(wt, `${commit}^`, commit, "HEAD")) {
+      const unpublished = empty && recordSource && !publishedChangesMatch(asked, `${commit}^`, commit, "HEAD")
+      if (late) return late
+      if (unpublished) {
         unresolved = conflicted
       } else {
         const finished = pick(empty ? "--skip" : "--continue")
@@ -1081,7 +1103,8 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
     if (aborted.status !== 0 || aborted.error || aborted.signal) return { pickFailure: aborted, pickPhase: "abort" }
     skip(commit, unresolved, failure)
   }
-  const head = wt(["rev-parse", "HEAD"]).stdout.trim()
+  const head = asked(["rev-parse", "HEAD"]).stdout.trim()
+  if (late) return late
   const built = { head, replayed, skipped, ...(settled.length ? { settled } : {}), ...(recordSource ? { empty: noops } : {}) }
   if (mergeHead === null || skipped.length || head === onto || !OBJECT_ID.test(head)) return built
 

@@ -5,7 +5,7 @@
 
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { appendFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { inflateSync } from "node:zlib"
@@ -674,6 +674,13 @@ export function fastGitAnswer(root, args, input, env) {
     if (args.length === 4 && args[0] === "rev-parse" && args[1] === "--verify" && args[2] === "-q" && /^refs\/heads\/[A-Za-z0-9._\/-]+$/u.test(args[3]) && !args[3].includes("..")) {
       const sha = refValue(dirs.commonDir, args[3])
       return sha === null ? null : answer(sha)
+    }
+    // Only the usual answer: a checkout with any replacement ref is left to Git.
+    if (same(args, "replace", "--list")) {
+      const loose = readdirSync(path.join(dirs.commonDir, "refs"), { withFileTypes: true }).some((entry) => entry.name === "replace")
+      const packed = path.join(dirs.commonDir, "packed-refs")
+      if (loose || hasEnvVar(active, "GIT_REPLACE_REF_BASE") || (existsSync(packed) && readFileSync(packed, "utf8").includes(" refs/replace/"))) return null
+      return { ...answer(""), stdout: "" }
     }
     if (same(args, "stripspace") && typeof input === "string") return { ...answer(""), stdout: stripspace(input) }
     if (same(args, "hash-object", "--stdin") && (Buffer.isBuffer(input) || typeof input === "string")) {

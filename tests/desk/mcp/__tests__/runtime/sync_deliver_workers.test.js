@@ -444,6 +444,54 @@ for (const [step, isStep] of Object.entries({
   assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
 })
 
+for (const [step, isStep] of Object.entries({
+  "cat-file": args => args.includes("cat-file") && args.includes("blob"),
+  "merge-file": args => args.includes("merge-file"),
+  "ls-files": args => args.includes("ls-files") && args.includes("-u"),
+  diff: args => args.includes("--diff-filter=U"),
+  add: args => args.includes("add") && args.includes("--sparse"),
+})) test(`a merge of two computers' edits whose git ${step} runs out of time publishes nothing until every line is there (#4489)`, async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  await commit(elsewhere, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T11:00:00Z", progress: ["started", "elsewhere line"] }), "elsewhere card")
+  await commit(elsewhere, "notes/free.md", "elsewhere note\n", "elsewhere note")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await commit(desk, "tasks/ship.md", card({ status: "doing", updated: "2026-10-28T12:00:00Z", progress: ["started", "desk line"] }), "desk card")
+  await commit(desk, "notes/free.md", "desk note\n", "desk note")
+  const remote = bare(origin, ["rev-parse", "main"])
+  const pending = undeliveredCommits({ root: desk })
+  const before = await dirtyOtherWork(desk)
+  let late = true
+  let timeouts = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (!late || !isStep(args)) return spawnSync(cmd, args, opts)
+    timeouts++
+    return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" }, stdout: "", stderr: "" }
+  }
+  const run = clock => runPushWorker({ root: desk, clock, spawnGit, retryDelaysMs: [0], findNewerScript: () => null, fileProblem: () => assert.fail("a timeout is retried, not filed") })
+  const held = async () => {
+    assert.equal(bare(origin, ["rev-parse", "main"]), remote)
+    assert.deepEqual(undeliveredCommits({ root: desk }), pending)
+    assert.deepEqual(await snapshot(desk), before)
+    assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+  }
+  assert.deepEqual(await run(instantClock), { result: "blocked", reason: "deadline", unpushed: 2 })
+  assert.ok(timeouts >= 2, "the worker tried again")
+  assert.match(readSyncStatus({ root: desk, env: process.env }).error, new RegExp(`^git ${step} failed \\(ETIMEDOUT`, "u"))
+  await held()
+
+  const recovering = { sleep: async () => {
+    if (late) await held()
+    late = false
+  } }
+  assert.deepEqual(await run(recovering), { result: "ok" })
+  const text = name => bare(origin, ["show", `main:${name}`])
+  for (const line of ["elsewhere line", "desk line"]) assert.equal(text("tasks/ship.md").split(line).length, 2, line)
+  for (const line of ["elsewhere note", "desk note"]) assert.equal(text("notes/free.md").split(line).length, 2, line)
+  for (const subject of ["desk card", "desk note"]) assert.equal(subjectsOnOrigin(origin).filter(name => name === subject).length, 1)
+  assert.deepEqual(undeliveredCommits({ root: desk }), [])
+  assert.deepEqual(await snapshot(desk), before)
+})
+
 for (const phase of ["apply", "continue", "skip", "abort"]) test(`the sync report identifies a timeout during ${phase} without naming the save (#3486)`, async () => {
   const root = await mkTempRoot("desk-replay-phase-")
   const local = "a".repeat(40)

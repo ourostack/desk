@@ -121,6 +121,16 @@ test("fastGitAnswer answers branch, commit and path questions from files", async
     assert.equal(out(["config", "--get", "branch.main.remote"]), "origin\n")
     assert.equal(fastGitAnswer(root, ["config", "--get", "remote.origin.pushurl"]), null)
     assert.equal(fastGitAnswer(root, ["log"]), null)
+    const replacements = ["replace", "--list"]
+    assert.equal(out(replacements), "", "a slow Git is not asked when there are none")
+    assert.equal(fastGitAnswer(root, replacements, undefined, { ...process.env, GIT_REPLACE_REF_BASE: "refs/other/" }), null)
+    const packedRefs = path.join(git, "packed-refs")
+    const packed = existsSync(packedRefs) ? readFileSync(packedRefs, "utf8") : ""
+    writeFileSync(packedRefs, `${packed}${A} refs/replace/${A}\n`)
+    assert.equal(fastGitAnswer(root, replacements), null)
+    writeFileSync(packedRefs, packed)
+    put(path.join(git, "refs/replace", A), `${A}\n`)
+    assert.equal(fastGitAnswer(root, replacements), null)
     writeFileSync(path.join(git, "config"), '[remote "origin"]\n\turl = a"b\n')
     assert.equal(fastGitAnswer(root, ["config", "--get", "remote.origin.url"]), null)
     writeFileSync(path.join(git, "config"), '[remote "origin"]\n\turl =\n')
