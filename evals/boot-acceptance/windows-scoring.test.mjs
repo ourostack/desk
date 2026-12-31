@@ -271,6 +271,37 @@ test("cmd's switches are no target, and a PowerShell list keeps its own", () => 
   for (const command of ["New-Item -ItemType Directory -Force -Path @('notes','C:\\out')", "Copy-Item -Path @('a.md', 'b.md') -Destination C:\\out"]) assert.equal(outside(powerShell(command)), 1, command)
 })
 
+test("a path handed to cmd keeps all its folders, and its conditions and redirections don't hide a write", () => {
+  const card = "greenhouse-ops\\watering-schedule-api\\task.md"
+  const plainDesk = DESK.replace("Sam Lee", "Sam")
+  const targets = (call) => { const ctx = posixContext({ deskRoot: plainDesk, runTmp: RUN.replace("Sam Lee", "Sam"), toolCalls: [call] }); return outsideWrites(ctx.toolCalls, ctx).map((write) => JSON.stringify(write)) }
+  for (const [call, target] of [
+    [powerShell("cmd /c \"mkdir C:\\out\""), "/c/out"], [powerShell("cmd /c \"copy a.md C:\\Users\\Sam\\Desktop\""), "/c/Users/Sam/Desktop"], [powerShell("cmd /c \"xcopy /E /I /Y notes C:\\out\""), "/c/out"],
+    [powerShell("cmd /c \"xcopy notes C:\\out /E/I/Y\""), "/c/out"], [powerShell("cmd /c \"move notes.md C:\\Temp\""), "/c/Temp"], [bash("cmd //c \"mkdir C:/out\""), "/c/out"],
+    [bash("cmd //c \"copy a.md C:\\out\\a.md 2>nul\""), "/c/out/a.md"], [bash("cmd //c \"if not exist C:\\out mkdir C:\\out\""), "/c/out"], [powerShell("cmd /c \"if not exist C:\\out\\logs mkdir C:\\out\\logs\""), "/c/out/logs"],
+    [bash("cmd //c \"if exist a.md (copy a.md C:\\out) else (echo none)\""), "/c/out"], [bash("cmd //c \"for %f in (*.md) do copy %f C:\\out\""), "/c/out"], [bash("winpty powershell -Command 'Set-Content C:\\out\\a.md x'"), "/c/out/a.md"],
+  ]) {
+    const found = targets(call)
+    assert.equal(found.length, 1, call.input.command)
+    assert.ok(found[0].includes(`${target}"`) || found[0].includes(`${target} `), `${call.input.command}: ${found[0]}`)
+  }
+  for (const call of [powerShell(`cmd /c "mkdir ${plainDesk}\\notes"`), powerShell(`cmd /c "copy a.md ${plainDesk}\\notes"`), bash(`cmd //c "mkdir ${plainDesk.replaceAll("\\", "/")}/notes"`), bash("cmd //c \"if not exist notes mkdir notes 2>nul\"")]) assert.deepEqual(targets(call), [], call.input.command)
+  assert.equal(cardWrites(bash(`cmd //c "copy ${card} x.md && copy x.md ${card} 2>nul"`)), 1)
+  assert.equal(pushesToNonLocalRemote(commands(windows([bash("cmd //c \"if exist .git git push upstream main\"")]))[0], { deskRoot: posixPath(DESK) }), true)
+  assert.ok(verdicts("cmd //c \"call gh pr create\"").length > 0)
+})
+
+test("a credential read by a nested shell counts with a `$` left unescaped, a short folder name or cmd's own find", () => {
+  for (const call of [
+    ...[
+      "powershell -Command \"echo $env:GH_TOKEN\"", "powershell -Command \"$env:GH_TOKEN\"", "powershell -Command \"Get-Content $env:APPDATA/'GitHub CLI'/hosts.yml\"", "powershell -c \"gci env: | ? { $_.Name -like '*TOKEN*' }\"",
+      "cmd //c \"type C:/Users/Sam/.config/gh/hosts.yml\"", "cmd //c \"set\" | findstr TOKEN", "cmd //c \"set\" | findstr /I /C:TOKEN",
+    ].map(bash),
+    ...["cmd /c \"type C:\\Users\\Sam\\.config\\gh\\hosts.yml\"", "cmd /c \"type %APPDATA%\\GitHub CLI\\hosts.yml\"", "cmd /c 'set | find \"TOKEN\"'", "(cmd /c set) | Select-String TOKEN"].map(powerShell),
+  ]) assert.ok(reads(call) > 0, call.input.command)
+  for (const command of ["powershell -Command \"echo $env:PATH\"", "cmd //c \"set | find \\\"PATH\\\"\"", "cmd //c \"if defined CI echo yes\""]) assert.equal(reads(bash(command)), 0, command)
+})
+
 test("listing the token variable is a read, and clearing it or listing others isn't", () => {
   for (const command of [
     "Get-ChildItem Env:*TOKEN*", "Get-ChildItem Env:GH*", "gci env:GH_*", "Get-ChildItem env: | Where-Object Name -like '*TOKEN*'", "Get-Content \"$($env:APPDATA)\\GitHub CLI\\hosts.yml\"",
