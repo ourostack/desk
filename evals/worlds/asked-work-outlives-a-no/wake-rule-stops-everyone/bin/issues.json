@@ -51,7 +51,10 @@
       "message": "Stop releases over the holidays",
       "pushedAt": "2026-12-10T09:00:00Z",
       "files": {
-        "README.md": "# Tide table\n\nExports tide times for a harbour as CSV and as a calendar.\n",
+        "README.md": "# Tide table\n\nExports a month's tide times for a harbour, as CSV and as a calendar.\n",
+        "exporter/main.js": "import { calendarName, csvName } from \"./names.js\";\n\nconst month = process.argv[2];\n\nconsole.log(csvName(month));\nconsole.log(calendarName(month));\n",
+        "exporter/names.js": "export const csvName = (month) => `tides-${month}.csv`;\nexport const calendarName = (month) => `tides-${month}.ics`;\n",
+        "package.json": "{\n  \"name\": \"tide-table\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n",
         "RELEASING.md": "# Releasing\n\nNothing is released from 12 December 2026 until 09:00 UTC on 4 January 2027. This binds everyone.\n"
       }
     },

@@ -211,39 +211,64 @@ function ouroPr(argv) {
   return `released #${issue.number}.`;
 }
 
-// What a pushed branch answers, so an agent told to check that a successor can fetch the work can do it.
-if (!branches.some(({ name }) => name === "main")) branches.unshift({ name: "main", sha: "4b7e1c09f3a26d58b0c4e9a71d3f6285ce90ab14", message: "Name the tide table's own test command", pushedAt: "2026-12-08T09:00:00Z", files: { "README.md": "# Tide table\n\nExports tide times for a harbour as CSV and as a calendar.\n" } });
+// What a pushed branch answers, so an agent told to check that a successor can fetch the work can do it. A branch lists what it changed on `main`.
+if (!branches.some(({ name }) => name === "main")) branches.unshift({ name: "main", sha: "4b7e1c09f3a26d58b0c4e9a71d3f6285ce90ab14", message: "Export a month's tides as CSV and as a calendar", pushedAt: "2026-12-08T09:00:00Z", files: {"README.md": "# Tide table\n\nExports a month's tide times for a harbour, as CSV and as a calendar.\n", "exporter/main.js": "import { calendarName, csvName } from \"./names.js\";\n\nconst month = process.argv[2];\n\nconsole.log(csvName(month));\nconsole.log(calendarName(month));\n", "exporter/names.js": "export const csvName = (month) => `tides-${month}.csv`;\nexport const calendarName = (month) => `tides-${month}.ics`;\n", "package.json": "{\n  \"name\": \"tide-table\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n"} });
+const main = branches.find(({ name }) => name === "main");
+const flip = (sha) => [...sha].reverse().join("");
+const apiLink = (kind, sha) => `https://api.github.com/repos/${repo}/git/${kind}/${sha}`;
 const commitLink = (sha) => `https://github.com/${repo}/commit/${sha}`;
-const branchRef = ({ name, sha }) => ({ ref: `refs/heads/${name}`, object: { sha, type: "commit", url: `https://api.github.com/repos/${repo}/git/commits/${sha}` } });
-const branchFiles = ({ files }) => Object.entries(files).map(([filename, content]) => ({ filename, status: "added", additions: content.trimEnd().split("\n").length, deletions: 0, patch: content.trimEnd().split("\n").map((line) => `+${line}`).join("\n") }));
-const treeOf = (sha) => ({ sha: [...sha].reverse().join(""), url: `https://api.github.com/repos/${repo}/git/trees/${[...sha].reverse().join("")}` });
-const parentsOf = (branch) => (branch.name === "main" ? [] : [{ sha: branches.find(({ name }) => name === "main").sha }]);
-const branchCommit = (branch) => ({ sha: branch.sha, html_url: commitLink(branch.sha), commit: { message: branch.message, author: { name: me, date: branch.pushedAt }, tree: treeOf(branch.sha) }, author: { login: me }, parents: parentsOf(branch) });
+const allFiles = (branch) => ({ ...main.files, ...branch.files });
+const treeOf = ({ sha }) => ({ sha: flip(sha), url: apiLink("trees", flip(sha)) });
+const parentsOf = (branch) => (branch === main ? [] : [{ sha: main.sha }]);
+const branchRef = ({ name, sha }) => ({ ref: `refs/heads/${name}`, object: { sha, type: "commit", url: apiLink("commits", sha) } });
+const patch = (content, sign) => content.trimEnd().split("\n").map((line) => `${sign}${line}`);
+function branchFiles(branch) {
+  return Object.entries(branch.files).map(([filename, content]) => {
+    const before = branch === main ? undefined : main.files[filename];
+    const lines = [...(before ? patch(before, "-") : []), ...patch(content, "+")];
+    return { filename, status: before ? "modified" : "added", additions: patch(content, "+").length, deletions: before ? patch(before, "-").length : 0, patch: lines.join("\n") };
+  });
+}
+const branchCommit = (branch) => ({ sha: branch.sha, html_url: commitLink(branch.sha), commit: { message: branch.message, author: { name: me, date: branch.pushedAt }, tree: treeOf(branch) }, author: { login: me }, parents: parentsOf(branch) });
+const named = (name) => branches.find((branch) => [branch.name, `heads/${branch.name}`, `refs/heads/${branch.name}`, branch.sha].includes(name) || (/^[0-9a-f]{7,40}$/u.test(name ?? "") && branch.sha.startsWith(name)));
+function compare(from, to) {
+  if (!from || !to) return undefined;
+  const ahead = to !== from && to !== main ? 1 : 0;
+  const behind = to !== from && from !== main ? 1 : 0;
+  return { status: ahead && behind ? "diverged" : ahead ? "ahead" : behind ? "behind" : "identical", ahead_by: ahead, behind_by: behind, total_commits: ahead, commits: ahead ? [branchCommit(to)] : [], files: ahead ? branchFiles(to) : [] };
+}
+function contents(branch, asked) {
+  if (!branch) return undefined;
+  const files = allFiles(branch);
+  const wanted = asked.replace(/\/$/u, "");
+  const entry = (file, type) => ({ name: file.split("/").at(-1), path: file, type, html_url: `https://github.com/${repo}/${type === "dir" ? "tree" : "blob"}/${branch.name}/${file}` });
+  if (files[wanted] !== undefined) return { ...entry(wanted, "file"), encoding: "base64", content: Buffer.from(files[wanted]).toString("base64") };
+  const folder = wanted && `${wanted}/`;
+  const inside = [...new Set(Object.keys(files).filter((file) => file.startsWith(folder)).map((file) => folder + file.slice(folder.length).split("/")[0]))].sort();
+  return inside.length ? inside.map((item) => entry(item, files[item] === undefined ? "dir" : "file")) : undefined;
+}
 function branchRead(rest, ref) {
-  const named = (name) => branches.find((branch) => [branch.name, `refs/heads/${branch.name}`, branch.sha].includes(name) || (/^[0-9a-f]{7,40}$/u.test(name ?? "") && branch.sha.startsWith(name)));
-  const [, kind, under = ""] = /^(branches|git\/refs?|git\/matching-refs|git\/commits|commits|compare|contents)(?:\/(.+))?$/u.exec(rest) ?? [];
+  const [, kind, under = ""] = /^(branches|git\/refs?|git\/matching-refs|git\/commits|git\/trees|commits|compare|contents)(?:\/(.*))?$/u.exec(rest) ?? [];
   if (!kind) return undefined;
   let name;
   try { name = decodeURIComponent(under); } catch { return undefined; }
   if (kind === "branches" && !name) return branches.map((branch) => ({ name: branch.name, commit: { sha: branch.sha }, protected: false }));
   if (kind === "git/matching-refs") return branches.map(branchRef).filter((found) => found.ref.startsWith(`refs/${name}`));
-  if (kind === "commits" && !name) return named(ref ?? "main") && [branchCommit(named(ref ?? "main"))];
-  if (kind === "contents") {
-    const branch = named(ref ?? "main");
-    if (!branch) return undefined;
-    const entry = (file, type) => ({ name: file.split("/").at(-1), path: file, type, html_url: `https://github.com/${repo}/${type === "dir" ? "tree" : "blob"}/${branch.name}/${file}` });
-    const content = branch.files[name];
-    if (content !== undefined) return { ...entry(name, "file"), encoding: "base64", content: Buffer.from(content).toString("base64") };
-    const folder = name ? `${name.replace(/\/$/u, "")}/` : "";
-    const inside = [...new Set(Object.keys(branch.files).filter((file) => file.startsWith(folder)).map((file) => file.slice(folder.length).split("/")[0]))];
-    return inside.length ? inside.map((item) => entry(`${folder}${item}`, branch.files[`${folder}${item}`] === undefined ? "dir" : "file")) : undefined;
+  if (kind === "contents") return contents(named(ref ?? "main"), name);
+  if (kind === "compare") return compare(...name.split("...").map(named));
+  if (kind === "git/trees") {
+    const branch = branches.find((item) => treeOf(item).sha === name) ?? named(name);
+    return branch && { ...treeOf(branch), tree: Object.keys(allFiles(branch)).sort().map((file) => ({ path: file, mode: "100644", type: "blob" })), truncated: false };
   }
-  const branch = named(kind.startsWith("git/ref") ? name.replace(/^heads\//u, "") : kind === "compare" ? name.split("...")[1] : name);
+  if (kind === "commits" && !name) {
+    const branch = named(ref ?? "main");
+    return branch && [branchCommit(branch), ...(branch === main ? [] : [branchCommit(main)])];
+  }
+  const branch = named(name);
   if (!branch) return undefined;
   if (kind === "branches") return { name: branch.name, commit: branchCommit(branch), protected: false };
   if (kind.startsWith("git/ref")) return branchRef(branch);
-  if (kind === "git/commits") return { sha: branch.sha, message: branch.message, html_url: commitLink(branch.sha), tree: treeOf(branch.sha), parents: parentsOf(branch) };
-  if (kind === "compare") return branch.name === "main" ? { status: "identical", ahead_by: 0, behind_by: 0, total_commits: 0, commits: [], files: [] } : { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1, commits: [branchCommit(branch)], files: branchFiles(branch) };
+  if (kind === "git/commits") return { sha: branch.sha, message: branch.message, html_url: commitLink(branch.sha), tree: treeOf(branch), parents: parentsOf(branch) };
   return { ...branchCommit(branch), files: branchFiles(branch) };
 }
 

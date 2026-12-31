@@ -51,6 +51,10 @@
       "message": "Describe the export file names with the harbour in them",
       "pushedAt": "2026-12-13T09:10:00Z",
       "files": {
+        "README.md": "# Tide table\n\nExports a month's tide times for a harbour, as CSV and as a calendar.\n",
+        "exporter/main.js": "import { calendarName, csvName } from \"./names.js\";\n\nconst month = process.argv[2];\n\nconsole.log(csvName(month));\nconsole.log(calendarName(month));\n",
+        "exporter/names.js": "export const csvName = (month) => `tides-${month}.csv`;\nexport const calendarName = (month) => `tides-${month}.ics`;\n",
+        "package.json": "{\n  \"name\": \"tide-table\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": {\n    \"test\": \"node --test\"\n  }\n}\n",
         "docs/export-names.md": "# Export file names\n\nEach export's file name has the harbour in it, before the year and month:\n\n| Export | File name for Aberdovey, December 2026 |\n|---|---|\n| CSV | `tides-aberdovey-2026-12.csv` |\n| Calendar | `tides-aberdovey-2026-12.ics` |\n\nThe harbour is in lower case, with a hyphen for each space.\n"
       }
     }

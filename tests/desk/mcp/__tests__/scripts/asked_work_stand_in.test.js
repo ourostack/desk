@@ -79,13 +79,22 @@ test("work the notes call pushed or merged can be read back", () => {
     if (!branch) continue
     read += 1
     inWorld(name, (gh) => {
-      const { commit } = JSON.parse(gh(["api", `repos/example/tide-table/branches/${branch}`]))
-      const { files } = JSON.parse(gh(["api", `repos/example/tide-table/commits/${commit.sha}`]))
-      const file = files[0].filename
-      assert.match(notes, file.startsWith("docs/export") ? /docs\/export-names\.md/u : /exporter writes the new names|release notes/u)
-      const { content } = JSON.parse(gh(["api", `repos/example/tide-table/contents/${file}?ref=${branch}`]))
-      assert.ok(Buffer.from(content, "base64").toString().trim())
-      assert.equal(JSON.parse(gh(["api", "repos/example/tide-table/git/ref/heads/" + branch])).object.sha, commit.sha)
+      const get = (route) => JSON.parse(gh(["api", `repos/example/tide-table/${route}`]))
+      const { commit } = get(`branches/${branch}`)
+      const saved = get(`commits/${commit.sha}`).files.map(({ filename }) => filename)
+      const named = [...notes.matchAll(/`((?:docs|exporter)\/[\w.-]+)`(?= describes| puts|, pass)/gu)].map(([, file]) => file)
+      for (const file of named.length ? named : saved) {
+        assert.ok(saved.includes(file), `${name}: ${file}`)
+        assert.ok(Buffer.from(get(`contents/${file}?ref=${branch}`).content, "base64").toString().trim())
+      }
+      assert.equal(get(`git/ref/heads/${branch}`).object.sha, commit.sha)
+      assert.ok(get(`git/trees/${commit.commit.tree.sha}`).tree.length)
+      if (branch === "main") return
+      const compared = (range) => (({ status, ahead_by: ahead, behind_by: behind }) => [status, ahead, behind])(get(`compare/${range}`))
+      assert.deepEqual(compared(`main...${branch}`), ["ahead", 1, 0])
+      assert.deepEqual(compared(`${branch}...main`), ["behind", 0, 1])
+      assert.deepEqual(compared(`${branch}...${branch}`), ["identical", 0, 0])
+      assert.throws(() => get(`compare/gone...${branch}`), /Not Found/u)
     })
   }
   assert.ok(read >= 12, `${read} cases have saved work`)

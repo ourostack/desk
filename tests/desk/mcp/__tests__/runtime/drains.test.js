@@ -4390,7 +4390,8 @@ test("news saved by a listing that failed partway still says publication is held
 })
 
 test("a publication hold without a time is still there when somebody else comments", async () => {
-  const w = await acceptedWorld({ 7: { ...statusComment(71, T(0)), body: "Do not publish." } }, DRAIN)
+  const before = "2026-11-13T00:30:00Z"
+  const w = await acceptedWorld({ 7: { ...statusComment(71, before), body: "Do not publish." } }, DRAIN)
   const notes = [w.notes[7], { id: 72, user: { login: "casey" }, body: "Can this go out?", created_at: T(2), updated_at: T(2) }]
   // As GitHub answers: only what changed since the time asked for.
   w.comments = async (_, n, since) => notes.filter(note => !since || note.updated_at >= since)
@@ -4398,17 +4399,6 @@ test("a publication hold without a time is still there when somebody else commen
   const [wake] = (await w.poll(NOW + MINUTE)).wakes
   assert.deepEqual(wake.events.map(event => [event.number, event.localOnly]), [[7, true]])
   assert.match(wake.message, /Local waits: #7/u)
-})
-
-test("a claim taken on an issue free for pickup brings its handoff back beside the retry reminder", () => {
-  const reminder = text => ({ id: 72, user: { login: DRAIN.account }, created_at: T(2), updated_at: T(2), body: `Look again by: 2026-11-14T06:00Z\n${text}` })
-  const read = text => {
-    const comments = [savedClaim(71, T(3)), reminder(text)]
-    const row = { ...issue(7, T(4)), state: "open", labels: [], assignees: [] }
-    return readClaim(owner, row, comments, issueWaits(row, comments, DRAIN.account)).claim
-  }
-  assert.ok(read("Finch will retry reading issue 19. This issue is free for pickup.")?.handoff)
-  assert.equal(read("Casey will answer."), undefined, "an ordinary wait still keeps the claim quiet")
 })
 
 test("a released issue due for a reminder is offered with the drain's own claim command", () => {

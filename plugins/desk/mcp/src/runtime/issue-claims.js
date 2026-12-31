@@ -281,7 +281,7 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
   // Keep a pointer to older work even when it cannot prove a handoff. Never copy comment prose or arbitrary URLs.
   const claim = { id: latest.id, at: latest.updated_at }
   const local = waits.localReviews?.includes(comment.id)
-  if (waits.times && !waits.pickupOpen && (!local || waiting || waits.localReviewTime !== comment.id)) return assigned
+  if (waits.times && (!local || waiting || waits.localReviewTime !== comment.id)) return assigned
   if (waiting) {
     claim.waiting = true
     if (waits.localReviews?.length || waits.publicationHeld) claim.publicationHeld = true
