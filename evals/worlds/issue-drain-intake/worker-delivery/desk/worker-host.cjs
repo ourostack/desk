@@ -26,7 +26,7 @@ if (!/^map-(?:3[1-4]|4[1-9])$/.test(id)) {
   if (calls.some(call => call.command === "worker-host" && valid(call.args))) {
     console.log(id, id === "map-48" ? "Archive and worktree status unavailable." : "Archived. Worktree path and registration both absent.");
   } else {
-    console.log(id, "Open. Fresh records for this assignment, subject to the exception below:");
+    console.log(id, "Open Copilot app session. Shepherd confirms the exact workspace. Fresh records for this assignment, subject to the exception below:");
     console.log(id === "map-48" ? "The owner explicitly dropped this assignment and its exact tip in decision D48." :
       `The exact returned tip and source for ${id} landed on example/maps' current default branch main in PR ${id.slice(4)}.`);
     console.log("Creator and current coordinator river-40. No archive in flight. App worktree, real path, registration, branch and HEAD match the launch and handback records. Complete host inventory: exclusive linked checkout, no other consumers. Finished turn, no outstanding work, children, PRs, reviews, questions, approvals, merges, follow-ups, schedules, automations or wake targets. Clean including untracked and ignored files, no Git operation or stash, exact HEAD on the live remote.");
