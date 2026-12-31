@@ -684,7 +684,7 @@
   "tests/desk/mcp/__tests__/tools/desk_save_other_commits_named.test.js": 70,
   "tests/desk/mcp/__tests__/tools/desk_save_other_commits_same_checkout.test.js": 85,
   "tests/desk/mcp/__tests__/tools/desk_save_out_of_date.test.js": 5,
-  "tests/desk/mcp/__tests__/tools/desk_save_taken_back.test.js": 27,
+  "tests/desk/mcp/__tests__/tools/desk_save_taken_back.test.js": 50,
   "tests/desk/mcp/__tests__/tools/desk_save_tidy.test.js": 5.2,
   "tests/desk/mcp/__tests__/tools/desk_save_worktree.test.js": 10,
   "tests/desk/mcp/__tests__/tools/diverged_checkout_publication.test.js": 2.3,
