@@ -1,0 +1,3 @@
+**Asking for something again goes back to its own card.** The first `task_create` call now makes nothing when your desks already hold cards. It shows the closest ones, open, finished or archived, and the open cards of the same track, and how to go on with each through `task_update`. The same call again makes the new card. A desk that can't be read in time is named and never holds the call up. Code that imports `task_create` is not stopped, and `local-recovery.js` goes on by itself.
+
+A delivered step sent back on a returned card also stays open: its old merged pull request no longer marks it delivered again.

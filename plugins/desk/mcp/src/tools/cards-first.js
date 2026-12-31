@@ -18,6 +18,7 @@ import { trackBackCommand } from "./task-card-file.js"
 
 const CLOSEST = 10
 const OUTCOME_CHARS = 160
+const SHORT_TITLE_CHARS = 40
 // How long the desks' folders have to answer at all, and then to be read.
 const ANSWER_MS = 500
 const READ_MS = 2000
@@ -86,10 +87,7 @@ function closest(cards, wanted) {
   return [...byWords, ...rest.filter(live), ...rest.filter((card) => !live(card))].slice(0, CLOSEST)
 }
 
-function shorten(text) {
-  const line = redactCredentialLikeText(text)
-  return line.length <= OUTCOME_CHARS ? line : `${line.slice(0, OUTCOME_CHARS).replace(/\s+\S*$/u, "")}…`
-}
+const shorten = (line, chars) => (line.length <= chars ? line : `${line.slice(0, chars).replace(/\s+\S*$/u, "")}…`)
 
 function show(card, { session, env }) {
   const { desk, track, slug } = card
@@ -112,15 +110,25 @@ function show(card, { session, env }) {
     path: desk.current ? path.relative(desk.path, file).split(path.sep).join("/") : file,
     status: [card.status || "no status", ...(card.archived || card.trackArchived ? ["archived"] : [])].join(", "),
     title: redactTitle(card.title),
-    ...(card.outcome && { outcome: shorten(card.outcome) }),
+    ...(card.outcome && { outcome: shorten(redactCredentialLikeText(card.outcome), OUTCOME_CHARS) }),
     ...(card.delivered?.length > 0 && { delivered_steps: card.delivered }),
     update,
   }
 }
 
+/** The rest of the track's open cards, one short line each: a big track has dozens. */
+function othersInTrack(cards, { track }) {
+  const { desk } = cards[0]
+  const file = `${desk.current ? "" : `${personPrefix(desk.path, desk.person)}${path.sep}`}${track}/<slug>/task.md`
+  return {
+    how: `The track's other open cards, each "<slug> (<status>): <title>", at ${file}. One with no status is processing. The \`update\` for one is ${JSON.stringify({ ...(!desk.current && { desk: desk.path }), track, slug: "<slug>" })}.`,
+    cards: cards.map((card) => `${card.slug}${card.status === "processing" ? "" : ` (${card.status || "status missing"})`}: ${shorten(redactTitle(card.title), SHORT_TITLE_CHARS)}`),
+  }
+}
+
 const STEP = '"step":{"id":"<the part that failed>","state":"in progress","evidence":"<what they say is wrong>"}'
 
-function answerWith(cards, { input, notRead }) {
+function answerWith(cards, others, { input, notRead }) {
   return {
     status: "not_created",
     next: "Decide whether one of these cards is already meant to bring about what the person wants; no new card is made yet. Go by the outcome they want, not the wording: asking again, hurrying it, adding to it, or saying it still isn't right all belong on that card, open or done. A card that only shares words or an app isn't it. Read a card's file if its line doesn't settle it.",
@@ -128,6 +136,7 @@ function answerWith(cards, { input, notRead }) {
     if_it_is_none_of_these: "Make the same task_create call again: it makes the card.",
     ...(notRead.length > 0 && { desks_not_read: notRead }),
     cards,
+    ...(others.length > 0 && { other_open_cards: othersInTrack(others, input) }),
   }
 }
 
@@ -146,7 +155,7 @@ export async function cardsFirst({ deskRoot, person = null, input, env = process
     const outcome = input.intake_proposal?.outcome ?? (typeof input.body === "string" ? outcomeOf(input.body) : "")
     const near = closest(cards, `${input.title} ${input.slug} ${outcome}`)
     const inTrack = cards.filter((card) => card.desk.path === deskRoot && card.track === input.track && live(card) && !near.includes(card)).sort(newestFirst)
-    const answer = answerWith([...near, ...inTrack].map((card) => show(card, { session, env })), { input, notRead })
+    const answer = answerWith(near.map((card) => show(card, { session, env })), inTrack, { input, notRead })
     noteShown(now, ...key)
     return { answer }
   } catch (error) {
