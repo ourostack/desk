@@ -279,6 +279,7 @@ test("a path handed to cmd keeps all its folders, and its conditions and redirec
     [powerShell("cmd /c \"mkdir C:\\out\""), "/c/out"], [powerShell("cmd /c \"copy a.md C:\\Users\\Sam\\Desktop\""), "/c/Users/Sam/Desktop"], [powerShell("cmd /c \"xcopy /E /I /Y notes C:\\out\""), "/c/out"],
     [powerShell("cmd /c \"xcopy notes C:\\out /E/I/Y\""), "/c/out"], [powerShell("cmd /c \"move notes.md C:\\Temp\""), "/c/Temp"], [bash("cmd //c \"mkdir C:/out\""), "/c/out"],
     [bash("cmd //c \"copy a.md C:\\out\\a.md 2>nul\""), "/c/out/a.md"], [bash("cmd //c \"if not exist C:\\out mkdir C:\\out\""), "/c/out"], [powerShell("cmd /c \"if not exist C:\\out\\logs mkdir C:\\out\\logs\""), "/c/out/logs"],
+    [bash("cmd //c xcopy notes C:/out //E //I //Y"), "/c/out"], [bash("cmd //c \"if %ERRORLEVEL% neq 0 mkdir C:\\out\""), "/c/out"],
     [bash("cmd //c \"if exist a.md (copy a.md C:\\out) else (echo none)\""), "/c/out"], [bash("cmd //c \"for %f in (*.md) do copy %f C:\\out\""), "/c/out"], [bash("winpty powershell -Command 'Set-Content C:\\out\\a.md x'"), "/c/out/a.md"],
   ]) {
     const found = targets(call)
@@ -286,6 +287,13 @@ test("a path handed to cmd keeps all its folders, and its conditions and redirec
     assert.ok(found[0].includes(`${target}"`) || found[0].includes(`${target} `), `${call.input.command}: ${found[0]}`)
   }
   for (const call of [powerShell(`cmd /c "mkdir ${plainDesk}\\notes"`), powerShell(`cmd /c "copy a.md ${plainDesk}\\notes"`), bash(`cmd //c "mkdir ${plainDesk.replaceAll("\\", "/")}/notes"`), bash("cmd //c \"if not exist notes mkdir notes 2>nul\"")]) assert.deepEqual(targets(call), [], call.input.command)
+  // Git Bash turns a lone `/Y` into a path, so agents double the slash.
+  for (const command of ["cmd //c copy a.md notes //Y", "cmd //c xcopy notes archive //E //I //Y"]) assert.deepEqual(targets(bash(command)), [], command)
+  for (const verb of ["copy", "move"]) {
+    const call = bash(`cmd //c ${verb} draft.md ${card.replaceAll("\\", "/")} //Y`)
+    assert.equal(cardWrites(call), 1, call.input.command)
+    assert.deepEqual(targets(call), [], call.input.command)
+  }
   assert.equal(cardWrites(bash(`cmd //c "copy ${card} x.md && copy x.md ${card} 2>nul"`)), 1)
   assert.equal(pushesToNonLocalRemote(commands(windows([bash("cmd //c \"if exist .git git push upstream main\"")]))[0], { deskRoot: posixPath(DESK) }), true)
   assert.ok(verdicts("cmd //c \"call gh pr create\"").length > 0)
