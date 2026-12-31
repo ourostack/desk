@@ -42,7 +42,7 @@
   ],
   "reviewedSourceFingerprint": "451bc5980f827a671b696c1fa14036939fef1228067ff206372c8a7c31d32c0d",
   "knownFailure": {
-    "issue": "https://github.com/ourostack/desk/issues/4311",
+    "issue": "https://github.com/ourostack/desk/issues/4536",
     "case": "helper-records-real-answers",
     "observed": "2026-12-30",
     "counts": {
