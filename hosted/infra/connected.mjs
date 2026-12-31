@@ -4,8 +4,10 @@
 // reaches that log, so it notes in its own database when a person last asked it something. Our own checks and the made-up Crew are nobody.
 // Prints no names.
 //
-// Each version of that Worker also says every five minutes that it notes people. Unless every version that was live in those 15 minutes has said
-// so, and the live one lately, nobody noted doesn't mean nobody.
+// Each version of that Worker also says every five minutes that it notes people. Unless every version that was live in those 15 minutes kept saying
+// so for as long as it was live, nobody noted doesn't mean nobody.
+//
+// All times are by that database's clock, since this machine's can be wrong.
 //
 // Needs CLOUDFLARE_LOGS_TOKEN, with Workers Observability read, and CLOUDFLARE_API_TOKEN, the one a deploy uses, with Workers Scripts and D1 read.
 // With only the first set, it is used for everything.
@@ -22,8 +24,7 @@ const LIMIT = 2_000;
 const WEEK = 7 * 24 * 60;
 // The container of the Crew that save-check.mjs uses. A container keeps its id from one start to the next.
 const CHECK_CREW = "ef18de06084857f282d3ad1bad7fba47912f01cdb16ae0334a48ad3eaef0a75f";
-const read = async (needle, minutes) => {
-  const now = Date.now();
+const read = async (needle, minutes, now) => {
   const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/workers/observability/telemetry/query`, {
     method: "POST", signal: AbortSignal.timeout(60_000), headers: { authorization: `Bearer ${process.env.CLOUDFLARE_LOGS_TOKEN}`, "content-type": "application/json" },
     body: JSON.stringify({ queryId: "q", view: "events", limit: LIMIT, timeframe: { from: now - minutes * 60_000, to: now }, parameters: { datasets: [], filterCombination: "and", filters: [{ key: "$metadata.message", operation: "includes", type: "string", value: needle }] } }),
@@ -53,8 +54,9 @@ async function ask(what, path, body) {
   return j.result;
 }
 
-// Whether a person asked the Worker without containers for something in the last RECENT minutes, by the database's own clock.
+// Whether a person asked the Worker without containers for something in the last RECENT minutes, and how far this machine's clock is behind the database's.
 async function openInUse() {
+  const asked = Date.now();
   const [result, history] = await Promise.all([
     ask("my.ouro.bot's database", `d1/database/${DATABASE}/query`, { sql: "SELECT kind, unixepoch() - at AS ago, unixepoch() AS now FROM in_use" }),
     ask("Cloudflare's list of my.ouro.bot's deploys", "workers/scripts/ouro-desk-open/deployments").catch((error) => error),
@@ -62,10 +64,11 @@ async function openInUse() {
   const rows = result?.[0]?.results;
   if (!Array.isArray(rows)) throw untold("my.ouro.bot's database answered without rows");
   const ago = Object.fromEntries(rows.map((row) => [row.kind, row.ago]));
-  if (ago.person <= NOTED) return true;
+  // Measured from before the question, and the database gives whole seconds, so this is never too little: the newest calls are always looked at.
+  const behind = rows.length ? (rows[0].now + 1) * 1000 - asked : 0;
+  if (ago.person <= NOTED) return { open: true, behind };
   if (history instanceof Error) throw history;
   if (!rows.length) throw untold("no version of my.ouro.bot has said that it notes who uses it");
-  // By the database's clock too, since this machine's can be wrong.
   const now = rows[0].now * 1000;
   // Newest first, up to the one that was already live when the time looked at began.
   const deploys = (history?.deployments ?? []).map(({ created_on, versions }) => ({ at: Date.parse(created_on), versions: versions.map((one) => one.version_id) })).sort((a, b) => b.at - a.at);
@@ -83,11 +86,13 @@ async function openInUse() {
     const silent = ago[id] - (now - last) / 1000;
     if (silent > KEEPING_TRACK) throw untold(`version ${id.slice(0, 8)} of my.ouro.bot had not said for ${Math.round(silent / 60)} minutes that it notes who uses it`);
   }
-  return false;
+  return { open: false, behind };
 }
 
 try {
-  const [open, calls, ...crews] = await Promise.all([openInUse(), read("request POST /mcp", RECENT), ...["listening on 8080 for", "Container exited"].map((n) => read(n, WEEK))]);
+  const { open, behind } = await openInUse();
+  const now = Date.now() + behind;
+  const [calls, ...crews] = await Promise.all([read("request POST /mcp", RECENT, now), ...["listening on 8080 for", "Container exited"].map((n) => read(n, WEEK, now))]);
   const people = calls.filter((c) => c.text.includes("POST /mcp 20") && !c.text.includes('ua="hosted-desk-check"'));
   const up = new Set();
   for (const e of crews.flat().sort((a, b) => a.at - b.at)) {

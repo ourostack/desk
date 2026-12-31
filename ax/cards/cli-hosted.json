@@ -494,8 +494,8 @@
         },
         {
           "code": "calls-unread",
-          "means": "The line starts UNREAD: my.ouro.bot's note of when someone last used it could not be read, or a version live in the last 17 minutes hasn't said that it keeps one, so someone could be on a desk there; exit 78.",
-          "fix": "Give CLOUDFLARE_API_TOKEN D1 and Workers Scripts read if the line says it was refused. If it names a version, that one is new or notes nobody: check that the live version and its migrations are current, then run it again in five minutes, or 17 after replacing one that notes nobody."
+          "means": "The line starts UNREAD: my.ouro.bot's note of when someone last used it could not be read, or a version live in the last 17 minutes didn't keep saying that it notes people, so someone could be on a desk there; exit 78.",
+          "fix": "Give CLOUDFLARE_API_TOKEN D1 and Workers Scripts read if the line says it was refused. If a version hasn't said that it notes people, it is new or notes nobody: check that the live version and its migrations are current, then run this again in five minutes, or 17 after replacing one that notes nobody. If a version had not said so for some minutes, its five-minute job stopped or couldn't write: watch it with npx wrangler tail in hosted/open to see why, since that Worker keeps no log, and run this again once the job has run, or 17 minutes after that version was replaced."
         },
         {
           "code": "log-unread",

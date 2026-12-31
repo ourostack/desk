@@ -13,7 +13,7 @@ const starts = (container, hoursAgo) => [container, "desk-hosted: listening on 8
 const exits = (container) => [container, "Container exited with 0"];
 const CHECK_CREW = "ef18de06084857f282d3ad1bad7fba47912f01cdb16ae0334a48ad3eaef0a75f";
 
-// `lines` are [container, text, hours ago], oldest first, and from just now without the last. Cloudflare gives those from the time asked for that hold the text, newest first, up to the limit.
+// `lines` are [container, text, hours ago], oldest first, and from just now without the last. Cloudflare gives those in the time asked for that hold the text, newest first, up to the limit.
 // `ago` is how many seconds ago the Worker without containers noted a person, and each of its versions said that it notes them. `deploys` are its [version, minutes ago], newest first.
 // `broken` is what its database answers instead, `noList` leaves out the deploys, and `fast` is how many minutes this machine's clock is ahead.
 function connected(t, lines, { ago = { now: 60 }, deploys = [["now", 600]], broken, noList, fast = 0 } = {}) {
@@ -21,7 +21,7 @@ function connected(t, lines, { ago = { now: 60 }, deploys = [["now", 600]], brok
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cloudflare = `const clock = Date.now;
 Date.now = () => clock() + ${fast * 60_000};
-const lines = ${JSON.stringify(lines)}.map(([id, message, hours = 0], at, { length }) => ({ timestamp: Date.now() - hours * 3_600_000 - length + at, $containers: { placementId: "the same for all", container: { id } }, $metadata: { trigger: "the same for all", message } })).reverse();
+const lines = ${JSON.stringify(lines)}.map(([id, message, hours = 0], at, { length }) => ({ timestamp: clock() - hours * 3_600_000 - length + at, $containers: { placementId: "the same for all", container: { id } }, $metadata: { trigger: "the same for all", message } })).reverse();
 globalThis.fetch = async (url, { body }) => {
   if (url.includes("/d1/database/")) {
     const broken = ${JSON.stringify(broken ?? null)};
@@ -32,7 +32,7 @@ globalThis.fetch = async (url, { body }) => {
     return Response.json({ success: true, errors: [], result: { deployments: ${JSON.stringify(deploys)}.map(([id, minutes]) => ({ created_on: new Date(clock() - minutes * 60_000).toISOString(), versions: [{ version_id: id, percentage: 100 }] })) } });
   }
   const { limit, parameters, timeframe } = JSON.parse(body);
-  return Response.json({ success: true, result: { events: { events: lines.filter((line) => line.timestamp >= timeframe.from && line.$metadata.message.includes(parameters.filters[0].value)).slice(0, limit) } } });
+  return Response.json({ success: true, result: { events: { events: lines.filter((line) => line.timestamp >= timeframe.from && line.timestamp <= timeframe.to && line.$metadata.message.includes(parameters.filters[0].value)).slice(0, limit) } } });
 };`;
   writeFileSync(join(dir, "cloudflare.mjs"), cloudflare);
   const { status, stdout } = spawnSync(process.execPath, ["--import", join(dir, "cloudflare.mjs"), SCRIPT], { encoding: "utf8" });
@@ -46,6 +46,14 @@ test("the check's own calls and the made-up Crew are nobody", (t) => {
 
 test("a client built on Node is somebody", (t) => {
   assert.equal(connected(t, [call("node")]).status, 75);
+});
+
+test("a wrong clock on this machine hides no call to a container", (t) => {
+  const minutesAgo = (minutes) => [[...call("Claude-User"), minutes / 60]];
+  assert.equal(connected(t, minutesAgo(2), { fast: -5 }).status, 75);
+  assert.equal(connected(t, minutesAgo(12), { fast: 5 }).status, 75);
+  assert.equal(connected(t, [starts("a", 2 / 60)], { fast: -5 }).status, 75);
+  assert.equal(connected(t, minutesAgo(17), { fast: -5 }).status, 0);
 });
 
 test("a Crew is in use until its own container exits", (t) => {
