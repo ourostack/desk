@@ -2,6 +2,8 @@ import { createHash } from "node:crypto"
 import { withoutFences } from "../desk/card-text.js"
 
 export const CARRY = "carry on"
+export const RELEASED = "released"
+export const releasedWork = marker => Boolean(marker?.released) && !marker.releaseHeld && marker.goneAt === undefined
 // `marker.pull` is the last answer about the claim's pull requests: the merged ones' names once none is open, or true when a wake
 // found one that keeps the claim out, until the claim is read again. A claim that names a pull request stays out until it merged.
 const mergedPull = marker => typeof marker.pull === "string" ? marker.pull : undefined
@@ -140,6 +142,36 @@ export async function readKeptClaims({ graphql, all, affordable, unlessRefused }
   return out
 }
 
+function releasePaused(issue, comments, bodySource) {
+  const stops = new Map()
+  let releaseBodyCheck = false
+  const sources = [{ body: issue.body, user: bodySource && { login: bodySource.login }, id: "body", updated_at: bodySource?.at },
+    ...comments].sort((a, b) => (Date.parse(a.updated_at) || 0) - (Date.parse(b.updated_at) || 0) || a.id - b.id)
+  for (const source of sources) {
+    const author = source.id !== "body" && source.created_at !== source.updated_at
+      ? undefined : source.user?.login?.toLowerCase()
+    const hidden = []
+    const lines = withoutFences(source.body ?? "").replace(/<!--[\s\S]*?(?:-->|$)/gu, "").split("\n")
+    for (const [index, line] of lines.entries()) {
+      for (const tag of line.matchAll(/<(\/?)(pre|code|blockquote)\b[^>]*>/giu)) {
+        const name = tag[2].toLowerCase()
+        if (!tag[1]) hidden.push(name)
+        else if (hidden.at(-1) === name) hidden.pop()
+      }
+      if (hidden.length || /^\s*>/u.test(line)) continue
+      if (/^(?:(?:the|my|this) (?:hold|stop) (?:is |has been )?(?:lifted|ended|removed)|I (?:lift|end|remove) (?:my|the|this) (?:hold|stop))\b/iu.test(line.trim())) {
+        if (!bodySource && [...stops.keys()].some(key => key.startsWith("body:"))) releaseBodyCheck = true
+        const own = author ? [...stops].filter(([, login]) => login === author) : []
+        if (own.length === 1) stops.delete(own[0][0])
+      } else if (paused.test(line) ||
+          /^(?:(?:Please )?stop(?:[.!:]|$| (?:all work|work(?:ing)?|this (?:issue|work))\b)|Do not (?:work|start|continue|resume)(?:[.!:]|$| (?:on this issue|this work|until|yet|work(?:ing)?)\b))/iu.test(line.trim())) {
+        stops.set(`${source.id}:${index}`, author)
+      }
+    }
+  }
+  return { held: stops.size > 0, releaseBodyCheck }
+}
+
 // `gh ouro-pr` adds a comment or a commit for every claim, renewal, takeover and release, so an issue can hold several claims.
 // Whose stands follows its rules (tools/ouro-pr/ouro-pr.sh in ourostack/.github, claim_status): the first claim, until
 // its owner releases it, a takeover names it, or another comes over two hours after it. Returns the claims its owner
@@ -147,19 +179,26 @@ export async function readKeptClaims({ graphql, all, affordable, unlessRefused }
 function standingClaims(claims, comments) {
   const releases = comments.flatMap(comment => [...(comment.body?.includes("<!-- ouro-claim-release:") ? withoutFences(comment.body).matchAll(release) : [])]
     .map(([, name]) => ({ comment, name, release: true })))
-  if (claims.length === 1 && !releases.length) return claims
+  if (claims.length === 1 && !releases.length) return { claims }
   const at = ({ comment }) => Date.parse(comment.created_at)
   const events = [...claims, ...releases]
-  if (events.some(event => Number.isNaN(at(event)))) return []
+  if (events.some(event => Number.isNaN(at(event)))) return { claims: [] }
   let held = []
+  let released
   for (const event of events.sort((a, b) => at(a) - at(b) || (a.comment.order ?? -1) - (b.comment.order ?? -1) || a.comment.id - b.comment.id)) {
     const last = held.at(-1)
     if (event.release) {
-      if (last?.name === event.name) held = []
+      if (last?.name === event.name) {
+        held = []
+        released = event.comment
+      }
     } else if (last?.name === event.name) held.push(event)
-    else if (!last || at(event) - at(last) > LAPSE_MS || takenFrom.exec(event.text)?.[1] === last.name) held = [event]
+    else if (!last || at(event) - at(last) > LAPSE_MS || takenFrom.exec(event.text)?.[1] === last.name) {
+      held = [event]
+      released = undefined
+    }
   }
-  return held
+  return { claims: held, released }
 }
 
 // What `gh ouro-pr` writes when this drain claims, renews, takes over or releases an issue is the drain's own doing.
@@ -186,17 +225,30 @@ function claimsIn(drain, everyComment) {
 /** Whether nobody has the issue, by the claims and releases on it. */
 export function isFree(drain, everyComment) {
   const { comments, claims } = claimsIn(drain, everyComment)
-  return !standingClaims(claims, comments).length
+  return !standingClaims(claims, comments).claims.length
 }
 
+// A claim commit doesn't move the issue's own time.
+const provable = ({ id, updated_at: at }, issue) => commitId.test(id) || (Number.isSafeInteger(id) && id > 0 && Date.parse(at) <= Date.parse(issue.updated_at))
+
 // Only a live claim identifies the drain. Several drains can post with the same GitHub login.
-export function readClaim(drain, issue, everyComment, waits) {
+export function readClaim(drain, issue, everyComment, waits, bodySource) {
   const owned = byDrain(drain)
   const { comments, claims } = claimsIn(drain, everyComment)
+  const history = standingClaims(claims, comments)
+  if (history.released) {
+    const comment = history.released
+    if (!provable(comment, issue) || !(Date.parse(comment.created_at) <= Date.parse(comment.updated_at))) return { claimed: true }
+    const pause = releasePaused(issue, everyComment, bodySource)
+    const releaseHeld = issue.state !== "open" || !Array.isArray(issue.assignees) || issue.assignees.length > 0 ||
+      waits.times || waits.problem || pause.held || issue.labels?.some(label => held.test(label.name ?? label))
+    return { claimed: true, released: { id: comment.id, at: comment.updated_at, createdAt: comment.created_at },
+      ...(releaseHeld ? { releaseHeld: true } : {}), ...(pause.releaseBodyCheck ? { releaseBodyCheck: true } : {}) }
+  }
   if (!claims.some(item => owned(item.comment))) return {}
   // A held or competing claim isn't ours to advance, but isn't a new assignment either.
   const assigned = { claimed: true }
-  const standing = standingClaims(claims, comments).filter(item => item.name === drain.claimAs && owned(item.comment))
+  const standing = history.claims.filter(item => item.name === drain.claimAs && owned(item.comment))
   // A renewal says nothing about the work, so the drain's own marked record comes before it.
   const peers = new Set(claims.filter(item => item.name !== drain.claimAs).map(item => item.comment))
   const { comment, text } = standing.findLast(item => item.text.endsWith(DRAIN_STATUS_MARKER)) ?? standing.at(-1) ?? {}
@@ -213,9 +265,7 @@ export function readClaim(drain, issue, everyComment, waits) {
     }
   }
   const body = withoutFences(latest.body)
-  // A claim commit doesn't move the issue's own time.
-  const known = commitId.test(latest.id) || (Number.isSafeInteger(latest.id) && latest.id > 0 && Date.parse(latest.updated_at) <= Date.parse(issue.updated_at))
-  if (!known || released.test(body)) return assigned
+  if (!provable(latest, issue) || released.test(body)) return assigned
 
   // Without a time to look again, nothing else brings a blocked or waiting claim back.
   const waiting = paused.test(text) || paused.test(body)
