@@ -185,6 +185,15 @@ function movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, en
   }
 }
 
+function linkedCardGone({ top, relPaths, remoteRef, file, commit }) {
+  const again = `Keep the staged move. Read git -C ${top} show --stat ${commit} to see where the file went, then put the move and that change together on a checkout of the latest default branch`
+  return {
+    ...fail(relPaths, `${file} was deleted or moved on the default branch, and this move would have brought it back`, `commit ${commit} there took it out`,
+      `git -C ${top} show --stat ${commit}`, `nothing was published. ${again}`),
+    newer: { top, files: [file], remoteRef, again, staged: true },
+  }
+}
+
 function publishedAnswer(git, target, { root, relPaths, entries, message, spawnGit, wanted, keepLocal }, receipt = target) {
   if (JSON.stringify(treeLines(spawnGit, root, receipt, relPaths)) !== JSON.stringify(wanted))
     return fail(relPaths, "the published receipt does not hold the captured files", "git ls-tree failed, or the receipt's modes and blob IDs differ from the saved capture", `git -C ${root} show ${receipt}`, "the save may already be published; read it back before retrying", "unknown")
@@ -314,7 +323,7 @@ function clashAnswer({ top, relPaths, full, remoteRef, branch, clash: { file, ta
  * published here already holds that commit's change to the file.
  * `movedFolders` names the source and destination of a move. Check both trees, including cards added only on the remote.
  * `linkedBefore` has the entries (`mode sha\tpath`, from the checkout's top) that the files a moved card links to had before the move. Such a file
- * is checked like a card, wherever it is.
+ * is checked like a card, wherever it is, and one that was deleted or moved there is never brought back.
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
@@ -393,6 +402,9 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
       if (folders) {
         const changed = previous.find(line => (/\/(?:merged-)?task\.md$/u.test(line) || linkedPaths.has(detailsAndPath(line)[1])) && !knownCards.has(line))
         if (changed) return movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries })
+        // A file the default branch never had is new, and one that is missing because this very move landed is no loss.
+        const gone = same(previous, wanted) ? undefined : [...linkedPaths].find((file) => !lineOf(previous, file) && lastChange(onto, file) !== "")
+        if (gone) return linkedCardGone({ top, relPaths, remoteRef, file: gone, commit: lastChange(onto, gone) })
       }
       if (guarded.length > 0) {
         const held = treeLines(spawnGit, top, "HEAD", guarded)

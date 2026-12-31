@@ -453,10 +453,12 @@ function stageWrites({ root, files, spawnGit }) {
   }
 }
 
+const branchOf = (root, spawnGit) => git(spawnGit, root, ["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim()
+
 // Puts the text this move wrote to each linked card in the index, under Git's index lock. The files on disk are never read, so an
 // edit somebody else made there stays theirs and uncommitted. A version somebody else staged is never replaced.
 // Null when it worked, else why not.
-async function stageLinkedCards({ root, linkedCards, spawnGit }) {
+async function stageLinkedCards({ root, linkedCards, spawnGit, began }) {
   if (linkedCards.length === 0) return null
   const before = new Map(), expected = new Map()
   for (const linked of linkedCards) {
@@ -472,8 +474,11 @@ async function stageLinkedCards({ root, linkedCards, spawnGit }) {
   if (prefix === null) return "git rev-parse --show-prefix failed or was cut off, so Desk can't tell the linked card's path from the repository's top"
   const input = [...expected].map(([rel, { mode, sha }]) => `${mode} ${sha}\t${prefix}${rel}\0`).join("")
   const update = (env) => spawnGit("git", ["-C", root, "update-index", "-z", "--index-info"], { windowsHide: true, encoding: "utf8", timeout: 10_000, input, env })
-  const result = await stageLocked({ root, scope: [...expected.keys()], spawnGit }, before, expected, update, true, () => {})
-    .catch((error) => ({ status: 1, stderr: `Git's index could not be read or written: ${error.message.split("Git precondition unavailable ").at(-1)}` }))
+  const recheck = () => {
+    if (branchOf(root, spawnGit) !== began) throw Object.assign(new Error("branch changed"), { reason: "this checkout changed branch while Desk waited for Git's index lock" })
+  }
+  const result = await stageLocked({ root, scope: [...expected.keys()], spawnGit }, before, expected, update, true, recheck)
+    .catch((error) => ({ status: 1, stderr: error.reason ?? `Git's index could not be read or written: ${error.message.split("Git precondition unavailable ").at(-1)}` }))
   if (result === null) return "another writer staged a different version of the linked card"
   if (result.status !== 0) return withLocksNamed(root, result.stderr, spawnGit) || "git update-index was cut off"
   // An entry written this way has no file times yet; the refresh adds them where the file on disk still matches.
@@ -483,21 +488,23 @@ async function stageLinkedCards({ root, linkedCards, spawnGit }) {
 
 // What to do when the folder has moved but a linked card could not be staged. The call can't be made again, because the task is already at its
 // new place, so the steps stage exactly what Desk wrote and then finish the commit.
-function linkedCardFailure({ root, relPaths, linkedCards, message, reason, target, spawnGit, deskRoot }) {
+function linkedCardFailure({ root, relPaths, linkedCards, message, reason, target, spawnGit, deskRoot, began }) {
   const failure = (route) => ({ commit: withNext({ status: "failed", reason: `Desk moved the files but did not commit the move: ${reason}`, route_around: route }) })
   const entries = indexEntries(root, relPaths, spawnGit)
   const prefix = repositoryPrefix(root, spawnGit)
   const head = git(spawnGit, root, ["rev-parse", "--verify", "HEAD"])
-  const branch = git(spawnGit, root, ["symbolic-ref", "--short", "-q", "HEAD"])
+  const branch = branchOf(root, spawnGit)
   const names = linkedCards.map(({ file }) => relPath(root, file))
   const look = ["git", "-C", root, "ls-files", "-s", "--", ...names]
-  if (entries === null || prefix === null || !head.ok || !branch.ok || linkedCards.some(({ staged }) => !staged)) {
+  const switched = branch !== began
+  if (switched || entries === null || prefix === null || !head.ok || branch === "" || linkedCards.some(({ staged }) => !staged)) {
+    const why = switched ? `the checkout left the branch the move began on (${began}), so finishing here would commit the move to the wrong one` : "Git did not answer the reads Desk needs before it can give steps that finish the commit safely"
     const route = commitRoute({ root, paths: relPaths, message, readback: "absent", deskRoot })
-    return failure({ ...route, steps: [route.steps[0], { step: "Stop here: change nothing, and report what step 1 showed together with the tool's failure. The files are at their new place, so the same call can't be made again, and Git did not answer the reads Desk needs before it can give steps that finish the commit safely." }] })
+    return failure({ ...route, steps: [route.steps[0], { step: `Stop here: change nothing, and report what step 1 showed together with the tool's failure. The files are at their new place, so the same call can't be made again, and ${why}.` }] })
   }
   const wrote = new Map(linkedCards.map(({ entry, staged }, i) => [names[i], `${entry.mode} ${staged}`]))
   const expected = [...entries.filter((entry) => !wrote.has(entry.path)).map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`), ...[...wrote].map(([file, entry]) => `${entry}\t${file}`)].sort()
-  const route = commitRoute({ root, paths: relPaths, message, readback: "absent", deskRoot, capture: { before: head.stdout.trim(), branch: branch.stdout.trim(), expected } })
+  const route = commitRoute({ root, paths: relPaths, message, readback: "absent", deskRoot, capture: { before: head.stdout.trim(), branch, expected } })
   const first = [
     { step: `Read which version of the linked card Git has staged. It changes nothing. Go on only if each line starts with what is given here: ${linkedCards.map(({ entry }, i) => `${names[i]}: ${entry.mode} ${entry.sha}`).join("; ")}. If they start with what step 2 stages, it is staged already: skip to step 3. Anything else is another writer's version: leave it staged, stop, and report it together with the tool's failure, because a person has to put the two together.`, argv: look },
     { step: `Stage exactly the text Desk wrote to the linked card. It doesn't read the file on disk, so a later edit there stays uncommitted. If Git says the index is locked, wait until the lock has gone, then start again at step 1.`,
@@ -507,7 +514,8 @@ function linkedCardFailure({ root, relPaths, linkedCards, message, reason, targe
   finish.summary = "The files moved, but the linked card's change isn't staged, so nothing was committed. Don't make the same call again. Stage the linked card, then commit exactly this move."
   if (target !== null) {
     // Desk's push worker never publishes a commit on a worktree's own branch.
-    finish.steps = finish.steps.map((item) => item.argv?.includes("--debounce-ms") ? { step: `The commit is on the branch ${branch.stdout.trim()} only. It reaches ${target} when that branch is merged.` } : item)
+    finish.steps = finish.steps.map((item) => item.argv?.includes("--debounce-ms") ? { step: `The commit is on the branch ${branch} only. It reaches ${target} when that branch is merged.` } : item)
+    finish.published_when = { argv: [["git", "-C", root, "fetch", "--quiet", "origin", target], ["git", "-C", root, "diff", "--exit-code", "HEAD", "FETCH_HEAD", "--", ...relPaths]], expect: `after ${branch} is merged into ${target}, both exit 0 and the second prints nothing` }
   }
   return failure(finish)
 }
@@ -527,8 +535,9 @@ async function commitMove({ root, movedDirs, writtenFiles, message, spawnGit, de
   const folders = movedDirs.map((p) => relPath(root, p))
   const relPaths = [...new Set([...folders, ...writtenFiles.map((p) => relPath(root, p))])]
   const target = defaultBranchForPublication(root, spawnGit)
-  const notStaged = (reason) => linkedCardFailure({ root, relPaths, linkedCards, message, reason, target, spawnGit, deskRoot })
-  const refused = await stageLinkedCards({ root, linkedCards, spawnGit })
+  const began = linkedCards.length > 0 ? branchOf(root, spawnGit) : null
+  const notStaged = (reason) => linkedCardFailure({ root, relPaths, linkedCards, message, reason, target, spawnGit, deskRoot, began })
+  const refused = await stageLinkedCards({ root, linkedCards, spawnGit, began })
   if (refused !== null) return notStaged(refused)
   const entries = target === null || linkedCards.length > 0 ? indexEntries(root, relPaths, spawnGit) : null
   let expectedEntries, linkedBefore

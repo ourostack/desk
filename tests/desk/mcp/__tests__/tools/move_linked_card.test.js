@@ -287,10 +287,28 @@ for (const kind of ["task", "track"]) {
     assert.match(git("show", "origin/main:shared.md"), /published by somebody else/u)
   })
 
+  for (const [what, change] of [["deleted", ["rm", "-q", "shared.md"]], ["renamed", ["mv", "shared.md", "kept.md"]]]) {
+    test(`${kind} rename in a worktree never brings back a linked card ${what} on the default branch`, async () => {
+      const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+      const git = await onFeatureBranch(f.root)
+      git("switch", "-q", "main")
+      git(...change)
+      commitAll(f.root)
+      git("push", "-q", "origin", "main")
+      const there = git("rev-parse", "main")
+      git("switch", "-q", "feature")
+      const result = await run(f.root)
+      assert.equal(result.commit?.status, "failed")
+      assert.match(result.commit.reason, /shared\.md was deleted or moved on the default branch/u)
+      git("fetch", "-q", "origin")
+      assert.equal(git("rev-parse", "origin/main"), there)
+    })
+  }
+
   test(`${kind} rename in a worktree says that its finished commit waits for the branch`, async () => {
     const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
     const premove = gitIn(f.root)("rev-parse", "HEAD:shared.md").trim()
-    await onFeatureBranch(f.root)
+    const git = await onFeatureBranch(f.root)
     let refused = false
     const result = await run(f.root, {}, (cmd, args, options) => {
       if (refused || !args.includes("--index-info")) return spawnSync(cmd, args, options)
@@ -298,7 +316,12 @@ for (const kind of ["task", "track"]) {
       return { status: 128, stdout: "", stderr: "fatal: no" }
     })
     followSteps(result, premove)
-    assert.match(result.commit.route_around.steps[4].step, /branch feature only\. It reaches main when/u)
+    const { steps, published_when } = result.commit.route_around
+    assert.match(steps[4].step, /branch feature only\. It reaches main when/u)
+    const statuses = () => published_when.argv.map(([cmd, ...args]) => spawnSync(cmd, args).status)
+    assert.deepEqual(statuses(), [0, 1])
+    git("push", "-q", "origin", "feature:main")
+    assert.deepEqual(statuses(), [0, 0])
   })
 
   test(`${kind} rename preserves a different linked-card version staged during the move`, async () => {
@@ -371,6 +394,44 @@ for (const stays of [false, true]) {
     assert.equal(gitIn(f.root)("show", "HEAD:shared.md"), await fs.readFile(f.kept, "utf8"))
   })
 }
+
+test("task rename says to stop when the checkout changed branch while it waited for the index lock", async () => {
+  const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+  const git = gitIn(f.root), lock = path.join(f.root, ".git", "index.lock")
+  const branch = git("branch", "--show-current").trim(), before = git("rev-parse", "HEAD")
+  git("branch", "side")
+  let injected = false
+  const spawnGit = (cmd, args, options) => {
+    const result = spawnSync(cmd, args, options)
+    if (!injected && args.includes("add") && args.includes("t/work/task.md") && result.status === 0) {
+      injected = true
+      writeFileSync(lock, "other writer")
+      setTimeout(() => {
+        spawnSync("git", ["symbolic-ref", "HEAD", "refs/heads/side"], { cwd: f.root })
+        unlinkSync(lock)
+      }, 200)
+    }
+    return result
+  }
+  const result = await moveTaskWith(task_update, { deskRoot: f.root, input: { track: "t", slug: "job", to_slug: "work" }, spawnGit, schedulePush: () => {} })
+  assert.match(result.commit?.reason ?? "", /changed branch while Desk waited/u)
+  assert.equal(result.commit.route_around.steps.length, 2)
+  assert.ok(result.commit.route_around.steps[1].step.includes(`(${branch})`))
+  assert.equal(git("rev-parse", "side"), before)
+})
+
+test("track rename in a worktree publishes a linked card the default branch never had", async () => {
+  const f = await linkedCard({ git: true, kept: "shared.md", link: () => "../../shared.md" })
+  const git = await onFeatureBranch(f.root)
+  await fs.copyFile(f.kept, path.join(f.root, "new.md"))
+  await fs.mkdir(path.join(f.root, "t", "new"))
+  await fs.symlink("../../new.md", path.join(f.root, "t", "new", "task.md"))
+  commitAll(f.root)
+  const result = await renameTrack({ deskRoot: f.root, input: { track: "t", to: "v" }, schedulePush: () => {} })
+  assert.equal(result.commit, undefined)
+  git("fetch", "-q", "origin")
+  assert.equal(git("show", "origin/main:new.md"), await fs.readFile(path.join(f.root, "new.md"), "utf8"))
+})
 
 test("track rename commits two cards sharing one linked target", async () => {
   const f = await linkedCard({ git: true, link: () => "../shared.md" })
