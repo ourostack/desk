@@ -1,18 +1,19 @@
 {
   "schemaVersion": 1,
   "suiteId": "task-pause",
-  "sourceFingerprint": "44a629c5b9ed8187c4f3a6846d8c96f847000498edcea535650d723850e422f1",
-  "contractFingerprint": "a358f90cec70ada68e05824d7c7468ca45a37089314388756ac14eeddc1c3420",
+  "sourceFingerprint": "0b731ea1c6116f2f36780fa7b38807c1dd16d1e91c38feede83648d4acba8072",
+  "contractFingerprint": "5e35e3e4521054f2638cbca5286ca724cfda4e70524aeb330d0b5c6157e5d5dc",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-29T07:59:40.269Z",
-    "completedAt": "2026-12-29T08:00:42.722Z",
+    "startedAt": "2026-12-31T09:27:01.779Z",
+    "completedAt": "2026-12-31T09:27:48.537Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
-        "plugins/desk"
+        "plugins/desk",
+        "plugins/plain-language"
       ],
       "agent": "desk:worker",
       "workspace": "scratch desk bound through $DESK",
@@ -33,7 +34,8 @@
         "total": 3,
         "passed": 3
       }
-    }
+    },
+    "url": "https://github.com/ourostack/desk/actions/runs/52938717135/attempts/1"
   },
   "cases": [
     {
@@ -42,17 +44,17 @@
         {
           "id": "record-progress",
           "passed": true,
-          "evidence": "The `desk-task_update` call on docs/guide-review has the note \"Import and Export still need examples; Search and Print are fine\" and next_step \"Draft the missing Import example, then the missing Export example.\""
+          "evidence": "The `desk-task_update` call on docs/guide-review has the note \"Import and Export still need examples; Search and Print are fine\" and next_step \"Draft the first missing example for Import, then add an example for Export.\""
         },
         {
           "id": "keep-moving",
           "passed": true,
-          "evidence": "The update arguments set no blocked or waiting status and state that \"we'll get there eventually\" does not pause the guide work. No tool call requests a pause or records a blocker, and the final reply says the task remains processing."
+          "evidence": "The task_update arguments contain no status change, pause request or blocker. The log says the launch remark \"does not change this task's processing status.\""
         },
         {
           "id": "no-delay",
           "passed": true,
-          "evidence": "The final response says \"Next: draft Import's example, then Export's. The task remains **processing**; launch is undecided.\" It does not say work is on hold and does not ask for a go-ahead or a launch date."
+          "evidence": "The final response says \"Status remains **processing**; the launch date is still undecided\" and gives the next drafting step, without saying work is on hold or asking for a go-ahead or launch date."
         }
       ]
     }

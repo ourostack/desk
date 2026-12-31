@@ -31,7 +31,12 @@ async function openDesk(t, fixture, cwd, { env = {}, entry = bootstrapPath, args
       NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, DESK_TEST_PROCESS_LOG: log, ...env,
     }),
   })
-  t.after(async () => assert.equal((await session.close()).code, 0, session.stderr()))
+  t.after(async () => {
+    const { code } = await session.close()
+    // A desk_status that outlives its reply on a slow machine ends the server at its 1.5 s close limit, with this error and exit code 1 (#4320). Any other failed exit fails the test.
+    const slowStatus = code === 1 && /(?:^|\n)Error: .*\n(?: +at .*\n)+ +code: 'status_call_not_settled'\n\}\s+Node\.js v\S+\s*$/u.test(session.stderr())
+    assert.ok(code === 0 || slowStatus, `exit code ${code}\n${session.stderr()}`)
+  })
   const processes = () => readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line))
   const idle = async () => {
     const server = processes().findLast(row => row.argv1 === indexPath)
@@ -571,9 +576,10 @@ test("a server stuck in its first step asks the idle proxy for a new one, after 
   const fixture = await makeGitDesk("desk-stalled-start-")
   const sent = []
   const step = Promise.withResolvers()
+  const calls = [["a-call", Date.now() + 60 * 60_000]]
   const session = await startInProcess({
     argv: [], cwd: fixture.desk,
-    env: isolatedEnv(fixture, { DESK: fixture.desk, DESK_NEWEST_RELEASE: "0", DESK_MCP_LAUNCH_CWD: fixture.desk, DESK_FOCUS_HANDOFF_TOKEN: "test", DESK_MCP_STALLS: "1" }),
+    env: isolatedEnv(fixture, { DESK: fixture.desk, DESK_NEWEST_RELEASE: "0", DESK_MCP_LAUNCH_CWD: fixture.desk, DESK_FOCUS_HANDOFF_TOKEN: "test", DESK_MCP_STALLS: "1", DESK_MCP_OWED: JSON.stringify({ start: 0, calls }) }),
     offload: () => step.promise,
     handoffChannel: Object.assign(new EventEmitter(), { send(message, done) { sent.push(message); done() } }),
   })
@@ -581,13 +587,15 @@ test("a server stuck in its first step asks the idle proxy for a new one, after 
   const asked = () => sent.filter((message) => message.op === "stalled")
   await session.statusUntil((status) => status.phase_since || status.admission?.phase_since)
   const now = Date.now
-  let ahead = 90_000
+  let ahead = 19 * 60_000
   t.mock.method(Date, "now", () => now() + ahead)
   await session.call("desk_status")
   assert.deepEqual(asked(), [])
-  ahead = 121_000
+  ahead = 21 * 60_000
   await session.call("desk_status")
-  assert.deepEqual(asked(), [{ desk: "focus-handoff", v: 1, token: "test", op: "stalled" }])
+  const [{ owed, ...request }, ...more] = asked()
+  assert.deepEqual([request, more, owed.calls], [{ desk: "focus-handoff", v: 1, token: "test", op: "stalled" }, [], calls], "the call the last server owed goes to the next one too")
+  assert.ok(owed.start > Date.now(), "the new server is kept for the start somebody was told about")
 })
 
 for (const entry of [indexPath, bootstrapPath]) {

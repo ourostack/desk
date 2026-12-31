@@ -69,10 +69,10 @@ test("saves that need no replay are refused once too, until an edit nobody saved
 })
 
 test("a refusal is not remembered when Desk could not show the hook the saves as they would land", async () => {
-  const { origin, desk, elsewhere } = await mkShared()
-  await upstreamMoves(elsewhere, "notes/remote.md")
+  const { origin, desk } = await mkShared()
   await commit(desk, "tasks/mine.md", "mine\n", "mine")
-  await hookOn(desk, "[ -f notes/remote.md ] || exit 1\nexit 0")
+  writeFileSync(path.join(desk, "notes", "shared.md"), "half-written\n")
+  await hookOn(desk, "grep -q half-written notes/shared.md && exit 1\nexit 0")
   const spawnGit = (cmd, args, opts) => args.includes("config") && args.includes("core.fsmonitor")
     ? { status: 128, stdout: "", stderr: "fatal: No space left on device\n" }
     : spawnSync(cmd, args, opts)

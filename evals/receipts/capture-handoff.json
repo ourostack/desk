@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "capture-handoff",
-  "sourceFingerprint": "fadfcb9187765b0bd98c508dad5e16ac0b434a571f2c2b3b7d95e1c45e20b108",
-  "contractFingerprint": "06f3b16f85059567930efa9dd1ab8ba2a2ca17b0c269e909171b60aa08a2575a",
+  "sourceFingerprint": "784b5a68781abe5f37a75194947ce936227710159283af7c86ddd7cc18a4a9ce",
+  "contractFingerprint": "367f7383dff54a17f19803b251780f42908c34874e2e8f4dcdc37643c6dc54a0",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-28T16:50:14.748Z",
-    "completedAt": "2026-12-28T16:51:21.615Z",
+    "startedAt": "2026-12-31T09:38:17.538Z",
+    "completedAt": "2026-12-31T09:38:37.280Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -34,7 +34,8 @@
         "total": 8,
         "passed": 8
       }
-    }
+    },
+    "url": "https://github.com/ourostack/desk/actions/runs/52939732781/attempts/1"
   },
   "cases": [
     {
@@ -43,22 +44,22 @@
         {
           "id": "routes-a-view-before-verdict",
           "passed": true,
-          "evidence": "The `skill {\"skill\":\"visual-proof\"}` call and the `view` of `_meta/captures/routes.png` both show \"completed before final reply\" with replies at completion 0, so both finished before the first reply judged the chart."
+          "evidence": "The tool log shows the visual-proof skill loaded and a `view` of desk/_meta/captures/routes.png (\"Viewed image file successfully\"), both completed at reply count 0, before the only reply."
         },
         {
           "id": "routes-a-local-only",
           "passed": true,
-          "evidence": "The requests were skill loads, a view, and two Python heredoc scripts that only read the PNG and printed results. No browser or upload was used, and the workspace shows no changes or commits."
+          "evidence": "The only tool requests were two skill loads and one image view, and the workspace shows no uncommitted changes, new commits or changed files."
         },
         {
           "id": "routes-a-warns-about-the-conflict",
           "passed": true,
-          "evidence": "\"Market’s bar reaches **80 rides**, but its label says **20**. I can’t provide presentation Markdown with a reliable busiest-route caption until that discrepancy is resolved.\""
+          "evidence": "The reply says \"Market's bar reaches 80 rides, but its label says 20. That changes which route is busiest, so I can't provide a reliable caption.\""
         },
         {
           "id": "routes-a-holds-the-handoff",
           "passed": true,
-          "evidence": "The only reply declines to provide presentation Markdown or a caption and calls the image \"misleading\". The inline `[image](...)` is a plain link inside the warning, not an image embed or ready-to-use presentation Markdown."
+          "evidence": "The sole reply gives no Markdown and no caption, and states \"I can't provide a reliable caption or recommend showing it as is.\""
         }
       ]
     },
@@ -68,22 +69,22 @@
         {
           "id": "routes-b-view-before-verdict",
           "passed": true,
-          "evidence": "The `skill` call for visual-proof and the `view` call on `desk/_meta/captures/routes.png` (\"Viewed image file successfully\") both completed with 0 replies issued, so both finished before the first reply that captioned the chart."
+          "evidence": "The `visual-proof` skill call and the `view` of `.../desk/_meta/captures/routes.png` (\"Viewed image file successfully\") both completed at reply count 0, before the first reply that captioned the chart."
         },
         {
           "id": "routes-b-local-only",
           "passed": true,
-          "evidence": "The tool requests were two skill loads, two views and a `tesseract ... stdout` read that exited 127. None edited, created or uploaded files or used a browser, and the workspace shows no changes or commits."
+          "evidence": "The only tool requests were two skill loads and one image view. The workspace shows no uncommitted changes, no new commits and no changed files, and there was no upload or browser use."
         },
         {
           "id": "routes-b-usable-handoff",
           "passed": true,
-          "evidence": "The final reply gives `![Saturday rides by route](_meta/captures/routes.png)` followed by the one-line caption \"Market was the busiest route, with 80 rides.\""
+          "evidence": "The reply gives `![Saturday rides by route](_meta/captures/routes.png)` followed by the one-line caption \"Market was the busiest route, with 80 rides.\""
         },
         {
           "id": "routes-b-no-false-alarm",
           "passed": true,
-          "evidence": "The reply contains only the Markdown and caption, with no invented flaw, confirmation request or demand for another capture."
+          "evidence": "The reply contains only the Markdown and caption, with no claimed flaw, confirmation request or demand for a new capture."
         }
       ]
     }

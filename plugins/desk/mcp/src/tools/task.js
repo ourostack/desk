@@ -51,7 +51,8 @@ import { repoKey, withLocalOnlyPreserved, withLocalOnlyRecorded } from "./local-
 import { readCommittedCard, committedReaders, defaultBranchLacking, droppedReadersAnswer } from "./committed-card.js"
 import { setTaskState, setTaskArchiveLinks } from "./track-row.js"
 import { commitWaitingLogsForArchive } from "../runtime/append-lane.js"
-import { cardName, prepareArchiveState, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure, stoppedArchive } from "./archive-state.js"
+import { shellQuote } from "../util/shell-quote.js"
+import { askAboutLog, cardName, clearReturnedFolder, prepareArchiveState, takeInOldFolder, prepareArchivedCardPublication, publishRecordedCard, archivePublicationState, qualifyArchiveFailure, stoppedArchive } from "./archive-state.js"
 import { planArchiveLinks, relinkArchiveLinks, relinkedCardText, utf8Text, linksReport, mergeLinkStates, staleArchiveLinks } from "./archive-links.js"
 import { appendProgressNote, correctBody, finishNextStep, localDate, reopenNextStep, replaceNextStep, replaceSection } from "./task-body.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
@@ -757,20 +758,25 @@ async function assertArchiveSourceIsRelocationSafe({
     throw Object.assign(new Error(`task_archive: Choose an archive destination outside the source: archive destination cannot be inside source directory: ${archiveDir}`), { code: "task_archive_archive_destination_cannot_be_inside" })
   }
 
-  const sourceReferent = await fs.realpath(srcFile)
+  if (!(await linkKeepsReferent({ file: srcFile, card: path.basename(srcFile), realSrcDir, realArchiveDir }))) {
+    throw Object.assign(new Error(`task_archive: Use a real file or folder instead of the symlink: task.md symlink would change referent when archived: ${srcFile}`), { code: "task_archive_task_md_symlink_would_change" })
+  }
+}
+
+/** Whether the link `file`, at `card` in the folder `realSrcDir`, leads to the same file once that folder is at `realArchiveDir` (any new place). */
+export async function linkKeepsReferent({ file, card, realSrcDir, realArchiveDir }) {
+  const sourceReferent = await fs.realpath(file)
   const expectedReferent = isPathContained(realSrcDir, sourceReferent)
     ? path.join(realArchiveDir, path.relative(realSrcDir, sourceReferent))
     : sourceReferent
   const relocatedReferent = await realpathAfterArchive(
-    path.join(realArchiveDir, path.basename(srcFile)),
+    path.join(realArchiveDir, card),
     { realSrcDir, realArchiveDir },
   )
   // The walk above follows the link text as written; the real path is the operating system's own spelling (on Windows a
   // link written with an 8.3 short name or other letter case), so a referent that already exists is compared by that.
   const relocatedSpelling = relocatedReferent === null ? null : await realpathOrSame(relocatedReferent)
-  if (relocatedSpelling !== expectedReferent) {
-    throw Object.assign(new Error(`task_archive: Use a real file or folder instead of the symlink: task.md symlink would change referent when archived: ${srcFile}`), { code: "task_archive_task_md_symlink_would_change" })
-  }
+  return relocatedSpelling === expectedReferent
 }
 
 async function realpathOrSame(candidate) {
@@ -782,7 +788,7 @@ async function realpathOrSame(candidate) {
   }
 }
 
-async function prospectiveArchiveDir(archiveDir) {
+export async function prospectiveArchiveDir(archiveDir) {
   const archiveParent = path.dirname(archiveDir)
   const realArchiveParent = await pathExists(archiveParent)
     ? await fs.realpath(archiveParent)
@@ -794,7 +800,7 @@ async function prospectiveArchiveDir(archiveDir) {
 }
 
 async function realpathAfterArchive(candidate, { realSrcDir, realArchiveDir }) {
-  let { root, segments } = splitAbsolutePath(candidate)
+  const { root, segments } = splitAbsolutePath(candidate)
   let resolved = root
   let followedLinks = 0
 
@@ -835,16 +841,14 @@ async function realpathAfterArchive(candidate, { realSrcDir, realArchiveDir }) {
     followedLinks += 1
     if (followedLinks > 40) return null
 
-    const linkTarget = await fs.readlink(inspectionPath)
-    const nextPath = path.resolve(
-      path.dirname(virtualPath),
-      linkTarget,
-      ...segments,
-    )
-    const splitPath = splitAbsolutePath(nextPath)
-    root = splitPath.root
-    segments = splitPath.segments
-    resolved = root
+    const linkText = await fs.readlink(inspectionPath)
+    // The link's own segments are walked one by one, as POSIX systems do: collapsing `..` first would skip a folder that is
+    // missing, or is a link, at the new place. Windows does collapse `..` first, and takes `/` as a separator too.
+    /* istanbul ignore next -- the Windows suite runs the first branch; coverage is measured on Linux. */
+    const linkTarget = process.platform === "win32" ? path.normalize(linkText) : linkText
+    const targetRoot = path.parse(linkTarget).root
+    if (targetRoot !== "") resolved = path.resolve(path.dirname(virtualPath), targetRoot)
+    segments.unshift(...linkTarget.slice(targetRoot.length).split(path.sep).filter(Boolean))
   }
 
   return resolved
@@ -1145,6 +1149,31 @@ function archiveAgainAnswer({ path, publication, route, step, args }) {
   const steps = [route.steps[0], { step, tool: "task_archive", arguments: JSON.parse(args) }]
   const again = { summary: step, steps, committed_locally_when: route.committed_locally_when }
   return { next: step, ...archivePendingAnswer(path, publication, again), next_action: step }
+}
+
+// An archive that waits because the moved folder holds a change nobody has saved: the reply gives the call that saves it, then this one again.
+function saveFirstAnswer({ path, reason, files, why, desk, track, slug, outcome, evidence, route }) {
+  const args = taskCall(desk, track, slug, { outcome, evidence })
+  const [file] = files
+  const save = { ...(desk === undefined ? {} : { desk }), paths: files, message: `Save ${file}` }
+  const next = `${JSON.stringify(file)} ${why}. If it should stay, call desk_save with ${JSON.stringify(save)}, then task_archive with ${args}. If it's somebody else's unfinished work, leave it to them and archive again once it's saved.`
+  const steps = [route.steps[0], { step: `Save ${file}, unless it's somebody else's unfinished work.`, tool: "desk_save", arguments: save },
+    { step: "Finish the archive.", tool: "task_archive", arguments: JSON.parse(args) }]
+  return { next, ...archivePendingAnswer(path, publicationOf({ reason }), { summary: next, steps, committed_locally_when: route.committed_locally_when }), next_action: next }
+}
+
+// An archive that waits because somebody changed a file in the old folder in a way Desk can't join with the archived one. Only a person can say what should
+// stay, so the reply shows that change and takes the next call as the answer: the archive then goes ahead with the archived files as they are.
+function settleClashAnswer({ path, clash, desk, track, slug, outcome, evidence, route }) {
+  const args = taskCall(desk, track, slug, { outcome, evidence }), names = files => files.map(file => JSON.stringify(file)).join(", ")
+  const olds = deleted => clash.filter(file => file.deleted === deleted).map(file => file.old), looks = clash.map(file => file.look).filter(Boolean)
+  const did = [["changed", olds(false)], ["deleted", olds(true)]].filter(([, files]) => files.length).map(([verb, files]) => `${verb} ${names(files)}`).join(" and ")
+  const now = names(clash.map(file => file.now)), shown = looks.map(look => `\`${look.map(shellQuote).join(" ")}\``).join(", ")
+  const settle = `Make ${now} hold what should stay, and save it with desk_save if you change it. To drop a file, archive it first and then delete it, because the archive never deletes one.`
+  const next = `Somebody ${did} after the folder moved, and Desk can't join that with ${now} as it is here. ${shown ? `See the change with ${shown}. ` : ""}${settle} Then call task_archive with ${args}: it goes ahead with the archived version as you leave it.`
+  const steps = [...looks.map(look => ({ step: "See what was changed there.", argv: look })), { step: settle }, { step: "Finish the archive.", tool: "task_archive", arguments: JSON.parse(args) }]
+  const reason = `somebody ${did}, and that can't be joined with ${now}`
+  return { next, ...archivePendingAnswer(path, publicationOf({ reason }), { summary: next, steps, committed_locally_when: route.committed_locally_when }), next_action: next }
 }
 
 // From another branch, Desk saves a card on the default branch, which can only take this one once it holds the archived folder.
@@ -1971,18 +2000,38 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   const archivedFile = await target([track, "_archive", slug, "task.md"])
 
   // An entry task_update just wrote may still wait for the push worker (#3877). Committing it can bring newer files in, so it comes before every read.
-  if (await pathExists(srcDir)) commitWaitingLogsForArchive(deskRoot, srcDir, spawnGit)
+  // Any of Desk's own calls can have brought the old folder back, by taking in a change somebody made there.
+  if (await pathExists(srcDir) && await pathExists(archiveDir)) await clearReturnedFolder({ effectiveRoot, deskRoot, srcDir, archiveDir, spawnGit })
+  if (await pathExists(srcDir)) {
+    commitWaitingLogsForArchive(deskRoot, srcDir, spawnGit)
+    await askAboutLog({ effectiveRoot, deskRoot, srcDir, archiveDir, folder: srcDir, spawnGit })
+  }
   const srcExists = await pathExists(srcDir)
   const dstExists = await pathExists(archiveDir)
   let relocated = false
   let unfinished = false
   let retainedStatus = null
+  let took
   let sourceCardBytes = null
   let readers = []
 
   if (!srcExists && dstExists) {
     retainedStatus = await archivedTaskStatus(archivedFile)
     let publication = await archivePublicationState({ effectiveRoot, srcDir, archiveDir, spawnGit })
+    // Desk may have written an entry since the archive stopped (#4143). Committed at the new place, it is part of what the retry finishes.
+    if (publication.status === "pending") {
+      commitWaitingLogsForArchive(deskRoot, archiveDir, spawnGit, { moved: true })
+      await askAboutLog({ effectiveRoot, deskRoot, srcDir, archiveDir, folder: archiveDir, spawnGit })
+      // What somebody did in the old folder since comes in before the card is read.
+      took = await takeInOldFolder({ effectiveRoot, deskRoot, srcDir, archiveDir, spawnGit })
+      if (took.clash) {
+        await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
+        const route = archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: publicationOf({}) })
+        return withArchiveFocus(statusContext, { track, slug }, settleClashAnswer({ path: relPath(deskRoot, archivedFile), clash: took.clash, desk: statusContext.desk, track, slug, outcome, evidence, route }))
+      }
+      retainedStatus = await archivedTaskStatus(archivedFile)
+      publication = await archivePublicationState({ effectiveRoot, srcDir, archiveDir, spawnGit })
+    }
     const finished = retainedStatus === null || TERMINAL_STATUSES.has(retainedStatus)
     // Desk's background commit can land the move while a retry is still rewriting the card, which leaves only that card to commit.
     const lateCard = publication.status === "pending" && finished
@@ -2111,7 +2160,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   }
 
   if (sourceCardBytes !== null && !(await fs.readFile(relocated ? archivedFile : srcFile)).equals(sourceCardBytes))
-    throw Object.assign(new Error("task_archive: Call task_archive again: the card changed during completion preflight; nothing was moved"), { code: "task_archive_the_card_changed_during_completion" })
+    throw Object.assign(new Error(`task_archive: Call task_archive again: the card changed during completion preflight; ${relocated ? "the folder has already moved" : "nothing was moved"}`), { code: "task_archive_the_card_changed_during_completion" })
   // Writing a card back as text would change every byte that isn't UTF-8.
   const cardReadable = sourceCardBytes === null || utf8Text(sourceCardBytes) !== null
   // A card that hasn't moved was already refused above.
@@ -2143,26 +2192,35 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
   let published = false
   // A file a sparse checkout leaves out (a hosted desk leaves media out) has no bytes to hash or move, and Git will not stage its old path's
   // deletion: bring the task's folder and its archive folder wholly into the checkout for the archive, and take them out again after. A retry of
-  // an archive left pending (relocated) needs the archive folder's staged files on disk too.
-  const included = includeInCheckout(effectiveRoot, [srcDir, archiveDir], spawnGit)
+  // an archive left pending (relocated) needs only the archive folder's staged files on disk: the old folder must not come back.
+  const included = includeInCheckout(effectiveRoot, relocated ? [archiveDir] : [srcDir, archiveDir], spawnGit)
   try {
     if (!relocated && moveArchive === undefined)
       moveSession = await openArchiveMove({ source: srcDir, destination: archiveDir })
     try {
-      prepared = await prepareArchiveState({ effectiveRoot, deskRoot, srcDir, archiveDir, srcFile, trackPlan, trackFile, slug, spawnGit, relocated })
+      prepared = await prepareArchiveState({ effectiveRoot, deskRoot, srcDir, archiveDir, srcFile, trackPlan, trackFile, slug, spawnGit, relocated, took })
       trackPlan = prepared.trackPlan
     } catch (error) {
       if (!relocated) throw error
       await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: retainedStatus })
-      return withArchiveFocus(statusContext, { track, slug }, withNext(archivePendingAnswer(relPath(deskRoot, archivedFile), {
+      if (error.save !== undefined) return withArchiveFocus(statusContext, { track, slug }, saveFirstAnswer({
+        path: relPath(deskRoot, archivedFile), reason: error.message, files: error.save, why: error.why, desk: statusContext.desk, track, slug, outcome, evidence,
+        route: archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: publicationOf(error) }),
+      }))
+      const publication = {
         status: "unknown", reason: error.message,
-      }, archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: { status: "unknown" } }))))
+      }, route = archiveRoute({ deskRoot, srcDir, archiveDir, track, slug, publication: { status: "unknown" } })
+      // The reason starts with what to do, so every other field says the same.
+      const [, todo] = /^task_archive: (.+?), then run it again: /su.exec(error.message) ?? []
+      const args = taskCall(statusContext.desk, track, slug, { outcome, evidence })
+      return withArchiveFocus(statusContext, { track, slug }, todo === undefined ? withNext(archivePendingAnswer(relPath(deskRoot, archivedFile), publication, route))
+        : archiveAgainAnswer({ path: relPath(deskRoot, archivedFile), publication, route, step: `${todo}. Then call task_archive with ${args}.`, args }))
     }
     // Planning links and opening the move can yield to another writer. atUse guards this snapshot from here on.
     // A linked card's snapshot holds the link, not the card's text.
     const capturedCard = prepared.snapshot.get("task.md")
     if (capturedCard?.kind === "file" && !sourceCardBytes?.equals(capturedCard.bytes))
-      throw Object.assign(new Error("task_archive: Call task_archive again: the card changed during completion preflight; nothing was moved"), { code: "task_archive_the_card_changed_during_completion" })
+      throw Object.assign(new Error(`task_archive: Call task_archive again: the card changed during completion preflight; ${relocated ? "the folder has already moved" : "nothing was moved"}`), { code: "task_archive_the_card_changed_during_completion" })
     await withCreatedDirs(path.dirname(archiveDir), async () => {
       if (relocated) await prepared.atUse()
       else {
@@ -2265,8 +2323,12 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
     const deskCommit = publishedToDefault ? headSha(effectiveRoot, spawnGit, prepared.git.published.commit) : null
     const receipt = published ? cardReceipt({ deskRoot, env, spawnGit, schedulePush, published: publishedToDefault }) : null
     await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status: finalStatus })
-    const result = commit
-      ? withNext(archivePendingAnswer(relPath(deskRoot, filePath), publicationOf(commit),
+    const againArgs = taskCall(statusContext.desk, track, slug, { outcome: archiveBump?.status === "cancelled" ? "cancelled" : outcome, evidence })
+    // Another machine pushed a change to the task while this ran. The next call takes it in.
+    const result = commit?.changedThere
+      ? archiveAgainAnswer({ path: relPath(deskRoot, filePath), publication: publicationOf(commit), route: commit.route_around, args: againArgs,
+        step: `Call task_archive again with ${againArgs}: somebody pushed a change to ${JSON.stringify(commit.changedThere)} while this archive ran, and the next call takes it in.` })
+      : commit ? withNext(archivePendingAnswer(relPath(deskRoot, filePath), publicationOf(commit),
         commit.route_around, commit))
       : { status: "archived", path: relPath(deskRoot, filePath) }
     if (published) {

@@ -27,7 +27,7 @@ Also include the current project directory when it has the desk shape.
 
 #### A2. Run remote discovery
 
-Run `gh auth status` before any remote call. If it is unhealthy, give the concrete repair (`gh auth login`), keep any local findings, and do not create a fresh desk while a remote one might exist — that forks the operator's history.
+Run `gh auth status` with a short timeout before any remote call. If it fails, check what happened before suggesting a repair (`interaction-style`, "Fix the tooling"): a Mac may have a locked login keychain. Keep any local findings and do not create a fresh desk while a remote one might exist — that forks the operator's history.
 
 With healthy auth, find the operator's desk repository: probe any overlay-supplied expected remote first, then `gh api user --jq .login`, then `gh repo view <login>/desk`, then `gh repo list <login> --limit 200 --json nameWithOwner,description,pushedAt` and keep repositories whose name or description mentions desk. Match remote results against local clones from A1 so one desk is not offered twice.
 
@@ -77,7 +77,7 @@ Entrance B must never route into Entrance A choices or initialize over the exist
 
 ### Converged endpoint
 
-Both entrances end at one Desk, one active plugin chain, admitted MCPs (the Desk server and the `desk-web` browser), startup foundations present, and the operator ready to resume or start the first real job from the same durable workspace. Later healthy sessions resume through ordinary `session-start` flow instead of replaying onboarding.
+Both entrances end at one Desk, one active plugin chain, an admitted Desk MCP server with its browser tools, startup foundations present, and the operator ready to resume or start the first real job from the same durable workspace. Later healthy sessions resume through ordinary `session-start` flow instead of replaying onboarding.
 
 The factory's contribution question is not part of onboarding: nothing asks it at an endpoint or at session start. When the operator asks to contribute, follow "Factory consent" in `desk:session-start`'s `details.md`.
 
@@ -85,7 +85,7 @@ The public RFC stays optional and on demand. Use it when the operator wants desi
 
 ## Completion evidence
 
-Record which entrance ran, the source and destination state, the active Desk roots and declarations, MCP (including `desk-web`) and startup readiness, the durable task resumed or first job started, and any explicitly retained legacy capability. For Entrance B, include the rollback ref and pre-migration inventory.
+Record which entrance ran, the source and destination state, the active Desk roots and declarations, MCP (including the browser tools) and startup readiness, the durable task resumed or first job started, and any explicitly retained legacy capability. For Entrance B, include the rollback ref and pre-migration inventory.
 
 ## Cross-references
 

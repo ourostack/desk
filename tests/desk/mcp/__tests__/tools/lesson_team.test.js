@@ -417,6 +417,11 @@ test("team lesson reports where the remote work stopped, with nothing claimed in
   const none = await run({ chooseAccount: async () => ({ result: "no_account_can_deliver" }) })
   assert.deepEqual([none.status, none.stage, none.in_effect], ["failed", "account", false])
   assert.match(none.reason, /no signed-in GitHub account can push to acme\/cit \(no_account_can_deliver\)/u)
+  for (const result of ["account_unverified", "deadline", "no_account_found"]) {
+    const unknown = await run({ chooseAccount: async () => ({ result }) })
+    assert.match(unknown.reason, /push access to acme\/cit is unknown/u)
+    assert.doesNotMatch(unknown.reason, /gh auth login|no signed-in/iu)
+  }
   const fork = await run({ chooseAccount: async () => ({ result: "account_found", account: "x", route: "fork" }) })
   assert.match(fork.reason, /only through a fork/u)
   const noToken = await run({ gh: fakeGh(repo.bare, { token: "" }).gh })
@@ -455,6 +460,24 @@ test("team lesson's failure says how to finish it by hand, with a read-back: the
   assert.equal(open.stage, "push")
   assert.deepEqual(open.route_around.steps.map((step) => step.argv), [["gh", "pr", "view", PR, "--json", "state,mergeable,mergeStateStatus"], ["gh", "pr", "merge", PR, "--squash"]])
   assert.deepEqual(open.route_around.landed_when, { argv: ["gh", "pr", "view", PR, "--json", "state", "--jq", ".state"], expect: "prints MERGED" })
+})
+
+test("team lesson: a push that was cut off counts when GitHub has it, and is named when it does not", async () => {
+  const cut = { status: null, stdout: "", stderr: "" }
+  const isPush = (args) => args.includes("push") && args.includes("--force")
+  const repo = await team()
+  const landing = toBare(repo.bare, (cmd, args, options) => {
+    const real = spawnSync(cmd, args, options)
+    return isPush(args) ? cut : real
+  })
+  const landed = await addTeamLesson(lesson({ deskRoot: repo.base, repo, gh: fakeGh(repo.bare).gh, spawnGit: landing }))
+  assert.notEqual(landed.status, "failed", landed.message)
+  assert.match(onMain(repo.bare), /Build what was asked/u)
+  const other = await team()
+  const lost = toBare(other.bare, (cmd, args, options) => (isPush(args) ? cut : spawnSync(cmd, args, options)))
+  const failed = await addTeamLesson(lesson({ deskRoot: other.base, repo: other, gh: fakeGh(other.bare).gh, spawnGit: lost }))
+  assert.equal(failed.stage, "push")
+  assert.match(failed.message, /did not finish, and the server did not have it when asked \(branch /u)
 })
 
 test("team lesson failure after the pull request opened says the pull request is open", async () => {
@@ -594,5 +617,5 @@ test("the store route and the account chooser take an underscore owner and still
   for (const bad of ["_org/cit", "org_/cit", "a__b/cit", `${"a".repeat(40)}/cit`]) assert.equal((await route(bad)).store, null, bad)
   const runner = async () => ({ code: 1, stdout: "", stderr: "" })
   for (const bad of ["_org/cit", "a__b/cit", `${"a".repeat(40)}/cit`]) await assert.rejects(realChooseAccount({ store: bad, runner }), { code: "flush_chooseaccount_pass_store_as_owner" })
-  assert.equal((await realChooseAccount({ store: `${"a".repeat(39)}/cit`, runner })).result, "no_account_can_deliver")
+  assert.equal((await realChooseAccount({ store: `${"a".repeat(39)}/cit`, runner })).result, "account_unverified")
 })

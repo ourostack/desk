@@ -5,7 +5,7 @@
 
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { lstatSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdirSync, mkdtempSync, promises as fs, renameSync, symlinkSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
@@ -129,29 +129,6 @@ test("an interrupted adoption is finished by a rerun against a fresh preview", a
   assert.equal(second.resumed, true)
   assert.equal(bareGit(repo.bare, ["rev-parse", "main~1"]), before, "the rerun adds only the roster row")
   assert.equal(readCrewRoster(repo.clone).filter((row) => row.alias === "newbie").length, 1)
-})
-
-test("an adoption whose clone an ignored file keeps behind is finished against a fresh preview, as its message says", async () => {
-  const repo = await withDesk()
-  const note = path.join(repo.clone, "private", "note.txt")
-  writeFileSync(path.join(repo.clone, ".git", "info", "exclude"), "private/\n")
-  writeIn(repo.clone, "private/note.txt", "personal\n")
-  const fake = ghFor(repo)
-  const gh = async (args, options) => {
-    const answer = await fake.gh(args, options)
-    if (args[0] === "pr" && args[1] === "merge" && answer.code === 0) teammateSync(repo, (dir) => writeIn(dir, "private/note.txt", "incoming\n"))
-    return answer
-  }
-  const blocked = await joinWorkspace(join(repo, { adoptExisting: git(repo.clone, ["rev-parse", "HEAD"]), apply: true, gh }))
-  assert.equal(blocked.state, "joined", blocked.message)
-  assert.equal(blocked.code, "checkout_blocked")
-  assert.match(blocked.message, /then review a fresh adoption preview and confirm --adopt-existing again/u)
-  assert.equal(readFileSync(note, "utf8"), "personal\n")
-
-  renameSync(note, path.join(repo.base, "saved-note.txt"))
-  const again = await joinWorkspace(join(repo, { adoptExisting: (await previewOf(repo)).revision, apply: true }))
-  assert.equal(again.state, "member", again.message)
-  assert.equal(readFileSync(note, "utf8"), "incoming\n")
 })
 
 test("a returning member is recognized even during adoption, and a row landing from another machine mid-run leaves the desk unused", async () => {
@@ -496,4 +473,37 @@ test("adoption into a workspace that requires pull requests adds the missing tem
   assert.equal(onMain(repo.bare, `${DESK}/AGENTS.md`), MINE[`${DESK}/AGENTS.md`])
   assert.ok(onMain(repo.bare, `${DESK}/README.md`) !== null)
   assert.deepEqual(readCrewRoster(repo.clone).map((row) => row.alias), ["test-founder", "newbie"])
+})
+
+test("an adopted desk whose pull request merged while a file kept the clone behind is finished against a fresh preview, as its message says", async () => {
+  const repo = await startWorkspaceFixture()
+  await pushFromElsewhere(repo, { ...MINE, ".desk/publication.json": "{\"mode\":\"pull-request\"}\n" }, "someone's folder")
+  git(repo.clone, ["pull", "-q", "--ff-only", repo.bare, "main"])
+  writeFileSync(path.join(repo.clone, ".git", "info", "exclude"), "notes\n")
+  const notes = path.join(repo.clone, "notes")
+  writeFileSync(notes, "mine\n")
+  const fake = ghFor(repo)
+  const gh = async (args, options) => {
+    const answer = await fake.gh(args, options)
+    if (args[0] === "pr" && args[1] === "merge" && answer.code === 0) {
+      // GitHub's squash carries the message it was given, which names the adoption to the rerun.
+      const squash = git(repo.bare, ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit-tree", "main^{tree}", "-p", "main^", "-m", args[args.indexOf("--subject") + 1], "-m", args[args.indexOf("--body") + 1]])
+      git(repo.bare, ["update-ref", "refs/heads/main", squash])
+      teammateSync(repo, (dir) => writeFileSync(path.join(dir, "notes"), "theirs\n"))
+    }
+    return answer
+  }
+  const reviewed = (await previewOf(repo)).revision
+  const stopped = await joinWorkspace(join(repo, { adoptExisting: reviewed, apply: true, gh }))
+  assert.equal(stopped.state, "failed", stopped.message)
+  assert.match(stopped.message, /^Move or rename notes.*\. Then run the same command again to update this copy, review a fresh adoption preview and confirm --adopt-existing again to add the roster row\. Not joined yet:/u)
+  assert.doesNotMatch(onMain(repo.bare, "_meta/desks.md"), /newbie/u)
+
+  renameSync(notes, path.join(repo.base, "kept"))
+  const updated = await joinWorkspace(join(repo, { adoptExisting: reviewed, apply: true }))
+  assert.equal(updated.state, "refused")
+  assert.match(updated.message, /preview again and confirm the new contents/u)
+  const again = await joinWorkspace(join(repo, { adoptExisting: (await previewOf(repo)).revision, apply: true }))
+  assert.equal(again.state, "joined", again.message)
+  assert.equal(onMain(repo.bare, `${DESK}/AGENTS.md`), MINE[`${DESK}/AGENTS.md`])
 })

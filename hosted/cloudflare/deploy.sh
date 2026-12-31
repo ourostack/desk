@@ -2,6 +2,7 @@
 # Deploys the commit checked out here to hooks.ouro.bot, desk.ouro.bot and crew.ouro.bot, and fails unless that commit is what answers at each afterwards.
 # The new version stays only if it can sign in, save and read a desk (../infra/save-check.mjs). If that or any step before it fails, whatever
 # had changed goes back to the version it ran before. Going back restores the code and settings, not the container's image or a D1 migration.
+# With CLOUDFLARE_LOGS_TOKEN (../infra/connected.mjs says what it needs), it waits before each change until nobody is connected.
 # Needs CLOUDFLARE_API_TOKEN with Workers Scripts Edit, plus D1 Edit when the commit brings a new D1 migration. The gateway's code travels as
 # a Worker asset, so the container's image (hosted/Dockerfile: Node, Git, gh) is published only when it changes (README.md).
 set -euo pipefail
@@ -19,7 +20,14 @@ serving() { wrangler deployments status --json --config "$1" | jq -er '.versions
 # ship <wrangler config> <address that names the live version>...
 ship() {
   wrangler versions upload --config "$1" --tag "${version:0:12}" --message "$(git log -1 --format=%s | cut -c1-100)" --var "DESK_VERSION:$version" | tee "$build/upload.txt"
-  wrangler versions deploy "$(sed -n 's/^Worker Version ID: //p' "$build/upload.txt")@100%" --config "$1" -y
+  # One dropped connection must not undo the deploy, and asking for the same version twice changes nothing.
+  for try in 1 2 3; do
+    # The upload can take minutes, and it is the next line that can cut someone off.
+    quiet
+    if wrangler versions deploy "$(sed -n 's/^Worker Version ID: //p' "$build/upload.txt")@100%" --config "$1" -y; then break; fi
+    [ "$try" != 3 ] || { echo "not-switched: Cloudflare did not take the new version in 3 tries" >&2; exit 1; }
+    sleep 10
+  done
   for address in "${@:2}"; do
     for _ in $(seq 60); do
       if [ "$(live "$address")" = "$version" ]; then echo "$address runs $version"; continue 2; fi
@@ -30,10 +38,25 @@ ship() {
   done
 }
 
+# Waits, for about 20 minutes, until nobody is connected. Not being able to tell counts as somebody.
+quiet() {
+  if [ -z "${CLOUDFLARE_LOGS_TOKEN:-}" ]; then echo "CLOUDFLARE_LOGS_TOKEN is not set, so this does not look whether someone is connected"; return 0; fi
+  local until=$((SECONDS + 20 * 60))
+  for _ in $(seq 20); do
+    if node hosted/infra/connected.mjs; then return 0; fi
+    # One look can take two minutes when Cloudflare is slow to answer.
+    [ "$SECONDS" -lt "$until" ] || break
+    sleep 60
+  done
+  echo "someone-is-connected: after 20 minutes someone still uses hosted Desk, or that can't be told" >&2
+  exit 1
+}
+
 # check <save-check.mjs> <version>: exit 75 says the desks people use had all the room, which proves nothing either way, so it asks again.
 check() {
   until node "$1" --real --version "$2"; do
-    [ $? = 75 ] || return 1
+    checked=$?
+    [ $checked = 75 ] || return $checked
     sleep 60
   done
 }
@@ -72,10 +95,13 @@ put_back() {
     return
   fi
   for _ in $(seq 60); do [ "$(live https://desk.ouro.bot/)" = "$before" ] && break; sleep 5; done
-  # The restored version's own check also replaces the containers that started on the bad one.
-  git show "$before:hosted/infra/save-check.mjs" > "$build/save-check.mjs" || cp hosted/infra/save-check.mjs "$build/"
-  if check "$build/save-check.mjs" "$before"; then
+  # The restored version's own check also replaces the containers that started on the bad one. A slow machine must not make a working version
+  # look down, so it gets 3 minutes a call; a version from before that setting is checked with this commit's check.
+  git show "$before:hosted/infra/save-check.mjs" > "$build/save-check.mjs" && grep -q DESK_CHECK_CALL_MS "$build/save-check.mjs" || cp hosted/infra/save-check.mjs "$build/"
+  if DESK_CHECK_CALL_MS=180000 check "$build/save-check.mjs" "$before"; then
     echo "rolled-back: $version did not pass, so desk.ouro.bot runs $before again, which can save" >&2
+  elif [ "$checked" = 78 ]; then
+    echo "rolled-back-unchecked: $version did not pass, and desk.ouro.bot runs $before again, but whether that can save is not known: see UNREAD above" >&2
   else
     echo "rolled-back-and-down: $version did not pass, and $before, which desk.ouro.bot runs again, can't save either" >&2
   fi
@@ -112,7 +138,7 @@ before=$(live https://desk.ouro.bot/)
 shipping=1
 ship "$config/wrangler.hooks.jsonc" https://hooks.ouro.bot/healthz
 ship "$config/wrangler.jsonc" https://desk.ouro.bot/ https://crew.ouro.bot/
-check hosted/infra/save-check.mjs "$version"
+check hosted/infra/save-check.mjs "$version" || exit 1
 shipping=
 # The version is live and checked, so a record GitHub refuses doesn't fail the deploy.
 bash hosted/infra/record-live.sh hosted-desk "Hosted Desk" "$version" || echo "not-recorded: run hosted/infra/record-live.sh hosted-desk 'Hosted Desk' $version" >&2

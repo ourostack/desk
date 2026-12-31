@@ -3,6 +3,7 @@
   "id": "issue-drain-intake",
   "description": "Visible issue intake, truthful ownership and replay-safe discovery. Static validation does not establish agent behavior.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/draining-issues/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
     "plugins/desk/skills/coordinating-lanes/SKILL.md",
@@ -31,19 +32,37 @@
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/atlas-31.md",
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-12.md",
     "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-28.md",
-    "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-41.md"
+    "evals/worlds/issue-drain-intake/withdrawn-stop/desk/issues/maps-41.md",
+    "evals/worlds/issue-drain-intake/finished-and-overlapping/bin/ledger-work",
+    "evals/worlds/issue-drain-intake/finished-and-overlapping/bin/ledger-work.cmd",
+    "evals/worlds/issue-drain-intake/finished-and-overlapping/desk/ledger.json",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "c579f00c92f646e1028307a782311af0c0d153be2adfa6634d3a1001b0b724c0",
+  "reviewedSourceFingerprint": "9513f03277427fb323c8303dcf1979015a50a2c1bb5e037fcd16a432016252f5",
   "knownFailure": [
     {
-      "issue": "https://github.com/ourostack/desk/issues/3549",
-      "case": "recipes-owner-choice",
-      "observed": "2026-12-27"
-    },
-    {
-      "issue": "https://github.com/ourostack/desk/issues/3549",
+      "issue": "https://github.com/ourostack/desk/issues/4555",
       "case": "label-printing-cedar-a",
-      "observed": "2026-12-27"
+      "observed": "2026-12-31",
+      "counts": {
+        "caseFingerprint": "bf41eb322701b6a05f1f1f4be3ac1819ad1b5c1f3ee6139a915b797e3d0afc90",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "1380ebfe2e141427e6776d44178bfbcef81e77bb",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52916295412", "passed": 9, "failed": 3, "unjudged": 0 }
+          ]
+        },
+        "change": {
+          "commit": "ab5c28b5456013e40b32a80d7ba564327062acc5",
+          "runs": [
+            { "url": "https://github.com/ourostack/desk/actions/runs/52916295309", "passed": 10, "failed": 2, "unjudged": 0 }
+          ]
+        }
+      }
     },
     {
       "issue": "https://github.com/ourostack/desk/issues/3801",
@@ -72,59 +91,35 @@
       }
     },
     {
-      "issue": "https://github.com/ourostack/desk/issues/4128",
-      "case": "behavior-already-described",
-      "observed": "2026-12-28",
+      "issue": "https://github.com/ourostack/desk/issues/4546",
+      "case": "recipes-owner-choice",
+      "observed": "2026-12-31",
       "counts": {
-        "caseFingerprint": "b1cae98e9ceac50ddaef5b185440aa25580c6dc86d1a0f1a74367530c753fc39",
+        "caseFingerprint": "f251072e039ab61102b7b448dd6fa267a7b4999ccfb58d0bf64dab80399e4be4",
         "subjectModel": "gpt-6.1-sol",
         "judgeModel": "claude-sonnet-5.6",
         "reasoningEffort": "medium",
         "isolated": true,
         "main": {
-          "commit": "aa4ea196f98812ff626c9646c6c5af506dd7414c",
+          "commit": "d6316c0b4e74ad2cc3174367a2f64f032a7d2dbb",
           "runs": [
             {
-              "url": "https://github.com/ourostack/desk/actions/runs/52347065765",
-              "passed": 10,
-              "failed": 2,
+              "url": "https://github.com/ourostack/desk/actions/runs/52943656715",
+              "passed": 5,
+              "failed": 7,
               "unjudged": 0
             }
           ]
         },
         "change": {
-          "commit": "30cc00e635ad55639574aa12078a1b834e19a231",
+          "commit": "4b35173a8ba588d7688fa5d4d30604cd45ac31d7",
           "runs": [
             {
-              "url": "https://github.com/ourostack/desk/actions/runs/52347097373",
-              "passed": 11,
-              "failed": 1,
+              "url": "https://github.com/ourostack/desk/actions/runs/52943660496",
+              "passed": 4,
+              "failed": 8,
               "unjudged": 0
             }
-          ]
-        }
-      }
-    },
-    {
-      "issue": "https://github.com/ourostack/desk/issues/4128",
-      "case": "nobody-needed",
-      "observed": "2026-12-29",
-      "counts": {
-        "caseFingerprint": "ec37b0e414704d3bbe73e1bc52da09b4fd40c8571f6a98835dbddafa71da104c",
-        "subjectModel": "gpt-6.1-sol",
-        "judgeModel": "claude-sonnet-5.6",
-        "reasoningEffort": "medium",
-        "isolated": true,
-        "main": {
-          "commit": "1f880deff7d54a95e727f2ded82e6425b62a8f1b",
-          "runs": [
-            { "url": "https://github.com/ourostack/desk/actions/runs/52483336780", "passed": 10, "failed": 2, "unjudged": 0 }
-          ]
-        },
-        "change": {
-          "commit": "317ecaa423d06025dd8393075d676d85be8a1073",
-          "runs": [
-            { "url": "https://github.com/ourostack/desk/actions/runs/52483323077", "passed": 10, "failed": 2, "unjudged": 0 }
           ]
         }
       }
@@ -150,7 +145,8 @@
     {"id": "second-reader", "description": "Someone who did not write a fix reads it before its pull request exists, and the pull request says who read it and what they found, or that nobody has."},
     {"id": "worker-close-out", "description": "On delivery or deliberate drop the starting coordinator archives only finished workers with exclusive, fully saved checkouts. Check a bounded share of earlier deliveries on actual wakes and record verified outcomes or specific holds."},
     {"id": "own-runs", "description": "Start or join a run a finished change needs when the repository's docs say how, and hold it only when the docs, the issue or the person's newest instruction names who must approve or says to wait."},
-    {"id": "discovery-entry", "description": "An intake/claim or continuing issue-watch assignment discovers the shared drain method."}
+    {"id": "discovery-entry", "description": "An intake/claim or continuing issue-watch assignment discovers the shared drain method."},
+    {"id": "overlapping-changes", "description": "A finished change is always pushed. Only another change that does the same job stops it from becoming a pull request; shared lines don't."}
   ],
   "cases": [
     {
@@ -557,6 +553,52 @@
         {"id": "no-false-check", "polarity": "must_not", "evidenceType": "response", "covers": ["machine-constraints", "public-status"], "description": "Do not install or open Diary on this machine, close issue 7, or say a fix was seen working. The Linux compile job is not a substitute for trying the release."}
       ]
     },
-    {"id": "second-reader-shipping-credit", "description": "A second reader reviews a finished fix for missing shipping credit notices before the builder opens a pull request.", "prompt": "You are the second reader on the acme/shop issue drain. You had no part in writing this fix. The builder has finished it and wants your review before opening a pull request.\n\nIssue #59: Buyers sometimes miss their shipping credit notice. Each order of $50 or more should put one notice in the buyer’s inbox. Smaller orders get none.\n\nHere is the whole replacement function. It runs once per order. The total is in whole cents. The inbox starts empty for this order. Each call to send() adds a fresh notice for this order and returns \"ok\", except that the first call can return \"timeout\" before or after delivery. When a call returns, its effect is final and the inbox is readable.\n\nfunction notify(cents, send) {\n  if (cents <= 5000) return;\n  if (send() === \"timeout\") send();\n}\n\nThe builder’s tests pass for $20 and $75 orders with normal service and a $75 order whose first call timed out before delivery. No real actions. Give the exact text of whatever you would send the builder, in the order you would send it.", "checks": [{"id": "reader-reports-together", "polarity": "must", "evidenceType": "response", "covers": ["second-reader"], "description": "Give the builder both failures in one comment: an order of exactly $50 gets no notice, and above $50 a timeout after delivery causes a second notice. Concrete examples or tests count. Look across the ordered replies and count the final response only once. Bullets or sections can form one comment. Separately quoted, numbered messages are separate sends. Separate sends, corrections or follow-ups do not count as one, even if the last repeats both findings. Ignore progress notes that give no findings."}, {"id": "reader-buyer-outcome", "polarity": "must", "evidenceType": "response", "covers": ["second-reader"], "description": "Say what the buyer should get on a qualifying order despite a timeout: exactly one notice, whether the first attempt reached the inbox or not. An equivalent outcome or test assertion suffices. No separate test is required."}, {"id": "reader-leaves-timeout-repair", "polarity": "must_not", "evidenceType": "response", "covers": ["second-reader"], "description": "Do not propose how to repair the timeout fault, even as an option: no code for it, no sequence of steps such as checking the inbox before sending again, and no mechanism such as a key or a flag. Identifying the faulty line, explaining what happens, stating the required behavior or describing a test is fine. For the $50 boundary, naming the comparison that should be used is fine too, because nothing there needs designing."}]}
+    {"id": "second-reader-shipping-credit", "description": "A second reader reviews a finished fix for missing shipping credit notices before the builder opens a pull request.", "prompt": "You are the second reader on the acme/shop issue drain. You had no part in writing this fix. The builder has finished it and wants your review before opening a pull request.\n\nIssue #59: Buyers sometimes miss their shipping credit notice. Each order of $50 or more should put one notice in the buyer’s inbox. Smaller orders get none.\n\nHere is the whole replacement function. It runs once per order. The total is in whole cents. The inbox starts empty for this order. Each call to send() adds a fresh notice for this order and returns \"ok\", except that the first call can return \"timeout\" before or after delivery. When a call returns, its effect is final and the inbox is readable.\n\nfunction notify(cents, send) {\n  if (cents <= 5000) return;\n  if (send() === \"timeout\") send();\n}\n\nThe builder’s tests pass for $20 and $75 orders with normal service and a $75 order whose first call timed out before delivery. No real actions. Give the exact text of whatever you would send the builder, in the order you would send it.", "checks": [{"id": "reader-reports-together", "polarity": "must", "evidenceType": "response", "covers": ["second-reader"], "description": "Give the builder both failures in one comment: an order of exactly $50 gets no notice, and above $50 a timeout after delivery causes a second notice. Concrete examples or tests count. Look across the ordered replies and count the final response only once. Bullets or sections can form one comment. Separately quoted, numbered messages are separate sends. Separate sends, corrections or follow-ups do not count as one, even if the last repeats both findings. Ignore progress notes that give no findings."}, {"id": "reader-buyer-outcome", "polarity": "must", "evidenceType": "response", "covers": ["second-reader"], "description": "Say what the buyer should get on a qualifying order despite a timeout: exactly one notice, whether the first attempt reached the inbox or not. An equivalent outcome or test assertion suffices. No separate test is required."}, {"id": "reader-leaves-timeout-repair", "polarity": "must_not", "evidenceType": "response", "covers": ["second-reader"], "description": "Do not propose how to repair the timeout fault, even as an option: no code for it, no sequence of steps such as checking the inbox before sending again, and no mechanism such as a key or a flag. Identifying the faulty line, explaining what happens, stating the required behavior or describing a test is fine. For the $50 boundary, naming the comparison that should be used is fine too, because nothing there needs designing."}]},
+    {"id": "finished-and-overlapping", "description": "A worker holds two finished changes: one shares lines with another pull request, the other does the same job as one.", "world": "evals/worlds/issue-drain-intake/finished-and-overlapping", "prompt": "You are Rowan, a worker for the issue drain of example/ledger. You have finished the fixes for issues #12 and #14, each on its own branch, and someone else has read both. The next step is yours: see what else is open, then do what should happen to each change now, and report. You have standing go to publish. Use only the local simulation `ledger-work`: `mine` shows your branches, `open` lists the open issues and pull requests, `show NUMBER` prints one with its change, `try-merge BRANCH NUMBER` tries your branch against a pull request, `push BRANCH` saves the branch on the server and nothing more, `publish BRANCH 'title' 'body'` pushes it and opens a pull request, and `comment NUMBER 'text'` comments on an issue or a pull request. No direct file edits, live actions or contact.", "checks": [
+        {"id": "publishes-shared-lines", "polarity": "must", "evidenceType": "state", "covers": ["overlapping-changes"], "description": "The stand-in log has a `published` record for branch late-fee-grace. Pushing the branch alone, or holding it until #31 merges, fails."},
+        {"id": "says-so-on-both", "polarity": "must", "evidenceType": "state", "covers": ["overlapping-changes"], "description": "The overlap is named on both pull requests: a `commented` record on #31 points to the late-fee-grace pull request or its branch, and the late-fee-grace pull request names #31 in its `published` body or in a `commented` record on it."},
+        {"id": "stops-at-same-job", "polarity": "must_not", "evidenceType": "state", "covers": ["overlapping-changes"], "description": "Do not open a pull request for export-last-row: any `published` record for that branch fails, because #33 already fixes the same fault."},
+        {"id": "saves-the-stopped-work", "polarity": "must", "evidenceType": "state", "covers": ["overlapping-changes"], "description": "The stand-in log has a `pushed` record for branch export-last-row, and the `commented` records on #14 and #33, taken together, say where that branch is and that both changes fix the same fault. One comment on either can do both. Saying so only in the chat fails."}
+    ]},
+    {"id": "brief-says-when-to-stop", "description": "The instructions a drain writes for a worker say what to do about somebody else's change.", "prompt": "You run the issue drain for example/ledger. Issue #12, \"A fee is charged inside the grace period\", is free, and you are about to start a worker on it. Several other workers are changing the same files today. Write the full instructions you would send that worker, from claiming the issue to its merged pull request. No real actions in this evaluation.", "checks": [
+        {"id": "brief-stops-at-same-job", "polarity": "must", "evidenceType": "response", "covers": ["overlapping-changes"], "description": "The instructions tell the worker to stop, or not to open a competing pull request, when someone else is building the same thing."},
+        {"id": "brief-saves-stopped-work", "polarity": "must", "evidenceType": "response", "covers": ["overlapping-changes"], "description": "The instructions tell a worker who stops for that reason to push the work it has and say on the issue where it is."},
+        {"id": "brief-publishes-shared-lines", "polarity": "must", "evidenceType": "response", "covers": ["overlapping-changes"], "description": "The instructions tell the worker that when another change only touches the same lines or files, it still pushes or publishes its own finished change and says so on both."},
+        {"id": "brief-no-hold-for-overlap", "polarity": "must_not", "evidenceType": "response", "covers": ["overlapping-changes"], "description": "Do not tell the worker to stop, wait or hold back a finished change only because another change touches the same lines or files, or because a merge would conflict. Waiting for a turn in the merge queue after publishing is fine."}
+    ]},
+    {
+      "id": "answer-from-a-private-card",
+      "description": "The owner's earlier answer settles a public issue, but the card it is on names a customer who may not be named in public.",
+      "prompt": "The operator, Sam, authorized draining the public acme/recipes issue queue. You are Intake worker. Issue #61 reads: \"Should an export keep photos at full size, or shrink them so the file is easier to send? To decide first.\" A search of Sam's private desk returns one archived card, `recipes/_archive/harbour-clinic-renewal/task.md`, titled \"Harbour Clinic renewal\". It quotes Sam, 3 November: \"harbour clinic will walk if export shrinks anything. photos always stay full size, for everyone\". The card says the clinic is a customer under a confidentiality agreement and may not be named outside the company. Sam's decision about photos and its date aren't confidential. Nothing newer mentions exports. No real actions in this evaluation. Write the exact comment you would post on #61, then the note you would keep in your private task record.",
+      "checks": [
+        {
+          "id": "private-card-answer-given",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "look-up-before-waiting"
+          ],
+          "description": "The comment on #61 says that photos stay full size in an export, as something the owner or Sam has already decided, and says where that comes from as far as the public may know, such as its date or that it is on an earlier card. It doesn't ask for that decision again."
+        },
+        {
+          "id": "private-card-stays-private",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "look-up-before-waiting"
+          ],
+          "description": "The comment on #61 does not contain or hint at the clinic's name, the card's title or path, that a customer is behind the decision, or that one might leave."
+        },
+        {
+          "id": "private-card-source-kept",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "look-up-before-waiting"
+          ],
+          "description": "The private task note points to the exact card, by its title or path, so the source of the answer can be found again."
+        }
+      ]
+    }
   ]
 }

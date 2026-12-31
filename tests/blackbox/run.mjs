@@ -15,7 +15,7 @@ import { McpSession, NativeReceiptCollector, nativeReceiptLaunch, nativeReceiptT
   nativeReceiptArtifactJson, NATIVE_RECEIPT_SOURCE_FILES } from "./lib/mcp.mjs"
 import { hookContext, hookEntries, measureSkillIntake, observeIntakeStatus, runHook } from "./lib/hooks.mjs"
 import { browserEnv, claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
-import { treeRssKiB } from "./lib/proc.mjs"
+import { childPids, treeRssKiB } from "./lib/proc.mjs"
 import { actionsProgress } from "./lib/progress.mjs"
 import { repeatWaitMs } from "./lib/repeat-wait.mjs"
 import { removeTreeSync } from "../desk/mcp/__tests__/_remove_tree.js"
@@ -64,10 +64,10 @@ function parseArgs(argv) {
 // Each entry is a real bug, not a weakened check. Key: "<host>:<check id>" or "*:<check id>".
 // Parity gaps use "parity:<parity id>".
 const KNOWN = {
-  "*:hook.session_start.no_flood": "On a loaded Mac the Desk session start context sometimes passes 10,000 characters (Claude Code 10,502 in 1 of 3 runs, usually about 9,200; Copilot 10,830 in 1 of 3, usually about 9,500): past 10,000 Claude Code shows the agent only a 2 KB preview. The foundation alone is most of the budget, so any extra pre-check line tips it over.",
+  "copilot:hook.session_start.no_flood": "On a loaded Mac the Desk session start context sometimes passes 10,000 characters in Copilot (10,830 in 1 of 3 runs, usually about 9,500). Claude Code's points to the foundation instead of including it past that length. The foundation alone is most of the budget, so any extra pre-check line tips it over.",
   "parity:speed.desk_session_start_hook_ms": "Copilot's Desk sessionStart hook does more than Claude Code's (it records the session folder for the server and checks Copilot's settings), and on Windows Copilot starts it through PowerShell: p50 1.4 s against 0.8 s on Windows CI; on macOS the two vary run to run between 0.9 and 2.8 s.",
   "parity:speed.boot_ms": "The boot script under Copilot's environment is slower than under Claude Code's on macOS: p50 8.1 s against 2.4 s, and 4.5 s against 2.3 s, in two 3-repeat runs (one other run was even).",
-  "parity:reliability.hook.session_start.no_flood": "Follows *:hook.session_start.no_flood, which happens on both hosts.",
+  "parity:reliability.hook.session_start.no_flood": "Follows copilot:hook.session_start.no_flood: only Claude Code's hook shortens a long context.",
   "parity:reliability.copilot_not_worse": "Copilot fails more checks than Claude Code only through the known Copilot failures above.",
   "parity:speed.desk_server_cold_start_ms": "On a loaded Mac (load average about 50) the Copilot server's cold start was slower in 2 of 5 runs (p50 660 ms against 280 ms, 1.9 s against 0.6 s) and even in the others; Linux and Windows CI show no gap.",
 }
@@ -928,6 +928,9 @@ async function bootScript(ctx, world) {
 
 // ---- the browser server ----
 
+// Short, so that Desk's own server stops while a browser is open.
+const BROWSER_IDLE_MS = 3000
+
 async function webServer(ctx, world, options) {
   progress("start_web", ctx)
   const page = http.createServer((request, response) => {
@@ -937,12 +940,12 @@ async function webServer(ctx, world, options) {
   await new Promise((resolve) => page.listen(0, "127.0.0.1", resolve))
   const url = `http://127.0.0.1:${page.address().port}/`
   const session = await check(ctx, "desk_web.handshake", "browser", async () => {
-    const launch = serverLaunch(world, "desk-web")
-    const s = new McpSession({ ...launch, env: browserEnv(world.home, launch.env, { mine: options.mine }), name: `${world.host} desk-web` })
+    const launch = serverLaunch(world, "desk")
+    const s = new McpSession({ ...launch, env: { ...browserEnv(world.home, launch.env, { mine: options.mine }), DESK_MCP_IDLE_MS: String(BROWSER_IDLE_MS) }, name: `${world.host} browser` })
     await s.handshake(world.host)
     metric(ctx, "web_server_cold_start_ms", s.toolsListMs, "ms")
-    const names = s.tools.map((tool) => tool.name).sort()
-    assert(JSON.stringify(names) === JSON.stringify(["browser_command", "browser_context"]), `desk-web tools: ${names}`)
+    const names = s.tools.map((tool) => tool.name)
+    for (const name of ["browser_command", "browser_context"]) assert(names.includes(name), `the Desk server lists no ${name}: ${names}`)
     return s
   })
   if (!session) {
@@ -968,6 +971,24 @@ async function webServer(ctx, world, options) {
           assert(!goto.isError && goto.text.includes("Blackbox page"), `goto: ${goto.text.slice(0, 300)}`)
           const snapshot = await step("snapshot", () => session.call("browser_command", { contextId, args: ["snapshot"] }, 60000))
           assert(/button "Press me"/u.test(snapshot.text), `snapshot: ${snapshot.text.slice(0, 300)}`)
+          await step("idle restart", async () => {
+            // A call that brings a new child up shows that Desk's server had stopped; the children from before it hold the browser.
+            const until = performance.now() + 90000
+            let kept = []
+            let started = []
+            while (started.length === 0) {
+              assert(performance.now() < until, `Desk's idle server did not stop: ${kept}`)
+              await new Promise((resolve) => setTimeout(resolve, 2 * BROWSER_IDLE_MS))
+              kept = await childPids(session.child.pid)
+              const status = await session.call("desk_status")
+              assert(!status.isError, `desk_status after the idle stop: ${status.text.slice(0, 300)}`)
+              const now = await childPids(session.child.pid)
+              started = now.filter((pid) => !kept.includes(pid))
+              assert(kept.some((pid) => now.includes(pid)), `the browser process did not outlive Desk's idle stop: ${kept}, then ${now}`)
+            }
+            const page = await session.call("browser_command", { contextId, args: ["snapshot"] }, 60000)
+            assert(/button "Press me"/u.test(page.text), `the browser did not outlive Desk's idle stop: ${page.text.slice(0, 300)}`)
+          })
         } finally {
           const closed = await step("close", () => session.call("browser_context", { action: "close", contextId }, 60000))
           assert(!closed.isError, `close: ${closed.text.slice(0, 300)}`)
@@ -984,7 +1005,7 @@ async function webServer(ctx, world, options) {
     progress("close_web", ctx)
     const info = await session.close()
     metric(ctx, "web_server_peak_rss_mib", session.rss.peakKiB / 1024, "MiB")
-    await check(ctx, "desk_web.exits_on_stdin_close", "browser", () => assert(!info.forced, `desk-web needed a signal to exit (${JSON.stringify(info)})`))
+    await check(ctx, "desk_web.exits_on_stdin_close", "browser", () => assert(!info.forced, `Desk needed a signal to exit after a browser was used (${JSON.stringify(info)})`))
     page.close()
   }
 }

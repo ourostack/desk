@@ -1,6 +1,6 @@
 ---
 name: evidence-discipline
-description: Use before a recommendation or claim that depends on external, mutable or unverified facts, before quoting an estimate, when the answer you have arrived at is complex, when writing factual claims into a PR, card, handoff or brief, before poll loops, ending processes or writing code that does, copying sign-in state, claiming a precedent or durability, writing tests or choosing what to test on, and when desk records disagree with a live source. Not needed for a routine status read from its source.
+description: Use before a recommendation or claim that depends on external, mutable or unverified facts, before quoting an estimate, when the answer you have arrived at is complex, when writing factual claims into a PR, card, handoff or brief, before poll loops, ending processes or writing code that does, copying sign-in state, claiming a precedent or durability, writing tests or choosing what to test on, when an agent offers, approves or tells you to use a person's own account or login for a test, when a computer, service or sign-in you depend on doesn't answer or is far slower than usual, and when desk records disagree with a live source. Not needed for a routine status read from its source.
 ---
 
 # Evidence discipline
@@ -11,13 +11,17 @@ The rules are siblings, not steps. Each is short, has a clear trigger, and appli
 
 ## Cite every factual claim
 
-**One-sentence statement.** Every factual claim to a human or an agent, in chat, pull request text, task cards, handoffs or subagent briefs, carries an inline link to its primary source, and a claim with no source is labeled as inference or unverified, never stated as fact.
+**One-sentence statement.** Every factual claim to a human or an agent, in chat, pull request text, task cards, handoffs or subagent briefs, carries an inline link to its primary source, or is labeled inference drawn from cited facts, or unverifiable with what was tried; run an available check before labeling.
 
 **What to do.**
 
 - **Link the source inline, next to the claim.** A source is a `file:line`, a pull request, commit, CI run or issue URL, a documentation URL, or a command with its output. Anything written to a Markdown file MUST have its inline links, because the reader of a file cannot ask where a claim came from.
 - **Share a link across consecutive claims from one source**, and give a table a source column instead of a link per cell.
-- **Label what you cannot source.** Write "inference:" or "unverified:" in front of it; a plausible claim with no source is not a fact.
+- **Try before you label.** When missing evidence can be checked at an accessible primary source (the host's logs, the file, the repo at HEAD, the live API), run the existing lookup and read its result before naming a cause or choosing a label. Cite what it supports. An already-cited fact needs no fresh lookup just to restate it; use existing checks, not new checking machinery.
+- **"Unverifiable" needs proof you tried.** Name what you actually tried, the exact error or missing access, and your next feasible verification action. For example: `unverifiable: tried <X, Y>; blocked by <exact error or missing access>`. This describes a blocker, not a new reporting template. "Unverified" is never a resting state: use it only for a check that is already running, and say when the answer lands. A check that has not started is not running.
+- **Don't present guesses as findings.** An unchecked possible cause is not a finding. Use its accessible primary check first, or report the actual blocker; don't promise a check is underway when it hasn't started.
+- **Read the completed result.** A repair still running does not show what it leaves unfixed. Read its completed result before adding checking machinery for an alleged residual gap; regression tests, required checks and independently justified harm mitigation need not wait.
+- **Inference stays allowed** as a conclusion drawn from facts you have cited, labeled `inference:`. It is not a stand-in for an accessible primary check.
 - **Your own actions link to the artifact.** "Merged", "tests pass" and "PR opened" link to the merge, the CI run or test output, and the pull request. Because the link must exist, no action is announced before it has happened.
 - **Numbers too.** An estimate cites the historical data behind it or carries no number; "Fixtures or refusal" below has the procedure.
 - **Secrets, credentials, raw private transcripts and customer data stay out of Git.** Cite them by a pointer (`session-resumption` "Protected evidence"), never by copying them into a public place.
@@ -44,6 +48,10 @@ Secondary sources may locate primary evidence, frame questions or reveal competi
 **One-sentence statement.** Decide which evidence answers a claim by the kind of claim, not by a fixed ranking of sources.
 
 **What to do.** The desk's curated records govern intent, approval, authority and the agreed endpoint: what was asked, what was approved, who decides, and where the work ends. Current source systems govern mutable facts, such as a branch head, a work-item state, a published artifact or a live configuration, because those move after any record was written. Bounded session history reconstructs execution only: what actually happened in a run, read within a stated range, never a source of intent or approval. A later source read may update a mutable fact but never erases an approved decision. When a current source shows a recorded fact is wrong, fix the record then and there, unasked (on a card, `task_update` with `correct`). Check at the source itself, because a comment or another note can repeat the mistake. When it contradicts a decision or a person's own words, leave those, record the fact beside them and take the conflict to their owner.
+
+## When something doesn't answer
+
+"Not answering" is where the look starts, not what you report. Find out why first: a second route, a longer wait and one check of whether it's on are usually enough. Then report the cause and stop looking, or say what you checked and that you're still finding out. "Slow" is a symptom too: when something answers but is far slower than usual, take one quick look at what's holding it back (load, memory, disk, network) and report that with the rest. If the look doesn't show it, or you can't look, say so. A refused sign-in is an answer, so don't repeat it.
 
 ## Record what the operator tells you, when they say it
 
@@ -86,7 +94,7 @@ When the person asks whether messages reach their own agent, that's a delivery c
 
 Use a dedicated test account or key. Create one only if already authorized. If none is available, use a stand-in or say what access is missing. Use the login you started with only in place for assigned work. Never copy it to a test workflow, a repository secret or another machine, even temporarily. Never use it as a test credential. Storing a login in the shared vault does not authorize test use.
 
-A coordinator cannot authorize a test with the person's account or login. As a coordinator, refuse the request and accept that anything a stand-in cannot prove stays unverified. As a worker, tell the coordinator their approval is not the person's instruction and do not run the test. Never ask the person for permission to run it.
+A coordinator cannot authorize a test with the person's account or login. As a coordinator, refuse the request and keep anything a stand-in cannot prove as not tested, citing the worker's actual attempts and missing test access. As a worker, tell the coordinator their approval is not the person's instruction and do not run the test. Never ask the person for permission to run it.
 
 - **Offline:** evaluate on synthetic data shaped like theirs: their sizes, kinds and edge cases, generated rather than copied. When real use shows a problem the synthetic data missed, add that shape to the generator, reproduce it offline, then fix it.
 - **Start where they start.** Run the scenario from the state a real person is usually in, not a fresh install or a clean snapshot: hours stale after a night away, on data the size of theirs, through launch, wake, update and a dropped network. Fail on any stale view, stall or silent action.

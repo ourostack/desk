@@ -7,11 +7,12 @@
 // `syncWorkspace` never throws. Every Git call is bounded by a timeout and runs with `GIT_TERMINAL_PROMPT=0`;
 // `spawnGit` is an injectable seam over `spawnSync`, for tests only.
 
-import { spawn, spawnSync } from "node:child_process"
+import { spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
+import { spawnGitAsync } from "./spawn-git-async.js"
 import { deskFailure } from "./desk-failure.js"
-import { adoptMarkedEntries, blockDelivered, caughtUpStatus, clearLogsPending, commitPendingLogs, crewSyncAdvice, gitTimedOut, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
+import { adoptMarkedEntries, blockDelivered, caughtUpStatus, clearLogsPending, commitPendingLogs, crewSyncAdvice, gitTimedOut, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, heldBackWarning, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
 import { readUpstreamRefs } from "./fast-refs.js"
 import { isLinkedCheckout } from "../util/paths.js"
@@ -50,34 +51,6 @@ function run(spawnGit, root, args, timeoutMs) {
     timeout: timeoutMs,
     // The async fetch cannot answer the identity lookup's synchronous reads (each answered nothing and still cost three processes), so it runs on the plain environment.
     env: spawnGit === spawnGitAsync ? gitEnv() : remoteIdentityEnv({ root, args, env: gitEnv(), spawn: spawnGit }),
-  })
-}
-
-/**
- * `spawnSync`'s result shape, without blocking the event loop: the fetch is the one network call here and can take
- * seconds, and boot's own network checks run while it does. A timeout ends the child with SIGTERM, as `spawnSync` does.
- */
-export function spawnGitAsync(command, args, { timeout, env, spawnImpl = spawn }) {
-  return new Promise((resolve) => {
-    const stdout = []
-    const stderr = []
-    let timedOut = false
-    const child = spawnImpl(command, args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
-    const timer = setTimeout(() => {
-      timedOut = true
-      child.kill("SIGTERM")
-    }, timeout)
-    child.stdout.on("data", (chunk) => stdout.push(chunk))
-    child.stderr.on("data", (chunk) => stderr.push(chunk))
-    child.on("error", (error) => {
-      clearTimeout(timer)
-      resolve({ status: null, signal: null, stdout: "", stderr: "", error })
-    })
-    child.on("close", (status, signal) => {
-      clearTimeout(timer)
-      const result = { status, signal, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") }
-      resolve(timedOut ? { ...result, error: Object.assign(Object.assign(new Error("Run it again: git timed out"), { code: "session_sync_run_it_again_git_timed" }), { code: "ETIMEDOUT" }) } : result)
-    })
   })
 }
 
@@ -225,7 +198,7 @@ async function syncCheckout(options) {
   const { checkout, ...result } = synced
   // `desk_status` reads this back, so its health word carries a failed sync the way boot's does.
   const recorded = recordPullOutcome({ root: options.root, env: options.env, result, checkout })
-  const warning = !result.nothingToSync && staleCheckoutWarning({ root: options.root, env: options.env, recorded })
+  const warning = !result.nothingToSync && heldBackWarning({ root: options.root, env: options.env, recorded })
   if (warning) result.checkout_warning = warning
   // Whatever could not be committed now is the worker's to finish, which waits longer for a busy machine.
   return withDelivery(options, result, !["committed", "empty"].includes(logs) || hasWaitingSaves(options) || finishesLater(options, result, recorded))
@@ -408,7 +381,7 @@ export async function runSessionSyncCli({ argv = process.argv.slice(2), env = pr
       name: "session-sync.js",
       summary: "Sync the desk with its remote; print the diagnostic when the sync does not resolve. Always exits 0 for a sync outcome.",
       effect: "private",
-      output: "nothing when synced, else the diagnostic block",
+      output: "nothing when synced, else the diagnostic block and what keeps this checkout behind",
       flags: {
         root: { type: "string", description: "The desk to sync; the DESK env var when left out." },
         publication: { type: "string", description: "How commits reach the remote; `deferred` leaves the push for later." },
@@ -422,7 +395,7 @@ export async function runSessionSyncCli({ argv = process.argv.slice(2), env = pr
           return {}
         }
         const result = await syncFn({ root, env })
-        if (result.state === "unresolved") lines = `${result.diagnostic}\n`
+        lines = [result.state === "unresolved" && result.diagnostic, result.checkout_warning].filter(Boolean).map((said) => `${said}\n`).join("")
         return {}
       },
     }),

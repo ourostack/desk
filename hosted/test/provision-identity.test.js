@@ -338,6 +338,47 @@ test("--seed-ari records the accountId and issues no invite", async (t) => {
   assert.equal(context.readRecord().ari.accountId, ari.accountId);
 });
 
+for (const refusedWrite of ["ensureTables", "putAccount", "putBinding"]) {
+  for (const refusals of [1, 3, 21]) {
+    test(`--seed-ari keeps one account ID when ${refusedWrite} is refused ${refusals} times`, async (t) => {
+      const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+      const accountIds = [];
+      const savedIds = new Set();
+      const waits = [];
+      let remaining = refusals;
+      const store = new Proxy(context.store, {
+        get(target, name) {
+          const method = target[name];
+          if (typeof method !== "function") return method;
+          return async (...args) => {
+            if (name === "putAccount") accountIds.push(args[0].accountId);
+            if (name === refusedWrite && remaining-- > 0) throw new Error("HTTP 403 AuthorizationPermissionMismatch");
+            const result = await method.apply(target, args);
+            if (name === "putAccount") savedIds.add(args[0].accountId);
+            return result;
+          };
+        },
+      });
+      const running = context.go({ seedAri: true }, { openStore: async () => store, sleep: async (ms) => waits.push(ms) });
+      if (refusals === 21) {
+        await assert.rejects(running, /HTTP 403 AuthorizationPermissionMismatch/);
+        assert.equal(context.readRecord().ari?.accountId, undefined);
+      } else {
+        await running;
+        const { accountId } = context.readRecord().ari;
+        assert.deepEqual([...savedIds], [accountId]);
+        assert.ok(accountIds.every((id) => id === accountId));
+        assert.equal((await context.store.getAccount(accountId)).deskAccess, true);
+        assert.equal((await context.store.getBinding(accountId)).repo, "arimendelow/desk-rehearsal");
+      }
+      assert.ok(new Set(accountIds).size <= 1);
+      assert.ok(savedIds.size <= 1);
+      assert.deepEqual(waits, Array(Math.min(refusals, 20)).fill(15_000));
+      assert.match(context.logs.join("\n"), /Writing to the accounts store is refused.*retrying/);
+    });
+  }
+}
+
 test("--invite-ari in prod writes a 0600 file, passes no token in argv and logs none; in test it may print the link", async (t) => {
   const storage = { account: "stouroaccounts261e0b", id: "/subscriptions/s/resourceGroups/rg-ouro-identity/providers/Microsoft.Storage/storageAccounts/stouroaccounts261e0b", endpoint: "https://stouroaccounts261e0b.table.core.windows.net" };
   const prod = setup(t, { env: "prod", record: { storage, ari: { accountId: "acct-ari", githubUserId: 16390116, githubLogin: "arimendelow" } } });
@@ -411,6 +452,21 @@ test("a tenant name already taken moves to the next candidate", async (t) => {
   const put = context.fake.calls.find(({ args }) => args[0] === "rest" && args.includes("put"));
   assert.match(put.args.join(" "), /ciamDirectories\/ouroidtest\?/);
   assert.deepEqual(JSON.parse(put.input).properties.createTenantProperties, { displayName: "Ouro (test)", countryCode: "US" });
+});
+
+test("a tenant creation that may have worked names the host it was sent to", async (t) => {
+  const cloud = emptyCloud();
+  cloud.ciam = {};
+  const context = setup(t, { cloud, record: { tenant: null } });
+  let puts = 0;
+  const runner = async (cmd, args, options) => {
+    if (cmd !== "az" || args[0] !== "rest" || !args.includes("put")) return context.fake.runner(cmd, args, options);
+    puts += 1;
+    const stderr = "ERROR: Service Unavailable";
+    throw Object.assign(new Error(`az rest failed: ${stderr}`), { stderr });
+  };
+  await assert.rejects(context.go({}, { runner }), ({ message }) => /\nmanagement\.azure\.com didn't clearly answer\..*may or may not have been made/.test(message) && !message.includes("graph.microsoft.com"));
+  assert.equal(puts, 1);
 });
 
 test("under outcome B the Apple step stops with the admin-center text instead of calling Graph", async (t) => {
@@ -1409,6 +1465,144 @@ test("spike 4: a user flow refuses a brand-new service principal for about 30 se
   await assert.rejects(second.go(), /application id .* is invalid/i);
 });
 
+test("a user flow link that Graph answers with a failure of its own may have worked, so it isn't sent again", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let links = 0;
+  const fetch = async (url, options) => {
+    if (options.method !== "POST" || !url.endsWith("includeApplications")) return context.fake.fetch(url, options);
+    links += 1;
+    return new Response(JSON.stringify({ error: { code: "ServiceError", message: "The application id app is invalid" } }), { status: 503 });
+  };
+  await assert.rejects(context.go({}, { fetch }), /HTTP 503/);
+  assert.equal(links, 1);
+});
+
+for (const [what, fail] of [
+  ["whose answer breaks off", () => new Response(new ReadableStream({ start: (stream) => stream.error(new Error("The application id app is invalid")) }), { status: 201 })],
+  ["whose connection fails partway", () => {
+    throw new TypeError("The application id app is invalid", { cause: Object.assign(new Error("socket reset"), { code: "ECONNRESET" }) });
+  }],
+]) {
+  test(`a user flow link ${what} isn't sent again, even when the failure reads like a refusal`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    let links = 0;
+    const fetch = async (url, options) => {
+      const answer = await context.fake.fetch(url, options);
+      if (options.method !== "POST" || !url.endsWith("includeApplications")) return answer;
+      links += 1;
+      return fail();
+    };
+    await assert.rejects(context.go({}, { fetch }), /graph\.microsoft\.com.*may or may not have been made/);
+    assert.equal(links, 1);
+  });
+}
+
+const restPost = (args, path) => args[0] === "rest" && args[2] === "post" && args[4].endsWith(path);
+for (const [what, makes, reads, behind] of [
+  ["the consent", (args) => restPost(args, "oauth2PermissionGrants"), (args) => args[0] === "rest" && args[2] === "get" && args[4].includes("oauth2PermissionGrants?"), () => JSON.stringify({ value: [] })],
+  ["an app's roles", (args) => restPost(args, "appRoleAssignments"), (args) => args[0] === "rest" && args[2] === "get" && args[4].endsWith("appRoleAssignments"), () => JSON.stringify({ value: [] })],
+  ["the workflow's credential", (args) => isCall(args, "ad app federated-credential create"), (args) => isCall(args, "ad app federated-credential list"), () => ""],
+  ["the gateway's secret", (args) => isCall(args, "ad app credential reset") && args.includes("desk-gateway-test"), (args) => isCall(args, "ad app list"), (stdout) => JSON.stringify(JSON.parse(stdout || "[]").map((app) => ({ ...app, passwords: 0 })))],
+]) {
+  test(`a list that is behind doesn't make the run send ${what} again`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    const sent = [];
+    let stale = false;
+    let staleReads = 0;
+    const runner = async (cmd, args, options) => {
+      const answer = await context.fake.runner(cmd, args, options);
+      if (cmd !== "az") return answer;
+      if (makes(args)) {
+        sent.push(JSON.stringify([args, options?.input]));
+        stale = true;
+      } else if (stale && reads(args)) {
+        stale = false;
+        staleReads += 1;
+        return { ...answer, stdout: behind(answer.stdout) };
+      }
+      return answer;
+    };
+    await context.go({}, { runner });
+    assert.ok(staleReads > 0);
+    assert.ok(sent.length > 0);
+    assert.equal(new Set(sent).size, sent.length);
+    assert.match(context.logs.at(-1), /everything is in place/);
+  });
+}
+
+test("a list that is behind doesn't make the run add the Apple provider again", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let posts = 0;
+  let stale = false;
+  const fetch = async (url, options) => {
+    const answer = await context.fake.fetch(url, options);
+    if (!url.endsWith("/v1.0/identity/identityProviders")) return answer;
+    if (options.method === "POST") {
+      posts += 1;
+      stale = true;
+    } else if (stale) {
+      stale = false;
+      return new Response(JSON.stringify({ value: [] }));
+    }
+    return answer;
+  };
+  await context.go({}, { fetch });
+  assert.equal(posts, 1);
+  assert.equal(stale, false);
+});
+
+for (const failure of ['ERROR: Service Unavailable({"error":{"code":"Request_ResourceNotFound"}})', 'ERROR: Gateway Time-out({"m":"NotFound"})']) {
+  test(`a role grant through az that may have worked isn't sent again: ${failure}`, async (t) => {
+    const context = setup(t);
+    let posts = 0;
+    const runner = async (cmd, args, options) => {
+      if (cmd !== "az" || !restPost(args, "appRoleAssignments")) return context.fake.runner(cmd, args, options);
+      posts += 1;
+      throw Object.assign(new Error(`az rest failed: ${failure}`), { stderr: failure });
+    };
+    await assert.rejects(context.go({}, { runner }), /graph\.microsoft\.com.*may or may not have been made\. Check before/);
+    assert.equal(posts, 1);
+  });
+}
+
+test("adding a role to an app waits until Graph knows the app, as before", async (t) => {
+  const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+  let refusals = 2;
+  const runner = async (cmd, args, options) => {
+    if (cmd === "az" && isCall(args, "ad app permission add") && args.some((arg) => /=Role$/.test(arg)) && refusals-- > 0) {
+      const stderr = "ERROR: Resource 'app' does not exist or one of its queried reference-property objects are not present.";
+      throw Object.assign(new Error(`az ad app permission failed: ${stderr}`), { stderr });
+    }
+    return context.fake.runner(cmd, args, options);
+  };
+  await context.go({}, { runner });
+  assert.ok(refusals < 0);
+});
+
+for (const [what, list] of [["the gateway app", "includeApplications"], ["Apple", "identityProviders"]]) {
+  test(`a user flow list that is behind doesn't make the run link ${what} again`, async (t) => {
+    const cloud = withAppleKeyInVault(emptyCloud());
+    const context = setup(t, { cloud });
+    let stale = 0;
+    let made = false;
+    const linkPosts = [];
+    const fetch = async (url, options) => {
+      const inFlow = url.includes("/authenticationEventsFlows/");
+      if (options.method === "POST" && inFlow) linkPosts.push(url);
+      if (options.method === "POST" && (list === "includeApplications" ? url.endsWith(list) : url.endsWith("/authenticationEventsFlows"))) {
+        made = true;
+        stale = 2;
+      }
+      if (options.method === "GET" && made && inFlow && url.endsWith(list) && stale-- > 0) return new Response(JSON.stringify({ value: [] }));
+      return context.fake.fetch(url, options);
+    };
+    await context.go({}, { fetch });
+    assert.equal(linkPosts.length, 1);
+    assert.equal(cloud.graph.flows[0].apps.length, 1);
+    assert.equal(cloud.graph.flows[0].idps.length, 2);
+  });
+}
+
 // --- Spike fix round 2 (the scoped re-review) ------------------------------------------------------------------------
 
 const adminApp = (cloud) => cloud.graph.apps.find(({ displayName }) => displayName === "ouro-identity-admin");
@@ -1589,3 +1783,38 @@ test("round 3 r2-m2: a working secret is stored even when Graph never lists its 
   // The listing is never asked for on the success path.
   assert.ok(!context.fake.calls.some(({ cmd, args }) => cmd === "az" && args.slice(0, 4).join(" ") === "ad app credential list" && args.some((arg) => arg.includes("provision-identity-"))));
 });
+
+for (const [answer, stderr, stops] of [["a 503", 'ERROR: Service Unavailable({"message":"assignment already exists"})', true], ["a real refusal", 'ERROR: Bad Request({"error":{"message":"Permission being assigned already exists on the object"}})', false]]) {
+  test(`${answer} that says a role grant already exists ${stops ? "stops the run" : "counts as done"}`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    const sent = [];
+    const runner = async (cmd, args, options) => {
+      if (cmd !== "az" || !restPost(args, "appRoleAssignments")) return context.fake.runner(cmd, args, options);
+      sent.push(JSON.stringify([args, options?.input]));
+      if (sent.length === 1) throw Object.assign(new Error(`az rest failed: ${stderr}`), { stderr });
+      return context.fake.runner(cmd, args, options);
+    };
+    if (!stops) return context.go({}, { runner });
+    await assert.rejects(context.go({}, { runner }), /may or may not have been made\. Check before/);
+    assert.equal(sent.length, 1);
+  });
+}
+
+for (const [status, added] of [[503, 0], [401, 1]]) {
+  test(`invalid_client with HTTP ${status} ${added ? "replaces" : "doesn't replace"} the admin app's secret`, async (t) => {
+    const { cloud, admin } = spikeTenant(withAppleKeyInVault(emptyCloud()));
+    const context = setup(t, { cloud });
+    await context.go();
+    const before = admin.passwordCredentials.length;
+    let answered = false;
+    const fetch = async (url, options) => {
+      if (answered || !String(url).includes("/oauth2/v2.0/token")) return context.fake.fetch(url, options);
+      answered = true;
+      return new Response(JSON.stringify({ error: "invalid_client" }), { status });
+    };
+    const run = context.go({}, { fetch });
+    if (added) await run;
+    else await assert.rejects(run, /login\.microsoftonline\.com/);
+    assert.equal(admin.passwordCredentials.length, before + added);
+  });
+}

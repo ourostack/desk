@@ -124,18 +124,16 @@ export function writeMove(file, text) {
 export const writtenBy = () => Date.now() + 1
 
 /** Puts `target` on the note. `written` is when Desk had stopped writing files; without it, it may write from now on.
- * `already` lists files that hold what `target` brings in before Desk writes any. */
-export function recordUnfinished(index, { target, branch, from, written, already = [] }) {
+ * `already` replaces the files the note lists as there before Desk wrote any. */
+export function recordUnfinished(index, { target, branch, from, written, already }) {
   const file = unfinishedFile(index)
   // A legacy note has only the first target, without a branch.
   const previous = readMove(index)
   const same = previous && (!previous.branch || previous.branch === branch) ? previous : { targets: [], repairs: [] }
   const targets = new Set(same.targets)
   const repairs = [...same.repairs, ...(from ? [{ from, to: target }] : [])]
-  // Trying a target again finds files Desk itself wrote the last time.
-  const there = new Set([...(same.already ?? []), ...(targets.has(target) ? [] : already)])
   targets.add(target)
-  const text = branch ? moveText({ branch, targets, repairs, written, kept: same.kept, already: there }) : `${target}\n`
+  const text = branch ? moveText({ branch, targets, repairs, written, kept: same.kept, already: already ? new Set(already) : same.already }) : `${target}\n`
   writeMove(file, text)
   return { file, text, previous }
 }

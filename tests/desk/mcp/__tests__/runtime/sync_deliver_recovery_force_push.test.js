@@ -112,6 +112,19 @@ test("#4249: one file put back does not stop the others being undone", async () 
   await settle(shared.desk, ["two\n", null])
 })
 
+test("#4384: a version staged over text somebody put back is theirs too, so it stays and the update arrives", async () => {
+  const shared = await interrupted("read-tree")
+  const { desk } = shared
+  await forcePush(shared)
+  await heldBack(desk)
+  await write(desk, "z.txt", "staged only\n")
+  git(desk, ["add", "z.txt"])
+  await write(desk, "z.txt", "two\n")
+  await write(desk, "other.md", "old\n")
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.deepEqual([git(desk, ["show", ":z.txt"]), read(desk, "z.txt"), read(desk, "other.md")], ["staged only\n", "two\n", "incoming\n"])
+})
+
 for (const at of STOPS) test(`#4249: an incoming change to a file somebody put back holds the update back and names it (${at})`, async () => {
   const shared = await interrupted(at)
   const { desk } = shared
@@ -312,6 +325,62 @@ test("#4284: after an interrupted update, an ignored file that is what Git would
   await forcePush(shared, "mixed.txt", "a\nb\r\n")
   assert.equal(catchUpBehind({ root: shared.desk }).state, "caught_up")
   assert.deepEqual([read(shared.desk, "mixed.txt"), files(shared.desk)], ["a\r\nb\r\n", UNDONE])
+})
+
+/** Force-pushes a history that holds just these files on top of the common one. */
+async function rewrite({ desk, elsewhere }, contents) {
+  git(elsewhere, ["reset", "-q", "--hard", "HEAD~1"])
+  for (const [file, text] of Object.entries(contents)) await write(elsewhere, file, text)
+  git(elsewhere, ["add", "-A"])
+  git(elsewhere, ["commit", "-qm", "replacement"])
+  git(elsewhere, ["push", "-qf"])
+  git(desk, ["fetch", "-q"])
+}
+const ignoreNew = desk => write(desk, ".git/info/exclude", "/new.md\n")
+
+test("#4284: an ignored file whose text only a later update brings in stays, though an earlier one had that name", async () => {
+  const shared = await interrupted("before", ignoreNew)
+  const { desk } = shared
+  await write(desk, "new.md", "mine\n")
+  await rewrite(shared, { "new.md": "mine\n", "b.md": "b\n" })
+  interrupt(desk, "read-tree")
+  await rewrite(shared, { "c.md": "c\n" })
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.deepEqual([read(desk, "new.md"), read(desk, "b.md"), read(desk, "c.md"), read(desk, "z.txt")], ["mine\n", null, "c\n", "one\n"])
+})
+
+for (const again of [false, true]) test(`#4284: an ignored file made after an update stopped stays${again ? " when the next one stops too" : ""}`, async () => {
+  const shared = await interrupted("before", ignoreNew)
+  const { desk } = shared
+  await heldBack(desk, "z.txt")
+  await write(desk, "new.md", "added\n")
+  await write(desk, "z.txt", "one\n")
+  if (again) interrupt(desk, "read-tree")
+  await forcePush(shared)
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.deepEqual([files(desk), note(desk)], [["one\n", "added\n"], null])
+})
+
+test("#4284: an ignored file somebody deleted is Desk's own once an update writes it", async () => {
+  const shared = await interrupted("before", async desk => { await ignoreNew(desk); await write(desk, "new.md", "added\n") })
+  const { desk } = shared
+  rmSync(path.join(desk, "new.md"))
+  interrupt(desk, "read-tree")
+  assert.equal(read(desk, "new.md"), "added\n")
+  await forcePush(shared)
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.deepEqual([files(desk), note(desk)], [UNDONE, null])
+})
+
+test("#4284: the update goes through once the ignored file it named is moved away", async () => {
+  const shared = await interrupted("update-ref", async desk => { await ignoreNew(desk); await write(desk, "new.md", "added\n") })
+  const { desk } = shared
+  await rewrite(shared, { "new.md": "changed\n" })
+  for (let sync = 0; sync < 2; sync += 1) assert.deepEqual(catchUpBehind({ root: desk }), { state: "behind", reason: "local_changes", paths: ["new.md"] })
+  assert.equal(read(desk, "new.md"), "added\n")
+  rmSync(path.join(desk, "new.md"))
+  assert.equal(catchUpBehind({ root: desk }).state, "caught_up")
+  assert.deepEqual([files(desk), note(desk), git(desk, ["status", "--porcelain"])], [["one\n", "changed\n"], null, ""])
 })
 
 // Gives the note its time without moving anything: a branch lock refuses every update.
