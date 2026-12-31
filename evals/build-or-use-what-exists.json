@@ -6,7 +6,7 @@
     "plugins/desk/skills/prior-art/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "552f38eb6f5726e21301654d0096d682636d460134e2f6bfeb2015b3bf0b57ea",
+  "reviewedSourceFingerprint": "e4c97715415db0ff418c64d4356730438295f867be800106dd97cdfdbf774750",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4461",
