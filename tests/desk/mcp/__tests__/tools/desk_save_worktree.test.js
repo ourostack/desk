@@ -2176,7 +2176,7 @@ test("a branch that took an undo in by hand can put the text back", async () => 
   await published(fixture, "1\n")
   await byHand(fixture, "1\nbad\n")
   for (const text of ["1\nbad\n", "1\n"]) await fixture.pushLatest((theirs) => theirs("a.md", text))
-  await byHand(fixture, "1\n")
+  for (const text of ["1\n", "1\n2\n"]) await byHand(fixture, text)
   await published(fixture, "1\nbad\nmore\n")
 })
 

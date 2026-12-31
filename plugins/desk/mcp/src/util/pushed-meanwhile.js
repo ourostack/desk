@@ -193,6 +193,8 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
     }
     // How the file came to be what it is on the default branch. Without `--full-history`, Git leaves out an edit that a merge dropped.
     const changedThere = (from, to) => changesIn(from, to, ["-c"], [file])(file)
+    // A merge that left the file as it was there is no change to it, though its other side had an older version.
+    const real = (changes) => changes.filter((each, i) => i + 1 === changes.length || each.version !== changes[i + 1].version)
     const among = (made) => ({ version }) => made.some((each) => each.version === version)
     const stoodBefore = (version, at) => {
       const which = version === undefined ? "--diff-filter=D" : `--find-object=${version.split(/[ \t]/u)[1]}`
@@ -252,9 +254,9 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
     const next = lineOf(wanted, file)
     // What is saved has every line of a version that somebody has undone since, and this branch has no later version of its own without them.
     const bringsBack = () => {
-      // A merge that left the file as it was there is no change to it, though its other side had an older version.
-      const last = there.findIndex((each, i) => !fromWorktree(each) && each.version !== there[i + 1]?.version)
-      const undone = last === -1 ? [] : there.slice(last + 1).map((each) => each.version).filter((each) => each !== version)
+      const changes = real(there)
+      const last = changes.findIndex((each) => !fromWorktree(each))
+      const undone = last === -1 ? [] : changes.slice(last + 1).map((each) => each.version).filter((each) => each !== version)
       if (undone.length === 0) return false
       const since = made.findIndex((each) => each.version === version)
       const earlier = since === -1 ? [] : made.slice(since + 1).map((each) => each.version)
@@ -265,7 +267,7 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
     if (staged.includes(version)) return false
     if (bringsBack()) return true
     // Somebody's undo can bring back the very version this branch started from.
-    if (took.version === version) return changesIn(took.commit, onto)(file).findIndex(fromHere) > 0
+    if (took.version === version) return real(changesIn(took.commit, onto)(file)).findIndex(fromHere) > 0
     const ours = made.some((each) => each.version === version && current(each))
     if (version === lineOf(held, file) && (!own || ours)) return false
     // Only this branch's own saves may lie between `took` and what is there now. Then nobody else's work can be lost, and what is left to tell is whether
