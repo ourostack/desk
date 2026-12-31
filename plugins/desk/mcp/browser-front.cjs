@@ -188,7 +188,6 @@ function browserFront(options) {
   });
 
   function hostEnded() {
-    if (hostGone) return;
     var rest = fromHost.rest();
     if (rest !== "" && !taken(rest)) lastLine = rest;
     hostGone = true;
@@ -215,7 +214,7 @@ function browserFront(options) {
       if (browser !== null) browser.child.stdin.end();
       input.emit("error", error);
     });
-    if (stdin.resume) stdin.resume();
+    stdin.resume();
   });
 
   // Whether the host's stream takes more; Desk's server waits for "drain" when it does not.
@@ -253,7 +252,7 @@ function browserFront(options) {
       return output;
     },
     removeListener: function (event, listener) {
-      if (stdout.removeListener) stdout.removeListener(event, listener);
+      stdout.removeListener(event, listener);
       return output;
     }
   };

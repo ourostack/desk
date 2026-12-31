@@ -664,13 +664,21 @@ test("importIndex loads index.js as an ES module and starts it through its entry
   writeFileSync(fixture, [
     "export const calls = []",
     "export async function main(options) { calls.push(['main', options.argv, options.crashHandlers, typeof options.onClosed]) }",
-    "export function runIfEntrypoint(options) { calls.push(['guard', options.argv[1]]); return options.launch({ onClosed: () => {}, crashHandlers: true }) }",
+    "export function runIfEntrypoint(options) { calls.push(['guard', options.argv[1]]); if (options.argv[1].endsWith('failed.js')) return options.startDiagnostic({ error: 'no' }); return options.launch({ onClosed: () => {}, crashHandlers: true }) }",
+    "export function startStartupExceptionDiagnostic(options) { calls.push(['diagnostic', options]) }",
     "",
   ].join("\n"))
   await bootstrap.importIndex(fixture, ["--x"])
   const loaded = await import(pathToFileURL(fixture).href)
   // The guard's options reach main: Desk in bootstrap's own process installs the crash handlers and exits when the host closes stdin, like index.js run directly.
   assert.deepEqual(loaded.calls, [["guard", fixture], ["main", ["--x"], true, "function"]])
+
+  // When Desk fails to start, its diagnostic answers on the same streams.
+  const failed = path.join(root, "failed.js")
+  copyFileSync(fixture, failed)
+  await bootstrap.importIndex(failed, [], { input: "in", output: "out" })
+  const { calls } = await import(pathToFileURL(failed).href)
+  assert.deepEqual(calls, [["guard", failed], ["diagnostic", { error: "no", input: "in", output: "out" }]])
 })
 
 test("an index.js that cannot load is served as a degraded state, never a crash", async () => {
@@ -787,6 +795,7 @@ test("another Node runs index.js under the idle proxy by default, and directly, 
   signals.emit("SIGTERM")
   signals.emit("SIGINT")
   assert.deepEqual(child.killed, ["SIGTERM", "SIGINT"])
+  child.stdin.emit("error", new Error("EPIPE"))
   child.emit("exit", 3, null)
   child.emit("close", 3, null)
   await new Promise((resolve) => setImmediate(resolve))
@@ -808,6 +817,18 @@ test("another Node runs index.js under the idle proxy by default, and directly, 
   second.emit("close", null, "SIGKILL")
   await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(kills, [[process.pid, "SIGKILL"]])
+
+  // Something the child started can hold its output open past the wait; closing later ends nothing twice.
+  const third = fakeChild()
+  const ended = bootstrap.run({
+    ...machine(root, { env: { PATH: "", DESK_MCP_IDLE_MS: "0" } }), args: [], stdin: new PassThrough(), stdout: new PassThrough(), spawn: () => third, signals, kill() {},
+    exit: (code) => exits.push(code),
+  })
+  third.emit("exit", 4, null)
+  await ended
+  third.emit("close", 4, null)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(exits, [3, 4])
 })
 
 test("a Node that cannot be spawned falls back to the degraded responder under both idle-proxy and idle-off paths", async () => {

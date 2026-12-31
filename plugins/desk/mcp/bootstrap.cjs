@@ -636,21 +636,21 @@ function importIndex(indexFile, args, streams) {
   });
 }
 
-// How long a piped child's last output gets after the child ends. Chosen 2026-12-31 for #4460; a pipe is normally empty within milliseconds.
+// How long a child's last output gets after it ends. Chosen 2026-12-31 for #4460; a pipe is normally empty within milliseconds.
 var LAST_OUTPUT_MS = 1000;
 
-// With `input` and `output`, the child's stdin and stdout go through them; otherwise it inherits this process's.
+// The child's stdin and stdout go through `input` and `output`.
 function reexec(options) {
   return new Promise(function (resolve) {
     var child;
     try {
-      child = options.spawn(options.node, [options.indexFile].concat(options.args), { stdio: options.input ? ["pipe", "pipe", "inherit"] : "inherit", env: options.env, cwd: options.cwd, windowsHide: true });
+      child = options.spawn(options.node, [options.indexFile].concat(options.args), { stdio: ["pipe", "pipe", "inherit"], env: options.env, cwd: options.cwd, windowsHide: true });
     } catch (error) {
       resolve(options.onSpawnError(error));
       return;
     }
     // A child that could not start leaves the input to the responder.
-    if (options.input && child.pid !== undefined) {
+    if (child.pid !== undefined) {
       // A write to a child that just ended; its exit ends this process.
       child.stdin.on("error", function () {});
       options.input.pipe(child.stdin);
@@ -690,11 +690,7 @@ function reexec(options) {
       resolve();
     }
     child.on("exit", function (code, signal) {
-      if (!options.input) {
-        leave(code, signal);
-        return;
-      }
-      // "close" comes after the last of a piped child's output, unless something the child started still holds that output open. The host then gets what is still queued here.
+      // "close" comes after the last of the child's output, unless something the child started still holds that output open. The host then gets what is still queued here.
       var timer = setTimeout(function () {
         leave(code, signal);
       }, LAST_OUTPUT_MS);
