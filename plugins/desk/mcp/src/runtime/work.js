@@ -15,7 +15,7 @@ import { loadFrontmatterParser } from "../desk/organization.js"
 import { readStates, writeStates } from "./poll-state.js"
 import { hashOf, startSeat } from "./seats.js"
 import { stopTree } from "./spawn-git-async.js"
-import { cardName, lookAt, notRead, openDesk, readConfig, WORKED, workHome } from "./work-ready.js"
+import { cardName, lookAt, notRead, openDesk, readConfig, stopOf, WORKED, workHome } from "./work-ready.js"
 
 const MINUTE = 60_000
 const LOOK_MS = 10 * MINUTE
@@ -92,9 +92,10 @@ async function runWork({ id, config, command, env = process.env, out = process.s
   // While an agent works, no Git command may take so long that the agent isn't still by the time somebody else could start.
   const limit = () => (still ? MINUTE : Math.min(MINUTE, Math.max(250, shown + 0.8 * stale - Date.now())))
   try {
-    const desk = config.desks.length > 0 ? openDesk(issue ? config.desks[0] : place, env, limit) : null
+    const desks = config.desks.map((one) => openDesk(one, env, limit))
+    const desk = desks[issue ? 0 : config.desks.indexOf(place)]
     const readCard = () => {
-      const text = desk.card(id.slice(place.name.length + 1))
+      const text = desk.read(`${id.slice(place.name.length + 1)}/task.md`)
       const { data, content } = parseCard(text ?? "")
       const { open, quotes } = askedFor(content)
       return { works: text !== null && WORKED.includes(data.status), status: text === null ? "not on the desk" : data.status, asked: [...open, ...quotes] }
@@ -106,6 +107,8 @@ async function runWork({ id, config, command, env = process.env, out = process.s
         throw refused(id, seat.host === null ? `nobody can tell who has it: ${seat.reason}` : `an agent on ${seat.host} has it (${seat.owner})`)
       }
     }
+    const halted = stopOf(desks)
+    if (halted) throw refused(id, halted, "wait until _meta/work-stopped.md is gone from the desk")
     // Read once the seat is ours, so what was published before that counts.
     const before = issue ? null : readCard()
     if (before && !before.works) throw refused(id, `the published card is ${before.status}, so there is nothing to do now`)
@@ -160,7 +163,12 @@ async function runWork({ id, config, command, env = process.env, out = process.s
           shown = now
           pause(false)
           let card = null
-          try { card = issue ? null : readCard() } catch { /* the next beat reads it again */ }
+          let halt = null
+          try {
+            card = issue ? null : readCard()
+            halt = stopOf(desks)
+          } catch { /* the next beat reads it again */ }
+          if (halt) return stop(halt)
           if (card && !card.works) return stop(`the published card is ${card.status}`)
           if (card?.asked.some((words) => !before.asked.includes(words))) return stop("what the card asks for changed")
         }
@@ -220,7 +228,8 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
   // The one that was opened last, until its agent has started or it is gone. Nothing else opens meanwhile, so `room` sees its load.
   let opening = null
   const github = notRead()
-  const old = () => Date.now() - github.at > seconds("github")
+  const asks = () => config.issues || github.refs.size > 0
+  const old = () => asks() && Date.now() - github.at > seconds("github")
   let queue = []
   let prints = new Map()
   let nextLook = 0
@@ -256,7 +265,8 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
   const look = async (read) => {
     const begun = Date.now()
     // Something may have happened on GitHub since it was read, but it's too early to ask again.
-    nextLook = read || old() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
+    if (!read && old() && openAt > Date.now()) nextLook = openAt
+    else nextLook = read || old() || !asks() ? Date.now() + LOOK_MS : github.at + seconds("github") + 1
     // Whether a worker that ended got anywhere shows once its card has been read again.
     const judge = (now, sure) => {
       for (const [id, { look, print, ended, fails = 0 }] of Object.entries(memory)) {
@@ -304,7 +314,7 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
     try {
       if (opening && !connected.has(opening.id) && Date.now() - opening.at >= MINUTE) ended(opening.id, { failed: true, refused: "its worker never started" })
       // GitHub is only read when somebody could be opened.
-      if (Date.now() >= nextLook) await look(old() && room())
+      if (Date.now() >= nextLook) await look(old() && !opening && Date.now() >= openAt && room())
       const free = () => (queue = queue.filter(({ id }) => !connected.has(id))).length > 0 && !opening
       if (free() && Date.now() >= openAt) {
         let fits = room()
@@ -339,6 +349,7 @@ async function serveWork({ config, file, script, env = process.env, log, exit = 
         if (!started) continue
         if (opening?.id === id) opening = null
         openAt = Math.max(openAt, Date.now() + Math.max(seconds("settle"), quick >= 3 ? wait(quick - 2) : 0))
+        if (old()) nextLook = Math.min(nextLook, openAt)
         plan()
       }
     }).on("close", () => { if (id) ended(id, end) })

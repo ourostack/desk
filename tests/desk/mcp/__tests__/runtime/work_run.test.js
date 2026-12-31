@@ -95,7 +95,10 @@ test("a worker ends with its agent though something still holds the output, and 
   const oak = host("oak")
   const pid = path.join(dir, "pid")
   const held = oak.start("run", ID, "--", "node", "-e", `const c = require("child_process").spawn("sleep", ["30"], { detached: true, stdio: "inherit" }); require("fs").writeFileSync(${JSON.stringify(pid)}, String(c.pid)); c.unref()`)
-  try { assert.equal(await Promise.race([held.ended, sleep(10_000)]), 0, held.text) } finally { process.kill(Number(read(pid)), "SIGKILL") }
+  try { assert.equal(await Promise.race([held.ended, sleep(10_000)]), 0, held.text) } finally {
+    // Process id 0 would be this test's own group.
+    if (read(pid)) process.kill(Number(read(pid)), "SIGKILL")
+  }
   const file = path.join(dir, "ticks")
   const talks = oak.start("run", ID, "--", "node", "-e", `setInterval(() => { console.log("."); require("fs").appendFileSync(${JSON.stringify(file)}, ".") }, 50)`)
   await until(() => read(file), { say: () => talks.text })
@@ -176,4 +179,18 @@ test("an issue or pull request is claimed first: a predecessor's claim is taken 
   assert.equal(refs(), "")
   const box = host("box", { ...claims(mine), desks: [] }).work("run", "o/r#1", "--", "node", "-e", "0")
   assert.equal(box.status, 1, "without a seat nobody can tell that the holder is gone")
+})
+
+test("an agent on a card or an issue is told to stop when everything is stopped", { skip }, async () => {
+  const { host, publish } = world()
+  publish({ a: card("a", { steps: [["build", "pending", "—"]] }) })
+  const oak = host("oak")
+  const agent = ["--", "node", "-e", "process.on('SIGTERM', () => { console.log('pushed'); process.exit(0) }); console.log('up'); setInterval(() => {}, 1000)"]
+  const runs = ["home/garden/a", "o/r#1"].map((id) => oak.start("run", id, ...agent))
+  for (const run of runs) await until(() => run.text.includes("up"), { say: () => run.text })
+  publish({ "_meta/work-stopped.md": "Robin: stop" })
+  for (const run of runs) {
+    assert.equal(await run.ended, 1)
+    assert.match(run.text, /pushed[^]*Robin: stop/u)
+  }
 })

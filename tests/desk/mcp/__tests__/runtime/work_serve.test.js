@@ -131,22 +131,35 @@ test("serve hears its workers while a slow GitHub is being read", { skip }, asyn
   assert.match(serve.text, /opened[^]*ended[^]*opened/u)
 })
 
-test("room is asked again after a look, because an agent may have filled the machine while GitHub was read", { skip }, async (t) => {
+test("room is only asked when somebody could be opened, and settleSeconds after the last agent started", { skip }, async (t) => {
   const { dir, host, publish, github } = world()
   publish({ a: open("a"), b: open("b") })
-  const watched = path.join(dir, "watched")
+  github()
+  const [watched, asked, started] = ["watched", "asked", "started"].map((name) => path.join(dir, name))
   writeFileSync(watched, "")
-  github({ slow: 3000 })
-  const opener = ["node", "-e", `require("child_process").spawn("sh", ["-c", "sleep 5.5; " + process.argv[1]], { detached: true, stdio: "ignore" }).unref()`, "{command}"]
-  const serve = host("oak", { issues: "org:o", githubSeconds: 4, agent: staying(dir), open: opener, watch: [watched], room: ["node", "-e", `process.exit(require("fs").existsSync(${JSON.stringify(path.join(dir, "pids"))}) ? 1 : 0)`] }).start("serve")
-  t.after(() => { serve.child.kill("SIGKILL"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
+  const stamp = (file) => `require("fs").appendFileSync(${JSON.stringify(file)}, Date.now() + "\\n")`
+  const times = (file) => read(file).split("\n").filter(Boolean).map(Number)
+  const opener = ["node", "-e", `require("child_process").spawn("sh", ["-c", "sleep 2; " + process.argv[1]], { detached: true, stdio: "ignore" }).unref()`, "{command}"]
+  const serve = host("oak", { issues: "org:o", settleSeconds: 2, agent: ["node", "-e", stamp(started)], open: opener, watch: [watched], room: ["node", "-e", stamp(asked)] }).start("serve")
+  t.after(() => serve.child.kill("SIGKILL"))
   await until(() => /opened/u.test(serve.text))
-  // The look that this starts asks for room before the agent runs, and ends after it does.
-  await sleep(4300)
-  appendFileSync(watched, "x\n")
-  await until(() => pids(dir).length === 1, { say: () => serve.text })
-  await sleep(4000)
-  assert.equal(count(serve.text, "opened "), 1)
+  const before = times(asked).length
+  // Something happens all the time, and GitHub is due again.
+  const busy = setInterval(() => appendFileSync(watched, "x\n"), 300)
+  t.after(() => clearInterval(busy))
+  await until(() => times(asked).length > before, { say: () => serve.text })
+  assert.ok(times(asked)[before] - times(started)[0] > 1900, `asked ${times(asked)[before] - times(started)[0]} ms after the agent started`)
+})
+
+test("room isn't asked when nothing is ready and GitHub has nothing to say", { skip }, async (t) => {
+  const { dir, host, publish, github } = world()
+  publish({ a: card("a", { status: "drafting", next: "Water it." }) })
+  github()
+  const asked = path.join(dir, "asked")
+  const serve = host("oak", { room: ["node", "-e", `require("fs").writeFileSync(${JSON.stringify(asked)}, "x")`] }).start("serve")
+  t.after(() => serve.child.kill("SIGKILL"))
+  await sleep(2500)
+  assert.equal(read(asked), "")
 })
 
 test("serve knows its worker while the worker is still claiming", { skip }, async (t) => {

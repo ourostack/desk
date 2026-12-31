@@ -35,7 +35,7 @@ if (query.includes("search(")) {
   if (world.noIssues && args.at(-1).includes("is:issue")) { console.error("502"); process.exit(1) }
   const until = / created:<=(\\S+)/.exec(args.at(-1))?.[1] ?? "9"
   const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt))
-  console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
+  console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
 } else if (query) {
   if (world.noRefs) { console.error("502"); process.exit(1) }
   const data = {}
@@ -93,13 +93,13 @@ export function world(state = {}) {
   chmodSync(path.join(bin, "gh"), 0o755)
   const github = (next) => writeFileSync(file, JSON.stringify({ issues: [], pulls: [], refs: {}, ...next }))
   github(state)
-  /** Publishes cards, `{ slug: text | null }`. */
+  /** Publishes cards, `{ slug: text | null }`. A key with a slash is any other file. */
   const publish = (cards) => {
     for (const [slug, text] of Object.entries(cards)) {
-      const at = path.join(seed, "garden", slug)
-      mkdirSync(at, { recursive: true })
-      if (text === null) git(seed, ["rm", "-q", "-r", `garden/${slug}`])
-      else writeFileSync(path.join(at, "task.md"), text)
+      const file = slug.includes("/") ? slug : `garden/${slug}/task.md`
+      mkdirSync(path.dirname(path.join(seed, file)), { recursive: true })
+      if (text === null) git(seed, ["rm", "-q", file])
+      else writeFileSync(path.join(seed, file), text)
     }
     git(seed, ["add", "-A"])
     git(seed, ["commit", "-q", "-m", "cards"])

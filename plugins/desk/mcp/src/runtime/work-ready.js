@@ -61,9 +61,9 @@ export function openDesk({ repo, branch }, env, limit = () => 60_000) {
     git(["update-ref", tracked, commit], { allowFailure: true })
     return commit
   }
-  /** The published card in folder `at`, or null when it isn't there. */
-  const card = (at) => {
-    const file = `${published()}:${at}/task.md`
+  /** The published file `name`, or null when it isn't there. */
+  const read = (name) => {
+    const file = `${published()}:${name}`
     return git(["ls-tree", ...file.split(":")]).stdout === "" ? null : git(["show", file]).stdout
   }
   /** Calls `use` with a folder that holds every published card, each look its own, so looks never share an index. */
@@ -77,7 +77,13 @@ export function openDesk({ repo, branch }, env, limit = () => 60_000) {
       rmSync(root, { recursive: true, force: true })
     }
   }
-  return { git, card, withCards }
+  return { git, read, withCards }
+}
+
+/** Why nothing may run now, or null: a person's stop, published on one of the desks. */
+export function stopOf(desks) {
+  const said = desks.map((desk) => desk.read("_meta/work-stopped.md")).find((text) => text !== null)
+  return said === undefined ? null : `everything is stopped: ${said.replace(/\s+/gu, " ").trim()}`
 }
 
 const PULL = `fragment pull on PullRequest{number title state url createdAt updatedAt headRefName headRefOid mergeable repository{nameWithOwner}
@@ -97,16 +103,20 @@ async function gh(args, env, { partial = false } = {}) {
   return JSON.parse(done.stdout)
 }
 /** Everything a search finds, newest first. GitHub gives 1,000 at most, so what's older is asked for again. */
-async function searched(query, q, env) {
+async function searched(query, q, env, problems) {
   const found = new Map()
+  let total
   for (let older = ""; ;) {
     const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `q=${q} sort:created-desc${older}`], env)
     const nodes = pages.flatMap((page) => page.data.search.nodes)
     const before = found.size
     for (const node of nodes) found.set(refOf(node), node)
-    if (found.size === before || !(pages[0].data.search.issueCount > nodes.length)) return [...found.values()]
+    total ??= pages[0].data.search.issueCount
+    if (found.size === before || !(total > found.size)) break
     older = ` created:<=${nodes.at(-1).createdAt}`
   }
+  if (total > found.size) problems.push(`GitHub gave ${found.size} of ${total} for ${q}`)
+  return [...found.values()]
 }
 
 /** What GitHub says of each `owner/repo#number`: an issue or pull request, or null when there is none. One it couldn't tell is left out. */
@@ -219,8 +229,10 @@ export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), p
 export async function lookAt({ config, env, memory = {}, judge = () => {}, github = notRead(), read = true, now = Date.now() }) {
   const cards = []
   const seats = new Map()
-  for (const desk of config.desks) {
-    const { git, withCards } = openDesk(desk, env)
+  const desks = config.desks.map((desk) => openDesk(desk, env))
+  const stopped = stopOf(desks)
+  for (const [index, desk] of config.desks.entries()) {
+    const { git, withCards } = desks[index]
     const found = await withCards((root) => rankedCards(root, { env, now }))
     cards.push(...found.cards.map((card) => ({ ...card, id: `${desk.name}/${card.path}` })))
     for (const [ref, seat] of readSeats({ git, host: config.host, env, staleMs: config.staleSeconds * 1000 })) if (seat.live) seats.set(ref, seat)
@@ -230,7 +242,7 @@ export async function lookAt({ config, env, memory = {}, judge = () => {}, githu
   if (read && config.issues) {
     // Both or neither: with one of them missing, an issue and its pull request could each get an agent.
     await attempt(async () => {
-      [github.issues, github.pulls] = await Promise.all([searched(ISSUES, `${config.issues} is:issue is:open`, env), config.desks.length > 0 ? searched(PULLS, `${config.issues} is:pr is:open author:@me`, env) : []])
+      [github.issues, github.pulls] = await Promise.all([searched(ISSUES, `${config.issues} is:issue is:open`, env, github.problems), config.desks.length > 0 ? searched(PULLS, `${config.issues} is:pr is:open author:@me`, env, github.problems) : []])
     })
     for (const pull of github.pulls) github.refs.set(refOf(pull), { __typename: "PullRequest", ...pull })
   }
@@ -263,14 +275,14 @@ export async function lookAt({ config, env, memory = {}, judge = () => {}, githu
     }),
   ]
   const prints = new Map(items.map(({ id, print }) => [id, hashOf(print)]))
-  judge(prints, github.at > 0 && problems.length === 0)
+  judge(prints, (github.at > 0 || !config.issues) && problems.length === 0)
   const ready = []
   const waiting = []
   let at = Infinity
   for (const { id, title, group, created = "", reason, waits, at: date = Infinity } of items) {
     const seat = seats.get(`refs/seats/${hashOf(id)}`)
     const { fails, until = 0, look } = memory[id] ?? {}
-    const why = waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : look ? "its agent has just ended, and GitHub hasn't been read since" : until > now ? `retry at ${iso(until)}: ${fails} ${fails === 1 ? "try" : "tries"} got no further` : null)
+    const why = stopped ?? waits ?? (seat ? `an agent on ${seat.record.host} has had it since ${seat.record.startedAt}` : look ? "its agent has just ended, and GitHub hasn't been read since" : until > now ? `retry at ${iso(until)}: ${fails} ${fails === 1 ? "try" : "tries"} got no further` : null)
     at = Math.min(at, date, seat ? seat.at + config.staleSeconds * 1000 : Infinity, until > now ? until : Infinity)
     if (why) waiting.push({ id, title, reason: why })
     else ready.push({ id, title, reason, group, created })

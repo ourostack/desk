@@ -60,6 +60,10 @@ Cards with an open item under `## Asked for` come first, then issues labelled `p
 
 An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, the next step counts the same way. An issue a card only waits for stays ready.
 
+## Stop everything
+
+Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, and their words. Every machine that has the desk in its config then opens nothing, `ready` shows everything as waiting with those words, and running agents are told to stop, with a minute to push their branch. Take the file away and the work is ready again. Make one only when a person said stop. To stop one card, set that card's status.
+
 ## When an agent is ended
 
-`run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when another machine has taken over, or after two hours without output. If `run` itself is killed, its agent ends with it. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. On Windows an agent can't be paused, and it outlives a killed `run`.
+`run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when everything is stopped, when another machine has taken over, or after two hours without output. If `run` itself is killed, its agent ends with it. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. On Windows an agent can't be paused, and it outlives a killed `run`.

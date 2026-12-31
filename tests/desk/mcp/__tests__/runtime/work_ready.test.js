@@ -129,3 +129,25 @@ test("issues past the most that one GitHub search gives are read too", { skip },
   github({ most: 2, issues: [1, 2, 3, 4, 5].map((number) => issue(`o/r#${number}`, { createdAt: `2026-12-0${number}T00:00:00Z` })) })
   assert.deepEqual(host("oak", { issues: "org:o" }).ready().ready.map(({ id }) => id), [5, 4, 3, 2, 1].map((number) => `o/r#${number}`))
 })
+
+test("work ready says so when GitHub gives fewer than it counts", { skip }, () => {
+  const { host, github, publish } = world()
+  publish({ a: card("a", { status: "drafting", next: "Water it." }) })
+  github({ missing: 3, issues: [issue("o/r#1")] })
+  const run = host("oak", { issues: "org:o" }).work("ready")
+  assert.match(run.stdout, /o\/r#1/u)
+  assert.match(run.stderr, /1 of 4/u)
+})
+
+test("a published _meta/work-stopped.md stops everything, and taking it away starts it again", { skip }, () => {
+  const { host, github, publish } = world()
+  github({ issues: [issue("o/r#1")] })
+  publish({ a: card("a", { steps: [["build", "pending", "—"]] }), "_meta/work-stopped.md": "Robin, 5 January:\n\"stop, all of it\"\n" })
+  const oak = host("oak", { issues: "org:o" })
+  const { ready, waiting } = oak.ready()
+  assert.deepEqual(ready, [])
+  for (const id of ["home/garden/a", "o/r#1"]) assert.match(why(waiting, id), /Robin, 5 January: "stop, all of it"/u)
+  assert.match(oak.work("run", "o/r#1").stderr, /Robin/u)
+  publish({ "_meta/work-stopped.md": null })
+  assert.deepEqual(oak.ready().ready.map(({ id }) => id), ["o/r#1", "home/garden/a"])
+})
