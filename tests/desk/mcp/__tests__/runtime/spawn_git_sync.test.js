@@ -117,10 +117,10 @@ test("an aborted command closes its connection", async (t) => {
   const { closed } = await Promise.race([connection, running.then((result) => assert.fail(`it never connected: ${JSON.stringify(result)}`))])
   abort.abort()
   const result = await running
-  assert.deepEqual([result.status, result.error.code], [null, "ABORT_ERR"])
+  assert.deepEqual([result.status, result.error.code], [null, "spawn_git_stopped"])
   assert.equal(await within(10_000, closed), "closed", "the connection's process is still running")
   const never = await spawnGitAsync("git", ["--version"], { timeout: 1000, signal: abort.signal, spawnImpl: () => assert.fail("it started") })
-  assert.deepEqual([never.status, never.error.code], [null, "ABORT_ERR"])
+  assert.deepEqual([never.status, never.error.code], [null, "spawn_git_stopped"])
 })
 
 test("spawnGitAsync writes `input` and runs in `cwd`", async (t) => {

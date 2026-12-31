@@ -71,7 +71,7 @@ export function spawnGitAsync(command, args, { timeout, env, cwd, input, signal:
     const stderr = []
     let stopped
     let why
-    const aborted = () => Object.assign(new Error("Run it again: git was stopped before it finished"), { code: "ABORT_ERR" })
+    const aborted = () => Object.assign(new Error("Run it again: git was stopped before it finished"), { code: "spawn_git_stopped" })
     if (abort?.aborted) {
       resolve({ status: null, signal: null, stdout: "", stderr: "", error: aborted() })
       return
