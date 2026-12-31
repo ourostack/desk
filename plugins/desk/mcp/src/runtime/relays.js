@@ -28,6 +28,7 @@ const MERGED_KEPT = 20
 const FIRST_LOOK = "its first look"
 /** A refused merge is tried again after this long, or at once when the head changes. */
 const REFUSED_MS = 5 * 60_000
+const LINE_MS = 60 * 60_000
 /**
  * A status comment that only reports progress is edited at most this often; the merge always updates it. Each edit also
  * changes the pull request, so the next poll reads it and the labelled list again in full instead of as a free 304.
@@ -442,7 +443,12 @@ function latestAttempt(attempts, shared) {
   return newest
 }
 
+/** Conclusions that say nothing against a head when nobody requires the check. */
+const NOT_AGAINST = new Set(["success", "skipped", "neutral", "cancelled"])
 const latestCheckRuns = (runs, shared) => [...Map.groupBy(runs, (run) => run.name).values()].map(group => latestAttempt(group, shared))
+
+/** Whether the newest attempt of any check, or a commit status, failed: an earlier attempt that a rerun replaced doesn't count. */
+const anyFailed = (runs, statuses) => [...latestCheckRuns(runs, false), ...statuses.map(statusAsRun)].some((run) => run.status === "completed" && !NOT_AGAINST.has(run.conclusion))
 
 /** The head's check runs. More than a page cannot be told apart by the first page's ETag, so that answer is read in full every poll. */
 async function readChecks(ctx, state, repo, sha) {
@@ -522,7 +528,7 @@ export function waitingOnChecks(requiredChecks, runs, skippedPasses = false, sta
     return notGreen.length === 0 ? [] : [`${required}: ${notGreen.length === matching.length && matching.length === 1 ? shown(notGreen) : `${notGreen.length} of ${matching.length} not green (${shown(notGreen)})`}`]
   })
   // A check nobody required holds the head while it is still going or once it ended in anything but success, skipped, neutral or cancelled (failure, timed out, action required); skipped, neutral and cancelled ones (a superseded run, a path filter) say nothing against it.
-  const others = newest.filter((run) => !counted.has(run) && (run.status !== "completed" || !["success", "skipped", "neutral", "cancelled"].includes(run.conclusion)))
+  const others = newest.filter((run) => !counted.has(run) && (run.status !== "completed" || !NOT_AGAINST.has(run.conclusion)))
   return others.length === 0 ? required : [...required, `${others.length} other check${others.length === 1 ? "" : "s"} on the head not green (${shown(others)})`]
 }
 
@@ -610,6 +616,7 @@ async function strictChecks(relay, state, ctx, sha) {
   const requiredJobs = []
   const waiting = []
   const warnings = []
+  let red = false
   for (const run of workflowRuns.filter((candidate) => strict.advisoryWorkflows.some((name) => workflowNamed(candidate, name)))) {
     const { jobs } = await readJobs(ctx, state, relay.repo, run.id)
     derived.push(...jobs.map((job) => job.name))
@@ -628,7 +635,10 @@ async function strictChecks(relay, state, ctx, sha) {
     const before = waiting.length
     for (const job of judged) {
       if (job.status !== "completed") waiting.push(`${name} job ${job.name} to finish (${job.status})`)
-      else if (!green(job)) waiting.push(`${name} job ${job.name} finished ${job.conclusion}`)
+      else if (!green(job)) {
+        red = true
+        waiting.push(`${name} job ${job.name} finished ${job.conclusion}`)
+      }
     }
     if (waiting.length === before && run.status !== "completed") waiting.push(`${name} to finish (more of its jobs have not started)`)
     else if (waiting.length === before && judged.length === 0 && run.status === "completed" && run.conclusion !== "success") waiting.push(`${name} finished ${run.conclusion} with no job to judge`)
@@ -640,7 +650,7 @@ async function strictChecks(relay, state, ctx, sha) {
   const kept = runs.filter((run) => !jobNamed(run.name, ignored))
   warnings.push(...runs.filter((run) => jobNamed(run.name, ignored) && run.status === "completed" && !SKIPPED_PASSES.has(run.conclusion) && run.conclusion !== "success").map((run) => `${run.name} ${run.conclusion} (advisory)`))
   waiting.push(...waitingOnChecks(relay.requiredChecks, kept, relay.skippedPasses, statuses, Boolean(ctx.admit)))
-  return { waiting, warnings: [...new Set(warnings)] }
+  return { waiting, warnings: [...new Set(warnings)], red: red || anyFailed(kept, statuses) }
 }
 
 /** Whether the head holds the base's tip: `ahead` and `identical` do, `behind` and `diverged` do not. */
@@ -697,10 +707,38 @@ async function dispatchMissing(ctx, state, relay, record, pr, missing) {
     : `${names} failed on ${pr.baseRef} but have not run on this head; dispatched ${workflow} on \`${pr.headRef}\` and waiting for it`
 }
 
+const QUEUED = /^queued behind #/u
+
+/** A place in line lapses after `LINE_MS` without an answer, because a check that never starts must not stop everyone behind it. */
+const placeLasts = (ctx, record) => ctx.now - Math.max(Date.parse(record.firstReadAt), record.update ? Date.parse(record.update.at) : 0) < LINE_MS
+
+/**
+ * Keeps or frees the front of a serial line after a pull request was judged. It is held while the head has the base, or is being updated
+ * to it, and its checks can still pass: otherwise the next poll updates the next one, and every merge restarts the checks of all that wait.
+ * One whose hour ran out goes behind the others (`lapsed`) until somebody pushes to it, or it would take another hour at its next turn.
+ * A shared journal keeps its own order.
+ */
+function keepLine(relay, ctx, record, number, checking) {
+  if (ctx.queue || !relay.strict.serial) return
+  if (checking && record.inLine && !placeLasts(ctx, record)) record.lapsed = true
+  if (checking && !record.lapsed && (ctx.line.head ?? number) === number && placeLasts(ctx, record)) {
+    record.inLine = true
+    ctx.line.head = number
+    return
+  }
+  delete record.inLine
+  if (ctx.line.head === number) delete ctx.line.head
+}
+
 /** Brings the head up to the base once per head. A refusal (a conflict, say) is remembered and reported, never retried for that head. */
 /** Brings a behind head up to date, but only for the oldest pull request in line: a younger one waits, so that merging in arrival order does not restart every head's checks at once. */
 async function updateInTurn(ctx, state, relay, record, pr, number) {
-  if (relay.strict?.serial !== false && ctx.line.head !== undefined && ctx.line.head !== number) return [`queued behind #${ctx.line.head}: the oldest labelled pull request is brought up to date first, so a busy ${pr.baseRef} cannot starve it`]
+  // One that queued earlier in this poll keeps its turn when the front frees up before the poll ends; the next poll updates it.
+  const ahead = ctx.line.head ?? ctx.line.queued
+  if (relay.strict?.serial !== false && ahead !== undefined && ahead !== number) {
+    if (!ctx.queue) ctx.line.queued ??= number
+    return [`queued behind #${ahead}: the oldest labelled pull request is brought up to date first, so a busy ${pr.baseRef} cannot starve it`]
+  }
   const waiting = await updateBranch(ctx, state, relay, record, pr, number)
   if (!record.update.failed) ctx.line.head = number
   return waiting
@@ -1006,7 +1044,12 @@ async function observePull(relay, state, ctx, number, pr, finalSha) {
 
 async function handlePull(relay, state, ctx, number) {
   const prs = state.prs
-  if (skipRead(relay, state, ctx, number)) return
+  // One that queued is read again as soon as the line is free, and keeps its turn in a poll that skips it.
+  const queued = !ctx.queue && relay.strict?.serial && QUEUED.test(prs[number]?.waitingOn?.[0] ?? "")
+  if (!(queued && ctx.line.head === undefined) && skipRead(relay, state, ctx, number)) {
+    if (queued) ctx.line.queued ??= number
+    return
+  }
   const route = `/repos/${relay.repo}/pulls/${number}`
   if (state.cache[route]?.value?.comments === undefined) delete state.cache[route]
   const pr = await cached(ctx, state, route, pullSummary)
@@ -1017,11 +1060,16 @@ async function handlePull(relay, state, ctx, number) {
 
 async function qualifyPull(relay, state, ctx, number, pr, record) {
   const { strict } = relay
+  let checking = false
   let waiting = waitingOnPull(pr, Boolean(strict || relay.updateBehind), Boolean(ctx.admit))
   let mainBranch
   let judged
   let warnings = []
   let cloud
+  // Branch rules that require the checks call a head blocked while they run, so its place depends on the checks.
+  if (strict && record.inLine && !ctx.queue && !pr.draft && pr.mergeable !== false && pr.mergeableState === "blocked") {
+    checking = !(await strictChecks(relay, state, ctx, pr.headSha)).red
+  }
   if (!pr.labels.includes(relay.label)) waiting = [`the ${relay.label} label is gone`]
   if (waiting.length === 0) {
     const credit = await squashCredit(ctx, state, relay, pr)
@@ -1031,6 +1079,7 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
   if (waiting.length === 0 && strict?.requireCurrentBase && (await headIsBehind(ctx, state, relay, pr))) {
     if (ctx.rechecking) waiting = [`it is behind ${pr.baseRef}`]
     else waiting = record.update?.from === pr.headSha ? updateWaiting(record, pr) : await updateInTurn(ctx, state, relay, record, pr, number)
+    checking = record.update?.from === pr.headSha && !record.update.failed
   }
   if (waiting.length === 0) {
     const repoChecks = await readMergeChecks(ctx, state, relay, pr.baseRef)
@@ -1038,8 +1087,11 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
       const { runs } = await readChecks(ctx, state, relay.repo, pr.headSha)
       const { statuses } = await readStatuses(ctx, state, relay.repo, pr.headSha)
       waiting = waitingOnChecks(repoChecks, runs, relay.skippedPasses, statuses, Boolean(ctx.admit))
+      checking = Boolean(strict?.requireCurrentBase) && !anyFailed(runs, statuses)
     } else if (strict) {
-      ;({ waiting, warnings } = await strictChecks(relay, state, ctx, pr.headSha))
+      const judgedHead = await strictChecks(relay, state, ctx, pr.headSha)
+      ;({ waiting, warnings } = judgedHead)
+      checking = strict.requireCurrentBase && !judgedHead.red
       if (waiting.length > 0 && record.update && !record.update.failed && record.update.from !== pr.headSha) waiting.unshift(`updated branch to ${pr.baseRef} (the head was ${short(record.update.from)}); waiting for ${strict.requiredWorkflows.join(", ")} on the new head`)
     } else {
       const { runs } = await readChecks(ctx, state, relay.repo, pr.headSha)
@@ -1049,6 +1101,7 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
       const red = runs.some((run) => run.status === "completed" && RED.has(run.conclusion))
       if (!ctx.rechecking && relay.updateBehind && waiting.length > 0 && red && (await headIsBehind(ctx, state, relay, pr))) waiting = record.update?.from === pr.headSha ? updateWaiting(record, pr) : await updateInTurn(ctx, state, relay, record, pr, number)
     }
+    const unchecked = waiting.length
     if (relay.requireMainWorkflowGreen) {
       mainBranch = await cached(ctx, state, `/repos/${relay.repo}`, (body) => body.default_branch)
       const main = await readMain(ctx, state, relay.repo, relay.requireMainWorkflowGreen, mainBranch)
@@ -1062,14 +1115,22 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
         }
       }
     }
+    // A red main isn't this head's to wait out: the one that heals main may be behind it.
+    if (waiting.length > unchecked) checking = false
   }
-  if (waiting.length === 0 && record.refused?.sha === pr.headSha && ctx.now - Date.parse(record.refused.at) < REFUSED_MS) waiting = [`GitHub refused the merge (${record.refused.reason}); trying again after ${new Date(Date.parse(record.refused.at) + REFUSED_MS).toISOString()}`]
+  if (waiting.length === 0 && record.refused?.sha === pr.headSha && ctx.now - Date.parse(record.refused.at) < REFUSED_MS) {
+    checking = false
+    waiting = [`GitHub refused the merge (${record.refused.reason}); trying again after ${new Date(Date.parse(record.refused.at) + REFUSED_MS).toISOString()}`]
+  }
+  if (waiting.length === 0) delete record.lapsed
+  if (strict) keepLine(relay, ctx, record, number, checking)
   return { waiting, judged, warnings, cloud }
 }
 
 async function processPull(relay, state, ctx, number, pr) {
   const prs = state.prs
   const record = (prs[number] ??= {})
+  if (record.headSha !== pr.headSha && (record.update?.from !== record.headSha || record.update?.failed)) delete record.lapsed
   if (record.headSha !== pr.headSha || !record.firstReadAt) record.firstReadAt = new Date(ctx.now).toISOString()
   record.readAt = new Date(ctx.now).toISOString()
   record.headSha = pr.headSha
@@ -1120,6 +1181,7 @@ async function processPull(relay, state, ctx, number, pr) {
   const at = new Date(ctx.now).toISOString()
   const deleted = await deleteBranch(ctx, relay, pr).catch(() => false)
   state.lastMerge = { at, number, sha: response.body.sha }
+  if (ctx.line.head === number && !ctx.queue) delete ctx.line.head
   prs[number] = { status: "merged", headSha: pr.headSha, sha: response.body.sha, at, commentId: record.commentId, commentAt: record.commentAt }
   note(state, ctx.now, { event: "merged", number, sha: response.body.sha, branchDeleted: deleted })
   ctx.save()
@@ -1190,6 +1252,11 @@ async function runMerge(relay, state, ctx) {
   for (const number of labelled) {
     const entry = ctx.queue?.pulls[number]
     if (!entry?.merged) state.prs[number] ??= { waitingOn: [entry?.pending ? "confirmation of an earlier attempt" : FIRST_LOOK] }
+  }
+  // A poll can skip reading the one at the front, so its place comes from the last poll that read it.
+  if (!ctx.queue && relay.strict?.serial) {
+    ctx.line.head = labelled.find((number) => state.prs[number]?.inLine && placeLasts(ctx, state.prs[number]))
+    labelled.sort((a, b) => Boolean(state.prs[a]?.lapsed) - Boolean(state.prs[b]?.lapsed) || a - b)
   }
   for (const number of new Set([...deferred, ...labelled])) {
     if (ctx.queue?.retryAt > ctx.now) {
