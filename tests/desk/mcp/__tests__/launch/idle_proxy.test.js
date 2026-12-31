@@ -21,7 +21,7 @@ const IDLE = 1000
 const GRACE = 5000
 const HOUR = 3600000
 
-function harness({ idleMs: idle = IDLE, failSpawnAt = [], watchesParent = true, ipc = false, front } = {}) {
+function harness({ idleMs: idle = IDLE, failSpawnAt = [], watchesParent = true, ipc = false, front, onSpawnError } = {}) {
   const clock = { now: 0 }
   const timers = new Map()
   let nextTimer = 1
@@ -88,6 +88,7 @@ function harness({ idleMs: idle = IDLE, failSpawnAt = [], watchesParent = true, 
 
   const proxy = createIdleProxy({
     front,
+    onSpawnError,
     launchChild,
     stdin,
     stdout,
@@ -2489,6 +2490,22 @@ test("once the host has been answered, a first server that cannot start gives ev
   await hosted.done
   assert.deepEqual(hosted.replies().map((reply) => reply.id), [1, 2])
   assert.equal(stateOf(hosted.replies()[1]), "degraded:bootstrap_failed")
+})
+
+test("calls that came in one read with the one whose server could not start go to whoever answers instead", async () => {
+  const taken = []
+  const h = harness({
+    front: FRONT,
+    failSpawnAt: [1],
+    onSpawnError: (error, lines) => {
+      taken.push(...lines)
+      h.stdin.on("data", (chunk) => taken.push(...chunk.toString("utf8").split("\n").filter(Boolean)))
+    },
+  })
+  h.proxy.begin()
+  await h.host(INIT)
+  await h.host(`${JSON.stringify(CALL(2))}\n${JSON.stringify(CALL(3))}`)
+  assert.deepEqual(taken.map((line) => JSON.parse(line).id), [2, 3])
 })
 
 test("a Desk whose version cannot be read still answers the handshake", async () => {
