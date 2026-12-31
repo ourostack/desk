@@ -2682,7 +2682,7 @@ const answerOf = (message) => JSON.parse(message.result.content[0].text)
 async function updating(t, { announced = true } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "desk-late-saves-"))
   t.after(() => removeTreeSync(dir))
-  const h = harness({ ipc: true, idleMs: HOUR })
+  const h = harness({ ipc: true, idleMs: 2 * WAIT })
   await handshaken(h)
   const child = h.last()
   if (announced) child.ipc("updates", { dir })
@@ -2737,7 +2737,7 @@ test("a task_update that has begun to write is answered with what the server las
   const { status, waiting_on: waitingOn, saved } = answerOf(answer)
   assert.deepEqual({ status, waitingOn, saved }, { status: "saving", waitingOn: "committing the card", saved: { card: true } })
   assert.equal(late(), true)
-  await h.advance(HOUR)
+  await h.advance(HOUR / 2)
   assert.equal(child.ended, false)
   // Its server dying now adds no second answer.
   const seen = h.sees().filter((message) => message.id === 2).length
