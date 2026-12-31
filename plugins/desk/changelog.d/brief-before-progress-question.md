@@ -1,0 +1,1 @@
+A lead now checks that a worker's brief arrived before asking how it's going. A brief that was never sent goes once to the same worker, one that may still arrive is only checked again, and the work counts as started when a receipt for the brief or an answer to it shows. [Work orchestration](skills/work-orchestration/SKILL.md) has the table.
