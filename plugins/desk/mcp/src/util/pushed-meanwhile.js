@@ -285,6 +285,8 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
       break
     }
     const ours = made.some((each) => each.version === version && current(each))
+    const staged = before.filter((change) => change.path === file).map(({ entry }) => entry === "" ? undefined : `${entry}\t${file}`)
+    if (staged.includes(version)) return false
     // What a dropped commit landed there, and somebody has changed since, stays changed until the branch takes that in.
     const left = gone(file).length === 0 ? undefined : changesIn(floor.commit, onto)(file).find(among(gone(file)))
     if (left !== undefined && left.version !== version && !(ours && !stoodBefore(version, left.commit))) return true
@@ -300,8 +302,6 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
       read([version, next, ...undone, ...earlier])
       return undone.some((each) => holds(next, each) && !holds(version, each) && !earlier.some((had) => holds(had, each)))
     }
-    const staged = before.filter((change) => change.path === file).map(({ entry }) => entry === "" ? undefined : `${entry}\t${file}`)
-    if (staged.includes(version)) return false
     if (bringsBack()) return true
     // Somebody's undo can bring back the very version this branch started from.
     if (took.version === version) return real(changesIn(took.commit, onto)(file)).findIndex(fromHere) > 0

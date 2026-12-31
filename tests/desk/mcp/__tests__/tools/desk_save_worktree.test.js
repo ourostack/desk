@@ -1478,6 +1478,23 @@ for (const [by, land] of Object.entries(landings)) {
   })
 }
 
+test("#4521: staging the other clone's undo after an amend takes it in before saving", async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { worktree, write, show, save, pushLatest } = fixture
+  await write("a.md", "a\nbad\n")
+  git(worktree, ["commit", "-qam", "Bad"])
+  await landings["its own commits"](fixture)
+  await pushLatest((theirs) => theirs("a.md", "a\n"))
+  await write("a.md", "a2\nbad\n")
+  git(worktree, ["commit", "-qa", "--amend", "-m", "Amended"])
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["restore", "--source=origin/main", "--staged", "--worktree", "--", "a.md"])
+  await write("a.md", "a\nmore\n")
+  const answer = await save(["a.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show("a.md"), "a\nmore")
+})
+
 test("#4521: a save that was cut off before it landed doesn't take in the same text somebody else pushes", async () => {
   const fixture = await diverged({ "a.md": "a\n" })
   const { worktree, write, show, save, pushLatest } = fixture
