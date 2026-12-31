@@ -47,7 +47,7 @@
 // the script finished and returned a complete result, not that everything
 // it found is healthy.
 
-import { execFile, spawn as nodeSpawn, spawnSync } from "node:child_process"
+import { spawn as nodeSpawn, spawnSync } from "node:child_process"
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -85,6 +85,7 @@ import { pendingMigrations, migrationLine, bashHint, runnableRoot } from "./pend
 import { runner } from "./deliver.js"
 import { hasGitDir } from "./fast-refs.js"
 import { startBackgroundFetch, syncWorkspace } from "./session-sync.js"
+import { spawnGitAsync } from "./spawn-git-async.js"
 import { staleCheckoutWarning } from "./sync-worker.js"
 import { recordLocalOnlyOnCards } from "../tools/local-only.js"
 import { resolveSessionDeskRoot, resolveStartupDeskRoot, resolveStartupStateBranch } from "./startup-resolve.js"
@@ -984,13 +985,6 @@ function hostLineHostname(cardText) {
 
 const REPO_FETCH_TIMEOUT_MS = 10000
 
-/** A `git fetch` run off the event loop; its caller reads only whether it succeeded (`status` 0). */
-function fetchAsync(cmd, args, { timeout }) {
-  return new Promise((resolve) => {
-    execFile(cmd, args, { timeout, windowsHide: true }, (error) => resolve({ status: error ? 1 : 0 }))
-  })
-}
-
 /**
  * `git fetch` plus branch and dirty state for every locally-cloned repo of every open task, within the deadline. The
  * fetches run at once and off the event loop: run one after another with `spawnSync`, they held up the push checks
@@ -998,7 +992,7 @@ function fetchAsync(cmd, args, { timeout }) {
  */
 export async function repoStates({ cards, root, spawnGit = spawnSync, homeDir = os.homedir(), now, deadline }) {
   // The real `spawnSync` fetches asynchronously; a test's stand-in answers as it is.
-  const fetchGit = spawnGit === spawnSync ? fetchAsync : async (...args) => spawnGit(...args)
+  const fetchGit = spawnGit === spawnSync ? spawnGitAsync : async (...args) => spawnGit(...args)
   const repos = []
   const pending = []
   for (const card of cards) {
