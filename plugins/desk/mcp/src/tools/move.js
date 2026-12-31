@@ -539,7 +539,7 @@ function replaceText(file, before, text) {
     }
     return unchanged
   } finally {
-    if (lstatSync(next, { throwIfNoEntry: false })) unlinkSync(next)
+    removeWithRetry(next, { force: true })
     if (!lstatSync(saved, { throwIfNoEntry: false })) rmdirSync(dir)
   }
 }
@@ -695,7 +695,7 @@ async function rewrite(file, edit, { texts, written, refuse }) {
 }
 
 const inIndex = (spawnGit, index) => (command, args, options) => spawnGit(command, args, {
-  ...options, env: { ...process.env, ...options.env, GIT_INDEX_FILE: index },
+  ...options, windowsHide: true, env: { ...process.env, ...options.env, GIT_INDEX_FILE: index },
 })
 
 // `add` must neither replace a concurrent staging nor pick it up after the command returns.
@@ -802,7 +802,7 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
       // HEAD even if the comparison failed: either may be older than the winning commit.
       const input = JSON.stringify({ head: move.head, index: move.original })
       const before = git(spawnGit, root, ["hash-object", "-w", "--stdin"], { input })
-      if (!before.ok || !git(spawnGit, root, ["update-ref", move.retryRef, before.stdout.trim()]).ok) {
+      if (!before.ok || !git(spawnGit, root, ["update-ref", move.retryRef, before.stdout.trim(), move.prior ?? ""]).ok) {
         throw refusedMeanwhile(`${tool}: Check the move at ${shownRelPath(deskRoot, move.to)} against HEAD before retrying. Git refused to record the version Desk checked. Nothing was committed`)
       }
     }
@@ -834,11 +834,15 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
   const others = (entries) => entries.filter((entry) => !files.includes(entry.path) && folders.some((folder) => entry.path === folder || entry.path.startsWith(`${folder}/`)))
   const checked = others(checkedBefore)
   const entries = [...checked, ...own]
-  // A checkout on another branch (a worktree) publishes to the remote's default branch, as every other card write does; a commit on the worktree's own branch is never published (#1843).
-  if (move.prior && !git(spawnGit, root, ["update-ref", "-d", move.retryRef, move.prior]).ok) {
-    await refuse(null, old)
-    return failed({ ok: false, stderr: "Git refused to clear the previous move's comparison point", readback: "absent" })
+  if (move.prior) {
+    // A failed compare-and-delete can mean another move recorded a newer comparison. Leave it alone.
+    if (!git(spawnGit, root, ["update-ref", "-d", move.retryRef, move.prior]).ok) {
+      if (await putBack({ root, move, written, old, spawnGit })) throw refusedMeanwhile(`${tool}: Run the move again: Git refused to clear the previous move's comparison point. ${putBackWords(move)}`)
+      return failed({ ok: false, stderr: "Git refused to clear the previous move's comparison point", readback: "absent" })
+    }
+    delete move.prior
   }
+  // A checkout on another branch (a worktree) publishes to the remote's default branch, as every other card write does; a commit on the worktree's own branch is never published (#1843).
   const target = defaultBranchForPublication(root, spawnGit)
   if (target !== null) {
     const now = headOf(root, spawnGit)

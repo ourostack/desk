@@ -1143,3 +1143,138 @@ test("a writer cannot slip a staged edit between rollback's last index read and 
   assert.equal(committed(root, file), card("Job").trim())
   assert.equal(readFileSync(path.join(root, file), "utf8"), card("Job"))
 })
+
+test("a retry whose saved comparison is unreadable never publishes the stale checkout", async () => {
+  const { root } = await desk()
+  const { run } = OPERATIONS["a task move"]
+  const log = "from/job/log.md"
+  await assert.rejects(run(root, racing(checked, () => commitLine(root, log))), REFUSED)
+  const winner = git(root, ["rev-parse", "HEAD"])
+  for (const fail of [
+    (args) => args.some((arg) => arg.startsWith("refs/worktree/desk-move-from/")),
+    (args) => args.includes("cat-file") && args.includes("blob"),
+    (args) => args.includes("ls-tree") && args.includes(winner),
+  ]) {
+    const spawnGit = (cmd, args, opts) => fail(args) ? BOOM : spawnSync(cmd, args, opts)
+    await assert.rejects(run(root, spawnGit, { allow_dirty: true }), /Git call failed.*Nothing was moved/u)
+    assert.equal(git(root, ["rev-parse", "HEAD"]), winner)
+    assert.match(committed(root, log), /THEIRS/u)
+  }
+  git(root, ["restore", "--staged", "--worktree", "--source=HEAD", "--", log])
+  const refuseClear = (cmd, args, opts) => args.includes("update-ref") && args.includes("-d") ? BOOM : spawnSync(cmd, args, opts)
+  await assert.rejects(run(root, refuseClear), REFUSED)
+  assert.equal(git(root, ["status", "--porcelain"]), "")
+  assert.equal((await run(root, spawnSync)).commit, undefined)
+  assert.match(committed(root, "to/moved/log.md"), /THEIRS/u)
+})
+
+test("a move names the new folder when Git refuses its retry record", async () => {
+  const { root } = await desk()
+  const race = racing(checked, () => commitLine(root, "from/job/log.md"))
+  const spawnGit = (cmd, args, opts) => args.includes("update-ref") && args.some((arg) => arg.startsWith("refs/worktree/desk-move-from/")) ? BOOM : race(cmd, args, opts)
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), /to\/moved.*Git refused to record/u)
+  assert.ok(existsSync(path.join(root, "to/moved/task.md")))
+  assert.match(committed(root, "from/job/log.md"), /THEIRS/u)
+})
+
+test("an edit to the very file allow_dirty is staging leaves both versions uncommitted", async () => {
+  const { root } = await desk()
+  const note = "from/job/notes/deep/a.md"
+  appendFileSync(path.join(root, note), "EARLIER\n")
+  await assert.rejects(OPERATIONS["a task move"].run(root, racing(checked, () => appendFileSync(path.join(root, note), DRAFT)), { allow_dirty: true }), REFUSED)
+  assert.equal(readFileSync(path.join(root, note), "utf8"), `Notes\nEARLIER\n${DRAFT}`)
+  assert.equal(git(root, ["show", `:${note}`]), "Notes")
+  assert.equal(committed(root, note), "Notes")
+})
+
+test("rollback keeps an earlier unstaged deletion unstaged", async () => {
+  const { root } = await desk()
+  const note = "from/job/notes/deep/a.md"
+  rmSync(path.join(root, note))
+  await assert.rejects(OPERATIONS["a task move"].run(root, racing(checked, () => commitLine(root, "from/job/log.md")), { allow_dirty: true }), REFUSED)
+  assert.equal(git(root, ["show", `:${note}`]), "Notes")
+  assert.equal(existsSync(path.join(root, note)), false)
+})
+
+test("a writer that already recreated the original path keeps it and the move stays visible", async () => {
+  const { root } = await desk()
+  const race = racing(checked, () => {
+    mkdirSync(path.join(root, "from/job"))
+    writeFileSync(path.join(root, "from/job/new.md"), "New\n")
+    appendFileSync(path.join(root, "to/moved/task.md"), DRAFT)
+  }, { after: true })
+  await assert.rejects(OPERATIONS["a task move"].run(root, race), /to\/moved.*Nothing was committed/u)
+  assert.equal(readFileSync(path.join(root, "from/job/new.md"), "utf8"), "New\n")
+  assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /DRAFT/u)
+})
+
+test("a citation removed after the final check stays deleted", async () => {
+  const { root } = await desk()
+  const record = "_shared/record.json"
+  const race = racing((args) => args.includes("--cached") && args.some((arg) => arg.endsWith(record)), () => rmSync(path.join(root, record)), { after: true })
+  const result = await OPERATIONS["a task move"].run(root, race)
+  assert.equal(result.citations_not_repointed[0].file, record)
+  assert.equal(existsSync(path.join(root, record)), false)
+  assert.match(committed(root, record), /from\/job/u)
+})
+
+test("a competing index lock survives a refused staging", async () => {
+  const { root } = await desk()
+  const lock = path.join(root, ".git/index.lock")
+  const race = racing(written, () => writeFileSync(lock, "Another Git\n"), { after: true })
+  await assert.rejects(OPERATIONS["a task move"].run(root, race), /Git refused the index update/u)
+  assert.equal(readFileSync(lock, "utf8"), "Another Git\n")
+  assert.equal(committed(root, "from/job/log.md"), LOG.trim())
+})
+
+test("the move commits nothing when its final index read fails", async () => {
+  const { root } = await desk()
+  const head = git(root, ["rev-parse", "HEAD"])
+  const spawnGit = (cmd, args, opts) => args.includes("ls-files") && args.includes("-s") &&
+    args.some((arg) => arg.endsWith("to/moved")) && existsSync(path.join(root, "to/moved")) ? BOOM : spawnSync(cmd, args, opts)
+  const result = await OPERATIONS["a task move"].run(root, spawnGit)
+  assert.match(result.commit.reason, /git ls-files/u)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+})
+
+test("an unrelated local commit in a worktree never goes with the move", async () => {
+  const { worktree, origin } = await worktreeDesk()
+  const result = await OPERATIONS["a task move"].run(worktree, racing(checked, () => commitLine(worktree, "from/keeper/task.md")))
+  assert.equal(result.commit, undefined)
+  assert.match(committed(worktree, "from/keeper/task.md"), /THEIRS/u)
+  assert.doesNotMatch(git(origin, ["show", "main:from/keeper/task.md"]), /THEIRS/u)
+  assert.equal(git(origin, ["show", "main:to/moved/log.md"]), LOG.trim())
+})
+
+test("a failed retry record cleanup never replaces a newer record when rollback is unsafe", async () => {
+  const { root } = await desk()
+  const { run } = OPERATIONS["a task move"]
+  const log = "from/job/log.md"
+  await assert.rejects(run(root, racing(checked, () => commitLine(root, log))), REFUSED)
+  git(root, ["restore", "--source=HEAD", "--staged", "--worktree", "--", log])
+  const newer = git(root, ["hash-object", "-w", "--stdin"], { input: "another writer's comparison" })
+  let ref
+  const race = racing((args) => args.includes("update-ref") && args.includes("-d"), () => {
+    ref = git(root, ["for-each-ref", "--format=%(refname)", "refs/worktree/desk-move-from"])
+    git(root, ["update-ref", ref, newer])
+    appendFileSync(path.join(root, "to/moved/task.md"), DRAFT)
+  })
+  const result = await run(root, race)
+  assert.match(result.commit.reason, /comparison point/u)
+  assert.equal(git(root, ["rev-parse", ref]), newer)
+  assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /DRAFT/u)
+  assert.match(committed(root, log), /THEIRS/u)
+})
+
+test("rollback notices when somebody moved the folder on again after Git put it back", async () => {
+  const { root } = await desk()
+  const race = racing(checked, () => appendFileSync(path.join(root, "from/job/task.md"), DRAFT))
+  const spawnGit = (cmd, args, opts) => {
+    const result = race(cmd, args, opts)
+    if (args[2] === "mv" && args.at(-1) === "from/job") git(root, ["mv", "from/job", "to/moved"])
+    return result
+  }
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), /to\/moved.*Nothing was committed/u)
+  assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /DRAFT/u)
+  assert.equal(git(root, ["ls-files", "to/moved/task.md"]), "to/moved/task.md")
+})
