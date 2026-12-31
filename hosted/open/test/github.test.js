@@ -82,6 +82,14 @@ test("a desk moves to its owner's GitHub with all its history, and Claude saves 
   assert.equal(git(repository.at, "show", "main:photo.txt"), "not a note", "what isn't a note stays");
 });
 
+test("a moved desk takes in what changed on GitHub with nobody asking", async (t) => {
+  const { desk, repository } = await moved("sam/quiet");
+  edit(t, repository, add("notes/shoes.md", "# Shoes\n\nSize 43.\n"));
+  await service.tick();
+  service.github.state.down = true;
+  assert.match((await desk.search({ words: "shoes" })).text, /Size 43/);
+});
+
 test("a repository with something else in it, a public one, and someone else's are never used", async (t) => {
   const who = person();
   await (await connect(service, who)).save({ title: "Spare key", text: "With Jo." });
