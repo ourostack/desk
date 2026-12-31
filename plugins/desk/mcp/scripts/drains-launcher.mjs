@@ -72,13 +72,46 @@ function execPaths(env, exists) {
   return dirs.map((dir) => path.join(dir, "..", "libexec", "git-core")).filter((dir) => exists(path.join(dir, "git-remote-http")))
 }
 
+// Stopping Git alone leaves the process that holds its connection running, so a small Node process runs Git and ends everything it
+// started at the limit: its process group, or its process tree on Windows, which has no groups.
+const WHOLE_GIT = `
+const { execFileSync, spawn } = require("node:child_process")
+const [limit, command, ...args] = process.argv.slice(1)
+const windows = process.platform === "win32"
+const child = spawn(command, args, { stdio: "inherit", windowsHide: true, detached: !windows })
+const end = (signal) => {
+  try {
+    if (windows) execFileSync((process.env.SystemRoot || "C:\\\\Windows") + "\\\\System32\\\\taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
+    else process.kill(-child.pid, signal)
+  } catch { child.kill("SIGKILL") }
+}
+let late = false
+const timer = setTimeout(() => {
+  late = true
+  end("SIGTERM")
+  if (!windows) setTimeout(() => { end("SIGKILL"); process.exit() }, 2000)
+  process.exitCode = 124
+}, Number(limit))
+child.on("error", (error) => { clearTimeout(timer); process.stderr.write(error.message); process.exitCode = 127 })
+child.on("exit", (code) => { clearTimeout(timer); if (!late) process.exitCode = code ?? 127 })
+`
+const WHOLE_GIT_ALLOWANCE_MS = 15_000
+
+/** `spawnSync` for Git, except that a command stopped at its limit leaves no connection open. */
+function spawnWholeGit(command, args, { timeout, ...options }) {
+  const result = spawnSync(process.execPath, ["-e", WHOLE_GIT, "--", String(timeout), command, ...args], { ...options, timeout: timeout + WHOLE_GIT_ALLOWANCE_MS, windowsHide: true })
+  // What Git says as it is stopped would hide that it was stopped.
+  if (result.status === 124) return { ...result, status: null, stderr: "", error: new Error("spawnSync git ETIMEDOUT") }
+  return result.status === 127 ? { ...result, status: null } : result
+}
+
 /**
  * Runs git. Some gits (the GitHub Copilot app's cached one) find their helpers only through GIT_EXEC_PATH, which the app sets and a
  * background caller may lack; others fail when an inherited GIT_EXEC_PATH names a git that is gone. Either way `git ls-remote` fails on
  * every run with "'remote-https' is not a git command", so that one failure is retried with each helper directory found next to a git on
  * PATH, then with the variable removed. A git that works as it is runs once.
  */
-export const makeGit = (spawn = spawnSync, env = process.env, exists = existsSync) => (args, timeout) => {
+export const makeGit = (spawn = spawnWholeGit, env = process.env, exists = existsSync) => (args, timeout) => {
   const attempt = (e) => spawn("git", args, { encoding: "utf8", timeout, windowsHide: true, env: { ...e, GIT_TERMINAL_PROMPT: "0" } })
   let result = attempt(env)
   if (!/is not a git command/u.test(String(result.stderr ?? ""))) return result

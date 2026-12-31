@@ -1024,6 +1024,25 @@ test("entries read on an older HEAD are never committed over what a newer one ho
   assert.equal(git(root, ["show", "HEAD:a.txt"]), "two\nthree\n")
 })
 
+test("a commit is refused, blaming nobody, when Git can't say what an older or a newer commit held", async () => {
+  for (const unread of ["older", "newer"]) {
+    const root = await stagedChange()
+    const head = headOf632(root)
+    const entries = indexEntries(root, ["a.txt"], spawnSync)
+    // An empty commit, made without the staged change.
+    const now = git(root, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "elsewhere"]).trim()
+    git(root, ["update-ref", "HEAD", now])
+    const spawn = (command, args, options) => {
+      if (args.includes("ls-tree") && args.includes(unread === "older" ? head : now)) return { status: 128, stdout: "", stderr: "boom" }
+      return spawnSync(command, args, options)
+    }
+    const result = commitIndexPaths(root, ["a.txt"], entries, "save", spawn, undefined, { head })
+    assert.deepEqual([result.ok, result.overtaken, result.comparisonFailed], [false, undefined, true], unread)
+    assert.match(result.stderr, /Git call.*failed/u)
+    assert.equal(headOf632(root), now)
+  }
+})
+
 test("#632: a HEAD that moves before the private index is seeded is not committed on: the call reads again and commits on the HEAD it finds", async () => {
   const root = await stagedChange()
   const entries = indexEntries(root, ["a.txt"], spawnSync)

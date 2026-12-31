@@ -3,10 +3,11 @@
   "id": "build-or-use-what-exists",
   "description": "Before choosing or building something new, an agent works out what is wanted now and later, looks for open source it can change, takes what fits and builds the rest, starting with one real thing the whole way through.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/prior-art/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "552f38eb6f5726e21301654d0096d682636d460134e2f6bfeb2015b3bf0b57ea",
+  "reviewedSourceFingerprint": "ac758a6688609eb770d6fab9e14a612ca5042cec3e041dd42913c920e7ec3bd9",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4461",

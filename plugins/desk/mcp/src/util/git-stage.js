@@ -351,11 +351,11 @@ function entriesAt(root, specs, spawnGit) {
 }
 
 /**
- * Sets the index to exactly `entries` (`[{ mode, sha, path }]`, paths from the checkout's top, which `root` must be) at their paths, never reading the files there.
+ * Sets the index to exactly `entries` (`[{ mode, sha, path }]`, with a `stage` above 0 for a file in conflict, paths from the checkout's top, which `root` must be) at their paths, never reading the files there.
  * A refusal for the index lock changed nothing, so it is tried again within the usual wait. True when Git took them.
  */
 export function setIndexEntries(root, entries, spawnGit) {
-  const input = entries.map(({ mode, sha, path: file }) => `${mode} ${sha}\t${file}\0`).join("")
+  const input = entries.map(({ mode, sha, stage, path: file }) => `${mode} ${sha}${stage > 0 ? ` ${stage}` : ""}\t${file}\0`).join("")
   const deadline = Date.now() + (yieldsGitLock() ? 0 : LOCK_WAIT_MS)
   for (;;) {
     const result = run(spawnGit, root, ["update-index", "-z", "--index-info"], { input })
@@ -574,7 +574,8 @@ function filesInPlaceOfFolders(root, files, base, now, spawnGit) {
   return old === null || held === null ? null : held.filter((file) => folders.has(file) && !old.includes(file))
 }
 
-const entryLines = (entries) => entries.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
+/** Index entries as sorted `mode sha\tpath` lines, to compare them. */
+export const entryLines = (entries) => entries.map((entry) => `${entry.mode} ${entry.sha}\t${entry.path}`).sort()
 const sameEntries = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 /**
@@ -677,7 +678,7 @@ function branchOf(root, spawnGit) {
  * and a later edit to a file in the working tree can never ride along. Returns `{ ok, stderr }`, and on a failure the read-back and capture
  * (`afterFailedCommit`), with `overtaken` when another commit changed these paths after `head`, the HEAD `entries` were read on: what was captured
  * is then older than what HEAD holds, and committing it would undo that commit. `theirs` names those files and `now` that HEAD. With `acceptSame`, a file that commit left exactly as captured here doesn't count. `asGitCommit` is `commitCaptured`'s.
- * Never throws on a Git failure.
+ * `comparisonFailed` means Git couldn't say what changed. Never throws on a Git failure.
  */
 export function commitIndexPaths(root, relPaths, entries, message, spawnGit, stateBranch, { budgetMs = GIT_TIMEOUT_MS, head, asGitCommit = false, acceptSame = false } = {}) {
   const deadline = { at: Date.now() + budgetMs }
@@ -708,7 +709,7 @@ export function commitIndexPaths(root, relPaths, entries, message, spawnGit, sta
   // Every commit since `base` is compared with `base`, so a repair never names the winning commit as its parent and overwrites it.
   const qualify = (now) => {
     const theirs = changedBetween(root, relPaths, base, now, acceptSame ? expected : null, step, { held: expected })
-    if (theirs === null) return failed("nothing was committed: the Git call that lists what another commit changed failed or was cut off", false)
+    if (theirs === null) return { ...failed("nothing was committed: the Git call that lists what another commit changed failed or was cut off", false), comparisonFailed: true }
     const inHead = sameEntries(now === "" ? [] : treeEntries(root, now, relPaths, step), expected)
     if (theirs.length > 0 && !inHead && !acceptSame) return { ...failed("nothing was committed: another commit changed these paths first", false), overtaken: true, theirs, now }
     // Said outright: this commit was never made or was refused, so there is nothing to read back.
@@ -871,7 +872,7 @@ function commitSaved(root, { files, staged, base }, message, spawnGit, stateBran
  * commit. Returns `{ ok, stderr }`; never throws on a Git failure. A call
  * that runs past `GIT_TIMEOUT_MS` (a hung commit hook, most often) is killed
  * and reported as `{ ok: false, stderr: "timeout" }`. `keepNewer` names the cards whose newer published version is kept (`publishCardCommit`).
- * `saves`, from a caller whose `relPaths` can hold folders and patterns, is the files it found staged there: `{ files, staged, base, listing, folders }`, with `base` the HEAD the call began on, `files` relative to `root` and `listing` every path the caller gave,
+ * `saves`, from a caller whose `relPaths` can hold folders and patterns, is the files it found staged there: `{ files, staged, base, before, listing, folders }`, with `base` the HEAD the call began on, `before` what was staged then, `files` relative to `root` and `listing` every path the caller gave,
  * in the order of `staged` (`stagedEntries`). Exactly those are committed, and nothing is when the index or HEAD no longer holds one of them as read. `folders` is
  * where a publication may put a log that only the default branch has.
  */
@@ -884,7 +885,7 @@ export function commitPaths(root, relPaths, message, spawnGit, stateBranch, { ke
     if (target !== null) {
       // A folder can't stand in for its files here: publishing it would undo what others published in it since this checkout last took them in.
       if (saves !== null && !fitsCommandLine(saves.files)) return { ok: false, stderr: `these ${saves.files.length} files are too many for one save from a worktree, so nothing was published; save one part of them at a time`, readback: "absent" }
-      return publishCardCommit({ root, relPaths: saves?.files ?? relPaths, staged: saves?.staged, asked: saves && { specs: relPaths, listing: saves.listing, folders: saves.folders }, message, defaultBranch: target, spawnGit, keepLocal, keepNewer })
+      return publishCardCommit({ root, relPaths: saves?.files ?? relPaths, staged: saves?.staged, asked: saves && { specs: relPaths, listing: saves.listing, folders: saves.folders, before: saves.before }, message, defaultBranch: target, spawnGit, keepLocal, keepNewer })
     }
   }
   const refusal = commitBranchRefusal(root, spawnGit, stateBranch)
