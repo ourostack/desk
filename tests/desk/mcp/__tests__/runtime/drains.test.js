@@ -3441,7 +3441,7 @@ test("a claim Desk didn't know of leaves what it tracks as due unchanged", async
 
 test("a claim Desk didn't know of holds back only its own issue, and only that issue is read again", async t => {
   const token = { ...DRAIN, useGhToken: true }
-  for (const [second, drain] of [["works", DRAIN], ["works", token], ["fails", DRAIN], ["can't connect", DRAIN], ["hangs", DRAIN]]) {
+  for (const [second, drain] of [["works", DRAIN], ["works", token], ["fails", DRAIN], ["can't connect", DRAIN], ["can't connect", token], ["hangs", DRAIN]]) {
     const commits = {}
     const comments = { 6: [claimPost(3, "peer", T(0)), releasePost(4, "peer", T(0))], 7: [claimPost(1, "peer", T(0)), releasePost(2, "peer", T(0))], 8: [] }
     const w = await gitWorld([unassigned(6, T(0), { comments: 2 }), unassigned(7, T(0), { comments: 2 }), unassigned(8, T(0))], commits, comments, drain)
@@ -3468,8 +3468,11 @@ test("a claim Desk didn't know of holds back only its own issue, and only that i
       return get(route)
     }
     const connect = async (...args) => {
-      if (listed && second === "can't connect") throw new Error("Wait for the next poll.")
-      return w.connect(...args)
+      const calls = () => listed ? { total: 3, notModified: 1 } : { total: 100, notModified: 40 }
+      // A connection that checks a token can fail after it has called GitHub.
+      if (listed && second === "can't connect") throw Object.assign(new Error("Wait for the next poll."), drain.useGhToken && { usage: { calls } })
+      const counted = calls()
+      return { ...await w.connect(...args), calls: () => counted }
     }
     t.mock.timers.enable({ apis: ["setTimeout"] })
     const out = await pollDrains({ paths: w.paths, connect, now: NOW + 60_000, ackCommand: [], clock: () => elapsed })
@@ -3477,10 +3480,35 @@ test("a claim Desk didn't know of holds back only its own issue, and only that i
     assert.deepEqual(out.wakes.flatMap(wake => wake.events.map(event => `${event.number} ${event.why}`)).sort(), ["6 released", "8 comment 20 by person", "9 new issue"], second)
     assert.equal(out.errors.length, second === "works" ? 0 : 1, second)
     if (second === "works") assert.deepEqual(asked, ["7", "10", "comments 7"])
+    assert.deepEqual(w.state().calls, second === "can't connect" && !drain.useGhToken ? { total: 100, notModified: 40 } : { total: 103, notModified: 41 }, second)
     Object.assign(w.api, { changedIssues, get })
     for (const wake of out.wakes) ackWake({ paths: w.paths, repo: wake.repo, wake: wake.id, now: NOW + 60_000 })
     assert.deepEqual((await toldBy(w)).filter(([number]) => number !== 6), [], second)
     assert.equal(w.state().history.some(event => event.number === 10), false, second)
+  }
+})
+
+test("an issue Desk couldn't read gives no reminder until it's read, whether or not another has a claim Desk didn't know of", async () => {
+  for (const claimed of [false, true]) for (const moved of [false, true]) {
+    const commits = {}
+    const wait = { ...statusComment(1, T(0)), body: `Look again by: 2026-11-13T06:02Z\n${DRAIN_STATUS_MARKER}` }
+    const w = await gitWorld([unassigned(7, T(0), { comments: 1 }), unassigned(8, T(0))], commits, { 7: [wait] }, DRAIN)
+    await w.poll()
+    w.listChanges()
+    if (moved) Object.assign(wait, { body: `Look again by: 2026-11-20T06:02Z\n${DRAIN_STATUS_MARKER}`, updated_at: T(1) })
+    w.issues[0].updated_at = T(1)
+    if (claimed) commits[8] = [claimPost(5, "peer", T(1))]
+    const { comments } = w.api
+    w.api.comments = async (repo, number, ...rest) => {
+      if (number === 7) throw Object.assign(new Error("Wait for the next poll."), { status: 502 })
+      return comments(repo, number, ...rest)
+    }
+    const polls = []
+    for (const minutes of [3, 4, 5]) {
+      polls.push((await w.poll(NOW + minutes * 60_000)).wakes.flatMap(wake => wake.events.map(event => [event.number, event.why])))
+      w.api.comments = comments
+    }
+    assert.deepEqual(polls, [[], moved ? [] : [[7, "look-again time passed"]], []], `${claimed}, ${moved}`)
   }
 })
 

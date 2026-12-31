@@ -1236,7 +1236,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       state.lastError = left.message
       state.lastErrorCode = left.code
     }
-    progress.finished = true
+    progress.unread = deferred.map(item => item.number)
   } catch (error) {
     if (progress.refresh) keepInventory(state, progress, now, desk)
     else if (started) keepUntold(state, started, found)
@@ -2233,7 +2233,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
         }
         // A late answer can only change this private copy, never a checkpoint or a later repository.
         const poll = (pickups, saveSeed) => pollDrain(drain, { [repo]: state }, { connect: open, now, desk, pickups, saveSeed, remaining, progress, verifyLogin: drain.useGhToken || (drain.pickupJournal && pickupReceipts) })
-        if (!drain.pickupJournal) return { state, observation: await poll() ?? { cycle: "failed" }, api, finished: progress.finished }
+        if (!drain.pickupJournal) return { state, observation: await poll() ?? { cycle: "failed" }, api, unread: progress.unread }
         // An active writer or an unreadable journal can stop here, before pollDrain reports its meter.
         if (drain.useGhToken) finishPoll(state, api, now)
         else state.calls = { total: 0, notModified: 0 }
@@ -2293,7 +2293,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
       polled[repo] = result.state
       observations.set(repo, result.observation)
       if (result.release) shared.set(repo, result)
-      if (later && result.finished) asked = { drain, had, claims, ...result }
+      if (later && result.unread) asked = { drain, had, claims, ...result }
     }
     stampPoll(drain, polled[repo], stored[repo], now)
     const saved = savePolled(paths.state, stored, { [repo]: polled[repo] }, undefined, { partial: true, keepRemovals: true })
@@ -2321,7 +2321,8 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     finishPoll(state, api, now)
   }))
   for (const asked of unasked) {
-    const { drain, state, read } = asked
+    const { drain, state, read, unread } = asked
+    const { calls } = state
     const held = read ? holdNewClaims(asked) : new Set()
     if (!held.size) continue
     // The rest of the poll stands whatever these reads do, so they work on a copy.
@@ -2333,16 +2334,18 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
         api = await connect(drain.account, { ...(drain.useGhToken ? { useGhToken: true, verifyLogin: true } : { login: state.login }), signal, remaining })
         const recorded = []
         await refreshClaimInputs(api, drain, draft, { issues: [] }, recorded, deferred, now, readBudget(remaining))
-        const waiting = draft.pending.filter(event => event.waitForRead && !held.has(event.number))
+        // What the first pass couldn't read still waits, unless it was read just now.
+        const waiting = unread.filter(number => !held.has(number)).map(number => ({ number }))
         recordEvents(draft, recorded, [...deferred, ...waiting], now, desk, undefined, drain)
       }, clock())
       polled[drain.repo] = draft
     } catch (error) {
+      api ??= error.usage
       deferred.push(error)
     }
     const result = polled[drain.repo]
     finishPoll(result, api, now)
-    result.calls = { total: state.calls.total + result.calls.total, notModified: state.calls.notModified + result.calls.notModified }
+    result.calls = { total: calls.total + result.calls.total, notModified: calls.notModified + result.calls.notModified }
     if (deferred.length) noteError(result, deferred[0])
   }
   const done = (repo, id, session) => [...ackCommand, "ack", "--repo", repo, "--wake", id, `--session=${session}`, "--config", path.resolve(paths.config), "--state", path.resolve(paths.state)]
