@@ -1050,6 +1050,17 @@ test("a wait written on a claim kept in git holds the draft, on the draft or its
   }
 })
 
+test("a line that restricts publication doesn't keep a draft from being offered", async () => {
+  for (const line of ["Do not publish.", "Local review only. Do not publish."]) {
+    for (const number of [7, 12]) {
+      const w = await heldDraft()
+      w.comments[number] = [...(w.comments[number] ?? []), by("maintainer", line, "00:05", 99)]
+      w.end("h7:build", "h8:review")
+      assert.deepEqual(await w.offers("02:10"), [AUTHOR], `${line} on #${number}`)
+    }
+  }
+})
+
 for (const number of [12, 7]) {
   test(`a hold only in git on #${number} starts one offer even when neither the draft nor the issue changed`, async () => {
     const w = await heldDraft({ draft: { body: "Fixes #7" }, comments: [] })

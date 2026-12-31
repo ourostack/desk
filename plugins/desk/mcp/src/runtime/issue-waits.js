@@ -1,12 +1,41 @@
 import { withoutFences } from "../desk/card-text.js"
 
 export const REVIEW = "look-again time passed"
+const NO_PUBLICATION = "Do not publish."
+const LOCAL_REVIEW = `Local review only. ${NO_PUBLICATION}`
+// Older reminders lack a marker. A declaration can retire only this reminder's
+// earlier wording, never a restriction line, a Hold key or another reminder.
+const actor = String.raw`(?:the )?[\w-]+(?: (?:owner|team|lead))?`
+const publicationWait = new RegExp(`^(?:publication (?:is |remains |has been |was )?(?:paused|blocked|(?:put )?on hold)(?: by ${actor})?|${actor} (?:(?:has )?(?:paused publication|put publication on hold)|has publication on hold|is holding publication))(?: until [^!?]+)?$`, "iu")
+const endedWhen = String.raw`(?: (?:today|yesterday|on (?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{4}-\d\d-\d\d)))?`
+// "Is lifted on Monday" may still be ahead, so only the past tense may name a day.
+const publicationEnded = new RegExp(`^(?:(?:${actor} (?:(?:has )?(?:lifted|ended)|withdrew) the publication hold|(?:the )?publication hold (?:has (?:been )?|was )?(?:ended|lifted|withdrawn)(?: by ${actor})?)${endedWhen}|${actor} no longer has publication on hold|(?:the )?publication hold is (?:ended|lifted|withdrawn)(?: by ${actor})?|publication is (?:no longer (?:paused|blocked|on hold)|allowed (?:now|again)))$`, "iu")
+const publicationCheck = /^[\w-]+ (?:checks|will check) whether [^!?]+ permits? publication$/iu
+
+function legacyPublicationWait(before, after) {
+  let held
+  for (const line of [before, after]) {
+    if (!line || line.trimStart().startsWith(">")) continue
+    for (const sentence of line.trim().split(/(?<=[.!?])\s+/u)) {
+      if (sentence.endsWith("?")) {
+        if (/\bpublication\b/iu.test(sentence) && /\b(?:hold|paused|blocked|permits?)\b/iu.test(sentence)) held = true
+        continue
+      }
+      const statement = sentence.replace(/[.!]$/u, "")
+      if (publicationWait.test(statement)) held = true
+      else if (publicationEnded.test(statement)) held = false
+      else if (publicationCheck.test(statement)) held ??= true
+    }
+  }
+  return held === true
+}
+
 const HOLD_REVIEW = "hold ended"
 export const HOLD_ACTION = "Check each named part against current instructions. Keep the source private. Remove only the time and Hold lines for the part that ended. Keep every other wait and carry on only if authorized."
 export const REVIEW_ONLY = "A passed time is a reminder to check."
 export const REVIEW_ACTION = "On each issue, check every due wait. If what it waited for has happened, or it names no issue, event or person to wait for, link what shows it if public, remove its line and carry on. Otherwise, write what you found in your own comment and replace that line with a new UTC time: Look again by: YYYY-MM-DDTHH:MMZ. Edit the line where it stands, even in another agent's note, and change nothing there but that wait. A second time elsewhere leaves the first one waking you."
 // Only for a drain, which holds its claims with `gh ouro-pr`. A shared pickup has its own markers.
-export const REVIEW_HAND_ON = "If the claim on the issue is yours, first ask whether everything that is left really has to wait. If no worker is on it and part of it could start now, here or on another machine, without breaking anybody's stop, a new time alone is the wrong answer: start a worker, run `gh ouro-pr claim <issue link> --as <your claim's name>` as it starts, and review the waits of the other parts as below. If you have no machine for one, or will not start one now, hand the issue on: push the work, write on your claim its commit URL (as `Ready for review: <commit URL>` on its own line if it is finished), what can start now, and what has to wait and what ends that wait, ask whoever takes it to put a time back for that part, remove the passed times and the `waiting` label, which hides the issue from whoever could take it, and run `gh ouro-pr release <issue link> --as <your claim's name>`. Never release while the only copy of the work is with you or its worker. A claim under another name is theirs: leave it and ask its owner."
+export const REVIEW_HAND_ON = "Check current instructions and act only if authorized. Neither a reminder nor a note that a hold ended gives permission to publish or release a claim. If the claim on the issue is yours, first ask whether everything that is left really has to wait. If no worker is on it and part of it could start now, here or on another machine, without breaking anybody's stop, a new time alone is the wrong answer: start a worker, run `gh ouro-pr claim <issue link> --as <your claim's name>` as it starts, and review the waits of the other parts as below. If you have no machine for one, or will not start one now, hand the issue on: push only if authorized, verify a successor can retrieve the work, write on your claim its commit URL (as `Ready for review: <commit URL>` on its own line if it is finished), what can start now, and what has to wait and what ends that wait, ask whoever takes it to put a time back for that part, remove the passed times and the `waiting` label, which hides the issue from whoever could take it, and run `gh ouro-pr release <issue link> --as <your claim's name>`. If all of it waits for something you follow up yourself, such as an answer you asked for, keep the claim and offer the work to nobody: ask again if the answer is late, and set the new time as below. If all of it waits because a person put it on hold or a rule stops everyone, set the new time as below, push only if authorized, verify a successor can retrieve the work and release your claim too, but offer the work to nobody. Start no worker on work a model provider refused on content grounds, and offer it to nobody: keep that claim until someone has taken over, keep the refusal off the issue, say there only what is done, what else is left, and which part isn't being worked on and isn't free to take, and privately ask the agent that coordinates the work what should happen to the refused part, even if you already told it about the refusal: only that agent decides. If you asked that in the last day, wait for the answer. Never take a refusal to a person: if no agent coordinates the work, record it privately. Never release while the only copy of the work is with you or its worker. A claim under another name is theirs: leave it and ask its owner."
 
 export const validHoldName = name => typeof name === "string" && /^[a-z][a-z0-9-]{0,39}$/u.test(name)
 export function validHoldKey(key) {
@@ -21,10 +50,13 @@ const validTime = text => {
   return Number.isFinite(at) && new Date(at).toISOString() === text.replace("Z", ":00.000Z")
 }
 
-// Each visible `Look again by:` line, with the `Hold:` line directly below it when there is one. A `Hold:` line anywhere else is loose.
+// A reminder to do something elsewhere, saved on an issue anybody may take.
+const PICKUP_OPEN = /(?:^|\s)This issue is free for pickup\.\s*$/u
+
+// Each visible `Look again by:` line, with the `Hold:` line directly below it when there is one, and the lines around the two. A `Hold:` line anywhere else is loose. A line that restricts publication stands by itself.
 function waitLines(body) {
   const found = []
-  if (!/Look again by:|Hold:/u.test(body ?? "")) return found
+  if (!/Look again by:|Hold:|Do not publish\./u.test(body ?? "")) return found
   const visible = withoutFences(body).replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
   const hidden = []
   const lines = visible.split("\n")
@@ -37,6 +69,7 @@ function waitLines(body) {
     if (hidden.length) continue
     const match = /^ {0,3}Look again by:[ \t]*(.*)$/u.exec(line)
     if (!match) {
+      if ([LOCAL_REVIEW, NO_PUBLICATION].includes(line.trimEnd())) found.push({ restriction: line.trimEnd() })
       if (/^ {0,3}Hold:/u.test(line) && !/^ {0,3}Look again by:/u.test(lines[index - 1] ?? "")) found.push({ loose: true })
       continue
     }
@@ -46,7 +79,7 @@ function waitLines(body) {
       continue
     }
     const key = /^ {0,3}Hold:[ \t]*(.*)$/u.exec(lines[index + 1])?.[1].trimEnd()
-    found.push({ time, ...(key !== undefined && (validHoldKey(key) ? { key } : { invalidHold: true })) })
+    found.push({ time, before: lines[index - 1], after: lines[index + (key === undefined ? 1 : 2)], ...(key !== undefined && (validHoldKey(key) ? { key } : { invalidHold: true })) })
   }
   return found
 }
@@ -60,6 +93,8 @@ const waitLabels = item => (item.labels ?? []).map(label => label?.name ?? label
 /** A time with no hold part stands until someone removes it. Waiting labels need the item's hold history to interpret. */
 export function draftWaits(item, comments, login) {
   const lines = [item.body, ...comments.filter(comment => ownComment(comment, login)).map(comment => comment.body)].flatMap(waitLines)
+    // An offer is never an approval, so a line that restricts publication keeps no draft from the agent who goes on with it.
+    .filter(({ restriction }) => !restriction)
   return {
     holds: [...new Set(lines.flatMap(({ key }) => key ?? []))].sort(),
     other: lines.some(({ key }) => !key) || labelled(item, /^drain:\s*needs /iu),
@@ -73,25 +108,44 @@ export function issueWaits(issue, comments, login, previous) {
   const holds = new Map()
   const labels = waitLabels(issue)
   const waits = {}
-  const read = (body, reply = false) => {
-    for (const { time, key, problem, invalidHold, loose } of waitLines(body)) {
+  let waiting = false
+  const read = (body, reply) => {
+    for (const { time, key, problem, invalidHold, loose, restriction, before, after } of waitLines(body)) {
+      if (restriction) {
+        // Permission is independent of which note holds the clock, or whether the claim can be offered.
+        if (!reply) continue
+        if (restriction === LOCAL_REVIEW) (waits.localReviews ??= []).push(reply.id)
+        else waits.publicationHeld = true
+        // Later polls then read every comment, or the next one from somebody else would lose the restriction.
+        waits.replies = true
+        continue
+      }
       if (loose) continue
       if (reply) waits.replies = true
       if (problem) {
         waits.problem ??= problem
         continue
       }
+      // Only a single scoped reminder can coexist with an active review, even when two times match.
+      if (!times.size && reply && before?.trimEnd() === LOCAL_REVIEW) waits.localReviewTime = reply.id
+      else delete waits.localReviewTime
       times.add(time)
       if (invalidHold) waits.invalidHold = true
-      if (key) holds.set(`${key} ${time}`, { key, time })
+      if (key) {
+        holds.set(`${key} ${time}`, { key, time })
+        if (key.endsWith(":publish")) waits.publicationHeld = true
+      }
+      if (key || invalidHold || !PICKUP_OPEN.test(after ?? "")) waiting = true
+      if (reply && legacyPublicationWait(before, after)) waits.publicationHeld = true
     }
   }
   read(issue.body)
   for (const comment of comments) {
-    if (ownComment(comment, login)) read(comment.body, true)
+    if (ownComment(comment, login)) read(comment.body, comment)
   }
   if (times.size) {
     waits.times = [...times].sort()
+    if (!waiting) waits.pickupOpen = true
     // Changing a reminder time does not end the same part twice.
     const offered = new Set(previous?.holds?.filter(item => item.offered).map(item => item.key))
     waits.holds = [...holds.values()]
@@ -137,6 +191,16 @@ export const validWaits = waits => waits && typeof waits === "object" && !Array.
 
 export const reviewReason = why => why === REVIEW || why === HOLD_REVIEW
 export const hasReview = event => Boolean(event.lookAgain || event.endedHolds)
+
+// A claim and a reminder can share a delivery, but losing the claim does not settle the reminder.
+export function remainingReview(event) {
+  if (!hasReview(event)) return
+  const review = { ...event, why: event.lookAgain ? REVIEW : HOLD_REVIEW }
+  delete review.firstClaim
+  delete review.carryOn
+  return review
+}
+
 export const reviewKeys = event => [...(event?.lookAgain ?? []), ...(event?.endedHolds ?? [])]
 export const liveReviews = (keys, waits) => keys.filter(key => waits?.times?.includes(key) || waits?.holds?.some(item => item.key === key))
 

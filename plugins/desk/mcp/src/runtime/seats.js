@@ -9,6 +9,7 @@ import * as path from "node:path"
 import { AxError } from "../lib/ouro-ui/registry/ouro/ax/problem.ts"
 import { drainsHome } from "./drains.js"
 import { readStates, savePolled } from "./poll-state.js"
+import { processGone } from "./process-gone.js"
 
 const RECENT_MS = 10 * 60_000
 const WORK_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:issues|pull)\/([1-9]\d*)$/u
@@ -36,15 +37,6 @@ function ownedElsewhere(work, tools) {
     return owners.includes(me) ? null : { reason: `owned_by:${owners.join(",")}`, owner: owners.join(",") }
   } catch (error) {
     return { reason: `owner_unreadable:${error.message}`, owner: null }
-  }
-}
-
-function processGone(pid) {
-  try {
-    process.kill(pid, 0)
-    return false
-  } catch (error) {
-    return error.code === "ESRCH"
   }
 }
 
