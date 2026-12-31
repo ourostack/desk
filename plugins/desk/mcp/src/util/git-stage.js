@@ -173,6 +173,28 @@ export function isGitRepository(root, spawnGit) {
   return result.status === 0 && result.stdout.trim() === "true"
 }
 
+/** Distinguishes a confirmed non-repository from a query that could not answer. */
+export function gitRepositoryState(root, spawnGit) {
+  let result
+  try {
+    result = run(spawnGit, root, ["rev-parse", "--is-inside-work-tree"], { env: { ...process.env, LC_ALL: "C", LANGUAGE: "" } })
+  } catch (error) {
+    result = { error }
+  }
+  const stdout = String(result?.stdout ?? "").trim()
+  const stderr = String(result?.stderr ?? "").trim()
+  if (!result?.error && !result?.signal) {
+    if (result?.status === 0 && stdout === "true") return { state: "git" }
+    if ((result?.status === 0 && stdout === "false") ||
+      (result?.status === 128 && /^fatal: not a git repository(?: \(or any of the parent directories\))?:/u.test(stderr))) return { state: "not_git" }
+  }
+  const detail = result?.error
+    ? `${result.error.code ? `${result.error.code}: ` : ""}${result.error.message || "Git process failed"}`
+    : result?.signal ? `Git was terminated by signal ${result.signal}`
+      : stderr || (result?.status === 0 ? `unexpected answer ${JSON.stringify(stdout)}` : `Git exited with status ${result?.status ?? "none"} without stderr`)
+  return { state: "unreadable", reason: `git could not tell whether this desk is a repository: ${detail}; Desk committed nothing. Check the Git state and call desk_save again.` }
+}
+
 /**
  * True when any of `relPaths` (relative to `root`) holds unstaged changes to a
  * tracked file (`git diff --name-only`) or an untracked, non-ignored file

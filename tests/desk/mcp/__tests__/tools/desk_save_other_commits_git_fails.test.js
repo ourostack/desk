@@ -83,8 +83,7 @@ for (const [name, { change, input, when, after, land, holds = {}, ours, runners 
         if (made) assert.match(answer.status, /^(?:committed|commit_unknown)$/u, said)
         else {
           assert.notEqual(answer.status, "committed", said)
-          // With a runner passed in, the second call asks whether this is a repository, and a save outside one answers with no reason.
-          if (ours && (when || own || nth !== 2)) assert.ok(answer.commit?.reason, said)
+          if (ours) assert.ok(answer.commit?.reason, said)
         }
         if (ours) assert.equal(await onDisk(root, ours), "base\nour line\n", said)
         await removeTree(root)
