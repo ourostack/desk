@@ -138,9 +138,6 @@ const soleDisposition = (report) => report.results.map((entry) => entry.disposit
 
 try {
   assert.doesNotThrow(() => validateRepo(root));
-  const validation = spawnSync(process.execPath, [cli, "validate"], { cwd: root, encoding: "utf8" });
-  assert.equal(validation.status, 0, validation.stderr);
-  assert.match(validation.stdout, /behavior: UNVERIFIED - validation does not run or judge an agent/u);
 
   {
     const { dir, suite } = makeFixture();
@@ -341,8 +338,9 @@ try {
     fs.writeFileSync(path.join(baseline, "_baseline.json"), JSON.stringify({ schemaVersion: 1, grandfathered: { fixture: contractFingerprint(suite) } }));
     assert.equal(requireEvidence(dir).suites, 1, "the grandfathered contract needs no receipt");
     fs.writeFileSync(path.join(baseline, "fixture.json"), JSON.stringify({ run: { model: "unverified model" } }));
-    const grandfathered = spawnSync(process.execPath, [cli, "validate", dir], { encoding: "utf8" });
+    const grandfathered = spawnSync(process.execPath, [cli, "validate"], { cwd: dir, encoding: "utf8" });
     assert.equal(grandfathered.status, 0, grandfathered.stderr);
+    assert.match(grandfathered.stdout, /behavior: UNVERIFIED - validation does not run or judge an agent/u);
     assert.doesNotMatch(grandfathered.stdout, /RECEIPT|unverified model/u);
     fs.unlinkSync(path.join(baseline, "fixture.json"));
 

@@ -25,6 +25,7 @@ import { gitEnv, lostToCheckout, protectedArchivePaths } from "../runtime/delive
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { commandArgument, publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
+import { stoppable } from "../runtime/spawn-git-sync.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, literalPath } from "./git-stage.js"
@@ -47,7 +48,7 @@ const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spa
 
 function runner(spawnGit, cwd, env) {
   return (args, timeout = GIT_TIMEOUT_MS, input = undefined) => {
-    const result = (isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null) ?? spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, input, maxBuffer: 64 * 1024 * 1024 })
+    const result = (isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null) ?? stoppable(spawnGit)("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, input, maxBuffer: 64 * 1024 * 1024 })
     return {
       status: result.status,
       stdout: typeof result.stdout === "string" ? result.stdout : "",
@@ -360,7 +361,7 @@ function fileInTheWay({ git, onto, files }) {
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, logs }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, capturedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, logs }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -386,10 +387,15 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const git = runner(spawnGit, top, env)
   const linesOf = (files) => [...files].map(([file, entry]) => `${entry.mode} ${entry.sha}\t${file}`).sort()
   let wanted = linesOf(entries)
-  const savedLines = wanted
   const stagedNow = (file) => entries.has(file) ? `${entries.get(file).mode} ${entries.get(file).sha}` : ""
   if ((expectedEntries && !same(wanted, expectedEntries)) || staged.some((change) => stagedNow(change.path) !== change.entry))
     return fail(relPaths, "the staged files changed before publication", "the index no longer matches the checked entries", `git -C ${root} diff --cached`, "nothing was published; preserve the staged edits and reconcile them before retrying")
+  // A move can leave somebody else's edit in the checkout's index. Publish only what the move captured.
+  if (capturedEntries) {
+    entries = new Map(capturedEntries.map(({ path, mode, sha }) => [path, { mode, sha }]))
+    wanted = linesOf(entries)
+  }
+  const savedLines = wanted
   // Pin the qualified paths once. Neither a rejected push nor an advancing checkout can authorize a newer overwrite.
   const baseline = requireUnchanged ? treeLines(spawnGit, top, cardBase, full) : null
   const joined = new Set()

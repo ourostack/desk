@@ -1,10 +1,11 @@
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, mkdirSync, writeFileSync, realpathSync } from "node:fs"
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, realpathSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { test } from "node:test"
+import { fileURLToPath } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 
 const require = createRequire(import.meta.url)
@@ -67,6 +68,90 @@ test("dry runs resolve suite IDs and paths from the input root with a separate p
   } finally {
     removeTreeSync(inputRoot)
     removeTreeSync(pluginsRoot)
+  }
+})
+
+const cli = fileURLToPath(new URL("../../../../../scripts/skill-evals.cjs", import.meta.url))
+
+function pluginFixture(t) {
+  const root = mkdtempSync(path.join(realpathSync(tmpdir()), "eval-plugins-"))
+  t.after(() => removeTreeSync(root))
+  const world = "evals/worlds/fixture/read"
+  mkdirSync(path.join(root, world), { recursive: true })
+  writeFileSync(path.join(root, world, "person"), "reader\n")
+  const suite = {
+    schemaVersion: 1, id: "fixture", description: "Read a card.", sources: [`${world}/person`],
+    requirements: [{ id: "read", description: "Read the card." }],
+    cases: [{
+      id: "read", description: "Read.", prompt: "Read the card.", world,
+      checks: ["must", "must_not"].map(polarity => ({
+        id: polarity, polarity, covers: ["read"], evidenceType: "response", description: "Check the reply.",
+      })),
+    }],
+  }
+  const save = (pluginsRoot = root) => {
+    suite.reviewedSourceFingerprint = sourceFingerprint(suite.sources, root, null, pluginsRoot)
+    writeFileSync(path.join(root, "evals/fixture.json"), JSON.stringify(suite))
+  }
+  const keep = path.join(root, "kept")
+  const called = path.join(root, "harness-called")
+  writeFileSync(path.join(root, "tripwire.cjs"), `require("node:fs").writeFileSync(${JSON.stringify(called)}, "called")`)
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [cli, "run", "fixture", "--isolated", "--harness", "tripwire.cjs", "--keep", keep, ...args], {
+      cwd: root, encoding: "utf8", timeout: 10000,
+    })
+    assert.ifError(result.error)
+    assert.equal(existsSync(called), false, "not even the harness version probe may run")
+    assert.equal(existsSync(keep), false, "no run marker or retained output may be written")
+    return result
+  }
+  save()
+  return { root, suite, save, run }
+}
+
+test("world-only suites preview no plugins and refuse an explicit plugins root before starting a model", t => {
+  const { root, run } = pluginFixture(t)
+  const plain = run("--dry-run")
+  assert.equal(plain.status, 0, plain.stderr)
+  assert.match(plain.stdout, /fixture: 1 case; plugins: none/u)
+  for (const flags of [["--dry-run"], [], ["--one-attempt"]]) {
+    const refused = run("--plugins-root", root, ...flags)
+    assert.equal(refused.status, 1, refused.stderr)
+    assert.match(refused.stderr, /no plugin would load for suite\(s\): fixture/u)
+    assert.match(refused.stderr, /Add a file from the plugin under test.*`sources`/u)
+    assert.match(refused.stderr, /reviewedSourceFingerprint.*--dry-run/u)
+    assert.doesNotMatch(refused.stdout, /fixture: 1 case/u)
+  }
+})
+
+test("a plugin source without its manifest still refuses to spend a round", t => {
+  const { root, suite, save, run } = pluginFixture(t)
+  const source = "plugins/missing/README.md"
+  mkdirSync(path.dirname(path.join(root, source)), { recursive: true })
+  writeFileSync(path.join(root, source), "Plugin without a manifest.\n")
+  suite.sources.push(source)
+  save()
+  const refused = run("--plugins-root", root, "--dry-run")
+  assert.equal(refused.status, 1, refused.stderr)
+  assert.match(refused.stderr, /no plugin would load.*fixture.*plugin\.json/u)
+})
+
+test("the preview lists sorted, deduplicated plugins from each selected version's root", t => {
+  const { root, suite, save, run } = pluginFixture(t)
+  suite.sources.push("plugins/b/README.md", "plugins/a/README.md", "plugins/b/plugin.json")
+  for (const version of ["first", "second"]) {
+    const pluginsRoot = path.join(root, version)
+    for (const name of ["b", "a"]) {
+      const directory = path.join(pluginsRoot, "plugins", name)
+      mkdirSync(directory, { recursive: true })
+      writeFileSync(path.join(directory, "plugin.json"), JSON.stringify({ name }))
+      writeFileSync(path.join(directory, "README.md"), `${version} wording\n`)
+    }
+    save(pluginsRoot)
+    const preview = run("--plugins-root", pluginsRoot, "--dry-run")
+    assert.equal(preview.status, 0, preview.stderr)
+    assert.match(preview.stdout, /fixture: 1 case; plugins: plugins\/a, plugins\/b\n/u)
+    assert.doesNotMatch(preview.stdout, /review changed sources/u)
   }
 })
 
