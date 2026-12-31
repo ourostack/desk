@@ -449,7 +449,7 @@ if (process.argv[2] === "again") {
   keep();
   console.log("The next look goes all the way again.");
 } else if (process.argv[2]) {
-  console.log("Say nothing for a look, or again.");
+  console.log("unknown-word: say nothing for a look, or again.");
   process.exitCode = 2;
 } else if (!(await myTurn())) {
   console.log("UNREAD already-looking: another look is still running.");

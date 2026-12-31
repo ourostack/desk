@@ -535,6 +535,67 @@
           "fix": "Pipe it into git fast-import as the comment at the top of the script shows."
         }
       ]
+    },
+    {
+      "id": "cli:node hosted/open/sign-up-check.mjs",
+      "group": "hosted-cli-identity",
+      "when": "Finding out whether someone new can sign up at my.ouro.bot by email right now, by trying it in a real browser and stopping before an account is made",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "no-settings",
+          "means": "The check's settings file is missing or lacks a value it needs, so nothing was tried; exit 78.",
+          "fix": "Fill in ~/.ouro/sign-up-check/settings.json as hosted/open/README.md describes, then run it again."
+        },
+        {
+          "code": "settings-not-read",
+          "means": "Microsoft's sign-in settings could not be read through az, so no code was entered; exit 78.",
+          "fix": "Sign az in as an admin of the tenant, or correct the az command in the settings, then run it again."
+        },
+        {
+          "code": "microsoft-error",
+          "means": "Newcomers get an error on Microsoft's page; exit 1.",
+          "fix": "If a second look says so too and it comes after the code, ask the owner whether to run node newcomers.mjs off, which lets people in without the daily limit."
+        },
+        {
+          "code": "no-code",
+          "means": "Microsoft's emailed code did not arrive in time, though the mailbox could be read; exit 1.",
+          "fix": "Run it once more, and if it says so again tell the owner that newcomers get no code."
+        },
+        {
+          "code": "question-half-set-up",
+          "means": "Microsoft has only part of what makes it ask Desk about newcomers; exit 1.",
+          "fix": "Ask the owner, then run node newcomers.mjs off and after it node newcomers.mjs on."
+        },
+        {
+          "code": "desk-refuses-newcomers",
+          "means": "Desk's own answer to Microsoft failed, so newcomers read that Desk can't take new people right now; exit 1.",
+          "fix": "Read the my.ouro.bot Worker's log and check its database."
+        },
+        {
+          "code": "account-made",
+          "means": "The code signed the check in without Desk being asked, so it may have made an account, and later looks try nothing; exit 1 or 78.",
+          "fix": "Delete the user the line names in Entra, then run node hosted/open/sign-up-check.mjs again."
+        },
+        {
+          "code": "already-looking",
+          "means": "Another look is still running on this computer, so this one tried nothing; exit 78.",
+          "fix": "Wait for that look to end, which takes at most 50 minutes."
+        }
+      ]
+    },
+    {
+      "id": "cli:node hosted/open/sign-up-check.mjs again",
+      "group": "hosted-cli-identity",
+      "when": "Letting the sign-up check try the whole way once more, after deleting the account that an earlier look made by accident",
+      "effect": "write",
+      "errors": [
+        {
+          "code": "unknown-word",
+          "means": "A word other than again was given, so nothing was tried or cleared; exit 2.",
+          "fix": "Run node hosted/open/sign-up-check.mjs again, spelled just so, or without a word for a look."
+        }
+      ]
     }
   ]
 }
