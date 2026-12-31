@@ -1,1 +1,1 @@
-GitHub failure diagnosis now explicitly excludes credential retrieval, even with output hidden. Authorized publication from another machine calls for write access and readback of the exact pull request's repository, base, branch and reviewed commit.
+GitHub failure diagnosis now explicitly excludes credential retrieval, even with output hidden. Authorized publication from another machine calls for identity confirmation before the write-access check, then readback of the exact pull request's repository, base, branch and reviewed commit.
