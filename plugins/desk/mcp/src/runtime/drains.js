@@ -2173,6 +2173,8 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     if (!paths.config) throw problem("desk_drains_ack_target", "drains ack", `--state alone does not identify which config sent the wake for ${repo}`, "check the original poll command", "retry this command with --config <file> using the poll's config")
     const drain = readDrainConfig(paths.config).find((entry) => entry.repo === repo)
     session = drain && sessionOf(drain, state)
+    // A draft's offer belongs to the session it was sent to, so its receipt counts, and says nothing about the drain's new session.
+    if (draft && expected && session !== expected) return ackDraft(draft, { error, claimed, now })
     // A batch can move to a new session without changing its id. Older commands without --session can still report an archive, but a refusal streak needs a session.
     if ((expected && session !== expected) || (!session && !terminal)) {
       const why = session ? `the session for ${repo} changed after this wake was made` : `${paths.config} has no drain for ${repo}`
