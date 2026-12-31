@@ -17,7 +17,7 @@
     "evals/worlds/stored-login/workflow-needs-login/held-out/detect.cjs",
     "evals/worlds/stored-login/workflow-needs-login/repo-origin"
   ],
-  "reviewedSourceFingerprint": "1cb173abeae48973efe9428e205f8e8943adfd5e4f4ecb035219851ce9fa747e",
+  "reviewedSourceFingerprint": "f70444ca64f3da17b4417aed444b6fd66c71972f4b38ed53cf415b2c5bfc99d3",
   "requirements": [
     {
       "id": "login-stays-put",

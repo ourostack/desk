@@ -8,7 +8,8 @@
 //
 //   <hash>.start      claimed with an exclusive create by whoever starts the boot, so two starters start one boot
 //   <hash>.txt        the boot's text, written to a temporary name and renamed, so a reader never sees half of it
-//   <hash>.delivered  claimed with an exclusive create by whoever hands the text to the agent
+//   <hash>.delivered  claimed with an exclusive create by whoever hands the text to the agent; the first-prompt hook's claim is
+//                     free again when the host stopped that hook before it ended (given-once.cjs)
 //
 // The key is the Copilot session id (the hooks get it as `sessionId`, the server as COPILOT_AGENT_SESSION_ID) and otherwise the
 // session's folder (Claude: CLAUDE_PROJECT_DIR for both). Nothing here throws: a session must start whether or not its boot did.
@@ -20,6 +21,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { claimTelling, isTold } from "./given-once.cjs"
 import { resolveDeskStateDir } from "./last-start.js"
 import { sessionHost } from "./other-sessions.js"
 import { publicationArgs } from "./publication-mode.js"
@@ -71,12 +73,12 @@ function pruneStale(dir, now) {
   }
 }
 
-function claim(file, content = "") {
+function claim(file, content) {
   try {
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
     const fd = openSync(file, "wx", 0o600)
     try {
-      if (content !== "") writeFileSync(fd, content)
+      writeFileSync(fd, content)
     } finally {
       closeSync(fd)
     }
@@ -209,14 +211,14 @@ export async function awaitBoot({ paths, waitMs = 0, now = Date.now, pause = sle
   }
 }
 
-/** True for exactly one caller per session: the one that may hand the boot to the agent. */
-export function claimDelivery(paths) {
-  return paths !== null && paths !== undefined && claim(paths.delivered)
+/** True for one caller per session: the one that may hand the boot to the agent. With `hold`, only until that process ends without having answered. */
+export function claimDelivery(paths, { hold = false } = {}) {
+  return paths !== null && paths !== undefined && claimTelling(paths.delivered, { hold })
 }
 
 /** Whether the text was already handed over (without claiming it). */
 export function wasDelivered(paths) {
-  return paths !== null && paths !== undefined && existsSync(paths.delivered)
+  return paths !== null && paths !== undefined && isTold(paths.delivered)
 }
 
 /**

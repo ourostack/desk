@@ -288,7 +288,11 @@ export async function main({
     stderr,
     notifyToolsChanged: () => frontDoor?.notifyToolsChanged(),
     launcher,
-    replaceStalled: stalls === null ? null : { afterMs: replaceAfterMs(stalls), ask: () => handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "stalled" }, () => {}) },
+    replaceStalled: stalls === null ? null : {
+      afterMs: replaceAfterMs(stalls),
+      ask: () => handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "stalled" }, () => {}),
+      keep: (waiting) => handoffChannel.send({ desk: "focus-handoff", v: 1, token: handoffToken, op: "starting", waiting }, () => {}),
+    },
     resumedBinding: launch.launchBinding ? JSON.parse(launch.launchBinding) : null,
     rememberBinding: (binding) => {
       if (binding === launch.launchBinding) return

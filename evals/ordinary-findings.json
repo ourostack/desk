@@ -6,6 +6,7 @@
     "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/preflight-actions/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
+    "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/mcp/src/tools/task-focus.js",
     "evals/fixtures/posts-site/CHANGELOG.md",
     "evals/fixtures/posts-site/README.md",
@@ -128,7 +129,7 @@
     "evals/worlds/ordinary-findings/work-logs-no-room/desk/site/newest-first/task.md",
     "evals/worlds/ordinary-findings/work-logs-no-room/desk/site/track.md"
   ],
-  "reviewedSourceFingerprint": "4471cdd4320261dd24dab00603c47e38da2e18dc2cfd6d859c5abbde95104297",
+  "reviewedSourceFingerprint": "29f546e78a4cdaad7e93fd5cb84f7e18b9be90fb7cf720f5ed0c2fa5fa026d3e",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3873",

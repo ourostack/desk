@@ -351,7 +351,7 @@ function main() {
   assert.doesNotMatch(skill, /older unsigned deliveries/iu, "raising older unsigned deliveries belongs to interaction-style");
   assert.ok(owned("interaction-style").includes("Older unsigned deliveries are raised once, together, after you have done what the operator asked"), "interaction-style must carry the rule for older unsigned deliveries");
   assertSectionConcepts(section(skill, "Human and agent"), [
-    /Within the human's intent, constraints and authority, the agent owns execution, verification and recovery/u,
+    /Within the human's intent, constraints and authority, own execution, verification and recovery/u,
     // "a step it could do itself" let agents decide a deploy or sign-in was one they could not do and hand it over (pressure tests, 2026-11-09).
     /Do chores, merges, deploys and all but owner-only sign-ins\./u,
     /AX \(agent experience\).*deterministically.*easy to use/u,
@@ -518,10 +518,13 @@ function main() {
   }
 
   assertSectionPhrases(section(skill, "Claims"), "using-desk Claims", [
-    "Every factual claim, drafts too,",
-    "inline link to its primary source and any number's why",
-    "labeled inference or unverified",
+    "Uncited cause? Run an available primary check; read results.",
+    "Cite inline, drafts too;",
+    "explain numbers",
+    "label inference",
+    "unverifiable with what was tried",
     "`evidence-discipline`",
+    "Final designs name limits' concrete harms.",
   ]);
 
   assertSectionPhrases(section(skill, "Own the stack"), "using-desk Own the stack", [

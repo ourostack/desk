@@ -5,6 +5,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { claimTelling, wasCutOff } = require("../../mcp/src/runtime/given-once.cjs");
 const MAX_BYTES = 64 * 1024;
 const SESSION_ID = /^(?!\.+$)[\w.-]{1,128}$/u;
 
@@ -14,14 +15,28 @@ function noteFile(env, session) {
   return path.join(base, "ouroboros-skills", "desk", "turn-end-notes", `${session}.json`);
 }
 
+// Taken by the prompt hook that hands the note over. Each note has its own, because an older release's turn end leaves the last one there.
+const claimOf = (file, { id }) => `${file}.${id}.given`;
+
+// The claims of this session's earlier notes.
+function clearClaims(file, current) {
+  try {
+    for (const name of fs.readdirSync(path.dirname(file))) {
+      const claim = path.join(path.dirname(file), name);
+      if (claim.startsWith(`${file}.`) && /\.\d+\.given/u.test(name) && !claim.startsWith(current)) fs.unlinkSync(claim);
+    }
+  } catch { /* They count for nothing where they are. */ }
+}
+
 // What the file holds goes to the agent, so only a small, plain file nobody else can write is read.
 function read(file) {
-  const none = { note: null, told: [], after: 0 };
+  const none = { note: null, kind: null, told: [], after: 0, id: 0 };
   try {
     const info = fs.lstatSync(file);
     if (!info.isFile() || info.size > MAX_BYTES || (process.platform !== "win32" && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))) return none;
     const value = JSON.parse(fs.readFileSync(file, "utf8"));
-    return { note: typeof value?.note === "string" ? value.note : null, told: Array.isArray(value?.told) ? value.told : [], after: Number.isFinite(value?.after) ? value.after : 0 };
+    const after = Number.isFinite(value?.after) ? value.after : 0;
+    return { note: typeof value?.note === "string" ? value.note : null, kind: typeof value?.kind === "string" ? value.kind : null, told: Array.isArray(value?.told) ? value.told : [], after, id: Number.isFinite(value?.id) ? value.id : after };
   } catch { return none; }
 }
 
@@ -32,24 +47,32 @@ function write(file, value) {
   fs.renameSync(draft, file);
 }
 
-/** Makes `note` the one the session's next prompt carries, or with null, leaves none. With `once`, a note of that kind is left only the first time in a session.
+/** Makes `note` the one the session's next prompt carries, or with null, leaves none. With `once`, a note of that kind is left only the first time in a session, or again when the hook that handed it over was cut off.
  *  A check runs in the background and can finish late, so a turn that ended (`endedAt`) before a later turn's end, or before the prompt that followed it, changes nothing. */
 function setNote(env, session, note, { once = null, endedAt = Date.now() } = {}) {
   const file = noteFile(env, session);
   if (file === null) return;
   const before = read(file);
-  const next = once !== null && before.told.includes(once) ? null : note;
   if (endedAt < before.after) return;
-  try { write(file, { note: next, after: endedAt, told: next === null || once === null ? before.told : [...before.told, once] }); } catch { /* A note is never worth a failed turn end. */ }
+  const told = before.kind !== null && wasCutOff(claimOf(file, before)) ? before.told.filter((kind) => kind !== before.kind) : before.told;
+  const next = once !== null && told.includes(once) ? null : note;
+  const kind = next === null ? null : once;
+  try {
+    write(file, { note: next, kind, after: endedAt, told: kind === null ? told : [...told, kind] });
+    fs.rmSync(claimOf(file, before), { force: true });
+  } catch { /* A note is never worth a failed turn end. */ }
 }
 
-/** Returns the note left for this session and clears it, or null. Either way it records when, so a check still running can't leave a note about a turn before this prompt. */
-function takeNote(env, session) {
+/** Returns the note left for this session, once, or null. With `hold`, a hook that is cut off leaves it for the next prompt. Either way it records when, so a check still running can't leave a note about a turn before this prompt. */
+function takeNote(env, session, { hold = false } = {}) {
   const file = noteFile(env, session);
   if (file === null) return null;
-  const { note, told } = read(file);
-  // A note that can't be cleared would come back with every prompt, so it isn't shown.
-  try { write(file, { note: null, after: Date.now(), told }); return note; } catch { return null; }
+  const left = read(file);
+  try { write(file, { ...left, after: Date.now() }); } catch { return null; }
+  // A claim that can't be saved is refused, so the note never comes back with every prompt.
+  if (left.note === null || !claimTelling(claimOf(file, left), { hold })) return null;
+  clearClaims(file, claimOf(file, left));
+  return left.note;
 }
 
 module.exports = { setNote, takeNote };

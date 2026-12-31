@@ -179,8 +179,8 @@ export function watchGitHead(gitDir, options, listener) {
 /**
  * Build a session. `deps` carries everything index.js resolved or was given:
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
- * replaceStalled (`{ afterMs, ask() }` when the idle proxy can replace a server stuck starting: after that long in one step, a reply asks it to; otherwise null),
- * args, authorityProviders, readinessStateHome, deskStateDir, git, watch, timers, stderr, notifyToolsChanged, launcher.
+ * replaceStalled (`{ afterMs, ask(), keep(waiting) }` when the idle proxy can replace a server stuck starting: after that long in one step of the first start, a reply asks it to. Before that long in any step, a call turned away asks it to keep this server until that tool is called again, and desk_status until the start ends. Otherwise null),
+ * args, authorityProviders, readinessStateHome, deskStateDir, git, filesInWay, watch, timers, stderr, notifyToolsChanged, launcher.
  */
 function switchFailureReason(snapshot) {
   const observed = snapshot.diagnostic?.observed
@@ -201,6 +201,7 @@ export function createDeskSession(deps) {
     readinessStateHome,
     deskStateDir,
     git = runGit,
+    filesInWay,
     watch = watchGitHead,
     timers,
     stderr = process.stderr,
@@ -433,6 +434,33 @@ export function createDeskSession(deps) {
     context.stateBranchName = null
   }
 
+  // What the idle proxy is asked to keep this server for: the tools turned away and not called again yet, and a start somebody was told about.
+  const turnedAway = new Set()
+  let askedAboutStart = false
+  let held = false
+
+  function hold() {
+    held = true
+    deps.replaceStalled.keep(true)
+  }
+
+  function releaseHold() {
+    if (!held || askedAboutStart || turnedAway.size > 0) return
+    held = false
+    deps.replaceStalled.keep(false)
+  }
+
+  // A step past this server's own limit counts as stuck, so a call that finds one doesn't ask to keep the server. In the first start, a refusal or desk_status asks for a new one instead.
+  function stepOverdue() {
+    return context.phase !== null && Date.now() - Date.parse(context.phase.since) >= deps.replaceStalled.afterMs
+  }
+
+  function keepForRetry(name) {
+    if (!deps.replaceStalled || disposed || stepOverdue()) return
+    turnedAway.add(name)
+    hold()
+  }
+
   // The automatic state-branch switch belongs to the session's first admission attempt only, whatever that attempt ends in (ready, any degraded state, or a throw). After it, only desk_doctor's switch_state_branch repair switches.
   async function admitOnce(revalidateOnly = false) {
     onlyChecking = revalidateOnly
@@ -448,6 +476,8 @@ export function createDeskSession(deps) {
       context.startupDone = true
       context.phase = null
       onlyChecking = false
+      askedAboutStart = false
+      releaseHold()
     }
     // A new root can finish in the same state as the previous root, without a
     // state transition. Its own start record must still receive the outcome.
@@ -582,7 +612,7 @@ export function createDeskSession(deps) {
     let inspection = await inspectStateBranch({ root: deskRoot, branch: activation.stateBranch, git })
     if (disposed) return null
     if (!inspection.ok && inspection.automatic && startup && !inputs.root.worktree) {
-      const repaired = await repairStateBranch({ inspection, git })
+      const repaired = await repairStateBranch({ inspection, git, filesInWay })
       if (repaired.repaired) {
         repairs.push(recordRepair(repaired.line))
         // The owned startup switch intentionally changed HEAD. Enclose the
@@ -1113,6 +1143,7 @@ export function createDeskSession(deps) {
       if (name === "desk_skill") return deskSkill(input, { env })
       if (name === "desk_doctor" && !context.root) return await deskDoctor(input, signal)
       const requirement = toolRequirement(name)
+      turnedAway.delete(name)
       let waitMs = name === "task_focus" ? deps.focusWaitMs ?? FOCUS_WAIT_MS : GATE_WAIT_MS
       let startupDestination
       // Without a focus handoff the write can be the first message to start admission.
@@ -1134,10 +1165,14 @@ export function createDeskSession(deps) {
       })
     } catch (error) {
       return toolException(name, error)
+    } finally {
+      releaseHold()
     }
   }
 
   function cancelled(name) {
+    // The host may have given up only because Desk wasn't ready, even before the start began.
+    keepForRetry(name)
     return jsonResult({
       status: "degraded", state: admission.snapshot().state, tool: name, code: "cancelled",
       summary: `${name} was cancelled before dispatch.`,
@@ -1145,18 +1180,24 @@ export function createDeskSession(deps) {
     }, true)
   }
 
-  // Where the start is. A reply that finds it stuck asks the proxy for a new server, which comes once this reply is sent.
-  function startupPhase() {
+  // Where the start is. A reply that finds it stuck asks the proxy for a new server, which comes once this reply is sent. Any other asks it to keep this one until the start ends, so the start isn't thrown away.
+  function startupPhase(name) {
     const phase = { phase: context.phase?.name ?? null, phase_since: context.phase?.since ?? null }
     if (!deps.replaceStalled) return phase
-    const restarting = Date.now() - Date.parse(phase.phase_since) >= deps.replaceStalled.afterMs
+    const restarting = stepOverdue()
     if (restarting) deps.replaceStalled.ask()
+    else {
+      if (name === undefined) askedAboutStart = true
+      else turnedAway.add(name)
+      hold()
+    }
     return { ...phase, restarting }
   }
 
   function pendingRefusal(name) {
     const { state } = admission.snapshot()
     if (state === "ready") {
+      keepForRetry(name)
       return jsonResult({
         status: "degraded", state, tool: name, code: "admitting",
         summary: `Desk is open but busy: ${name} did not get its turn in time and was not run.`,
@@ -1164,7 +1205,7 @@ export function createDeskSession(deps) {
       }, true)
     }
     if (!disposed && state === "admitting") {
-      const phase = startupPhase()
+      const phase = startupPhase(name)
       const startup = startingStatus(phase)
       return jsonResult({
         status: "degraded", state, tool: name, code: "admitting",
@@ -1173,6 +1214,7 @@ export function createDeskSession(deps) {
         fix: `${startup.fix} ${name} was not dispatched or saved.`,
       }, true)
     }
+    keepForRetry(name)
     return degradedResult(name, {
       state,
       code: "admitting",
@@ -1510,7 +1552,7 @@ export function createDeskSession(deps) {
     if (inspection.ok) {
       return jsonResult({ status: "ok", repair: null, summary: `Already on the state branch ${branch}.`, state: admission.snapshot().state })
     }
-    const repaired = await repairStateBranch({ inspection, git })
+    const repaired = await repairStateBranch({ inspection, git, filesInWay })
     if (!repaired.repaired) {
       const problem = stateBranchProblem(inspection, { failedRepair: repaired })
       return jsonResult({ status: "refused", repair: STATE_BRANCH_REPAIR, code: problem.code, blockers: problem.blockers, fix: problem.fix }, true)
