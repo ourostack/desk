@@ -1267,9 +1267,12 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       ...(followed ? { crew_delivery: undefined } : outcome.crew ? { crew_delivery: outcome.crew.delivery } : {}),
       ...sloBreachPatch(current, breachReceipt),
       ...(outcome.hook_refusal ? { hook_refusal: outcome.hook_refusal } : {}),
-      ...quarantinePatch,
+      // An older send can complete after the newer worker recorded what is
+      // still withheld. Its success is not a clearance of that checkpoint.
+      ...(clearedQuarantine && !followed && current.quarantine && !isDeepStrictEqual(current.quarantine, quarantine) ? {} : quarantinePatch),
       ...(retireSet.size > 0 && Array.isArray(current?.pending_isolations)
-        ? { pending_isolations: current.pending_isolations.filter((item) => !retireSet.has(item?.candidate)) }
+        ? { pending_isolations: current.pending_isolations.filter((item) =>
+          !retireSet.has(item?.candidate) || (!followed && item?.released_paths?.length > 0)) }
         : {}),
     })
     const unreadable = outcome.reason === "pending_unreadable"

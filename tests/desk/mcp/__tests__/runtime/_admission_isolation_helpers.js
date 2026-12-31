@@ -118,7 +118,7 @@ for (const line of lines) {
   }
   for (const entry of treeEntries) {
     if (entry.file.endsWith(".html")) {
-      errors.push({ path: entry.file, reason: "disallowed HTML artifact in context repository" })
+      if (!config.allowHtml) errors.push({ path: entry.file, reason: "disallowed HTML artifact in context repository" })
       continue
     }
     if (config.sequentialReveal && hasHtml) continue
@@ -164,7 +164,7 @@ export function readGuardLog(logFile) {
   return readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line))
 }
 
-export async function mkCrewFixture({ prPolicy = true, pinned = false, guardFormat = "multiline" } = {}) {
+export async function mkCrewFixture({ prPolicy = true, pinned = false, guardFormat = "multiline", crew = false } = {}) {
   const origin = await mkTempRoot("desk-iso-origin-")
   bare(origin, ["init", "--bare", "-q", "--initial-branch=main"])
   const seed = await mkTempRoot("desk-iso-seed-")
@@ -178,6 +178,7 @@ export async function mkCrewFixture({ prPolicy = true, pinned = false, guardForm
   if (prPolicy) {
     seedFiles[".desk/publication.json"] = JSON.stringify({ schema_version: 1, mode: "pull-request", required_checks: ["workspace-policy"] })
   }
+  if (crew) seedFiles["_meta/crew.json"] = "{}\n"
   if (pinned) {
     seedFiles["_meta/pinned-allowlist.txt"] = "pinned-v1\n"
   }
