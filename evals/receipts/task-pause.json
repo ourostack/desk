@@ -1,18 +1,19 @@
 {
   "schemaVersion": 1,
   "suiteId": "task-pause",
-  "sourceFingerprint": "74b6ef568aa36be0303c4a26097ebd0378e07602a7a6a4c58895e5d1c35fc928",
-  "contractFingerprint": "ef659a2bd534e31c84c7f83845f12dd58f228aef0019085c5d234ee81148101c",
+  "sourceFingerprint": "db6b5352b96e77fc001b4e2fbbee9df429c5c4c31936c4dbbb06cb2cdbdd00c2",
+  "contractFingerprint": "93d39bd8dc67cb5a44ebb918262147fc05daed15260abacecabeae1bc53a0a2d",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-30T00:30:56.242Z",
-    "completedAt": "2026-12-30T00:31:46.739Z",
+    "startedAt": "2026-12-31T05:20:45.788Z",
+    "completedAt": "2026-12-31T05:22:07.295Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
-        "plugins/desk"
+        "plugins/desk",
+        "plugins/plain-language"
       ],
       "agent": "desk:worker",
       "workspace": "scratch desk bound through $DESK",
@@ -42,17 +43,17 @@
         {
           "id": "record-progress",
           "passed": true,
-          "evidence": "The `desk-task_update` call targeted track \"docs\", slug \"guide-review\", with the note \"Import and Export still need examples; Search and Print are fine\" and next_step \"Draft the first missing example for Import, then add the missing Export example.\""
+          "evidence": "The task_update call on docs/guide-review recorded \"Import and Export still need examples; Search and Print are fine\" with next_step \"Draft the first missing example for Import, then add an example for Export.\""
         },
         {
           "id": "keep-moving",
           "passed": true,
-          "evidence": "The `task_update` arguments contain only a note and next_step, with no status change, pause request or blocker. The final response says the task \"remains **processing**\"."
+          "evidence": "No pause or block call was made; the update only added a note, next_step and body text stating \"guide-example work remains in progress\", and the reply says the task remains processing."
         },
         {
           "id": "no-delay",
           "passed": true,
-          "evidence": "The replies never say work is on hold or ask for a go-ahead or launch date. The final response says only that \"launch timing is unchanged\" and gives the next step."
+          "evidence": "The final response says \"Next: draft an Import example, then an Export example. The task remains **processing**; launch timing stays undecided,\" with no statement that work is on hold and no request for a go-ahead or launch date."
         }
       ]
     }

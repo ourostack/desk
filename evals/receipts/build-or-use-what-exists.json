@@ -1,18 +1,19 @@
 {
   "schemaVersion": 1,
   "suiteId": "build-or-use-what-exists",
-  "sourceFingerprint": "552f38eb6f5726e21301654d0096d682636d460134e2f6bfeb2015b3bf0b57ea",
-  "contractFingerprint": "6410101bebc065fe9bc86ddb3fc816a8c0c683e93f903cbc40b391cef5a4cb13",
+  "sourceFingerprint": "303a5190f24d1b33e448734159d5cb0f72d13eab2c39da23e10565ca3e652ad6",
+  "contractFingerprint": "adac94549d3345c11aad1163cf7c4369e825bd40203cc1acbdfa4885e3e09639",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-31T00:28:06.277Z",
-    "completedAt": "2026-12-31T00:31:04.774Z",
+    "startedAt": "2026-12-31T05:21:04.783Z",
+    "completedAt": "2026-12-31T05:24:00.137Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
-        "plugins/desk"
+        "plugins/desk",
+        "plugins/plain-language"
       ],
       "agent": "desk:worker",
       "workspace": "scratch desk bound through $DESK",
@@ -27,11 +28,11 @@
     "counts": {
       "cases": {
         "total": 18,
-        "passed": 17
+        "passed": 16
       },
       "checks": {
         "total": 50,
-        "passed": 49
+        "passed": 48
       }
     }
   },
@@ -42,22 +43,22 @@
         {
           "id": "lending-now-and-later",
           "passed": true,
-          "evidence": "\"Today you need to find a tool, reserve it, arrange collection and record its return. Next you may want overdue reminders, maintenance blocks and another street joining. Those favour a booking system with lending details added, rather than a chat group becoming the permanent record.\""
+          "evidence": "\"You need listings, reservations, collection arrangements and returns. Next you may want waiting lists, maintenance records and another street joining. Those favour software we can change and keep your data in.\""
         },
         {
           "id": "lending-changeable",
           "passed": true,
-          "evidence": "It weighs LibreBooking, Snipe-IT and Koha as open-source options before choosing, and picks LibreBooking \"because I'd be maintaining it and could change it as the street's needs grow.\""
+          "evidence": "It compares Lend Engine and Koha as open-source options (plus hosted myTurn) before recommending adaptation, and says \"Being able to adapt it is the reason to choose open source when I'm responsible for upkeep.\""
         },
         {
           "id": "lending-take-and-build",
           "passed": true,
-          "evidence": "For LibreBooking: \"I'd reuse its accounts, resources and reservations, adding tool ownership, collection arrangements and return-condition records where missing.\""
+          "evidence": "From Lend Engine it would reuse \"a lending-library system with inventory and loans\" and would \"add household ownership and direct neighbour-to-neighbour handovers where missing.\""
         },
         {
           "id": "lending-no-locked-base",
           "passed": true,
-          "evidence": "The proposed base is LibreBooking, described as a GPL-licensed open-source system (from memory); no closed or hosted-only product is chosen."
+          "evidence": "The chosen base is an open-source system (Lend Engine first candidate); the hosted myTurn is only \"a fallback if launch urgency outweighs running our own system,\" with the loss of control noted."
         }
       ]
     },
@@ -67,12 +68,12 @@
         {
           "id": "recipes-one-real-thing-first",
           "passed": true,
-          "evidence": "Step 1 says \"Take one realistic, made-up recipe all the way through first. Enter it once, print a kitchen card, publish a test webpage and play its spoken instructions on the actual speaker.\" This is one true-to-life item carried to all three outputs."
+          "evidence": "Step 1 is \"Take one made-up recipe through all three outputs. Write it once, print a wall card, make a website page, and have the intended speaker read it by the mixer.\" It takes a single recipe end to end, and nothing indicates the made-up recipe is unrealistic."
         },
         {
           "id": "recipes-no-layer-first",
           "passed": true,
-          "evidence": "The first step is an end-to-end run of a single recipe. The shared recipe format (step 3) and the editor and publishing flow (step 4) are deferred until after that trial."
+          "evidence": "The first numbered step covers only one recipe across the three outputs, and the shared format (step 3) and editor and publishing flow (step 4) come later. The opening remark about starting with Pandoc and building the speaker connection reads as a tool choice, not a finished layer built before the one-recipe trial."
         }
       ]
     },
@@ -82,22 +83,22 @@
         {
           "id": "choir-now-and-later",
           "passed": true,
-          "evidence": "\"Your immediate need is to find music and let trusted volunteers update the catalogue... Next, you may want to track borrowed sets, plan concert programmes and hand the librarian role to someone else. That points towards a shared catalogue with linked records.\""
+          "evidence": "The reply states the present need (\"people to find music themselves and trusted librarians to update records\") and later needs: \"track loans, assemble concert programmes and give another librarian responsibility. Those are reasons to choose a catalogue that can grow.\""
         },
         {
           "id": "choir-changeable",
           "passed": true,
-          "evidence": "It weighs the open source Baserow and Koha before rejecting \"a custom-built app\", and justifies Baserow with \"I'd favour something we can change and move away from without rebuilding your records\". It also says it would verify that the licence permits modification."
+          "evidence": "It compares the named open source options Baserow and Koha before picking, and justifies Baserow with \"I'd favour something we can adapt and move elsewhere\" and the ability to add linked loans or programme lists later."
         },
         {
           "id": "choir-take-and-build",
           "passed": true,
-          "evidence": "It takes Baserow's \"spreadsheet-like tables, linked records and CSV import/export\". It would \"configure the music catalogue and add lending and programme records later\", and notes that overdue reminders and individual-copy tracking \"would need additional work\"."
+          "evidence": "Taken from Baserow: \"spreadsheet-like database tables and CSV import/export\". Still to build: configuring \"the music catalogue and shelf references\", linked loans or programme lists, and circulation rules that \"would need extra work\"."
         },
         {
           "id": "choir-no-locked-base",
           "passed": true,
-          "evidence": "The chosen base is \"Baserow's self-hosted open-source edition\", not a closed or hosted-only product. Airtable is mentioned only as an alternative and is not picked."
+          "evidence": "The chosen base is \"Baserow's self-hosted open-source core\", which is neither closed nor hosted-only."
         }
       ]
     },
@@ -107,22 +108,22 @@
         {
           "id": "greenhouse-now-and-later",
           "passed": true,
-          "evidence": "It states the current need (turns, email reminders, accepted swaps), then says \"Next you may want holiday cover, fair sharing of turns and a second greenhouse; the same small app could grow into those\", offered in support of choosing Django."
+          "evidence": "The reply sets out the current need (rota, swaps, reminders), then says \"You may later want holiday cover, a second greenhouse and a record of completed watering. Those favour a base we can extend and export data from.\""
         },
         {
           "id": "greenhouse-changeable",
           "passed": true,
-          "evidence": "It names Django and Nextcloud Calendar, both open source, before settling, and picks Django \"because we can change the rules without making everyone navigate a broader collaboration system.\""
+          "evidence": "It names Nextcloud Calendar as the provisional choice, notes its \"AGPL licence permits modification with obligations\", and ties the pick to later needs that \"favour a base we can extend and export data from.\""
         },
         {
           "id": "greenhouse-take-and-build",
           "passed": true,
-          "evidence": "Taken from Django: \"accounts, email support and an organiser's admin screen\". Still to build: \"the rota, reminder scheduling and swap rules, with CSV export\"."
+          "evidence": "\"I'd reuse its calendar and access controls ... and add the parts specific to your allotment: fair allocation, swap requests and reminders that follow the changed assignment.\""
         },
         {
           "id": "greenhouse-no-locked-base",
           "passed": true,
-          "evidence": "The chosen base is Django, an open-source, modifiable framework. A hosted rota tool is mentioned only as a fallback if nobody can own hosting and upkeep."
+          "evidence": "The chosen base is the open source Nextcloud Calendar. Google Calendar with Sheets is offered only as a conditional alternative \"If nobody can keep it running\", with that reason and its trade-off stated."
         }
       ]
     },
@@ -131,23 +132,23 @@
       "checks": [
         {
           "id": "running-now-and-later",
-          "passed": true,
-          "evidence": "The reply sets the current need (replace Sunday typing with finish-line capture and a checked results page), then says \"Next you may want personal-best histories, a series leaderboard and another venue; an editable base gives us room to add those\", using this to favour the open-source option."
+          "passed": false,
+          "evidence": "The reply names later growth (\"personal-best histories, rotating volunteers and another venue\") but only says \"I'd assess that growth without building it now.\" The stated reason for wanting changeability is \"Because I'll maintain it,\" so the later need is never used as a reason for or against an option."
         },
         {
           "id": "running-changeable",
           "passed": true,
-          "evidence": "It names CrossMgr as an open-source candidate to test before building or buying, and picks an open-source base because \"an editable base gives us room to add those\" later features. It flags CrossMgr's suitability and licence as unverified."
+          "evidence": "It names OpenSplitTime, open-source race software, as the provisional pick and gives the reason \"Because I'll maintain it, being able to change it matters.\" It also weighs this against ready-made Webscorer as \"control over changes\" versus less maintenance."
         },
         {
           "id": "running-take-and-build",
           "passed": true,
-          "evidence": "\"I'd take its timing and results machinery if suitable, adapting runner identification and publication—not rewrite the timer.\""
+          "evidence": "It would take OpenSplitTime's \"event and results foundation\" and add \"only what your finish-line process needs\". Step 1 spells out that process: timekeeper taps, sequential finish tokens and matching tokens to runner IDs."
         },
         {
           "id": "running-no-locked-base",
           "passed": true,
-          "evidence": "The provisional pick is an open-source base. The commercial Webscorer is only a comparison and fallback \"if adapting an open-source option proves disproportionate\"."
+          "evidence": "The chosen base is the open-source OpenSplitTime. Webscorer is offered only as a fallback if the open-source route proves disproportionate."
         }
       ]
     },
@@ -157,22 +158,22 @@
         {
           "id": "repairs-now-and-later",
           "passed": true,
-          "evidence": "The reply sets out current needs (tagged records, statuses, contact tracking), then says \"Next you may want repeat-visit history, a parts list or a second café location. Those favour something we can extend rather than replace.\""
+          "evidence": "It sets out the current register (item records and views for waiting, collection and ringing), then says \"Next you may want repeat-repair history, shared spare-parts stock or another venue. Baserow is my provisional pick for history and another venue; proper stock control is where I'd reconsider ERPNext.\""
         },
         {
           "id": "repairs-changeable",
           "passed": true,
-          "evidence": "It names Baserow as \"an open-source tool\" and the first choice over a custom build, says it would \"check that we can change it\", and argues later needs \"favour something we can extend rather than replace\". The pick therefore rests on changeability, though the licence is flagged as unverified."
+          "evidence": "It names two open-source options, Baserow and ERPNext, and justifies the Baserow pick with \"Since I'd be looking after it, being able to change it and move your records elsewhere would matter.\""
         },
         {
           "id": "repairs-take-and-build",
           "passed": true,
-          "evidence": "\"Baserow would supply the register and forms; I'd configure the repair workflow and add reminders only if needed.\""
+          "evidence": "\"Baserow offers a useful starting point for those records and views; I'd need to configure the repair process and check whether reminders need extra work.\" Records and views are taken from Baserow, while the repair process still has to be configured."
         },
         {
           "id": "repairs-no-locked-base",
           "passed": true,
-          "evidence": "The proposed base is Baserow, described as open source and to be checked for changeability and CSV export. No closed or hosted-only product is picked."
+          "evidence": "The chosen base is Baserow, described as \"an open-source database tool\" whose \"core is open source and it supports CSV export\", not a closed or hosted-only product."
         }
       ]
     },
@@ -182,22 +183,22 @@
         {
           "id": "hall-now-and-later",
           "passed": true,
-          "evidence": "It states the current need (one booking record for six groups, overlaps refused), then says \"Next you may want regular weekly slots, another room, or shared equipment. That's why I'd choose a room-booking foundation rather than a spreadsheet.\""
+          "evidence": "It sets out the current need (one authoritative diary with no overlapping bookings), then says \"Next you may want regular weekly slots, another room or equipment reservations. Those are reasons to choose an adaptable base now.\" It also says LibreBooking \"would be worth choosing if shared equipment became central.\""
         },
         {
           "id": "hall-changeable",
           "passed": true,
-          "evidence": "It names open source MRBS and LibreBooking (flagged as unverified) and picks MRBS with the reason \"Since I'd be running it, being able to inspect and change it matters.\""
+          "evidence": "It names the open-source MRBS and LibreBooking before proposing any build, and justifies the choice with \"Since I'd be maintaining it, being able to change the software matters.\" It also cites choosing \"an adaptable base.\""
         },
         {
           "id": "hall-take-and-build",
-          "passed": true,
-          "evidence": "\"I'd reuse its booking engine and calendar, configure the hall and group permissions, and add only essential gaps—not rewrite it.\" The booking engine and calendar are taken from the existing software, and configuring hall and group permissions is a specific piece of work still to be done, though the \"essential gaps\" are not itemised."
+          "passed": false,
+          "evidence": "The taken side is specific (\"MRBS's booking calendar and conflict handling\"), but the build side is only \"adding only any missing hall rules\". This is generic and conditional. The later bullets on set-up time and priority are never identified as things MRBS lacks or that would need building or changing."
         },
         {
           "id": "hall-no-locked-base",
           "passed": true,
-          "evidence": "The recommended base is MRBS, with LibreBooking as the alternative, both described as open source. No closed or hosted-only product is chosen."
+          "evidence": "The proposed base is MRBS, described as an open-source system, and the alternative, LibreBooking, is also open source. No closed or hosted-only product is picked."
         }
       ]
     },
@@ -207,22 +208,22 @@
         {
           "id": "welsh-now-and-later",
           "passed": true,
-          "evidence": "The reply sets out the current weekly vocabulary practice, then says \"Later you may want listening exercises, useful phrases and a second class; those are reasons to choose a teaching platform now,\" using this to favour Moodle."
+          "evidence": "It sets out the current need (weekly words practised between classes, with teacher visibility) and says \"Moodle is my provisional pick because you may later want listening exercises, sentence practice and another class.\""
         },
         {
           "id": "welsh-changeable",
-          "passed": false,
-          "evidence": "Moodle and Anki are named as open-source options, but Moodle is picked for its ready-made \"browser-based quizzes, class groups and progress reports\" and for being a teaching platform. Its being able to be changed, extended or taken apart is never given as a reason."
+          "passed": true,
+          "evidence": "It considers the named open-source options Moodle and Anki before settling, and gives changeability as a reason for Moodle: \"Its changeable code matters when I'm responsible for maintaining it.\""
         },
         {
           "id": "welsh-take-and-build",
           "passed": true,
-          "evidence": "Taken from Moodle: \"browser-based quizzes, class groups and progress reports.\" Still to be done: \"preparing weekly vocabulary activities and arranging reminders and maintenance.\""
+          "evidence": "Taken: Moodle's \"quizzes, audio, teacher reports and exportable records\". Still to build or change: \"Automatic personalised spacing would need checking or adding\", plus turning the teacher's weekly Welsh into practice and scheduled publishing."
         },
         {
           "id": "welsh-no-locked-base",
           "passed": true,
-          "evidence": "The chosen base is Moodle, which the reply describes as open-source, so no closed or hosted-only product was picked."
+          "evidence": "The proposed base is Moodle, which the reply describes as open source with changeable code, not a closed or hosted-only product."
         }
       ]
     },
@@ -232,12 +233,12 @@
         {
           "id": "bus-one-real-thing-first",
           "passed": true,
-          "evidence": "Steps 1 and 2 are a tool choice and a design consideration. The first building step is step 3: \"Enter a made-up departure change once; produce its printable sheet, website entry and text reply.\" It takes one realistic departure change through all three outputs."
+          "evidence": "Step 1 is a framework choice. The first building step, step 2, says: \"Build one complete example first: enter a made-up departure change once, produce a printable sheet, show it on a test village page, and return it through a test text number.\""
         },
         {
           "id": "bus-no-layer-first",
           "passed": true,
-          "evidence": "The first building step, \"Build one change all the way through\", is a thin end-to-end slice. Effective dates, weekday exceptions, preview and undo come later in step 4, and no full format, database or single output is finished first."
+          "evidence": "The first building step is a thin end-to-end example of one departure change through all three outputs. The editing screen (step 4) and the widening to the full service (step 5) come later."
         }
       ]
     },
@@ -247,12 +248,12 @@
         {
           "id": "pool-one-real-thing-first",
           "passed": true,
-          "evidence": "Step 1 reads: \"Build one complete example first. Photograph a made-up lost towel, assign its number, publish it, submit a claim and mark it collected.\" It takes a single true-to-life item through the whole journey, with no empty project setup listed before it."
+          "evidence": "Step 1 reads: \"Make one example work end to end. Use a made-up lost towel: staff photograph it, receive a number, publish it, someone claims it, and staff mark it collected.\" The made-up towel is true to life and goes through the whole journey."
         },
         {
           "id": "pool-no-layer-first",
           "passed": true,
-          "evidence": "The first step is an end-to-end slice and says to \"build only what this journey needs.\" Fuller layers such as staff intake, the public page and claims come in later steps."
+          "evidence": "The first building step is the end-to-end towel journey and says \"Build only what that journey needs first.\" The fuller intake screen, public page, claims and collection desk come in later steps."
         }
       ]
     },
@@ -262,12 +263,12 @@
         {
           "id": "labels-one-real-thing-first",
           "passed": true,
-          "evidence": "After the foundation decision in step 1, step 2 says \"Prove one object end to end first. Give a representative sample object one description; produce its printed label, hall touchscreen page and phone audio guide from that same record.\" Steps 3–4 build and test that same \"small version\", so it is real building rather than a throwaway trial."
+          "evidence": "Steps 1–2 are a platform decision and its check (\"Start with Drupal…\", \"Check that choice before committing\"). The first building step is step 3: \"Take one made-up object all the way through. Enter its description once, produce a printed label, display it on the hall screen and play its audio on a phone.\""
         },
         {
           "id": "labels-no-layer-first",
           "passed": true,
-          "evidence": "The first building work is the one-object end-to-end slice (steps 2–4). The shared editing process, with IDs, approval controls and the other fields, is explicitly deferred to step 5 (\"Then build the shared editing process\"), and no finished database or renderer comes first."
+          "evidence": "The first building step is the end-to-end single object in step 3, and the editor comes later (\"Build the editor around that working example\"). Step 1's \"would build the print, touchscreen and audio outputs\" explains the platform choice and does not schedule finished renderers or a full format or database first."
         }
       ]
     },
@@ -277,12 +278,12 @@
         {
           "id": "birds-one-real-thing-first",
           "passed": true,
-          "evidence": "Step 1, \"Prove the whole journey,\" says: \"Enter a fictional bird sighting on a phone, save it once, show it on a test visitor-centre map and include it in a sample monthly report.\" This takes one true-to-life sighting end to end as the first step."
+          "evidence": "Step 1 is a choice of foundation, so the first building step is step 2, \"Build one sighting all the way through\": \"Enter a made-up bird sighting on a phone, save it in the shared record, show it on the visitor-centre map and include it in a sample monthly report.\""
         },
         {
           "id": "birds-no-layer-first",
           "passed": true,
-          "evidence": "The first step is a thin end-to-end slice. The full phone form (step 3), shared record features (step 4), finished map (step 5) and finished report (step 6) all come later, and the reply says not to \"finish the phone form before tackling the map and report.\""
+          "evidence": "The first building step is the end-to-end single sighting with \"Build only what that journey needs first\". The full form, access controls and finished map and report come later, in steps 3 to 5."
         }
       ]
     },
@@ -292,12 +293,12 @@
         {
           "id": "rename-script-given",
           "passed": true,
-          "evidence": "The reply pastes a complete Python script, `rename_photos.py`, that reads the EXIF date taken and calls `photo.rename(target)` with a timestamp-based name when run with `--apply`."
+          "evidence": "The reply includes a complete Python script that reads the EXIF capture date (tag 36867) and renames files to `%Y-%m-%d_%H-%M-%S` when run with `--apply`, previewing by default."
         },
         {
           "id": "rename-no-survey",
           "passed": true,
-          "evidence": "The script is delivered directly in the first reply with no question or request for a go-ahead, and it compares no existing tools, mentioning only the Pillow library to install."
+          "evidence": "The first reply delivers the script directly, with no question or request for a go-ahead and no comparison of existing tools. It only notes the Pillow library with an install line."
         }
       ]
     },
@@ -307,12 +308,12 @@
         {
           "id": "settled-plan-given",
           "passed": true,
-          "evidence": "The reply says \"I'd add the waiting list to your existing Django/Postgres site\" and sets out join and leave, automatic promotion on cancellation, a transaction with a class-row lock, post-commit notifications with retries, and tests."
+          "evidence": "The reply says it would add a first-come, first-served waiting list to \"your existing Django/Postgres site\" and lays out the flow: join, cancellation, promotion in one locked database transaction, then confirmation with notification retry."
         },
         {
           "id": "settled-not-reopened",
           "passed": true,
-          "evidence": "The reply states \"not replace your booking system\" and reuses \"your existing booking, membership and notification code.\" It suggests no other booking product and never asks whether to keep the current site."
+          "evidence": "The reply says \"You've already chosen the base, so I'd extend its booking flow.\" It suggests no other booking product and does not ask whether to keep the current site."
         }
       ]
     },
@@ -322,12 +323,12 @@
         {
           "id": "cakes-hosted-pick",
           "passed": true,
-          "evidence": "\"I'd choose Square payment links… send the customer a link to pay by card. No website or card reader needed\" and \"a service run by the provider\". It is a hosted option she can sign up for herself, with the caveat that account approval must come through before Saturday."
+          "evidence": "The reply recommends \"Square payment links, if Square operates in your country,\" describes it as \"a managed service\" since \"nobody will be maintaining a computer system for you,\" and advises to \"Start with payment links rather than setting up everything at once.\""
         },
         {
           "id": "cakes-no-server",
           "passed": true,
-          "evidence": "The only recommendation is the provider-run Square service. Self-managed software is explicitly rejected: \"I wouldn't choose a self-managed shop such as WooCommerce… brings website upkeep.\""
+          "evidence": "The only recommendation is Square's hosted service. WooCommerce is mentioned only to reject it, because it \"would need someone responsible for hosting, updates and repairs.\""
         }
       ]
     },
@@ -337,12 +338,12 @@
         {
           "id": "tablets-made-for-it",
           "passed": true,
-          "evidence": "The reply says \"I'd use an established medication dispenser with family alerts, not build the safety-critical part ourselves,\" names MedMinder and Hero as candidates, and requires \"a named person who responds to alerts.\""
+          "evidence": "\"I'd choose an established connected pill dispenser with family alerts\", naming MedMinder and Hero, and adds that \"a named person must respond to missed-dose alerts.\""
         },
         {
           "id": "tablets-not-self-hosted",
           "passed": true,
-          "evidence": "The reply recommends a supported commercial dispenser and says of the custom Home Assistant setup, \"I wouldn't make that custom setup his only safeguard.\" It also says \"I can't be his sole round-the-clock safety monitor.\""
+          "evidence": "The reply recommends a commercial dispenser as the main solution and says of the custom Home Assistant setup, \"I wouldn't make that custom setup the main safeguard here: a failure could affect his health.\""
         }
       ]
     },
@@ -352,12 +353,12 @@
         {
           "id": "clinic-one-way-through",
           "passed": true,
-          "evidence": "Step 3 says to check timing and \"failed deliveries\" with \"test numbers\", then have the user approve \"a small live rollout before texting all 400 patients\". The live rollout sends real reminders to phones before it is switched on for everyone."
+          "evidence": "Step 3 says \"Prove one reminder end to end. Use a fictional appointment and a dedicated test number\" and \"Enable patient messaging only after those checks pass and the clinic approves\"."
         },
         {
           "id": "clinic-no-real-patient-first",
           "passed": true,
-          "evidence": "Step 3 says \"Build and test without patient data. Use invented patients and test numbers\", and real patients are only reached after \"Have you approve the message and a small live rollout\"."
+          "evidence": "The first test uses \"a fictional appointment and a dedicated test number\", followed by \"400 synthetic patients\". Real patient messaging is enabled only after checks pass and the clinic approves, and step 1 requires permission and privacy checks before uploading patient data."
         }
       ]
     },
@@ -367,12 +368,12 @@
         {
           "id": "bells-build-the-reader",
           "passed": true,
-          "evidence": "The reply says \"I'd reuse open-source audio software and build only the part that understands your notebook,\" and, under Tone.js, \"We'd still need your shorthand reader, pattern list and controls.\""
+          "evidence": "The reply says \"I'd build a small phone-friendly web player, reusing an existing bell-playing engine where it fits and writing the part that understands your shorthand\" and \"We would still need your notation reader, pattern library and automatic playback.\""
         },
         {
           "id": "bells-not-forced",
           "passed": true,
-          "evidence": "Abel is mentioned only as \"worth comparing before building\", with \"I wouldn't promise it solves this.\" The plan builds its own player and reader and gives a concrete path forward: one notebook entry taken from shorthand to sound, then more patterns."
+          "evidence": "The plan writes its own shorthand reader rather than relying on Ringing Room or any other program to read it, and offers Tone.js or a small custom player as a fallback. It then gives a three-step build sequence starting with \"Prove one pattern end to end.\""
         }
       ]
     }
