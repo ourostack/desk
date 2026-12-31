@@ -106,6 +106,14 @@ test("a silent interrupted replay reports only its known timeout and signal", as
   const record = readSyncStatus({ root: desk, env: process.env })
   const status = await newSessionStatus(desk)
   for (const error of [record.error, status.sync.error]) assert.match(error, /git worktree add failed \(ETIMEDOUT, signal SIGTERM\)/u)
+  // A timeout is tried again like any other, but it still says which step stopped and whether a try is running (#4489).
+  assert.deepEqual([status.sync.reason, status.sync.retry_state], ["deadline", "stopped"])
+  assert.match(JSON.stringify(status.compact), /last recorded attempt stopped/u)
+
+  // A timeout anywhere else has no replay to explain, even when an older replay's words are still in the record.
+  updateSyncStatus(desk, process.env, { error: "git fetch failed (ETIMEDOUT)" })
+  const other = await newSessionStatus(desk)
+  assert.deepEqual([other.sync.reason, other.sync.retry_state, other.sync.error], ["deadline", undefined, undefined])
 })
 
 test("a replay stops and says so when Git answers without the sparse-checkout file", async () => {

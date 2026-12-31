@@ -415,6 +415,35 @@ test("repeated abort timeouts leave every save pending until a later retry (#448
   assert.deepEqual(await snapshot(desk), before)
 })
 
+for (const [step, isStep] of Object.entries({
+  "worktree add": args => args.includes("worktree") && args.includes("add"),
+  "rev-parse": args => args.includes("info/sparse-checkout"),
+  "read-tree": args => args.includes("read-tree") && args.includes("-mu"),
+  "rev-list": args => args.includes("--boundary"),
+})) test(`a replay whose git ${step} runs out of time is tried again and publishes every save once (#4489)`, async () => {
+  const { origin, desk } = await mkDiverged()
+  await commit(desk, "tasks/more.md", "more\n", "second")
+  const before = await dirtyOtherWork(desk)
+  let interrupted = 0
+  let pushes = 0
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("push")) pushes++
+    if (isStep(args) && interrupted < 2 && !pushes) {
+      interrupted++
+      return { status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" }, stdout: "", stderr: "" }
+    }
+    return spawnSync(cmd, args, opts)
+  }
+  const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, retryDelaysMs: [0, 0], findNewerScript: () => null, fileProblem: () => assert.fail("a timeout is retried, not filed") })
+  assert.deepEqual(result, { result: "ok" })
+  assert.equal(interrupted, 2)
+  assert.equal(pushes, 1)
+  assert.deepEqual(subjectsOnOrigin(origin), ["second", "desk: local change", "elsewhere: remote change", "seed notes", "seed card"])
+  assert.deepEqual(undeliveredCommits({ root: desk }), [])
+  assert.deepEqual(await snapshot(desk), before)
+  assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+})
+
 for (const phase of ["apply", "continue", "skip", "abort"]) test(`the sync report identifies a timeout during ${phase} without naming the save (#3486)`, async () => {
   const root = await mkTempRoot("desk-replay-phase-")
   const local = "a".repeat(40)
@@ -521,10 +550,10 @@ for (const ending of Object.keys(LATE)) for (const written of [true, false]) {
     const pending = undeliveredCommits({ root: desk })
     const { seen, spawnGit } = lateMerge(2)
     const reports = []
-    const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, fileProblem: ({ reason }) => reports.push(reason) })
-    assert.deepEqual(result, { result: "blocked", reason: "replay_failed", unpushed: 2 })
-    assert.deepEqual([seen.limits.length, seen.pushes, reports.length], [2, 0, 1])
-    assert.match(reports[0], /^replay_failed: git commit-tree .*ETIMEDOUT.*retried once/u)
+    const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit, retryDelaysMs: [], fileProblem: ({ reason }) => reports.push(reason) })
+    assert.deepEqual(result, { result: "blocked", reason: "deadline", unpushed: 2 })
+    assert.deepEqual([seen.limits.length, seen.pushes, reports.length], [2, 0, 0])
+    assert.match(readSyncStatus({ root: desk, env: process.env }).error, /^git commit-tree .*ETIMEDOUT.*retried once/u)
     assert.equal(bare(origin, ["rev-parse", "main"]), before)
     assert.deepEqual(undeliveredCommits({ root: desk }), pending)
 

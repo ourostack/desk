@@ -882,7 +882,7 @@ function replayChanges(read, commit, canRetry) {
   const { failure } = result
   if (failure.status === 0 && !failure.code && !failure.signal && !failure.stderr) failure.stderr = "missing or incomplete path list"
   const detail = scrubGitFailureDetail({ command: "git diff-tree", ...failure, retried: canRetry })
-  return { code: "replay_failed", error: `Run git diff-tree --root -r ${commit} to check the paths for live readers. ${detail}` }
+  return { timedOut: failure.code === "ETIMEDOUT", error: `Run git diff-tree --root -r ${commit} to check the paths for live readers. ${detail}` }
 }
 
 // Check both sides of an archive move, including sibling files. `files` can name the task folder itself or the files in it. A clean cherry-pick can otherwise move a reader's inputs even when Git merges its new declaration.
@@ -930,6 +930,11 @@ function sharedObjectLanded(git, stderr, cause) {
   return type.status === 0 && !type.error
 }
 
+// `timedOut` says that Git ran out of time, so the same step may work later. Any other failure needs somebody to look.
+const stoppedStep = (command, result) => ({
+  error: scrubGitFailureDetail({ command, ...replayFailureOf(result) }), timedOut: result.error?.code === "ETIMEDOUT",
+})
+
 // Replays `commits` onto `onto` in the private worktree: `{ head, replayed, skipped }`, or `{ error }` when the worktree
 // cannot be made. The worktree is sparse: it checks out only the files the commits touch, because a desk can be far
 // larger than the room its disk has for a second copy (#589). Cherry-picks and conflict resolution only ever write
@@ -951,18 +956,20 @@ export function replay({ git, mergeHead = null, originalObjects = false, loadPar
   // a clean private worktree, never repeat a pick (or --continue/--skip) against the uncertain index.
   const retried = originalObjects && first.pickFailure?.error?.code === "ETIMEDOUT"
   const built = retried ? attempt() : first
+  // The push worker's next try is a retry too, so it is offered under the same rule: only for a replay that read the original objects.
+  const code = originalObjects && (built.timedOut || built.pickFailure?.error?.code === "ETIMEDOUT") ? "deadline" : (built.code ?? "replay_failed")
   if (built.pickFailure) {
     const phase = retried && first.pickPhase !== built.pickPhase ? `${built.pickPhase} (first timeout: ${first.pickPhase})` : built.pickPhase
     const detail = scrubGitFailureDetail({ command: "git cherry-pick", ...replayFailureOf(built.pickFailure), retried })
-    return { code: built.pickFailure.error?.code === "ETIMEDOUT" ? "deadline" : (built.code ?? "replay_failed"), error: `${phase}: ${detail}` }
+    return { code, error: `${phase}: ${detail}` }
   }
-  return built
+  return built.error === undefined ? built : { code, error: built.error }
 }
 
 function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, unread, mergeHead, view, loadParser, recordSource = false, landed = () => false }) {
   const read = (args, timeout, input) => git(args, timeout, view, input)
   const added = addWorktree(read, paths, onto)
-  if (added.status !== 0 || added.error || added.signal) return { error: scrubGitFailureDetail({ command: "git worktree add", ...replayFailureOf(added) }) }
+  if (added.status !== 0 || added.error || added.signal) return stoppedStep("git worktree add", added)
   const inTree = runner(spawnGit, paths.tree)
   // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
   const date = sourceDate(read, onto, commits.at(-1), unread)
@@ -973,7 +980,7 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
     "-c", "core.sparseCheckout=true", "-c", "core.sparseCheckoutCone=false", ...args,
   ], timeout, { ...view, GIT_COMMITTER_DATE: date, ...env }, input)
   const patternPath = wt(["rev-parse", "--path-format=absolute", "--git-path", "info/sparse-checkout"])
-  if (patternPath.status !== 0 || patternPath.error || patternPath.signal) return { error: scrubGitFailureDetail({ command: "git rev-parse", ...replayFailureOf(patternPath) }) }
+  if (patternPath.status !== 0 || patternPath.error || patternPath.signal) return stoppedStep("git rev-parse", patternPath)
   const patternFile = patternPath.stdout.trim()
   if (patternFile === "") return { error: "Check the replay worktree's sparse-checkout setup: could not locate the replay worktree's sparse-checkout file" }
   mkdirSync(path.dirname(patternFile), { recursive: true })
@@ -982,7 +989,7 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
   const hasArchive = files === null || files.some(file => file.includes("/_archive/"))
   writeFileSync(patternFile, [exactPattern(".desk-replay-nothing"), ...(files ?? []).map(exactPattern)].join("\n") + "\n")
   const populated = wt(["read-tree", "-mu", "HEAD"], CHECKOUT_TIMEOUT_MS)
-  if (populated.status !== 0 || populated.error || populated.signal) return { error: scrubGitFailureDetail({ command: "git read-tree", ...replayFailureOf(populated) }) }
+  if (populated.status !== 0 || populated.error || populated.signal) return stoppedStep("git read-tree", populated)
   const pick = (...args) => {
     const once = () => wt(["cherry-pick", ...args], CHECKOUT_TIMEOUT_MS, { LC_ALL: "C" })
     let result = once()
@@ -1054,7 +1061,7 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
         const active = wt(["rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"])
         if (active.status === 1 && !active.error && !active.signal && !active.stdout && !active.stderr) return { code: "pick_not_applied", pickFailure: picked, pickPhase: "apply" }
         if (active.status !== 0 || active.error || active.signal || active.stdout.trim() !== commit) {
-          return { error: scrubGitFailureDetail({ command: "git rev-parse CHERRY_PICK_HEAD", ...replayFailureOf(active) }) }
+          return stoppedStep("git rev-parse CHERRY_PICK_HEAD", active)
         }
       }
       if (empty && recordSource && !publishedChangesMatch(wt, `${commit}^`, commit, "HEAD")) {
@@ -1081,13 +1088,13 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
   // A parent publishes its entire history. Require one common boundary followed by exactly the picks we delivered:
   // the pending list omits local merges, equivalent patches and commits covered by earlier receipts.
   const range = wt(["rev-list", "--reverse", "--boundary", `${onto}..${mergeHead}`])
-  if (range.status !== 0 || range.error) return { error: scrubGitFailureDetail({ command: "git rev-list", ...replayFailureOf(range) }) }
+  if (range.status !== 0 || range.error) return stoppedStep("git rev-list", range)
   const [base, ...local] = lines(range.stdout)
   if (!base?.startsWith("-") || !OBJECT_ID.test(base.slice(1)) || !isDeepStrictEqual(local, replayed)) return built
 
   // Use the resolutions and archive checks above, but leave the private cherry-picks out of the published graph.
   const merged = commitTree(resolving, [`${head}^{tree}`, "-p", onto, "-p", mergeHead, "-m", "desk: merge local changes with upstream"], { GIT_AUTHOR_DATE: date })
-  if (merged.status !== 0 || merged.error) return { error: scrubGitFailureDetail({ command: "git commit-tree", ...replayFailureOf(merged) }) }
+  if (merged.status !== 0 || merged.error) return stoppedStep("git commit-tree", merged)
   return { ...built, head: merged.stdout.trim(), merged: true }
 }
 
@@ -2912,7 +2919,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     const cleanup = () => { if (usedWorktree) removeWorktree(git, paths) }
     if (built.error !== undefined) {
       cleanup()
-      return failedState(built.code === "deadline" ? "deadline" : "replay_failed", built.error.trim(), promotedMeta(activeQuarantine, promoted))
+      return failedState(built.code === "deadline" ? "deadline" : "replay_failed", built.error.trim(), { ...promotedMeta(activeQuarantine, promoted), ...(built.code === "deadline" ? { replayTimedOut: true } : {}) })
     }
     for (const copy of built.settled ?? []) oldCopies.set(`${copy.commit}:${copy.path}`, copy)
     const candidateCommits = built.replayed
