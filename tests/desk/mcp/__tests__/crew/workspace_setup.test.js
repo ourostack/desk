@@ -465,9 +465,9 @@ test("start asks for a shared submodule that isn't fetched, and then judges what
     const start = () => startWorkspace({ repo: clone, apply: true, now: NOW })
     const first = await start()
     assert.equal(first.state, "refused")
-    const advised = /^Fetch _shared first, with git (submodule update --init _shared), then run start again: /u.exec(first.message)?.[1]
-    assert.ok(advised, first.message)
-    git(clone, ["-c", "protocol.file.allow=always", ...advised.split(" ")])
+    assert.equal(first.code, "submodule_not_fetched")
+    assert.match(first.message, /^Update the submodule _shared with --init, then run start again: /u)
+    git(clone, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init", "_shared"])
     const second = await start()
     assert.equal(second.state, state, second.message)
     if (state === "refused") assert.match(second.message, /^Move _shared out of the way/u)

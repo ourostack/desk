@@ -1100,7 +1100,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     const entry = tree.get(fold(name))
     return entry?.mode === SUBMODULE && [FACTS, DECISIONS, MEETINGS].some((dir) => dir.startsWith(`${name}/`)) && !git.inside(name)(["cat-file", "-e", entry.id]).ok
   })
-  if (unfetched.length > 0) return refuse(`Fetch ${unfetched.join(", ")} first, with git submodule update --init ${unfetched.join(" ")}, then run start again: Desk can't see what the team keeps in ${unfetched.join(", ")} until ${unfetched.length === 1 ? "that submodule is" : "those submodules are"} fetched`)
+  if (unfetched.length > 0) return { ...refuse(`Update the submodule${unfetched.length === 1 ? "" : "s"} ${unfetched.join(", ")} with --init, then run start again: Desk can't see what the team keeps in ${unfetched.join(", ")} until ${unfetched.length === 1 ? "that submodule is" : "those submodules are"} fetched`), code: "submodule_not_fetched" }
   if (conflicts.length > 0) return refuse(`Move ${conflicts.join(", ")} out of the way and run start again: it already exists, and starting a crew never overwrites a file${conflicts.some(elsewhere) ? `. A link or submodule can stay once ${[FACTS, DECISIONS, MEETINGS].join(", ")} are committed where it leads` : ""}`)
   const wanted = () => [rootName(top, "AGENTS.md") ?? "AGENTS.md", ROSTER, ...Object.keys(files)]
   // An apply with an origin checks after its fetch, which may bring newer ignore rules.
