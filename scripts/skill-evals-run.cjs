@@ -2771,7 +2771,11 @@ async function runSuite(entry, context, api) {
     }
     return { suite: suite.id, outcome: unexpected.length > 0 || broken.length > 0 ? "failed" : "harness-error", ...lost };
   }
-  if (unexpected.length > 0) {
+  // Named in the receipt, so verify can tell a miss that still has to be measured from one that was listed before the run.
+  const unlistedMisses = [...new Set(unexpected.map((failure) => failure.case))];
+  // A hosted round with no link is one of several. Its receipt would hide what the other rounds missed.
+  const oneOfSeveral = process.env.DESK_EVAL_HOSTED_ROUND === "1" && !process.env.DESK_EVAL_RUN_URL;
+  if (unlistedMisses.length > 0 && (options.noReceipt || oneOfSeveral)) {
     log(`${summary}\n${detail}\nNo receipt written: a check failed outside the cases knownFailure names.`);
     return { suite: suite.id, outcome: "failed", judgedFailure: true };
   }
@@ -2788,6 +2792,9 @@ async function runSuite(entry, context, api) {
     reasoningEffort: options.subjectReasoningEffort,
     judge,
     counts: { cases: { total: cases.length, passed: passedCases }, checks: { total, passed } },
+    // Set by the hosted workflow. A settledMiss covers only the receipt that carries its link.
+    ...(process.env.DESK_EVAL_RUN_URL ? { url: process.env.DESK_EVAL_RUN_URL } : {}),
+    ...(unlistedMisses.length > 0 ? { unlistedMisses } : {}),
   };
   // The receipt keeps a known failure's failed checks, so validate can still hold every other case to a pass.
   const reproduced = known.filter((entry) => failures.some((failure) => failure.case === entry.case));
@@ -2799,7 +2806,13 @@ async function runSuite(entry, context, api) {
   }
   // Record against the tree the suite and plugins came from (this repo by default, or the one named checkout for a same-commit run),
   // so the receipt lands beside that commit's suite and its fingerprint is computed from the sources that actually ran.
-  const result = api.recordResult(label, { run, cases }, inputRoot, { ignoreKnownFailure: known.length > 0 });
+  if (unlistedMisses.length > 0) log(`${summary}\n${detail}`);
+  const result = api.recordResult(label, { run, cases }, inputRoot, { ignoreKnownFailure: known.length > 0, keepMisses: true });
+  const spent = suite.settledMiss === undefined ? "" : ` Delete settledMiss from ${label}: it covers an earlier run's receipt.`;
+  if (unlistedMisses.length > 0) {
+    log(`Kept ${result.receipt}, but it doesn't qualify yet: ${unlistedMisses.join(", ")} missed without being listed. Measure each case and list it ("A miss nobody had listed" in evals/README.md), and this same receipt passes verify without another run.${spent}`);
+    return { suite: suite.id, outcome: "failed", judgedFailure: true };
+  }
   const legacy = known.filter((item) => !item.counts);
   let next = "; commit it with the fingerprint change.";
   if (legacy.length > 0 && reproduced.length === 0) {
@@ -2807,7 +2820,7 @@ async function runSuite(entry, context, api) {
       ? `. The listed cases passed this round. One round does not establish improvement. Before verification, the evaluator must decide whether to delete its knownFailure from ${label}.`
       : `. Before verification, review only the knownFailure entries without counts: ${legacy.map((item) => item.case).join(", ")}.`;
   }
-  log(`${summary}${judge === "self-judged" ? " (SELF-JUDGED)" : ""}${stillFailing}\nRecorded ${result.receipt}${next}`);
+  log(`${summary}${judge === "self-judged" ? " (SELF-JUDGED)" : ""}${stillFailing}\nRecorded ${result.receipt}${next}${spent}`);
   return { suite: suite.id, outcome };
 }
 
@@ -2935,7 +2948,7 @@ async function runCommand(args, api) {
   const failed = failing.map((outcome) => outcome.suite);
   const errors = describe(failing);
   const messages = [
-    ...(failed.length > 0 ? [`suite(s) failed: ${failed.join(", ")}.${errors} Fix the behavior or the skill, or add "knownFailure" with an issue URL if it fails for an unrelated reason.`] : []),
+    ...(failed.length > 0 ? [`suite(s) failed: ${failed.join(", ")}.${errors} Fix the behavior or the skill. If a judged case missed by chance or for an unrelated reason, "A miss nobody had listed" in evals/README.md says how to settle it.`] : []),
     ...(didNotRun.length > 0 ? [`suite(s) didn't finish on a busy computer: ${didNotRun.map((outcome) => outcome.suite).join(", ")}.${describe(didNotRun)}\nThese timeouts say nothing about the skill.${options.oneAttempt ? "" : ` ${busyAdvice()}`}`] : []),
     ...(harness.length > 0 ? [`${harness.join("\n")}\nNo receipt written${options.oneAttempt ? "." : `; rerun the suite.${outcomes.some((outcome) => outcome.busyJudge) ? ` ${busyAdvice()}` : ""}`}`] : []),
     ...(options.oneAttempt && (harness.length > 0 || stopped.some((outcome) => outcome.error !== undefined)) ? [lostNote] : []),
