@@ -159,7 +159,7 @@ test("a merged adoption this clone couldn't take in is never called unfinished, 
     // Run again too early, it says what holds: the join is in effect, or GitHub could not be asked.
     const early = await joinWorkspace(command)
     assert.equal(early.state, "failed", early.message)
-    assert.match(early.message, blocked ? /newbie_example is already on the roster on GitHub as newbie, so the join is in effect\. Only this copy of the workspace is behind: .*local\.env/u : /wrote nothing, and could not check whether an earlier run's change is in effect/u)
+    assert.match(early.message, blocked ? /newbie_example is already on the roster on GitHub as newbie, so the join is in effect\. This copy of the workspace could not be updated .*local\.env/u : /wrote nothing, and could not check whether an earlier run's change is in effect/u)
     assert.doesNotMatch(early.message, /Not in effect|unfinished/u)
 
     offline = false
@@ -181,7 +181,7 @@ test("a blocked update of a join whose desk is pushed says the roster row is sti
   teammateSync(repo, (dir) => writeIn(dir, "local.env", "theirs\n"))
   const result = await joinWorkspace(join(repo, { apply: true }))
   assert.equal(result.state, "failed")
-  assert.match(result.message, /desks\/newbie\/ is already on GitHub, and the roster row is still to be added\. Only this copy of the workspace is behind: .*local\.env/u)
+  assert.match(result.message, /Not joined yet: desks\/newbie\/ is already on GitHub, and the roster row is still to be added\. This copy of the workspace could not be updated .*local\.env/u)
 })
 
 test("a returning member is recognized even during adoption, and a row landing from another machine mid-run leaves the desk unused", async () => {
@@ -526,4 +526,20 @@ test("adoption into a workspace that requires pull requests adds the missing tem
   assert.equal(onMain(repo.bare, `${DESK}/AGENTS.md`), MINE[`${DESK}/AGENTS.md`])
   assert.ok(onMain(repo.bare, `${DESK}/README.md`) !== null)
   assert.deepEqual(readCrewRoster(repo.clone).map((row) => row.alias), ["test-founder", "newbie"])
+})
+
+test("a blocked first join or adoption doesn't take credit for a desk that was there before it", async () => {
+  for (const adoptExisting of [false, true]) {
+    const repo = adoptExisting ? await withDesk() : await startWorkspaceFixture()
+    writeFileSync(path.join(repo.clone, ".git", "info", "exclude"), "/local.env\n")
+    writeIn(repo.clone, "local.env", "mine\n")
+    teammateSync(repo, (dir) => {
+      writeIn(dir, "local.env", "theirs\n")
+      if (!adoptExisting) writeIn(dir, `${DESK}/AGENTS.md`, "someone's\n")
+    })
+    const result = await joinWorkspace(join(repo, { apply: true, ...(adoptExisting ? { adoptExisting: git(repo.clone, ["rev-parse", "HEAD"]) } : {}) }))
+    assert.equal(result.state, "failed")
+    assert.match(result.message, /Not in effect: .*local\.env/u)
+    assert.doesNotMatch(result.message, /already on GitHub/u)
+  }
 })

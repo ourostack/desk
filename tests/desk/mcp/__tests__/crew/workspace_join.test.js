@@ -140,6 +140,19 @@ test("a join in a full clone uses a template file Git was told to skip, and says
   assert.ok(mainFiles(repo.bare).includes("desks/newbie/AGENTS.md"))
 })
 
+test("a join says to move a personal file before getting back the template folder it replaced", async () => {
+  const repo = await adopted()
+  git(repo.clone, ["update-index", "--skip-worktree", "desks/_template/_meta/friction.md"])
+  const mine = path.join(repo.clone, "desks", "_template", "_meta")
+  await fs.rm(mine, { recursive: true })
+  await fs.appendFile(path.join(repo.clone, ".git", "info", "exclude"), "/desks/_template/_meta\n")
+  await fs.writeFile(mine, "mine\n")
+  const result = await joinWorkspace(join(repo))
+  assert.equal(result.state, "refused")
+  assert.match(result.message, /^Move desks\/_template\/_meta out of the way first: /u)
+  assert.doesNotMatch(result.message, /git checkout/u)
+})
+
 test("a join names each template link it leaves out of the new desk", { skip: process.platform === "win32" && "needs links" }, async () => {
   const repo = await adopted()
   await fs.symlink("../../_shared", path.join(repo.clone, "desks", "_template", "shared"))
@@ -148,9 +161,11 @@ test("a join names each template link it leaves out of the new desk", { skip: pr
   git(repo.clone, ["commit", "-qm", "links"])
   git(repo.clone, ["push", "-q", repo.bare, "main"])
   const plan = await joinWorkspace(join(repo))
+  const open = await joinWorkspace(join(repo, { apply: true, gh: fakeGh(repo.bare, { merge: () => ({ code: 1, stderr: "blocked" }), view: () => ({ code: 0, stdout: JSON.stringify({ state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED" }) }) }).gh }))
+  assert.equal(open.state, "pr_open", open.message)
   const result = await joinWorkspace(join(repo, { apply: true }))
   assert.equal(result.state, "joined", result.message)
-  for (const { message } of [plan, result]) assert.match(message, /Not copied into desks\/newbie\/: desks\/_template\/gone\.md, desks\/_template\/shared, because a link is copied only when it leads to a file the team committed\./u)
+  for (const { message } of [plan, open, result]) assert.match(message, /Not copied into desks\/newbie\/: desks\/_template\/gone\.md, desks\/_template\/shared, because a link is copied only when it leads to a file the team committed\./u)
 })
 
 test("a join copies a template the team committed as a link", { skip: process.platform === "win32" && "needs links" }, async () => {
