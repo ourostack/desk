@@ -408,16 +408,24 @@ test("keepers check and poll judge a peer at the end of its Git read without ret
   }
 })
 
-test("a slow push and its read-back get longer than the other Git calls, and still leave a ten-minute schedule room", t => {
-  const { home, repo } = heartbeatRepo()
-  const limits = {}
+test("only the schedule that runs a keeper can give its push and read-back longer, and the other Git calls keep their limit", async t => {
+  const { home, repo, run } = heartbeatRepo()
+  writeFileSync(path.join(home, "keepers.json"), JSON.stringify({ host: "mini", repo, session: "owner" }))
+  const before = process.env.DESK_KEEPER_PUSH_TIMEOUT_MS
+  t.after(() => { if (before === undefined) delete process.env.DESK_KEEPER_PUSH_TIMEOUT_MS; else process.env.DESK_KEEPER_PUSH_TIMEOUT_MS = before })
+  let limits
   interceptKeeperGit(t, repo, (args, execute, options) => {
     const step = args.find(arg => ["push", "ls-remote", "commit-tree"].includes(arg))
     if (step && !args.includes("--get-url")) limits[step] = options.timeout
     return step === "push" ? { status: null, error: { code: "ETIMEDOUT" } } : execute()
   })
-  assert.equal(publish({ repo, host: "mini", identity: loadIdentity(path.join(home, "keeper-identity")), now: Date.now() }), false)
-  assert.deepEqual(limits, { "commit-tree": 30_000, push: 90_000, "ls-remote": 60_000 })
+  for (const [asked, given] of [["", 30], ["90000", 90], ["5000", 30], ["soon", 30], ["9000000", 300]]) {
+    process.env.DESK_KEEPER_PUSH_TIMEOUT_MS = asked
+    limits = {}
+    const { text } = await run(["keepers", "check"])
+    assert.deepEqual(limits, { "commit-tree": 30_000, push: given * 1000, "ls-remote": given * 1000 })
+    assert.match(JSON.parse(text).findings.find(f => f.kind === "own_heartbeat_unpublished").why, new RegExp(`git push timed out after ${given} seconds`, "u"))
+  }
 })
 
 test("a lost push reply checks the push destination once and keeps the peer's silence actionable", async t => {
@@ -525,7 +533,7 @@ test("an unconfirmed push keeps its sanitized timeout through missing, mismatche
     const failure = result.findings.find(f => f.kind === "own_heartbeat_unpublished").publicationFailure
     assert.deepEqual(failure, { step: "push", timedOut: true, exitCode: null, message: "fatal: lost reply <redacted secret>" })
     assert.deepEqual(JSON.parse(readFileSync(path.join(home, "keepers-state.json"), "utf8")).publicationFailure, failure)
-    assert.match(result.wakes[0].message, /git push timed out after 90 seconds .*lost reply/u)
+    assert.match(result.wakes[0].message, /git push timed out .*lost reply/u)
   }
   assert.equal(reads, replies.length)
 })

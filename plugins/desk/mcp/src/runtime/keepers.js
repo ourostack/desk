@@ -270,10 +270,12 @@ export function beat({ dir, host, now, identity, context }) {
 }
 
 const GIT_TIMEOUT_MS = 30_000
-// On a busy Mac a push has taken 39 seconds and reading one ref back 36. Without its own heartbeat a keeper can't judge its peers, so
-// these two get longer. Together with the peer reads they still fit in a ten-minute schedule.
-const PUSH_TIMEOUT_MS = 90_000
-const CONFIRM_TIMEOUT_MS = 60_000
+// On a busy Mac a push has taken 39 seconds and reading one ref back 36. Without its own heartbeat a keeper can't judge its peers. Only
+// the schedule that runs it knows how long a whole poll may take (Shepherd stops one at 120 seconds), so the longer limit is its to give.
+function pushTimeoutMs() {
+  const asked = Number(process.env.DESK_KEEPER_PUSH_TIMEOUT_MS)
+  return Number.isSafeInteger(asked) && asked > GIT_TIMEOUT_MS ? Math.min(asked, 300_000) : GIT_TIMEOUT_MS
+}
 const git = (repo, args, input, timeout = GIT_TIMEOUT_MS) => stoppable(spawnSync)("git", ["-C", repo, ...args], { encoding: "utf8", input, timeout, windowsHide: true })
 
 function publicationFailure(step, { status, error, stderr }, input) {
@@ -291,7 +293,7 @@ function publicationFailure(step, { status, error, stderr }, input) {
 
 function publicationReason({ step, timedOut, exitCode, message }) {
   const exit = exitCode === null ? "no exit code" : `exit ${exitCode}`
-  const outcome = timedOut ? `timed out after ${(step === "push" ? PUSH_TIMEOUT_MS : GIT_TIMEOUT_MS) / 1000} seconds (${exit})` : `failed (${exit}; no timeout)`
+  const outcome = timedOut ? `timed out after ${(step === "push" ? pushTimeoutMs() : GIT_TIMEOUT_MS) / 1000} seconds (${exit})` : `failed (${exit}; no timeout)`
   return `git ${step} ${outcome}: ${message}. Run drains keepers check to retry.`
 }
 
@@ -312,7 +314,7 @@ function confirmsPush(repo, ref, commit) {
     if (!endpoint || /[\0\r\n]/u.test(endpoint)) return false
     // This local check catches a second URL rewrite before we query a different repository.
     if (read(["ls-remote", "--get-url", "--", endpoint]) !== endpoint) return false
-    return read(["ls-remote", "--exit-code", "--refs", "--", endpoint, ref], CONFIRM_TIMEOUT_MS) === `${commit}\t${ref}`
+    return read(["ls-remote", "--exit-code", "--refs", "--", endpoint, ref], pushTimeoutMs()) === `${commit}\t${ref}`
   } catch {
     return false // Keep the push diagnostic. A lookup error can include the private destination.
   }
@@ -331,7 +333,7 @@ function publishResult({ repo, host, now, identity, context }) {
   let out = ""
   for (const next of steps) {
     const { step, config = [], args, input } = next(out)
-    const run = git(repo, [...config, step, ...args], input, step === "push" ? PUSH_TIMEOUT_MS : GIT_TIMEOUT_MS)
+    const run = git(repo, [...config, step, ...args], input, step === "push" ? pushTimeoutMs() : GIT_TIMEOUT_MS)
     if (run.error || run.status !== 0) {
       if (step === "push" && confirmsPush(repo, ref, out)) return { shared: true }
       return { shared: false, failure: publicationFailure(step, run, input) }
