@@ -11,7 +11,10 @@ cp.execFile = function (file, args, options, callback) {
     return Reflect.apply(execFile, this, arguments);
   }
   return execFile(file, args, options, (error, stdout, stderr) => {
-    if (!error && args[2] === "switch" && args[3] === "--no-guess") switched = true;
+    if (!error && args[2] === "switch" && args[3] === "--no-guess") {
+      switched = true;
+      process.stderr.write("4669: switched\n");
+    }
     if (!error && switched && args[2] === "rev-parse" && args.includes("--absolute-git-dir")) {
       const scenario = readFileSync(process.env.PROBE_CONTROL, "utf8");
       if (scenario === "sustained" || scenario === "once" && !replaced) {

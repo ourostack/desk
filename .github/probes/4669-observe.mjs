@@ -256,7 +256,7 @@ async function repair() {
     const control = put(root, `control-${i}`, scenario);
     const started = Date.now();
     const child = spawn(process.execPath, ["--import", new URL("./4669-head-race.mjs", import.meta.url).href,
-      path.join(mcp, "bootstrap.cjs"), "--activation-config", activation, "--state-branch", "main"],
+      path.join(mcp, "index.js"), "--activation-config", activation, "--state-branch", "main"],
     { cwd: root, env: { ...env, PROBE_DESK: desk, PROBE_CONTROL: control }, stdio: ["pipe", "pipe", "pipe"] });
     const exited = new Promise((resolve, reject) => {
       child.once("error", reject);
@@ -310,6 +310,8 @@ async function repair() {
       assert.ok(handshakeMs < 3000, `MCP handshake exceeded 3000 ms: ${handshakeMs}`);
       const initial = await waitFor(s => s !== "admitting", started + 110000);
       assert.equal(initial.state, "degraded:state_branch_mismatch", `admission reached ${initial.state}: ${initial.code ?? ""}`);
+      const servingVersion = initial.runtime?.plugin?.version;
+      assert.equal(servingVersion, version);
       const repairStarted = Date.now();
       const { isError, payload } = await call("desk_doctor", { repair: "switch_state_branch" });
       const repairMs = Date.now() - repairStarted;
@@ -320,7 +322,8 @@ async function repair() {
       const raceAtReply = race;
       publicLine({ scenario, repeat: i, handshakeMs, handshakeLimitMs: 3000, repairMs, repair: payload.repair,
         state: payload.state, summary: payload.summary, verifiedBranch: "main", verifiedCommit: mainOid, replacements: raceAtReply,
-        servingVersion: payload.runtime?.plugin?.version });
+        servingVersion });
+      assert.equal((stderr.match(/4669: switched/g) ?? []).length, 1, "did not observe Git switching");
       assert.equal(raceAtReply === 0, scenario === "plain");
       if (scenario === "once") assert.equal(raceAtReply, 1);
       const shouldBeReady = scenario === "plain" || scenario === "once" && version === "3.2.1652";
