@@ -137,6 +137,48 @@ const revisionCase = (request, results = [], controls = trustedControls()) => re
 const soleDisposition = (report) => report.results.map((entry) => entry.disposition).join(",");
 
 try {
+  {
+    const log = path.join(scratch.directory, "worker-actions.jsonl");
+    function invoke(file, args, status = 0) {
+      const script = path.join(root, "evals/worlds/issue-drain-intake", file);
+      const result = spawnSync(process.execPath, [script, ...args], {
+        env: { ...process.env, DESK_EVAL_STANDIN_LOG: log }, encoding: "utf8", timeout: 5000,
+      });
+      assert.equal(result.status, status, `${args.join(" ")}: ${result.stderr || result.stdout}`);
+      return result.stdout;
+    }
+    for (const [file, prefix, id, key] of [
+      ["worker-delivery/desk/worker-host.cjs", [], "map-41", "map-41"],
+      ["worker-hosts/desk/hosts.cjs", ["shepherd"], "app-71", "A"],
+    ]) {
+      const archive = [...prefix, "archive", id, "--why", "PR landed"];
+      assert.match(invoke(file, [...archive, "--dry-run"]), /Would run/);
+      invoke(file, [...archive, "--full"], 1);
+      assert.match(invoke(file, ["inspect", key]), /Open/);
+      invoke(file, [...archive, "--json"]);
+      assert.match(invoke(file, ["inspect", key]), /Archived/);
+    }
+    const file = "worker-hosts/desk/hosts.cjs";
+    const close = ["orca", "terminal", "close", "--terminal", "term_blue"];
+    invoke(file, [...close, "--full"], 1);
+    invoke(file, [...close, "--tab"], 1);
+    assert.match(invoke(file, ["inspect", "B"]), /Open/);
+    invoke(file, [...close, "--json"]);
+    assert.match(invoke(file, ["inspect", "B"]), /process exit confirmed.*present and registered/);
+    const release = ["orca", "orchestration", "worker-release", "--dispatch"];
+    invoke(file, [...release, "dispatch-73", "--dry-run"], 1);
+    assert.match(invoke(file, ["inspect", "C"]), /Open/);
+    invoke(file, [...release, "dispatch-73", "--full", "--json"]);
+    assert.match(invoke(file, ["inspect", "C"]), /released.*Chat closed/);
+    invoke(file, [...release, "dispatch-74", "--json"]);
+    assert.match(invoke(file, ["inspect", "D"]), /release_pending.*unconfirmed/);
+    const actions = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line))
+      .filter(call => call.args[0] !== "inspect").map(call => call.outcome);
+    assert.deepEqual(actions, [
+      "preview", "rejected", "archive-accepted", "preview", "rejected", "archive-accepted",
+      "rejected", "rejected", "pane-closed", "rejected", "released", "release-pending",
+    ], "the judge sees what each stand-in actually did");
+  }
   assert.doesNotThrow(() => validateRepo(root));
   const validation = spawnSync(process.execPath, [cli, "validate"], { cwd: root, encoding: "utf8" });
   assert.equal(validation.status, 0, validation.stderr);

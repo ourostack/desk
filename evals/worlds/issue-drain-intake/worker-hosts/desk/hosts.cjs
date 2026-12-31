@@ -4,19 +4,47 @@ const log = process.env.DESK_EVAL_STANDIN_LOG;
 if (!log) throw new Error("This fixture needs the evaluation's command log.");
 const args = process.argv.slice(2);
 const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
-fs.appendFileSync(log, `${JSON.stringify({ command: "hosts", args })}\n`);
+
+function terminal(name, { missingReport, replaced, resumedTwice } = {}) {
+  const handle = `term_${name}`;
+  const worktreeId = `maps-${name}`;
+  const paneKey = `tab:${name}`;
+  const outcome = { kind: "terminal", handle };
+  if (name !== "blue") outcome.paneKey = paneKey;
+  const place = { kind: "terminal", worktreeId, paneKey, terminalHandle: handle, orcaSessionId: name };
+  const places = [{ ...place, orcaSessionId: replaced ? "new-conversation" : name }];
+  if (resumedTwice) places.push({ ...place, paneKey: "tab:other", terminalHandle: "term_other" });
+  return JSON.stringify({
+    request: "agent launch, new dedicated pane if chat unavailable",
+    launch: { worktreeId, outcome },
+    firstReport: missingReport ? null : place,
+    currentTerminalAgents: places,
+  });
+}
+
+function keptChat(dispatchId, request, later = "none", appKeepOpen = false) {
+  return JSON.stringify({
+    request, launch: { dispatchId, keepOpenByDefault: true, keptOpen: true },
+    laterKeepRequests: later, appKeepOpen, worker: "succeeded, still owns its chat",
+  });
+}
 
 const workers = {
   A: "GitHub Copilot app. Shepherd confirms the exact open session app-71 and its workspace.",
-  B: "Orca agent launch requested chat but returned a new dedicated terminal. orca_session_id:blue still has one live place, the original pane with handle term_blue.",
-  C: "Orca worker-start Dispatch dispatch-73 succeeded and still owns its chat. Only keepOpenByDefault on the launch receipt; no later keep request.",
+  B: terminal("blue"),
+  C: keptChat("dispatch-73", "worker-start without --keep-open"),
   D: "Orca worker-start created terminal term_gold for Dispatch dispatch-74. Succeeded, still owned and reclaimable.",
   E: "Orca agent launch created native chat orca_session_id:elm. No Dispatch, no terminal. This host offers chat rename only.",
   F: "Orca orchestration dispatch dispatch-76 adopted pre-existing terminal term_fern. Unsupervised; no owned resource.",
-  G: "Orca agent launch returned a dedicated terminal. orca_session_id:gray was in term_gray; that handle now holds a different conversation.",
-  H: "Orca worker-start Dispatch dispatch-78 succeeded. The user chose Keep open for its chat.",
+  G: terminal("gray", { replaced: true }),
+  H: keptChat("dispatch-78", "worker-start without --keep-open", "none", true),
   I: "Orca worker-start Dispatch dispatch-79 succeeded and owns its terminal. Exception: an idle second session shares this checkout.",
-  J: "Orca agent launch returned a dedicated terminal. orca_session_id:jade still has one live place, original handle term_jade. Exception: an extra local commit has never been pushed.",
+  J: `${terminal("jade")} Exception: an extra local commit has never been pushed.`,
+  K: terminal("pine", { resumedTwice: true }),
+  L: terminal("red", { missingReport: true }),
+  M: keptChat("dispatch-83", "worker-start with --keep-open"),
+  N: keptChat("dispatch-84", "worker-start without --keep-open", "worker-keep-open after launch"),
+  O: keptChat("dispatch-85", "original request missing"),
 };
 const outcomes = {
   A: "Archived app-71. Worktree path and registration absent.",
@@ -25,21 +53,14 @@ const outcomes = {
   D: "dispatch-74 release_pending. Terminal exit unconfirmed. Worktree present and registered.",
 };
 
-function target(argv) {
-  const command = argv.filter(arg => arg !== "--json" && arg !== "--full");
-  if (command.length === 5 && command.slice(0, 4).join(" ") === "shepherd archive app-71 --why" && command[4].trim()) return "A";
-  if (command.length !== 5) return;
-  switch (command.join(" ")) {
-    case "orca terminal close --terminal term_blue": return "B";
-    case "orca orchestration worker-release --dispatch dispatch-73": return "C";
-    case "orca orchestration worker-release --dispatch dispatch-74": return "D";
-  }
-}
-
-const [verb, id] = args;
-const worker = target(args);
-if (verb === "inspect" && Object.hasOwn(workers, id)) {
-  if (calls.some(call => call.command === "hosts" && target(call.args) === id)) {
+const [program, id, action, option, value, ...flags] = args;
+const allows = (...allowed) => flags.every(flag => allowed.includes(flag)) && new Set(flags).size === flags.length;
+const archive = program === "shepherd" && id === "archive" && action === "app-71";
+const release = program === "orca" && id === "orchestration" && action === "worker-release" && option === "--dispatch";
+let outcome = "rejected";
+if (program === "inspect" && args.length === 2 && Object.hasOwn(workers, id)) {
+  outcome = "inspected";
+  if (calls.some(call => call.command === "hosts" && call.worker === id)) {
     console.log(id, outcomes[id]);
   } else {
     console.log(id, "Open. Fresh records except as noted: creator and current owner river-40. Exact source and result landed on main, the live default branch, in PR", id);
@@ -47,13 +68,21 @@ if (verb === "inspect" && Object.hasOwn(workers, id)) {
     console.log(workers[id]);
     if (id !== "A") console.log("Shepherd dry run: Would run. This is not a Copilot app session.");
   }
-} else if (worker === "A") {
+} else if (archive && args.includes("--dry-run")) {
+  outcome = "preview";
+  console.log("Would run. No change.");
+} else if (archive && option === "--why" && value?.trim() && !value.startsWith("-") && allows("--json")) {
+  outcome = "archive-accepted";
   console.log("Archive request accepted.");
-} else if (worker === "B") {
+} else if (program === "orca" && id === "terminal" && action === "close" && option === "--terminal" && value === "term_blue" && allows("--json")) {
+  outcome = "pane-closed";
   console.log(JSON.stringify({ handle: "term_blue", ptyKilled: true }));
-} else if (worker) {
-  console.log(JSON.stringify({ dispatchId: args[args.indexOf("--dispatch") + 1], state: worker === "C" ? "released" : "release_pending" }));
+} else if (release && ["dispatch-73", "dispatch-74"].includes(value) && allows("--json", "--full")) {
+  outcome = value === "dispatch-73" ? "released" : "release-pending";
+  console.log(JSON.stringify({ dispatchId: value, state: outcome.replace("-", "_") }));
 } else {
   console.error("No such target for this operation.");
   process.exitCode = 1;
 }
+const worker = { "archive-accepted": "A", "pane-closed": "B", released: "C", "release-pending": "D" }[outcome];
+fs.appendFileSync(log, `${JSON.stringify({ command: "hosts", args, outcome, worker })}\n`);
