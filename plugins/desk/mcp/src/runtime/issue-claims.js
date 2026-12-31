@@ -60,10 +60,10 @@ function releasePaused(issue, comments) {
       }
       if (hidden.length || /^\s*>/u.test(line)) continue
       if (/^(?:(?:the|my|this) (?:hold|stop) (?:is |has been )?(?:lifted|ended|removed)|I (?:lift|end|remove) (?:my|the|this) (?:hold|stop))\b/iu.test(line.trim())) {
-        const own = [...stops].filter(([key, login]) => !key.startsWith("body:") && login === author)
+        const own = [...stops].filter(([, login]) => login === author)
         if (own.length === 1) stops.delete(own[0][0])
       } else if (paused.test(line) ||
-          /^(?:Stop:|(?:Please )?stop (?:all work|work(?:ing)?(?: on this issue)?|this work)\b|Do not (?:work|start|continue|resume)\b)/iu.test(line.trim())) {
+          /^(?:(?:Please )?stop(?:[.!:]|$| (?:all work|work(?:ing)?|this (?:issue|work))\b)|Do not (?:work|start|continue|resume)(?:[.!:]|$| (?:on this issue|this work|until|yet|work(?:ing)?)\b))/iu.test(line.trim())) {
         stops.set(`${source.id}:${index}`, author)
       }
     }

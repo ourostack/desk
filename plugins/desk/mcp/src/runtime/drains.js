@@ -882,7 +882,8 @@ async function listInventory(api, drain, state, now, progress, canRead) {
   // Repair contacts and hold endings don't change which issues belong to this inventory.
   const owner = createHash("sha256").update(JSON.stringify([{ ...drain, alertSession: undefined, endedHolds: undefined }, api.login, api.credentialEpoch])).digest("hex")
   if (state.refresh?.owner !== owner) delete state.refresh
-  const refresh = state.refresh ?? { owner, page: 1, started: now, done: {} }
+  if (!state.releaseInventory && !state.refresh?.releaseInventory) delete state.refresh
+  const refresh = state.refresh ?? { owner, page: 1, started: now, done: {}, releaseInventory: true }
   const resumed = refresh.page > 1
   for (const key of Object.keys(refresh.done)) {
     if (refresh.done[key] && (needsWaitInventory(state.seen[key]) || releasedWork(state.seen[key]) || (drain.claimAs && carriable(state.seen[key])))) refresh.done[key] = false
@@ -1573,9 +1574,17 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         if (seen[key].released) {
           const release = seen[key].released
           const same = before?.released?.id === release.id
-          const assigned = same && before.releaseAssigned || issue.assignees?.length > 0 ||
-            (await view.issueEvents(drain.repo, issue.number, ALL_COMMENTS_SINCE)).some(event =>
-              event.event === "assigned" && !beforeTime(event.created_at, release.createdAt))
+          let assigned = same && before.releaseAssigned || issue.assignees?.length > 0
+          if (!assigned) {
+            const assignments = (await view.issueEvents(drain.repo, issue.number, release.createdAt)).filter(event => event.event === "assigned")
+            assigned = assignments.some(event => beforeTime(release.createdAt, event.created_at))
+            if (!assigned && assignments.some(event => event.created_at === release.createdAt)) {
+              const timeline = await api.timeline(drain.repo, issue.number, isoSeconds(Date.parse(release.createdAt) - 1000))
+              const index = timeline.findIndex(event => event.event === "commented" && event.id === release.id)
+              if (index < 0) throw Object.assign(new Error("Check the release and assignment order on the next poll before offering this issue."), { code: "drains_issues_deferred" })
+              assigned = timeline.slice(index + 1).some(event => event.event === "assigned")
+            }
+          }
           if (assigned) {
             seen[key].releaseAssigned = true
             seen[key].releaseHeld = true
@@ -1620,7 +1629,7 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
   for (let event of state.pending) {
     const marker = state.seen[event.number]
     if (!marker || marker.goneAt !== undefined) continue
-    if (event.released && !releasedWork(marker)) {
+    if (event.released && (!releasedWork(marker) || event.released.id !== marker.released.id || event.released.at !== marker.released.at)) {
       if (event.why === RELEASED) continue
       event = { ...event }
       delete event.released
@@ -2221,7 +2230,11 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
   // `over` says these events are gone, so this callback is finished with. A lost list, or events only held back for a read, prove nothing.
   const over = !error && Array.isArray(state.pending) && !state.pending.some(event => event.waitForRead)
   if (state.pending.length === 0) return { ok: true, changed: false, ...(over && { over }), reason: "nothing is waiting" }
-  const events = deliverable(state)
+  let events = deliverable(state)
+  if (wakeId(repo, events) !== wake && state.wakeWatch?.id === wake) {
+    const offered = new Set(state.wakeWatch.numbers)
+    events = events.filter(event => offered.has(event.number))
+  }
   if (wakeId(repo, events) !== wake) return { ok: true, changed: false, ...(over && { over }), reason: "the waiting events changed after this wake was made, so the next poll sends them again" }
   if (events.some(event => event.carryOn) && (!paths.config || claimOwner(readDrainConfig(paths.config).find(item => item.repo === repo)) !== state.claimOwner)) return { ok: true, changed: false, reason: "the claim owner changed; run drains poll again" }
   if (claimed) {
@@ -2258,7 +2271,8 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
     }
     state.lastWakeAt = new Date(now).toISOString()
     state.turns = [...(state.turns ?? []), state.lastWakeAt].filter((at) => now - Date.parse(at) <= 2 * TURN_MS).slice(-TURNS_KEPT)
-    state.pending = state.pending.filter(event => event.waitForRead)
+    const delivered = new Set(events)
+    state.pending = state.pending.filter(event => !delivered.has(event))
   }
   return { ok: true, changed: true, reason: error ? "recorded the failed delivery; the events stay waiting" : "cleared the delivered events" }
 }
