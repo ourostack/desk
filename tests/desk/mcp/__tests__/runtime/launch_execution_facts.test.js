@@ -11,9 +11,9 @@ import {
   buildUnexecutedRoleExecutionFacts,
   buildWorkerExecutionFacts,
   parseHostTelemetry,
+  runLaunch,
   summarizeExecutionFacts,
 } from "../../../../../plugins/desk/mcp/src/runtime/launch.js"
-import { runLaunch } from "./_run_launch.js"
 import { showSession } from "./_org_launch_helpers.js"
 import { defaultOrgLaunchMission } from "../../../../../plugins/desk/mcp/src/runtime/org-launch.js"
 
