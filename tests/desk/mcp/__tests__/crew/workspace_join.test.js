@@ -73,8 +73,8 @@ test("a join whose new desk Git ignores names its files and leaves none behind, 
   await pushFromElsewhere(repo, { ".gitignore": "/desks/newbie/\n" })
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const result = await joinWorkspace(join(repo, { apply: true }))
-    assert.equal(result.state, "failed", result.message)
-    assert.match(result.reason, /^desks\/newbie\/AGENTS\.md, desks\/newbie\/README\.md, desks\/newbie\/_meta\/friction\.md are ignored by Git/u)
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /^desks\/newbie\/AGENTS\.md, desks\/newbie\/README\.md, desks\/newbie\/_meta\/friction\.md are ignored by Git/u)
     await assert.rejects(fs.access(path.join(repo.clone, "desks", "newbie")), { code: "ENOENT" })
   }
   await pushFromElsewhere(repo, { ".gitignore": "" })
@@ -86,7 +86,7 @@ test("a join preview names a new desk Git ignores and doesn't promise the apply"
   await fs.appendFile(path.join(repo.clone, ".git", "info", "exclude"), "/desks/newbie/\n")
   const plan = await joinWorkspace(join(repo))
   assert.equal(plan.state, "refused")
-  assert.match(plan.message, /^If the default branch already allows these files, pull and preview again\. Otherwise: desks\/newbie\/AGENTS\.md, .* are ignored by Git/u)
+  assert.match(plan.message, /^desks\/newbie\/AGENTS\.md, .* are ignored by Git.*run with --apply/u)
 })
 
 test("a join copies the committed template, not an ignored file beside it", async () => {
@@ -97,6 +97,38 @@ test("a join copies the committed template, not an ignored file beside it", asyn
   assert.deepEqual((await joinWorkspace(join(repo))).files, files)
   assert.equal((await joinWorkspace(join(repo, { apply: true }))).state, "joined")
   assert.deepEqual(mainFiles(repo.bare).filter((file) => file.startsWith("desks/newbie/")), files)
+})
+
+test("a join checks the roster's path before it pushes the desk", async () => {
+  const repo = await teamRepo({ ".gitignore": "/_meta/\n", "desks/_template/AGENTS.md": "# {{alias}}\n" })
+  const before = bareGit(repo.bare, ["rev-parse", "main"])
+  const result = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(result.state, "refused", result.message)
+  assert.match(result.message, /^_meta\/desks\.md is ignored by Git/u)
+  assert.equal(bareGit(repo.bare, ["rev-parse", "main"]), before)
+})
+
+test("a join in a partial checkout without the template says how to get it", async () => {
+  const repo = await adopted()
+  git(repo.clone, ["sparse-checkout", "set", "_meta", "desks/test-founder"])
+  for (const apply of [false, true]) {
+    const result = await joinWorkspace(join(repo, { apply }))
+    assert.equal(result.state, "refused")
+    assert.match(result.message, /git sparse-checkout add desks\/_template/u)
+  }
+  git(repo.clone, ["sparse-checkout", "add", "desks/_template"])
+  assert.equal((await joinWorkspace(join(repo, { apply: true }))).state, "joined")
+})
+
+test("a join copies a template the team committed as a link", { skip: process.platform === "win32" && "needs links" }, async () => {
+  const repo = await teamRepo({ "_meta/desks.md": "| alias | identity |\n|---|---|\n| pat | pat_example |\n", "template/AGENTS.md": "# {{alias}}\n", "desks/pat/x.md": "x" })
+  await fs.symlink("../template", path.join(repo.clone, "desks", "_template"))
+  git(repo.clone, ["add", "-A"])
+  git(repo.clone, ["commit", "-qm", "link"])
+  git(repo.clone, ["push", "-q", repo.bare, "main"])
+  const result = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(result.state, "joined", result.message)
+  assert.equal(onMain(repo.bare, "desks/newbie/AGENTS.md"), "# newbie\n")
 })
 
 test("a returning identity keeps its recorded alias, whatever alias is offered", async () => {

@@ -153,6 +153,13 @@ function listFiles(dir, prefix = "") {
   return out
 }
 
+// Whether Git holds something at the folder `dir` (`a/b/`): files in it, or a link or submodule at it or above it. Where
+// the disk ignores case, Git may hold it under other capitals.
+function holds(top, inGit, dir) {
+  const same = exists(top, dir) ? (name) => name.toLowerCase() : (name) => name
+  return inGit.some((file) => same(file).startsWith(same(dir)) || same(dir).startsWith(`${same(file)}/`))
+}
+
 const tracked = (git) => git(["ls-files", "-z"]).stdout.split("\0").filter(Boolean)
 
 // The top-level entries of tracked files that are not what GitHub creates: what makes a repository "already has content".
@@ -412,20 +419,18 @@ function rootName(top, name) {
 const present = (top, rel) => (rel.includes("/") ? exists(top, rel) : rootName(top, rel) !== null)
 
 // Why Git would not commit `paths`, naming each one its ignore rules cover, or null. Git reports no file it already tracks.
-function ignoredProblem(git, paths) {
+function ignoredProblem(git, paths, advice = "") {
   const ignored = git(["-c", "core.quotePath=false", "check-ignore", "--", ...paths])
   if (ignored.code === 1) return null
   if (!ignored.ok) return `Could not check whether Git ignores the files Crew adds (${firstLine(ignored.stderr) || "git check-ignore failed"}); fix that and run the same command again`
   const names = ignored.stdout.split("\n").sort()
   const [are, them] = names.length === 1 ? ["is", "it"] : ["are", "them"]
-  return `${names.join(", ")} ${are} ignored by Git, so Crew cannot share ${them}. Change the ignore rules to allow ${them}, move any personal file out of the way, then run the same command again`
+  return `${names.join(", ")} ${are} ignored by Git, so Crew cannot share ${them}. ${advice}Change the ignore rules to allow ${them}, move any personal file out of the way, then run the same command again`
 }
 
 // The same for a preview, which reads the clone as it is: only the apply brings its ignore rules up to date.
-function previewIgnoredProblem(git, hasOrigin, paths) {
-  const problem = ignoredProblem(git, paths)
-  return problem === null || !hasOrigin ? problem : `If the default branch already allows these files, pull and preview again. Otherwise: ${problem}`
-}
+const previewIgnoredProblem = (git, hasOrigin, paths) =>
+  ignoredProblem(git, paths, hasOrigin ? "If the default branch may have newer ignore rules, run with --apply: it gets those first, replaces no personal file, and stops if they still ignore any of these. Otherwise: " : "")
 
 // Writes `files` and adds to `created` each folder it had to make, outermost first, so a failure can remove them.
 // Writes nothing when Git ignores any of them: the commit would fail, and Git's own clean-up leaves ignored files behind.
@@ -565,6 +570,26 @@ function remoteHead(git) {
 
 const fetchBase = (git, base) => git.must(["fetch", "--quiet", git.remote, `+refs/heads/${base}:refs/remotes/origin/${base}`], "fetch", "", { network: true })
 
+const wouldReplace = (files) => `Move ${files.join(", ")} out of the way, then run the same command again: the default branch has a file there, and Git ignores yours, so updating this clone would replace it for good`
+
+// Moves the clone to a newer commit with `args`. Git replaces an ignored file without asking unless told not to; then
+// it stops before changing anything and lists each such file on a line of its own, after a tab.
+function moveClone(git, [command, ...args], stage) {
+  const moved = git([command, "--quiet", "--no-overwrite-ignore", ...args])
+  if (moved.ok) return
+  const files = moved.stderr.split("\n").filter((line) => line.startsWith("\t")).map((line) => line.trim())
+  throw new Failed(stage, files.length > 0 ? wouldReplace(files) : firstLine(moved.stderr) || `git ${command} failed`)
+}
+
+const fastForward = (git, base) => moveClone(git, ["merge", "--ff-only", `origin/${base}`], "fetch")
+const resetTo = (git, branch, base) => moveClone(git, ["checkout", "--no-track", "-B", branch, `origin/${base}`], "reset")
+
+// Files here that Git does not hold and the first checkout of `ref` would replace: with no commit yet, Git does not stop.
+function replacedByFirstCheckout(git, ref) {
+  const theirs = new Set(git(["ls-tree", "-r", "-z", "--name-only", ref]).stdout.toLowerCase().split("\0"))
+  return git(["ls-files", "-z", "--others"]).stdout.split("\0").filter((file) => file !== "" && theirs.has(file.toLowerCase()))
+}
+
 // Checks the clone can take a write, signs in (`connect`), and brings the clone up to date with origin. Returns how
 // the change can land.
 async function prepareCheckout(git, connect) {
@@ -582,7 +607,9 @@ async function prepareCheckout(git, connect) {
   // A clone with no commit (a first push GitHub took although its answer was lost) simply takes origin's branch.
   const born = git(["rev-parse", "--verify", "--quiet", "HEAD"]).ok
   if (born && !git(["merge-base", "--is-ancestor", "HEAD", `origin/${base}`]).ok) return { refused: `Push or drop this clone's commits first: it has commits that are not on origin/${base}` }
-  git.must(["merge", "--quiet", "--ff-only", `origin/${base}`], "fetch")
+  const replaced = born ? [] : replacedByFirstCheckout(git, `origin/${base}`)
+  if (replaced.length > 0) return { refused: wouldReplace(replaced) }
+  fastForward(git, base)
   return { mode: "remote", base, hub }
 }
 
@@ -698,7 +725,7 @@ async function landByPush({ git, base, write, message, created }) {
     for (let attempt = 1; attempt <= PUSH_TRIES; attempt += 1) {
       if (attempt > 1) {
         fetchBase(git, base)
-        git.must(["reset", "--quiet", "--hard", `origin/${base}`], "reset")
+        resetTo(git, base, base)
       }
       paths = write()
       if (paths === null) return { unchanged: true }
@@ -758,7 +785,7 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
   // whatever was pushed onto it before. False when the default branch already has the change: the pull request closes.
   const rebuild = async () => {
     fetchBase(git, base)
-    git.must(["reset", "--quiet", "--hard", `origin/${base}`], "reset")
+    resetTo(git, name, base)
     let rebuilt
     try {
       rebuilt = write()
@@ -836,7 +863,7 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
     // GitHub merged it: a fetch that fails now leaves the change in effect, unconfirmed by this clone.
     const fetched = git(["fetch", "--quiet", git.remote, `+refs/heads/${base}:refs/remotes/origin/${base}`], { network: true })
     if (!fetched.ok) return { commit, unfetched: firstLine(fetched.stderr) }
-    git.must(["merge", "--quiet", "--ff-only", `origin/${base}`], "fetch")
+    fastForward(git, base)
     return { commit: commit ?? git(["rev-parse", "HEAD"]).stdout, ours }
   } catch (error) {
     if (pushed && result.pr === undefined) unpush()
@@ -935,10 +962,9 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   // Every file Crew adds, by repository-relative path.
   const files = {}
   const inGit = tracked(git)
-  const shared = (dir) => inGit.some((file) => file.startsWith(dir))
-  if (!shared(FACTS)) files[`${FACTS}README.md`] = HOME_README.facts
-  if (!shared(DECISIONS)) files[`${DECISIONS}README.md`] = HOME_README.decisions
-  if (!shared(MEETINGS)) files[`${MEETINGS}README.md`] = HOME_README.meetings
+  if (!holds(top, inGit, FACTS)) files[`${FACTS}README.md`] = HOME_README.facts
+  if (!holds(top, inGit, DECISIONS)) files[`${DECISIONS}README.md`] = HOME_README.decisions
+  if (!holds(top, inGit, MEETINGS)) files[`${MEETINGS}README.md`] = HOME_README.meetings
   if (rootName(top, "README.md") === null) files["README.md"] = startReadme(team ?? path.basename(top))
   files[CONFIG] = `${JSON.stringify(declaration, null, 2)}\n`
   for (const [rel, content] of Object.entries(TEMPLATE_FILES)) files[`${TEMPLATE}${rel}`] = content
@@ -1167,10 +1193,14 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   }
   const taken = (row) => `the alias ${alias} belongs to ${row.identity}; choose another alias`
   if (holders().other !== undefined) return refuse(taken(holders().other))
-  const template = tracked(git).filter((file) => file.startsWith(TEMPLATE)).map((file) => file.slice(TEMPLATE.length))
+  // The template is what the team committed: a file only on this disk, such as an ignored .DS_Store, is not part of it.
+  const extra = new Set(git(["ls-files", "-z", "--others", "--", TEMPLATE]).stdout.split("\0"))
+  const template = listFiles(path.join(top, ...TEMPLATE.split("/"))).filter((rel) => !extra.has(`${TEMPLATE}${rel}`))
+  if (tracked(git).some((file) => file.startsWith(TEMPLATE) && !exists(top, file))) return refuse(`Get the whole desk template first, for example with git sparse-checkout add ${TEMPLATE.slice(0, -1)}: some files the team committed in ${TEMPLATE} are missing from this clone`)
   if (template.length === 0) return refuse(`Add the missing files to ${TEMPLATE} first: it is missing or empty, so there is no desk to copy`)
   const desk = deskOf(alias)
   const files = template.map((rel) => `${desk}/${rel}`)
+  const unwritten = () => [ROSTER, ...files.filter((rel) => !exists(top, rel))]
   const adopting = adoptExisting !== undefined
   const historyResult = { action: "join", repo: top, identity, alias }
   let historyRecoveryAttempted = false
@@ -1211,7 +1241,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   const header = markdownTables(roster ?? "").find((table) => table.header.includes("alias") && table.header.includes("identity"))?.header ?? ROSTER_COLUMNS
   const result = { ...historyResult, desk, files, row: rosterRow(header, member), tooling: status.tooling, platform: status.platform, ...(adopting ? { adoption: adoption() } : {}) }
   if (!apply) {
-    const ignored = previewIgnoredProblem(git, status.origin !== null, [ROSTER, ...files.filter((rel) => !exists(top, rel))])
+    const ignored = previewIgnoredProblem(git, status.origin !== null, unwritten())
     if (ignored !== null) return refuse(ignored)
     const deskPart = adopting ? `Adopting ${desk}/ preserves every existing file, adds ${plural(result.adoption.missing.length, "missing template file")} and then` : resumed ? `${desk}/ is already in place, so joining adds` : `Joining adds ${desk}/ (${plural(files.length, "file")}) and then`
     return { ...result, state: "plan", message: `Plan only: nothing was written. ${deskPart} the roster row for ${identity}. Run again with --apply to make the change.` }
@@ -1229,6 +1259,9 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     if (now0.other !== undefined) return refuse(taken(now0.other))
     if (exists(top, desk)) await recoverHistory(checkout.base)
     if (exists(top, desk) && deskProblem() !== null) return refuse(deskProblem())
+    // The roster too, before the desk is pushed: a desk without its row is no join.
+    const ignored = ignoredProblem(git, unwritten())
+    if (ignored !== null) return refuse(ignored)
     deskPushed = exists(top, desk)
     if (!deskPushed || adopting) {
       const writeDesk = () => {

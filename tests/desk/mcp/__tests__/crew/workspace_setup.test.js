@@ -335,7 +335,7 @@ test("start in a clone behind GitHub uses the ignore rules GitHub has now", asyn
   await pushFromElsewhere(repo, { ".gitignore": "" })
   const plan = await start(repo)
   assert.equal(plan.state, "refused")
-  assert.match(plan.message, /^If the default branch already allows these files, pull and preview again\. Otherwise: _meta\/crew\.json, _meta\/desks\.md are ignored by Git/u)
+  assert.match(plan.message, /^_meta\/crew\.json, _meta\/desks\.md are ignored by Git, so Crew cannot share them\. If the default branch may have newer ignore rules, run with --apply/u)
   assert.equal((await start(repo, { apply: true })).state, "published")
 
   const joined = await teamRepo({ "README.md": "# Team\n", ".gitignore": "/_meta/\n" })
@@ -349,6 +349,57 @@ test("start in a clone behind GitHub uses the ignore rules GitHub has now", asyn
   assert.match(refused.message, /^_meta\/crew\.json, _meta\/desks\.md are ignored by Git.*Nothing was written\.$/u)
   assert.deepEqual((await fs.readdir(personal.clone)).sort(), [".git", "README.md"])
   assert.deepEqual(branches(personal.bare), ["main"])
+})
+
+test("start never replaces a personal file Git ignores when it updates the clone", async () => {
+  const start = (repo, extra) => startWorkspace({ ...startCit(repo), tooling: undefined, ...extra })
+  const crew = { "_meta/desks.md": "| alias | identity |\n|---|---|\n| pat | pat_example |\n", "desks/pat/AGENTS.md": "x\n" }
+  for (const theirs of [crew, {}]) {
+    const repo = await teamRepo({ "README.md": "# Team\n", ".gitignore": "/AGENTS.md\n" })
+    const notes = path.join(repo.clone, "AGENTS.md")
+    await fs.writeFile(notes, "my notes\n")
+    await pushFromElsewhere(repo, { ".gitignore": "", "AGENTS.md": "# Team agents\n", ...theirs })
+    const plan = await start(repo)
+    assert.match(plan.message, /^AGENTS\.md is ignored by Git/u)
+    assert.doesNotMatch(plan.message, /\bpull\b/u)
+    const result = await start(repo, { apply: true })
+    assert.match(result.message, /Move AGENTS\.md out of the way/u)
+    assert.equal(await fs.readFile(notes, "utf8"), "my notes\n")
+    await fs.rename(notes, path.join(repo.base, "notes.md"))
+    assert.equal((await start(repo, { apply: true })).state, theirs === crew ? "already_crew" : "published")
+  }
+
+  // A clone with no commit yet, where Git would not stop by itself.
+  const repo = await teamRepo({ "README.md": "# Team\n", "AGENTS.md": "# Team agents\n" })
+  const unborn = path.join(repo.base, "unborn")
+  spawnSync("git", ["init", "-q", "-b", "main", unborn])
+  git(unborn, ["remote", "add", "origin", "https://github.com/acme/team.git"])
+  await fs.appendFile(path.join(unborn, ".git", "info", "exclude"), "/AGENTS.md\n")
+  await fs.writeFile(path.join(unborn, "AGENTS.md"), "my notes\n")
+  const refused = await start({ ...repo, clone: unborn }, { apply: true })
+  assert.equal(refused.state, "refused", refused.message)
+  assert.match(refused.message, /^Move AGENTS\.md out of the way/u)
+  assert.equal(await fs.readFile(path.join(unborn, "AGENTS.md"), "utf8"), "my notes\n")
+})
+
+test("start keeps a shared folder the team committed as a link", { skip: process.platform === "win32" && "needs links" }, async () => {
+  for (const [link, target] of [["_shared/decisions", "../docs"], ["_shared", "docs"]]) {
+    const dir = await localRepo({ "docs/note.md": "x\n", "docs/landscape/a.md": "x\n", "docs/decisions/a.md": "x\n", "docs/meetings/a.md": "x\n" })
+    await fs.mkdir(path.dirname(path.join(dir, link)), { recursive: true })
+    await fs.symlink(target, path.join(dir, link))
+    git(dir, ["add", "-A"])
+    git(dir, ["commit", "-qm", "link"])
+    const result = await startWorkspace({ repo: dir, apply: true, now: NOW })
+    assert.equal(result.state, "committed", result.message)
+    assert.equal(await fs.readlink(path.join(dir, link)), target)
+    assert.equal(git(dir, ["ls-files", "docs"]).split("\n").length, 4)
+  }
+})
+
+test("a start preview that cannot check the ignore rules says only that", async () => {
+  const repo = await teamRepo({ "README.md": "# Team\n" })
+  const spawnGit = (cmd, args, options) => (args.includes("check-ignore") ? { status: 128, stdout: "", stderr: "fatal: broken" } : repo.spawnGit(cmd, args, options))
+  assert.match((await startWorkspace({ ...startCit(repo), tooling: undefined, spawnGit })).message, /^Could not check whether Git ignores the files Crew adds \(fatal: broken\)/u)
 })
 
 test("start names an ignored _shared/ folder that is only on disk, and leaves a committed one alone", async () => {
