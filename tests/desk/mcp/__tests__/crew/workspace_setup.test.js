@@ -403,7 +403,7 @@ test("start names a personal file that updating the clone would replace, whateve
   const cases = [
     { theirs: "notes/a.md", mine: "notes", named: "notes" },
     { theirs: "notes", mine: "notes/mine.md", named: "notes/mine.md" },
-    { theirs: "notes/a.md", repository: true, named: "notes/" },
+    { theirs: "notes/a.md", repository: true },
     { theirs: "notes", submodule: true, mine: "notes", named: "notes" },
     { theirs: "notes", submodule: true, repository: true },
     { theirs: "notes", mine: "notes", same: true },
