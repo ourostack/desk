@@ -1,5 +1,31 @@
 # desk plugin — changelog
 
+## 3.2.1642 — 2026-12-31
+
+Ordinary issue-drain polls offer legitimately released unfinished work again, even without new activity or a named claim owner. Offers preserve unrelated news and failed deliveries, recheck current ownership, waits and stops, and never assign the work. Bounded recovery keeps large or interrupted inventories moving without losing new arrivals.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1641 — 2026-12-31
+
+Desk's MCP server now vendors Ouro UI core v1.18.9 and Ouro UI v1.3.1477, moved by Ouro Current.
+
+**Before an agent recommends something to use, or starts building, it works out three things in order** ([#4461](https://github.com/ourostack/desk/issues/4461)): what's wanted today and how that could grow, whether open source already does it or part of it, and then how to start with one real thing end to end. Open source comes first because it can be changed, extended and taken apart. A hosted product still wins when nobody would keep anything else running, or when a failure could hurt someone. The steps are in [`prior-art`](skills/prior-art/SKILL.md), which agents are now told to open when somebody wants something new or asks what to use, as well as when work draws on something that already exists.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1640 — 2026-12-31
+
+**A fetch that Desk stops no longer leaves its connection running.** When a server accepted a connection and never answered, Desk stopped `git fetch` at its limit, but the `ssh` or HTTPS process Git had started stayed for minutes or longer, one for each stopped fetch. Desk now ends that process too, for the desk's background update, the fetch at session start and the fetch of each open task's repository. On macOS and Linux it also ends them if Desk itself exits, or is told to stop, in the middle of a fetch. At session start, such a server no longer keeps the fetch waiting past its limit.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1639 — 2026-12-30
+
+`desk_save` no longer undoes a line another session commits to the same file while the save is running, whether the save edits, moves, deletes or tidies files. It commits nothing and says which file changed, so the agent can take that change in and save again.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1638 — 2026-12-30
 
 **When Copilot cuts off Desk's prompt hook, what it tells a session once now comes with the next message.** That is how to stop only its own processes, and the boot's result. A note from the end of a turn that is cut off this way is usually replaced when the turn you just started ends. It comes with the next message only if that turn hasn't ended, for example because you interrupted it. On a busy computer the hook can still be running when Copilot stops waiting for it. Copilot then throws the answer away, but Desk had already noted it as given. Desk now counts it as given only once the hook has ended by itself. A Copilot session that is already open and hasn't been told gets it with its next message. One whose answer an earlier release lost gets it when you resume the session. A session whose every hook is cut off still hears nothing this way. In Claude Code, two prompts sent at the same moment no longer both carry the same note from the end of a turn.
