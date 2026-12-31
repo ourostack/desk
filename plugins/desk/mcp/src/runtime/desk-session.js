@@ -26,7 +26,7 @@ import { appendRepairLog, createLastStartWriter, lastStartPath, lastStartRootKey
 import { diagnosticFormat, previewRuntimeSnapshot } from "./preview-snapshot.js"
 import { launchedDeferred } from "./publication-mode.js"
 import { canHoldPushes, heldBy, LIFT_HOLD, pushesHeld, setPushHold } from "./push-hold.js"
-import { compactStatus, startingStatus } from "./status-compact.js"
+import { compactStatus, serverNote, startingStatus } from "./status-compact.js"
 import { memberMessage, settleMember } from "../desk/crew-member.js"
 import { readMachineDesks, resolveMachineDesk } from "../desk/machine-desks.js"
 import { startupChangesNothing } from "../factory/headless-flag.js"
@@ -79,6 +79,10 @@ const GATE_RETRY = Symbol("gate retry")
 const FOCUS_WAIT_MS = 2000
 // The most a focus restore may wait, whatever the proxy asks for: the same as RESTORE_WAIT_MS in idle-proxy.cjs.
 const RESTORE_WAIT_MS = 10000
+// How long the idle proxy keeps a server for a call it turned away: the same as STARTING_KEEP_MS in idle-proxy.cjs.
+const KEEP_MS = 30 * 60_000
+// The most calls a server names to the one that replaces it, the newest ones. An agent chose 200 on 31 December 2026: the list travels in an environment variable, which Windows cuts at 32,767 characters, and 200 calls take about 7,000.
+const MAX_OWED = 200
 const HEAD_DEBOUNCE_MS = 100
 // How often the HEAD watch checks .git/HEAD. A HEAD change is noticed within this time plus the debounce.
 const HEAD_POLL_MS = 500
@@ -179,8 +183,8 @@ export function watchGitHead(gitDir, options, listener) {
 /**
  * Build a session. `deps` carries everything index.js resolved or was given:
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
- * replaceStalled (`{ afterMs, ask() }` when the idle proxy can replace a server stuck starting: after that long in one step, a reply asks it to; otherwise null),
- * args, authorityProviders, readinessStateHome, deskStateDir, git, watch, timers, stderr, notifyToolsChanged, launcher.
+ * replaceStalled (`{ afterMs, owed, ask(owed), keep(until, owed) }` when the idle proxy can keep or replace this server, otherwise null. Every call turned away is owed until it is sent again or KEEP_MS passes, and a start desk_status told of until it ends. `keep` says until when to keep this server for them, 0 for no longer. After `afterMs` in one step, `ask` asks for a new server instead, which gets the same `owed`),
+ * args, authorityProviders, readinessStateHome, deskStateDir, git, filesInWay, watch, timers, stderr, notifyToolsChanged, launcher.
  */
 function switchFailureReason(snapshot) {
   const observed = snapshot.diagnostic?.observed
@@ -201,6 +205,7 @@ export function createDeskSession(deps) {
     readinessStateHome,
     deskStateDir,
     git = runGit,
+    filesInWay,
     watch = watchGitHead,
     timers,
     stderr = process.stderr,
@@ -433,6 +438,60 @@ export function createDeskSession(deps) {
     context.stateBranchName = null
   }
 
+  // What the idle proxy is asked to keep this server for: each call turned away and not sent again yet, as [key, until], and a start somebody was told about. A server that replaces a stuck one takes over what that one owed.
+  let owedCalls = deps.replaceStalled?.owed?.calls ?? []
+  let startOwedUntil = deps.replaceStalled?.owed?.start ?? 0
+  let told = null
+  let askedForNew = false
+
+  // One call, whichever chat sends it. Hashed, because it is handed to the next server. The order an agent gives the fields in doesn't matter.
+  function callKey(name, input) {
+    return createHash("sha256").update(JSON.stringify([name, Object.entries(input).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex").slice(0, 16)
+  }
+
+  function owed() {
+    const now = Date.now()
+    owedCalls = owedCalls.filter(([, until]) => until > now).slice(-MAX_OWED)
+    return { start: startOwedUntil > now ? startOwedUntil : 0, calls: owedCalls }
+  }
+
+  // Tells the proxy when what is owed has changed. Once a new server is asked for, only the end of the stuck step (`stepEnded`) takes that back.
+  function updateHold(stepEnded = false) {
+    if (!deps.replaceStalled || disposed || (askedForNew && !stepEnded)) return
+    const now = owed()
+    const until = Math.max(now.start, ...now.calls.map(([, time]) => time))
+    const news = until === 0 ? null : JSON.stringify(now)
+    if (news === told && !askedForNew) return
+    told = news
+    askedForNew = false
+    deps.replaceStalled.keep(until, now)
+  }
+  updateHold()
+
+  // A call that is here again is no longer owed. Another one like it, from another chat, still is.
+  function settle(name, input) {
+    const at = owedCalls.length === 0 ? -1 : owedCalls.findIndex(([key]) => key === callKey(name, input))
+    if (at !== -1) owedCalls.splice(at, 1)
+  }
+
+  // A step past this server's own limit counts as stuck.
+  function stepOverdue() {
+    return context.phase !== null && Date.now() - Date.parse(context.phase.since) >= deps.replaceStalled.afterMs
+  }
+
+  // Every reply that leaves something to send again comes through here, so the start or the server it waits for is still there: this server is kept, or replaced once this reply is sent when its step is stuck. Returns whether it is being replaced, or undefined when no proxy could do either. Without a name it is desk_status, which waits for the start.
+  function turnAway(name, input) {
+    if (!deps.replaceStalled || disposed) return undefined
+    const restarting = stepOverdue()
+    if (name !== undefined) owedCalls.push([callKey(name, input), Date.now() + KEEP_MS])
+    if (name === undefined || restarting) startOwedUntil = Date.now() + KEEP_MS
+    if (restarting) {
+      askedForNew = true
+      deps.replaceStalled.ask(owed())
+    } else updateHold()
+    return restarting
+  }
+
   // The automatic state-branch switch belongs to the session's first admission attempt only, whatever that attempt ends in (ready, any degraded state, or a throw). After it, only desk_doctor's switch_state_branch repair switches.
   async function admitOnce(revalidateOnly = false) {
     onlyChecking = revalidateOnly
@@ -448,6 +507,8 @@ export function createDeskSession(deps) {
       context.startupDone = true
       context.phase = null
       onlyChecking = false
+      startOwedUntil = 0
+      updateHold(true)
     }
     // A new root can finish in the same state as the previous root, without a
     // state transition. Its own start record must still receive the outcome.
@@ -467,6 +528,8 @@ export function createDeskSession(deps) {
   // Where the running admission attempt is, for desk_status: a stuck start names its step instead of only "admitting".
   function setPhase(name) {
     context.phase = { name, since: new Date().toISOString() }
+    // The step that looked stuck has ended, so this server needn't be replaced.
+    if (askedForNew) updateHold(true)
   }
 
   async function admitAttempt(revalidateOnly) {
@@ -582,7 +645,7 @@ export function createDeskSession(deps) {
     let inspection = await inspectStateBranch({ root: deskRoot, branch: activation.stateBranch, git })
     if (disposed) return null
     if (!inspection.ok && inspection.automatic && startup && !inputs.root.worktree) {
-      const repaired = await repairStateBranch({ inspection, git })
+      const repaired = await repairStateBranch({ inspection, git, filesInWay })
       if (repaired.repaired) {
         repairs.push(recordRepair(repaired.line))
         // The owned startup switch intentionally changed HEAD. Enclose the
@@ -1103,12 +1166,13 @@ export function createDeskSession(deps) {
     // A hosted Desk refuses before anything runs, so a refused repair or tool never reaches an implementation.
     const hostedRefused = hostedRefusal(name, input, env)
     if (hostedRefused !== null) return { content: [{ type: "text", text: JSON.stringify(hostedRefused) }], isError: true }
+    settle(name, input)
     try {
       // Before anything is awaited, so a save sent together with it is covered.
       if (name === "desk_doctor" && typeof input?.hold_pushes === "boolean") return await holdPushes(input.hold_pushes)
       pokeRefresher(name)
       await swapPendingRuntime(name)
-      if (disposed) return pendingRefusal(name)
+      if (disposed) return pendingRefusal(name, input)
       if (name === "desk_status") return await deskStatus(input, signal)
       if (name === "desk_skill") return deskSkill(input, { env })
       if (name === "desk_doctor" && !context.root) return await deskDoctor(input, signal)
@@ -1121,54 +1185,54 @@ export function createDeskSession(deps) {
         const deadline = Date.now() + waitMs
         await admission.refresh({ waitMs, signal })
         waitMs = deadline - Date.now()
-        if (signal?.aborted) return cancelled(name)
-        if (disposed || !context.startupDone || waitMs <= 0) return pendingRefusal(name)
-        if (!requirementMet(requirement, context)) return refusal(name, requirement)
+        if (signal?.aborted) return cancelled(name, input)
+        if (disposed || !context.startupDone || waitMs <= 0) return pendingRefusal(name, input)
+        if (!requirementMet(requirement, context)) return refusal(name, requirement, input)
         startupDestination = resolvedOwnershipKey
       }
       return await admitted({
         waitMs, signal, read: requirement === "read",
         revalidateOnly: name === "desk_doctor" || requirementMet(requirement, context),
-        pending: () => signal?.aborted ? cancelled(name) : pendingRefusal(name),
+        pending: () => signal?.aborted ? cancelled(name, input) : pendingRefusal(name, input),
         work: (release) => dispatch(name, input, signal, release, requestId, startupDestination),
       })
     } catch (error) {
-      return toolException(name, error)
+      return toolException(name, error, input)
+    } finally {
+      updateHold()
     }
   }
 
-  function cancelled(name) {
+  function cancelled(name, input) {
+    // The host may have given up only because Desk wasn't ready, even before the start began.
+    const restarting = turnAway(name, input)
     return jsonResult({
-      status: "degraded", state: admission.snapshot().state, tool: name, code: "cancelled",
+      status: "degraded", state: admission.snapshot().state, tool: name, code: "cancelled", restarting,
       summary: `${name} was cancelled before dispatch.`,
-      fix: "Send the call again only if you still want it. No operation was dispatched.",
+      fix: `Send the call again only if you still want it. No operation was dispatched.${serverNote(restarting)}`,
     }, true)
   }
 
-  // Where the start is. A reply that finds it stuck asks the proxy for a new server, which comes once this reply is sent.
-  function startupPhase() {
-    const phase = { phase: context.phase?.name ?? null, phase_since: context.phase?.since ?? null }
-    if (!deps.replaceStalled) return phase
-    const restarting = Date.now() - Date.parse(phase.phase_since) >= deps.replaceStalled.afterMs
-    if (restarting) deps.replaceStalled.ask()
-    return { ...phase, restarting }
+  function phaseFields() {
+    return { phase: context.phase?.name ?? null, phase_since: context.phase?.since ?? null }
   }
 
-  function pendingRefusal(name) {
+  function pendingRefusal(name, input) {
     const { state } = admission.snapshot()
+    const phase = phaseFields()
+    const restarting = turnAway(name, input)
     if (state === "ready") {
       return jsonResult({
-        status: "degraded", state, tool: name, code: "admitting",
+        status: "degraded", state, tool: name, code: "admitting", restarting,
         summary: `Desk is open but busy: ${name} did not get its turn in time and was not run.`,
-        fix: `Send the same ${name} call again. Nothing was done, and there is nothing to repair.`,
+        fix: `Send the same ${name} call again. Nothing was done, and there is nothing to repair.${serverNote(restarting)}`,
       }, true)
     }
     if (!disposed && state === "admitting") {
-      const phase = startupPhase()
-      const startup = startingStatus(phase)
+      const startup = startingStatus({ ...phase, restarting })
       return jsonResult({
         status: "degraded", state, tool: name, code: "admitting",
-        ...phase,
+        ...phase, restarting,
         summary: `${startup.summary} ${name} needs ${REQUIREMENT_TEXT[toolRequirement(name)] ?? "a verified desk destination"} and was not run.`,
         fix: `${startup.fix} ${name} was not dispatched or saved.`,
       }, true)
@@ -1176,7 +1240,7 @@ export function createDeskSession(deps) {
     return degradedResult(name, {
       state,
       code: "admitting",
-      fix: "Desk is still admitting or verifying this session's destination in the background. Call desk_status, then retry; no operation was dispatched.",
+      fix: `Desk is still admitting or verifying this session's destination in the background. Call desk_status, then retry; no operation was dispatched.${serverNote(restarting)}`,
     }, REQUIREMENT_TEXT[toolRequirement(name)] ?? "a verified desk destination")
   }
 
@@ -1186,47 +1250,47 @@ export function createDeskSession(deps) {
     // Looking up a member's card without the person would silently search the workspace instead.
     if (requirement === "focus") {
       const gate = input?.clear === true ? "read" : requirement
-      return requirementMet(gate, context) ? runtimeCall(name, input, signal, null, requestId, release) : refusal(name, requirement)
+      return requirementMet(gate, context) ? runtimeCall(name, input, signal, null, requestId, release) : refusal(name, requirement, input)
     }
-    if (!requirementMet(requirement, context)) return refusal(name, requirement)
+    if (!requirementMet(requirement, context)) return refusal(name, requirement, input)
     if (startupDestination !== undefined && startupDestination !== resolvedOwnershipKey) {
       return jsonResult({
         status: "degraded", state: admission.snapshot().state, tool: name, code: "destination_changed",
         summary: `The desk or its write scope changed while ${name} waited for startup.`,
-        fix: "Call desk_status and check the desk and write scope before retrying. No operation was dispatched.",
+        fix: `Call desk_status and check the desk and write scope before retrying. No operation was dispatched.${serverNote(turnAway(name, input))}`,
       }, true)
     }
     if (requirement === "write") return write(name, input, signal, requestId, release)
     return runtimeCall(name, input, signal, undefined, requestId, release)
   }
 
-  // Right before a write, HEAD must still be on the state branch; it can move under a ready session.
-  async function write(name, input, signal, requestId, release) {
+  // Right before a write, HEAD must still be on the state branch; it can move under a ready session. `sent` is what the agent sent, where `input` is only part of it.
+  async function write(name, input, signal, requestId, release, sent = input) {
     const inspection = await inspectStateBranch({ root: context.root.root, branch: context.stateBranchName, git })
     if (!inspection.ok) {
       context.stateBranch = inspection
       context.headTriggered = true
       admission.refresh({ force: true, waitMs: 0 })
-      return refusal(name, "write")
+      return refusal(name, "write", sent)
     }
     // With no state branch configured, the checkout still has to be on a branch Desk may write on: refuse before any tool touches a file.
     const branch = await inspectWriteBranch({ root: context.root.root, branch: context.stateBranchName, git })
     if (!branch.ok) {
-      return degradedResult(name, { ...admission.snapshot().diagnostic, state: admission.snapshot().state, ...writeBranchProblem(branch) }, REQUIREMENT_TEXT.write)
+      return turnedAwayResult(name, sent, { ...admission.snapshot().diagnostic, state: admission.snapshot().state, ...writeBranchProblem(branch) }, REQUIREMENT_TEXT.write)
     }
-    if (signal?.aborted || disposed) return cancelled(name)
+    if (signal?.aborted || disposed) return cancelled(name, sent)
     // The HEAD watcher can revoke the branch while Git is still returning its earlier answer.
     if (!requirementMet("write", context)) {
       return jsonResult({
         status: "degraded", state: admission.snapshot().state, tool: name, code: "state_branch_unverified",
         summary: `Desk lost confirmation of the branch while checking ${name}.`,
-        fix: "Call desk_status to verify the branch before retrying. No operation was dispatched.",
+        fix: `Call desk_status to verify the branch before retrying. No operation was dispatched.${serverNote(turnAway(name, sent))}`,
       }, true)
     }
     return runtimeCall(name, input, signal, undefined, requestId, release)
   }
 
-  function refusal(name, requirement) {
+  function refusal(name, requirement, input) {
     const snapshot = admission.snapshot()
     let { code, fix, blockers } = snapshot
     if (launcher?.mode !== "refuse" && requirement === "write" && context.stateBranch?.ok === false) {
@@ -1235,16 +1299,23 @@ export function createDeskSession(deps) {
       ({ code, fix } = launcherReadOnlyOutcome(launcher))
     }
     const needs = requirement === "focus" && context.crewMemberRequired ? "a verified Crew member" : REQUIREMENT_TEXT[requirement]
-    return degradedResult(name, { ...snapshot.diagnostic, state: snapshot.state, code, fix, blockers }, needs)
+    // Desk retries every other problem by itself, and a slow retry must still be here when the call comes back. What a launcher blocks stays blocked in this session.
+    if (launcher?.mode === "refuse" || (launcher?.blocksWrites && requirement === "write")) return degradedResult(name, { ...snapshot.diagnostic, state: snapshot.state, code, fix, blockers }, needs)
+    return turnedAwayResult(name, input, { ...snapshot.diagnostic, state: snapshot.state, code, fix, blockers }, needs)
   }
 
-  function toolException(name, error) {
+  function turnedAwayResult(name, input, fields, needs) {
+    const restarting = turnAway(name, input)
+    return degradedResult(name, { ...fields, restarting, fix: `${fields.fix ?? ""}${serverNote(restarting)}`.trim() || null }, needs)
+  }
+
+  function toolException(name, error, input) {
     const message = error instanceof Error ? error.message : String(error)
     log(`${name} failed: ${message}`)
     return degradedResult(name, {
       state: admission.snapshot().state,
       code: "tool_exception",
-      fix: `${name} failed unexpectedly (${message}). Desk is still serving; retry the call, and if it fails the same way call desk_doctor and report the message.`,
+      fix: `${name} failed unexpectedly (${message}). Desk is still serving; retry the call, and if it fails the same way call desk_doctor and report the message.${serverNote(turnAway(name, input))}`,
       observed: { name: error instanceof Error ? error.name : "unknown", message },
     }, null)
   }
@@ -1461,7 +1532,7 @@ export function createDeskSession(deps) {
       return { content: [{ type: "text", text: `unsupported repair; use one of: ${DOCTOR_REPAIRS.join(", ")}` }], isError: true }
     }
     if (input.reindex === true) {
-      if (!requirementMet("search", context)) return refusal("desk_doctor", "search")
+      if (!requirementMet("search", context)) return refusal("desk_doctor", "search", input)
       return runtimeCall("desk_doctor", { reindex: true }, signal)
     }
     if (input.factory_consent !== undefined) {
@@ -1475,8 +1546,8 @@ export function createDeskSession(deps) {
     }
     if (input.repair === STATE_BRANCH_REPAIR) return switchStateBranch(release)
     if (input.repair === CARD_FRONTMATTER_REPAIR) {
-      if (!requirementMet("write", context)) return refusal("desk_doctor", "write")
-      return write("desk_doctor", { repair: CARD_FRONTMATTER_REPAIR }, signal)
+      if (!requirementMet("write", context)) return refusal("desk_doctor", "write", input)
+      return write("desk_doctor", { repair: CARD_FRONTMATTER_REPAIR }, signal, undefined, undefined, input)
     }
     const snapshot = statusSnapshot()
     let payload = baseDiagnostic(snapshot)
@@ -1510,7 +1581,7 @@ export function createDeskSession(deps) {
     if (inspection.ok) {
       return jsonResult({ status: "ok", repair: null, summary: `Already on the state branch ${branch}.`, state: admission.snapshot().state })
     }
-    const repaired = await repairStateBranch({ inspection, git })
+    const repaired = await repairStateBranch({ inspection, git, filesInWay })
     if (!repaired.repaired) {
       const problem = stateBranchProblem(inspection, { failedRepair: repaired })
       return jsonResult({ status: "refused", repair: STATE_BRANCH_REPAIR, code: problem.code, blockers: problem.blockers, fix: problem.fix }, true)
@@ -1547,14 +1618,16 @@ export function createDeskSession(deps) {
   function withAdmission(payload, snapshot) {
     const ready = snapshot.state === "ready"
     const starting = !disposed && snapshot.state === "admitting" && admission.snapshot().state === "admitting"
-    const phase = starting ? startupPhase() : { phase: context.phase?.name ?? null, phase_since: context.phase?.since ?? null }
+    // After the first start, an answer that says to wait for the running attempt keeps or replaces this server too.
+    const waiting = starting || (admission.running && (snapshot.state === "admitting" || (deps.replaceStalled && context.phase !== null && (!ready || stepOverdue()))))
+    const phase = { ...phaseFields(), ...(waiting ? { restarting: turnAway() } : {}) }
     const startup = starting ? startingStatus(phase) : null
     return {
       ...payload,
       status: ready ? payload.status ?? "ok" : STATUS_BY_STATE[snapshot.code] ?? (snapshot.state === "admitting" ? "admitting" : "degraded"),
       state: snapshot.state,
       code: snapshot.code,
-      fix: startup?.fix ?? snapshot.fix,
+      fix: startup?.fix ?? (`${snapshot.fix ?? ""}${serverNote(phase.restarting)}`.trim() || null),
       ...(startup === null ? {} : { summary: startup.summary }),
       repair: snapshot.repair,
       admission: {

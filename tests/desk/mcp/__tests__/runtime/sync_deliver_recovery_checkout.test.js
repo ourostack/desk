@@ -146,9 +146,11 @@ for (const tracked of [false, true]) test(`#3745: a later refusal or interruptio
 
   const resetDraft = () => git(desk, ["restore", "--worktree", "--", "z.txt"])
   resetDraft()
+  // Desk names an untracked file before it asks Git to move, so then the repair is the first read-tree.
+  const repair = tracked ? 2 : 1
   let reads = 0
   const lateDraft = (cmd, args, opts) => {
-    if (args.includes("read-tree") && ++reads === 2) writeFileSync(path.join(desk, "z.txt"), "late edit\n")
+    if (args.includes("read-tree") && ++reads === repair) writeFileSync(path.join(desk, "z.txt"), "late edit\n")
     return spawnSync(cmd, args, opts)
   }
   assert.deepEqual(catchUpBehind({ root: desk, spawnGit: lateDraft }), behind)
@@ -161,14 +163,14 @@ for (const tracked of [false, true]) test(`#3745: a later refusal or interruptio
   assert.deepEqual(await snapshot(), before)
   assert.equal(await fs.readFile(path.join(desk, "z.txt"), "utf8"), "1\n")
 
-  // Exit without unwinding finally blocks at the boundary before the second read-tree.
+  // Exit without unwinding finally blocks at the boundary before the repair's read-tree.
   const module = new URL("../../../../../plugins/desk/mcp/src/runtime/deliver.js", import.meta.url)
   const stopped = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { spawnSync } from "node:child_process"
     import { catchUpBehind } from ${JSON.stringify(module.href)}
     let reads = 0
     catchUpBehind({ root: process.cwd(), spawnGit(cmd, args, opts) {
-      if (args.includes("read-tree") && ++reads === 2) process.exit(77)
+      if (args.includes("read-tree") && ++reads === ${repair}) process.exit(77)
       return spawnSync(cmd, args, opts)
     } })
   `], { cwd: desk, encoding: "utf8", timeout: 60_000 })

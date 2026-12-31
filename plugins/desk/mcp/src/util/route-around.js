@@ -20,6 +20,7 @@ import { existsSync } from "node:fs"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { writeCaptureRecord } from "./capture-record.js"
+import { literalPath } from "./git-stage.js"
 import { namesUnownedLock } from "./index-lock.js"
 import { finishesSavesLater } from "./main-publish.js"
 import { resolveDeskStateDir } from "../runtime/last-start.js"
@@ -279,14 +280,14 @@ export function commitFailure({ root, paths, message, committed, card = null, de
   }
   if (committed.beforePush) return { status: "failed", reason: committed.stderr, route_around: beforePushRoute({ root, paths, committed }) }
   if (committed.newer) {
-    const { top, files, remoteRef, again, staged, own } = committed.newer
-    const compare = ["git", "-C", top, "diff", "--exit-code", ...(staged ? ["--cached", "--no-renames"] : []), remoteRef, "--", ...files]
+    const { top, files, remoteRef, again, staged, own, summary } = committed.newer
+    const compare = ["git", "-C", top, "diff", "--exit-code", ...(staged ? ["--cached", "--no-renames"] : []), remoteRef, "--", ...files.map(literalPath)]
     return {
       status: "failed", reason: committed.stderr,
       route_around: {
-        summary: own
+        summary: summary ?? (own
           ? "This branch committed a change to this file that the default branch doesn't have. Decide what the default branch should have, then save the file on top of that branch's version."
-          : "Another session changed this card on the default branch first. Take that change in, then make yours again on top of it.",
+          : "Another session changed this card on the default branch first. Take that change in, then make yours again on top of it."),
         steps: [
           { step: "Read how your version differs from the one on the default branch.", argv: compare },
           { step: `${again}.` },
@@ -342,6 +343,7 @@ export const UNFINISHED = Object.freeze({ COMMIT: "commit", PULL_REQUEST: "pull_
 
 // `where` names the route's field in the result, so the sentence points at it.
 export function unfinishedNext(route, where, kind = UNFINISHED.COMMIT) {
+  if (route.overtaken) return `Nothing was committed: another commit changed ${route.overtaken.join(", ")} first. Follow ${where}.steps to take that change in and save again, or to keep the other version.`
   if (route.publication_deferred) return route.held ? route.summary : `Follow ${where}.steps in this isolated checkout, then verify the local commit with ${where}.committed_locally_when. Keep publication deferred.`
   if (route.push_attempted === false) return `Desk stopped before pushing. Do not repeat the write. Follow ${where}.steps to check the remote and use the saved commit.`
   if (route.publication) return `The publication may have merged. Do not repeat the write. Follow ${where}.steps to check this checkout.`

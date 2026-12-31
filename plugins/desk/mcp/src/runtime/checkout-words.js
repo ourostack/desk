@@ -26,5 +26,5 @@ export function heldBackFiles(checkout) {
 /** While a sync is blocked: the uncommitted files that would still hold the checkout back afterwards, or an empty string. */
 export function alsoHeldBackWords(checkout) {
   const files = heldBackFiles(checkout)
-  return files && `Settling that won't be enough to update this checkout: uncommitted changes to ${files} are also in the way. Review them with git status, and keep what another session wrote.`
+  return files && `Settling that won't be enough to update this checkout: uncommitted changes to ${files} are also in the way. Review them with git status --ignored, and keep what another session wrote.`
 }

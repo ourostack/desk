@@ -3,7 +3,7 @@ import { createRequire } from "node:module"
 import { test } from "node:test"
 
 const require = createRequire(import.meta.url)
-const { refKind, resolveRef, ghResolve, cli } = require("../../../../../scripts/eval-ref.cjs")
+const { refKind, resolveRef, ghResolve, runnerOnMain, ghStanding, cli } = require("../../../../../scripts/eval-ref.cjs")
 
 const full = "a".repeat(40)
 
@@ -78,4 +78,28 @@ test("cli writes the error and returns 1 when the ref cannot be resolved", () =>
   assert.deepEqual(out, [])
   assert.equal(err.length, 1)
   assert.match(err[0], /a ref is required/u)
+})
+
+test("a runner is taken only as a commit that is on main", () => {
+  const never = () => assert.fail("nothing to ask")
+  for (const status of ["behind\n", "identical\n"]) assert.equal(runnerOnMain("abc1234", () => full, () => status), full)
+  for (const status of ["ahead\n", "diverged\n", ""]) assert.throws(() => runnerOnMain(full, never, () => status), /is not on main/u)
+  for (const name of ["main", "some/branch", "ABC1234", undefined]) assert.throws(() => runnerOnMain(name, never, never), /not a branch or tag name/u)
+  assert.throws(() => runnerOnMain(full, never, () => { throw new Error("HTTP 404") }), /could not check that a+ is on main \(HTTP 404\)/u)
+})
+
+test("ghStanding compares the commit with the main commit the run started from", () => {
+  const calls = []
+  ghStanding(full, { GITHUB_REPOSITORY: "o/r", GITHUB_SHA: "f00" }, (...call) => { calls.push(call); return "behind\n" })
+  assert.deepEqual(calls, [["gh", ["api", `repos/o/r/compare/f00...${full}?per_page=1`, "--jq", ".status"], { encoding: "utf8" }]])
+  assert.throws(() => ghStanding(full, { GITHUB_REPOSITORY: "o/r" }, () => assert.fail("no request without main's commit")), /GITHUB_SHA/u)
+})
+
+test("cli --on-main prints a runner on main and refuses one that isn't", () => {
+  const out = []
+  const err = []
+  const run = (status) => cli(["node", "eval-ref.cjs", "--on-main", full], (text) => out.push(text), (text) => err.push(text), () => full, () => status)
+  assert.deepEqual([run("behind"), run("diverged")], [0, 1])
+  assert.deepEqual(out, [full])
+  assert.match(err.join(""), /is not on main/u)
 })

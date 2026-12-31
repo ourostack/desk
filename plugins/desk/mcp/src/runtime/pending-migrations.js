@@ -43,6 +43,7 @@ import { diffStagedPaths, formatDeskProblem, formatIndexDriftProblem, snapshotSt
 import { isWslRelay, resolveBash } from "../util/bash.js"
 import { isGitRepository } from "../util/git-stage.js"
 import { folderProblem } from "../util/folder-problem.js"
+import { windowsTaskkill } from "./spawn-git-async.js"
 import { axCli } from "./ax-cli.js"
 
 // All Detect blocks together, plus any Safety check and Migrate the hook runs,
@@ -144,14 +145,6 @@ const WINDOWS_TREE_BUDGET_MS = 30_000
 // A hook that only reads (Detect blocks) may not wait on that: the session start hook has 10 s in all. It stops waiting this long after
 // a block timed out and reports it as not checked, while taskkill carries on ending the tree on its own.
 const DETECT_TREE_WAIT_MS = 1_000
-
-function windowsTaskkill() {
-  const root = ["systemroot", "windir"].map((name) => {
-    const key = Object.keys(process.env).find((candidate) => candidate.toLowerCase() === name)
-    return key === undefined ? "" : process.env[key].trim()
-  }).find((value) => path.win32.isAbsolute(value)) ?? "C:\\Windows"
-  return path.win32.join(root, "System32", "taskkill.exe")
-}
 
 export function runBlock(block, { env, cwd, timeoutMs, outputChars = OUTPUT_MAX_CHARS * 4, spawn = spawnChild, execFile = execFileChild, platform = process.platform, bash = resolveBash({ platform }), treeBudgetMs = WINDOWS_TREE_BUDGET_MS, treeWaitMs = treeBudgetMs }) {
   return new Promise((resolve) => {
