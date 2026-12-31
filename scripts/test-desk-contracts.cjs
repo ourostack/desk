@@ -1262,7 +1262,7 @@ contract("an investigation that names a fix ends with the line that starts it", 
 });
 contract("an agent investigating a gh sign-in failure is sent to the keychain check (#4173)", () => {
   const read = (name) => text(`plugins/desk/skills/${name}/SKILL.md`);
-  const pointer = read("runtime-symptom-investigation").match(/When `gh` says a token is invalid[^\n]+?read `([a-z-]+)`, "([^"]+)", before you report a cause/u);
+  const pointer = read("runtime-symptom-investigation").match(/When `gh` says a token is invalid, returns HTTP 401 or hangs, read `([a-z-]+)`, "([^"]+)", before you report a cause/u);
   assert.ok(pointer, "runtime-symptom-investigation doesn't point to the gh sign-in check");
   const section = read(pointer[1]).split(/^### /mu).find((part) => part.startsWith(pointer[2]));
   assert.match(section ?? "", /security show-keychain-info/u);
