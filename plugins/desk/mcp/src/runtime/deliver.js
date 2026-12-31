@@ -2773,7 +2773,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       const settled = after?.hook === snapshot.hook && wrote.every((file) => refused?.wrote?.includes(file))
       refused = memory.refusal = {
         key: push.unjudged || !settled || (push.hookUnsure && !refused?.unsure) ? null : keyFor(about, after), about, wrote, unsure: push.hookUnsure === true,
-        at: new Date().toISOString(), checkout: !push.rebuilt,
+        at: new Date().toISOString(), asked_at: askedAt, checkout: !push.rebuilt,
         candidate: push.pushCandidate, to: push.pushTo ?? upstream.merge,
         ...(reason === "hook_refused" ? {} : { said: { reason, error, error_detail, paths: files, blocking, publication } }),
       }

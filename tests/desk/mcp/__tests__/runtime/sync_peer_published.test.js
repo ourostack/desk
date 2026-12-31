@@ -12,10 +12,10 @@ import * as path from "node:path"
 import { pathToFileURL } from "node:url"
 import { setTimeout as sleep } from "node:timers/promises"
 import { mkTempRoot } from "../_temp_roots.js"
-import { SYNC_PUSH_SCRIPT } from "./_admission_isolation_helpers.js"
+import { SYNC_PUSH_SCRIPT, commitFiles, instantClock, mkCrewFixture, prPublicationServer } from "./_admission_isolation_helpers.js"
 import { bare, commit, git, mkShared, requireLinear, subjectsOnOrigin } from "./_sync_delivery.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
-import { markLogsPending, readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { markLogsPending, readSyncStatus, runPushWorker, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
 import { syncStatusPath } from "../../../../../plugins/desk/mcp/src/runtime/push-order.js"
 import { recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 
@@ -41,7 +41,7 @@ const both = (top, bottom) => `${top}\nunchanged\nunchanged\n${bottom}\n`
 // The first worker is held inside its third replay step, or with `heldAt` in its first "fetch" or "push". `holdInGuard: "first 2"` holds that
 // worker inside the guard's second refusal instead. The held command fails when the test has written `fail`, and while `no-commits` is there, no
 // worker can commit a log entry. `holdPeerOnceRecorded` holds the peer right after it has recorded its new checkpoint.
-async function world({ crew = false, squashed = false, merged = false, linear = false, withheld = null, two = false, heldAt = "cherry-pick", holdInGuard = null, holdPeerOnceRecorded = false } = {}) {
+async function world({ crew = false, squashed = false, merged = false, linear = false, withheld = null, two = false, heldAt = "cherry-pick", holdInGuard = null, holdPeerOnceRecorded = false, logged = false } = {}) {
   const shared = await mkShared()
   const { origin, desk, elsewhere } = shared
   const dir = await mkTempRoot("desk-peer-published-")
@@ -105,6 +105,7 @@ done
     await commit(desk, "tasks/both.md", both("top", "bottom from the desk"), "our edit")
     recordToolCommit(desk, process.env, git(desk, ["rev-parse", "HEAD"]).trim())
   }
+  if (logged) await commit(desk, LOG, "# Log\n", "a log")
   if (linear) requireLinear(origin)
   const real = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
   const tip = git(desk, ["rev-parse", "HEAD"]).trim()
@@ -136,16 +137,17 @@ exec '${real}' "$@"
   const args = [SYNC_PUSH_SCRIPT, "--root", desk, "--debounce-ms", "0"]
   const run = (role, launch = args) => spawnSync(process.execPath, launch, { env: env(role), encoding: "utf8", timeout: 120_000 })
   // The same worker, without the 82 s it would spend waiting between retries.
-  const runWithoutRetries = (role) => run(role, ["--input-type=module", "-e", `
+  const withoutRetries = ["--input-type=module", "-e", `
     import { runPushWorker, runSyncPushCli } from ${JSON.stringify(WORKER)}
     process.exitCode = await runSyncPushCli({ argv: ${JSON.stringify(args.slice(1))}, runWorker: (options) => runPushWorker({ ...options, retryDelaysMs: [] }) })
-  `])
+  `]
+  const runWithoutRetries = (role) => run(role, withoutRetries)
 
   // A worker, stopped where the world holds it.
-  const start = async (t, role) => {
+  const start = async (t, role, { retries = true } = {}) => {
     const [held, go] = [path.join(dir, `${role}-held`), path.join(dir, `${role}-go`)]
     // Piped output keeps the worker in this process. With no output it hands itself to a shell that waits its turn (push-order.js).
-    const child = spawn(process.execPath, args, { env: env(role), detached: true, stdio: ["ignore", "pipe", "pipe"] })
+    const child = spawn(process.execPath, retries ? args : withoutRetries, { env: env(role), detached: true, stdio: ["ignore", "pipe", "pipe"] })
     let said = ""
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { said += chunk })
     const exited = new Promise((resolve) => child.on("exit", resolve))
@@ -157,7 +159,7 @@ exec '${real}' "$@"
     }
     return { child, exited, said: () => said, release: () => { writeFileSync(go, ""); return exited } }
   }
-  const startFirst = (t) => start(t, "first")
+  const startFirst = (t, options) => start(t, "first", options)
 
   // Replay steps and pushes `role` started, before and after the moment the test marked.
   const counts = (role) => {
@@ -173,6 +175,8 @@ exec '${real}' "$@"
     return { before: of(at < 0 ? lines : lines.slice(0, at)), after: of(at < 0 ? [] : lines.slice(at + 1)) }
   }
   const mark = () => appendFileSync(log, "MARK\n")
+  // Every Git command `role` started after the mark.
+  const ranSince = (role) => readFileSync(log, "utf8").split("MARK\n")[1].split("\n").filter((line) => line.startsWith(`${role} `))
 
   // Asked of the remote itself, through a clone of its own: fetching in the desk would tell the first worker.
   // The waiting saves are copied there now, because the desk's branch moves on once they are published.
@@ -210,7 +214,7 @@ echo . >> '${dir}/peer-received'
 [ "$(wc -l < '${dir}/peer-received')" -le ${accepted} ]
 `, { mode: 0o755 })
   }
-  return { ...shared, dir, pending, run, start, runWithoutRetries, startFirst, counts, mark, listed, unpublished, exactlyOnce, nextRunIsQuiet, refusePeerAfter, publishSome }
+  return { ...shared, dir, pending, run, start, runWithoutRetries, startFirst, counts, mark, ranSince, listed, unpublished, exactlyOnce, nextRunIsQuiet, refusePeerAfter, publishSome }
 }
 
 const report = (t, w) => {
@@ -529,6 +533,171 @@ test("a log entry that couldn't be committed is tried again after another worker
   nextReplaysNothing(t, w)
 })
 
+test("a worker keeps its own retries when another only counts what is left of the file it withheld", { skip }, async (t) => {
+  const w = await world({ withheld: "new", crew: true, logged: true, holdPeerOnceRecorded: true })
+  const entry = "\n## 2026-12-31 08:30\n\nstill waiting\n"
+  const first = await w.startFirst(t, { retries: false })
+  const noCommits = path.join(w.dir, "no-commits")
+  writeFileSync(noCommits, "")
+  assert.ok(recordLogEntry(w.desk, LOG, [entry]))
+  appendFileSync(path.join(w.desk, LOG), entry)
+  markLogsPending({ root: w.desk, env: process.env })
+  const peer = await w.start(t, "peer")
+  assert.equal(readSyncStatus({ root: w.desk, env: process.env }).unpushed, null)
+  await first.release()
+  assert.ok(readSyncStatus({ root: w.desk, env: process.env }).unpushed > 0, first.said())
+  rmSync(noCommits)
+  w.mark()
+  await peer.release()
+  report(t, w)
+  assert.equal(w.counts("peer").after.steps, 1, peer.said())
+  assert.equal(bare(w.origin, ["show", `main:${LOG}`]).split("still waiting").length, 2, peer.said())
+  allPublishedBut(w)
+  nextReplaysNothing(t, w)
+})
+
+for (const withheld of ["earlier", "new"]) {
+  test(`the first worker stops when a third was refused after another published (${withheld})`, { skip }, async (t) => {
+    const w = await world({ withheld })
+    const first = await w.startFirst(t)
+    w.run("peer")
+    w.run("third")
+    allPublishedBut(w)
+    const tip = bare(w.origin, ["rev-parse", "main"])
+    w.mark()
+    await first.release()
+    report(t, w)
+    assert.deepEqual(w.counts("first").after, { steps: 0, pushes: 0 }, first.said())
+    assert.equal(bare(w.origin, ["rev-parse", "main"]), tip)
+    allPublishedBut(w)
+  })
+}
+
+// The worker runs in this process, so the test can act between any two of its Git commands. `meanwhile` runs once, before the first command
+// `when` picks, and `replace` can answer a command itself.
+async function runInterrupted(root, { spawnGit = spawnSync, when, meanwhile, replace = () => undefined, ...options }) {
+  let done = false
+  const after = { steps: 0, pushes: 0 }
+  const result = await runPushWorker({
+    root, env: process.env, clock: instantClock, debounceMs: 0, retryDelaysMs: [], fileProblem() {}, ...options,
+    spawnGit: (cmd, args, opts) => {
+      if (!done && when(cmd, args)) {
+        done = true
+        meanwhile()
+      }
+      if (done && args.includes("cherry-pick")) after.steps += 1
+      if (done && args.includes("push")) after.pushes += 1
+      return replace(cmd, args) ?? spawnGit(cmd, args, opts)
+    },
+  })
+  assert.ok(done, `the worker reaches that moment: ${JSON.stringify(result)}`)
+  return { result, after }
+}
+
+const statusOf = (root) => readSyncStatus({ root, env: process.env })
+const listsWaiting = (args) => args.includes("rev-list") && args.includes("--cherry-pick")
+// What a worker's checkpoint and its report say. The rest of the record also changes when somebody only looks at it.
+const reported = ({ blocked, reason, error, paths, blocking, partial_delivery, quarantine, unpushed, withheld_at, last_delivered_count }) =>
+  ({ blocked, reason, error, paths, blocking, partial_delivery, quarantine, unpushed, withheld_at, last_delivered_count })
+
+for (const withheld of ["earlier", "new"]) {
+  for (const command of ["fetch", "push"]) {
+    test(`a worker whose ${command} failed keeps what another records while it counts what is left (${withheld})`, { skip }, async () => {
+      const w = await world({ withheld })
+      // The worker clears this when it records its failure, just before it counts.
+      updateSyncStatus(w.desk, process.env, { withheld_at: "2026-01-01T00:00:00.000Z" })
+      let failed = false
+      let peers
+      const { result, after } = await runInterrupted(w.desk, {
+        replace: (cmd, args) => {
+          if (failed || !args.includes(command)) return undefined
+          failed = true
+          return { status: 128, stdout: "", stderr: "fatal: unable to access the remote: Could not resolve host" }
+        },
+        when: (cmd, args) => failed && listsWaiting(args) && statusOf(w.desk).withheld_at === undefined,
+        meanwhile: () => {
+          w.run("peer")
+          allPublishedBut(w)
+          peers = statusOf(w.desk)
+        },
+      })
+      assert.equal(result.reason, "admission_blocked", JSON.stringify(result))
+      assert.deepEqual(after, { steps: 0, pushes: 0 })
+      assert.deepEqual(reported(statusOf(w.desk)), reported(peers))
+      allPublishedBut(w)
+    })
+  }
+}
+
+for (const [moment, recorded] of [["before it records that", false], ["while it counts what is left", true]]) {
+  test(`a worker that published around a withheld file keeps a newer checkpoint recorded ${moment}`, { skip }, async () => {
+    const w = await world({ withheld: "earlier" })
+    const isIts = () => statusOf(w.desk).quarantine?.base_head === w.pending
+    const isPublished = () => spawnSync("git", [`--git-dir=${w.origin}`, "cat-file", "-e", `main:tasks/m${SAVES - 1}.md`]).status === 0
+    let peers
+    const { result, after } = await runInterrupted(w.desk, {
+      when: (cmd, args) => recorded ? listsWaiting(args) && isIts() : isPublished(),
+      meanwhile: () => {
+        assert.equal(isIts(), recorded)
+        writeFileSync(path.join(w.desk, "tasks/later.md"), "later\n")
+        git(w.desk, ["add", "--", "tasks/later.md"])
+        git(w.desk, ["commit", "-q", "-m", "later save", "--", "tasks/later.md"])
+        w.run("peer")
+        landedOnce(w, "tasks/later.md", "later\n")
+        peers = statusOf(w.desk)
+      },
+    })
+    assert.equal(result.reason, "admission_blocked", JSON.stringify(result))
+    assert.deepEqual(after, { steps: 0, pushes: 0 })
+    assert.deepEqual(reported(statusOf(w.desk)), reported(peers))
+    allPublishedBut(w)
+    landedOnce(w, "tasks/later.md", "later\n")
+  })
+}
+
+const PAGE = "desks/alice/tandem-design/headers-model/workbench.html"
+const CONFIG = "desks/alice/tandem-design/headers-model/config.json"
+for (const [state, run] of [["is waiting for its checks", { status: "in_progress", conclusion: null }], ["failed its checks", { status: "completed", conclusion: "failure" }]]) {
+  for (const [moment, counting] of [["while it asks", false], ["while it counts what is left", true]]) {
+    test(`a worker whose pull request ${state} records that beside a checkpoint made ${moment}`, async () => {
+      const shared = await mkCrewFixture({ prPolicy: true })
+      const server = prPublicationServer(shared)
+      let checks = { status: "completed", conclusion: "success" }
+      const asksForChecks = (cmd, args) => cmd === "gh" && args.some((arg) => arg.includes("/check-runs?"))
+      const options = {
+        publicationClock: server.clock,
+        spawnGit: (cmd, args, opts) => asksForChecks(cmd, args)
+          ? { status: 0, stderr: "", stdout: JSON.stringify([{ check_runs: [{ id: 401, name: "workspace-policy", ...checks }] }]) }
+          : server.spawnGit(cmd, args, opts),
+      }
+      await commitFiles(shared.desk, { [PAGE]: "<html>private</html>\n", [CONFIG]: "{\"v\":1}\n" }, "a page the guard refuses, and its settings")
+      await runInterrupted(shared.desk, { ...options, when: () => true, meanwhile() {} })
+      const earlier = statusOf(shared.desk)
+      assert.deepEqual(earlier.paths, [PAGE])
+      const head = await commitFiles(shared.desk, { [CONFIG]: "{\"v\":2}\n" }, "newer settings")
+
+      checks = run
+      const peers = { quarantine: { ...earlier.quarantine, base_head: head }, partial_delivery: true, paths: [PAGE], blocking: earlier.blocking, last_delivered_count: 5, last_delivered_paths_count: 6 }
+      const { result } = await runInterrupted(shared.desk, {
+        ...options,
+        when: (cmd, args) => counting ? listsWaiting(args) && statusOf(shared.desk).publication?.url?.endsWith("/pull/2") : asksForChecks(cmd, args),
+        meanwhile: () => { updateSyncStatus(shared.desk, process.env, { ...peers, blocked: true, reason: "admission_blocked", withheld_at: new Date().toISOString() }) },
+      })
+      assert.equal(result.reason, "publication_blocked", JSON.stringify(result))
+      const { quarantine, partial_delivery, paths, blocking, last_delivered_count, last_delivered_paths_count, reason, publication } = statusOf(shared.desk)
+      assert.deepEqual({ quarantine, partial_delivery, paths, blocking, last_delivered_count, last_delivered_paths_count }, peers)
+      assert.equal(reason, "publication_blocked")
+      assert.match(publication.url, /\/pull\/2$/u)
+
+      checks = { status: "completed", conclusion: "success" }
+      const { after } = await runInterrupted(shared.desk, { ...options, when: () => true, meanwhile() {} })
+      assert.equal(after.steps, 0)
+      assert.equal(bare(shared.origin, ["show", `main:${CONFIG}`]), "{\"v\":2}\n")
+      assert.deepEqual(statusOf(shared.desk).paths, [PAGE])
+    })
+  }
+}
+
 // The guard refuses the first batch of saves, then all of them together, then all but the first file.
 for (const [which, refusal] of [["first", 1], ["second", 2], ["third", 3]]) {
   test(`a worker inside the guard's ${which} refusal pushes nothing more once another has published`, { skip }, async (t) => {
@@ -543,6 +712,8 @@ for (const [which, refusal] of [["first", 1], ["second", 2], ["third", 3]]) {
     const { before, after } = w.counts("first")
     assert.equal(before.pushes, refusal)
     assert.deepEqual(after, { steps: 0, pushes: 0 }, first.said())
+    // Without the check after the first refusal, it would fetch and set up the next delivery before it noticed.
+    if (refusal === 1) assert.deepEqual(w.ranSince("first").filter((line) => / fetch | worktree add /u.test(line)), [])
     assert.equal(bare(w.origin, ["rev-parse", "main"]), tip)
     allPublishedBut(w, [WITHHELD, ALSO_WITHHELD])
     nextReplaysNothing(t, w)
