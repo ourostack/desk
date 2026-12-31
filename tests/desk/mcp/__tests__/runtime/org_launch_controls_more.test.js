@@ -311,6 +311,26 @@ test("a failed target refresh returns results even when the Desk is unreachable 
   assert.equal(run.holdReason, "target_repo_unreadable")
 })
 
+test("a failed refresh after a rejected push holds the seat and keeps prior results", async () => {
+  let pushFailed = false
+  const { run, seat } = await launchWith({ intercept: (cmd, args) => {
+    if (cmd === "git" && args.includes("push") && path.basename(args[1]) === "target-publish") {
+      pushFailed = true
+      return { status: 1, stdout: "", stderr: "connection lost" }
+    }
+    if (pushFailed && cmd === "git" && args.includes("fetch") && path.basename(args[1]) === "target-inspect") {
+      return { status: 1, stdout: "", stderr: "unreachable" }
+    }
+    return null
+  } })
+  assert.equal(pushFailed, true)
+  assert.equal(seat.holdReason, "target_repo_unreadable")
+  assert.equal(seat.outcomeVerified, false)
+  assert.equal(run.orgChart.find((s) => s.role === "schema-lead").outcomeVerified, true)
+  assert.equal(run.holdReason, "target_repo_unreadable")
+  assert.equal(run.target.headCommit, null)
+})
+
 test("an unreadable Desk cannot be mistaken for an absent umbrella card", async () => {
   let audit = false
   const { run } = await launchWith({ intercept: (cmd, args) => {
