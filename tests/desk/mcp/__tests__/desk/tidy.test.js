@@ -1400,6 +1400,38 @@ test("a renamed task whose old name is shown redacted counts, and an untouched o
   assert.equal((await cli(["--write-record"], { env })).code, 0)
 })
 
+test("one of two names shown the same way counts as fixed while the other still waits", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  write(root, "billing-disputes/track.md", "---\ntitle: billing-disputes\nscope: billing disputes; not payroll\n---\n")
+  for (const name of ["set pw hunter3", "set pw hunter4"]) {
+    write(root, `billing-disputes/${name}/task.md`, `---\ntitle: access\nstatus: processing\nupdated: '${RECENT}'\n---\n`)
+  }
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "two names that look like passwords")
+  await cli(["--report"], { env })
+  assert.equal((await cli(["--write-record"], { env })).code, 1)
+  git(root, "mv", "billing-disputes/set pw hunter3", "billing-disputes/restore-access")
+  git(root, "commit", "-q", "-m", "rename one of them")
+  assert.equal((await cli(["--write-record"], { env })).code, 0)
+})
+
+test("a track whose own name is shown redacted counts once a commit fixes it", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  write(root, "billing-disputes/track.md", "---\ntitle: billing-disputes\nscope: billing disputes; not payroll\n---\n")
+  write(root, "set pw hunter3/track.md", "---\ntitle: access\n---\n")
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "a track named like a password")
+  assert.match((await cli(["--report"], { env })).stdout, /track_missing_scope: <redacted segment>\/track\.md/u)
+  assert.equal((await cli(["--write-record"], { env })).code, 1)
+  write(root, "set pw hunter3/track.md", "---\ntitle: access\nscope: sign-in help; not billing\n---\n")
+  git(root, "add", "-A")
+  git(root, "mv", "set pw hunter3", "restore-access")
+  git(root, "commit", "-q", "-m", "rename the track and give it a scope")
+  assert.equal((await cli(["--write-record"], { env })).code, 0)
+})
+
 test("on a crew desk one person's report never counts for another's tidy", async () => {
   const root = crewDesk()
   write(root, "desks/alice/billing-disputes/track.md", "---\ntitle: billing-disputes\n---\n")
