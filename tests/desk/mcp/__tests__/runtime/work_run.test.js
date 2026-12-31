@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
+import { spawnSync } from "node:child_process"
 import { renameSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -13,7 +14,8 @@ const OPEN = card("shed", { steps: [["build", "pending", "—"]] })
 // Appends a tick to its file until it's ended.
 const ticking = (file) => ["node", "-e", `setInterval(() => require("fs").appendFileSync(${JSON.stringify(file)}, "."), 50)`]
 // The same from a process group of its own, as agents start their commands.
-const apart = (file) => ["node", "-e", `require("child_process").spawn(process.execPath, ${JSON.stringify(ticking(file).slice(1))}, { detached: true, stdio: "ignore" }); setInterval(() => {}, 1000)`]
+const apart = (file) => ["node", "-e", `const { pid } = require("child_process").spawn(process.execPath, ${JSON.stringify(ticking(file).slice(1))}, { detached: true, stdio: "ignore" }); require("fs").writeFileSync(${JSON.stringify(`${file}.pid`)}, String(pid)); setInterval(() => {}, 1000)`]
+const gone = (file) => { try { process.kill(Number(read(file)), 0); return false } catch { return true } }
 
 test("the agent gets its brief in the work's own folder, and the seat is free again when it ends", { skip }, () => {
   const { dir, host, publish, refs } = world()
@@ -49,21 +51,42 @@ test("a second machine is refused while the first works, and takes over once the
   await until(() => elm.work("run", ID, "--", "node", "-e", "console.log('ran')").status === 0)
 })
 
-test("the agent of a killed worker is ended with all it started before the next one starts on that machine", { skip }, async () => {
-  const { dir, host, publish } = world()
+test("the agent of a killed worker ends with all it started, also while it stands still, and before the next one starts there", { skip }, async () => {
+  const { dir, host, publish, desk } = world()
   publish({ shed: OPEN })
   const file = path.join(dir, "ticks")
   const oak = host("oak")
+  const still = async () => { const was = read(file).length; await sleep(400); return read(file).length === was }
   const first = oak.start("run", ID, "--", ...apart(file))
   await until(() => read(file), { say: () => first.text })
   first.child.kill("SIGKILL")
+  await until(() => oak.work("run", ID, "--", "node", "-e", "0").status === 0)
+  assert.equal(gone(`${file}.pid`), true)
+
+  const pid = path.join(dir, "pid")
+  const second = oak.start("run", ID, "--", "node", "-e", `require("fs").writeFileSync(${JSON.stringify(pid)}, String(process.pid)); setInterval(() => require("fs").appendFileSync(${JSON.stringify(file)}, "."), 50)`)
+  await until(() => read(pid), { say: () => second.text })
   await sleep(300)
-  const was = read(file).length
-  await until(() => read(file).length > was)
-  assert.equal(oak.work("run", ID, "--", "node", "-e", "0").status, 0)
-  const left = read(file).length
-  await sleep(300)
-  assert.equal(read(file).length, left)
+  renameSync(desk, `${desk}.away`)
+  await until(still)
+  second.child.kill("SIGKILL")
+  await until(() => gone(pid))
+})
+
+test("a card finished while its worker was taking the seat gets no agent", { skip }, () => {
+  const { bin, host, publish, refs, desk, git } = world()
+  publish({ shed: OPEN })
+  const before = git("rev-parse", "main")
+  publish({ shed: card("shed", { status: "done" }) })
+  const done = git("rev-parse", "main")
+  git("update-ref", "refs/heads/main", before)
+  const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
+  writeFileSync(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *" push "*) '${real}' -C '${desk}' update-ref refs/heads/main ${done};; esac\nexec '${real}' "$@"\n`, { mode: 0o755 })
+  const run = host("oak").work("run", ID, "--", "node", "-e", "console.log('ran')")
+  assert.equal(run.status, 1)
+  assert.match(run.stderr, /published card is done/u)
+  assert.doesNotMatch(run.stdout, /ran/u)
+  assert.equal(refs(), "")
 })
 
 test("a worker ends with its agent though something still holds the output, and outlives its own reader", { skip }, async () => {
@@ -107,7 +130,7 @@ test("an agent stands still while its machine can't show it's there, goes on aft
   oak.child.kill("SIGCONT")
   assert.equal(await oak.ended, 1)
   assert.match(oak.text, /another agent has it now/u)
-  assert.equal(await still(), true)
+  assert.equal(gone(`${file}.pid`), true)
   assert.equal(next.child.exitCode, null)
 })
 

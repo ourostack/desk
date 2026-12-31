@@ -3,7 +3,7 @@
 // Nothing is handed out or kept for later: a worker that dies leaves its work ready, and the next look starts another one.
 import { spawn, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, watchFile, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, watchFile } from "node:fs"
 import * as net from "node:net"
 import * as os from "node:os"
 import * as path from "node:path"
@@ -35,45 +35,41 @@ function socketPath(env) {
   return [path.join(home, "serve.sock"), path.join(os.tmpdir(), short), `/tmp/${short}`].find((file) => Buffer.byteLength(file) < 100)
 }
 
-/** Tells `serve` that this worker is there for as long as this process lives, again after `serve` restarts. `end` says how it went. */
+/** Tells `serve` that this worker is there for as long as this process lives, again after `serve` restarts. `started` says its agent runs, `end` how it went. */
 function tellServe(env, id) {
   let socket
   let over = false
+  const line = (more) => `${JSON.stringify({ id, ...more })}\n`
   const open = () => {
     socket = net.connect(socketPath(env)).on("error", () => {})
-    socket.write(`${JSON.stringify({ id })}\n`)
+    socket.write(line())
     socket.on("close", () => { if (!over) setTimeout(open, 1000).unref() })
   }
   open()
-  return (end) => new Promise((resolve) => {
-    over = true
-    if (socket.destroyed) return resolve()
-    const late = setTimeout(() => socket.destroy(), 2000)
-    socket.on("close", () => { clearTimeout(late); resolve() }).end(`${JSON.stringify({ id, end })}\n`)
-  })
-}
-
-/** Sends `name` to process `root`, all it started and their process groups. `born` is when `root` started, in case its number is another's by now. */
-function signalAll(root, born, name) {
-  const rows = processes()
-  if (rows.some(([pid, , , at]) => pid === root && at !== born)) return
-  const family = new Set([root])
-  for (let size = 0; size !== family.size;) {
-    size = family.size
-    for (const [pid, parent, group] of rows) if (family.has(parent) || family.has(group)) family.add(pid)
+  return {
+    started: () => socket.write(line({ started: true })),
+    end: (end) => new Promise((resolve) => {
+      over = true
+      if (socket.destroyed) return resolve()
+      const late = setTimeout(() => socket.destroy(), 2000)
+      socket.on("close", () => { clearTimeout(late); resolve() }).end(line({ end }))
+    }),
   }
-  for (const pid of rows.length > 0 ? family : [-root]) try { process.kill(pid, name) } catch { /* it has ended */ }
 }
-const processes = () => (spawnSync("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, maxBuffer: 1 << 26 }).stdout ?? "")
-  .split("\n").flatMap((line) => { const [, pid, parent, group, at] = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/u.exec(line) ?? []; return pid ? [[Number(pid), Number(parent), Number(group), at]] : [] })
 
-const agentFile = (env, id) => path.join(workHome(env), `${cardName(id)}.agent`)
-/** Ends the agent of a worker that was killed: nobody shows its seat any more, so the next one may start. */
-function endOrphan(env, id) {
-  if (!existsSync(agentFile(env, id))) return
-  const { pid, born } = JSON.parse(readFileSync(agentFile(env, id), "utf8"))
-  signalAll(pid, born, "SIGKILL")
-  rmSync(agentFile(env, id), { force: true })
+// `signal KILL 123` in a shell: to process 123, its group and all they started, in whatever group. Listed first, because a child of one that ended is nobody's.
+const SIGNAL = `signal() {
+  all=$(ps -axo pid=,ppid=,pgid= | awk -v root=$2 '{ parent[$1] = $2; group[$1] = $3 } END { all[root]; do { more = 0; for (pid in parent) if (!(pid in all) && (parent[pid] in all || group[pid] in all)) { all[pid]; more = 1 } } while (more); for (pid in all) print pid }')
+  kill -s $1 -- -$2 $all
+} 2>/dev/null
+`
+const signalAll = (root, name) => spawnSync("sh", ["-c", `${SIGNAL}signal ${name} ${root}`], { stdio: "ignore", timeout: MINUTE })
+/** Ends the agent it's told of when this process is gone, however that happened: only this process holds the other end of its input. */
+function guard() {
+  if (process.platform === "win32") return { pid: process.pid, watch: () => {}, end: () => {} }
+  const child = spawn("sh", ["-c", `${SIGNAL}read -r root; read -r _; [ -z "$root" ] || { signal STOP $root; signal KILL $root; }`], { detached: true, stdio: ["pipe", "ignore", "ignore"] })
+  child.on("error", () => {}).stdin.on("error", () => {})
+  return { pid: child.pid, watch: (pid) => child.stdin.write(`${pid}\n`), end: () => child.kill("SIGKILL") }
 }
 
 const refused = (id, problem, fix = "leave it to them, or see what else is ready with work ready") => new AxError({ code: "work-refused", exit: 1, thing: id, problem, fix })
@@ -86,7 +82,8 @@ export async function runWork({ id, config, command, env = process.env, out = pr
   const stale = config.staleSeconds * 1000
   // A name with the card in it says that a seat tells whether its worker is there. Without desks there are no seats.
   const worker = `${config.host}-${config.desks.length > 0 ? cardName(id) : cardName(id).replace("card", "alone")}-${randomBytes(2).toString("hex")}`
-  const tell = tellServe(env, id)
+  const serve = tellServe(env, id)
+  const guarded = guard()
   let shown = Date.now()
   let still = true
   let seat = null
@@ -101,30 +98,30 @@ export async function runWork({ id, config, command, env = process.env, out = pr
       const { open, quotes } = askedFor(content)
       return { works: text !== null && WORKED.includes(data.status), status: text === null ? "not on the desk" : data.status, asked: [...open, ...quotes] }
     }
-    const before = issue ? null : readCard()
-    if (before && !before.works) throw refused(id, `the published card is ${before.status}, so there is nothing to do now`)
     if (desk) {
-      seat = startSeat({ seat: id, session: worker, host: config.host, deskBranch: "", git: desk.git, env, staleMs: stale })
+      seat = startSeat({ seat: id, session: worker, host: config.host, deskBranch: "", pid: guarded.pid, git: desk.git, env, staleMs: stale })
       if (!seat.record) {
         end = { taken: seat.host !== null }
         throw refused(id, seat.host === null ? `nobody can tell who has it: ${seat.reason}` : `an agent on ${seat.host} has it (${seat.owner})`)
       }
     }
+    // Read once the seat is ours, so what was published before that counts.
+    const before = issue ? null : readCard()
+    if (before && !before.works) throw refused(id, `the published card is ${before.status}, so there is nothing to do now`)
     const folder = path.join(workHome(env), cardName(id))
     mkdirSync(folder, { recursive: true })
-    endOrphan(env, id)
-    if (issue && config.claim) {
-      claim({ id, config, worker, folder, env, seat, err })
+    if (issue && config.claim) claim({ id, config, worker, folder, env, seat, err })
+    if (seat && Date.now() - shown > config.heartbeatSeconds * 1000) {
       shown = Date.now()
-      if (seat && seat.active() !== true) throw refused(id, "somebody else took it while it was being claimed")
+      if (seat.active() !== true) throw refused(id, "somebody else may have taken it before the agent started")
     }
     const brief = [readFileSync(new URL("work-brief.md", import.meta.url), "utf8"), ...(config.brief ? [readFileSync(config.brief, "utf8")] : [])].join("\n").replaceAll("{id}", id).replaceAll("{card}", cardName(id)).replaceAll("{worker}", worker)
     const [file, ...args] = command?.length > 0 ? command : fill(config.agent, { brief, worker, id })
     const started = Date.now()
     const child = spawn(file, args, { cwd: command?.length > 0 ? process.cwd() : folder, env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32", windowsHide: true })
     const posix = process.platform !== "win32" && child.pid !== undefined
-    const born = posix ? processes().find(([pid]) => pid === child.pid)?.[3] : null
-    if (posix) writeFileSync(agentFile(env, id), JSON.stringify({ pid: child.pid, born }))
+    if (posix) guarded.watch(child.pid)
+    if (child.pid !== undefined) serve.started()
     let heard = started
     for (const [from, to] of [[child.stdout, out], [child.stderr, err]]) {
       from.on("data", (data) => { heard = Date.now(); to.write(data) })
@@ -134,21 +131,21 @@ export async function runWork({ id, config, command, env = process.env, out = pr
     let why = null
     let finish = () => {}
     // Windows can't pause a process.
-    const signal = (name) => { if (posix) signalAll(child.pid, born, name) }
+    const signal = (name) => { if (posix) signalAll(child.pid, name) }
     const stop = (reason) => {
       if (why !== null) return
       why = reason
       // One that stands still has been replaced or can't tell, so it doesn't get to run again.
       if (!posix) return void (finish = stopTree(child, () => {}, { graceMs: MINUTE }))
-      signal(still ? "SIGKILL" : "SIGTERM")
-      const late = setTimeout(signal, MINUTE, "SIGKILL")
+      signal(still ? "KILL" : "TERM")
+      const late = setTimeout(signal, MINUTE, "KILL")
       finish = () => clearTimeout(late)
     }
     const pause = (on) => {
       if (still === on) return
       still = on
       heard = Date.now()
-      signal(on ? "SIGSTOP" : "SIGCONT")
+      signal(on ? "STOP" : "CONT")
     }
     still = false
     const beat = () => {
@@ -170,14 +167,13 @@ export async function runWork({ id, config, command, env = process.env, out = pr
       }
       if (!command?.length && now - heard > SILENT_MS) stop(`it printed nothing for ${minutes(SILENT_MS)}`)
     }
-    const beats = setInterval(beat, Math.min(5000, config.heartbeatSeconds * 300))
+    const beats = setInterval(beat, Math.min(1000, config.heartbeatSeconds * 300))
     const names = ["SIGINT", "SIGTERM", "SIGHUP"]
     const told = (name) => stop(`it was told to stop (${name})`)
     for (const name of names) signals.on(name, told)
     const code = await new Promise((resolve) => child.on("error", (error) => { err.write(`${error.message}\n`); resolve(127) }).on("exit", (exit) => {
       // Whatever it started ends with it. What it still had to say comes first.
-      signal("SIGKILL")
-      rmSync(agentFile(env, id), { force: true })
+      signal("KILL")
       child.on("close", () => resolve(exit ?? 1))
       setTimeout(() => { child.stdout.destroy(); child.stderr.destroy() }, 1000).unref()
     }))
@@ -191,7 +187,8 @@ export async function runWork({ id, config, command, env = process.env, out = pr
     throw error
   } finally {
     seat?.leave?.()
-    await tell(end)
+    guarded.end()
+    await serve.end(end)
   }
 }
 
@@ -219,7 +216,8 @@ export async function serveWork({ config, file, script, env = process.env, log, 
   const seconds = (name) => config[`${name}Seconds`] * 1000
   const wait = (fails) => Math.min(seconds("retryMax"), seconds("retry") * 2 ** (fails - 1))
   const connected = new Set()
-  const opening = new Map()
+  // The one that was opened last, until its agent has started or it is gone. Nothing else opens meanwhile, so `room` sees its load.
+  let opening = null
   const github = notRead()
   const old = () => Date.now() - github.at > seconds("github")
   let queue = []
@@ -233,7 +231,8 @@ export async function serveWork({ config, file, script, env = process.env, log, 
 
   const plan = () => {
     clearTimeout(timer)
-    if (!stepping) timer = setTimeout(step, Math.max(0, Math.min(nextLook, queue.length > 0 ? openAt : Infinity) - Date.now()))
+    const open = !opening ? (queue.length > 0 ? openAt : Infinity) : connected.has(opening.id) ? Infinity : opening.at + MINUTE
+    if (!stepping) timer = setTimeout(step, Math.max(0, Math.min(nextLook, open) - Date.now()))
   }
   const event = () => {
     nextLook = Math.min(nextLook, Date.now() + seconds("debounce"))
@@ -241,16 +240,15 @@ export async function serveWork({ config, file, script, env = process.env, log, 
   }
   const ended = (id, end) => {
     connected.delete(id)
-    opening.delete(id)
-    if (!end) endOrphan(env, id)
+    if (opening?.id === id) opening = null
+    // The queue may be from before it ended. The next look decides about it again.
+    queue = queue.filter((next) => next.id !== id)
     log(end?.refused ? `refused ${id}: ${end.refused}` : end?.why ? `stopped ${id}: ${end.why}` : `ended ${id}: ${end ? `exit ${end.code} after ${minutes(end.ms)}` : "its worker is gone"}`)
     if (!end?.taken) memory[id] = { ...memory[id], ended: Date.now(), look: end?.refused || end?.failed ? "failed" : "compare" }
     if (end?.failed) {
       quick += 1
       if (quick >= 3) openAt = Math.max(openAt, Date.now() + wait(quick - 2))
     } else if (!end?.refused) quick = 0
-    // One that was refused weighs nothing, so the next needn't wait for it to settle.
-    else if (quick < 3) openAt = Date.now()
     event()
   }
 
@@ -261,7 +259,7 @@ export async function serveWork({ config, file, script, env = process.env, log, 
     const judge = (now, sure) => {
       for (const [id, { look, print, ended, fails = 0 }] of Object.entries(memory)) {
         // Whether an issue changed can't be told from what GitHub said before its worker ended.
-        if (look === "compare" && ISSUE.test(id) && github.at < ended) continue
+        if (look === "compare" && ISSUE.test(id) && (github.at < ended || (!sure && !now.has(id)))) continue
         const more = look === "failed" || print === now.get(id) ? fails + 1 : 0
         if (look) memory[id] = { ended, ...(more > 0 && { fails: more, until: ended + wait(more) }) }
         if (sure && !now.has(id)) delete memory[id]
@@ -284,7 +282,7 @@ export async function serveWork({ config, file, script, env = process.env, log, 
   }
   const open = ({ id, title, reason }) => {
     const command = [process.execPath, script, "work", "run", id, "--config", file]
-    opening.set(id, Date.now())
+    opening = { id, at: Date.now() }
     log(`opened ${id}: ${reason}`)
     if (config.open) {
       const [opener, ...args] = fill(config.open, { title, id, command: quoted(command) })
@@ -293,22 +291,28 @@ export async function serveWork({ config, file, script, env = process.env, log, 
       return
     }
     const output = openSync(path.join(home, `${cardName(id)}.log`), "a")
-    spawn(command[0], command.slice(1), { env, detached: true, stdio: ["ignore", output, output], windowsHide: true }).on("error", () => {}).unref()
+    spawn(command[0], command.slice(1), { env, detached: true, stdio: ["ignore", output, output], windowsHide: true }).on("error", () => {}).on("exit", () => {
+      // What it said before it ended may still be on its way.
+      setTimeout(() => { if (opening?.id === id && !connected.has(id)) ended(id, { failed: true, refused: "its worker ended before it started" }) }, 1000)
+    }).unref()
     closeSync(output)
   }
   async function step() {
     stepping = true
     try {
-      for (const [id, at] of opening) if (Date.now() - at > MINUTE) ended(id, { failed: true, refused: "its worker never started" })
+      if (opening && !connected.has(opening.id) && Date.now() - opening.at >= MINUTE) ended(opening.id, { failed: true, refused: "its worker never started" })
       let fits
       // GitHub is only read when somebody could be opened.
       if (Date.now() >= nextLook) await look(old() && (fits = room()))
-      const free = () => (queue = queue.filter(({ id }) => !connected.has(id) && !opening.has(id))).length > 0
+      const free = () => (queue = queue.filter(({ id }) => !connected.has(id))).length > 0 && !opening
       if (free() && Date.now() >= openAt) {
         fits ??= room()
-        openAt = Date.now() + seconds(fits ? "settle" : "roomRetry")
-        if (fits && old()) await look(true)
-        if (fits && free()) open(queue.shift())
+        if (fits && old()) {
+          await look(true)
+          fits = room()
+        }
+        if (!fits) openAt = Date.now() + seconds("roomRetry")
+        else if (free()) open(queue.shift())
       }
     } catch (error) {
       log(`couldn't look: ${error.message}`)
@@ -323,14 +327,18 @@ export async function serveWork({ config, file, script, env = process.env, log, 
     let text = ""
     let id
     let end
+    let started
     socket.on("error", () => {}).on("data", (data) => {
       text += data
       for (let line; text.includes("\n"); text = text.slice(line.length + 1)) {
         line = text.slice(0, text.indexOf("\n"))
-        ;({ id, end } = JSON.parse(line))
+        ;({ id, end, started } = JSON.parse(line))
         if (!connected.has(id)) memory[id] = { ...memory[id], print: prints.get(id) }
         connected.add(id)
-        opening.delete(id)
+        if (!started) continue
+        if (opening?.id === id) opening = null
+        openAt = Math.max(openAt, Date.now() + Math.max(seconds("settle"), quick >= 3 ? wait(quick - 2) : 0))
+        plan()
       }
     }).on("close", () => { if (id) ended(id, end) })
   })

@@ -6,7 +6,7 @@ const TIME = String.raw`(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?))
 const LOOK_AGAIN = new RegExp(String.raw`\blook again by:? ${TIME}(?![\w:+])`, "giu")
 const DATE = new RegExp(`^${TIME}$`, "iu")
 const REF = /([\w.-]+\/[\w.-]+)?#(\d+)/gu
-const REF_WAIT = /^([\w.-]+\/[\w.-]+)?#(\d+)(?: to (?:be )?(?:merged?|closed?|(released) in (\S+)))?$/iu
+const REF_WAIT = /^([\w.-]+\/[\w.-]+)?#(\d+)(?: to (?:be )?(?:merged?|(closed?)|(released) in (\S+)))?$/iu
 
 const timeOf = ([, day, hours = "00:00"]) => Date.parse(`${day}T${hours}Z`)
 const plain = (text) => text
@@ -20,7 +20,7 @@ const refsOf = (text, repo) => [...text.matchAll(REF)].flatMap(([, named, number
 export const lookAgainBy = (text) => [...plain(text).matchAll(LOOK_AGAIN)].map(timeOf).at(-1) || null
 
 /**
- * `{ waits, names }`: `waits` is what `text` waits for, each `{ at }` in milliseconds or `{ ref, tag }`, or null when it names no wait Desk can read.
+ * `{ waits, names }`: `waits` is what `text` waits for, each `{ at }` in milliseconds or `{ ref, tag, closes }`, or null when it names no wait Desk can read.
  * `names` are the issues and pull requests the rest of the text names. `repo` is the `owner/repo` a bare `#12` belongs to.
  */
 export function readWait(text, repo) {
@@ -35,8 +35,8 @@ export function readWait(text, repo) {
     const waits = asked?.[1].split(/,? and |, /u).map((part) => {
       const date = DATE.exec(part)
       if (date) return Number.isNaN(timeOf(date)) ? null : { at: timeOf(date) }
-      const [, named = own, number, , tag] = REF_WAIT.exec(part) ?? []
-      return named && number ? { ref: `${named}#${number}`, ...(tag && { tag }) } : null
+      const [, named = own, number, closes, , tag] = REF_WAIT.exec(part) ?? []
+      return named && number ? { ref: `${named}#${number}`, ...(tag && { tag }), ...(closes && { closes: true }) } : null
     })
     return waits && !waits.includes(null) ? waits : null
   }

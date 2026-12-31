@@ -97,3 +97,26 @@ test("claimed issues are passed by without a wait each, and GitHub is asked once
   assert.equal(count(serve.text, "refused o/r#"), 4)
   assert.equal(count(asked(), "is:issue"), 1)
 })
+
+test("nothing opens until the agent opened before it has started, so there's no second one a full machine didn't ask for", { skip }, async (t) => {
+  const { dir, host, publish } = world()
+  publish(Object.fromEntries(["a", "b", "c"].map((name) => [name, open(name)])))
+  const log = path.join(dir, "log")
+  const opener = ["node", "-e", `const fs = require("fs"); const lines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\\n").length - 1 : 0); fs.appendFileSync(${JSON.stringify(log)}, lines(${JSON.stringify(path.join(dir, "pids"))}) + "\\n"); require("child_process").spawn("sh", ["-c", "sleep 1; " + process.argv[1]], { detached: true, stdio: "ignore" }).unref()`, "{command}"]
+  const serve = host("oak", { agent: staying(dir), open: opener, settleSeconds: 0.5 }).start("serve")
+  t.after(() => { serve.child.kill("SIGKILL"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
+  await until(() => pids(dir).length === 3, { say: () => serve.text })
+  assert.equal(read(log), "0\n1\n2\n")
+})
+
+test("a worker that dies before it says anything is noticed at once and tried again", { skip }, async (t) => {
+  const { dir, host, publish } = world()
+  publish({ a: open("a") })
+  const once = path.join(dir, "once")
+  const dies = path.join(dir, "dies.cjs")
+  writeFileSync(dies, `const fs = require("fs"); if (process.argv.includes("run") && !fs.existsSync(${JSON.stringify(once)})) { fs.writeFileSync(${JSON.stringify(once)}, ""); process.exit(9) }`)
+  const serve = host("oak", { agent: staying(dir) }).start("serve", { NODE_OPTIONS: `--require ${dies}` })
+  t.after(() => { serve.child.kill("SIGKILL"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
+  await until(() => pids(dir).length === 1, { say: () => serve.text })
+  assert.match(serve.text, /ended before it started/u)
+})

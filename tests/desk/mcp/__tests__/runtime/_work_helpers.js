@@ -31,6 +31,7 @@ appendFileSync(${JSON.stringify("@WORLD@.log")}, args.join(" ").slice(0, 60).rep
 const query = args.find((arg) => arg.startsWith("query=")) ?? ""
 if (world.down) { console.error("no network"); process.exit(1) }
 if (query.includes("search(")) {
+  if (world.noIssues && args.at(-1).includes("is:issue")) { console.error("502"); process.exit(1) }
   const nodes = args.some((arg) => arg.startsWith("q=") && arg.includes("is:pr")) ? world.pulls : world.issues
   console.log(JSON.stringify([{ data: { search: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } }]))
 } else if (query) {
@@ -116,7 +117,8 @@ export function world(state = {}) {
     }
     const work = (...args) => spawnSync(process.execPath, argv(args), { cwd: home, env, encoding: "utf8", timeout: 60_000 })
     const start = (...args) => {
-      const child = spawn(process.execPath, argv(args), { cwd: home, env, stdio: ["ignore", "pipe", "pipe"] })
+      const more = typeof args.at(-1) === "object" ? args.pop() : {}
+      const child = spawn(process.execPath, argv(args), { cwd: home, env: { ...env, ...more }, stdio: ["ignore", "pipe", "pipe"] })
       children.push(child)
       const seen = { child, text: "", ended: new Promise((resolve) => child.on("close", (code) => resolve(code))) }
       for (const from of [child.stdout, child.stderr]) from.on("data", (data) => { seen.text += data })
@@ -130,7 +132,7 @@ export function world(state = {}) {
     return { home, config, work, start, ready }
   }
   const refs = () => git(path.join(dir, "desk.git"), ["for-each-ref", "--format=%(refname)", "refs/seats/"])
-  return { dir, asked: () => read(`${file}.log`), github, publish, host, refs, desk: path.join(dir, "desk.git") }
+  return { dir, bin, git: (...args) => git(path.join(dir, "desk.git"), args), asked: () => read(`${file}.log`), github, publish, host, refs, desk: path.join(dir, "desk.git") }
 }
 
 export async function until(what, { ms = 20_000, say = () => "" } = {}) {

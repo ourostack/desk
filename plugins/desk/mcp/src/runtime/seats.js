@@ -65,11 +65,11 @@ export function readSeats({ git, host, env, clock = Date.now, staleMs = RECENT_M
  * when it couldn't be sent), `overtaken` before publishing (`{ reason, owner, host }` when this session was replaced or the card is no longer
  * `cardBlob`, unless that's null), and `leave` at the end. `git(args, { allowFailure })` runs in a clone of the shared Desk.
  */
-export function startSeat({ seat, work, session, host, deskBranch, cardBlob = null, git, env, spawn, clock = Date.now, staleMs = RECENT_MS }) {
+export function startSeat({ seat, work, session, host, deskBranch, cardBlob = null, pid = process.pid, git, env, spawn, clock = Date.now, staleMs = RECENT_MS }) {
   const elsewhere = ownedElsewhere(work, { env, spawn })
   if (elsewhere) return { ...elsewhere, host: null }
   const ref = `refs/seats/${hashOf(seat)}`
-  const record = { seat, session, host, pid: process.pid, startedAt: new Date(clock()).toISOString() }
+  const record = { seat, session, host, pid, startedAt: new Date(clock()).toISOString() }
   let mine = ""
   const other = () => {
     const { sha = "", live = false, record: seen = null } = readSeats({ git, host, env, clock, staleMs, ref }).get(ref) ?? {}
@@ -106,7 +106,7 @@ export function startSeat({ seat, work, session, host, deskBranch, cardBlob = nu
   const blocked = look(() => {
     const seen = other()
     return seen.live || !show(seen.sha) ? other().taken : null
-  }) ?? overtaken()
+  }) ?? (cardBlob === null ? null : overtaken())
   if (blocked) {
     leave()
     return blocked

@@ -43,7 +43,7 @@ A JSON file on each machine:
 | `open` | A command that opens a terminal, with `{title}` and `{command}`. Left out: agents run in the background and write to `card-….log` in Desk's state folder, under `work`. |
 | `claim`, `takeOver` | How an agent claims an issue or pull request on GitHub, and takes it over from an earlier agent that ended. |
 
-These times can be set too, in seconds: `debounceSeconds` (5, from an event to the look), `settleSeconds` (60, from opening one agent to asking for room again), `roomRetrySeconds` (30), `heartbeatSeconds` (180, how often an agent's machine shows it's there), `staleSeconds` (600, how long another machine waits before it takes over), `retrySeconds` (60) and `retryMaxSeconds` (3600, the first and longest wait for work whose agent got no further), and `githubSeconds` (120, how long GitHub's lists of issues and pull requests are used before they're asked for again).
+These times can be set too, in seconds: `debounceSeconds` (5, from an event to the look), `settleSeconds` (60, from an agent's start to asking for room again), `roomRetrySeconds` (30), `heartbeatSeconds` (180, how often an agent's machine shows it's there), `staleSeconds` (600, how long another machine waits before it takes over), `retrySeconds` (60) and `retryMaxSeconds` (3600, the first and longest wait for work whose agent got no further), and `githubSeconds` (120, how long GitHub's lists of issues and pull requests are used before they're asked for again).
 
 ## What is ready
 
@@ -54,10 +54,12 @@ A card with status `processing` or `validating` is ready when one of its open st
 - several of them joined by `and`
 - `Look again by: 2027-01-05T10:00Z`
 
-A step `in review` waits until its pull request is merged or stops: a conflict, a failed check, an open review comment, or nothing set to merge it. A `blocked` step waits for whoever unblocks it, unless it ends with one of the lines above. An issue waits while it's labelled `blocked`, or `waiting` until the `Look again by:` in its comments. An assigned issue, or a pull request of yours that no card names, that changed in the last two hours is left to whoever changed it.
+A pull request that was closed without merging ends its wait too, and `ready` says so, because somebody has to find what replaced it. A step `in review` waits until its pull request is merged or stops: a conflict, a failed check, an open review comment, or nothing set to merge it. A `blocked` step waits for whoever unblocks it, unless it ends with one of the lines above. An issue waits while it's labelled `blocked`, or `waiting` until the `Look again by:` in its comments. An assigned issue, or a pull request of yours that no card names, that changed in the last two hours is left to whoever changed it.
 
-Issues labelled `priority` or `fixes-main` come first, then cards with an open item under `## Asked for`, then other issues and stopped pull requests, newest first, then the other cards.
+Cards with an open item under `## Asked for` come first, then issues labelled `priority`, `fixes-main` or `bug`, then other issues and stopped pull requests, then the other cards. Issues go newest first.
+
+An issue named in an unfinished step belongs to that card and gets no agent of its own. On a card without steps, the next step counts the same way. An issue a card only waits for stays ready.
 
 ## When an agent is ended
 
-`run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when another machine has taken over, or after two hours without output. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. Windows can't pause an agent.
+`run` ends its agent when the published card is no longer `processing` or `validating`, when something new is asked on it, when another machine has taken over, or after two hours without output. If `run` itself is killed, its agent ends with it. If the machine can't reach the desk's repository, the agent is paused before another machine could start, and goes on once it can. On Windows an agent can't be paused, and it outlives a killed `run`.
