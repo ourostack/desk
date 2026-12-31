@@ -1100,7 +1100,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
     const entry = tree.get(fold(name))
     return entry?.mode === SUBMODULE && [FACTS, DECISIONS, MEETINGS].some((dir) => dir.startsWith(`${name}/`)) && !git.inside(name)(["cat-file", "-e", entry.id]).ok
   })
-  if (unfetched.length > 0) return refuse(`Run \`git submodule update --init ${unfetched.join(" ")}\` and run start again: Desk can't see what the team keeps in ${unfetched.join(", ")} until ${unfetched.length === 1 ? "that submodule is" : "those submodules are"} fetched`)
+  if (unfetched.length > 0) return refuse(`Fetch ${unfetched.join(", ")} first, with git submodule update --init ${unfetched.join(" ")}, then run start again: Desk can't see what the team keeps in ${unfetched.join(", ")} until ${unfetched.length === 1 ? "that submodule is" : "those submodules are"} fetched`)
   if (conflicts.length > 0) return refuse(`Move ${conflicts.join(", ")} out of the way and run start again: it already exists, and starting a crew never overwrites a file${conflicts.some(elsewhere) ? `. A link or submodule can stay once ${[FACTS, DECISIONS, MEETINGS].join(", ")} are committed where it leads` : ""}`)
   const wanted = () => [rootName(top, "AGENTS.md") ?? "AGENTS.md", ROSTER, ...Object.keys(files)]
   // An apply with an origin checks after its fetch, which may bring newer ignore rules.
@@ -1339,7 +1339,9 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     template = committed.filter((rel) => !linksOut(rel))
     files = template.map((rel) => `${desk}/${rel}`)
     // Judged by what is on disk: a file can carry Git's skip flag and be there, or be gone without one.
-    const gone = entriesOf(git(["ls-files", "-t", "-z"]).stdout).filter((entry) => entry.startsWith(TEMPLATE, 2) && !exists(top, entry.slice(2)))
+    // One that Git reports as deleted is the person's own uncommitted change, which the clone's check names.
+    const reported = entriesOf(git(["diff", "--name-only", "-z", "HEAD"]).stdout)
+    const gone = entriesOf(git(["ls-files", "-t", "-z"]).stdout).filter((entry) => entry.startsWith(TEMPLATE, 2) && !exists(top, entry.slice(2)) && !reported.includes(entry.slice(2)))
     const partial = gone.some((entry) => entry.startsWith("S ")) && git(["config", "--type=bool", "--get", "core.sparseCheckout"]).stdout === "true"
     if (partial) throw new Failed("template", `Add the missing files to ${TEMPLATE} first, with git sparse-checkout add ${TEMPLATE.slice(0, -1)} ${desk}: this partial checkout leaves some of them out`)
     if (gone.length > 0) throw new Failed("template", `Put back the missing files in ${TEMPLATE} first, with git checkout --ignore-skip-worktree-bits -- ${gone.map((entry) => `"${entry.slice(2)}"`).join(" ")}: the team committed them, and this copy of the workspace doesn't have them`)

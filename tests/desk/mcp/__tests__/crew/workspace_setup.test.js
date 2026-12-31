@@ -465,7 +465,7 @@ test("start asks for a shared submodule that isn't fetched, and then judges what
     const start = () => startWorkspace({ repo: clone, apply: true, now: NOW })
     const first = await start()
     assert.equal(first.state, "refused")
-    const advised = /^Run `git (submodule update --init _shared)` and run start again: /u.exec(first.message)?.[1]
+    const advised = /^Fetch _shared first, with git (submodule update --init _shared), then run start again: /u.exec(first.message)?.[1]
     assert.ok(advised, first.message)
     git(clone, ["-c", "protocol.file.allow=always", ...advised.split(" ")])
     const second = await start()
