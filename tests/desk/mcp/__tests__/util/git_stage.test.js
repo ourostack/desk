@@ -80,7 +80,7 @@ test("a successful Git query can confirm a folder is outside a work tree", async
   assert.deepEqual(gitRepositoryState(root, () => ({ status: 0, stdout: "false\n", stderr: "" })), { state: "not_git" })
 })
 
-test("a failed repository query reports when its metadata cannot be inspected", async () => {
+test("a failed repository query reports when its metadata cannot be inspected", { skip: process.platform === "win32" ? "Windows can report a missing path instead of ENOTDIR" : false }, async () => {
   const root = await mkTempRoot("desk-git-stage-inaccessible-")
   const file = path.join(root, "not-a-directory")
   await fs.writeFile(file, "file")
