@@ -895,7 +895,11 @@ function commitSaved(root, { files, staged, base }, message, spawnGit, stateBran
   if (conflicts.length > 0) return refused(`Git holds ${conflicts.join(", ")} in conflict, so nothing was committed; resolve the conflict, then save again`)
   const held = new Map(entries.map((entry) => [entry.path, `${entry.mode} ${entry.sha}`]))
   const moved = saving.filter(({ path, entry }) => (held.get(path) ?? "") !== entry).map(({ path }) => path)
-  if (moved.length > 0) return refused(`another Git process changed what is staged for ${moved.join(", ")} while Desk was saving; save again`)
+  if (moved.length > 0) {
+    const hashes = diskHashes(root, files, spawnGit)
+    const retrySave = hashes !== null && saving.every(({ path, entry }) => /^100(?:644|755) /u.test(entry) && hashes.get(path) === entry.split(" ")[1])
+    return { ...refused(`another Git process changed what is staged for ${moved.join(", ")} while Desk was saving; ${retrySave ? "check the files and save again" : "inspect the files before deciding what to do"}`), retrySave }
+  }
   if (spawnGit !== spawnSync) return null
   // Outside this one case Desk used to run `git commit` here, so what that allows stays allowed: a hook that stages a file, a revert being finished, an older Git.
   const plain = fitsCommandLine(files) && files.every((file) => plainRelative(file) && held.has(file)) && capturedPaths(root, files.map(literalPath), spawnGit, entries) !== null

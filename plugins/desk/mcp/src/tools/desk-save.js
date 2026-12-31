@@ -30,7 +30,7 @@ import { readCommittedCard } from "./committed-card.js"
 import { parseMarkdownText } from "../util/fm.js"
 import { COMMIT_RETRY_TIMEOUT_MS, gitRepositoryState, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, stagedSince, emptyTree, entryOnDisk, changedBetween, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, headOf, onlyStaged, standingSince, versionsSince, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
 import { beforeWrite } from "../util/newer-text.js"
-import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
+import { commitFailure, commitRoute, heldFileRouteFor, withNext } from "../util/route-around.js"
 import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { isHosted } from "../runtime/hosted.js"
@@ -825,6 +825,16 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     const takenBack = at === base || at === null ? null : othersInListing({ root: deskRoot, base, now: at, listing, staged: new Map(), ...caller, supplied, spawnGit })?.withdrawn
     const theirs = savedFiles.filter((file) => committed.readback === "absent" && takenBack?.has(file))
     if (theirs.length > 0) return beaten({ theirs, now: at })
+    if (committed.retrySave) {
+      const route = heldFileRouteFor({ dir: deskRoot, names: savedFiles, message, change: "your changes", deskRoot })
+      if (route.publication_deferred) return commitNotMade(failedCommit(committed.stderr.replace("check the files and save again", "inspect the files before deciding what to do"), route))
+      route.summary = "The staged files changed while Desk was saving, so nothing was committed. Check both the index and working tree, then save again only if they hold your changes."
+      route.steps[0] = {
+        step: "Compare the index and working tree with HEAD. Check both for changes that aren't yours before saving again.",
+        argv: [["git", "-C", deskRoot, "diff", "--cached", "HEAD", "--", ...savedFiles], ...route.steps[0].argv],
+      }
+      return commitNotMade(failedCommit(committed.stderr, route))
+    }
     // Too many files for one command line were committed by the paths given, so what was captured there can hold unchanged files too.
     if (committed.capture) committed.capture.expected = committed.capture.expected.filter((line) => savedFiles.includes(line.slice(line.indexOf("\t") + 1)))
     return commitNotMade(commitFailure({ root: deskRoot, paths: savedFiles, message, committed }))
