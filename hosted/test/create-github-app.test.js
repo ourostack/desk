@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createPrivateKey, generateKeyPairSync } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname } from "node:path";
+import * as githubApp from "../infra/create-github-app.mjs";
 import {
   APP_SECRETS,
   appManifest,
@@ -28,6 +29,28 @@ const CONVERSION = {
 const TARGET = { app: "ouro-desk-hosted", resourceGroup: "rg-ouro-work-substrate", subscription: "sub-id" };
 const AZ_TARGET = ["--name", "ouro-desk-hosted", "--resource-group", "rg-ouro-work-substrate", "--subscription", "sub-id"];
 const SHOWN = JSON.parse(readFileSync(new URL("./fixtures/containerapp-shown.json", import.meta.url), "utf8"));
+const listedSecrets = () => SHOWN.properties.configuration.secrets.map((secret) => {
+  const replacement = secretsFromConversion(CONVERSION).find(({ name }) => name === secret.name);
+  return replacement ?? secret;
+});
+
+test("the app is checked for unsupported Key Vault references before App creation", async () => {
+  const run = async () => JSON.stringify(SHOWN);
+  await assert.rejects(async () => githubApp.ensureAppCanStoreSecrets({ ...TARGET, run }), /Key Vault reference.*before creating/i);
+  const withoutReference = structuredClone(SHOWN);
+  withoutReference.properties.configuration.secrets = withoutReference.properties.configuration.secrets.filter(({ keyVaultUrl }) => !keyVaultUrl);
+  await githubApp.ensureAppCanStoreSecrets({ ...TARGET, run: async () => JSON.stringify(withoutReference) });
+});
+
+test("a write whose stored credentials differ is not reported as successful", async () => {
+  const run = async (_command, args) => {
+    if (args.slice(0, 3).join(" ") === "containerapp secret list") {
+      return JSON.stringify(listedSecrets().map((entry) => entry.name === "desk-app-key" ? { ...entry, value: "@/tmp/file" } : entry));
+    }
+    return args.slice(0, 2).join(" ") === "containerapp show" ? JSON.stringify(SHOWN) : "";
+  };
+  await assert.rejects(setSecrets({ secrets: secretsFromConversion(CONVERSION), ...TARGET, run }), /desk-app-key.*did not match/i);
+});
 
 test("the manifest describes the Ouro Desk App with only the permissions hosted Desk needs and no webhook", () => {
   assert.deepEqual(appManifest({ publicUrl: "https://desk.ouro.bot", redirectUrl: "http://127.0.0.1:8787/created" }), {
@@ -105,7 +128,10 @@ for (const fails of [false, true]) {
     const run = async (command, args) => {
       assert.equal(command, "az");
       if (args.slice(0, 2).join(" ") === "containerapp show") return JSON.stringify(SHOWN);
-      if (args.slice(0, 3).join(" ") === "containerapp secret list") return JSON.stringify(SHOWN.properties.configuration.secrets);
+      if (args.slice(0, 3).join(" ") === "containerapp secret list") {
+        assert.ok(args.includes("--show-values"));
+        return JSON.stringify(listedSecrets());
+      }
       assert.deepEqual(args.slice(0, 2), ["containerapp", "update"]);
       file = args[args.indexOf("--yaml") + 1];
       directory = dirname(file);
@@ -214,7 +240,7 @@ async function created(search, { fetch, run } = {}) {
     state: "st4te",
     ...TARGET,
     fetch: fetch ?? (async () => Response.json(CONVERSION, { status: 201 })),
-    run: run ?? (async (_command, args) => args.slice(0, 3).join(" ") === "containerapp secret list" ? JSON.stringify(SHOWN.properties.configuration.secrets) : args.slice(0, 2).join(" ") === "containerapp show" ? JSON.stringify(SHOWN) : ""),
+    run: run ?? (async (_command, args) => args.slice(0, 3).join(" ") === "containerapp secret list" ? JSON.stringify(listedSecrets()) : args.slice(0, 2).join(" ") === "containerapp show" ? JSON.stringify(SHOWN) : ""),
     print: (line) => printed.push(line),
   });
   const result = await handle(new URLSearchParams(search));
@@ -226,7 +252,7 @@ test("the /created handler stores the secrets, prints the install URL and never 
   const { result, printed } = await created("code=abc&state=st4te", {
     run: async (command, args) => {
       runs.push(args.slice(0, 2).join(" "));
-      if (args.slice(0, 3).join(" ") === "containerapp secret list") return JSON.stringify(SHOWN.properties.configuration.secrets);
+      if (args.slice(0, 3).join(" ") === "containerapp secret list") return JSON.stringify(listedSecrets());
       return args.slice(0, 2).join(" ") === "containerapp show" ? JSON.stringify(SHOWN) : "";
     },
   });
@@ -262,7 +288,7 @@ test("repeated callbacks never exchange the one-time code again", async () => {
       fetch: async () => { conversions += 1; await pending; return Response.json(CONVERSION, { status: 201 }); },
       run: async (_command, args) => {
         if (args.slice(0, 2).join(" ") === "containerapp show") return JSON.stringify(SHOWN);
-        if (args.slice(0, 3).join(" ") === "containerapp secret list") return JSON.stringify(SHOWN.properties.configuration.secrets);
+        if (args.slice(0, 3).join(" ") === "containerapp secret list") return JSON.stringify(listedSecrets());
         return "";
       },
     });
@@ -295,7 +321,7 @@ test("a failed post-write identity check does not report credentials stored", as
   let shows = 0;
   const { result, printed } = await created("code=abc&state=st4te", {
     run: async (_command, args) => {
-      if (args.slice(0, 3).join(" ") === "containerapp secret list") return JSON.stringify(SHOWN.properties.configuration.secrets);
+      if (args.slice(0, 3).join(" ") === "containerapp secret list") return JSON.stringify(listedSecrets());
       if (args.slice(0, 2).join(" ") === "containerapp show") {
         shows += 1;
         const shown = structuredClone(SHOWN);

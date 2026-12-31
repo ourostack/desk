@@ -115,6 +115,18 @@ function runCommand(command, args) {
 
 const azTarget = ({ app, resourceGroup, subscription }) => ["--name", app, "--resource-group", resourceGroup, "--subscription", subscription];
 
+export async function ensureAppCanStoreSecrets({ run = runCommand, ...target }) {
+  let shown;
+  try {
+    shown = JSON.parse(await run("az", ["containerapp", "show", ...azTarget(target), "--output", "json"]));
+  } catch {
+    throw coded("command-failed", "Could not read the Container App. Check az sign-in and access before creating the GitHub App.");
+  }
+  if ((shown.properties?.configuration?.secrets ?? []).some(({ keyVaultUrl }) => keyVaultUrl)) {
+    throw coded("unsupported-app", "The Container App has a Key Vault reference. Azure CLI may not preserve it during this update; resolve the update path before creating the GitHub App.");
+  }
+}
+
 export async function setSecrets({ secrets, run = runCommand, ...target }) {
   let before;
   try {
@@ -137,11 +149,17 @@ export async function setSecrets({ secrets, run = runCommand, ...target }) {
   let secretList;
   try {
     after = JSON.parse(await run("az", ["containerapp", "show", ...azTarget(target), "--output", "json"]));
-    secretList = JSON.parse(await run("az", ["containerapp", "secret", "list", ...azTarget(target), "--output", "json"]));
+    secretList = JSON.parse(await run("az", ["containerapp", "secret", "list", ...azTarget(target), "--show-values", "--output", "json"]));
   } catch {
     throw coded("command-failed", "Could not check the app after the update; the answer may contain credentials, so it is not shown. Check the app before trying again.");
   }
   checkWritten({ before, after, secretList });
+  for (const { name, value } of secrets) {
+    const stored = secretList.find((entry) => entry.name === name);
+    if (!stored || stored.keyVaultUrl || stored.value !== value) {
+      throw coded("write-check-failed", `${name} did not match the stored credential. Check the app before trying again.`);
+    }
+  }
 }
 
 // Secrets reach a container's environment and volumes only when it starts.
@@ -226,6 +244,7 @@ export function createdHandler({ state, app, resourceGroup, subscription, fetch,
 
 async function main() {
   const { values } = parseArgs({ options: { "public-url": { type: "string", default: process.env.DESK_PUBLIC_URL || "https://desk.ouro.bot" } } });
+  await ensureAppCanStoreSecrets(TARGET);
   const state = randomBytes(16).toString("hex");
   const origin = `http://127.0.0.1:${PORT}`;
   const manifest = appManifest({ publicUrl: values["public-url"], redirectUrl: `${origin}/created` });
