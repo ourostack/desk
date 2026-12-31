@@ -25,6 +25,7 @@ import { gitEnv, lostToCheckout, protectedArchivePaths } from "../runtime/delive
 import { fastGitAnswer } from "../runtime/fast-refs.js"
 import { publicationDeferred } from "../runtime/publication-mode.js"
 import { commandArgument, publicationPolicy, publicationRecovery, publishPullRequest } from "../runtime/pr-publication.js"
+import { stoppable } from "../runtime/spawn-git-sync.js"
 import { worktreePublication } from "../runtime/worktree-publication.js"
 import { abandonedComment, closeSaved, rememberCheckout, savesFor, settleSaves, settlementDiagnostic } from "../runtime/unmerged-saves.js"
 import { COMMIT_RETRY_TIMEOUT_MS, commitIndexPaths, literalPath } from "./git-stage.js"
@@ -47,7 +48,7 @@ const isRealGit = (spawnGit) => spawnGit === spawnSync || spawnGit?.real === spa
 
 function runner(spawnGit, cwd, env) {
   return (args, timeout = GIT_TIMEOUT_MS, input = undefined) => {
-    const result = (isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null) ?? spawnGit("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, input, maxBuffer: 64 * 1024 * 1024 })
+    const result = (isRealGit(spawnGit) ? fastGitAnswer(cwd, args) : null) ?? stoppable(spawnGit)("git", ["-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout, env, input, maxBuffer: 64 * 1024 * 1024 })
     return {
       status: result.status,
       stdout: typeof result.stdout === "string" ? result.stdout : "",

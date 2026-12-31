@@ -29,6 +29,8 @@ import { CREW_ROSTER_FILE, crewWorkspace, markdownTables } from "../desk/crew-ro
 import { CREW_CONFIG_FILE, parseCrewConfig, readCrewConfig } from "../desk/crew-config.js"
 import { ghRunner, signedInAccounts } from "../factory/flush.js"
 import { memberMessage, memberSourceLabel, resolveMember } from "../desk/crew-member.js"
+import { cutOffPush, pushLanded } from "../runtime/push-landed.js"
+import { stoppable } from "../runtime/spawn-git-sync.js"
 import { hasCloudLine, withCloudLine, withoutAiCredit } from "../runtime/merge-credit.js"
 import { resolveActivationConfigPath, resolveDeskRootWithSource } from "../util/paths.js"
 import { readOnlyEnv } from "../util/read-only-git.js"
@@ -107,13 +109,26 @@ function gitIn(cwd, spawnGit) {
   const run = (args, { network = false } = {}) => {
     const env = { ...(args[0] === "status" ? readOnlyEnv() : process.env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }
     if (network && link.token !== undefined) env.GH_TOKEN = link.token
-    const result = spawnGit("git", [...(network ? link.config : []), "-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env })
-    return { ok: result.status === 0, code: result.status, stdout: String(result.stdout ?? "").trim(), stderr: String(result.stderr ?? "").trim() }
+    const result = stoppable(spawnGit)("git", [...(network ? link.config : []), "-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, env })
+    return { ok: result.status === 0, status: result.status, stdout: String(result.stdout ?? "").trim(), stderr: String(result.stderr ?? "").trim() }
   }
   run.must = (args, stage, why = "", options) => {
     const result = run(args, options)
     if (!result.ok) throw new Failed(stage, `${why}${firstLine(result.stderr) || `git ${args[0]} failed`}`)
     return result.stdout
+  }
+  // Pushes HEAD to `refs/heads/<branch>`: null when it landed, otherwise why it didn't. A push that was cut off may still have landed.
+  run.push = (branch, flags = []) => {
+    const ref = `refs/heads/${branch}`
+    const pushed = run(["push", "--quiet", ...flags, link.remote, `HEAD:${ref}`], { network: true })
+    if (pushed.ok) return null
+    if (pushed.status !== null) return `the push was refused: ${firstLine(pushed.stderr) || "git push failed"}`
+    const landed = pushLanded((args) => run(args, { network: true }), link.remote, ref, run(["rev-parse", "HEAD"]).stdout)
+    return landed === "landed" ? null : cutOffPush(landed)
+  }
+  run.mustPush = (branch, flags) => {
+    const why = run.push(branch, flags)
+    if (why !== null) throw new Failed("push", why)
   }
   run.connect = (next) => {
     link = next
@@ -409,7 +424,7 @@ function rootAgentsProblem(top, git) {
   const agents = rootName(top, "AGENTS.md") ?? "AGENTS.md"
   const ignored = git(["check-ignore", "--quiet", "--", agents])
   if (ignored.ok) return `${agents} is ignored by Git, so Crew cannot share its section. Change the ignore rules to allow it, move any personal file out of the way, then run start again`
-  if (ignored.code !== 1) return `Could not check whether ${agents} is ignored by Git (${firstLine(ignored.stderr) || "git check-ignore failed"}); fix that and run start again`
+  if (ignored.status !== 1) return `Could not check whether ${agents} is ignored by Git (${firstLine(ignored.stderr) || "git check-ignore failed"}); fix that and run start again`
   return null
 }
 
@@ -677,7 +692,7 @@ async function landByPush({ git, base, write, message, created }) {
   const start = git(["rev-parse", "HEAD"]).stdout
   let paths = []
   try {
-    let pushed
+    let refusal
     for (let attempt = 1; attempt <= PUSH_TRIES; attempt += 1) {
       if (attempt > 1) {
         fetchBase(git, base)
@@ -686,10 +701,10 @@ async function landByPush({ git, base, write, message, created }) {
       paths = write()
       if (paths === null) return { unchanged: true }
       commitAll(git, paths, message)
-      pushed = git(["push", "--quiet", git.remote, `HEAD:refs/heads/${base}`], { network: true })
-      if (pushed.ok) return { commit: git(["rev-parse", "HEAD"]).stdout }
+      refusal = git.push(base)
+      if (refusal === null) return { commit: git(["rev-parse", "HEAD"]).stdout }
     }
-    throw new Failed("push", `the push was refused: ${firstLine(pushed.stderr)}`)
+    throw new Failed("push", refusal)
   } catch (error) {
     restore(git, base, start, paths, created)
     throw error
@@ -757,7 +772,7 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
     paths = rebuilt
     commitAll(git, paths, message)
     const lease = remoteBranch(git, name)
-    git.must(["push", "--quiet", `--force-with-lease=refs/heads/${name}:${lease}`, git.remote, `HEAD:refs/heads/${name}`], "push", "the push was refused: ", { network: true })
+    git.mustPush(name, [`--force-with-lease=refs/heads/${name}:${lease}`])
     pushed = true
     ours = git(["rev-parse", "HEAD"]).stdout
     return true
@@ -771,7 +786,7 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
         return { unchanged: true }
       }
       commitAll(git, paths, message)
-      git.must(["push", "--quiet", git.remote, `HEAD:refs/heads/${name}`], "push", "the push was refused: ", { network: true })
+      git.mustPush(name)
       pushed = true
       ours = git(["rev-parse", "HEAD"]).stdout
       const opened = await hub(["pr", "create", "--repo", origin, "--base", base, "--head", name, "--title", message, "--body", body])
@@ -882,7 +897,7 @@ async function finishStart({ action, top, git, apply, connect, result, origin })
       return { ...result, state: "refused", changes: [], message: `Create the GitHub repository empty and run start again, or clone it and run start in that clone. Nothing was pushed: this clone holds a Crew workspace that is not on GitHub, and ${origin}'s ${named} already has commits this clone does not share (GitHub's "Add a README" option makes one).` }
     }
     if (!apply) return { ...result, state: "plan", changes: [], message: `Plan only: nothing was written. This clone already holds a Crew workspace that is not on GitHub yet: its origin has no commits. Run again with --apply to push it to ${named}.` }
-    git.must(["push", "--quiet", git.remote, `HEAD:refs/heads/${named}`], "push", "the push was refused: ", { network: true })
+    git.mustPush(named)
     return { ...result, state: "published", changes: [], commit: git(["rev-parse", "HEAD"]).stdout, message: `Started: this clone's Crew workspace, which was not on GitHub yet, is pushed to ${named}. Teammates join it with crew:join-crew.` }
   } catch (error) {
     return failedResult(result, error)
@@ -997,7 +1012,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
       try {
         paths = write()
         commitAll(git, paths, message)
-        if (checkout.mode === "first") git.must(["push", "--quiet", git.remote, `HEAD:refs/heads/${checkout.branch}`], "push", "the push was refused: ", { network: true })
+        if (checkout.mode === "first") git.mustPush(checkout.branch)
       } catch (error) {
         restore(git, checkout.branch, before.ok ? before.stdout : null, paths, created)
         throw error

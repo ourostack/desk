@@ -9,6 +9,7 @@ import * as os from "node:os"
 import * as path from "node:path"
 
 import { fastGitAnswer } from "../runtime/fast-refs.js"
+import { stoppable } from "../runtime/spawn-git-sync.js"
 import { TOOL_COMMIT_ENV } from "../desk/card-commit-guard.js"
 
 const GIT_TIMEOUT_MS = 10_000
@@ -195,7 +196,7 @@ function budgeted(spawnGit, deadline) {
   if (deadline === null) return spawnGit
   const bounded = (command, args, options) => {
     const left = deadline.at - Date.now()
-    return left <= 0 ? NOT_RUN : spawnGit(command, args, { ...options, windowsHide: true, timeout: Math.min(options.timeout, left) })
+    return left <= 0 ? NOT_RUN : stoppable(spawnGit)(command, args, { ...options, windowsHide: true, timeout: Math.min(options.timeout, left) })
   }
   bounded.real = spawnGit.real ?? spawnGit
   bounded.budgeted = true

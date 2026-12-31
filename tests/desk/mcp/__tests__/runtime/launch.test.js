@@ -915,6 +915,16 @@ test("publication fencing, target push rejection, concurrent desk card modificat
   assert.equal(targetPushFail.ok, false)
   assert.equal(targetPushFail.holdReason, "target_push_rejected:! [rejected] stale info")
 
+  // A push that was cut off before it reached the remote is reported as that, with nothing claimed about the remote's answer.
+  const targetPushCut = await runLaunch({
+    host: "copilot",
+    now: NOW,
+    env,
+    spawnSyncImpl: (cmd, args, opts) => (cmd === "git" && args.includes("push") && args.some((a) => a.startsWith("--force-with-lease=refs/heads/main:")) ? { status: null } : spawnSync(cmd, args, opts)),
+  })
+  assert.equal(targetPushCut.holdReason, "target_push_rejected:the push was cut off at its time limit, and the server did not have it when asked")
+  assert.equal(targetPushCut.target.published, false)
+
   // 3. Desk push fails after retries (conflict).
   let deskPushFails = 0
   const deskPushFail = await runLaunch({

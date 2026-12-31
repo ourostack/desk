@@ -221,6 +221,17 @@ test("a push to the shared branch or the Desk that does not go through is report
   const refused = await launchWith({ intercept: (_cmd, args) => (toTarget(args) ? { status: 1, stdout: "", stderr: "protected branch\nmore" } : null) })
   assert.equal(refused.seat.holdReason, "target_push_rejected:protected branch")
 
+  // The push landed, and only its answer was cut off.
+  let cut = 0
+  const landed = await launchWith({ intercept: (cmd, args, seeded) => {
+    if (cut > 0 || !toTarget(args)) return null
+    cut += 1
+    runGit(seeded.repoBare, ["fetch", "-q", args[1], "+HEAD:refs/heads/main"], { bare: true })
+    return { status: null, stdout: "", stderr: "" }
+  } })
+  assert.equal(cut, 1)
+  assert.equal(landed.seat.holdReason ?? null, null)
+
   // The other host changed the same file, so this seat's commits cannot be carried onto it.
   let moved = false
   const conflict = await launchWith({ intercept: (_cmd, args, seeded) => {
