@@ -17,7 +17,7 @@ For overlays with their own work-item tracker (and a work-item ID), consumer ove
 
 ## Is it a new task?
 
-One job is one task (`task-lifecycle`). The first `task_create` call makes nothing when the desks already hold cards: it shows the closest ones and says how to tell whether one is meant for this outcome, how to go on with it, and how to make the new card. Read what it shows before you call again. Another round of the same outcome is a new iteration of its task.
+One job is one task (`task-lifecycle`). The first `task_create` call makes nothing when the desks already hold cards: it shows the closest ones and says how to tell whether one is meant for this outcome, how to go on with it, and how to make the new card. Read what it shows before you call again. A follow-up, a re-review or a retry of the same outcome is a new iteration of the existing task, even a finished or archived one.
 
 An iteration goes where `directory-structure` puts it: `<task>/<repo>/<YYYY-MM-DD>-<slug>/` for each repository the task touches, or `<task>/_iterations/<YYYY-MM-DD>-<slug>/` for a task with no repositories (`repos: []`).
 
