@@ -2283,6 +2283,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
       if (later) state.claimRefs = { ...claims, askedAt: now }
       const had = stored[repo]
       const result = await readRepository(drain, state, started)
+      if (later) result.state.claimRefs = claims
       polled[repo] = result.state
       observations.set(repo, result.observation)
       if (result.release) shared.set(repo, result)
@@ -2296,8 +2297,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
   }
   const releases = await releasePickups(shared, budget.run)
   await Promise.all(unasked.map(async asked => {
-    const { drain, state, claims, api } = asked
-    state.claimRefs = claims
+    const { drain, state, api } = asked
     try {
       asked.read = await claimRefs(api, drain, state, now)
     } catch (error) {
