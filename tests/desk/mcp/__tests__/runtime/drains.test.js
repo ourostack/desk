@@ -2820,6 +2820,129 @@ for (const claimAs of [undefined, owner.claimAs]) {
     }
     assert.equal(offered.size, closed ? 99 : 100, "rotation eventually offers every remaining release")
   })
+
+  test(`an interrupted paginated inventory advances after its release cursor closes (${claimAs ?? "unnamed"})`, async () => {
+    const w = await releasedWorld(claimAs, Array.from({ length: 100 }, (_, index) => index + 1))
+    const ordinary = { ...issue(101, T(0)), state: "open", labels: [], assignees: [], comments: 0 }
+    w.issues.push(ordinary)
+    w.api.changedIssues = async () => ({ issues: [ordinary] })
+    await w.poll(NOW + 1000)
+    let elapsed = 0
+    let interrupted = false
+    const get = w.api.get
+    w.api.get = async endpoint => { elapsed += 500; return get(endpoint) }
+    const comments = w.comments
+    w.comments = async (...args) => { elapsed += 500; return comments(...args) }
+    w.events = async () => { elapsed += 500; return [] }
+    w.api.openIssuePage = async (_, page) => {
+      elapsed += 500
+      if (page === 2 && !interrupted) {
+        interrupted = true
+        elapsed = 40_000
+        throw Object.assign(new Error("synthetic inventory deadline"), { code: "drains_poll_timeout" })
+      }
+      const sorted = w.issues.filter(row => row.state === "open").toSorted((a, b) => b.updated_at.localeCompare(a.updated_at) || a.number - b.number)
+      return { body: sorted.slice((page - 1) * 50, page * 50), next: page * 50 < sorted.length }
+    }
+    const state = w.state()
+    delete state.syncedAt
+    writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: state }))
+    const run = at => pollDrains({ paths: w.paths, connect: w.connect, now: NOW + at * 1000, ackCommand: ["node", "drains.js"], clock: () => elapsed })
+    assert.deepEqual((await run(60)).wakes, [])
+    const closed = w.state().nextRelease
+    assert.ok(closed, "the interrupted page naturally checkpointed a release cursor")
+    Object.assign(w.issues.find(row => row.number === closed), { state: "closed", updated_at: T(7) })
+    const arrival = { ...issue(1000, T(8)), state: "open", labels: [], assignees: [], comments: 0 }
+    w.issues.push(arrival)
+    w.api.changedIssues = async () => ({ issues: [arrival] })
+    const offered = new Set()
+    let news = false
+    for (let turn = 2; turn <= 10 && (offered.size < 99 || !news); turn++) {
+      elapsed = 0
+      const result = await run(turn * 60)
+      assert.ok(elapsed < 40_000, "missing-row reconciliation checkpoints before its deadline")
+      assert.ok(result.errors.every(error => error.code !== "drains_poll_timeout"))
+      for (const event of result.wakes.flatMap(wake => wake.events)) {
+        assert.notEqual(event.number, closed)
+        if (event.released) offered.add(event.number)
+        if (event.number === 1000) news = true
+      }
+      for (const wake of result.wakes) ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, now: NOW + turn * 60_000 })
+    }
+    assert.equal(offered.size, 99)
+    assert.equal(news, true, "an arrival that moved to an earlier page cannot disappear behind recovery")
+    assert.ok(w.state().seen[closed].goneAt)
+  })
+
+  test(`finishing a resumed inventory preserves the start-time delta overlap (${claimAs ?? "unnamed"})`, async () => {
+    const iso = at => new Date(at).toISOString()
+    const rows = Array.from({ length: 101 }, (_, index) => ({ ...issue(index + 1, iso(NOW - HOUR)), state: "open", labels: [], assignees: [], comments: 0 }))
+    const w = await world(rows, { drain: { ...DRAIN, claimAs } })
+    w.api.claimChecks = async () => new Map()
+    await w.poll(NOW - 60_000)
+    let interrupted = false
+    w.api.openIssuePage = async (_, page) => {
+      if (page === 2 && !interrupted) { interrupted = true; throw new Error("synthetic interrupted page") }
+      const sorted = rows.toSorted((a, b) => b.updated_at.localeCompare(a.updated_at) || a.number - b.number)
+      return { body: sorted.slice((page - 1) * 50, page * 50), next: page * 50 < sorted.length }
+    }
+    w.api.get = async endpoint => ({ body: rows.find(row => row.number === Number(endpoint.split("/").at(-1))) })
+    const state = w.state()
+    delete state.syncedAt
+    writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: state }))
+    await w.poll(NOW)
+    const arrival = { ...issue(1000, iso(NOW + 60_000)), state: "open", labels: [], assignees: [], comments: 0 }
+    rows.push(arrival)
+    rows.find(row => row.number === 100).updated_at = iso(NOW + 300_000)
+    await w.poll(NOW + 360_000)
+    w.api.changedIssues = async (_, since) => ({ issues: rows.filter(row => row.updated_at >= since) })
+    const result = await w.poll(NOW + 420_000)
+    assert.deepEqual(result.errors, [])
+    assert.ok(result.wakes.flatMap(wake => wake.events).some(event => event.number === 1000),
+      "a newer known revision cannot hide an arrival on an already-read page")
+  })
+
+  test(`unread new discoveries survive a missing-row suffix checkpoint (${claimAs ?? "unnamed"})`, async () => {
+    const row = { ...issue(1, T(0)), state: "open", labels: [], assignees: [], comments: 0 }
+    const w = await world([row], { drain: { ...DRAIN, claimAs } })
+    w.api.claimChecks = async () => new Map()
+    await w.poll()
+    const arrivals = [1000, 1001].map(number => ({ ...issue(number, T(2)), state: "open", labels: [], assignees: [], comments: 2 }))
+    w.issues.push(...arrivals)
+    let interrupted = false
+    let complete = false
+    let elapsed = 0
+    w.comments = async (_, number) => [claimPost(number * 10, "peer", T(1)), ...(complete ? [releasePost(number * 10 + 1, "peer", T(2))] : [])]
+    w.api.openIssuePage = async (_, page) => {
+      if (page === 1) return { body: arrivals, next: true }
+      if (!interrupted) { interrupted = true; throw new Error("synthetic interrupted page") }
+      return { body: [], next: false }
+    }
+    w.api.get = async endpoint => {
+      const number = Number(endpoint.split("/").at(-1))
+      if (number === 1000 && !complete) elapsed = 32_000
+      return { body: w.issues.find(row => row.number === number) }
+    }
+    const state = w.state()
+    delete state.syncedAt
+    writeFileSync(w.paths.state, JSON.stringify({ [DRAIN.repo]: state }))
+    const run = at => pollDrains({ paths: w.paths, connect: w.connect, now: NOW + at * 1000, ackCommand: ["node", "drains.js"], clock: () => elapsed })
+    await run(60)
+    elapsed = 0
+    await run(120)
+    assert.equal(w.state().refresh.missing, "1001")
+    assert.equal(w.state().seen[1000], undefined)
+    complete = true
+    const offered = new Set()
+    for (const at of [180, 240, 300]) {
+      elapsed = 0
+      const result = await run(at)
+      assert.ok(result.errors.every(error => !/undefined|Cannot read/u.test(error.error)))
+      for (const event of result.wakes.flatMap(wake => wake.events)) offered.add(event.number)
+      for (const wake of result.wakes) ackWake({ paths: w.paths, repo: DRAIN.repo, wake: wake.id, now: NOW + at * 1000 })
+    }
+    assert.ok(offered.has(1000) && offered.has(1001), "both discoveries remain recoverable")
+  })
 }
 
 for (const reason of ["interval", "quota", "competing save", "recovery"]) test(`an unnamed queued release requires a current check after ${reason}`, async () => {

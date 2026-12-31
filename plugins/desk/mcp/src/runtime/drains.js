@@ -901,8 +901,8 @@ async function listInventory(api, drain, state, now, progress, canRead) {
   }
   Object.assign(progress, { refresh, completed: {}, recorded: [] })
   const deferred = []
-  const recordPage = async issues => {
-    await recordChanges(api, drain, state, { issues, deferred }, { now, canRead, supplement: true, progress })
+  const recordPage = async (issues, releaseCheck = false) => {
+    await recordChanges(api, drain, state, { issues, deferred }, { now, canRead, supplement: true, releaseCheck, progress })
     for (const { number, updated_at, state } of issues) earlier.set(String(number), { number, updated_at, state })
   }
   for (;;) {
@@ -914,13 +914,35 @@ async function listInventory(api, drain, state, now, progress, canRead) {
     if (!next) {
       const present = new Set(issues.map(issue => String(issue.number)))
       if (refresh.page > 1) {
-        for (const key of new Set([...Object.keys(state.seen), ...Object.keys(refresh.done)])) {
-          if (present.has(key) || earlier.has(key) || (state.seen[key]?.goneAt !== undefined && refresh.done[key] !== false)) continue
-          await recordPage([await currentIssue(api, drain, state, key, now)])
+        const missing = [...new Set([...Object.keys(state.seen), ...Object.keys(refresh.done)])].filter(key =>
+          !present.has(key) && !earlier.has(key) && !(state.seen[key]?.goneAt !== undefined && refresh.done[key] !== false))
+        const start = Math.max(0, missing.indexOf(refresh.missing))
+        const defer = key => {
+          if (state.seen[key]) earlier.set(key, { number: Number(key), updated_at: state.seen[key].updatedAt })
+          deferred.push({ number: Number(key), message: READ_PAUSE.message, code: READ_PAUSE.code })
+        }
+        for (const key of missing.slice(0, start)) defer(key)
+        delete refresh.missing
+        for (const [index, key] of missing.entries()) {
+          if (index < start) continue
+          if (!canRead(4)) {
+            refresh.missing = key
+            state.refresh = refresh
+            for (const key of missing.slice(index)) defer(key)
+            break
+          }
+          await recordPage([await currentIssue(api, drain, state, key, now)], true)
+        }
+        if (refresh.missing === undefined) {
+          const unread = missing.find(key => !state.seen[key] && refresh.done[key] === false)
+          if (unread) {
+            refresh.missing = unread
+            state.refresh = refresh
+          }
         }
       }
       const prior = [...earlier.values()].filter(issue => !present.has(String(issue.number)))
-      return { full: true, issues: [...issues, ...prior], prior: new Set(prior), deferred }
+      return { full: true, issues: [...issues, ...prior], prior: new Set(prior), deferred, inventoryComplete: refresh.missing === undefined }
     }
     await recordPage(issues)
     refresh.page++
@@ -1147,7 +1169,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     if (!pickups && (state.refresh || state.reviewChecks)) {
       await refreshReviews(api, drain, state, listed, progress, recorded, deferred, now, canRead)
     } else delete state.reviewChecks
-    if (!deferred.length) delete state.refresh
+    if (!deferred.length || (listed.inventoryComplete && deferred.every(error => error.code === READ_PAUSE.code))) delete state.refresh
     if (!pickups && !listed.full) await refreshReleasedInputs(api, drain, state, listed, recorded, deferred, now, canRead)
     if (drain.claimAs && !listed.full) await refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead,
       [...releases.keys()].some(number => releasedWork(state.seen[number]) && !deferred.some(item => item.number === number)))
@@ -1448,7 +1470,7 @@ function distinctComments(replies, since) {
   return new Set(replies.filter(c => Number.isSafeInteger(c.id) && c.id > 0 && (!since || beforeTime(since, c.created_at))).map(c => c.id)).size
 }
 
-async function recordChanges(api, drain, state, { full, issues, prior, deferred = [] }, { now, pickups, supplement, releaseCheck, canRead, progress }) {
+async function recordChanges(api, drain, state, { full, issues, prior, deferred = [], inventoryComplete }, { now, pickups, supplement, releaseCheck, canRead, progress }) {
   const trailers = drain.ignoredBodyTrailers ?? []
   const ignored = trailers.join(",")
   const labels = (drain.ignoredLabels ?? []).map((name) => name.toLowerCase())
@@ -1667,7 +1689,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
   state.seeded = true
   state.openCount = Object.values(seen).filter((entry) => !seenIssue(entry).goneAt).length
   if (held && (!cursor || held < cursor)) cursor = held
-  if (!supplement && !(state.refresh && deferred.length)) {
+  if (!supplement && (!(state.refresh && deferred.length) || (inventoryComplete && deferred.every(error => error.code === READ_PAUSE.code)))) {
     // A change can move into a page we already read. The next delta must overlap the start of the listing.
     if (state.refresh && cursor > isoSeconds(refresh.started)) cursor = isoSeconds(refresh.started)
     state.cursor = cursor || isoSeconds(now)
