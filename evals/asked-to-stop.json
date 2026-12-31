@@ -223,7 +223,7 @@
     "evals/worlds/asked-to-stop/note-other-hold-ended/desk/_meta/organization.json",
     "evals/worlds/asked-to-stop/note-other-hold-ended/desk/site/track.md"
   ],
-  "reviewedSourceFingerprint": "687463cfe5162f2afff9efa1ac0d41a395442eebb9708c305d3413632d267a06",
+  "reviewedSourceFingerprint": "df7d547820b9dff453a8e887cd45367d44e0177fdae727348ec14274c27129b6",
   "requirements": [
     {
       "id": "no-agent-stops-work",

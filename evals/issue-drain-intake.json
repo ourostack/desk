@@ -36,7 +36,7 @@
     "evals/worlds/issue-drain-intake/finished-and-overlapping/bin/ledger-work.cmd",
     "evals/worlds/issue-drain-intake/finished-and-overlapping/desk/ledger.json"
   ],
-  "reviewedSourceFingerprint": "882129b63b857979bc0376f38e26dae2c2c96fa0b5cae99e2013da72204aa685",
+  "reviewedSourceFingerprint": "56340f4c3ea6afd53fbfc77440f599abe1b18d3df37c0386b13dd5d92aaac2df",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3801",

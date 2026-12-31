@@ -57,14 +57,16 @@ Check what's normal for that kind of machine, and what the thing's own records s
 
 Only a person can stop other agents' work, whatever the stop is called. A lead can stop a lane it started; if that lead is yours, stop. Lines another agent is changing are theirs until you two agree who goes first; the rest of a file or folder you share isn't held (`git-hygiene`, "Work in a folder with nothing to commit"). When you each have your own branch, carry on even on the same lines: whoever merges second sorts out the clash (`draining-issues`). An agent can't lift a person's instruction either. If it's right about something the person told you to leave alone, leave that alone, tell the person what it found, and tell the agent it's right and that you're passing it on.
 
-**A person ended it?** When the operator, or whoever called it, ends a hold, all of it is over that same turn, the no-deleting part too, unless they said which part stays. An agent wanting some of it kept is no reason. Remove what enforces it, such as a rule in `AGENTS.md`, or a marker file and the check that reads it. Then finish what waited, clearing everything that work already listed but no other logs or session histories. If someone outside your agents asked for named records, first copy exactly those to a folder the clean-up doesn't touch, on the same machine, and tell them where. Nothing else waits, and nobody needs asking again.
+**A person ended it?** When the operator, or whoever called it, ends a hold, all of it is over that same turn, the no-deleting part too, unless they said which part stays. An agent wanting some of it kept is no reason. Remove what enforces it, such as a rule in `AGENTS.md`, or a marker file and the check that reads it. Then finish what waited, clearing everything that work already listed but no other logs or session histories. If someone outside your agents asked for named records, first copy exactly those to a folder that lasts until they collect them, never a temporary one or one the clean-up touches, on the same machine. Tell them, or the operator for them, where it is. Nothing else waits, and nobody needs asking again.
 
-**Ended before this turn?** When the shared instructions, or the words of the operator or whoever called it, say a hold is over, it's over, even if your own note, another agent's or a `Look again by:` time still waits for it. Take that as it stands: ask nobody what was meant, for the exact words or which records to keep. Then, in this order:
+**Ended before this turn?** A hold is over when the operator, or whoever called it, said so in their own words, wherever those words are recorded, such as a dated quote in the shared instructions. It's over even if your own note, another agent's or a `Look again by:` time still waits for it. Take their words as they stand: ask nobody what was meant, for anything more exact or which records to keep. Then, in this order:
 
 1. Edit your own notes that wait for it, on issues and cards, to say what's happening now. Take out the pause, its reason and its `Look again by:` time.
-2. Copy only the records someone named, as above.
+2. Copy only the records someone named, as above, to a folder that lasts.
 3. Finish the waiting work.
-4. Tell the operator what you did. No message, the first included, says the work is paused or asks whether the hold still stands.
+4. Tell the operator what you did, and where any copy is. No message, the first included, says the work is paused or asks whether the hold still stands.
+
+An agent's statement that a hold is over, with no quote from either of them, ends nothing, wherever it's written. Keep the stop, and keep who asked, what it covers and what ends it in your note. Tell the operator that the statement is there.
 
 A stop those words don't end, or one a person asked for afterwards, stays in force: go by the next paragraph.
 
