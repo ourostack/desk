@@ -64,8 +64,10 @@ function branchSettings(config, branch) {
 }
 
 function refValue(commonDir, ref) {
-  const loose = readText(path.join(commonDir, ref)).trim()
+  const file = path.join(commonDir, ref), loose = readText(file).trim()
   if (SHA.test(loose)) return loose
+  // A file that names another ref, or is damaged, still counts for Git before anything packed.
+  if (lstatSync(file, { throwIfNoEntry: false }) !== undefined) return null
   for (const line of (readText(path.join(commonDir, "packed-refs"))).split(/\r?\n/u)) {
     const [sha, name] = line.split(" ")
     if (name === ref && SHA.test(sha)) return sha
@@ -108,10 +110,12 @@ const hasEnvVar = (active, ...names) => names.some((name) => active[name] !== un
 // A checkout Git can be left out of: a plain `.git` folder in `root` (so `root` is the top of the work tree), the files
 // backend for refs, and no environment variable that points Git somewhere else.
 function plainCheckout(root, active) {
-  if (hasEnvVar(active, "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")) return null
+  if (hasEnvVar(active, "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_REFERENCE_BACKEND")) return null
   const dirs = gitDirs(root)
   if (dirs === null) return null
   if (statSync(path.join(dirs.commonDir, "reftable"), { throwIfNoEntry: false }) !== undefined) return null
+  // Refs can also be kept in another folder altogether.
+  if (/\brefstorage\b/iu.test(readText(path.join(dirs.commonDir, "config")))) return null
   return dirs
 }
 

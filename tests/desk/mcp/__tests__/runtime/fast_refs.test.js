@@ -64,6 +64,8 @@ test("readUpstreamRefs reads loose and packed refs and gives up on anything unus
   writeFileSync(path.join(git, "refs/remotes/origin/main"), "")
   assert.equal(readUpstreamRefs(root), null)
   writeFileSync(path.join(git, "packed-refs"), `# pack-refs\n${B} refs/remotes/origin/main\n`)
+  assert.equal(readUpstreamRefs(root), null, "a damaged file still counts before a packed ref")
+  rmSync(path.join(git, "refs/remotes/origin/main"))
   assert.equal(readUpstreamRefs(root).target, B)
   writeFileSync(path.join(git, "HEAD"), `${A}\n`)
   assert.equal(readUpstreamRefs(root), null)
@@ -156,6 +158,34 @@ test("a checkout's own refs and the remote's are answered as Git answers them, f
   })
 })
 
+test("a branch in any form is read as Git reads it, or left to Git, with an older packed value beside it or not", async () => {
+  await quiet(() => {
+    for (const packed of [false, true]) {
+      const root = initRepo("fast-refs-form-"), linked = path.join(mkTempRoot("fast-refs-form-linked-"), "w"), refs = ["refs/remotes/origin/main", "refs/heads/other"]
+      run(root, ["commit", "-q", "--allow-empty", "-m", "old"])
+      for (const ref of refs) run(root, ["update-ref", ref, "HEAD"])
+      if (packed) run(root, ["pack-refs", "--all"])
+      run(root, ["commit", "-q", "--allow-empty", "-m", "new"])
+      run(root, ["update-ref", "refs/remotes/origin/trunk", "HEAD"])
+      run(root, ["worktree", "add", "-q", "--detach", linked])
+      const now = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout
+      for (const [form, text] of [["no file"], ["plain", now], ["symbolic", "ref: refs/remotes/origin/trunk\n"], ["empty", ""], ["damaged", "not a commit\n"], ["a folder"]]) for (const ref of refs) {
+        const file = path.join(root, ".git", ref)
+        rmSync(file, { force: true })
+        if (text !== undefined) put(file, text)
+        if (form === "a folder") mkdirSync(file, { recursive: true })
+        for (const top of [root, linked]) {
+          const args = ["rev-parse", "--verify", "-q", ref], fast = fastGitAnswer(top, args)
+          if (form === "plain" || (form === "no file" && packed)) assert.notEqual(fast, null, "an ordinary ref needs no Git")
+          if (fast === null) continue
+          const real = spawnSync("git", ["-C", top, ...args], { encoding: "utf8" })
+          assert.deepEqual([fast.status, fast.stdout], [real.status, real.stdout], `${ref}, ${form}, ${packed}`)
+        }
+      }
+    }
+  })
+})
+
 test("bytes Git already keeps aren't written again, and get the date a second write gives them", async () => {
   await quiet(() => {
     const root = initRepo("fast-refs-kept-"), bytes = "kept\r\ntwice\n"
@@ -215,6 +245,9 @@ test("a checkout Git must be asked about is left to Git", async () => {
     assert.equal(fastGitAnswer(other.root, ["rev-parse", "HEAD"]), null)
     delete process.env.GIT_DIR
     assert.equal(fastGitAnswer(other.root, ["rev-parse", "HEAD"]).stdout, `${A}\n`)
+    const away = checkout({ config: "[extensions]\n\trefstorage = files:///elsewhere\n" })
+    for (const args of [["rev-parse", "HEAD"], ["rev-parse", "--verify", "-q", "refs/worktree/desk-x/one"], ["update-ref", "-d", "refs/worktree/desk-x/one"]])
+      assert.equal(fastGitAnswer(away.root, args), null, "refs kept in another folder are Git's to read")
   })
 })
 

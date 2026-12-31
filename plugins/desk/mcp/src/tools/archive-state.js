@@ -33,13 +33,15 @@ function runGit(root, args, spawnGit, options = {}) {
 }
 
 // What Git says about full commits and objects can't change, so one archive asks each such question once. A failure is asked again.
+// Long answers are too: a task can hold many versions of a large recording, and memory mustn't grow with them.
+const KEPT_ANSWER = 64 * 1024, KEPT_ANSWERS = 256
 const FULL = /^[0-9a-f]{40,64}$/u
 function fixedAnswer(git, args, names, ask = () => runGit(git.root, args, git.spawnGit)) {
   if (!names.every((name) => FULL.test(name))) return ask()
   const key = args.join("\0"), known = git.fixed.get(key)
   if (known) return known
   const given = ask()
-  if (!given.error && (given.status === 0 || (given.status === 1 && args[0] === "merge-base"))) git.fixed.set(key, given)
+  if (!given.error && (given.status === 0 || (given.status === 1 && args[0] === "merge-base")) && !(given.stdout?.length > KEPT_ANSWER) && git.fixed.size < KEPT_ANSWERS) git.fixed.set(key, given)
   return given
 }
 
@@ -404,7 +406,7 @@ function blobBytes(git, sha, how = ["blob"]) {
 }
 // Where this branch last had the default branch's version of everything.
 const lastShared = (git, name) => {
-  const onto = FULL.test(name) ? name : commitAt(git, name) || name
+  const onto = FULL.test(name) ? name : commitAt(git, name)
   return `${fixedAnswer(git, ["merge-base", git.head, onto], [git.head, onto]).stdout}`.trim() || git.head
 }
 const isAncestor = (git, old, commit) => fixedAnswer(git, ["merge-base", "--is-ancestor", old, commit], [old, commit]).status === 0
