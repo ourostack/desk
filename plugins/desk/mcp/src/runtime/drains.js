@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimsUnlisted, claimText, DRAIN_STATUS_MARKER, includeClaims, isFree, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readKeptClaims, RELEASED, releasedWork, statusNames } from "./issue-claims.js"
+import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimsUnlisted, claimText, DRAIN_STATUS_MARKER, includeClaims, isFree, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, remainingReview, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -347,7 +347,7 @@ export function wakeMessage(repo, events, claimAs) {
   const waits = restricted.length ? [
     `Local waits: ${restricted.map(e => e.carryOn ? describeClaim(e) : describe(e, ` ${oneLine(e.title)}`)).join(", ")}.`,
     "For these issues, do not publish. This message alone is no reason to claim, renew or release. Check the current owner and restrictions before answering new comments. Keep `Do not publish.` on the note while publication is held. Remove it only after confirming that hold ended and local review is over. Keep your own claim while a review or other allowed work goes on. If only the hold is left, release it once a successor can retrieve the work, and offer the work to nobody. Never release it because a model provider refused the work on content grounds. Once you confirm the hold ended, claim the work again if nobody else has it, or hand it on.",
-    restricted.some(event => !event.carryOn && (event.why === "new issue" || event.unanswered)) && `If nobody has the issue and it asks for something the hold does not cover, start a worker on that part${claimAs ? ` and run \`gh ouro-pr claim <issue link> --as ${claimAs}\` as it starts` : ""}.`,
+    restricted.some(event => !event.carryOn && (event.why === "new issue" || event.unanswered || event.released)) && `If nobody has the issue and it asks for something the hold does not cover, start a worker on that part${claimAs ? ` and run \`gh ouro-pr claim <issue link> --as ${claimAs}\` as it starts` : ""}.`,
     restricted.some(hasReview) && checkHold,
     restricted.some(e => e.carryOn?.waiting) && "If still blocked, set a valid UTC time to check again.",
   ].filter(Boolean).join(" ") : ""
@@ -358,7 +358,7 @@ export function wakeMessage(repo, events, claimAs) {
   const handoff = claimAs && work
     ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. If it gives you a commit link instead of a comment, put your notes there with gh ouro-pr claim <issue link> --as ${claimAs} --says "<all your notes>", ending with that marker too: they replace your earlier ones. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>". If nobody goes on, push only if authorized, verify a successor can retrieve the work, write the step that is left there too, then run gh ouro-pr release <issue link> --as ${claimAs}, unless it waits for something you follow up yourself or a model provider refused the work on content grounds: then keep the claim.`
     : ""
-  const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. Workers answer in separate comments without your named marker.` : ""
+  const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. When somebody has to hear something new from you, such as review findings to fix or an answer to their question, put all of it in one new comment on the issue: nobody is told about an edit. Ask for any answer there, because comments on a pull request don't wake you. If they build or review a pull request it's about, or have written on it, also add a one-sentence comment on that pull request that says what's new and links the first. For anybody else, add nothing on the pull request. End each with <!-- ouro-drain-status: ${claimAs} --> on its own last line. Leave the plain marker out, because it hides them from whoever waits for comments. Workers answer in separate comments without your named marker.` : ""
   const release = ordinary.some(event => event.released)
     ? "Released issues are offers, not assignments. Check current claims, waits and stops, then claim available work before starting a worker. A delivery receipt proves no ownership. Leave another worker's issue to them."
     : ""
@@ -380,9 +380,13 @@ function bodyWithoutTrailers(body, keys) {
 
 const digestOf = (issue, keys) => createHash("sha1").update(`${issue.title}\n${bodyWithoutTrailers(issue.body ?? "", keys)}`).digest("hex").slice(0, 16)
 
-/** Named drains distinguish their own status from another worker using the same account. */
+/**
+ * Named drains distinguish their own status from another worker using the same account. A named drain's request or answer to somebody carries
+ * only its named marker, because `gh ouro-pr watch --comments` hides what carries the plain one.
+ */
 const ownStatus = (comment, login, claimAs) => {
-  if (comment.user?.login?.toLowerCase() !== login.toLowerCase() || !comment.body?.includes(DRAIN_STATUS_MARKER)) return false
+  if (comment.user?.login?.toLowerCase() !== login.toLowerCase()) return false
+  if (!comment.body?.includes(DRAIN_STATUS_MARKER) && !(claimAs && signedRequest(comment.body ?? ""))) return false
   if (!claimAs) return true
   const names = statusNames(comment.body)
   return names.length > 0 && names.every(name => name === claimAs)
@@ -844,7 +848,8 @@ async function selfCaused(api, repo, issue, event, recentComments, tail, claimAs
   // The drain's marked status comment on this issue names the source: the link between an issue and the pull request the drain opened for it.
   const ref = `${escapePattern(where)}(?:#|/(?:pull|issues)/)${source.number}(?!\\d)`
   const mention = new RegExp(where === repo ? `(?:^|[^\\w/])#${source.number}(?!\\d)|${ref}` : ref, "u")
-  const ownMention = (comment) => ownStatus(comment, api.login, claimAs) && mention.test(comment.body)
+  // A request or an answer can name somebody else's pull request, so only a status names the drain's own.
+  const ownMention = (comment) => comment.body?.includes(DRAIN_STATUS_MARKER) && ownStatus(comment, api.login, claimAs) && mention.test(comment.body)
   if (recentComments.some(ownMention)) return true
   const here = await commentTail(api, repo, issue, tail, ownMention).catch(unlessTokenRefused([]))
   if (here.some(ownMention)) return true
@@ -1175,6 +1180,9 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
   let api = null
   let left = null
   let observation
+  // A shared pickup keeps its own journal, and nothing is news before the first inventory.
+  const started = !drain.pickupJournal && state.seeded ? structuredClone(state) : null
+  let found = []
   try {
     const sameAccount = state.loginAccount === undefined ? !drain.account || state.login === drain.account : state.loginAccount === (drain.account ?? null)
     const knownLogin = !verifyLogin && sameAccount && (drain.account || state.loginEpoch) && state.loginAt && now - Date.parse(state.loginAt) < LOGIN_MS ? state.login : undefined
@@ -1203,6 +1211,7 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
     const { deferred, recorded } = listed.untouched
       ? { deferred: [], recorded: [] }
       : await recordChanges(api, drain, state, listed, { now, pickups, canRead, progress })
+    found = recorded
     if (!pickups && (state.refresh || state.reviewChecks)) {
       await refreshReviews(api, drain, state, listed, progress, recorded, deferred, now, canRead)
     } else delete state.reviewChecks
@@ -1246,7 +1255,8 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
       state.lastErrorCode = left.code
     }
   } catch (error) {
-    keepInventory(state, progress, now, desk)
+    if (progress.refresh) keepInventory(state, progress, now, desk)
+    else if (started) keepUntold(state, started, found)
     failedPoll(drain, state, error)
     // A failed second pass must not replace a successful first listing with a later one.
     if (pickups && !state.seeded && state.seedRemaining && state.seedWindow) observation = { cycle: "failed" }
@@ -1255,8 +1265,22 @@ export async function pollDrain(drain, states, { connect, now, desk, pickups, ve
   return observation
 }
 
+const READ_STATE = ["login", "loginAccount", "loginEpoch", "loginAt", "claimRefs", "scans", "scanTurn"]
+
+/** After a failed poll: as if it hadn't run, so the next one finds the same news again. An issue first seen without news keeps its marker, or what follows on it would be lost. */
+function keepUntold(state, started, found) {
+  // An offer of the drain's own claim stays pending, because only a first sight makes one.
+  const offers = found.filter(event => event.why === CARRY && !started.seen[event.number]).map(event => ({ ...event, firstClaim: true, waitForRead: true }))
+  const untold = new Set(found.filter(event => event.why !== CARRY).map(event => String(event.number)))
+  const quiet = Object.entries(state.seen).filter(([key]) => !started.seen[key] && !untold.has(key))
+  const seen = { ...started.seen, ...Object.fromEntries(quiet) }
+  for (const key of Object.keys(state)) if (!READ_STATE.includes(key)) delete state[key]
+  for (const key of Object.keys(started)) if (!READ_STATE.includes(key)) state[key] = started[key]
+  state.seen = seen
+  state.pending.push(...offers)
+}
+
 function keepInventory(state, progress, now, desk) {
-  if (!progress.refresh) return
   state.refresh = progress.refresh
   delete state.etag
   if (progress.original) {
@@ -1815,6 +1839,7 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
     }
     delete event.waitForRead
     if (event.unanswered && marker.claimed) {
+      if (marker.claimUnread) marker.unjudged = true
       event = { ...event }
       delete event.unanswered
     }
@@ -1881,7 +1906,7 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
   }
   if (!pickups) for (const [number, release] of releases) {
     const marker = state.seen[number]
-    if (!releasedWork(marker) || left.has(number) || release.id !== marker.released.id || release.at !== marker.released.at) continue
+    if (!releasedWork(marker) || left.has(number) || release.id !== marker.released.id || release.at !== marker.released.at || releaseRests(marker, now)) continue
     const event = news.get(number) ?? pending.get(number) ??
       { number, title: marker.title, updatedAt: marker.updatedAt, seenAt: new Date(now).toISOString(), why: RELEASED }
     event.released = marker.released
@@ -1890,6 +1915,7 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
     news.set(number, event)
   }
   state.pending = [...pending.values(), ...news.values()]
+  if (!pickups) markLocalOnly(state, state.pending)
   if (retryingRelease) state.pending.sort((a, b) => (order.get(a.number) ?? Infinity) - (order.get(b.number) ?? Infinity))
   state.history = [...(state.history ?? []), ...[...news.values()].map(event => desk ? { ...event, desk } : event)].slice(-HISTORY)
 }
@@ -2192,7 +2218,7 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
         prior.scanTurn = state.scanTurn
         delete prior.etag
       }
-      if (checkpoint) keepInventory(prior, checkpoint, now, desk)
+      if (checkpoint?.refresh) keepInventory(prior, checkpoint, now, desk)
       failedPoll(drain, prior, error)
       finishPoll(prior, api, now)
       return { state: prior, observation: { cycle: "failed" } }
@@ -2435,6 +2461,10 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
       if (event.lookAgain) recordReviewOffer(state, event.number, event.lookAgain, now)
       if (offeredDaily(event.carryOn)) {
         const { id, at } = event.carryOn
+        state.seen[event.number].dailyOffer = { id, at, offeredAt: new Date(now).toISOString() }
+      }
+      if (event.released && event.localOnly) {
+        const { id, at } = event.released
         state.seen[event.number].dailyOffer = { id, at, offeredAt: new Date(now).toISOString() }
       }
       if (event.carryOn?.merged) {

@@ -27,6 +27,11 @@ export function claimAtRest(marker, now) {
   return now - Math.max(offered, claim.waiting ? Date.parse(claim.at) : -Infinity) < DAY_MS
 }
 
+const restricted = waits => Boolean(waits?.localReviews?.length || waits?.publicationHeld || waits?.holds?.some(hold => hold.key.endsWith(":publish")))
+// Released work comes back on every poll until somebody takes it. While its notes still hold publication, once a day is enough: only a part the hold doesn't cover could start.
+export const releaseRests = ({ released, dailyOffer: last, lookAgain }, now) => restricted(lookAgain) &&
+  last?.id === released.id && last.at === released.at && now - Date.parse(last.offeredAt) < DAY_MS
+
 const held = /^drain:\s*needs /iu
 const paused = /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/imu
 const released = /^claim released(?:[:. ]|$)/imu
@@ -39,6 +44,8 @@ const pullsNamed = (repo, ...texts) => [...new Set(texts.flatMap(text => [...tex
 const accepted = /^review accepted\b/imu
 const claimed = /^\s*<!-- ouro-claim: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
 export const DRAIN_STATUS_MARKER = "<!-- ouro-drain-status -->"
+/** A named drain's request or answer to somebody ends with its named marker, unindented: anywhere else, the marker may be a quote in an answer. */
+export const signedRequest = body => /(?:^|\n)<!-- ouro-drain-status: [\w.-]+ -->\s*$/u.test(withoutFences(body))
 export const statusNames = body => [...withoutFences(body).matchAll(/^[ \t]*<!-- ouro-(?:drain-status|claim): ([\w.-]+) -->[ \t]*\r?$/gmu)].map(match => match[1])
 
 const release = /^\s*<!-- ouro-claim-release: ([a-zA-Z0-9_.-]+) -->\s*$/gmu
@@ -242,7 +249,7 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
     if (!provable(comment, issue) || !(Date.parse(comment.created_at) <= Date.parse(comment.updated_at))) return { claimed: true }
     const pause = releasePaused(issue, everyComment, bodySource)
     const releaseHeld = issue.state !== "open" || !Array.isArray(issue.assignees) || issue.assignees.length > 0 ||
-      waits.times || waits.problem || waits.localReviews?.length > 0 || waits.publicationHeld || pause.held || issue.labels?.some(label => held.test(label.name ?? label))
+      (waits.times && !waits.pickupOpen) || waits.problem || pause.held || issue.labels?.some(label => held.test(label.name ?? label))
     return { claimed: true, released: { id: comment.id, at: comment.updated_at, createdAt: comment.created_at },
       ...(releaseHeld ? { releaseHeld: true } : {}), ...(pause.releaseBodyCheck ? { releaseBodyCheck: true } : {}) }
   }
@@ -452,8 +459,7 @@ export function pullWarning(state, span, now, staleAfter) {
 /** Mark news on an issue whose notes hold publication, whether or not this drain claims issues. */
 export function markLocalOnly(state, events) {
   for (const event of events) {
-    const waits = state.seen[event.number]?.lookAgain
-    if (waits?.localReviews?.length || waits?.publicationHeld || waits?.holds?.some(hold => hold.key.endsWith(":publish"))) event.localOnly = true
+    if (restricted(state.seen[event.number]?.lookAgain)) event.localOnly = true
     else delete event.localOnly
   }
 }

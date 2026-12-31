@@ -50,11 +50,15 @@ const validTime = text => {
   return Number.isFinite(at) && new Date(at).toISOString() === text.replace("Z", ":00.000Z")
 }
 
+// A reminder to do something elsewhere, saved on an issue anybody may take.
+const PICKUP_OPEN = /(?:^|\s)This issue is free for pickup\.\s*$/u
+
 // A marker is live until it is removed. A later comment does not cancel a different hold.
 export function issueWaits(issue, comments, login, previous) {
   const times = new Set()
   const holds = new Map()
   const waits = {}
+  let waiting = false
   const read = (body, reply) => {
     if (!body?.includes("Look again by:") && !body?.includes(NO_PUBLICATION)) return
     const visible = withoutFences(body).replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
@@ -89,6 +93,7 @@ export function issueWaits(issue, comments, login, previous) {
         holds.set(`${key} ${time}`, { key, time })
         if (key.endsWith(":publish")) waits.publicationHeld = true
       }
+      if (hold || !PICKUP_OPEN.test(lines[index + 1] ?? "")) waiting = true
       if (reply && legacyPublicationWait(lines[index - 1], lines[index + (hold ? 2 : 1)])) waits.publicationHeld = true
     }
   }
@@ -98,6 +103,7 @@ export function issueWaits(issue, comments, login, previous) {
   }
   if (times.size) {
     waits.times = [...times].sort()
+    if (!waiting) waits.pickupOpen = true
     // Changing a reminder time does not end the same part twice.
     const offered = new Set(previous?.holds?.filter(item => item.offered).map(item => item.key))
     waits.holds = [...holds.values()]

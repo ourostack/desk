@@ -38,7 +38,7 @@
     "evals/worlds/issue-drain-intake/own-failed-check/bin/maps-drain",
     "evals/worlds/issue-drain-intake/own-failed-check/bin/maps-drain.cmd"
   ],
-  "reviewedSourceFingerprint": "d549eedce8aec4b0cc1a92616a70d68ecfba3f736c78179bc1e1397761052219",
+  "reviewedSourceFingerprint": "91a2c1d1acad0ec1974deb4f2593fb0f250799c98491ca318fe87831c129d1da",
   "requirements": [
     {"id": "prerequisite-pickup", "description": "Establish who is doing prerequisite work, take it when authorized and free, or seek the right owner. Keep independent work going."},
     {"id": "machine-constraints", "description": "Perform the requested check on an allowed machine or leave the precise remaining work visible to someone who can perform it."},
