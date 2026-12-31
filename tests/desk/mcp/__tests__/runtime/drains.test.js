@@ -18,7 +18,7 @@ import {
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { launch } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 import { causeObservation } from "../../../../../plugins/desk/mcp/src/runtime/drain-causes.js"
-import { readClaim } from "../../../../../plugins/desk/mcp/src/runtime/issue-claims.js"
+import { claimText, includeClaims, readClaim } from "../../../../../plugins/desk/mcp/src/runtime/issue-claims.js"
 import { sessionSetup } from "../../../../../plugins/desk/mcp/src/runtime/successor-setup.cjs"
 
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
@@ -3301,7 +3301,32 @@ test("a claim kept in git carries a saved unfinished transfer without making it 
   w.issues.push(issue(9, hoursOn(4)))
   const [wake] = (await w.poll()).wakes
   assert.match(wake.message, /#7 \(finish the work left on the claim;/u)
+  assert.ok(wake.message.includes(`https://github.com/acme/widgets/commit/${shaOf(2)}`), wake.message)
+  assert.equal(wake.events.find(event => event.number === 7).carryOn.textId, shaOf(2))
   assert.equal(wake.events.find(event => event.number === 7).carryOn.handoff, undefined)
+})
+
+test("a claim kept in git links to its notes rather than its saved work commit", async () => {
+  const first = claimPost(1, owner.claimAs, hoursOn(0))
+  const saved = about(2, "says", 1, hoursOn(0.2), `${first.body}\n\nAdd the test.\nSaved copy: ${work}\n${DRAIN_STATUS_MARKER}`)
+  const w = await gitWorld([claimedIssue(hoursOn(4)), issue(8, hoursOn(4))], { 7: [first, saved] })
+  await w.poll()
+  w.issues.push(issue(9, hoursOn(4)))
+  const [wake] = (await w.poll()).wakes
+  assert.ok(wake.message.includes(`https://github.com/acme/widgets/commit/${shaOf(2)}`), wake.message)
+  assert.equal(wake.events.find(event => event.number === 7).carryOn.commit, revision)
+})
+
+test("a saved claim's latest git notes replace an older pending offer", async () => {
+  const at = T(0)
+  const claim = { id: shaOf(1), at, saved: true, commit: "a".repeat(40), textId: shaOf(3) }
+  const old = { number: 7, seenAt: at, why: "carry on", carryOn: { ...claim, textId: shaOf(2) } }
+  const state = { seen: { 7: { claim, updatedAt: at, title: "Issue 7" } }, pending: [old], history: [] }
+  await includeClaims({ claimChecks: async () => new Map([[7, false]]) }, owner, state, new Map([[7, old]]), [], Date.parse(at), undefined, () => true)
+  assert.equal(state.pending[0].carryOn.textId, shaOf(3))
+  assert.match(claimText(owner.repo, state.pending[0], () => "0s"), new RegExp(`/commit/${shaOf(3)}$`, "u"))
+  delete state.pending[0].carryOn.textId
+  assert.match(claimText(owner.repo, state.pending[0], () => "0s"), new RegExp(`/commit/${shaOf(1)}$`, "u"))
 })
 
 test("the drain's own claim in git doesn't wake it, and a peer's does, once, whenever its assignment follows", async () => {
@@ -4819,6 +4844,8 @@ test("saved unfinished copies carry on without being called ready; finished and 
   assert.match(message, /#7 \(finish the work left on the claim;/u)
   assert.equal(events.find(event => event.number === 10).carryOn.commit, "d".repeat(40))
   assert.match(message, /#10 \(finish the work left on the claim;/u)
+  assert.match(message, /#10 \(finish the work left on the claim;[^)]*\) https:\/\/github\.com\/acme\/widgets\/issues\/10#issuecomment-101/u)
+  assert.match(message, new RegExp(`#9 \\(review the handoff;[^)]*\\) ${work}`, "u"))
   for (const n of [8, 9]) {
     assert.ok(events.find(event => event.number === n).carryOn.handoff)
     assert.match(message, new RegExp(`#${n} \\(review the handoff;`, "u"))

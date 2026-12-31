@@ -103,7 +103,7 @@ function keptClaims(commits) {
     if (!commitId.test(id) || !login || Number.isNaN(Date.parse(at)) || typeof message !== "string") throw Object.assign(new Error("Wait for the next poll: GitHub gave a claim commit without its id, author, date or text."), { code: "drains_claims_unread" })
     const [, does, on, text = ""] = aboutClaim.exec(message) ?? []
     if (does === "withdraws") kept = kept.filter(claim => claim.id !== on)
-    else if (does) kept = kept.map(claim => claim.id === on ? { ...claim, body: text, updated_at: at, changed: order } : claim)
+    else if (does) kept = kept.map(claim => claim.id === on ? { ...claim, body: text, updated_at: at, changed: order, textId: id } : claim)
     else kept.push({ id, order, changed: order, user: { login }, author_association: "MEMBER", body: message, created_at: at, updated_at: at })
   }
   return { claims: kept, ids: commits.map(({ id }) => id).reverse() }
@@ -281,7 +281,10 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
   const saved = latest === comment && text.endsWith(DRAIN_STATUS_MARKER) && /^Saved copy: (.+)$/u.exec(report)?.[1]
   const link = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/commit\/([a-f0-9]{40})(?!\w)/u.exec(ready || saved || body)
   if (link?.[1].toLowerCase() === drain.repo.toLowerCase()) claim.commit = link[2]
-  if (saved && ((claim.commit && saved === link[0]) || /^coordinator verified transfer [a-f0-9]{64}$/u.test(saved))) claim.saved = true
+  if (saved && ((claim.commit && saved === link[0]) || /^coordinator verified transfer [a-f0-9]{64}$/u.test(saved))) {
+    claim.saved = true
+    if (commitId.test(latest.id) && commitId.test(latest.textId)) claim.textId = latest.textId
+  }
   if (ready && ((claim.commit && ready === link[0]) || /^coordinator verified transfer [a-f0-9]{64}$/u.test(ready))) {
     claim.handoff = createHash("sha256").update(JSON.stringify([drain.claimAs, claim.id, ready])).digest("hex")
   }
@@ -290,8 +293,8 @@ export function readClaim(drain, issue, everyComment, waits, bodySource) {
 }
 
 export function claimText(repo, event, span) {
-  const { number, carryOn: { id, at, commit, handoff, saved, accepted, waiting, merged, unread } } = event
-  const shown = commit ?? (commitId.test(id) && id)
+  const { number, carryOn: { id, at, commit, handoff, saved, textId, accepted, waiting, merged, unread } } = event
+  const shown = saved ? textId ?? (commitId.test(id) && id) : commit ?? (commitId.test(id) && id)
   const source = `https://github.com/${repo}/${shown ? `commit/${shown}` : `issues/${number}#issuecomment-${id}`}`
   const age = span(Date.parse(event.seenAt) - Date.parse(at))
   const news = event.why === CARRY ? "" : `; ${event.why}`
@@ -487,7 +490,7 @@ export async function includeClaims(api, drain, state, previous, deferred, now, 
     const event = pending.get(number)
     if (!event && !trigger && !due) continue
     // A status refresh is not a new operation. Preserve the exact original offer until delivery.
-    const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff && old.carryOn.saved === claim.saved && old.carryOn.accepted === claim.accepted && old.carryOn.waiting === claim.waiting && old.carryOn.merged === claim.merged && old.carryOn.unread === claim.unread
+    const same = old?.carryOn.id === claim.id && old.carryOn.commit === claim.commit && old.carryOn.handoff === claim.handoff && old.carryOn.saved === claim.saved && old.carryOn.textId === claim.textId && old.carryOn.accepted === claim.accepted && old.carryOn.waiting === claim.waiting && old.carryOn.merged === claim.merged && old.carryOn.unread === claim.unread
     const carryOn = same ? old.carryOn : claim
     const current = event && event.why !== "new issue" ? event : same && old
     const offer = current ? { ...current }
