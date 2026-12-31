@@ -45,8 +45,10 @@ export function rememberSent({ gitDir, files, wanted, onto, head, branch, mergin
   }))
 }
 
-// When a commit was first made and by whom, which an amend and a rebase leave as it was.
-const STAMP = "%at %ae"
+// When a commit was first made and by whom, which an amend and a rebase leave as it was. A script can make several in the same second, so a note
+// also keeps which older commits had the save's stamp: `twins`.
+const STAMP = "%H %at %ae"
+const stampsIn = (log) => log.split("\n").filter(Boolean).map((line) => [line.slice(0, line.indexOf(" ")), line.slice(line.indexOf(" ") + 1)])
 
 // An earlier Desk kept only the last one, not in a list.
 const publishedIn = (record) => [record.published ?? []].flat()
@@ -57,13 +59,14 @@ const publishedIn = (record) => [record.published ?? []].flat()
  */
 export function rememberPublished({ gitDir, top, files, wanted, commit, branch, merging, spawnGit }) {
   const read = (at) => treeLines(spawnGit, top, at, files)
-  const last = spawnGit("git", ["-C", top, "log", "-1", `--format=%H%n${STAMP}`], { encoding: "utf8", windowsHide: true, timeout: 10_000 })
+  const last = spawnGit("git", ["-C", top, "log", "-20", `--format=${STAMP}`], { encoding: "utf8", windowsHide: true, timeout: 10_000 })
   const [landed, held] = [read(commit), read("HEAD")]
   if (last.status !== 0 || landed === null || held === null) return
-  const [head, stamp] = last.stdout.split("\n")
+  const [[head, stamp], ...older] = stampsIn(last.stdout)
+  const twins = older.filter(([, other]) => other === stamp).map(([twin]) => twin)
   writeRecords(gitDir, files.filter((file) => lineOf(landed, file) === lineOf(wanted, file)).map((file) => {
     const version = lineOf(wanted, file)
-    return [file, { published: [{ version, commit, head, stamp, branch, merging, local: lineOf(held, file) === version }, ...publishedIn(recordOf(gitDir, file))].slice(0, REMEMBERED) }]
+    return [file, { published: [{ version, commit, head, stamp, twins, branch, merging, local: lineOf(held, file) === version }, ...publishedIn(recordOf(gitDir, file))].slice(0, REMEMBERED) }]
   }))
 }
 
@@ -183,8 +186,8 @@ export function pushedMeanwhile({ git, spawnGit, top, gitDir, head, merging, bra
       if (each.commit !== commit) return false
       if (each.branch === branch) return true
       if (!each.local) return false
-      stamps ??= new Set(git(["log", `--format=${STAMP}`, head, ...bases.filter(Boolean).map((shared) => `^${shared}`)]).stdout.split("\n"))
-      return here.has(each.head) || stamps.has(each.stamp)
+      stamps ??= stampsIn(git(["log", `--format=${STAMP}`, head, ...bases.filter(Boolean).map((shared) => `^${shared}`)]).stdout)
+      return here.has(each.head) || stamps.some(([made, stamp]) => stamp === each.stamp && !each.twins.includes(made))
     })
     // Text this branch already had when it published something newer is an undo when it comes back.
     const putBack = (version, older) => {
