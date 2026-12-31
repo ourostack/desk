@@ -130,3 +130,31 @@ test("serve hears its workers while a slow GitHub is being read", { skip }, asyn
   await until(() => /opened[^]*opened/u.test(serve.text), { say: () => serve.text })
   assert.match(serve.text, /opened[^]*ended[^]*opened/u)
 })
+
+test("room is asked again after a look, because an agent may have filled the machine while GitHub was read", { skip }, async (t) => {
+  const { dir, host, publish, github } = world()
+  publish({ a: open("a"), b: open("b") })
+  const watched = path.join(dir, "watched")
+  writeFileSync(watched, "")
+  github({ slow: 3000 })
+  const opener = ["node", "-e", `require("child_process").spawn("sh", ["-c", "sleep 5.5; " + process.argv[1]], { detached: true, stdio: "ignore" }).unref()`, "{command}"]
+  const serve = host("oak", { issues: "org:o", githubSeconds: 4, agent: staying(dir), open: opener, watch: [watched], room: ["node", "-e", `process.exit(require("fs").existsSync(${JSON.stringify(path.join(dir, "pids"))}) ? 1 : 0)`] }).start("serve")
+  t.after(() => { serve.child.kill("SIGKILL"); for (const pid of pids(dir)) if (lives(pid)) process.kill(-pid, "SIGKILL") })
+  await until(() => /opened/u.test(serve.text))
+  // The look that this starts asks for room before the agent runs, and ends after it does.
+  await sleep(4300)
+  appendFileSync(watched, "x\n")
+  await until(() => pids(dir).length === 1, { say: () => serve.text })
+  await sleep(4000)
+  assert.equal(count(serve.text, "opened "), 1)
+})
+
+test("serve knows its worker while the worker is still claiming", { skip }, async (t) => {
+  const { host, publish, github } = world()
+  publish({ a: card("a", { status: "drafting", next: "Water it." }) })
+  github({ issues: [issue("o/r#1")] })
+  const opener = ["node", "-e", `require("child_process").spawn("sh", ["-c", process.argv[1] + "; exit"], { detached: true, stdio: "ignore" }).unref()`, "{command}"]
+  const serve = host("oak", { issues: "org:o", open: opener, claim: ["node", "-e", "process.kill(process.ppid, 'SIGKILL')"] }).start("serve")
+  t.after(() => serve.child.kill("SIGKILL"))
+  await until(() => /ended o\/r#1: its worker is gone/u.test(serve.text), { say: () => serve.text })
+})

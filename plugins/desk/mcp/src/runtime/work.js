@@ -40,13 +40,12 @@ function tellServe(env, id) {
   let socket
   let over = false
   const line = (more) => `${JSON.stringify({ id, ...more })}\n`
-  const open = () => {
-    socket = net.connect(socketPath(env)).on("error", () => {})
-    socket.write(line())
-    socket.on("close", () => { if (!over) setTimeout(open, 1000).unref() })
-  }
-  open()
+  const open = () => new Promise((told) => {
+    socket = net.connect(socketPath(env)).on("error", () => {}).on("close", () => { if (!over) setTimeout(open, 1000).unref() })
+    socket.write(line(), told)
+  })
   return {
+    told: open(),
     started: () => socket.write(line({ started: true })),
     end: (end) => new Promise((resolve) => {
       over = true
@@ -75,7 +74,7 @@ function guard() {
 const refused = (id, problem, fix = "leave it to them, or see what else is ready with work ready") => new AxError({ code: "work-refused", exit: 1, thing: id, problem, fix })
 
 /** One worker: takes `id`, runs `command` or the config's agent, and leaves it. Returns `{ code, why }`. */
-export async function runWork({ id, config, command, env = process.env, out = process.stdout, err = process.stderr, signals = process }) {
+async function runWork({ id, config, command, env = process.env, out = process.stdout, err = process.stderr, signals = process }) {
   const issue = ISSUE.test(id)
   const place = config.desks.find(({ name }) => id.startsWith(`${name}/`))
   if (!issue && !place) throw refused(id, "no desk in the config has it", "name it as <desk>/<track>/<slug> or <owner>/<repo>#<number>")
@@ -84,6 +83,8 @@ export async function runWork({ id, config, command, env = process.env, out = pr
   const worker = `${config.host}-${config.desks.length > 0 ? cardName(id) : cardName(id).replace("card", "alone")}-${randomBytes(2).toString("hex")}`
   const serve = tellServe(env, id)
   const guarded = guard()
+  // What follows blocks, and a slow claim must not look like a worker that never came.
+  await serve.told
   let shown = Date.now()
   let still = true
   let seat = null
@@ -208,7 +209,7 @@ function claim({ id, config, worker, folder, env, seat, err }) {
 }
 
 /** Opens workers until it's told to stop, or its own files change, so that whatever keeps it running starts the new version. */
-export async function serveWork({ config, file, script, env = process.env, log, exit = process.exit }) {
+async function serveWork({ config, file, script, env = process.env, log, exit = process.exit }) {
   const home = workHome(env)
   mkdirSync(home, { recursive: true })
   const memoryFile = path.join(home, "serve.json")
@@ -302,12 +303,11 @@ export async function serveWork({ config, file, script, env = process.env, log, 
     stepping = true
     try {
       if (opening && !connected.has(opening.id) && Date.now() - opening.at >= MINUTE) ended(opening.id, { failed: true, refused: "its worker never started" })
-      let fits
       // GitHub is only read when somebody could be opened.
-      if (Date.now() >= nextLook) await look(old() && (fits = room()))
+      if (Date.now() >= nextLook) await look(old() && room())
       const free = () => (queue = queue.filter(({ id }) => !connected.has(id))).length > 0 && !opening
       if (free() && Date.now() >= openAt) {
-        fits ??= room()
+        let fits = room()
         if (fits && old()) {
           await look(true)
           fits = room()
