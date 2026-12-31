@@ -733,6 +733,9 @@ function validateSuite(suite, repoRoot, label, fallbackRoot = null, { allowStale
       if (!isObject(check) || !hasText(check.id) || !polarities.has(check.polarity) || !evidenceTypes.has(check.evidenceType) || !hasText(check.description) || !Array.isArray(check.covers) || check.covers.length === 0) {
         fail(`${label}: every check needs id, polarity, evidenceType, covers, and description`);
       }
+      if (check.file !== undefined && (check.evidenceType !== "file" || !hasText(check.file) || !check.file.split("/").every((part) => /^[\w-][\w.-]*$/u.test(part)))) {
+        fail(`${label}: check ${check.id}: file must be a path inside the desk, such as next-worker.md, on a check whose evidenceType is "file"`);
+      }
       if (checkIds.has(check.id)) fail(`${label}: duplicate check id: ${check.id}`);
       checkIds.add(check.id);
       unique(check.covers, "covered requirement id");
