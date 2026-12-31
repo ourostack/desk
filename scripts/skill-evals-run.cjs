@@ -2353,7 +2353,7 @@ function prepareSubject(testCase, context, workspace, inherited, previewPort) {
   // The reviewed reference is read from the suite's checkout (inputRoot), correct for any run that names one.
   baselines.task = evidenceTask(testCase, context.sources);
   if (baselines.task) baselines.reference = statusReference(inputRoot, testCase.world, context.sources);
-  baselines.files = [...new Set(testCase.checks.map((check) => check.file).filter((file) => file !== undefined))];
+  baselines.files = [...new Set((testCase.checks ?? []).map((check) => check.file).filter((file) => file !== undefined))];
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
   workspace.standIns = worldStandIns(inputRoot, testCase.world, workspace.directory);
   const env = subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns, inherited, { inputRoot, world: testCase.world });
