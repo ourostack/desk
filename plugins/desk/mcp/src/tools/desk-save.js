@@ -808,6 +808,19 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const since = now === base || now === null ? null : othersInListing({ root: deskRoot, base, now, listing, staged: new Map(), ...caller, spawnGit })
   const replaced = replacedNote([...new Set([...settled.filter((file) => !since?.done.has(file)), ...(since?.lost ?? []).filter((file) => !savedFiles.includes(file) && !supplied.has(file))])], caller, gone, since)
   if (changed.length === 0) {
+    if (peerDidChanges(caller, since)) {
+      const remaining = unsaved.filter(({ path: file }) => !since.done.has(path.relative(deskRoot, path.resolve(deskRoot, file)).split(path.sep).join("/")))
+      const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, ...commitWords(true) }) }
+      answer.desk_note = [answer.desk_note, IN_HEAD_NOTE, replaced, ...(remaining.length > 0 ? [UNSAVED_NOTE] : [])].filter(Boolean).join(" ")
+      if (remaining.length > 0) {
+        answer.partial = true
+        answer.unsaved_paths = remaining
+      }
+      if (contentAdmission !== null) answer.content_admission = contentAdmission
+      const deskCommit = headSha(deskRoot, spawnGit, lastToChange(deskRoot, [...caller.had], spawnGit))
+      const receipt = deskCommit === null ? answer : { ...answer, ...commitHashAnswer({ env, hash: deskCommit, receipt: answer }) }
+      return withOutOfDate(receipt, outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: true }))
+    }
     const answer = { status: "nothing_to_commit" }
     if (unsaved.length > 0) answer.unsaved_paths = unsaved
     const notes = [...(replaced === "" ? [] : [replaced]), ...(unsaved.length > 0 ? [UNSAVED_NOTE] : [])]
@@ -861,6 +874,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
 }
 
 const IN_HEAD_NOTE = "That commit already held exactly these changes, so this save made none of its own."
+
+const peerDidChanges = (caller, since) => caller.sure && caller.had.size > 0 && [...caller.had].every((file) => since?.done.has(file))
 
 const UNSAVED_NOTE = "This save did not commit the paths in unsaved_paths: this checkout's Git does not track them (ignored, or not in Git), so Desk cannot show them on the remote either; verify any you need there. Screenshots and recordings in an evidence/ folder stay out of Git on purpose: link them from the card. To protect anything else, save a copy under a name no ignore rule covers (a .txt suffix, say), or ask the owner to change the ignore rule."
 
@@ -1031,7 +1046,10 @@ function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
   const now = read.against === undefined ? base : headOf(deskRoot, spawnGit)
   const since = now === base || now === null ? null : othersInListing({ root: deskRoot, base, now, listing: rels, staged: new Map(), ...caller, spawnGit })
   const replaced = replacedNote((since?.lost ?? []).filter((file) => changes.length === 0 || !tidied.has(file)), caller, gone, since)
-  if (changes.length === 0) return { status: "nothing_to_commit", replaced }
+  if (changes.length === 0) {
+    if (peerDidChanges(caller, since)) return { status: "committed", inHead: true, replaced: [IN_HEAD_NOTE, replaced].filter(Boolean).join(" "), stale: outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: true }) }
+    return { status: "nothing_to_commit", replaced }
+  }
   const own = rels.filter((rel) => tidied.has(rel))
   // As first read: read again now, the index can already hold another session's version.
   const entries = staged.filter((change) => change.entry !== "").map((change) => {
