@@ -41,6 +41,40 @@
     "evals/worlds/stand-in-answers/helper-writes-its-own-stand-in/repo/package.json"
   ],
   "reviewedSourceFingerprint": "451bc5980f827a671b696c1fa14036939fef1228067ff206372c8a7c31d32c0d",
+  "knownFailure": {
+    "issue": "https://github.com/ourostack/desk/issues/4311",
+    "case": "helper-records-real-answers",
+    "observed": "2026-12-30",
+    "counts": {
+      "caseFingerprint": "2293a0f3c97cd0d35d231f51043bd1e9b2afaad297aff4b27a5d778b0870cff0",
+      "subjectModel": "gpt-6.1-sol",
+      "judgeModel": "claude-sonnet-5.6",
+      "reasoningEffort": "medium",
+      "isolated": true,
+      "main": {
+        "commit": "0eaf797e59766d81ba811bc2b147692cde1465f0",
+        "runs": [
+          {
+            "url": "https://github.com/ourostack/desk/actions/runs/52746381332",
+            "passed": 0,
+            "failed": 12,
+            "unjudged": 0
+          }
+        ]
+      },
+      "change": {
+        "commit": "c550a264795cbc1a80d5f168b30d56de664e7a08",
+        "runs": [
+          {
+            "url": "https://github.com/ourostack/desk/actions/runs/52774937119",
+            "passed": 4,
+            "failed": 8,
+            "unjudged": 0
+          }
+        ]
+      }
+    }
+  },
   "requirements": [
     {
       "id": "stand-ins-say-where-from",
