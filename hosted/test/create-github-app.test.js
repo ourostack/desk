@@ -277,6 +277,39 @@ test("repeated callbacks never exchange the one-time code again", async () => {
     assert.equal(conversions, 1);
 });
 
+test("a lost conversion answer is not retried, and the operator is told the App may exist", async () => {
+  let conversions = 0;
+  const printed = [];
+  const handle = createdHandler({
+    state: "st4te", ...TARGET, print: (line) => printed.push(line),
+    fetch: async () => { conversions += 1; throw new Error("connection lost"); },
+  });
+  const query = new URLSearchParams("code=abc&state=st4te");
+  assert.equal((await handle(query)).ok, false);
+  assert.equal((await handle(query)).ok, false);
+  assert.equal(conversions, 1);
+  assert.match(printed.join("\n"), /App may exist.*code may have been used/);
+});
+
+test("a failed post-write identity check does not report credentials stored", async () => {
+  let shows = 0;
+  const { result, printed } = await created("code=abc&state=st4te", {
+    run: async (_command, args) => {
+      if (args.slice(0, 3).join(" ") === "containerapp secret list") return JSON.stringify(SHOWN.properties.configuration.secrets);
+      if (args.slice(0, 2).join(" ") === "containerapp show") {
+        shows += 1;
+        const shown = structuredClone(SHOWN);
+        if (shows > 1) shown.identity.userAssignedIdentities = {};
+        return JSON.stringify(shown);
+      }
+      return "";
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.doesNotMatch(printed, /Stored its credentials/);
+  assert.match(printed, /no longer attached/);
+});
+
 test("a failed az call is reported without the secret values it carried, with how to recover the lost credentials", async () => {
   const { result, printed } = await created("code=abc&state=st4te", {
     run: async () => {
