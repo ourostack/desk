@@ -721,8 +721,9 @@ function changedCheckout(current, observed) {
 
 const withoutCount = (status) => ({ ...status, ...blockedCount(undefined) })
 
-// Whether another worker has recorded a checkpoint, or cleared one, since this worker last saw `seen`. A record that couldn't be read has neither.
-const checkpointMoved = (current, seen) => current.quarantine !== undefined && !isDeepStrictEqual(current.quarantine, seen)
+// Whether another worker has recorded a checkpoint, or cleared one, since this worker last saw `seen`. A record that couldn't be read has
+// neither, and nobody can go on from a checkpoint without its base commit.
+const checkpointMoved = ({ quarantine }, seen) => (quarantine === null || typeof quarantine?.base_head === "string") && !isDeepStrictEqual(quarantine, seen)
 
 const checkpointOf = ({ quarantine, partial_delivery, paths, blocking, last_delivered_count, last_delivered_paths_count }) =>
   ({ quarantine, partial_delivery, paths, blocking, last_delivered_count, last_delivered_paths_count })
@@ -1099,6 +1100,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     // started: somebody may have repaired the guard and started this worker to have it asked again.
     if (superseded && settledPublication === null && statusBefore?.blocked && statusBefore.withheld_at > delivery.startedAt &&
         quarantine?.base_head === run(spawnGit, root, ["rev-parse", pending.head]).stdout.trim()) {
+      // The other worker's checkpoint may cover a save this one never saw.
+      onHeadObserved?.(quarantine.base_head)
       const { reason, unpushed } = statusBefore
       if (typeof unpushed === "number") return { result: "blocked", reason, unpushed }
       // The other worker hasn't counted what is left, and may have been killed before it could.
@@ -1175,7 +1178,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     // says they are published. A delivery from the old one would replay them all again. A record that can't be read says nothing.
     const overtaken = () => {
       const now = readSyncStatus({ root, env })
-      return now !== null && !isDeepStrictEqual(now.quarantine ?? null, quarantine)
+      return now !== null && checkpointMoved({ quarantine: now.quarantine ?? null }, quarantine)
     }
     const outcome = deliver({ root, env, spawnGit, delivered, quarantine, publicationClock, acceptsUpstream, patchIds: delivery.patchIds, held: delivery.held, oldCopies, overtaken, refused: retryRefused ? null : statusBefore?.hook_refusal ?? null })
     // Recorded now, not on delivery: a Crew push can be confirmed by a later sync that replays nothing.
