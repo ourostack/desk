@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
-import { existsSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
@@ -62,6 +62,14 @@ test("#4506: the returned check finishes a staged completion if the automatic re
   const answer = runArgv(check.argv)
   assert.equal(answer.status, 3, answer.stdout || answer.stderr)
   assert.equal(recover.tool, "task_archive")
+  for (const folder of ["t/mode-proof", "t/_archive/mode-proof"]) {
+    const foreign = `${folder}/foreign.txt`
+    commitOutside(f, foreign)
+    const head = git(f.root, "rev-parse", "HEAD")
+    assert.equal(runArgv(check.argv).status, 4)
+    assert.equal(git(f.root, "show", `HEAD:${foreign}`), "outside")
+    git(f.root, "update-ref", "HEAD", winner, head)
+  }
   assert.equal((await retry(f, { input: recover.arguments })).status, "archived")
   assert.equal(git(f.root, "ls-tree", "-r", "HEAD", "--", "t/mode-proof"), "")
   assert.match(git(f.root, "show", "HEAD:t/_archive/mode-proof/task.md"), /^status: done$/mu)
@@ -91,6 +99,29 @@ for (const folder of ["t/mode-proof", "t/_archive/mode-proof"]) {
     assert.equal(git(f.root, "rev-parse", "HEAD"), winner)
     assert.equal(git(f.root, "show", `HEAD:${foreign}`), "outside")
     assert.ok([4, 5].includes(runArgv(pending.route_around.steps[0].argv).status))
+    assert.equal(git(f.root, "rev-parse", "HEAD"), winner)
+  })
+
+  test(`#4506: an unsaved edit in ${folder} after the move is retained and refused`, async () => {
+    const f = await openTask({ log: true })
+    await update(f, { log: "one new entry" })
+    const file = path.join(f.root, folder, "task.md")
+    let winner
+    const pending = await retry(f, {
+      input: { track: "t", slug: "mode-proof", evidence: "Completed and checked" },
+      spawnGit(command, args, options) {
+        if (!winner && existsSync(f.destination) && branchUpdate(args)) {
+          git(f.root, "commit", "-qm", "save log", "--", "t/_archive/mode-proof/log.md")
+          mkdirSync(path.dirname(file), { recursive: true })
+          appendFileSync(file, "\nAnother writer\n")
+          winner = git(f.root, "rev-parse", "HEAD")
+        }
+        return spawnSync(command, args, options)
+      },
+    })
+    assert.ok(winner)
+    assert.equal(pending.status, "archive_pending")
+    assert.match(await fs.readFile(file, "utf8"), /Another writer/u)
     assert.equal(git(f.root, "rev-parse", "HEAD"), winner)
   })
 }
