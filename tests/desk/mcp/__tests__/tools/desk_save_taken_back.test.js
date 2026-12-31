@@ -338,10 +338,25 @@ test("a peer-completed save still names an ignored file it could not save", asyn
     after: true,
     land: () => assert.ok(commitHere(root)),
   })
-  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/a.md", "notes/k.txt"] }))
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/a.md", "notes/b.md", "notes/k.txt"] }))
   assert.ok(landed())
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   assert.deepEqual(answer.unsaved_paths, [{ path: "notes/k.txt", reason: "ignored" }])
+  assert.deepEqual(answer.unchanged_paths, ["notes/b.md"])
   assert.equal(answer.partial, true)
   assert.equal(await onDisk(root, "notes/k.txt"), "only here\n")
+})
+
+test("a peer-completed folder save does not call that folder unchanged", async () => {
+  const root = await deskHolding(TWO_FILES)
+  write(root, { "notes/a.md": OURS })
+  const { spawn, landed } = failing({
+    when: (args) => args.includes("add") && args.includes("--sparse"),
+    after: true,
+    land: () => assert.ok(commitHere(root)),
+  })
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes"] }))
+  assert.ok(landed())
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(answer.unchanged_paths, undefined, JSON.stringify(answer))
 })

@@ -810,10 +810,12 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (changed.length === 0) {
     if (peerDidChanges(caller, since)) {
       const remaining = unsaved.filter(({ path: file }) => !since.done.has(path.relative(deskRoot, path.resolve(deskRoot, file)).split(path.sep).join("/")))
+      const unchangedPaths = unchanged.filter((file) => ![...since.done].some((done) => covered(done, listed[included.indexOf(file)])))
       const deskCommit = headSha(deskRoot, spawnGit, lastToChange(deskRoot, [...caller.had], spawnGit))
       const stale = outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: true })
       const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, ...commitWords(true) }) }
       answer.desk_note = [answer.desk_note, IN_HEAD_NOTE, replaced, ...(remaining.length > 0 ? [UNSAVED_NOTE] : [])].filter(Boolean).join(" ")
+      if (unchangedPaths.length > 0) answer.unchanged_paths = unchangedPaths
       if (remaining.length > 0) {
         answer.partial = true
         answer.unsaved_paths = remaining
