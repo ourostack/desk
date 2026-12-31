@@ -385,7 +385,7 @@ async function publishExpected(git, files, expected, message, move, before) {
           committed.archiveRetry = retry
           const failure = commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
           const route = admittedRoute(git, paths, expected, message, move, true)
-          if (!route.held) route.summary = `The archive's commit returned: ${failure.reason}. Read back the captured move, then only on exit 3 let task_archive finish it.`
+          if (route.steps.some(step => step.tool === "task_archive")) route.summary = `The archive's commit returned: ${failure.reason}. Read back the captured move, then only on exit 3 let task_archive finish it.`
           return withNext({ ...failure, route_around: route })
         }
       } else if (!rewroteCard) committed.archiveRetry = retry

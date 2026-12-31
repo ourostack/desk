@@ -14,6 +14,7 @@ import { shellQuote } from "../../../../../plugins/desk/mcp/src/util/shell-quote
 import { removeTree } from "../_remove_tree.js"
 import { openTask, update } from "./_archive_retry_helpers.js"
 import { realGit } from "./_real_git.js"
+import { withPublicationMode } from "../../../../../plugins/desk/mcp/src/runtime/publication-mode.js"
 
 const trackBefore = "| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](mode-proof/notes.md) |\n"
 const trackAfter = "| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](_archive/mode-proof/notes.md) |\n"
@@ -78,6 +79,30 @@ test("#4506: the returned check finishes a staged completion if the automatic re
   assert.match(git(f.root, "show", "HEAD:t/_archive/mode-proof/task.md"), /^status: done$/mu)
   assert.equal(git(f.root, "show", "HEAD:t/_archive/mode-proof/log.md").split("one new entry").length - 1, 1)
   assert.equal(git(f.root, "status", "--porcelain"), "")
+})
+
+test("#4506: a stopped retry keeps deferred-publication guidance local", async () => {
+  const f = await openTask({ log: true })
+  await update(f, { log: "one new entry" })
+  let winner, stopped = false
+  const pending = await withPublicationMode({ DESK_PUBLICATION: "deferred" }, () => retry(f, {
+    input: { track: "t", slug: "mode-proof", evidence: "Completed and checked" },
+    spawnGit(command, args, options) {
+      if (!winner && existsSync(f.destination) && branchUpdate(args)) {
+        git(f.root, "commit", "-qm", "save log", "--", "t/_archive/mode-proof/log.md")
+        winner = git(f.root, "rev-parse", "HEAD")
+      } else if (winner && !stopped && beforeLanding(args)) {
+        stopped = true
+        return { status: 1, stdout: "", stderr: "hook refused" }
+      }
+      return spawnSync(command, args, options)
+    },
+  }))
+  assert.ok(stopped)
+  assert.equal(pending.status, "archive_pending")
+  assert.equal(pending.route_around.publication_deferred, true)
+  assert.match(pending.route_around.summary, /isolated/u)
+  assert.equal(pending.route_around.steps.some(step => step.tool === "task_archive"), false)
 })
 
 for (const folder of ["t/mode-proof", "t/_archive/mode-proof"]) {
