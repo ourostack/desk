@@ -1,6 +1,6 @@
 // Microsoft asks here before it makes an Ouro sign-in for someone new to Desk, because it bills for each one. So a day's limit stops them before they cost anything, and never meets anyone who has a sign-in.
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { admit, finishedSignIn, placesOpen, rehearse } from "./accounts.js";
+import { admit, code, finishedSignIn, placesOpen } from "./accounts.js";
 
 // The app Microsoft calls from, the same in every tenant.
 const MICROSOFT = "99045fe1-7639-4a75-9d4a-577b6ca3810f";
@@ -27,12 +27,13 @@ const BROKEN = "Desk can't take new people right now";
 const DESK = "If you already have a desk, sign in the way you did when you made it.";
 
 // Our own check signs up as a newcomer whose address only we know (../sign-up-check.mjs). It is never counted and never let through.
-const isCheck = (env, address = "") => Boolean(env.CHECK_ADDRESS) && address.toLowerCase() === env.CHECK_ADDRESS.trim().toLowerCase();
+const mine = (env) => (env.CHECK_ADDRESS ?? "").trim().toLowerCase();
+const isCheck = (env, address) => Boolean(mine(env)) && String(address ?? "").toLowerCase() === mine(env);
 
-/** Tells the check, before it starts, that this version would know its address. It sends the address's SHA-256, so that the address is in no log. */
+/** Tells the check, before it starts, that this version would know its address. Only someone with CHECK_KEY can ask, so nobody can try addresses here. */
 export async function knowsCheck(request, env) {
-  const mine = env.CHECK_ADDRESS && new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.CHECK_ADDRESS.trim().toLowerCase()))).toHex();
-  return new Response(null, { status: mine && new URL(request.url).searchParams.get("check") === mine ? 204 : 404 });
+  const known = mine(env) && env.CHECK_KEY && (await code({ KEY: env.CHECK_KEY.trim() }, mine(env))) === new URL(request.url).searchParams.get("check");
+  return new Response(null, { status: known ? 204 : 404 });
 }
 
 export async function newcomer(request, env) {
@@ -41,9 +42,11 @@ export async function newcomer(request, env) {
   const { data } = await request.json();
   const identities = data.userSignUpInfo?.identities ?? [];
   if (identities.some(({ issuerAssignedId }) => isCheck(env, issuerAssignedId))) {
-    const full = await rehearse(env).catch((error) => console.error(error));
-    if (full === undefined) return refuse(BROKEN, "Desk's sign-up check found this.");
-    return refuse(`Desk's sign-up check ${full ? "met a full day" : "got through"}`, "This page is only for Desk's own check. Nothing was made or counted.");
+    const [who, ip] = [crypto.randomUUID(), crypto.randomUUID()];
+    const may = await admit(env, who, ip, true).catch((error) => console.error(error));
+    if (!may) return refuse(BROKEN, "Desk's sign-up check found this.");
+    const met = env.SIGN_UPS !== "open" ? "met closed sign-ups" : may === "yes" ? "got through" : "met a full day";
+    return refuse(`Desk's sign-up check ${met}`, "This page is only for Desk's own check. Nothing was made or counted.");
   }
   const who = identities.map(({ issuer, issuerAssignedId }) => `${issuer} ${issuerAssignedId}`).sort().join(" ");
   // Someone Microsoft doesn't name counts each time, so the limit still holds.

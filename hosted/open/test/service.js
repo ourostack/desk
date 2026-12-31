@@ -23,6 +23,7 @@ export const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
 export const HERE = "http://127.0.0.1:51999/answer";
 export const KEY = "made-up-key";
 export const CHECK_ADDRESS = "sign-up-check@mail.example";
+export const CHECK_KEY = "made-up-check-key";
 const TENANT = "00000000-0000-4000-8000-000000000001";
 const CLIENT = "00000000-0000-4000-8000-000000000002";
 const NEWCOMERS = "00000000-0000-4000-8000-000000000003";
@@ -126,8 +127,8 @@ async function outside(store) {
   const deliveries = new Set();
   const sign = (claims, audience, forged) => new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(`https://${TENANT}.ciamlogin.com/${TENANT}/v2.0`).setAudience(audience).setIssuedAt().setExpirationTime("5m").sign(forged ? stranger : privateKey);
   /** Asks the Worker about someone new, as Microsoft does before it makes their sign-in. */
-  const askAbout = async ({ email, ip = `10.${[...randomBytes(3)].join(".")}` }, claims = {}, audience = NEWCOMERS, forged = false) =>
-    fetch(`${state.desk}/newcomer`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${await sign({ tid: TENANT, azp: "99045fe1-7639-4a75-9d4a-577b6ca3810f", ...claims }, audience, forged)}` }, body: JSON.stringify({ type: "microsoft.graph.authenticationEvent.attributeCollectionStart", data: { authenticationContext: { client: { ip } }, userSignUpInfo: { identities: email ? [{ signInType: "federated", issuer: "mail", issuerAssignedId: email }] : [] } } }) });
+  const askAbout = async ({ email, identities = email ? [{ signInType: "federated", issuer: "mail", issuerAssignedId: email }] : [], ip = `10.${[...randomBytes(3)].join(".")}` }, claims = {}, audience = NEWCOMERS, forged = false) =>
+    fetch(`${state.desk}/newcomer`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${await sign({ tid: TENANT, azp: "99045fe1-7639-4a75-9d4a-577b6ca3810f", ...claims }, audience, forged)}` }, body: JSON.stringify({ type: "microsoft.graph.authenticationEvent.attributeCollectionStart", data: { authenticationContext: { client: { ip } }, userSignUpInfo: { identities } } }) });
   const state = { askAbout, signedUp, person: null, news: [], newsAttempts: [], newsReplyLost: false, newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false, remembers: false };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://x");
@@ -220,7 +221,7 @@ export async function startService({ signUps = "open", entry } = {}) {
   const start = async () => {
     if (child) throw new Error("The Worker is already running.");
     const since = log.length;
-    const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, ENTRA_NEWCOMERS: NEWCOMERS, NEWS_URL: `${ouro.url}/news`, KEY, CHECK_ADDRESS, OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
+    const vars = { PUBLIC_URL: url, SIGN_UPS: signUps, ENTRA_URL: ouro.url, ENTRA_TENANT: TENANT, ENTRA_CLIENT: CLIENT, ENTRA_NEWCOMERS: NEWCOMERS, NEWS_URL: `${ouro.url}/news`, KEY, CHECK_ADDRESS, CHECK_KEY, OUR_PEOPLE: "@ours.example", NEWS_SECRET, GITHUB_URL: `${ouro.url}/github`, GITHUB_API: `${ouro.url}/github`, GITHUB_CLIENT: "made-up-app", GITHUB_SECRET: "made-up-github-secret", GITHUB_KEY: app.privateKey };
     // In a file, because every program on the computer can read what a command is given.
     const settings = join(store, "settings.env");
     writeFileSync(settings, Object.entries(vars).map(([name, value]) => `${name}="${value}"\n`).join(""), { mode: 0o600 });

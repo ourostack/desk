@@ -4,8 +4,8 @@
 //   node sign-up-check.mjs again    after a look said an account was made: lets the next look enter its code again
 //
 // README.md, "The sign-up check", says what it needs and what each line means. It works on what wrangler.jsonc names, unless SERVICE, TENANT and CLIENT name others.
-import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { execFile, execFileSync } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -15,18 +15,24 @@ import { promisify } from "node:util";
 const MINUTE = 60_000;
 const vars = Object.fromEntries([...readFileSync(new URL("wrangler.jsonc", import.meta.url), "utf8").matchAll(/"(ENTRA_TENANT|ENTRA_CLIENT|PUBLIC_URL)": "([^"]+)"/g)].map(([, name, value]) => [name, value]));
 const { TENANT = vars.ENTRA_TENANT, CLIENT = vars.ENTRA_CLIENT, SERVICE = vars.PUBLIC_URL, GRAPH = "https://graph.microsoft.com", CHROME, FOLDER = join(homedir(), ".ouro/sign-up-check") } = process.env;
-// How long a code may take to arrive, and a whole look. Shorter only in the tests.
-// A code once took 17 minutes, and each works for 30.
+// How long a code may take to arrive, a page to say something, and a whole look. Shorter only in the tests.
+// A code once took 17 minutes, and each works for 30. A look right after a failed one needs two.
 const MAIL_WAIT = Number(process.env.MAIL_WAIT ?? 20 * MINUTE);
-const LOOK = Number(process.env.LOOK_WAIT ?? 30 * MINUTE);
+const PAGE_WAIT = Number(process.env.PAGE_WAIT ?? 90_000);
+const LOOK = Number(process.env.LOOK_WAIT ?? 50 * MINUTE);
 const STATE = join(FOLDER, "state.json");
 const LOCK = join(FOLDER, "lock");
+const say = (text) => text.replace(/\s+/g, " ").trim().slice(0, 160);
 const README = 'See "The sign-up check" in hosted/open/README.md.';
 const run = promisify(execFile);
 
-// `failed` is a newcomer's trouble, and `sure` one that a second try can't change. Anything else that goes wrong is this computer's, so it's UNREAD.
-const failed = (code, sentence, sure = false) => Object.assign(new Error(sentence), { code, failed: true, sure });
+// `failed` is a newcomer's trouble. Anything else that goes wrong is this computer's, so it's UNREAD.
+const failed = (code, sentence) => Object.assign(new Error(sentence), { code, failed: true });
 const unread = (code, sentence) => Object.assign(new Error(sentence), { code });
+// A crash would exit with 1, which says DOWN.
+process.on("uncaughtException", (error) => {
+  process.stdout.write(`UNREAD not-checked: this check stopped: ${say(error.message)}\n`, () => process.exit(78));
+});
 
 mkdirSync(FOLDER, { recursive: true, mode: 0o700 });
 const state = (() => {
@@ -41,15 +47,17 @@ function keep() {
   renameSync(`${STATE}.new`, STATE);
 }
 
-// `address` is the check's own, `letters` a command that prints the mailbox's letters since the time it's given, and `az` how to run az when it's on another computer.
+// `address` is the check's own and `key` a secret it shares with Desk, `letters` a command that prints the mailbox's letters since the time it's given, and `az` how to run az when it's on another computer.
 function settings() {
   try {
-    const { address, letters, az = "az" } = JSON.parse(readFileSync(join(FOLDER, "settings.json"), "utf8"));
-    if (letters && /^[^@\s]+@[^@\s]+$/.test(address)) return { address, letters, az };
+    const { address, letters, key = "", az = "az" } = JSON.parse(readFileSync(join(FOLDER, "settings.json"), "utf8"));
+    if (letters && /^[^@\s]+@[^@\s]+$/.test(address)) return { address, letters, key, az };
   } catch {}
   throw unread("no-settings", `${join(FOLDER, "settings.json")} needs "address" and "letters". ${README}`);
 }
 const shell = async (command, ...args) => (await run("/bin/sh", ["-c", `${command} "$@"`, "sh", ...args], { timeout: MINUTE, maxBuffer: 1 << 25 })).stdout;
+
+const online = () => fetch(GRAPH, { signal: AbortSignal.timeout(20_000) }).then(() => true, () => false);
 
 /** Whether Microsoft asks Desk about each newcomer to this app: "on", "off", or "half" when only part of that is set up. */
 async function question({ az }) {
@@ -57,7 +65,7 @@ async function question({ az }) {
   try {
     token = (await shell(az, "account", "get-access-token", "--tenant", TENANT, "--resource-type", "ms-graph", "--query", "accessToken", "-o", "tsv")).trim();
   } catch {
-    throw unread("settings-not-read", `${az} gave no access to the tenant. If it isn't signed in, run there: az login --tenant ${TENANT} --allow-no-subscriptions`);
+    throw unread("settings-not-read", `az gave no access to the tenant. If it isn't signed in, run where it is: az login --tenant ${TENANT} --allow-no-subscriptions`);
   }
   const read = async (what) => {
     const response = await fetch(`${GRAPH}/beta/identity/${what}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) }).catch(() => null);
@@ -87,38 +95,54 @@ async function settled(use) {
 }
 
 async function lettersSince(at, { letters }) {
+  let said;
   try {
-    return JSON.parse(await shell(letters, new Date(at).toISOString()));
+    said = await shell(letters, new Date(at).toISOString());
   } catch (error) {
-    throw unread("mail-not-read", `The check's mailbox couldn't be read: ${say(String(error.stderr || error.message))}`);
+    // Never the command or what it printed, because they can hold a key or a letter.
+    throw unread("mail-not-read", `The "letters" command in ${join(FOLDER, "settings.json")} failed (${error.killed ? "it took over a minute" : `exit ${error.code}`}). Run it by hand to see why.`);
   }
+  try {
+    const list = JSON.parse(said);
+    if (Array.isArray(list)) return list;
+  } catch {}
+  throw unread("mail-not-read", `The "letters" command in ${join(FOLDER, "settings.json")} didn't print a list of letters.`);
 }
 
 // Microsoft's letter names the code twice, so this takes the number right after "code" and never one from a link.
 async function codeFrom(use, asked) {
   // The mailbox's clock isn't this computer's.
   const since = asked - MINUTE;
-  for (const end = asked + MAIL_WAIT; ; await wait(5_000)) {
-    const letter = (await lettersSince(since, use)).find(({ subject, receivedAt }) => /account verification code/i.test(subject) && Date.parse(receivedAt) > (state.letter ?? 0));
+  // The second look at a missing code, which only confirms it, waits half as long, so that word of an outage comes within the hour.
+  const most = state.down?.code === "no-code" && state.down.seen === 1 ? MAIL_WAIT / 2 : MAIL_WAIT;
+  let blind = null;
+  for (const end = asked + most; ; await wait(Math.min(5_000, MAIL_WAIT / 4))) {
+    const list = await lettersSince(since, use).then((found) => ((blind = null), found), (error) => {
+      blind ??= { error, from: Date.now() };
+      return [];
+    });
+    const letter = list.find(({ subject, receivedAt }) => /account verification code/i.test(subject) && Date.parse(receivedAt) > (state.letter ?? 0));
     if (letter) {
-      const text = letter.text.replace(/<style.*?<\/style>/gis, "").replace(/<[^>]+>/g, " ");
+      const text = letter.text.replace(/<style.*?<\/style>/gis, "").replace(/<[^>]+>/g, " ").replace(/https?:\/\/\S+/gi, " ");
       const code = /code[^0-9]{0,60}?(?<![\d#])(\d{6,8})(?!\d)/i.exec(text)?.[1];
       if (!code) throw unread("letter-not-known", `Microsoft's letter came, and the check found no code in it. ${README}`);
       state.letter = Date.parse(letter.receivedAt);
       return code;
     }
-    if (Date.now() > end) throw failed("no-code", `Microsoft said it sent a code, and none arrived in ${Math.round(MAIL_WAIT / MINUTE)} minutes.`, true);
+    if (blind && (Date.now() > end || Date.now() - blind.from > MAIL_WAIT / 4)) throw blind.error;
+    if (Date.now() > end) throw failed("no-code", `Microsoft said it sent a code, and none arrived in ${Math.round(most / MINUTE)} minutes.`);
   }
 }
 
-const LIMITED = /too many (requests|attempts|codes|times)|too many times|AADSTS(50196|90055)\b/i;
-const BROKEN = /AADSTS\d+|something went wrong|unable to (complete|process)|an error (has )?occurred|we couldn.t sign you in|sorry, but we.re having trouble/i;
-const say = (text) => text.replace(/\s+/g, " ").trim().slice(0, 160);
+// Only what Microsoft says of this address or this browser. A limit on everyone stops newcomers too.
+const LIMITED = /too many (attempts|codes|times)|AADSTS50196\b/i;
+const BROKEN = /too many requests|service (is )?(temporarily )?unavailable|AADSTS\d+|something went wrong|unable to (complete|process)|an error (has )?occurred|we couldn.t sign you in|sorry, but we.re having trouble/i;
 
 // What the page in front of us says about the sign-up, or null while it's still on its way.
 function verdict(text) {
   if (/Desk's sign-up check got through/.test(text)) return { through: true };
-  if (/Desk's sign-up check met a full day/.test(text)) throw failed("full-today", "Today's places are gone, so newcomers are told to come back tomorrow. Look at how many signed up today and whether they're people.", true);
+  if (/Desk's sign-up check met a full day/.test(text)) throw failed("full-today", "Today's places are gone, so newcomers are told to come back tomorrow. Look at how many signed up today and whether they're people.");
+  if (/Desk's sign-up check met closed sign-ups/.test(text)) throw failed("sign-ups-closed", "Desk's SIGN_UPS setting lets only our own people make a desk.");
   if (/can't take new people right now/i.test(text)) throw failed("desk-refuses-newcomers", "Desk's own answer to Microsoft failed, so newcomers read \"Desk can't take new people right now\". Look at the Worker's log and its database.");
   if (/code (didn.t work|has expired|is incorrect)|(incorrect|expired|wrong) code/i.test(text)) throw failed("code-refused", `Microsoft refused the code it had just sent: "${say(text)}".`);
   if (LIMITED.test(text)) throw unread("check-limited", "Microsoft is limiting this check. The next look tries again.");
@@ -137,28 +161,34 @@ async function open() {
   return browser.newContext();
 }
 
-/** One newcomer. Answers how far they got. */
-async function attempt(use, first) {
+/** One newcomer. With `stop` it goes no further than the code. */
+async function attempt(use, { stop: stopped, known }) {
   const { address } = use;
-  const ask = (path) => fetch(`${SERVICE}${path}`, { redirect: "manual", signal: AbortSignal.timeout(30_000) }).catch(() => { throw unread("desk-not-reached", `${SERVICE} couldn't be reached from here. The outage check says whether it's down.`); });
-  const knows = await ask(`/newcomer?check=${createHash("sha256").update(address.toLowerCase()).digest("hex")}`);
+  let stop = stopped;
+  const ask = async (path) => {
+    for (let tries = 1; ; tries += 1) {
+      const answer = await fetch(`${SERVICE}${path}`, { redirect: "manual", signal: AbortSignal.timeout(30_000) }).catch(() => null);
+      if (answer) return answer;
+      if (tries < 2) await wait(5_000);
+      else if (await online()) throw failed("desk-not-reached", `${SERVICE}${path.split("?")[0]} didn't answer in two tries, and this computer is online.`);
+      else throw unread("offline", "This computer is offline.");
+    }
+  };
+  const knows = await ask(`/newcomer?check=${createHmac("sha256", use.key || "none").update(address.toLowerCase()).digest("hex")}`);
   if (knows.status >= 500) throw failed("desk-error", `Desk answered ${knows.status} to the check's first question.`);
   // Only matters once Microsoft asks Desk: until then the check stops before the code that makes an account.
-  const mustKnow = ({ is }) => {
-    if (is === "on" && knows.status !== 204) throw unread("check-not-known", `Desk doesn't know this check, so its code would count as a newcomer's. Deploy hosted/open, and give the Worker the address in ${join(FOLDER, "settings.json")} as CHECK_ADDRESS.`);
-  };
-  mustKnow(first);
+  if (known.is === "on" && knows.status !== 204) stop ??= unread("check-not-known", `Desk doesn't know this check, so its code would count as a newcomer's. It got as far as the code. Deploy hosted/open, and give the Worker "address" and "key" from ${join(FOLDER, "settings.json")} as CHECK_ADDRESS and CHECK_KEY.`);
   // Asked for by a program, the account page sends it to Desk's own sign-in address and counts nobody. A newcomer from an app gets the same address with "create".
   const front = await ask("/account");
   const to = front.headers.get("location");
   if (front.status >= 500) throw failed("desk-error", `Desk can't send people to sign in: it answered ${front.status}.`);
-  if (!to) throw unread("no-sign-in-address", `Desk answered ${front.status} where it should send people to sign in. ${README}`);
+  if (!to) throw failed("desk-error", `Desk can't send people to sign in: it answered ${front.status} and named no address.`);
   const start = new URL(to);
   start.searchParams.set("prompt", "create");
   const back = start.searchParams.get("redirect_uri");
 
   // Before a code is spent, because without the mailbox there is nothing to learn.
-  await lettersSince(Date.now(), use);
+  await lettersSince(Date.now(), use).catch(() => wait(5_000).then(() => lettersSince(Date.now(), use)));
   const context = await open();
   try {
     const page = await context.newPage();
@@ -170,16 +200,22 @@ async function attempt(use, first) {
       chrome.send("Fetch.fulfillRequest", { requestId, responseCode: 200 }).catch(() => {});
     });
     await chrome.send("Fetch.enable", { patterns: [{ urlPattern: `${back}*` }] });
-    await page.goto(start.href, { timeout: MINUTE }).catch(() => { throw unread("page-not-opened", "Microsoft's sign-up page didn't open in the browser here."); });
-    const text = () => page.locator("body").innerText({ timeout: 10_000 }).catch(() => "");
+    await page.goto(start.href, { timeout: MINUTE }).catch(async () => {
+      throw (await online()) ? failed("microsoft-error", "Microsoft's sign-up page didn't open, and this computer is online.") : unread("offline", "This computer is offline.");
+    });
+    // Null when the browser can't read it.
+    const text = () => page.locator("body").innerText({ timeout: 10_000 }).catch(() => null);
     // Reads the page until `done` answers something. Microsoft's pages change under us, so it goes by what they say.
-    const until = async (done, long) => {
-      for (const end = Date.now() + long; ; await wait(1_000)) {
+    const until = async (done) => {
+      for (const end = Date.now() + PAGE_WAIT; ; await wait(1_000)) {
         if (landed) return landed;
         const now = await text();
-        const said = verdict(now) ?? (await done(now));
+        const said = verdict(now ?? "") ?? (await done(now ?? ""));
         if (said) return said;
-        if (Date.now() > end) throw unread("page-not-known", `Microsoft's page isn't one this check knows: "${say(now)}". Open ${SERVICE} yourself and sign up. ${README}`);
+        if (Date.now() < end) continue;
+        if (now === null || !browser.isConnected()) throw unread("browser-trouble", "The browser here couldn't read Microsoft's page.");
+        if (!(await online())) throw unread("offline", "This computer is offline.");
+        throw failed("stuck", `Sign-up got no further than this page of Microsoft's: "${say(now)}". Open ${SERVICE} yourself and sign up. If that works, Microsoft changed its page and this check has to learn it.`);
       }
     };
     const arrived = (said) => {
@@ -188,7 +224,7 @@ async function attempt(use, first) {
       throw Object.assign(new Error("landed"), { landed: true, address });
     };
     const field = page.locator("input[type=email]:visible,input[name=username]:visible,input[name=loginfmt]:visible").first();
-    arrived(await until(() => field.isVisible(), 90_000));
+    arrived(await until(() => field.isVisible()));
     await field.fill(address);
     const asked = Date.now();
     await page.keyboard.press("Enter");
@@ -199,14 +235,14 @@ async function attempt(use, first) {
       presses += 1;
       if (presses % 10 === 0 && (await next.isVisible().catch(() => false))) await next.click({ timeout: 5_000 }).catch(() => {});
       return false;
-    }, 90_000));
+    }));
     const code = await codeFrom(use, asked);
-    const now = await settled(use);
-    if (now.is === "off" || state.landed) return { stopped: true };
-    mustKnow(now);
+    if (stop) return { stop };
+    // It can have changed during a long wait for the code.
+    if ((await settled(use)).which !== known.which) return { stop: "Microsoft's setup just changed" };
     await page.locator("input:visible").first().fill(code);
     await page.keyboard.press("Enter");
-    const said = await until(() => null, 90_000);
+    const said = await until(() => null);
     arrived(said);
     return said;
   } catch (error) {
@@ -220,13 +256,18 @@ async function attempt(use, first) {
 const clock = (at) => new Date(at).toISOString().slice(11, 16);
 const RECENT = 100 * MINUTE;
 const PAUSE = Number(process.env.PAUSE ?? 20 * MINUTE);
+const SETTLES = 60 * MINUTE;
 let finished = false;
 async function finish(word, code, sentence) {
   if (finished) return;
   finished = true;
-  keep();
+  try {
+    keep();
+  } catch (error) {
+    if (word !== "DOWN") [word, code, sentence] = ["UNREAD", "not-kept", `The check couldn't write in ${FOLDER}: ${error.message}`];
+  }
   await Promise.race([browser?.close(), wait(5_000)]).catch(() => {});
-  if (Number(readLock()) === process.pid) rmSync(LOCK, { force: true });
+  if (readLock() === ME) rmSync(LOCK, { force: true });
   process.stdout.write(`${word} ${code ? `${code}: ` : ""}${sentence}`.replace(/\s+/g, " ") + "\n", () => process.exit({ OK: 0, DOWN: 1 }[word] ?? 78));
 }
 function readLock() {
@@ -236,71 +277,81 @@ function readLock() {
     return "";
   }
 }
-function alive(id) {
+// With when it started, because another program can get the number of one that is gone.
+const program = (id) => {
   try {
-    return Boolean(id) && (process.kill(id, 0), true);
+    return `${id} ${execFileSync("ps", ["-o", "lstart=", "-p", String(id)], { encoding: "utf8" }).trim()}`;
   } catch {
-    return false;
+    return "";
   }
+};
+const ME = program(process.pid);
+/** Takes the turn to look, unless another look is really running. */
+async function myTurn() {
+  const holds = readLock();
+  if (holds && program(Number.parseInt(holds, 10)) === holds) return false;
+  rmSync(LOCK, { force: true });
+  try {
+    writeFileSync(LOCK, ME, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if (error.code === "EEXIST") return false;
+    throw error;
+  }
+  // Two that start together can both find an old lock, and then the last to write it has the turn.
+  await wait(300);
+  return readLock() === ME;
 }
 
-// Failures this look has seen, so that a later UNREAD can't hide one.
-const seen = [];
 const down = (error) => {
-  state.down = { at: Date.now(), since: state.down?.since ?? Date.now(), code: error.code, sentence: error.message };
+  const before = state.down && Date.now() - state.down.at < RECENT ? state.down : null;
+  state.down = { at: Date.now(), since: before?.since ?? Date.now(), seen: (before?.seen ?? 0) + 1, code: error.code, sentence: error.message };
   return finish("DOWN", error.code, error.message);
 };
-const earlier = () => (state.failures ?? []).filter((at) => Date.now() - at < RECENT);
-function note(error) {
-  seen.push(error);
-  state.failures = [...earlier(), Date.now()];
-  keep();
-}
-const cannotTell = (error) => {
-  if (seen.length && earlier().length > 1) return down(seen[0]);
-  return finish("UNREAD", error.code ?? "not-checked", `${error.message}${seen.length ? ` Before that, one try failed: ${seen[0].message}` : ""}`);
-};
+const cannotTell = (error) => finish("UNREAD", error.code ?? "not-checked", error.message);
 
 async function look() {
-  if (state.landed && Date.now() > (state.landed.until ?? Infinity)) delete state.landed;
-  // A long outage doesn't need a new sign-up every minute. Its line stands until the next real look.
-  if (state.down && Date.now() - state.down.at < PAUSE) return finish("DOWN", state.down.code, `${state.down.sentence} (seen at ${clock(state.down.at)} UTC, since ${clock(state.down.since)}; looked at again after ${clock(state.down.at + PAUSE)})`);
-  if (state.landed && !state.landed.until) return finish("DOWN", "account-made", state.landed.sentence);
+  if (state.landed?.sentence) return finish("DOWN", "account-made", state.landed.sentence);
+  // The outage watch tells after two looks. From then on its line stands for a while, because a long outage doesn't need a new sign-up every minute.
+  if (state.down?.seen > 1 && Date.now() - state.down.at < PAUSE) return finish("DOWN", state.down.code, `${state.down.sentence} (seen at ${clock(state.down.at)} UTC, since ${clock(state.down.since)}; looked at again after ${clock(state.down.at + PAUSE)})`);
   const use = settings();
   const began = Date.now();
-  const first = await settled(use);
-  const wanted = state.down ? 2 : 1;
-  let passed = 0;
+  // Why it goes no further than the code: a sentence, or an error that leaves the rest unknown.
+  let stop = null;
+  const known = await settled(use).catch((error) => {
+    if (error.failed) throw error;
+    stop = error;
+    return { is: "unknown" };
+  });
+  if (known.is === "off") stop = "nothing after it was tried";
+  else if (state.landed) stop = `the check's address has an account. Delete that user in Entra, then run: node sign-up-check.mjs again`;
+  // Microsoft can take a while to follow a change, and would make an account until then.
+  else if (known.is === "on" && Date.now() - state.question.since < SETTLES) stop = "Microsoft's setup changed within the hour, so the next looks go further";
+  // After a failure one try that passes can be luck, or a letter that took too long.
   let last;
-  while (passed < wanted) {
+  for (let passed = 0; passed < (state.down ? 2 : 1); passed += 1) {
     try {
-      last = await attempt(use, first);
-      passed += 1;
+      last = await attempt(use, { stop, known });
     } catch (error) {
-      if (error.landed) return landed(use, error);
-      if (!error.failed) throw error;
-      note(error);
-      if (error.sure || seen.length > 1 || state.down || earlier().length > 1) return down(error);
+      if (error.landed) return landed(use, error, known);
+      throw error;
     }
   }
+  // What came before the code works, so an outage that was after it isn't over, and one before it is.
+  if (last.stop?.code) throw last.stop;
   delete state.down;
-  if (!seen.length && wanted > 1) state.failures = [];
   const took = `(${((Date.now() - began) / 1000).toFixed(0)} s)`;
-  const once = seen.length ? ` One try failed first: ${seen[0].message}` : "";
-  if (last.stopped) return finish("OK", "", `it only got as far as the emailed code; nothing after it was tried ${took}.${once}`);
-  return finish("OK", "", `someone new can sign up by email: Microsoft took the code and Desk has room for them. Nothing was made ${took}.${once}`);
+  if (last.stop) return finish("OK", "", `it only got as far as the emailed code; ${last.stop} ${took}.`);
+  return finish("OK", "", `someone new can sign up by email: Microsoft took the code and Desk has room for them. Nothing was made ${took}.`);
 }
 
-// The code was taken and nobody asked Desk. That made an account, so no later look does it again until a person has looked.
-async function landed(use, { address }) {
-  const before = state.question;
+// The code was taken and nobody asked Desk. That made an account, or the address had one, so no later look does it again until a person has looked.
+async function landed(use, { address }, before) {
   const now = await question(use).catch(() => null);
-  const young = Date.now() - before.since < 10 * MINUTE;
-  if (young || now?.which !== before.which) {
-    state.landed = { until: Date.now() + 10 * MINUTE };
-    return finish("UNREAD", "question-just-changed", `Microsoft's question was turned on or off minutes ago, and this look made an account for ${address}. The next looks tell more. ${README}`);
+  if (now?.which !== before.which) {
+    state.landed = {};
+    return finish("UNREAD", "question-just-changed", `Microsoft's setup changed during this look, and ${address} has an account now. ${README}`);
   }
-  const sentence = `Microsoft took the code and made an account for ${address} without asking Desk, though it is set up to ask, so the daily limit isn't working. Newcomers can still get in. ${README} When it's settled, run: node sign-up-check.mjs again`;
+  const sentence = `Microsoft took the code and signed ${address} in without asking Desk, though it is set up to ask. Either it just made that account, and then the daily limit isn't working, or the address had one. Newcomers can still get in. ${README} When it's settled, run: node sign-up-check.mjs again`;
   state.landed = { sentence };
   return finish("DOWN", "account-made", sentence);
 }
@@ -313,11 +364,10 @@ if (process.argv[2] === "again") {
 } else if (process.argv[2]) {
   console.log("Say nothing for a look, or again.");
   process.exitCode = 2;
-} else if (alive(Number(readLock()))) {
+} else if (!(await myTurn())) {
   console.log("UNREAD already-looking: another look is still running.");
   process.exitCode = 78;
 } else {
-  writeFileSync(LOCK, String(process.pid));
   setTimeout(() => cannotTell(unread("too-slow", `The look took over ${Math.round(LOOK / MINUTE)} minutes on this computer.`)), LOOK).unref();
   await look().catch((error) => (error.failed ? down(error) : cannotTell(error)));
 }

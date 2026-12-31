@@ -2,14 +2,14 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { NEW_A_DAY } from "../src/accounts.js";
-import { CHECK_ADDRESS, startService } from "./service.js";
+import { CHECK_ADDRESS, CHECK_KEY, startService } from "./service.js";
 
 const CHECK = fileURLToPath(new URL("../sign-up-check.mjs", import.meta.url));
 const CLIENT = "the-app";
@@ -54,7 +54,7 @@ beforeEach(() => {
   mkdirSync(join(home, "state"));
   writeFileSync(join(home, "az"), "#!/bin/sh\necho token\n", { mode: 0o755 });
   writeFileSync(join(home, "letters.json"), "[]");
-  writeFileSync(join(home, "state/settings.json"), JSON.stringify({ address: CHECK_ADDRESS, letters: `cat "${home}/letters.json" #` }));
+  writeFileSync(join(home, "state/settings.json"), JSON.stringify({ address: CHECK_ADDRESS, key: CHECK_KEY, letters: `cat "${home}/letters.json" #` }));
   letters = [];
   // Set up long ago, so that nothing is put down to a change just made.
   writeFileSync(join(home, "state/state.json"), JSON.stringify({ question: { which: "extension listener", since: 1 } }));
@@ -67,10 +67,11 @@ beforeEach(() => {
 after(() => rmSync(home, { recursive: true, force: true }));
 
 const look = (env = {}, ...args) =>
-  new Promise((done) => execFile(process.execPath, [CHECK, ...args], { env: { ...process.env, PATH: `${home}:${process.env.PATH}`, FOLDER: join(home, "state"), SERVICE: service.url, TENANT: "t", CLIENT, GRAPH: `http://127.0.0.1:${graph.address().port}`, HALF_WAIT: "1", PAUSE: "0", MAIL_WAIT: "6000", ...env } }, (error, said, more) => {
+  new Promise((done) => execFile(process.execPath, [CHECK, ...args], { env: { ...process.env, PATH: `${home}:${process.env.PATH}`, FOLDER: join(home, "state"), SERVICE: service.url, TENANT: "t", CLIENT, GRAPH: `http://127.0.0.1:${graph.address().port}`, HALF_WAIT: "1", PAUSE: "0", MAIL_WAIT: "6000", PAGE_WAIT: "8000", ...env } }, (error, said, more) => {
     assert.match(said, /^[^\n]+\n$/, `one line, whatever happens: ${said}${more}`);
     done({ said, code: error?.code ?? 0 });
   }));
+const saved = () => JSON.parse(readFileSync(join(home, "state/state.json"), "utf8"));
 const kept = async () => JSON.stringify([await service.rows("SELECT * FROM counts ORDER BY name"), await service.rows("SELECT key FROM limits ORDER BY key"), await service.rows("SELECT id FROM accounts")]);
 
 test("a newcomer gets as far as Desk's answer, and nothing is made or counted", async () => {
@@ -82,6 +83,13 @@ test("a newcomer gets as far as Desk's answer, and nothing is made or counted", 
   assert.equal(microsoft.asked.redirect_uri, `${service.url}/callback`);
   assert.deepEqual(microsoft.codes, ["12345671"]);
   assert.equal(await kept(), had);
+  // Nor when somebody new came today already.
+  await service.ouro.askAbout({ email: "somebody@mail.example" });
+  const more = await kept();
+  assert.match((await look()).said, /^OK someone new/);
+  assert.equal(await kept(), more);
+  await service.rows("DELETE FROM counts WHERE name = 'new_person'");
+  await service.rows("DELETE FROM limits");
 });
 
 test("when Microsoft wouldn't ask Desk, it stops before the code that makes an account", async () => {
@@ -90,12 +98,14 @@ test("when Microsoft wouldn't ask Desk, it stops before the code that makes an a
   assert.deepEqual(microsoft.codes, []);
 });
 
-test("an error after the code is DOWN, stands without more sign-ups, and ends once two tries pass", async () => {
+test("each look tries for itself, and after two failed ones the line stands without more sign-ups until two tries pass", async () => {
   microsoft.then = errs;
-  const { said, code } = await look();
-  assert.match(said, /^DOWN microsoft-error: .*AADSTS1100001/);
-  assert.equal(code, 1);
-  assert.equal(microsoft.addresses.length, 2);
+  for (const tries of [1, 2]) {
+    const { said, code } = await look({ PAUSE: "600000" });
+    assert.match(said, /^DOWN microsoft-error: .*AADSTS1100001/);
+    assert.equal(code, 1);
+    assert.equal(microsoft.addresses.length, tries);
+  }
   assert.match((await look({ PAUSE: "600000" })).said, /^DOWN microsoft-error: .*seen at/);
   assert.equal(microsoft.addresses.length, 2);
   microsoft.then = asksDesk;
@@ -103,12 +113,45 @@ test("an error after the code is DOWN, stands without more sign-ups, and ends on
   assert.equal(microsoft.addresses.length, 4);
 });
 
-test("a try that fails in each of two looks is DOWN, though another try passes", async () => {
+test("trouble that has passed a minute later isn't seen twice", async () => {
+  microsoft.then = errs;
+  assert.match((await look({ PAUSE: "600000" })).said, /^DOWN /);
+  microsoft.then = asksDesk;
+  assert.match((await look({ PAUSE: "600000" })).said, /^OK /);
   let tries = 0;
-  microsoft.then = (...one) => ((tries += 1) === 1 ? errs(...one) : asksDesk(...one));
-  assert.match((await look()).said, /^OK .*One try failed first/);
-  tries = 0;
-  assert.match((await look()).said, /^DOWN microsoft-error/);
+  microsoft.then = errs;
+  await look();
+  microsoft.then = (...one) => ((tries += 1) === 1 ? asksDesk(...one) : errs(...one));
+  assert.match((await look()).said, /^DOWN /, "one try that passes doesn't end it");
+});
+
+test("whatever Microsoft shows a newcomer instead of the next page is DOWN, and only a limit on the check itself isn't", async () => {
+  for (const [front, line] of [["Service Unavailable HTTP Error 503", /^DOWN microsoft-error/], ["Please wait", /^DOWN stuck/], ["", /^DOWN stuck/], ["Too many requests. Try later.", /^DOWN microsoft-error/], ["Sorry, but we're having trouble signing you in. AADSTS90055", /^DOWN microsoft-error/], ["You have tried too many times.", /^UNREAD check-limited/]]) {
+    microsoft.front = front;
+    assert.match((await look()).said, line, front);
+  }
+  microsoft.front = undefined;
+  microsoft.then = (address, response) => html(response, "Please wait");
+  assert.match((await look()).said, /^DOWN stuck/);
+});
+
+test("a Desk that doesn't answer is DOWN from a computer that is online, and UNREAD from one that isn't", async () => {
+  const nowhere = "http://127.0.0.1:9";
+  assert.match((await look({ SERVICE: nowhere })).said, /^DOWN (question-half-set-up|desk-not-reached)/);
+  settings = { extensions: [], listeners: [] };
+  assert.match((await look({ SERVICE: nowhere })).said, /^DOWN desk-not-reached/);
+  assert.match((await look({ SERVICE: nowhere, GRAPH: nowhere })).said, /^UNREAD offline/);
+});
+
+test("a Desk that sends nobody to sign in is DOWN", async () => {
+  settings = { extensions: [], listeners: [] };
+  for (const status of [404, 403, 200]) {
+    const desk = createServer((request, response) => response.writeHead(request.url.startsWith("/newcomer") ? 404 : status).end()).listen(0, "127.0.0.1");
+    await once(desk, "listening");
+    const { said } = await look({ SERVICE: `http://127.0.0.1:${desk.address().port}` });
+    desk.close();
+    assert.match(said, /^DOWN desk-error/, `${status}`);
+  }
 });
 
 test("half of Microsoft's setup is DOWN, whichever half it is", async () => {
@@ -132,23 +175,71 @@ test("an account made without asking Desk is DOWN, and no later look makes anoth
   assert.match((await look()).said, /^OK someone new/);
 });
 
-test("just after the setup changed, an account made is UNREAD", async () => {
+test("just after the setup changed, no code is entered", async () => {
   rmSync(join(home, "state/state.json"));
   microsoft.then = makesAccount;
-  assert.match((await look()).said, /^UNREAD question-just-changed/);
-  assert.match((await look()).said, /^OK it only got as far as/);
-  assert.equal(microsoft.codes.length, 1);
+  for (let looks = 0; looks < 2; looks += 1) assert.match((await look()).said, /^OK it only got as far as .*changed within the hour/);
+  assert.deepEqual(microsoft.codes, []);
+  writeFileSync(join(home, "state/state.json"), JSON.stringify({ question: { which: "extension listener", since: Date.now() - 61 * 60_000 } }));
+  microsoft.then = asksDesk;
+  assert.match((await look()).said, /^OK someone new/);
+});
+
+test("when the settings can't be read, trouble before the code is still DOWN, and none is UNREAD", async () => {
+  writeFileSync(join(home, "az"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  assert.match((await look()).said, /^UNREAD settings-not-read/);
+  assert.deepEqual(microsoft.codes, []);
+  microsoft.mails = false;
+  assert.match((await look()).said, /^DOWN no-code/);
 });
 
 test("no code is DOWN when the mailbox can be read, and UNREAD when it can't", async () => {
   microsoft.mails = false;
   assert.match((await look()).said, /^DOWN no-code/);
-  assert.equal(microsoft.addresses.length, 1, "a second long wait would tell nobody anything new");
+  const began = Date.now();
+  assert.match((await look({ MAIL_WAIT: "20000" })).said, /^DOWN no-code/);
+  assert.ok(Date.now() - began < 20_000, "the look that confirms it waits half as long");
   rmSync(join(home, "state/state.json"));
   rmSync(join(home, "letters.json"));
   const { said, code } = await look();
   assert.match(said, /^UNREAD mail-not-read/);
   assert.equal(code, 78);
+});
+
+test("a mailbox that fails now and then hides nothing, and its trouble shows neither the command nor a letter", async () => {
+  const use = (letters) => writeFileSync(join(home, "state/settings.json"), JSON.stringify({ address: CHECK_ADDRESS, key: CHECK_KEY, letters }));
+  // Every second time it fails.
+  writeFileSync(join(home, "mail"), `#!/bin/sh\nif [ -e "${home}/odd" ]; then rm "${home}/odd"; exit 1; fi\ntouch "${home}/odd"\ncat "${home}/letters.json"\n`, { mode: 0o755 });
+  use(`"${home}/mail"`);
+  assert.match((await look()).said, /^OK someone new/);
+  microsoft.mails = false;
+  assert.match((await look()).said, /^DOWN no-code|^UNREAD mail-not-read/);
+  for (const letters of ["exit 3; : MARKER", "echo MARKER #"]) {
+    use(letters);
+    const { said } = await look();
+    assert.match(said, /^UNREAD mail-not-read/);
+    assert.doesNotMatch(said, /MARKER/);
+  }
+});
+
+test("every look prints one line, whatever its folder does", async () => {
+  writeFileSync(join(home, "file"), "");
+  const { said, code } = await look({ FOLDER: join(home, "file/state") });
+  assert.match(said, /^UNREAD not-checked/);
+  assert.equal(code, 78);
+  chmodSync(join(home, "state"), 0o500);
+  try {
+    assert.match((await look()).said, /^UNREAD/);
+  } finally {
+    chmodSync(join(home, "state"), 0o700);
+  }
+});
+
+test("only a look that is really running keeps another from starting", async () => {
+  writeFileSync(join(home, "state/lock"), `${process.pid} some other time`);
+  assert.match((await look()).said, /^OK /);
+  const both = await Promise.all([look(), look()]);
+  assert.deepEqual(both.map(({ said }) => said.split(/[ :]/).slice(0, 2).join(" ")).sort(), ["OK someone", "UNREAD already-looking"]);
 });
 
 test("Desk's own failure is DOWN", async () => {
@@ -160,13 +251,14 @@ test("Desk's own failure is DOWN", async () => {
   }
 });
 
-test("a Desk that doesn't know the check, a limit on the check and a page it doesn't know are UNREAD", async () => {
-  microsoft.front = "Too many requests. Try later.";
-  assert.match((await look()).said, /^UNREAD check-limited/);
-  writeFileSync(join(home, "state/settings.json"), JSON.stringify({ address: "another@mail.example", letters: "echo '[]' #" }));
-  assert.match((await look()).said, /^UNREAD check-not-known/);
-  assert.deepEqual(microsoft.addresses, []);
+test("a Desk that doesn't know the check is asked for a code and no more", async () => {
+  for (const settings of [{ address: "another@mail.example", key: CHECK_KEY }, { address: CHECK_ADDRESS, key: "wrong" }, { address: CHECK_ADDRESS }]) {
+    writeFileSync(join(home, "state/settings.json"), JSON.stringify({ letters: `cat "${home}/letters.json" #`, ...settings }));
+    assert.match((await look()).said, /^UNREAD check-not-known/);
+  }
+  assert.deepEqual(microsoft.codes, []);
   assert.ok(!existsSync(join(home, "state/lock")));
+  assert.ok(!saved().down);
 });
 
 test("a day with no places left and a code Microsoft refuses are DOWN", async () => {
@@ -186,12 +278,16 @@ test("a letter that is only HTML is read, and one without a code is UNREAD", asy
   microsoft.letter = () => `<style>.c{color:#12345678}</style><p>Account verification code:</p><p class="c"><b>12345671</b></p>`;
   assert.match((await look()).said, /^OK someone new/);
   assert.deepEqual(microsoft.codes, ["12345671"]);
+  microsoft.letter = () => "Account verification code: see https://go.example/?LinkId=521839 or use code 12345672";
+  assert.match((await look()).said, /^OK someone new/);
+  assert.equal(microsoft.codes.at(-1), "12345672");
   microsoft.letter = () => "Account verification code: see https://go.example/?LinkId=521839";
   assert.match((await look()).said, /^UNREAD letter-not-known/);
 });
 
 test("only the check's own address is turned away as the check", async () => {
-  const title = async (email) => (await (await service.ouro.askAbout({ email })).json()).data.actions[0].title;
+  const title = async (email, identities) => (await (await service.ouro.askAbout({ email, identities })).json()).data.actions[0].title;
   assert.match(await title(CHECK_ADDRESS.toUpperCase()), /sign-up check got through/);
   assert.equal(await title(`x${CHECK_ADDRESS}`), undefined);
+  for (const issuerAssignedId of [null, undefined, 7]) assert.equal(await title("", [{ issuerAssignedId }]), undefined);
 });

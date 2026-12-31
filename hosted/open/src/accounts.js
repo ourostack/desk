@@ -55,8 +55,8 @@ const FULL = "EXISTS (SELECT 1 FROM counts WHERE day = ?1 AND name IN ('new_pers
 /** Whether today's new people or new desks have reached the limit. */
 export const fullToday = async (env) => Boolean((await env.DB.prepare(`SELECT ${FULL} AS yes`).bind(day(), NEW_A_DAY).first()).yes);
 
-/** Whether someone new, `who`, may have an Ouro sign-in today: `yes`, `full` (too many from everyone) or `busy` (too many from their network). They count once a day however often they try. Checked and counted together, so many at once can't pass the limit. */
-export async function admit(env, who, ip) {
+/** Whether someone new, `who`, may have an Ouro sign-in today: `yes`, `full` (too many from everyone) or `busy` (too many from their network). They count once a day however often they try. Checked and counted together, so many at once can't pass the limit. With `undo`, for our own sign-up check, the same work leaves nothing behind. */
+export async function admit(env, who, ip, undo = false) {
   const [them, network] = await Promise.all([code(env, `new ${who} ${day()}`), code(env, `newcomers ${networkOf(ip)} ${day()}`)]);
   const ends = Date.now() + DAY;
   const counting = "EXISTS (SELECT 1 FROM limits WHERE key = ?1 AND count = 0)";
@@ -67,21 +67,15 @@ export async function admit(env, who, ip) {
     env.DB.prepare(`INSERT INTO counts SELECT ?2, 0, 'new_person', 1 WHERE ${counting} ON CONFLICT DO UPDATE SET count = count + 1`).bind(them, day()),
     env.DB.prepare("UPDATE limits SET count = 1 WHERE key = ?").bind(them),
     env.DB.prepare(`SELECT EXISTS (SELECT 1 FROM limits WHERE key = ?3) AS yes, ${FULL} AS full`).bind(day(), NEW_A_DAY, them),
+    ...(undo
+      ? [
+          env.DB.prepare("UPDATE counts SET count = count - 1 WHERE day = ?2 AND ours = 0 AND name = 'new_person' AND EXISTS (SELECT 1 FROM limits WHERE key = ?1)").bind(them, day()),
+          env.DB.prepare("DELETE FROM counts WHERE name = 'new_person' AND count = 0"),
+          env.DB.prepare("DELETE FROM limits WHERE key IN (?, ?)").bind(them, network),
+        ]
+      : []),
   ]);
   return found.yes ? "yes" : found.full ? "full" : "busy";
-}
-
-/** Does the database work `admit` does, for our own sign-up check: writes in both tables and reads the limit, and leaves nothing behind. Answers whether today is full. */
-export async function rehearse(env) {
-  const row = crypto.randomUUID();
-  const results = await env.DB.batch([
-    env.DB.prepare("INSERT INTO limits VALUES (?, 1, ?)").bind(row, Date.now() + DAY),
-    env.DB.prepare("DELETE FROM limits WHERE key = ?").bind(row),
-    env.DB.prepare("INSERT INTO counts VALUES (?, 0, ?, 1)").bind(day(), row),
-    env.DB.prepare("DELETE FROM counts WHERE name = ?").bind(row),
-    env.DB.prepare(`SELECT ${FULL} AS yes`).bind(day(), NEW_A_DAY),
-  ]);
-  return Boolean(results.at(-1).results[0].yes);
 }
 
 /** Makes a newcomer's desk and answers as `whoIs` does, or `{ refused }` with `closed` (sign-ups aren't open), `busy` (too many new desks from one network today) or `full` (too many from everyone). */
