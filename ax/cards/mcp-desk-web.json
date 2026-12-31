@@ -2,8 +2,8 @@
   "errors": [
     {
       "code": "unknown-door",
-      "means": "desk-web serves only browser_context and browser_command, and the name called is neither.",
-      "fix": "Call tools/list on desk-web and use one of the two names it lists."
+      "means": "The browser process serves only browser_context and browser_command, and the name called is neither.",
+      "fix": "Call tools/list on the desk server and use browser_context or browser_command as it lists them."
     }
   ],
   "doors": [
@@ -64,7 +64,7 @@
         {
           "code": "browser-home-unsafe",
           "means": "Desk can't verify the Mac Keychain folder under HOME. A fresh restart or an idle reopen of either fresh or mine can trigger a Keychain reset dialog.",
-          "fix": "Restart desk-web with the Mac account's normal HOME and use a fresh temporary browser profile."
+          "fix": "Restart Desk with the Mac account's normal HOME and use a fresh temporary browser profile."
         },
         {
           "code": "auth-snapshot-invalidated",

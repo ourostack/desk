@@ -972,17 +972,22 @@ async function webServer(ctx, world, options) {
           const snapshot = await step("snapshot", () => session.call("browser_command", { contextId, args: ["snapshot"] }, 60000))
           assert(/button "Press me"/u.test(snapshot.text), `snapshot: ${snapshot.text.slice(0, 300)}`)
           await step("idle restart", async () => {
-            await session.call("desk_status")
-            const before = await childPids(session.child.pid)
+            // A call that brings a new child up shows that Desk's server had stopped; the children from before it hold the browser.
             const until = performance.now() + 90000
-            for (let now = before; before.every((pid) => now.includes(pid)); now = await childPids(session.child.pid)) {
-              assert(performance.now() < until, `Desk's idle server did not stop: ${before}`)
-              await new Promise((resolve) => setTimeout(resolve, 500))
+            let kept = []
+            let started = []
+            while (started.length === 0) {
+              assert(performance.now() < until, `Desk's idle server did not stop: ${kept}`)
+              await new Promise((resolve) => setTimeout(resolve, 2 * BROWSER_IDLE_MS))
+              kept = await childPids(session.child.pid)
+              const status = await session.call("desk_status")
+              assert(!status.isError, `desk_status after the idle stop: ${status.text.slice(0, 300)}`)
+              const now = await childPids(session.child.pid)
+              started = now.filter((pid) => !kept.includes(pid))
+              assert(kept.some((pid) => now.includes(pid)), `the browser process did not outlive Desk's idle stop: ${kept}, then ${now}`)
             }
-            const kept = await session.call("browser_command", { contextId, args: ["snapshot"] }, 60000)
-            assert(/button "Press me"/u.test(kept.text), `the browser did not outlive Desk's idle stop: ${kept.text.slice(0, 300)}`)
-            const status = await session.call("desk_status")
-            assert(!status.isError, `desk_status after the idle stop: ${status.text.slice(0, 300)}`)
+            const page = await session.call("browser_command", { contextId, args: ["snapshot"] }, 60000)
+            assert(/button "Press me"/u.test(page.text), `the browser did not outlive Desk's idle stop: ${page.text.slice(0, 300)}`)
           })
         } finally {
           const closed = await step("close", () => session.call("browser_context", { action: "close", contextId }, 60000))

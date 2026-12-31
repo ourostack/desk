@@ -319,14 +319,18 @@ test("a hosted Desk offers no browser, and a removed copy opens it from the newe
     const folder = path.join(cache, version)
     mkdirSync(path.join(folder, "mcp"), { recursive: true })
     writeFileSync(path.join(folder, "plugin.json"), JSON.stringify({ name: "desk", repository: "r", version }))
-    writeFileSync(path.join(folder, "mcp", "package.json"), JSON.stringify({ version, toolProtocol: 1, engines: { node: ">=8" } }))
+    writeFileSync(path.join(folder, "mcp", "package.json"), JSON.stringify({ version, toolProtocol: 1, engines: { node: ">=18" } }))
     for (const file of ["index.js", "web.cjs"]) writeFileSync(path.join(folder, "mcp", file), "")
     cpSync(path.join(mcpRoot, "web-catalog.json"), path.join(folder, "mcp", "web-catalog.json"))
     return folder
   }
   const started = copy("1.0.0")
   const newer = copy("1.1.0")
-  const run = (env) => {
+  const home = await mkTempRoot("desk-browser-home-")
+  const chosen = path.join(home, ".nvm", "versions", "node", "v22.18.0", "bin", "node")
+  mkdirSync(path.dirname(chosen), { recursive: true })
+  writeFileSync(chosen, "", { mode: 0o755 })
+  const run = (env, options) => {
     const stdin = new PassThrough()
     const spawned = []
     bootstrap.run({
@@ -334,17 +338,19 @@ test("a hosted Desk offers no browser, and a removed copy opens it from the newe
       importIndex: (file, args, streams) => { streams.input.on("data", () => {}); return new Promise(() => {}) },
       // Desk's own server may run in another installed Node; only the browser's process counts here.
       spawn: (command, args) => { if (args[0].endsWith("web.cjs")) spawned.push(args[0]); return fakeBrowser() },
+      ...options,
     })
     return { stdin, spawned }
   }
   const hosted = run({ DESK_HOSTED: "1" })
   const local = run({})
+  const old = run({}, { current: { path: path.join(home, "old-node"), version: "v16.20.2", abi: "93" }, homeDir: home, systemPrefix: home, platform: "linux", arch: "x64", probe: () => ({ version: "22.18.0", abi: "127" }) })
   await tick()
   renameSync(started, `${cache}-removed`)
   assert.equal(existsSync(started), false)
-  for (const each of [hosted, local]) each.stdin.write(browserCall(1))
+  for (const each of [hosted, local, old]) each.stdin.write(browserCall(1))
   await tick(); await tick()
   removeTreeSync(`${cache}-removed`)
   assert.deepEqual(hosted.spawned, [])
-  assert.deepEqual(local.spawned, [path.join(newer, "mcp", "web.cjs")])
+  for (const each of [local, old]) assert.deepEqual(each.spawned, [path.join(newer, "mcp", "web.cjs")])
 })

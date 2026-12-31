@@ -716,11 +716,11 @@ function noteFor(turn, notes, key) {
   return notes[key];
 }
 
-// A context that opened before debugging came on is told once; the same call again, and every later one, runs.
+// A context that opened before debugging came on is told once of each kind; the same call again, and every later one, runs.
 function noteDebugging(s, record, turn) {
   if (!record || record.kind !== "mine") return;
-  var on = debuggingOn(s);
-  if (!on.length || !noteFor(turn, record.notes, "debugging")) return;
+  var on = debuggingOn(s).filter(function (name) { return noteFor(turn, record.notes, "debugging " + name); });
+  if (!on.length) return;
   throw plain("Run the same command again to go ahead. " + debuggingNote(on), "BROWSER_DEBUGGING_ON");
 }
 
@@ -914,8 +914,7 @@ function noteBeforeOpen(s, kind, notes, turn, told) {
   var missingHome = homeLacksKeychain(s);
   if (!missingHome) delete told.home;
   var home = missingHome && untold("home");
-  var on = kind === "mine" ? debuggingOn(s) : [];
-  if (on.length && !untold("debugging")) on = [];
+  var on = kind === "mine" ? debuggingOn(s).filter(function (name) { return untold("debugging " + name); }) : [];
   if (!home && !on.length) return;
   var parts = [];
   if (home) parts.push("Desk's HOME has no keychain folder (Library/Keychains), and a Mac browser started that way can put a keychain reset dialog on the person's screen. To avoid that, restart Desk with the Mac account's normal HOME. If you open it anyway, first tell the person, in a message before the call: a \"Keychain Not Found\" dialog from Desk's browser may open, and they should not press Return, because that resets their keychain.");
