@@ -937,12 +937,12 @@ async function webServer(ctx, world, options) {
   await new Promise((resolve) => page.listen(0, "127.0.0.1", resolve))
   const url = `http://127.0.0.1:${page.address().port}/`
   const session = await check(ctx, "desk_web.handshake", "browser", async () => {
-    const launch = serverLaunch(world, "desk-web")
-    const s = new McpSession({ ...launch, env: browserEnv(world.home, launch.env, { mine: options.mine }), name: `${world.host} desk-web` })
+    const launch = serverLaunch(world, "desk")
+    const s = new McpSession({ ...launch, env: browserEnv(world.home, launch.env, { mine: options.mine }), name: `${world.host} browser` })
     await s.handshake(world.host)
     metric(ctx, "web_server_cold_start_ms", s.toolsListMs, "ms")
-    const names = s.tools.map((tool) => tool.name).sort()
-    assert(JSON.stringify(names) === JSON.stringify(["browser_command", "browser_context"]), `desk-web tools: ${names}`)
+    const names = s.tools.map((tool) => tool.name)
+    for (const name of ["browser_command", "browser_context"]) assert(names.includes(name), `the Desk server lists no ${name}: ${names}`)
     return s
   })
   if (!session) {
@@ -984,7 +984,7 @@ async function webServer(ctx, world, options) {
     progress("close_web", ctx)
     const info = await session.close()
     metric(ctx, "web_server_peak_rss_mib", session.rss.peakKiB / 1024, "MiB")
-    await check(ctx, "desk_web.exits_on_stdin_close", "browser", () => assert(!info.forced, `desk-web needed a signal to exit (${JSON.stringify(info)})`))
+    await check(ctx, "desk_web.exits_on_stdin_close", "browser", () => assert(!info.forced, `Desk needed a signal to exit after a browser was used (${JSON.stringify(info)})`))
     page.close()
   }
 }

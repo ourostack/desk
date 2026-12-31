@@ -695,7 +695,7 @@ function debuggingOn(s) {
   });
   var runtime = s.runtimeStateReader();
   if (runtime.inspectorActive || require("node:inspector").url()) on.push("an attached Node inspector");
-  if (!shippedLauncherArgs(s, runtime.execArgv)) {
+  if (!shippedLauncherArgs(runtime.execArgv)) {
     runtime.execArgv.forEach(function (arg) {
       if (/^-/.test(arg) && !/^--test(?:$|-(?:name|skip)-pattern=)/.test(arg)) on.push(arg.split("=")[0]);
     });
@@ -724,17 +724,16 @@ function noteDebugging(s, record, turn) {
   throw plain("Run the same command again to go ahead. " + debuggingNote(on), "BROWSER_DEBUGGING_ON");
 }
 
-// Claude Code and Codex start desk-web as `node -e <bootstrap>`, so execArgv is exactly ["-e", <that bootstrap>].
-// The bootstrap Desk ships in .mcp.claude-codex.json is not worth a note; any other script or extra flag is.
-function shippedLauncherArgs(s, execArgv) {
-  if (execArgv.length !== 2 || execArgv[0] !== "-e" || typeof execArgv[1] !== "string") return false;
-  try {
-    var config = JSON.parse(fs.readFileSync(path.join(s.pluginRoot, ".mcp.claude-codex.json"), "utf8"));
-    var args = config.mcpServers["desk-web"].args;
-    return args.length === 2 && args[0] === "-e" && args[1] === execArgv[1];
-  } catch (error) {
-    return false;
-  }
+// Until #4460, Claude Code and Codex started desk-web themselves as `node -e <launcher>`, with one of these launchers (SHA-256).
+// A server still running from then loads this file when it follows a newer release. Its launcher is not worth a note; any other script or extra flag is.
+var SHIPPED_LAUNCHERS = [
+  "068c7d6be261ad3d1a22363c3e29473a845e212e90b159fa5029a5fc8788363c",
+  "c8acf3c4c690a44a154048bbb214e4fd497db1d9c3ee10bf9758565cb9b7e5db",
+  "13523cf49acae6c6fc23c418f6c11f6be701afa5bdeece44ad5c2d3a710b9b7c"
+];
+function shippedLauncherArgs(execArgv) {
+  return execArgv.length === 2 && execArgv[0] === "-e" && typeof execArgv[1] === "string" &&
+    SHIPPED_LAUNCHERS.indexOf(crypto.createHash("sha256").update(execArgv[1]).digest("hex")) !== -1;
 }
 
 function loadAuthDriver(s) {

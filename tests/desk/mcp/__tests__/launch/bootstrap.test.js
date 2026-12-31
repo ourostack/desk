@@ -712,7 +712,7 @@ function fakeChild() {
   return child
 }
 
-test("another Node runs index.js under the idle proxy by default, and directly with inherited stdio when DESK_MCP_IDLE_MS=0", async () => {
+test("another Node runs index.js under the idle proxy by default, and directly, behind the browser tools, when DESK_MCP_IDLE_MS=0", async () => {
   const root = await mkTempRoot("desk-bootstrap-reexec-")
   const chosen = fakeNode(path.join(root, "home", ".nvm", "versions", "node", "v22.18.0", "bin", "node"), "22.18.0", "127")
   const proxySpawns = []
@@ -737,20 +737,30 @@ test("another Node runs index.js under the idle proxy by default, and directly w
   const exits = []
   const kills = []
   const spawns = []
-  const child = fakeChild()
+  const child = Object.assign(fakeChild(), { pid: 4242, stdin: new PassThrough() })
+  const directInput = new PassThrough()
+  const directOutput = new PassThrough()
+  const answers = collect(directOutput)
   bootstrap.run({
     ...machine(root, { env: { PATH: "", DESK_MCP_IDLE_MS: "0" } }),
     args: ["--root", "/desk"],
+    stdin: directInput,
+    stdout: directOutput,
     spawn: (file, argv, options) => { spawns.push([file, argv, options.stdio]); return child },
     signals,
     exit: (code) => exits.push(code),
     kill: (pid, signal) => kills.push([pid, signal]),
   })
-  assert.deepEqual(spawns, [[chosen, [indexPath, "--root", "/desk"], "inherit"]])
+  assert.deepEqual(spawns, [[chosen, [indexPath, "--root", "/desk"], ["pipe", "pipe", "inherit"]]])
+  directInput.write('{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n')
+  await new Promise((resolve) => child.stdin.once("data", resolve))
+  child.stdout.write('{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"note"}]}}\n')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(answers()[0].result.tools.map((tool) => tool.name), ["note", "browser_context", "browser_command"])
   signals.emit("SIGTERM")
   signals.emit("SIGINT")
   assert.deepEqual(child.killed, ["SIGTERM", "SIGINT"])
-  child.emit("exit", 3, null)
+  child.emit("close", 3, null)
   assert.deepEqual(exits, [3])
   assert.equal(signals.listenerCount("SIGTERM"), 0)
 
@@ -758,12 +768,14 @@ test("another Node runs index.js under the idle proxy by default, and directly w
   bootstrap.run({
     ...machine(root, { env: { PATH: "", DESK_MCP_IDLE_MS: "0" } }),
     args: [],
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
     spawn: () => second,
     signals,
     exit: (code) => exits.push(code),
     kill: (pid, signal) => kills.push([pid, signal]),
   })
-  second.emit("exit", null, "SIGKILL")
+  second.emit("close", null, "SIGKILL")
   assert.deepEqual(kills, [[process.pid, "SIGKILL"]])
 })
 

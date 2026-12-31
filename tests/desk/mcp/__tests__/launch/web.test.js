@@ -14,6 +14,7 @@ import * as path from "node:path"
 import { PassThrough } from "node:stream"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
+import { OLD_WEB_LAUNCHER } from "./_old_web_launcher.js"
 import { different } from "../_file_identity.js"
 import { NO_POSIX_MODES, isWindows } from "../_platform.js"
 import { fakeDriver, PASSWORD } from "./_auth_fixtures.js"
@@ -932,7 +933,7 @@ test("debugging that can write a signed-in browser to a log is named once before
   const fixture = await setup()
   makeProfile(path.join(fixture.profiles, "edge"))
   const env = fixture.options.env
-  const shipped = JSON.parse(fs.readFileSync(path.join(repoRoot, "plugins", "desk", ".mcp.claude-codex.json"), "utf8")).mcpServers["desk-web"].args
+  const shipped = ["-e", OLD_WEB_LAUNCHER]
   const flags = (execArgv, inspectorActive = false) => ({ runtimeStateReader: () => ({ execArgv, inspectorActive }) })
   for (const [extra, named] of [
     [{ env: { ...env, NODE_OPTIONS: "--require SECRET_VALUE.js" } }, "NODE_OPTIONS"],
@@ -945,7 +946,6 @@ test("debugging that can write a signed-in browser to a log is named once before
     [flags([], true), "an attached Node inspector"],
     [flags(["-e", shipped[1] + ";SECRET_VALUE"]), "-e"],
     [flags(["--no-warnings", ...shipped]), "--no-warnings, -e"],
-    [{ ...flags(shipped), pluginRoot: await mkTempRoot("desk-web-noconfig-") }, "-e"],
   ]) {
     const told = await openToldOnce(extra, fixture)
     assert.ok(told.includes(`desk-web is running with ${named}, which can write pages and cookies to a log or a debugger.`), told)
@@ -963,7 +963,7 @@ test("this process's own options count, even when the supplied environment is cl
 test("mine opens without a note under Desk's own launcher, test flags and debugging that is switched off", async () => {
   const { options, profiles } = await setup()
   makeProfile(path.join(profiles, "edge"))
-  const shipped = JSON.parse(fs.readFileSync(path.join(repoRoot, "plugins", "desk", ".mcp.claude-codex.json"), "utf8")).mcpServers["desk-web"].args
+  const shipped = ["-e", OLD_WEB_LAUNCHER]
   for (const [execArgv, PWDEBUG] of [[shipped, ""], [["--test", "--test-name-pattern=synthetic"], "0"], [[], "false"]]) {
     const controller = web.createController({ ...options, env: { ...options.env, PWDEBUG }, runtimeStateReader: () => ({ execArgv, inspectorActive: false }) })
     const opened = await controller.call("browser_context", { action: "open", browser: "mine" })

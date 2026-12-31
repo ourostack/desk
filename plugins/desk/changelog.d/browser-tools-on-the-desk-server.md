@@ -1,0 +1,3 @@
+A session that never opens a browser no longer has a browser process. `browser_context` and `browser_command` are now tools of the `desk` server, still listed when a session starts, and their process starts on the first call. Before, every Claude Code and Copilot CLI session started a separate `desk-web` server and kept it to the end, used or not.
+
+The tools' full names change with the server: `desk-web-browser_context` is now `desk-browser_context` in Copilot CLI, and `mcp__plugin_desk_desk-web__browser_context` is now `mcp__plugin_desk_desk__browser_context` in Claude Code, and the same for `browser_command`. Update any permission rule or allow list that uses the old names. If you added `desk-web` to `~/.copilot/mcp-config.json` yourself, delete that entry.
