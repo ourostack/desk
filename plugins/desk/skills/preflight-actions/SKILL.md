@@ -61,7 +61,7 @@ Only a person can stop other agents' work, whatever the stop is called. A lead c
 
 **Ended before this turn?** A hold is over when the operator, or whoever called it, said so in their own words, wherever those words are recorded, such as a dated quote in the shared instructions. If no record names a person who asked, or says one did, and it isn't your lead's stop, it's also over once the agent who called it or passed it on says so. It's over even if your own note, another agent's or a `Look again by:` time still waits for it. Take their words as they stand: ask nobody, other agents included, what was meant, who asked for the hold, for exact or newer words, or which records to keep. Then, in this order:
 
-1. Edit your own notes that wait for it, on issues and cards, to say what's happening now. Take out the pause, its reason and its `Look again by:` time, and don't reuse that time for another wait.
+1. Edit your own notes that wait for it, on issues and cards, to say what's happening now. Take out the pause, its reason, its `Look again by:` time and any label that was only for it, and don't reuse that time for another wait.
 2. Copy only the records someone named, as above, to a folder that lasts.
 3. Finish the waiting work.
 4. Tell the operator what you did, and where any copy is. No message, the first included, says the work is paused or asks whether the hold still stands.
