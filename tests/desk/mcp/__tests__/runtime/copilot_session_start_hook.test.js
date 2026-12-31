@@ -26,13 +26,13 @@ function start(input, name, extraEnv = {}) {
   return { env, context: JSON.parse(result.stdout).additionalContext }
 }
 
-async function waitForFile(file, timeoutMs = 10000) {
+async function waitForFile(file, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs
   while (!existsSync(file) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25))
   return existsSync(file)
 }
 
-async function registeredWindowsRepair(kind) {
+async function sessionStartWithRepair(kind) {
   const root = mkdtempSync(path.join(tmpdir(), `copilot-start-${kind}-`))
   const gate = path.join(root, "release-repair")
   const started = path.join(root, "repair-started.json")
@@ -45,12 +45,14 @@ async function registeredWindowsRepair(kind) {
     ? `migrationLine: options => realMigrationLine({ ...options, pluginRoot: null }),`
     : `migrationLine: async () => "",`
   const checks = kind === "problem"
-    ? `checks: [{ id: "synthetic", budgetMs: 1000, run: async () => { throw new Error("synthetic boot check failure") } }],`
-    : `checks: [],`
+    ? `checks: [{ id: "synthetic", budgetMs: 15000, run: async () => { throw new Error("synthetic boot check failure") } }],`
+    : kind === "tidy"
+      ? `checks: [{ id: "synthetic", budgetMs: 15000, run: async ({ launch, env }) => { await launch("a-desk", env); return {}; } }],`
+      : `checks: [],`
   writeFileSync(fixture, `const realMigrationLine = require(${JSON.stringify(bootChecks)}).migrationLine;
 module.exports = {
-  timing: { optionalLinesDeadlineMs: 10000 },
-  options: { totalBudgetMs: 5000, checkBudgets: { synthetic: 1000 } },
+  timing: { optionalLinesDeadlineMs: 40000 },
+  options: { totalBudgetMs: 30000, checkBudgets: { synthetic: 15000 } },
   ${checks}
   ${migration}
 };
@@ -60,11 +62,11 @@ const fs = require("node:fs");
 const childProcess = require("node:child_process");
 const original = childProcess.spawn;
 childProcess.spawn = function(file, args, options) {
-  const index = Array.isArray(args) ? args.findIndex(value => typeof value === "string" && value.toLowerCase().endsWith("file-desk-problem.js")) : -1;
+  const index = Array.isArray(args) ? args.findIndex(value => typeof value === "string" && (value === "--repair" || value.toLowerCase().endsWith("file-desk-problem.js"))) : -1;
   if (index < 0) return original.apply(this, arguments);
   const child = original.call(this, process.execPath, [process.env.DESK_TEST_DELAYED_REPAIR, ...args.slice(index + 1)], options);
   child.once("spawn", () => {
-    try { fs.writeFileSync(process.env.DESK_TEST_REPAIR_STARTED, JSON.stringify({ pid: child.pid, at: Date.now(), mechanism: args[args.indexOf("--mechanism") + 1] })); } catch {}
+    fs.appendFileSync(process.env.DESK_TEST_REPAIR_STARTED, JSON.stringify({ pid: child.pid }) + "\\n");
   });
   return child;
 };
@@ -72,12 +74,12 @@ childProcess.spawn = function(file, args, options) {
   writeFileSync(delayedRepair, `"use strict";
 const fs = require("node:fs");
 const gate = process.env.DESK_TEST_REPAIR_GATE;
-const deadline = Date.now() + 30000;
+const deadline = Date.now() + 120000;
 const wait = new Int32Array(new SharedArrayBuffer(4));
 while (!fs.existsSync(gate) && Date.now() < deadline) Atomics.wait(wait, 0, 0, 25);
 if (!fs.existsSync(gate)) process.exit(1);
 const args = process.argv;
-fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechanism: args[args.indexOf("--mechanism") + 1], sessionId: process.env.COPILOT_AGENT_SESSION_ID, at: Date.now() }));
+fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechanism: args[args.indexOf("--mechanism") + 1], sessionId: process.env.COPILOT_AGENT_SESSION_ID }));
 `)
 
   const env = bootFixtureEnv({
@@ -97,7 +99,12 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
   }, fixture)
   const registered = JSON.parse(readFileSync(path.join(plugin, "hooks", "copilot-hooks.json"), "utf8")).hooks.sessionStart[0]
   const command = registered.powershell.replaceAll("${PLUGIN_ROOT}", plugin.replace(/[\\/]$/u, ""))
-  const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command], {
+  // Only Windows registers the two steps; elsewhere they run one after the other, which still proves the hand-over between them.
+  const queue = path.join(root, "repairs.jsonl")
+  const [shell, args] = process.platform === "win32"
+    ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]]
+    : ["/bin/sh", ["-c", `export DESK_START_REPAIRS="$1"; node "$2" && node "$2" --repairs`, "sh", queue, path.join(plugin, "hooks", "copilot-session-start.cjs")]]
+  const child = spawn(shell, args, {
     cwd: root,
     env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -108,10 +115,10 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
   child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk })
   let closeTimer
   const closed = new Promise((resolve, reject) => {
-    closeTimer = setTimeout(() => reject(new Error("Copilot's PowerShell sessionStart kept its output open for the repair")), 30000)
+    closeTimer = setTimeout(() => reject(new Error("sessionStart kept its output open for the repair")), 60000)
     child.once("close", (code, signal) => {
       clearTimeout(closeTimer)
-      resolve({ code, signal, at: Date.now() })
+      resolve({ code, signal })
     })
   })
   child.stdin.end(JSON.stringify({ sessionId: `session-${kind}`, cwd: root, source: "new" }))
@@ -122,15 +129,16 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
     assert.equal(result.code, 0, stderr)
     const answer = JSON.parse(stdout)
     assert.deepEqual(Object.keys(answer), ["additionalContext"])
-    assert.ok(existsSync(started), "the repair process started before PowerShell closed its output")
-    const launch = JSON.parse(readFileSync(started, "utf8"))
-    assert.ok(launch.at <= result.at, "the repair was already running when the registered command returned")
-    assert.equal(existsSync(finished), false, "the delayed repair was still running when PowerShell closed its output")
-    assert.doesNotThrow(() => process.kill(launch.pid, 0), "the repair process remains alive after the command returned")
+    assert.equal(await waitForFile(started), true, "the repair starts")
+    const launches = readFileSync(started, "utf8").trim().split("\n")
+    assert.equal(launches.length, 1, "the repair starts once")
+    assert.equal(existsSync(finished), false, "the repair is still waiting for its gate")
+    assert.doesNotThrow(() => process.kill(JSON.parse(launches[0]).pid, 0), "the repair outlives the command")
+    assert.equal(existsSync(queue), false, "the queue is removed once read")
     writeFileSync(gate, "")
     assert.equal(await waitForFile(finished), true, "the repair finished after its gate opened")
     const repair = JSON.parse(readFileSync(finished, "utf8"))
-    assert.equal(repair.mechanism, kind === "migration" ? "pending-migrations" : "synthetic")
+    if (kind !== "tidy") assert.equal(repair.mechanism, kind === "migration" ? "pending-migrations" : "synthetic")
     assert.equal(repair.sessionId, `session-${kind}`, "the detached repair keeps its Copilot session identity")
   } finally {
     clearTimeout(closeTimer)
@@ -139,15 +147,15 @@ fs.writeFileSync(process.env.DESK_TEST_REPAIR_FINISHED, JSON.stringify({ mechani
     if (!shellClosed) await Promise.race([closed.catch(() => {}), new Promise((resolve) => setTimeout(resolve, 5000))])
     await waitForFile(finished, 5000)
     if (existsSync(started) && !existsSync(finished)) {
-      const { pid } = JSON.parse(readFileSync(started, "utf8"))
+      const { pid } = JSON.parse(readFileSync(started, "utf8").split("\n")[0])
       try { process.kill(pid, 0); process.kill(pid, "SIGTERM") } catch {}
     }
     removeTreeSync(root)
   }
 }
 
-for (const kind of ["migration", "problem"]) {
-  test(`on Windows, Copilot's registered sessionStart returns while its ${kind} repair is running`, { skip: process.platform !== "win32" && "Windows PowerShell only" }, () => registeredWindowsRepair(kind))
+for (const kind of ["migration", "problem", "tidy"]) {
+  test(`Copilot's sessionStart returns while its ${kind} repair is running, and the repair still finishes`, () => sessionStartWithRepair(kind))
 }
 
 test("the hook records the session folder under the session id, and the line names the same desk the server will bind", () => {

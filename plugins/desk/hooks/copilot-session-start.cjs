@@ -10,8 +10,6 @@ const path = require("node:path");
 
 // How long the hook may keep running after its output is written, for cancelled children to close.
 const EXIT_GRACE_MS = 500;
-const REPAIR_HANDOFF_ENV = "DESK_COPILOT_START_REPAIR_HANDOFF";
-const queuedRepairs = [];
 
 const pluginRoot = process.env.PLUGIN_ROOT || path.resolve(__dirname, "..");
 const foundationPath = path.join(pluginRoot, "skills", "using-desk", "SKILL.md");
@@ -191,6 +189,24 @@ async function bootSection({ folder, sessionId, source }) {
   }
 }
 
+// On Windows a process this hook starts holds the host's pipe open until it ends, however it is detached. So there the registered command
+// names a file for what the checks want started, and once this hook has answered it runs this file with `--repairs`, outside the pipe.
+function repairLaunchers() {
+  const queue = process.env.DESK_START_REPAIRS;
+  if (!queue) return {};
+  const { repairCommand } = require("./lib/boot-checks.cjs");
+  const launchRepair = async (command, env) => fs.appendFileSync(queue, `${JSON.stringify({ command, sessionId: env.COPILOT_AGENT_SESSION_ID })}\n`, { mode: 0o600 });
+  return { launchRepair, launch: (root, env) => launchRepair(repairCommand(root), env) };
+}
+
+async function startQueuedRepairs() {
+  const { DESK_START_REPAIRS: queue, ...env } = process.env;
+  const repairs = fs.readFileSync(queue, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  fs.unlinkSync(queue);
+  const { launchCommand } = require("./lib/boot-checks.cjs");
+  await Promise.allSettled(repairs.map(({ command, sessionId }) => launchCommand(command, sessionId ? { ...env, COPILOT_AGENT_SESSION_ID: sessionId } : env)));
+}
+
 // Let Desk's shared startup module resolve the root the way the Desk server will, with the session folder as the
 // project folder, so the line never names a root the server will not use.
 async function startupDirection() {
@@ -211,17 +227,10 @@ async function startupDirection() {
     // add one line only when a migration is pending.
     // Copilot gives the session id on stdin only, and the checks look for this session's push hold by it.
     const env = session.sessionId ? { ...process.env, COPILOT_AGENT_SESSION_ID: session.sessionId } : process.env;
-    const collectRepair = process.platform === "win32" && process.env[REPAIR_HANDOFF_ENV] === "1"
-      ? async (command, repairEnv) => {
-        queuedRepairs.push({
-          command,
-          ...(typeof repairEnv?.COPILOT_AGENT_SESSION_ID === "string" ? { copilotAgentSessionId: repairEnv.COPILOT_AGENT_SESSION_ID } : {}),
-        });
-      }
-      : undefined;
+    const launchers = repairLaunchers();
     const optional = Promise.all([
-      runBootChecks({ host: "copilot", env, sessionFolder, ...(collectRepair ? { launchRepair: collectRepair } : {}) }),
-      migrationLine({ host: "copilot", env, sessionFolder, ...(collectRepair ? { launchRepair: collectRepair } : {}) }),
+      runBootChecks({ host: "copilot", env, sessionFolder, ...launchers }),
+      migrationLine({ host: "copilot", env, sessionFolder, ...launchers }),
     ]);
     // The awaits below must not leave a rejection here unhandled (it would end the hook with no output); the race still
     // rejects into this function's catch, as before.
@@ -268,12 +277,11 @@ function emit(additionalContext) {
   // check past its budget, a migration block being stopped) may hold it for long. Cancelled children get a moment to close
   // first; the timer does not itself keep the process alive. Every repair and delivery it started is detached.
   // session-start.sh takes only whole lines, so there the answer ends with a newline.
-  const answer = { additionalContext };
-  if (process.platform === "win32" && process.env[REPAIR_HANDOFF_ENV] === "1") answer.deskBootRepairs = queuedRepairs;
-  process.stdout.write(`${JSON.stringify(answer)}${process.env.DESK_HOOK_ANSWER ? "\n" : ""}`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
+  process.stdout.write(`${JSON.stringify({ additionalContext })}${process.env.DESK_HOOK_ANSWER ? "\n" : ""}`, () => setTimeout(() => process.exit(0), EXIT_GRACE_MS).unref());
 }
 
 (async () => {
+  if (process.argv[2] === "--repairs") return startQueuedRepairs();
   // A headless evaluator session gets no startup output and starts nothing (mcp/src/factory/headless-flag.cjs); a missing rule file falls back to the same exact comparison.
   try { if (require("../mcp/src/factory/headless-flag.cjs").isHeadlessFactorySession(process.env)) return; } catch { const v = String(process.env.DESK_FACTORY_HEADLESS ?? ""); if (v !== "" && v !== "0") return; }
   // A Node older than Desk needs, with no newer one installed: say what to install and that a new session is needed.
