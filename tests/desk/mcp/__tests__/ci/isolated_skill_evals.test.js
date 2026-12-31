@@ -334,6 +334,34 @@ test("a suite named by id, not file, still has its failed round's receipt disqua
   }
 })
 
+test("one whole round with an unlisted miss hands its receipt over with the run's link, and stays red", skipOffShell, () => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-kept-"))
+  try {
+    // The runner's side of it: a miss nobody had listed is named in the receipt, beside the link it was given.
+    const stub = `node() {
+      if [ "\${2:-}" = verify ]; then echo "VERIFIED $3"; return 0; fi
+      mkdir -p evals/receipts
+      printf '{\\n  "run": {\\n    "url": "%s",\\n    "unlistedMisses": [\\n      "one"\\n    ]\\n  }\\n}\\n' "$DESK_EVAL_RUN_URL" > "evals/receipts/$(basename "$3")"
+      : > "$keep/.judged-failure"
+      return 1
+    }`
+    const hosted = { GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "ourostack/desk", GITHUB_RUN_ID: "900", GITHUB_RUN_ATTEMPT: "2" }
+    const kept = stepResult(main, { stub, env: hosted })
+    assert.equal(kept.status, 1, kept.stdout)
+    assert.match(kept.stdout, /receipt written this run: evals\/receipts\/comparison\.json — it doesn't qualify yet — keep it: once each case in unlistedMisses is measured and listed/u)
+    assert.match(kept.stdout, /"url": "https:\/\/github\.com\/ourostack\/desk\/actions\/runs\/900\/attempts\/2"/u)
+    assert.doesNotMatch(kept.stdout, /VERIFIED|did not verify|do not commit it/u)
+    // The runner keeps no miss without a link, and only a run that tries each suite once gives it one.
+    for (const [env, link] of [[{ ROUNDS: "2" }, ""], [{ SUITES: `${file} comparison` }, ""], [{ SUITES: `${file} other` }, "https://github.com/ourostack/desk/actions/runs/900/attempts/2"]]) {
+      const several = stepResult(main, { stub, env: { ...hosted, ...env } })
+      assert.equal(several.status, 1, several.stdout)
+      assert.ok(several.stdout.includes(`"url": "${link}"`), several.stdout)
+    }
+  } finally {
+    removeTreeSync(main)
+  }
+})
+
 function plantSources(dir, suites, plugins) {
   for (const tree of choices) {
     const world = path.join(dir, "evals/worlds", tree, "read")

@@ -67,7 +67,29 @@ The [offline verifier](../scripts/skill-evals.cjs) checks the entry's shape, run
 
 Keep the issue open through a single passing round. After a fix for the case, remove the entry when 12 of 12 rounds pass on the wording that ships. If a change touches a skill the case reads and the case misses in the group run, compare 12 rounds on each side again. The verifier does not decide whether the change made the case worse.
 
-A suite's fingerprint may move only with evidence of a real run. `validate` fails a suite whose `contractFingerprint` differs from the one in `evals/receipts/_baseline.json` (today's frozen state; never add to it) unless `evals/receipts/<suite id>.json` is a current receipt whose every check passes, apart from checks in a case the suite's `knownFailure` names. A `knownFailure` never stands in for the receipt. Run the eval and write its receipt with one command, `node scripts/skill-evals.cjs run <suite>` for one suite or `node scripts/skill-evals.cjs run --changed` for every suite whose contract or reviewed sources differ from where your branch left main (see below). To record a result from some other harness instead, use `node scripts/skill-evals.cjs record evals/<suite>.json --result <harness-result.json>` (`-` reads stdin, so `<harness> | node scripts/skill-evals.cjs record evals/<suite>.json --result -` runs and records in one step). The harness result carries `run` (`actor`, `model`, `runtimeRevision`, `startedAt`, `completedAt`) and per-check `cases`; `record` adds the suite id and both fingerprints, applies `verify`'s checks and writes the receipt only if they pass. Commit the receipt with the fingerprint change.
+### A miss nobody had listed
+
+**A whole run in which an unlisted case misses keeps its receipt, so the suite doesn't run again.** The run still fails, and `verify` and `validate` refuse the receipt. Its `run.unlistedMisses` names the cases. Pass `--no-receipt` when you only want to look and don't want the suite's receipt replaced. A run in which any case got no verdict keeps nothing, and neither does a run that couldn't have written a receipt anyway, such as one with `--case`.
+
+Measure each named case alone, 12 rounds on `main` and 12 with the change, using the same models and reasoning effort as the run. Start one run for each side, because one with `second_ref` can't be recorded. Give `main`'s side `plugins_from=main` with the change's suites, so both get the same case. The change's rounds have to come after the miss and test the same wording: the `sourceFingerprint` in their `OBSERVATION` lines matches the receipt's. The steps under "If a check misses" in [the order](https://github.com/ourostack/desk/issues/3761#issuecomment-8123254829) say when the change has to come out. If it stays, list the case, and the same receipt passes:
+
+- **The change passed every round:** add a `settledMiss` beside `reviewedSourceFingerprint`, as one object or an array. It needs at least 12 judged rounds a side and no miss on the change's side. `main` may have missed or not.
+- **Both missed again:** add a `knownFailure` with counts for both sides. One without them doesn't settle a case that wasn't listed before the run.
+- **Only the change missed again:** no entry settles it. The order says what to do then.
+
+```json
+"settledMiss": {
+  "case": "example",
+  "run": "https://github.com/ourostack/desk/actions/runs/100/attempts/1",
+  "counts": { "...": "the same fields as in knownFailure" }
+}
+```
+
+Copy `run` from `run.url` in the receipt. The entry covers that one receipt and is never a standing excuse: once the suite has a receipt from another run, `verify` fails until you delete the entry. So delete it before you start the suite's next whole run. `verify` also fails if the case didn't miss in that run. A run on your own machine has no link, so only a `knownFailure` can settle its misses.
+
+**On GitHub's runners,** the log prints the receipt under "receipt written this run", with a note that it doesn't qualify yet. Save it at `evals/receipts/<suite id>.json` on the run's branch, because the machine is gone afterwards. This needs a run that tries the suite once. In a run with several rounds, a round with an unlisted miss keeps no receipt, because the last one would hide what an earlier round missed.
+
+A suite's fingerprint may move only with evidence of a real run. `validate` fails a suite whose `contractFingerprint` differs from the one in `evals/receipts/_baseline.json` (today's frozen state; never add to it) unless `evals/receipts/<suite id>.json` is a current receipt whose every check passes, apart from checks in a case the suite's `knownFailure` or [`settledMiss`](#a-miss-nobody-had-listed) names. A `knownFailure` never stands in for the receipt. Run the eval and write its receipt with one command, `node scripts/skill-evals.cjs run <suite>` for one suite or `node scripts/skill-evals.cjs run --changed` for every suite whose contract or reviewed sources differ from where your branch left main (see below). To record a result from some other harness instead, use `node scripts/skill-evals.cjs record evals/<suite>.json --result <harness-result.json>` (`-` reads stdin, so `<harness> | node scripts/skill-evals.cjs record evals/<suite>.json --result -` runs and records in one step). The harness result carries `run` (`actor`, `model`, `runtimeRevision`, `startedAt`, `completedAt`) and per-check `cases`; `record` adds the suite id and both fingerprints, applies `verify`'s checks and writes the receipt only if they pass. Commit the receipt with the fingerprint change.
 
 ## Which ready changes share a suite?
 
@@ -93,7 +115,7 @@ Check the exact integration against the suites. Open the group's one pull reques
 
 When your group lands, get the group that waited for it started. Send its worker the go where that worker reads messages, and see that it answers: a comment alone doesn't reach a worker whose chat has closed. If nobody answers within 30 minutes, take over only the claims held by the worker who didn't answer, with `gh ouro-pr claim <issue> --take-over "<reason>"`, and leave everyone else's. Then put your name in the group's row and put it together yourself.
 
-Keep any failure, and report it on the affected issue. If a check misses outside a recorded `knownFailure`, measure that case on `main` and on the change before taking anything out, because one miss doesn't show that the change caused it. The steps and the counts that decide are under "If a check misses" in the [same comment](https://github.com/ourostack/desk/issues/3761#issuecomment-8123254829). A shared result covers only the source it measured. Never repeat a failed run to get a pass. The one full run those steps allow after a case is measured and listed is there to write the receipt.
+Keep any failure, and report it on the affected issue. If a check misses outside a recorded `knownFailure`, measure that case on `main` and on the change before taking anything out, because one miss doesn't show that the change caused it. The steps and the counts that decide are under "If a check misses" in the [same comment](https://github.com/ourostack/desk/issues/3761#issuecomment-8123254829). A shared result covers only the source it measured. Never repeat a failed run to get a pass. Once a case is measured and listed, [the receipt that run kept](#a-miss-nobody-had-listed) counts, so the suite doesn't run again.
 
 ## Running a suite
 
@@ -143,7 +165,7 @@ The runner sets reasoning effort to `medium` for both the subject and judge, reg
 
 To reproduce a trial whose prompt or files can't be published, keep its suite in a folder outside the repository, under its own `evals/`, and pass that folder with `--input-root <directory>`. The plugins still come from this checkout, and the run writes no receipt. A case with `"verbatimPrompt": true` sends its prompt with nothing added. Such a case can also list `earlierPrompts`, for an agent that has been running a while: one session gets each of them in order, then the measured prompt. The turns share the case's time limit, only the last one's replies, tool requests and stand-in commands are judged, and stand-ins can read the turn number in `$DESK_EVAL_TURN` and every turn's commands in their log. An earlier turn that fails or says nothing fails the case. In a world, `home/` is laid over the subject's home folder, where each folder in `home/Projects/` becomes its own Git repository, and `desk-remove` lists desk paths, one per line, that are committed and then removed before the subject starts.
 
-The receipt's `run` records the harness command and version, the plugins loaded, the models, whether the judge was independent, and the case and check pass counts, beside the per-check evidence. An unlisted miss exits non-zero and writes no receipt. If only listed cases miss, the receipt keeps their failed checks. For a fully passing receipt, follow the [known failure rules](#known-failures).
+The receipt's `run` records the harness command and version, the plugins loaded, the models, whether the judge was independent, and the case and check pass counts, beside the per-check evidence. An unlisted miss exits non-zero, and its receipt [doesn't count until the case is measured](#a-miss-nobody-had-listed). If only listed cases miss, the receipt keeps their failed checks. For a fully passing receipt, follow the [known failure rules](#known-failures).
 
 `--one-attempt` gives each case one agent run and one question to the judge, for a comparison whose lost runs must stay lost. It needs `--keep`, and each keep folder takes one such run. If that run ends without a verdict, starting again there is refused and no model starts.
 
