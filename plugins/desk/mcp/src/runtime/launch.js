@@ -215,14 +215,14 @@ function runGit(cwd, args, { env, spawn, allowFailure = false, bare = false }) {
   return { status: run.status, stdout, stderr }
 }
 
-// Fast-forwards `branch` on origin from `head` to HEAD. A push that was cut off may still have landed, so origin is asked before it counts as failed.
+// Fast-forwards `branch` on origin from `head` to HEAD. A push that was cut off may still have landed, so origin is asked before it counts as failed; `landed` is "unknown" when it could not be.
 function pushBranch(cwd, branch, head, { env, spawn }) {
   const git = (args) => runGit(cwd, args, { env, spawn, allowFailure: true })
   const ref = `refs/heads/${branch}`
   const pushed = git(["push", "-q", `--force-with-lease=${ref}:${head}`, "origin", `HEAD:${ref}`])
   if (pushed.status !== null) return pushed
   const landed = pushLanded(git, "origin", ref, git(["rev-parse", "HEAD"]).stdout.trim())
-  return landed === "landed" ? { ...pushed, status: 0 } : { ...pushed, stderr: cutOffPush(landed) }
+  return landed === "landed" ? { ...pushed, status: 0 } : { ...pushed, landed, stderr: cutOffPush(landed) }
 }
 
 function assertSafeRelativePath(relPath, field) {
@@ -3124,8 +3124,11 @@ export async function runLaunch({
     runGit(publishClone, ["fetch", "-q", workerRepoDir, candidateHead], { env, spawn: spawnSyncImpl })
     runGit(publishClone, ["checkout", "-q", "-B", mission.branch, "FETCH_HEAD"], { env, spawn: spawnSyncImpl })
     const pushedTarget = pushBranch(publishClone, mission.branch, headSha, { env, spawn: spawnSyncImpl })
-    if (pushedTarget.status !== 0) {
-      const moved = !snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl }).split("\n").includes(`${headSha}\trefs/heads/${mission.branch}`)
+    const refsNow = pushedTarget.status === 0 ? [] : snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl }).split("\n")
+    const branchAt = (commit) => refsNow.includes(`${commit}\trefs/heads/${mission.branch}`)
+    if (pushedTarget.status !== 0 && !branchAt(candidateHead)) {
+      const unknown = pushedTarget.landed === "unknown"
+      const moved = !unknown && !branchAt(headSha)
       const why = moved ? "branch_moved" : `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
       const progress = progressOf({ card: mission.card, acceptance: [] })
       return buildResult({
@@ -3139,10 +3142,10 @@ export async function runLaunch({
         workerSpawned: true,
         observerSpawned: true,
         seat: seat.record,
-        target: { branch: mission.branch, baselineCommit: headSha, candidateCommit: candidateHead, published: false },
+        target: { branch: mission.branch, baselineCommit: headSha, candidateCommit: candidateHead, published: unknown ? null : false },
         verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: true, executionFacts: workerFactsSummary, outcomesVerified: false },
         progress,
-        status: [moved ? `${mission.card}: ${mission.branch} moved past ${headSha.slice(0, 12)} while the worker ran, so nothing was published; run drains launch again to work from the new commit` : `Fix the push to ${mission.branch} on ${shared.repoRemote} (${why}), then run drains launch again`],
+        status: [moved ? `${mission.card}: ${mission.branch} moved past ${headSha.slice(0, 12)} while the worker ran, so nothing was published; run drains launch again to work from the new commit` : `${unknown ? `Check whether ${candidateHead.slice(0, 12)} reached` : "Fix the push to"} ${mission.branch} on ${shared.repoRemote} (${why}), then run drains launch again`],
       })
     }
 
