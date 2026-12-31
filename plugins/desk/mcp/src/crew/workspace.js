@@ -21,7 +21,7 @@
 // a clone of a GitHub repository it signs in as the signed-in gh account that can push to it (never simply the active
 // one), and reaches https://github.com/<owner>/<name> with that account's token, whatever remote spelling the clone uses.
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
@@ -110,7 +110,9 @@ function gitIn(cwd, spawnGit) {
     const env = { ...(args[0] === "status" ? readOnlyEnv() : process.env), GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" }
     if (network && link.token !== undefined) env.GH_TOKEN = link.token
     const result = spawnGit("git", [...(network ? link.config : []), "-C", cwd, ...args], { windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_OUTPUT, env })
-    return { ok: result.status === 0, code: result.status, stdout: String(result.stdout ?? "").trim(), stderr: String(result.stderr ?? "").trim() }
+    // A `-z` list keeps its names whole: one may start with a space.
+    const stdout = String(result.stdout ?? "")
+    return { ok: result.status === 0, code: result.status, stdout: args.includes("-z") ? stdout : stdout.trim(), stderr: String(result.stderr ?? "").trim() }
   }
   run.must = (args, stage, why = "", options) => {
     const result = run(args, options)
@@ -118,6 +120,7 @@ function gitIn(cwd, spawnGit) {
     return result.stdout
   }
   run.cwd = cwd
+  run.inside = (rel) => gitIn(path.join(cwd, ...rel.split("/")), spawnGit)
   run.connect = (next) => {
     link = next
   }
@@ -158,37 +161,55 @@ function listFiles(dir, prefix = "") {
 
 const entriesOf = (text) => text.split("\0").filter(Boolean)
 const tracked = (git) => entriesOf(git(["ls-files", "-z"]).stdout)
-const committed = (git) => entriesOf(git(["ls-tree", "-r", "-z", "--name-only", "HEAD"]).stdout)
 
-// Names as this clone's disk compares them: without capitals where it ignores them.
-const foldFor = (git) => (git(["config", "--type=bool", "--get", "core.ignorecase"]).stdout === "true" ? (name) => name.toLowerCase() : (name) => name)
-
-const parents = (name) => name.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))
-
-function isFolder(file) {
-  try {
-    return statSync(file).isDirectory()
-  } catch {
-    return false
+// Names as this clone's disk compares them: without capitals, or one spelling of an accent, where it ignores those.
+function foldFor(git) {
+  const on = (key) => git(["config", "--type=bool", "--get", key]).stdout === "true"
+  const [capitals, accents] = [on("core.ignorecase"), on("core.precomposeunicode")]
+  return (name) => {
+    const composed = accents ? name.normalize("NFC") : name
+    return capitals ? composed.toLowerCase() : composed
   }
 }
 
-// Whether a teammate's clone gets `rel` too: `inGit` has it, files in it or a submodule around it. A link counts when
-// Git holds both the link and what it leads to. `rel` is a folder unless `file` is set.
-function holds(git, inGit, rel, file = false) {
+const parents = (name) => name.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))
+
+const LINK = "120000"
+const SUBMODULE = "160000"
+
+// What Git has at `ref`, or in the index without one: each folded name's mode and object.
+function gitTree(git, ref) {
   const fold = foldFor(git)
-  const names = inGit.map(fold)
-  const at = (name) => path.join(git.cwd, ...name.split("/"))
-  const asked = fold(rel)
-  let name = asked
-  try {
-    name = fold(path.relative(realpathSync(git.cwd), realpathSync(at(rel))).split(path.sep).join("/"))
-  } catch {
-    // Not on this disk, such as in a sparse checkout, or a broken link: judged by its own name.
+  const list = ref === undefined ? git(["ls-files", "-s", "-z"]) : git.must(["ls-tree", "-r", "-z", ref], "fetch")
+  return new Map(entriesOf(ref === undefined ? list.stdout : list).map((entry) => {
+    const tab = entry.indexOf("\t")
+    const fields = entry.slice(0, tab).split(" ")
+    return [fold(entry.slice(tab + 1)), { mode: fields[0], id: fields.find((field) => /^[0-9a-f]{40,}$/u.test(field)) }]
+  }))
+}
+
+// Whether a teammate's clone gets `rel` too, a folder unless `file` is set. Answered from Git alone (`tree`), since this
+// disk may hold more, or less in a sparse checkout: links are followed to what Git has there, and a submodule is asked
+// at the commit the team recorded.
+function holds(git, tree, rel, file = false, links = 0) {
+  const parts = foldFor(git)(rel).split("/")
+  for (let i = 1; i <= parts.length; i += 1) {
+    const here = parts.slice(0, i).join("/")
+    const rest = parts.slice(i)
+    const entry = tree.get(here)
+    if (entry?.mode === LINK) {
+      const target = git(["cat-file", "blob", entry.id]).stdout
+      const next = path.posix.join(path.posix.dirname(here), target, ...rest).replace(/\/$/u, "")
+      return links < 40 && !path.posix.isAbsolute(target) && !next.startsWith("..") && holds(git, tree, next, file, links + 1)
+    }
+    if (entry?.mode === SUBMODULE) {
+      if (rest.length === 0) return !file
+      const inner = git.inside(here)
+      return inner(["cat-file", "-e", entry.id]).ok && holds(inner, gitTree(inner, entry.id), rest.join("/"), file)
+    }
   }
-  const around = (inner, entry) => inner === entry || inner.startsWith(`${entry}/`)
-  return names.some((entry) => entry.startsWith(`${name}/`) || (file && entry === name) || (around(name, entry) && isFolder(at(entry)))) &&
-    (name === asked || names.some((entry) => around(asked, entry)))
+  const name = parts.join("/")
+  return file ? tree.has(name) : [...tree.keys()].some((entry) => entry.startsWith(`${name}/`))
 }
 
 // The top-level entries of tracked files that are not what GitHub creates: what makes a repository "already has content".
@@ -257,8 +278,9 @@ function workspaceFacts(top, spawnGit) {
 export function committedCrew(top, git = gitIn(top, spawnSync)) {
   const workspace = crewWorkspace(top)
   if (!workspace.crew) return null
-  const inGit = committed(git)
-  return holds(git, inGit, ROSTER, true) || holds(git, inGit, "desks") ? workspace : null
+  if (!git(["rev-parse", "--verify", "--quiet", "HEAD"]).ok) return null
+  const tree = gitTree(git, "HEAD")
+  return holds(git, tree, ROSTER, true) || holds(git, tree, "desks") ? workspace : null
 }
 
 const deskOf = (alias) => `desks/${alias}`
@@ -605,25 +627,20 @@ const fetchBase = (git, base) => git.must(["fetch", "--quiet", git.remote, `+ref
 // ignored file without asking, and with no commit yet any file. The same contents are no loss.
 function inTheWay(git, ref) {
   const fold = foldFor(git)
-  const files = new Map()
-  const folders = new Set()
-  const submodules = new Set()
-  for (const entry of entriesOf(git.must(["ls-tree", "-r", "-z", ref], "fetch"))) {
-    const tab = entry.indexOf("\t")
-    const [, type, id] = entry.slice(0, tab).split(" ")
-    const name = fold(entry.slice(tab + 1))
-    if (type === "commit") submodules.add(name)
-    else files.set(name, id)
-    for (const folder of parents(name)) folders.add(folder)
-  }
+  const tree = gitTree(git, ref)
+  const folders = new Set([...tree.keys()].flatMap(parents))
   return entriesOf(git.must(["ls-files", "-z", "--others"], "fetch")).filter((entry) => {
     // Git lists a repository inside this clone as one folder, `a/`.
     const nested = entry.endsWith("/")
     const name = fold(nested ? entry.slice(0, -1) : entry)
-    if (submodules.has(name)) return !nested
-    if (folders.has(name) || parents(name).some((folder) => files.has(folder))) return true
-    if (!files.has(name)) return false
-    return !lstatSync(path.join(git.cwd, ...entry.split("/"))).isFile() || git(["hash-object", "--", entry]).stdout !== files.get(name)
+    const theirs = tree.get(name)
+    if (theirs?.mode === SUBMODULE) return !nested
+    if (folders.has(name) || parents(name).some((folder) => tree.has(folder) && tree.get(folder).mode !== SUBMODULE)) return true
+    if (theirs === undefined) return false
+    const file = path.join(git.cwd, ...entry.split("/"))
+    const link = lstatSync(file).isSymbolicLink()
+    if (nested || link !== (theirs.mode === LINK)) return true
+    return link ? readlinkSync(file) !== git(["cat-file", "blob", theirs.id]).stdout : git(["hash-object", "--", entry]).stdout !== theirs.id
   })
 }
 
@@ -936,12 +953,13 @@ function failedResult(result, error, extra = "") {
 const notConfirmed = (result, base, missing, what, next) => ({ ...result, state: "failed", stage: "verify", reason: `${base} does not hold ${missing.join(", ")}`, message: `Check what the team's ${base} branch holds, then run the same command again. Not confirmed: GitHub says the pull request ${result.pr} merged, but that branch does not have ${what}. ${next}` })
 
 // GitHub merged the pull request, and this clone could not fetch the default branch to read it back, or could not move
-// to it (`behind`); a failed fetch's own words go in `reason`, not in the message a person reads.
+// to it (`behind`); a failed fetch's own words go in `reason`, not in the message a person reads. The same command
+// updates the clone without replacing a personal file, which `git pull` would do without a word.
 const unconfirmedResult = (result, landed, state, done, next) => {
-  const [when, why] = landed.behind
-    ? ["once nothing is in its way", `This copy could not be updated afterwards: ${landed.unfetched}.`]
-    : ["once the network is back", "This computer could not download it afterwards to double-check, probably a brief network problem."]
-  return { ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `Update this copy of the workspace and check its status ${when}. ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect. ${why} ${next}` }
+  const [first, why] = landed.behind
+    ? [`${landed.unfetched}. Then run the same command again to update this copy of the workspace.`, ""]
+    : ["Run the same command again once the network is back, to update this copy of the workspace.", " This computer could not download it afterwards to double-check, probably a brief network problem."]
+  return { ...result, state, confirmed: false, commit: landed.commit, reason: landed.unfetched, message: `${first} ${done}: GitHub merged the pull request ${result.pr}, so the change is in effect.${why} ${next}` }
 }
 
 // A pull request left open, with GitHub's reason in plain words and the next step.
@@ -1019,8 +1037,8 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
 
   // Every file Crew adds, by repository-relative path.
   const files = {}
-  const inGit = tracked(git)
-  const shared = (dir) => holds(git, inGit, dir.slice(0, -1))
+  const tree = gitTree(git)
+  const shared = (dir) => holds(git, tree, dir.slice(0, -1))
   if (!shared(FACTS)) files[`${FACTS}README.md`] = HOME_README.facts
   if (!shared(DECISIONS)) files[`${DECISIONS}README.md`] = HOME_README.decisions
   if (!shared(MEETINGS)) files[`${MEETINGS}README.md`] = HOME_README.meetings
@@ -1032,10 +1050,12 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   }
   const agentsAtPlan = rootName(top, "AGENTS.md")
   // What is in the way of Crew's files: one already there, or a file or link where its folder has to be.
-  const blocker = (rel) => (present(top, rel) ? rel : parents(rel).find((folder) => exists(top, folder) && !lstatSync(path.join(top, ...folder.split("/"))).isDirectory()))
+  const fold = foldFor(git)
+  const elsewhere = (folder) => tree.get(fold(folder))?.mode === SUBMODULE || (exists(top, folder) && !lstatSync(path.join(top, ...folder.split("/"))).isDirectory())
+  const blocker = (rel) => parents(rel).find(elsewhere) ?? (present(top, rel) ? rel : undefined)
   const inPlace = () => [...new Set([...Object.keys(files), ROSTER].map(blocker).filter(Boolean))].sort()
   const conflicts = inPlace()
-  if (conflicts.length > 0) return refuse(`Move ${conflicts.join(", ")} out of the way and run start again: it already exists, and starting a crew never overwrites a file`)
+  if (conflicts.length > 0) return refuse(`Move ${conflicts.join(", ")} out of the way and run start again: it already exists, and starting a crew never overwrites a file${conflicts.some(elsewhere) ? `. A link or submodule can stay once ${[FACTS, DECISIONS, MEETINGS].join(", ")} are committed where it leads` : ""}`)
   const wanted = () => [rootName(top, "AGENTS.md") ?? "AGENTS.md", ROSTER, ...Object.keys(files)]
   // An apply with an origin checks after its fetch, which may bring newer ignore rules.
   const early = apply && hasOrigin ? null : previewIgnoredProblem(git, hasOrigin, wanted())
@@ -1056,7 +1076,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   const changes = [{ path: agentsAtPlan ?? "AGENTS.md", change: agentsAtPlan === null ? "add" : "append" }, { path: ROSTER, change: "add" }, ...Object.keys(files).map((rel) => ({ path: rel, change: "add" }))]
     .sort((a, b) => (a.path < b.path ? -1 : 1))
   const shape = parsed.setup === "dual-repo" ? SHAPE : [...SHAPE, "plugins/"]
-  const outside = teamContent(inGit).filter((entry) => entry.endsWith("/") && !shape.includes(entry))
+  const outside = teamContent(tracked(git)).filter((entry) => entry.endsWith("/") && !shape.includes(entry))
   Object.assign(result, { changes, outside })
   if (!apply) {
     const added = changes.filter((change) => change.change === "add").length
@@ -1262,11 +1282,12 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   // Read again whenever the clone moves. The template is what the team committed: a file only on this disk, such as an
   // ignored .DS_Store, is not part of it, nor is a link to one.
   const readTemplate = () => {
-    const inGit = committed(git)
-    const only = entriesOf(gitIn(inTemplate, spawnGit)(["ls-files", "-z", "--others"]).stdout)
-    const shared = (rel) => !only.some((other) => rel === other || (other.endsWith("/") && rel.startsWith(other)))
-    const linksOut = (rel) => lstatSync(path.join(inTemplate, rel)).isSymbolicLink() && !holds(git, inGit, `${TEMPLATE}${rel}`, true)
-    template = holds(git, inGit, TEMPLATE.slice(0, -1)) ? listFiles(inTemplate).filter((rel) => shared(rel) && !linksOut(rel)) : []
+    const tree = gitTree(git, "HEAD")
+    const fold = foldFor(git)
+    const only = entriesOf(gitIn(inTemplate, spawnGit)(["ls-files", "-z", "--others"]).stdout).map(fold)
+    const shared = (rel) => !only.some((other) => fold(rel) === other || (other.endsWith("/") && fold(rel).startsWith(other)))
+    const linksOut = (rel) => lstatSync(path.join(inTemplate, rel)).isSymbolicLink() && !holds(git, tree, `${TEMPLATE}${rel}`, true)
+    template = holds(git, tree, TEMPLATE.slice(0, -1)) ? listFiles(inTemplate).filter((rel) => shared(rel) && !linksOut(rel)) : []
     files = template.map((rel) => `${desk}/${rel}`)
     const partial = entriesOf(git(["ls-files", "-t", "-z"]).stdout).some((entry) => entry.startsWith(`S ${TEMPLATE}`))
     if (partial || template.length === 0) throw new Failed("template", `Add the missing files to ${TEMPLATE} first${partial ? `, with git sparse-checkout add ${TEMPLATE.slice(0, -1)} ${desk}` : ""}: ${partial ? "this partial checkout leaves some of them out" : "it is missing or empty, so there is no desk to copy"}`)
@@ -1301,9 +1322,10 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   const adoption = () => ({ revision, preserved: listFiles(path.join(top, ...desk.split("/"))).map((rel) => `${desk}/${rel}`), missing: files.filter((rel) => !exists(top, rel)) })
   const deskProblem = () => {
     if (adopting) return adoptionProblem(top, git, desk, identity, expected)
-    if (!holds(git, committed(git), desk)) return `Move ${desk}/ out of the way first: it is only on this computer, not in the team's repository`
-    if (!files.every((rel) => exists(top, rel))) return `${desk}/ already exists and does not match the template; it may be someone else's`
-    return deskClaimProblem(git, desk, identity)
+    if (!holds(git, gitTree(git, "HEAD"), desk)) return `Move ${desk}/ out of the way first: it is only on this computer, not in the team's repository`
+    // Their own desk stays theirs when the template changes after it was pushed.
+    const claim = deskClaimProblem(git, desk, identity)
+    return claim === null || files.every((rel) => exists(top, rel)) ? claim : `${desk}/ already exists and does not match the template; it may be someone else's`
   }
   const resumed = exists(top, desk)
   if (adopting && !resumed) return refuse(`Run the join preview again before choosing how to join: ${desk}/ is absent`)
@@ -1332,6 +1354,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     result.files = files
   }
   let deskPushed = false
+  let ownDesk = [desk]
   try {
     const checkout = await prepareCheckout(git, () => connectTo(git, status.origin, { gh, result, ...(adopting ? { identity } : {}) }))
     if (checkout.refused) return refuse(checkout.refused)
@@ -1366,7 +1389,8 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
         const missing = template.filter((rel) => !adopting || !exists(top, `${desk}/${rel}`))
         if (missing.length === 0) return adopting && !recordedAdoption(git, desk) ? [] : null
         writeFiles(top, git, Object.fromEntries(missing.map((rel) => [`${desk}/${rel}`, render(readFileSync(path.join(top, ...TEMPLATE.split("/"), ...rel.split("/")), "utf8"), member)])), created)
-        return missing.map((rel) => `${desk}/${rel}`)
+        ownDesk = missing.map((rel) => `${desk}/${rel}`)
+        return ownDesk
       }
       const deskMessage = `Crew: ${adopting ? "adopt" : "add"} ${alias}'s desk`
       if (pullRequestOnly(git, checkout.base)) {
@@ -1433,7 +1457,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     // Read back: the default branch must now hold this identity's row under this alias, and the whole desk.
     const missing = [
       [holders().mine?.alias !== alias, `the roster row for ${identity} as ${alias}`, "roster row"],
-      [!files.every((rel) => exists(top, rel)), `${desk}/`, "desk"],
+      [!ownDesk.every((rel) => exists(top, rel)), `${desk}/`, "desk"],
     ].filter(([gone]) => gone)
     if (missing.length > 0) return notConfirmed(result, checkout.base, missing.map(([, item]) => item), `${identity}'s ${missing.map(([, , plain]) => plain).join(" and ")}`, "The join adds only what is missing.")
     return { ...result, state: "joined", commit: landed.commit, message: `Joined: ${identity} is on the roster as ${alias}, with an own desk at ${desk}/. The roster row merged in ${result.pr}. ${next}` }

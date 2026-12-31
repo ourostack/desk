@@ -152,6 +152,56 @@ test("a join never publishes a private file the committed template links to", { 
   assert.equal(onMain(repo.bare, "desks/newbie/guide.md"), "for newbie\n")
 })
 
+test("a join leaves out a private template file whose name has an accent or starts with a space", async () => {
+  const names = ["r\u00e9sum\u00e9.md".normalize("NFD"), " diary.md"]
+  // Ignored in the template alone, or everywhere, the new desk included.
+  for (const rule of ["desks/_template/", ""]) {
+    const repo = await adopted()
+    git(repo.clone, ["config", "core.precomposeunicode", "true"])
+    await fs.appendFile(path.join(repo.clone, ".git", "info", "exclude"), `${rule}r*sum*.md\n${rule}*diary.md\n`)
+    for (const name of names) await fs.writeFile(path.join(repo.clone, "desks", "_template", name), "secret\n")
+    const result = await joinWorkspace(join(repo, { apply: true }))
+    assert.equal(result.state, "joined", result.message)
+    assert.deepEqual(mainFiles(repo.bare).filter((file) => file.startsWith("desks/newbie/")), ["desks/newbie/AGENTS.md", "desks/newbie/README.md", "desks/newbie/_meta/friction.md"])
+  }
+})
+
+test("a join copies a template link into a submodule only when the submodule committed the file", { skip: process.platform === "win32" && "needs links" }, async () => {
+  const repo = await adopted()
+  const vendor = path.join(repo.clone, "vendor")
+  spawnSync("git", ["init", "-q", "-b", "main", vendor])
+  await fs.writeFile(path.join(vendor, ".gitignore"), "private.md\n")
+  await fs.writeFile(path.join(vendor, "guide.md"), "for {{alias}}\n")
+  git(vendor, ["add", "-A"])
+  git(vendor, ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "files"])
+  await fs.writeFile(path.join(vendor, "private.md"), "secret\n")
+  for (const name of ["guide.md", "private.md"]) await fs.symlink(`../../vendor/${name}`, path.join(repo.clone, "desks", "_template", name))
+  git(repo.clone, ["add", "-A"])
+  git(repo.clone, ["commit", "-qm", "links"])
+  git(repo.clone, ["push", "-q", repo.bare, "main"])
+  const result = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(result.state, "joined", result.message)
+  assert.equal(onMain(repo.bare, "desks/newbie/guide.md"), "for newbie\n")
+  assert.equal(mainFiles(repo.bare).includes("desks/newbie/private.md"), false)
+})
+
+test("a member finishes their own join after the template changed", async () => {
+  for (const behind of [true, false]) {
+    const repo = await adopted()
+    const stopped = await joinWorkspace(join(repo, { apply: true, gh: fakeGh(repo.bare, { create: { code: 1, stderr: "HTTP 502" } }).gh }))
+    assert.equal(stopped.state, "failed", stopped.message)
+    assert.ok(mainFiles(repo.bare).includes("desks/newbie/AGENTS.md"))
+    await pushFromElsewhere(repo, { "desks/_template/NEW.md": "new\n" })
+    if (!behind) {
+      git(repo.clone, ["fetch", "-q", repo.bare, "main"])
+      git(repo.clone, ["merge", "-q", "--ff-only", "FETCH_HEAD"])
+    }
+    const result = await joinWorkspace(join(repo, { apply: true }))
+    assert.equal(result.state, "joined", result.message)
+    assert.match(onMain(repo.bare, "_meta/desks.md"), /\| newbie \|/u)
+  }
+})
+
 test("a join in a clone behind GitHub copies the template GitHub has now", async () => {
   const repo = await adopted()
   const other = await secondClone(repo)

@@ -19,6 +19,18 @@ const NOW = () => 1767225600000
 const TOOLING = { repo: "acme/team-tooling", path: "plugins/team", plugin: "team" }
 const startCit = (repo, extra = {}) => ({ repo: repo.clone, spawnGit: repo.spawnGit, gh: fakeGh(repo.bare).gh, tooling: TOOLING, wait: noWait, now: NOW, ...extra })
 
+// A repository of its own at `at` in `dir`, holding `files`, for Git to record as a submodule.
+async function addSubmodule(dir, at, files) {
+  const inner = path.join(dir, at)
+  for (const [file, text] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(inner, file)), { recursive: true })
+    await fs.writeFile(path.join(inner, file), text)
+  }
+  spawnSync("git", ["init", "-q", "-b", "main", inner])
+  git(inner, ["add", "-A"])
+  git(inner, ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "files"])
+}
+
 const bytes = (bare, file) => spawnSync("git", ["--git-dir", bare, "show", `main:${file}`]).stdout
 
 test("start on an existing team repository: the plan lists what it adds and the folders outside Crew's shape, and writes nothing", async () => {
@@ -461,9 +473,85 @@ test("a start GitHub merged is in effect even when a personal file stops this cl
   const result = await startWorkspace({ ...startCit(repo), tooling: undefined, apply: true, gh })
   assert.equal(result.state, "published", result.message)
   assert.equal(result.confirmed, false)
-  assert.match(result.message, /^Update this copy of the workspace and check its status once nothing is in its way\. Started: GitHub merged .* so the change is in effect\. This copy could not be updated afterwards: Move notes\.md out of the way first/u)
-  assert.equal(await fs.readFile(path.join(repo.clone, "notes.md"), "utf8"), "mine\n")
+  assert.match(result.message, /^Move notes\.md out of the way first: .* Then run the same command again to update this copy of the workspace\. Started: GitHub merged .* so the change is in effect\. Teammates/u)
   assert.ok(mainFiles(repo.bare).includes("_meta/crew.json"))
+  const again = () => startWorkspace({ ...startCit(repo), tooling: undefined, apply: true })
+  assert.equal((await again()).state, "refused")
+  assert.equal(await fs.readFile(path.join(repo.clone, "notes.md"), "utf8"), "mine\n")
+  await fs.rename(path.join(repo.clone, "notes.md"), path.join(repo.base, "notes.md"))
+  assert.equal((await again()).state, "already_crew")
+  assert.equal(await fs.readFile(path.join(repo.clone, "notes.md"), "utf8"), "theirs\n")
+})
+
+test("start protects a personal file whose name has an accent or starts with a space, and lets an identical link be", async () => {
+  const composed = "r\u00e9sum\u00e9.md"
+  const cases = [[" todo.md", " todo.md"], [composed, composed.normalize("NFD")], [composed.normalize("NFD"), composed]]
+  for (const [mine, theirs] of cases) {
+    const repo = await teamRepo({ "README.md": "# Team\n" })
+    // What Git sets on a Mac, whose disk takes both spellings of an accent as one name.
+    git(repo.clone, ["config", "core.precomposeunicode", "true"])
+    await fs.appendFile(path.join(repo.clone, ".git", "info", "exclude"), "*.md\n")
+    await fs.writeFile(path.join(repo.clone, mine), "mine\n")
+    await pushFromElsewhere(repo, { [theirs]: "theirs\n" })
+    const result = await startWorkspace({ ...startCit(repo), tooling: undefined, apply: true })
+    assert.equal(result.state, "refused", JSON.stringify([mine, theirs, result.message]))
+    assert.match(result.message, /only this computer has what is there/u)
+    assert.equal(await fs.readFile(path.join(repo.clone, mine), "utf8"), "mine\n")
+  }
+})
+
+test("start updates a clone that already has the link the team committed", { skip: process.platform === "win32" && "needs links" }, async () => {
+  const repo = await teamRepo({ "README.md": "# Team\n" })
+  await fs.appendFile(path.join(repo.clone, ".git", "info", "exclude"), "/notes\n")
+  await fs.symlink("README.md", path.join(repo.clone, "notes"))
+  const other = await secondClone(repo)
+  await fs.symlink("README.md", path.join(other, "notes"))
+  git(other, ["add", "-A"])
+  git(other, ["commit", "-qm", "link"])
+  git(other, ["push", "-q", "origin", "main"])
+  const result = await startWorkspace({ ...startCit(repo), tooling: undefined, apply: true })
+  assert.equal(result.state, "published", result.message)
+})
+
+test("start names a link or submodule that lacks the shared folders a teammate needs", async () => {
+  const lacking = [{ submodule: { "a.md": "x\n" } }]
+  if (process.platform !== "win32") lacking.push({ target: "docs" }, { target: "private" }, { target: "../elsewhere" }, { target: path.join(path.sep, "elsewhere") }, { target: "_shared" })
+  for (const { target, submodule } of lacking) {
+    const dir = await localRepo({ ".gitignore": "/private/\n", "docs/landscape/a.md": "x\n" })
+    for (const name of ["landscape", "decisions", "meetings"]) await fs.mkdir(path.join(dir, "private", name), { recursive: true })
+    if (submodule) await addSubmodule(dir, "_shared", submodule)
+    else await fs.symlink(target, path.join(dir, "_shared"))
+    git(dir, ["add", "-A"])
+    git(dir, ["commit", "-qm", "shared elsewhere"])
+    const before = git(dir, ["rev-parse", "HEAD"])
+    const result = await startWorkspace({ repo: dir, apply: true, now: NOW })
+    assert.equal(result.state, "refused", JSON.stringify([target, result.message]))
+    assert.match(result.message, /^Move _shared out of the way .* once _shared\/landscape\/, _shared\/decisions\/, _shared\/meetings\/ are committed where it leads/u)
+    assert.equal(git(dir, ["rev-parse", "HEAD"]), before)
+  }
+})
+
+test("start keeps shared folders a submodule holds, or one of them that is a submodule", async () => {
+  for (const [at, files] of [["_shared", { "landscape/a.md": "x\n", "decisions/a.md": "x\n", "meetings/a.md": "x\n" }], ["_shared/decisions", { "a.md": "x\n" }]]) {
+    const dir = await localRepo({ "README.md": "# Team\n" })
+    await addSubmodule(dir, at, files)
+    git(dir, ["add", "-A"])
+    git(dir, ["commit", "-qm", "submodule"])
+    const result = await startWorkspace({ repo: dir, apply: true, now: NOW })
+    assert.equal(result.state, "committed", result.message)
+    assert.equal(git(dir, ["ls-files", at]), at)
+  }
+})
+
+test("start counts a shared folder that a sparse checkout leaves out", { skip: process.platform === "win32" && "needs links" }, async () => {
+  const dir = await localRepo({ "docs/a.md": "x\n", "_shared/landscape/a.md": "x\n", "_shared/meetings/a.md": "x\n" })
+  await fs.symlink("../docs", path.join(dir, "_shared", "decisions"))
+  git(dir, ["add", "-A"])
+  git(dir, ["commit", "-qm", "link"])
+  git(dir, ["sparse-checkout", "set", "_shared"])
+  const plan = await startWorkspace({ repo: dir, now: NOW })
+  assert.equal(plan.state, "plan", plan.message)
+  assert.deepEqual(plan.changes.filter((change) => change.path.startsWith("_shared/")), [])
 })
 
 test("start names a file that sits where a shared folder has to be", async () => {
