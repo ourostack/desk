@@ -102,12 +102,13 @@ async function bootSection() {
     const key = boot.bootKey({ folder: process.env.CLAUDE_PROJECT_DIR });
     if (key === null) return "";
     const { paths } = boot.startBoot({ key, folder, env: process.env, fresh: true });
-    if (paths === null) return "";
+    if (paths === null) return boot.BOOT_WARNING;
     const result = await boot.awaitBoot({ paths, waitMs: Math.max(0, require("./lib/staged-answer.cjs").readyWithin(BOOT_WAIT_UNTIL_MS) - performance.now()) });
     if (result.boot !== null) {
       const context = boot.bootContext({ boot: result.boot, maxChars: BOOT_HEAD_CHARS });
       return context.whole && !(require("./lib/staged-answer.cjs").willBeRead() && boot.claimDelivery(paths)) ? "" : context.text;
     }
+    if (result.reason === "ended") return boot.CHECK_BOOT_LINE;
     return result.reason === "running" ? boot.pendingBootLine({ seconds: boot.bootAgeSeconds(paths) }) : "";
   } catch {
     return "";
