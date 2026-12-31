@@ -1,5 +1,95 @@
 # desk plugin — changelog
 
+## 3.2.1647 — 2026-12-31
+
+Desk no longer stays stuck when one of its own updates moved the branch but never installed Git's index. It tells those leftovers from files you staged on purpose by the file times Git keeps, keeps the old index first and leaves your edits, staged files and untracked files alone. When it can't tell, `desk_status` names the desk, how far behind it is, since when and which files are still in the way.
+
+**A Git command that Desk stops no longer leaves its connection to the server running.** Desk already did this for its own fetches, and now does it for every clone, fetch, pull, push and `ls-remote` it runs: at the time limit, Git and the `ssh` or HTTPS process it started both end. When a push of a team lesson, a note, a Crew workspace, a pull request's branch or a launch's result is cut off, Desk asks the server whether it arrived before it reports a failure.
+
+**Every issue drain now checks claims kept in git before it offers released work,** with or without `claimAs`, so work somebody has taken since isn't offered. When GitHub doesn't say who has an issue, the drain asks again on the next poll and then tells you what happened to it meanwhile.
+
+**Issue drains keep going when GitHub doesn't say which claims are kept in git.** A drain without `claimAs` gets comments, new issues and other news in the same poll when GitHub refuses the list of claims, fails to give it or takes too long. Two things still wait for a later poll: all of a drain's news when GitHub refuses its `GH_TOKEN`, and news on an issue with a claim in git while Desk can't read that claim. Released work Desk knows had a claim in git isn't offered until Desk can tell whether somebody has it. A release is still offered when the list is refused and Desk never saw a claim in git on that issue, with a note that one may be missing.
+
+**A drain is told once when somebody took over its claim in git before it first saw the issue.** When the claim and the takeover are both comments, it stays quiet as before.
+
+**A comment whose author deleted their account is told once,** also on an issue with a claim in git. A claim by a deleted account still counts, and a release by one doesn't.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1646 — 2026-12-31
+
+Bash turn-end and session-start hooks now use built-in input-capture and handoff deadlines instead of starting `sleep`. Fast file copying is retained to preserve large events and input received while the host leaves its pipe open. Session start avoids removing absent answer and claim files without reusing stale answer inodes. Windows keeps its foreground hooks. The comparable busy-Mac day's count remains unverified ([#3989](https://github.com/ourostack/desk/issues/3989)).
+
+A session that never opens a browser no longer has a browser process. `browser_context` and `browser_command` are now tools of the `desk` server, still listed when a session starts, and their process starts on the first call. Before, every Claude Code and Copilot CLI session started a separate `desk-web` server and kept it to the end, used or not.
+
+The tools' full names change with the server: `desk-web-browser_context` is now `desk-browser_context` in Copilot CLI, and `mcp__plugin_desk_desk-web__browser_context` is now `mcp__plugin_desk_desk__browser_context` in Claude Code, and the same for `browser_command`. Update any permission rule or allow list that uses the old names. If you added `desk-web` to `~/.copilot/mcp-config.json` yourself, delete that entry.
+
+Rules that cover the whole server change meaning too: one that allows or denies every `desk` tool now includes the browser tools, so if you allow `desk` as a whole but want to be asked before a browser opens, add a rule for `browser_context` and `browser_command`. A chat that is already open keeps its `desk-web` server until it restarts or reconnects, which closes the browsers that server had open.
+
+An issue drain reads a claim comment that GitHub stamped up to two seconds after its issue's update. Before, it waited for the issue to change again, and since nothing changed it, the drain held those issues indefinitely. The drain also remembers how far it read such a comment, so the issue's next quiet update doesn't report that comment as news again.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1645 — 2026-12-31
+
+A drain with a `claimAs` name is now told to put what somebody has to hear, such as review findings to fix or an answer to their question, in one new comment on the issue, and to link it from a one-sentence comment on the pull request when they build it, review it or have written on it. Before, it could add it to an old comment, where the author never saw it. These comments carry only the drain's own named marker, so `gh ouro-pr watch --comments` shows them and they don't wake the drain that wrote them. Status changes are still edits.
+
+**An issue drain no longer loses news when a poll fails partway.** When GitHub failed to answer a drain's second read of the claims kept in git, everything the poll had just found, such as a person's comment or a new issue, was marked as seen and never told. A drain with `claimAs` could meet this. A failed poll now leaves its news for the next one, which tells each thing once.
+
+**A `desk_save` from a worktree publishes over somebody's change less often after you reset or amend your branch, and it stops less often after you undo or amend your own save** (#4472). After you undo or amend your last save and keep its text, the next save usually goes through when only your own saves are newer on the default branch, whether Desk publishes with a push or a pull request. When Desk can't tell, it publishes nothing and gives the steps that finish the save. After this update, that can happen once for each file whose save, made before the update, you amended or undid.
+
+A slow Desk start is no longer thrown away. A startup step may take 10 minutes before Desk replaces the server, a replacement starts by itself, and a task in focus no longer ends a start that takes longer than 10 seconds. Every call Desk turns away because it isn't ready keeps the server until that same call is sent again or 30 minutes pass, and the reply says whether the server is kept or being replaced. A start that is really stuck is now replaced after 10 minutes instead of one.
+
+[Evidence discipline](skills/evidence-discipline/SKILL.md#cite-every-factual-claim) now requires running an available primary-source check and reading its result before reporting a cause. `unverifiable:` names the attempts and exact blocker; `unverified` is reserved for a running check with a report time. A running repair is not evidence of its residual gaps; required checks, regression tests and independently justified harm mitigation need not wait. Inference must follow cited facts, not replace an available check. [Using Desk](skills/using-desk/SKILL.md#claims) carries the same distinction. The `check-cause-before-labeling` case in [principle-moments](../../evals/principle-moments.json) requires the observed batch record before the handoff, its actual cause and an inline citation, rather than a guessed queue timeout.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1644 — 2026-12-31
+
+When another session commits while `desk_save` runs, the answer now names the files that commit left out of date in this checkout, with the commands to finish before the next save can undo it. A commit that lands in the last moment before the answer can still be missed. A pre-commit hook that runs `git add -u` no longer makes a save fail because somebody else committed a different file. The answer also points out text another commit added and later took back, or a file one deleted and later put back, never asks you to delete a file just because another commit took it out of Git, says when a file you took out of Git was put back, and reports a tidy as committed when another session already committed the same thing, and says that the commit is theirs. A Git older than 2.36 that answers in another language no longer makes a save blame a hook that never ran.
+
+On Windows, ending a Copilot session no longer waits for Desk's check for unpushed commits. The check still runs in the background and still records what it finds.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1643 — 2026-12-31
+
+**Issue drains read claims kept in git.** GitHub can refuse new comments to an account that posts a lot, so `gh ouro-pr` will keep claims as commits in the issue's repository ([ourostack/.github#963](https://github.com/ourostack/.github/issues/963)). A drain that claims issues now counts those beside claims in comments, links them by their commit and isn't woken by its own. When GitHub doesn't say who has an issue, the drain asks again on the next poll. [Issue drains](docs/issue-drains.md) says how to add notes to such a claim.
+
+Starting or joining a Crew workspace, and Desk's switch back to its own branch, no longer replace a file Git ignores. When a teammate's file had the same name, Git wrote over yours without a word. Desk now stops, names the file and leaves it as it was. If the pull request had already merged, the answer says the change is in effect and only this computer's copy was not updated ([#4284](https://github.com/ourostack/desk/issues/4284)).
+
+**On a busy Linux machine, `lanes plan` no longer trusts a process list that was cut short.** There, `ps` can stop early and still report success. The plan could then miss a process working in a lane and say the lane may end. It now compares each of its two lists with `/proc` and, if `ps` left out a process that was running throughout, judges no lane, names the process and says to run it again. On Linux and macOS it also refuses a list that is empty or stops partway through a row, and it no longer loses track of a process that changes its name between the two looks. A list that stops cleanly between two rows still can't be noticed on macOS, where this hasn't been seen.
+
+**The one-time desk tidy can record that it ran when Desk's own tools made every fix** ([#4462](https://github.com/ourostack/desk/issues/4462)). `track_update` and `task_update` commit what they change, but the tidy's last step only counted changes still waiting to be committed. A desk whose only problem was a track without a scope was tidied and then answered "there is no tidy to record", and the agent told you so before it answered you. The tidy now remembers what it found and counts what a commit has put right since, also when one session starts it and another finishes it. Its steps for undoing a tidy now name every commit it made.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1642 — 2026-12-31
+
+Ordinary issue-drain polls offer legitimately released unfinished work again, even without new activity or a named claim owner. Offers preserve unrelated news and failed deliveries, recheck current ownership, waits and stops, and never assign the work. Bounded recovery keeps large or interrupted inventories moving without losing new arrivals.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1641 — 2026-12-31
+
+Desk's MCP server now vendors Ouro UI core v1.18.9 and Ouro UI v1.3.1477, moved by Ouro Current.
+
+**Before an agent recommends something to use, or starts building, it works out three things in order** ([#4461](https://github.com/ourostack/desk/issues/4461)): what's wanted today and how that could grow, whether open source already does it or part of it, and then how to start with one real thing end to end. Open source comes first because it can be changed, extended and taken apart. A hosted product still wins when nobody would keep anything else running, or when a failure could hurt someone. The steps are in [`prior-art`](skills/prior-art/SKILL.md), which agents are now told to open when somebody wants something new or asks what to use, as well as when work draws on something that already exists.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1640 — 2026-12-31
+
+**A fetch that Desk stops no longer leaves its connection running.** When a server accepted a connection and never answered, Desk stopped `git fetch` at its limit, but the `ssh` or HTTPS process Git had started stayed for minutes or longer, one for each stopped fetch. Desk now ends that process too, for the desk's background update, the fetch at session start and the fetch of each open task's repository. On macOS and Linux it also ends them if Desk itself exits, or is told to stop, in the middle of a fetch. At session start, such a server no longer keeps the fetch waiting past its limit.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1639 — 2026-12-30
+
+`desk_save` no longer undoes a line another session commits to the same file while the save is running, whether the save edits, moves, deletes or tidies files. It commits nothing and says which file changed, so the agent can take that change in and save again.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1638 — 2026-12-30
 
 **When Copilot cuts off Desk's prompt hook, what it tells a session once now comes with the next message.** That is how to stop only its own processes, and the boot's result. A note from the end of a turn that is cut off this way is usually replaced when the turn you just started ends. It comes with the next message only if that turn hasn't ended, for example because you interrupted it. On a busy computer the hook can still be running when Copilot stops waiting for it. Copilot then throws the answer away, but Desk had already noted it as given. Desk now counts it as given only once the hook has ended by itself. A Copilot session that is already open and hasn't been told gets it with its next message. One whose answer an earlier release lost gets it when you resume the session. A session whose every hook is cut off still hears nothing this way. In Claude Code, two prompts sent at the same moment no longer both carry the same note from the end of a turn.
