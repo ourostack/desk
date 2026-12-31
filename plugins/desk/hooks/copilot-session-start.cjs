@@ -213,9 +213,10 @@ async function startupDirection() {
     // add one line only when a migration is pending.
     // Copilot gives the session id on stdin only, and the checks look for this session's push hold by it.
     const env = session.sessionId ? { ...process.env, COPILOT_AGENT_SESSION_ID: session.sessionId } : process.env;
+    const launchers = require("./lib/queued-repairs.cjs").repairLaunchers();
     const optional = Promise.all([
-      runBootChecks({ host: "copilot", env, sessionFolder }),
-      migrationLine({ host: "copilot", env, sessionFolder }),
+      runBootChecks({ host: "copilot", env, sessionFolder, ...launchers }),
+      migrationLine({ host: "copilot", env, sessionFolder, ...launchers }),
     ]);
     // The awaits below must not leave a rejection here unhandled (it would end the hook with no output); the race still
     // rejects into this function's catch, as before.
@@ -270,6 +271,7 @@ function emit(additionalContext) {
 }
 
 (async () => {
+  if (process.argv[2] === "--repairs") return require("./lib/queued-repairs.cjs").startQueuedRepairs();
   // A headless evaluator session gets no startup output and starts nothing (mcp/src/factory/headless-flag.cjs); a missing rule file falls back to the same exact comparison.
   try { if (require("../mcp/src/factory/headless-flag.cjs").isHeadlessFactorySession(process.env)) return; } catch { const v = String(process.env.DESK_FACTORY_HEADLESS ?? ""); if (v !== "" && v !== "0") return; }
   // A Node older than Desk needs, with no newer one installed: say what to install and that a new session is needed.
