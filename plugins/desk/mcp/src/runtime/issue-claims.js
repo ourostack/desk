@@ -58,7 +58,7 @@ export const claimsMoved = ({ refs, unlisted }, number, marker) => {
 }
 
 /** Which claims in git count for an issue the list has a commit for, or null when that isn't known and the next poll should ask again.
- * `answer` is what its commits said, if they could be read. While GitHub refuses the list, that can last, so the claims the drain last read stand in: `unread` says the list had named a newer commit than those, so somebody else can have the issue by now. */
+ * `answer` is what its commits said, if they could be read. While GitHub refuses the list, that can last, so the claims the drain last read stand in: `unread` says the list had named a newer commit than those, so somebody else can have the issue by now, and `stale` that there can be newer ones the list never named. */
 export function claimsToJudge({ refs, unlisted }, number, before, answer) {
   const has = start => answer?.ids.some(id => id.startsWith(start))
   // An answer without the commit the list names is older than the list, so it doesn't say who has the issue now.
@@ -79,6 +79,7 @@ export function claimsToJudge({ refs, unlisted }, number, before, answer) {
     replies: keptClaims.map(claim => ({ ...claim, isNew: false })),
     marker: { ...(claimRef ? { claimRef } : {}), claimListed: refs[number], keptClaims, ...(unread ? { claimUnread: true } : {}) },
     unread,
+    stale: true,
   }
 }
 
