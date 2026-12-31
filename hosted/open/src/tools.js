@@ -5,6 +5,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker";
 import generated from "./generated/mcp.json" with { type: "json" };
 import { count, openAccount, savedNote, visited } from "./accounts.js";
+import { inUse } from "./in-use.js";
 import { NOT_HERE, TOO_BIG, TOO_LONG } from "./desk.js";
 import { makeSpace, MOST, spacesCalled, spacesOf } from "./spaces.js";
 
@@ -337,6 +338,7 @@ export const api = {
 /** Answers an MCP request from `account`. `spaces` gets the ones they are in, which only a tool needs. */
 export async function answer(request, env, ctx, account, spaces) {
   ctx.waitUntil(visited(env, account));
+  await inUse(env, request);
   // Every answer is one JSON reply, so there is no stream to open.
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
   const server = new Server({ name: "desk", title: "Desk", version: "1.0.0", websiteUrl: env.PUBLIC_URL }, { capabilities: { tools: {} }, instructions: account.whole ? WHOLE_INSTRUCTIONS : account.link ? LINK_INSTRUCTIONS : INSTRUCTIONS, jsonSchemaValidator: schemas });
