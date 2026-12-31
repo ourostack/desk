@@ -69,7 +69,7 @@ function standing({ holds, other }, ended, on = "") {
 }
 
 // Remember which holds explained a label while both are visible. The lines can disappear before the next successful read.
-function rememberLabels(entry, number, { labels = [], holds }) {
+function rememberLabels(entry, number, { labels, holds }) {
   const previous = entry.labels?.[number] ?? {}
   // Older polls saved only labels whose holds had already ended.
   const known = Array.isArray(previous) ? Object.fromEntries(previous.map(name => [name, []])) : previous
@@ -108,7 +108,7 @@ function holdsOn(state, entry, ended) {
     const marker = state.seen[named]
     if (!marker || marker.goneAt !== undefined) return []
     const holds = marker.lookAgain?.holds?.map(hold => hold.key) ?? []
-    if (marker.lookAgain) rememberLabels(entry, named, { labels: marker.lookAgain.labels, holds })
+    if (marker.lookAgain?.labels) rememberLabels(entry, named, { labels: marker.lookAgain.labels, holds })
     return holds
   })
   const inGit = Object.entries(entry.git ?? {}).flatMap(([key, claim]) => state.seen[key]?.goneAt === undefined ? claim.holds : [])
@@ -167,8 +167,8 @@ async function readDraft(api, { repo }, number, entry, now) {
 }
 
 // A shorter history than the one we already saw cannot tell us what still stands.
-function currentClaims(answer, ref) {
-  if (ref && !answer?.ids.some(id => id.startsWith(ref))) return undefined
+function currentClaims(answer, ...refs) {
+  if (refs.some(ref => ref && !answer?.ids.some(id => id.startsWith(ref)))) return undefined
   return answer?.claims
 }
 
@@ -190,7 +190,8 @@ async function readClaimHolds(api, repo, number, entry, state, { canRead, canSpe
   const kept = await api.keptClaims(repo, changed, canSpend, Boolean(unlisted))
   if (kept.refused) throw kept.refused
   for (const n of changed) {
-    const claims = currentClaims(kept.get(n), refs[n])
+    const answer = kept.get(n)
+    const claims = currentClaims(answer, refs[n], entry.git?.[n]?.head, state.seen[n]?.claimRef)
     if (!claims) throw new Error(`GitHub hasn't returned the listed claims on #${n}`)
     const { holds } = draftWaits({}, claims, api.login)
     if (holds.length && n !== number && !state.seen[n]) {
@@ -203,7 +204,8 @@ async function readClaimHolds(api, repo, number, entry, state, { canRead, canSpe
       rememberLabels(entry, n, draftWaits(issue, claims, api.login))
     }
     entry.git ??= {}
-    entry.git[n] = { ref: unlisted ? undefined : refs[n], holds }
+    // The history may be newer than the listing, even when the listing failed. Never accept an older final read.
+    entry.git[n] = { ref: refs[n], head: answer.ids.at(-1), holds }
   }
   return true
 }
@@ -224,7 +226,7 @@ async function recipient(api, drain, number, entry, { now, successor, canRead })
   const kept = await api.keptClaims(repo, [number, ...entry.issues], canRead)
   if (kept.refused) throw kept.refused
   const unseen = on => stop(`can have an owner Desk doesn't see, because the claims kept in git ${on} can't be read`)
-  const onDraft = currentClaims(kept.get(number), entry.git?.[number]?.ref)
+  const onDraft = currentClaims(kept.get(number), entry.git?.[number]?.head)
   if (!onDraft) return unseen("on it")
   const draftComments = [...draft.comments, ...onDraft]
   const noted = withLabels(entry, number, draftWaits(draft.pull, draftComments, api.login), ended)
@@ -241,7 +243,7 @@ async function recipient(api, drain, number, entry, { now, successor, canRead })
       return stop(`names #${named}, which GitHub can't find, so correct its description`)
     }
     if (issue.state !== "open") continue
-    const onIssue = currentClaims(kept.get(named), entry.git?.[named]?.ref)
+    const onIssue = currentClaims(kept.get(named), entry.git?.[named]?.head)
     if (!onIssue) return unseen(`on #${named}`)
     const comments = [...await api.comments(repo, named, ALL_COMMENTS), ...onIssue]
     const waits = withLabels(entry, named, draftWaits(issue, comments, api.login), ended)

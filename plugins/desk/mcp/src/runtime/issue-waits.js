@@ -71,6 +71,7 @@ export function draftWaits(item, comments, login) {
 export function issueWaits(issue, comments, login, previous) {
   const times = new Set()
   const holds = new Map()
+  const labels = waitLabels(issue)
   const waits = {}
   const read = (body, reply = false) => {
     for (const { time, key, problem, invalidHold, loose } of waitLines(body)) {
@@ -95,11 +96,9 @@ export function issueWaits(issue, comments, login, previous) {
     const offered = new Set(previous?.holds?.filter(item => item.offered).map(item => item.key))
     waits.holds = [...holds.values()]
     for (const item of waits.holds) if (offered.has(item.key)) item.offered = true
-  } else if (labelled(issue, waitLabel)) waits.problem ??= "missing"
-  if (holds.size || previous?.labels) {
-    const labels = waitLabels(issue)
-    if (labels.length) waits.labels = labels
-  }
+  } else if (labels.length) waits.problem ??= "missing"
+  // A missing list in an older inventory says nothing about removal. An empty one records that we saw the label go.
+  if (labels.length || previous?.labels || previous?.holds?.length || previous?.problem === "missing") waits.labels = labels
   return waits
 }
 

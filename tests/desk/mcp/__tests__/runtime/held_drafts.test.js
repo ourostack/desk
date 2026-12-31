@@ -663,7 +663,7 @@ test("a missed read when the hold ends excuses only the label that was on the dr
 
 test("the issue inventory remembers a label's hold when the draft check fails and the issue is tidied first", async () => {
   const w = await heldDraft({ draft: { body: "Fixes #7" }, comments: [] })
-  const labels = [{ name: "waiting" }]
+  const labels = ["waiting"]
   w.end("h1:other")
   await w.heldIssue(wait("h7:build"), "02:05", labels)
   w.end("h1:other", "h7:build")
@@ -687,6 +687,34 @@ test("an issue label removed with its hold and then applied again blocks the dra
   const { wakes, status } = await w.poll("02:20")
   assert.deepEqual(wakes, [])
   assert.match(status.join("\n"), /waiting label on #7/u)
+})
+
+test("an upgrade preserves an explained issue label until the label is removed", async () => {
+  for (const reapplied of [false, true]) {
+    const w = await heldDraft({ draft: { body: "Fixes #7" }, comments: [] })
+    const labels = [{ name: "waiting" }]
+    await w.heldIssue(wait("h7:build"), "02:05", labels)
+    w.end("h7:build")
+    const { wakes } = await w.poll("02:10")
+    for (const wake of wakes) w.ack(wake, "02:11")
+    assert.ok(wakes.some(wake => wake.session === AUTHOR))
+    // The previous version kept the names of explained labels on the draft, but none on the issue inventory.
+    const states = readDrainStates(w.paths.state)
+    const entry = states[REPO].drafts.seen[12]
+    entry.labels = { 12: [], 7: ["waiting"] }
+    delete entry.waits.labels
+    delete states[REPO].seen[7].lookAgain.labels
+    writeFileSync(w.paths.state, JSON.stringify(states))
+    await w.heldIssue("Tidied", "02:15", reapplied ? [] : labels)
+    if (reapplied) await w.heldIssue("Tidied", "02:20", labels)
+    w.say("02:25", by("maintainer", "Can't continue: no build machine", "02:25", 7))
+    const next = await w.poll("02:26")
+    assert.deepEqual(next.wakes.map(wake => wake.session), reapplied ? [] : [DRAIN.session])
+    for (const wake of next.wakes) w.ack(wake, "02:27")
+    w.delta = null
+    w.api.openIssues = async () => [w.issue]
+    assert.deepEqual(await w.offers("03:35"), [])
+  }
 })
 
 test("a decline answers only the offer it followed, however late the receipts are", async () => {
@@ -1062,6 +1090,98 @@ test("a stale git read cannot clear the claims check just before the offer", asy
   assert.deepEqual(await w.offers("02:21"), [AUTHOR])
 })
 
+test("the final check needs the newest claim commit discovery saw, even when the listing is older or unavailable", async () => {
+  for (const number of [7, 12]) {
+    for (const unlisted of [true, false]) {
+      const w = await heldDraft({ drain: { ...DRAIN, claimAs: "widget-drain" }, draft: { body: "Fixes #7" }, comments: [] })
+      const old = "a".repeat(40)
+      const head = "b".repeat(40)
+      const worker = claim("worker-9", "01:30", head)
+      worker.body += `\n${wait("h9:sign")}`
+      w.api.claimRefs = async () => {
+        if (unlisted) throw Object.assign(new Error("forbidden"), { status: 403 })
+        return { refs: { [number]: old.slice(0, 12) } }
+      }
+      let reads = 0
+      w.api.keptClaims = async (_repo, numbers) => {
+        const result = new Map(numbers.map(n => [n, { ids: [], claims: [] }]))
+        result.set(number, ++reads === 2 ? { ids: [old], claims: [] } : { ids: [old, head], claims: [worker] })
+        return result
+      }
+      w.end("h9:sign")
+      const stale = await w.poll("02:10")
+      assert.deepEqual(stale.wakes, [])
+      assert.match(stale.status.join("\n"), /claims kept in git .*can't be read/u)
+      const live = await w.poll("02:21")
+      assert.deepEqual(live.wakes, [])
+      assert.match(live.status.join("\n"), /worker-9 to release/u)
+      const { wakes } = await w.poll("03:35")
+      assert.deepEqual(wakes.map(wake => wake.session), [AUTHOR])
+      w.ack(wakes[0], "03:36")
+      assert.deepEqual(await w.offers("03:50"), [])
+    }
+  }
+})
+
+test("incomplete claim discovery reports the failure and leaves the git-only hold for the next poll", async () => {
+  for (const limited of [true, false]) {
+    const w = await heldDraft({ drain: { ...DRAIN, claimAs: "widget-drain" }, draft: { body: "" }, comments: [] })
+    const id = "e".repeat(40)
+    w.api.claimRefs = async () => ({ refs: { 12: id.slice(0, 12) } })
+    const { keptClaims } = w.api
+    w.api.keptClaims = async () => limited
+      ? Object.assign(new Map(), { refused: Object.assign(new Error("GitHub's limit is used up"), { rateLimited: true }) })
+      : new Map()
+    w.end("h9:sign")
+    const failed = await w.poll("02:05")
+    assert.deepEqual(failed.wakes, [])
+    assert.match(failed.errors[0].error, limited ? /limit is used up/u : /listed claims on #12/u)
+    w.api.keptClaims = keptClaims
+    w.kept = { 12: [by("maintainer", wait("h9:sign"), "00:10", id)] }
+    assert.deepEqual(await w.offers("02:10"), [AUTHOR])
+  }
+})
+
+test("a closed issue stops contributing its git-only hold, including when it closed since discovery", async () => {
+  for (const before of [true, false]) {
+    const w = await heldDraft({ draft: { body: "Fixes #7" }, comments: [] })
+    const id = "e".repeat(40)
+    w.api.claimRefs = async () => ({ refs: { 7: id.slice(0, 12) } })
+    w.kept = { 7: [by("maintainer", wait("h9:sign"), "00:10", id)] }
+    w.end("h1:other")
+    if (before) w.issue.state = "closed"
+    assert.deepEqual(await w.offers("02:05"), [])
+    if (!before) {
+      await w.heldIssue("The widget sticks.", "02:10")
+      w.issue = { ...w.issue, updated_at: iso("02:15"), state: "closed" }
+      w.delta = { issues: [w.issue] }
+    }
+    w.end("h1:other", "h9:sign")
+    assert.ok(!(await w.poll("02:16")).wakes.some(wake => wake.id.startsWith("draft-")))
+  }
+})
+
+test("claim discovery keeps the draft due when the budget ends before reading a claim or its issue", async () => {
+  for (const stop of ["comments", "keptClaims", "quota"]) {
+    const w = await heldDraft({ draft: { body: "Fixes #7" }, comments: [] })
+    const states = readDrainStates(w.paths.state)
+    const id = "e".repeat(40)
+    w.api.claimRefs = async () => ({ refs: { 7: id.slice(0, 12) } })
+    w.kept = { 7: [by("maintainer", wait("h9:sign"), "00:10", id)] }
+    let left = 40_000
+    const api = { ...w.api, issue: async () => assert.fail("read the issue") }
+    if (stop === "quota") api.graphqlQuota = () => ({ remaining: 0, reset: at("02:30") / 1000 })
+    else api[stop] = (...args) => { left = 4_000; return w.api[stop](...args) }
+    if (stop !== "keptClaims") api.keptClaims = async () => assert.fail("read the claims")
+    await pollDrain({ ...DRAIN, endedHolds: ["h9:sign"] }, states, { connect: async () => api, now: at("02:10"), remaining: () => left })
+    assert.equal(states[REPO].lastErrorCode, undefined, stop)
+    assert.equal(states[REPO].drafts.seen[12].waiting, undefined, stop)
+    writeFileSync(w.paths.state, JSON.stringify(states))
+    w.end("h9:sign")
+    assert.deepEqual(await w.offers("02:31"), [AUTHOR], stop)
+  }
+})
+
 test("a draft label outlives a git-only hold that was cleared before the final read", async () => {
   const w = await heldDraft({ draft: { body: "", labels: [{ name: "waiting" }] }, comments: [] })
   const id = "e".repeat(40)
@@ -1099,7 +1219,7 @@ test("claims aren't read when time or GitHub's allowance is short, and the draft
   let left = 40_000
   w.api.comments = (...args) => { left = 4_000; return comments(...args) }
   // Already read, so only the check before the offer reads its comments.
-  states[REPO].drafts = { syncedAt: at("02:09"), seen: { 12: { offered: [], updatedAt: iso("01:00"), issues: [7], waits: { holds: ["h7:build", "h8:review"], other: false } } } }
+  states[REPO].drafts = { syncedAt: at("02:09"), seen: { 12: { offered: [], updatedAt: iso("01:00"), issues: [7], waits: { holds: ["h7:build", "h8:review"], labels: [], other: false } } } }
   await pollDrain(drain, states, { connect: async () => w.api, now: at("02:10"), remaining: () => left })
   assert.equal(states[REPO].lastErrorCode, undefined)
   assert.equal(states[REPO].drafts.seen[12].checkAt, undefined)
