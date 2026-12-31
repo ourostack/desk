@@ -1052,7 +1052,7 @@ async function includeWakeIssues(api, drain, state, listed, now, { extra, pickup
 
 // A 304 is a statement about the listing, not the contents of a claim. A same-second edit can
 // replace the handoff or add a hold without changing the listing's timestamp or comment count.
-async function refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead, released = false) {
+async function refreshClaimInputs(api, drain, state, listed, recorded, deferred, now, canRead, released) {
   const extra = new Set(state.pending.filter(event => !event.released).map(event => event.number))
   const entries = Object.entries(state.seen)
   if (released || extra.size || recorded.length || entries.some(([key, marker]) => marker.goneAt === undefined &&

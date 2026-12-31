@@ -18,6 +18,7 @@ import {
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
 import { launch } from "../../../../../plugins/desk/mcp/scripts/drains-launcher.mjs"
 import { causeObservation } from "../../../../../plugins/desk/mcp/src/runtime/drain-causes.js"
+import { readClaim } from "../../../../../plugins/desk/mcp/src/runtime/issue-claims.js"
 import { sessionSetup } from "../../../../../plugins/desk/mcp/src/runtime/successor-setup.cjs"
 
 const SCRIPT = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
@@ -2607,6 +2608,73 @@ async function releasedWorld(claimAs, numbers = [7], options = {}) {
 }
 
 for (const claimAs of [undefined, owner.claimAs]) {
+  test(`a newly observed release verifies the whole claim history (${claimAs ?? "unnamed"})`, async () => {
+    const row = { ...issue(7, T(0)), comments: 1, state: "open", labels: [], assignees: [] }
+    const w = await world([row], { drain: { ...DRAIN, claimAs } })
+    const notes = [statusComment(69, T(0))]
+    w.comments = async (_, _number, since) => notes.filter(note => note.updated_at >= since)
+    w.api.get = async () => ({ body: row })
+    w.api.claimChecks = async () => new Map()
+    await w.poll()
+    notes.push(claimPost(70, "peer", T(1)), releasePost(71, "peer", T(2)))
+    Object.assign(row, { comments: 3, updated_at: T(2) })
+    await w.poll(NOW + 60_000)
+    assert.equal(w.state().seen[7].released.id, 71)
+    assert.ok(w.calls.comments.some(([, , since]) => since < T(0)), "a delta release needs the earlier owner too")
+    const offered = await w.poll(NOW + 120_000)
+    assert.ok(offered.wakes[0].events.some(event => event.released?.id === 71))
+  })
+
+  test(`a queued mixed reason keeps its news when a later claim ends the release (${claimAs ?? "unnamed"})`, async () => {
+    const w = await releasedWorld(claimAs)
+    Object.assign(w.issues[0], { title: "Work changed", updated_at: T(3) })
+    w.api.changedIssues = async () => ({ issues: w.issues })
+    const [queued] = (await w.run(60)).wakes
+    assert.equal(queued.events[0].why, "title or body edited")
+    assert.ok(queued.events[0].released)
+    w.notes[7].push(claimPost(72, "next-worker", T(4)))
+    Object.assign(w.issues[0], { comments: 3, updated_at: T(4) })
+    w.api.changedIssues = async () => ({ notModified: true })
+    const result = await w.run(120)
+    assert.deepEqual(result.errors, [])
+    assert.equal(result.wakes[0].events.length, 1)
+    assert.equal(result.wakes[0].events[0].number, 7)
+    assert.equal(result.wakes[0].events[0].released, undefined)
+  })
+
+  for (const fault of ["missing snapshot", "invalid snapshot", "changed revision", "changed body"]) test(`a body lift waits for a matching provenance snapshot: ${fault} (${claimAs ?? "unnamed"})`, async () => {
+    const w = await releasedWorld(claimAs)
+    Object.assign(w.issues[0], { body: "Do not work on this issue.", user: { login: "casey" }, created_at: T(0), updated_at: T(4), comments: 3 })
+    w.notes[7].push({ id: 80, body: "I lift my hold.", user: { login: "casey" }, created_at: T(3), updated_at: T(3) })
+    const page = { body: w.issues[0].body, updatedAt: T(4), total: 0, edits: [], hasMore: false }
+    w.api.editPage = async () => fault === "missing snapshot" ? null : {
+      ...page, ...(fault === "invalid snapshot" ? { edits: null } : fault === "changed revision" ? { updatedAt: T(3) } : { body: "another revision" }),
+    }
+    const news = { ...issue(8, T(4)), state: "open", labels: [], assignees: [], comments: 0 }
+    w.issues.push(news)
+    w.api.changedIssues = async () => ({ issues: w.issues })
+    const result = await w.poll(NOW + 60_000)
+    assert.equal(result.errors[0].code, "drains_issues_deferred")
+    assert.deepEqual(result.wakes[0].events.map(event => event.number), [8])
+    w.api.editPage = async () => page
+    const retried = await w.poll(NOW + 120_000)
+    assert.deepEqual(retried.errors, [])
+    assert.ok(retried.wakes[0].events.some(event => event.released?.id === 71))
+  })
+
+  for (const missing of ["creation time", "author"]) test(`a body lift without its original ${missing} stays held (${claimAs ?? "unnamed"})`, async () => {
+    const w = await releasedWorld(claimAs)
+    Object.assign(w.issues[0], { body: "Do not work on this issue.", user: { login: "casey" }, created_at: T(0), updated_at: T(4), comments: 3 })
+    if (missing === "creation time") delete w.issues[0].created_at
+    else delete w.issues[0].user
+    w.notes[7].push({ id: 80, body: "I lift my hold.", user: { login: "casey" }, created_at: T(3), updated_at: T(3) })
+    w.api.editPage = async () => ({ body: w.issues[0].body, updatedAt: T(4), total: 0, edits: [], hasMore: false })
+    const result = await w.run(60)
+    assert.deepEqual(result.errors, [])
+    assert.ok(result.wakes.flatMap(wake => wake.events).every(event => !event.released))
+    assert.equal(w.state().seen[7].releaseHeld, true)
+  })
+
   for (const releasedFirst of [false, true]) test(`a refused release and unrelated news keep their receipt (${claimAs ?? "unnamed"}, ${releasedFirst})`, async () => {
     const w = await releasedWorld(claimAs)
     const news = { ...issue(8, T(3)), state: "open", labels: [], assignees: [], comments: 0 }
@@ -2971,6 +3039,42 @@ for (const reason of ["interval", "quota", "competing save", "recovery"]) test(`
     : await w.run(180)
   assert.deepEqual(result.wakes, [])
   if (reason === "interval" || reason === "quota") assert.equal(w.state().pending[0].released.id, 71, "held offers stay saved but cannot be sent")
+})
+
+test("an unverifiable release is never permission, and release labels retain their hold", () => {
+  const row = { ...issue(7, T(4)), state: "open", labels: [], assignees: [] }
+  const prior = claimPost(70, "peer", T(0))
+  for (const change of [{ id: 0 }, { created_at: T(3) }, { updated_at: T(5) }]) {
+    assert.deepEqual(readClaim(DRAIN, row, [prior, { ...releasePost(71, "peer", T(2)), ...change }], {}), { claimed: true })
+  }
+  for (const [label, held] of [["drain: needs owner", true], [{ name: "drain: needs owner" }, true], [{}, false]]) {
+    const result = readClaim(DRAIN, { ...row, labels: [label] }, [prior, releasePost(71, "peer", T(2))], {})
+    assert.equal(Boolean(result.releaseHeld), held)
+    assert.equal(result.released.id, 71)
+  }
+  for (const body of [null, "I lift my hold.", "<blockquote>\n</code>\nDo not work on this issue.\n</blockquote>"]) {
+    const result = readClaim(DRAIN, { ...row, body }, [prior, releasePost(71, "peer", T(2)), { id: 80 }], {})
+    assert.equal(result.releaseHeld, undefined, "empty sources, unmatched lifts and quoted instructions impose no stop")
+    assert.equal(result.released.id, 71)
+  }
+})
+
+test("a released issue's due review cannot use a snapshot missing current assignees", async () => {
+  const w = await releasedWorld(owner.claimAs)
+  Object.assign(w.issues[0], { body: "Look again by: 2026-11-13T06:02Z", updated_at: T(3) })
+  await w.poll(NOW + 60_000)
+  delete w.issues[0].assignees
+  const unread = await w.run(120)
+  assert.equal(unread.errors[0].code, "drains_pickup_stale")
+  assert.deepEqual(unread.wakes, [])
+  w.issues[0].assignees = []
+  const retried = await w.run(180)
+  assert.deepEqual(retried.errors, [])
+  assert.deepEqual(retried.wakes[0].events[0].lookAgain, ["2026-11-13T06:02Z"])
+  assert.equal(retried.wakes[0].events[0].released, undefined)
+  const repeated = await w.run(240)
+  assert.deepEqual(repeated.errors, [])
+  assert.equal(repeated.wakes[0].id, retried.wakes[0].id)
 })
 
 for (const reason of ["interval", "quota", "competing save"]) test(`unrelated news can be acknowledged while a release is withheld by ${reason}`, async () => {
