@@ -53,7 +53,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { fingerprint } from "../src/auth/seal.js";
 import { defaultRunner, trimOneNewline } from "./runner.mjs";
 import { issueInvite, seed } from "../src/accounts/invites.js";
@@ -333,6 +333,8 @@ async function adminAccess(ctx, state) {
   try {
     await graph.token();
   } catch (error) {
+    // Only a clear refusal shows that the secret is bad.
+    if (mayHaveWorked(error)) throw error;
     // This run made the secret and waited for it: minting another would only leave this one behind (round 2, m1).
     if (error.code === "invalid_client" && ctx.created.adminSecret) throw new Error(`The ${ADMIN_APP_NAME} app's new secret is still refused; run this again in a few minutes. It stays in the keychain as ${adminKeychainService(state.tenant.id)}.`);
     if (error.code === "invalid_client") {
@@ -834,7 +836,7 @@ async function execStep(ctx, step) {
       if (makes(stepCall)) ctx.created.calls.add(key);
       if (stepCall.role) ctx.created.roles.push(stepCall.role);
     } catch (error) {
-      if (!stepCall.doneIf?.test(`${error?.message ?? ""} ${error?.stderr ?? ""}`)) throw error;
+      if (mayHaveWorked(error) || !stepCall.doneIf?.test(`${error?.message ?? ""} ${error?.stderr ?? ""}`)) throw error;
       ctx.log(`    already done: ${stepCall.args.slice(0, 4).join(" ")}`);
       last = "";
     }
@@ -1000,7 +1002,8 @@ async function seedAri(ctx) {
     ctx.log(`Ari's account ${known} exists; left as it is.`);
   } else {
     const binding = { kind: "github", repo: ctx.settings.repo, author: { name: ARI.displayName, email: ARI.authorEmail } };
-    const { accountId } = await propagated(ctx, () => seed({ store, displayName: ARI.displayName, binding, ...(known ? { accountId: known } : {}) }), "Writing to the accounts store");
+    const accountId = known ?? randomUUID();
+    await propagated(ctx, () => seed({ store, displayName: ARI.displayName, binding, accountId }), "Writing to the accounts store");
     ctx.record = { ...ctx.record, ari: { accountId, githubUserId: ARI.githubUserId, githubLogin: ARI.githubLogin } };
     saveRecord(ctx.record, ctx.recordDir);
     ctx.log(`Seeded Ari's account ${accountId}, bound to ${ctx.settings.repo}; recorded in identity-${ctx.env}.json.`);

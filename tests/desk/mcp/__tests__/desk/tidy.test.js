@@ -8,7 +8,7 @@
 import { test, after } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -29,6 +29,9 @@ import {
   writeOrganizationRecord,
   writeRecordProblem,
 } from "../../../../../plugins/desk/mcp/src/desk/tidy.js"
+import { track_update } from "../../../../../plugins/desk/mcp/src/tools/track.js"
+import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
+import { desk_save } from "../../../../../plugins/desk/mcp/src/tools/desk-save.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
 // A path put into a regular expression: a Windows path holds backslashes.
@@ -1151,7 +1154,7 @@ test("--write-record refuses when a candidate track's task card can't be read, s
 // Review fix round, 2026-09-28b (finding 1, Git-failure branch): when Git
 // itself can't report what's staged, that's no different from nothing being
 // staged — there is nothing left to record.
-test("writeRecordProblem treats a failed git diff for staged paths as nothing staged", () => {
+test("writeRecordProblem says so when git can't list the staged paths, even after a committed fix", () => {
   const root = tempDir()
   cleanTrack(root)
   initGit(root)
@@ -1163,7 +1166,7 @@ test("writeRecordProblem treats a failed git diff for staged paths as nothing st
     if (args.includes("--name-only")) throw new Error("simulated git failure")
     return spawnSync(command, args, opts)
   }
-  assert.match(writeRecordProblem(root, root, { spawnGit }), /nothing is staged/)
+  assert.match(writeRecordProblem(root, root, { spawnGit, fixed: [{ path: "billing-disputes/track.md", since: "HEAD" }] }), /couldn't list what is staged/)
 })
 
 // Review fix round, 2026-09-28b (finding 2+3, Git-failure branch): when
@@ -1230,6 +1233,228 @@ test("--write-record's bypass refusal uses plural phrasing for more than one mis
   assert.equal(refused.code, 1)
   assert.match(refused.stdout, /new-track-a, new-track-b have a task card/)
   assert.equal(readOrganizationRecord(root), null)
+})
+
+// ── A tidy the card tools already committed (#4462) ───────────────────────
+//
+// track_update and task_update commit what they write, so by step 7 nothing is staged. What tells a finished tidy from a skipped one is then
+// what --report listed: a finding that is gone since.
+
+const RECORD_PATH = "_meta/organization.json"
+const schedulePush = () => {}
+
+function commitAll(root) {
+  initGit(root)
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "initial")
+}
+
+function scopelessDesk() {
+  const root = tempDir()
+  write(root, "_meta/.keep", "")
+  write(root, "_archive/.keep", "")
+  write(root, "billing-disputes/track.md", "---\ntitle: billing-disputes\n---\n")
+  write(root, "billing-disputes/refund-flow-cleanup/task.md", `---\ntitle: refund-flow-cleanup\nstatus: processing\nupdated: '${RECENT}'\n---\n`)
+  commitAll(root)
+  return root
+}
+
+const setScope = (root, slug = "billing-disputes") => track_update({ deskRoot: root, input: { slug, frontmatter: { scope: "billing disputes; not payroll" } }, schedulePush })
+
+test("a tidy whose only fix track_update committed is recorded, saved, and never asked for again", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  assert.equal((await cli(["--detect"], { env })).code, 0)
+  assert.match((await cli(["--report"], { env })).stdout, /track_missing_scope: billing-disputes\/track\.md/u)
+  await setScope(root)
+  assert.equal(git(root, "status", "--short"), "", "track_update left nothing staged")
+
+  assert.deepEqual(await cli(["--write-record"], { env }), { code: 0, stdout: `${ORGANIZATION_RECORD}\n`, stderr: "" })
+  const saved = await desk_save({ deskRoot: root, input: { paths: ["billing-disputes/track.md", RECORD_PATH], message: "Add a scope line", tidy: true }, schedulePush })
+  assert.equal(saved.status, "committed")
+  assert.equal(git(root, "show", "--name-only", "--format=", "HEAD").trim(), RECORD_PATH)
+
+  // A track without a scope that turns up later is ordinary work, not a second tidy.
+  write(root, "later-track/track.md", "---\ntitle: later-track\n---\n")
+  assert.equal((await cli(["--detect"], { env })).code, 1)
+})
+
+test("a tidy whose task move task_update committed is recorded too", async () => {
+  const root = scopelessDesk()
+  write(root, "billing-disputes/track.md", "---\ntitle: billing-disputes\nscope: billing disputes; not payroll\n---\n")
+  write(root, "billing-disputes/hi-please-fix-this/task.md", `---\ntitle: hi\nstatus: processing\nupdated: '${RECENT}'\n---\n`)
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "a badly named task")
+  const env = { DESK: root }
+  assert.match((await cli(["--report"], { env })).stdout, /name_prompt_like/u)
+  await moveTask({ deskRoot: root, input: { track: "billing-disputes", slug: "hi-please-fix-this", to_slug: "invoice-totals" }, schedulePush })
+  assert.equal(git(root, "status", "--short"), "", "task_update left nothing staged")
+  assert.equal((await cli(["--write-record"], { env })).code, 0)
+})
+
+test("a tidy cut off after one committed fix is recorded by the session that finishes it, and recording twice is harmless", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  // Two cards for one pull request that the agent judges to be different jobs: a finding the tidy leaves.
+  for (const slug of ["refund-emails", "refund-ledger"]) {
+    write(root, `billing-disputes/${slug}/task.md`, `---\ntitle: ${slug}\nstatus: processing\nupdated: '${RECENT}'\nprs: ['https://github.com/example/billing/pull/7']\n---\n`)
+  }
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "two cards, one pull request")
+  assert.match((await cli(["--report"], { env })).stdout, /duplicate_job/u)
+  await setScope(root)
+
+  const second = await cli(["--report"], { env })
+  assert.doesNotMatch(second.stdout, /track_missing_scope/u)
+  assert.match(second.stdout, /duplicate_job/u)
+  assert.equal((await cli(["--write-record"], { env })).code, 0, "the first session's fix still counts")
+  const record = readFileSync(path.join(root, ORGANIZATION_RECORD), "utf8")
+
+  assert.deepEqual(await cli(["--write-record"], { env, now: NOW + 1000 }), { code: 0, stdout: `${ORGANIZATION_RECORD}\n`, stderr: "" })
+  assert.equal(readFileSync(path.join(root, ORGANIZATION_RECORD), "utf8"), record)
+})
+
+test("--write-record still refuses a reported tidy nobody did, and one whose fix is not committed", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  await cli(["--report"], { env })
+  assert.match((await cli(["--write-record"], { env })).stdout, /nothing is staged/u)
+
+  write(root, "billing-disputes/track.md", "---\ntitle: billing-disputes\nscope: billing disputes; not payroll\n---\n")
+  const refused = await cli(["--write-record"], { env })
+  assert.equal(refused.code, 1)
+  assert.match(refused.stdout, /no commit since --report fixed anything/u)
+  assert.equal(readOrganizationRecord(root), null)
+})
+
+test("--write-record refuses a loose file moved by hand and never added", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  write(root, "billing-disputes/notes.md", "notes\n")
+  assert.match((await cli(["--report"], { env })).stdout, /loose_file: billing-disputes\/notes\.md/u)
+  renameSync(path.join(root, "billing-disputes/notes.md"), path.join(root, "billing-disputes/refund-flow-cleanup/notes.md"))
+  assert.match((await cli(["--write-record"], { env })).stdout, /no commit since --report fixed anything/u)
+})
+
+test("another session's draft beside its own committed fix never blocks this tidy, staged or committed", async () => {
+  for (const staged of [true, false]) {
+    const root = scopelessDesk()
+    const env = { DESK: root }
+    write(root, "shipping-delays/track.md", "---\ntitle: shipping-delays\n---\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "a second track")
+    await cli(["--report"], { env })
+    await setScope(root, "shipping-delays")
+    write(root, "shipping-delays/late-parcels/draft.md", "a draft\n")
+    assert.match((await cli(["--write-record"], { env })).stdout, /unstaged change to a tracked file/u)
+    if (staged) {
+      write(root, "billing-disputes/track.md", "---\ntitle: billing-disputes\nscope: billing disputes; not payroll\n---\n")
+      git(root, "add", "billing-disputes/track.md")
+    } else {
+      await setScope(root)
+    }
+    assert.equal((await cli(["--write-record"], { env })).code, 0)
+  }
+})
+
+test("--write-record refuses while a hand-made fix waits beside a committed one", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  write(root, "shipping-delays/track.md", "---\ntitle: shipping-delays\n---\n")
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "a second track")
+  await cli(["--report"], { env })
+  await setScope(root)
+  write(root, "shipping-delays/track.md", "---\ntitle: shipping-delays\nscope: late parcels; not refunds\n---\n")
+  assert.match((await cli(["--write-record"], { env })).stdout, /unstaged change to a tracked file/u)
+  git(root, "add", "shipping-delays/track.md")
+  assert.equal((await cli(["--write-record"], { env })).code, 0)
+})
+
+test("a track folder moved by a raw git mv is still caught after a hand commit", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  write(root, "billing-disputes/refund-flow-cleanup/task.md", `---\ntitle: refund-flow-cleanup\ntrack: billing-disputes\nstatus: processing\nupdated: '${RECENT}'\n---\n`)
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "name the track")
+  await cli(["--report"], { env })
+  git(root, "mv", "billing-disputes", "invoice-disputes")
+  git(root, "commit", "-q", "-m", "rename the track by hand")
+  assert.match((await cli(["--write-record"], { env })).stdout, /invoice-disputes has a task card whose track: field/u)
+  write(root, "_meta/unrelated.md", "staged\n")
+  git(root, "add", "_meta/unrelated.md")
+  assert.match((await cli(["--write-record"], { env })).stdout, /invoice-disputes has a task card whose track: field/u, "a staged file doesn't switch the check off")
+})
+
+test("a renamed task whose old name is shown redacted counts, and an untouched one doesn't", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  write(root, "billing-disputes/track.md", "---\ntitle: billing-disputes\nscope: billing disputes; not payroll\n---\n")
+  write(root, "billing-disputes/set pw hunter3/task.md", `---\ntitle: access\nstatus: processing\nupdated: '${RECENT}'\n---\n`)
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "a name that looks like a password")
+  assert.match((await cli(["--report"], { env })).stdout, /billing-disputes\/<redacted segment>/u)
+  assert.equal((await cli(["--write-record"], { env })).code, 1)
+  git(root, "mv", "billing-disputes/set pw hunter3", "billing-disputes/restore-access")
+  git(root, "commit", "-q", "-m", "rename the task")
+  assert.equal((await cli(["--write-record"], { env })).code, 0)
+})
+
+test("one of two names shown the same way counts as fixed while the other still waits", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  write(root, "billing-disputes/track.md", "---\ntitle: billing-disputes\nscope: billing disputes; not payroll\n---\n")
+  for (const name of ["set pw hunter3", "set pw hunter4"]) {
+    write(root, `billing-disputes/${name}/task.md`, `---\ntitle: access\nstatus: processing\nupdated: '${RECENT}'\n---\n`)
+  }
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "two names that look like passwords")
+  await cli(["--report"], { env })
+  assert.equal((await cli(["--write-record"], { env })).code, 1)
+  git(root, "mv", "billing-disputes/set pw hunter3", "billing-disputes/restore-access")
+  git(root, "commit", "-q", "-m", "rename one of them")
+  assert.equal((await cli(["--write-record"], { env })).code, 0)
+})
+
+test("a track whose own name is shown redacted counts once a commit fixes it", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  write(root, "billing-disputes/track.md", "---\ntitle: billing-disputes\nscope: billing disputes; not payroll\n---\n")
+  write(root, "set pw hunter3/track.md", "---\ntitle: access\n---\n")
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "a track named like a password")
+  assert.match((await cli(["--report"], { env })).stdout, /track_missing_scope: <redacted segment>\/track\.md/u)
+  assert.equal((await cli(["--write-record"], { env })).code, 1)
+  write(root, "set pw hunter3/track.md", "---\ntitle: access\nscope: sign-in help; not billing\n---\n")
+  git(root, "add", "-A")
+  git(root, "mv", "set pw hunter3", "restore-access")
+  git(root, "commit", "-q", "-m", "rename the track and give it a scope")
+  assert.equal((await cli(["--write-record"], { env })).code, 0)
+})
+
+test("on a crew desk one person's report never counts for another's tidy", async () => {
+  const root = crewDesk()
+  write(root, "desks/alice/billing-disputes/track.md", "---\ntitle: billing-disputes\n---\n")
+  git(root, "add", "-A")
+  git(root, "commit", "-q", "-m", "initial")
+  const as = (person, ...argv) => cli([...argv, "--root", root, "--person", person], { env: { DESK: root, DESK_PERSON: person } })
+  await as("alice", "--report")
+  await as("bob", "--report")
+  await track_update({ deskRoot: root, person: "alice", input: { slug: "billing-disputes", frontmatter: { scope: "billing disputes; not payroll" } }, schedulePush })
+  assert.equal((await as("bob", "--write-record")).code, 1)
+  write(root, "desks/alice/billing-disputes/draft.md", "a draft\n")
+  assert.match((await as("alice", "--write-record")).stdout, /unstaged change to a tracked file/u)
+  rmSync(path.join(root, "desks/alice/billing-disputes/draft.md"))
+  assert.equal((await as("alice", "--write-record")).code, 0)
+})
+
+test("a list of reported findings that can't be read counts as no report", async () => {
+  const root = scopelessDesk()
+  const env = { DESK: root }
+  for (const text of ["not json", "[]", '{".": 7}', '{".": [null, {"code": 1}]}']) {
+    writeFileSync(path.join(root, ".git", "desk-tidy-reported.json"), text)
+    assert.match((await cli(["--write-record"], { env })).stdout, /nothing is staged/u)
+  }
 })
 
 // ── One tidy at a time, and no repeated instruction when it cannot finish ──

@@ -80,7 +80,7 @@ function runArguments(t, { main, candidate }, suites, plugins) {
     t.diagnostic("Testing the CLI directly on Windows; the hosted shell runs on macOS.")
     const args = [file, "--isolated"]
     if (suites === "candidate") args.push("--input-root", candidate)
-    if (plugins === "candidate") args.push("--plugins-root", candidate)
+    args.push("--plugins-root", plugins === "candidate" ? candidate : main)
     return args
   }
 
@@ -334,6 +334,34 @@ test("a suite named by id, not file, still has its failed round's receipt disqua
   }
 })
 
+test("one whole round with an unlisted miss hands its receipt over with the run's link, and stays red", skipOffShell, () => {
+  const main = mkdtempSync(path.join(realpathSync(tmpdir()), "receipt-kept-"))
+  try {
+    // The runner's side of it: a miss nobody had listed is named in the receipt, beside the link it was given.
+    const stub = `node() {
+      if [ "\${2:-}" = verify ]; then echo "VERIFIED $3"; return 0; fi
+      mkdir -p evals/receipts
+      printf '{\\n  "run": {\\n    "url": "%s",\\n    "unlistedMisses": [\\n      "one"\\n    ]\\n  }\\n}\\n' "$DESK_EVAL_RUN_URL" > "evals/receipts/$(basename "$3")"
+      : > "$keep/.judged-failure"
+      return 1
+    }`
+    const hosted = { GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "ourostack/desk", GITHUB_RUN_ID: "900", GITHUB_RUN_ATTEMPT: "2" }
+    const kept = stepResult(main, { stub, env: hosted })
+    assert.equal(kept.status, 1, kept.stdout)
+    assert.match(kept.stdout, /receipt written this run: evals\/receipts\/comparison\.json — it doesn't qualify yet — keep it: once each case in unlistedMisses is measured and listed/u)
+    assert.match(kept.stdout, /"url": "https:\/\/github\.com\/ourostack\/desk\/actions\/runs\/900\/attempts\/2"/u)
+    assert.doesNotMatch(kept.stdout, /VERIFIED|did not verify|do not commit it/u)
+    // The runner keeps no miss without a link, and only a run that tries each suite once gives it one.
+    for (const [env, link] of [[{ ROUNDS: "2" }, ""], [{ SUITES: `${file} comparison` }, ""], [{ SUITES: `${file} other` }, "https://github.com/ourostack/desk/actions/runs/900/attempts/2"]]) {
+      const several = stepResult(main, { stub, env: { ...hosted, ...env } })
+      assert.equal(several.status, 1, several.stdout)
+      assert.ok(several.stdout.includes(`"url": "${link}"`), several.stdout)
+    }
+  } finally {
+    removeTreeSync(main)
+  }
+})
+
 function plantSources(dir, suites, plugins) {
   for (const tree of choices) {
     const world = path.join(dir, "evals/worlds", tree, "read")
@@ -370,7 +398,9 @@ for (const suites of choices) for (const plugins of choices) {
     }
 
     const args = runArguments(t, trees, suites, plugins)
+    const cwd = t.mock.method(process, "cwd", () => main)
     const options = parseOptions(args, { fail: assert.fail, validateReasoningEffort() {} })
+    cwd.mock.restore()
     assert.equal(options.isolated, true)
     assert.equal(options.allowStaleSources, false)
     // The title distinguishes candidate runs from main; receipt eligibility distinguishes mixed trees.
@@ -383,7 +413,7 @@ for (const suites of choices) for (const plugins of choices) {
     })
     const result = preview()
     assert.equal(result.status, 0, result.stderr)
-    assert.equal(result.stdout.trim().split("\n").at(-1), `${suites}: 1 case`, "dry run must not flag the selected sources as changed")
+    assert.equal(result.stdout.trim().split("\n").at(-1), `${suites}: 1 case; plugins: plugins/p`, "dry run must name the loaded plugin without flagging the selected sources as changed")
     const missingFile = path.join(main, "missing")
     const suite = path.join(trees[suites], file)
     renameSync(suite, missingFile)
@@ -408,6 +438,13 @@ for (const suites of choices) for (const plugins of choices) {
     const undescribed = preview()
     assert.equal(undescribed.status, 1)
     assert.match(undescribed.stderr, /a skill under test has no usable description/u)
+    const worldOnly = JSON.parse(readFileSync(suite, "utf8"))
+    worldOnly.sources = worldOnly.sources.filter(source => !source.startsWith("plugins/"))
+    worldOnly.reviewedSourceFingerprint = sourceFingerprint(worldOnly.sources, trees[suites])
+    writeFileSync(suite, JSON.stringify(worldOnly))
+    const noPlugin = preview()
+    assert.equal(noPlugin.status, 1, noPlugin.stderr)
+    assert.match(noPlugin.stderr, /no plugin would load.*Add a file from the plugin under test.*`sources`/u)
   })
 }
 
@@ -424,6 +461,15 @@ test("a Linux preview without the login has to pass before the run asks for its 
   assert.equal(previewed, "${{ inputs.suites }}")
   assert.equal(runner, "${{ steps.resolverunner.outputs.commit }}")
   for (const [name, value] of Object.entries(shared)) assert.equal(value, step.env[name], name)
+})
+
+test("hosted previews and runs always name a plugins root, including comparisons using main's plugins", () => {
+  for (const script of [previewStep.run, step.run]) {
+    assert.match(script, /plugins_root="\$PWD"/u)
+    assert.match(script, /\[ "\$PLUGINS_FROM" = "candidate" \] && plugins_root=/u)
+    assert.match(script, /opts\+=\(--plugins-root "\$plugins_root"\)/u)
+  }
+  assert.match(previewStep.run, /echo "Version: \$tree \(plugins from \$PLUGINS_FROM, suites from \$SUITES_FROM\)\."/u)
 })
 
 test("each suite runs once, on the machine chosen for the run or the one it says it needs", skipOffShell, () => {
@@ -563,8 +609,9 @@ test("the preview checks both versions, and refuses two that would run the same 
   const stub = `node() { command node -e 'console.log(JSON.stringify(process.argv.slice(1)))' "$@"; }`
   const both = previewResult(main, { stub, SECOND_REF: "other", SUITES_FROM: "candidate" })
   assert.equal(both.status, 0, both.stderr)
-  const trees = both.stdout.trim().split("\n").map((line) => parseOptions(JSON.parse(line).slice(2), api).inputRoot)
-  assert.deepEqual(trees, ["wording-under-test", "second-wording-under-test"].map((tree) => path.join(main, tree)))
+  const versions = both.stdout.trim().split("\n").filter(line => line.startsWith("[")).map((line) => parseOptions(JSON.parse(line).slice(2), api))
+  assert.deepEqual(versions.map(({ inputRoot }) => inputRoot), ["wording-under-test", "second-wording-under-test"].map((tree) => path.join(main, tree)))
+  assert.deepEqual(versions.map(({ pluginsRoot }) => pluginsRoot), [main, main], "both previews explicitly select main's plugins so the empty-plugin guard applies")
   // A second version the run would refuse has to stop here, before the first has used its one try.
   const stale = `node() { case "$*" in (*/second-*) echo "comparison: 1 case; review changed sources before running";; (*) echo "comparison: 1 case";; esac; }`
   for (const [ALLOW_STALE, status] of [["false", 1], ["true", 0]]) {
@@ -610,11 +657,13 @@ else if (!prompt.includes("NO-REPLY")) {
 // Runs the shipped shell and the real runner. Each version's cases get the prompts given here.
 function pairedRun(main, prompts, env = {}) {
   writeFileSync(path.join(main, "stand-in.cjs"), standIn)
+  const source = "plugins/p/plugin.json"
   for (const [version, tree] of [["A", "wording-under-test"], ["B", "second-wording-under-test"]]) {
     mkdirSync(path.join(main, tree, "evals"), { recursive: true })
-    writeFileSync(path.join(main, tree, "note.md"), "Synthetic.\n")
+    mkdirSync(path.dirname(path.join(main, tree, source)), { recursive: true })
+    writeFileSync(path.join(main, tree, source), JSON.stringify({ name: "p" }))
     writeFileSync(path.join(main, tree, file), JSON.stringify({
-      schemaVersion: 1, id: "comparison", description: "Compare.", sources: ["note.md"], reviewedSourceFingerprint: sourceFingerprint(["note.md"], path.join(main, tree)),
+      schemaVersion: 1, id: "comparison", description: "Compare.", sources: [source], reviewedSourceFingerprint: sourceFingerprint([source], path.join(main, tree)),
       requirements: [{ id: "answer", description: "Answer." }],
       cases: [prompts[version]].flat().map((prompt, index) => ({ id: `case-${index + 1}`, description: "Answer.", prompt, checks: ["must", "must_not"].map((polarity) => ({ id: index === 0 ? polarity : `${polarity}-${index + 1}`, polarity, covers: ["answer"], evidenceType: "response", description: "Check the answer." })) })),
     }))
@@ -769,7 +818,7 @@ test("a named runner and the runner's own limits change only the program, --no-r
     const at = found.indexOf("--keep")
     return at < 0 ? found : found.toSpliced(at, 2)
   }
-  const plain = ["scripts/skill-evals.cjs", "run", file, "--isolated", "--subject-model", "subject", "--judge-model", "judge", "--reasoning-effort", "medium", "--concurrency", "1", "--timeout-seconds", "10", "--suite-timeout-seconds", "30"]
+  const plain = ["scripts/skill-evals.cjs", "run", file, "--isolated", "--subject-model", "subject", "--judge-model", "judge", "--reasoning-effort", "medium", "--concurrency", "1", "--timeout-seconds", "10", "--suite-timeout-seconds", "30", "--plugins-root", main]
   const unlimited = plain.filter((each) => !["--timeout-seconds", "10"].includes(each))
   const named = (args) => ["eval-runner/scripts/skill-evals.cjs", ...args.slice(1)]
   for (const [env, previewed, ran] of [
@@ -799,11 +848,14 @@ test("an earlier runner's output can't give GitHub's log a command, and its exit
 
 test("the preview refuses a runner too old for this workflow to read", skipOffShell, t => {
   const main = folder(t, "runner-old-")
-  plantRunner(main, "eval-runner", "// no such flag\n")
-  const result = previewResult(main, { stub: `node() { echo STARTED; }`, RUNNER_COMMIT: runnerCommit })
-  assert.equal(result.status, 1)
-  assert.match(result.stdout, /::error title=Runner too old::/u)
-  assert.doesNotMatch(result.stdout, /STARTED/u)
+  for (const source of ["// no such flag\n", 'const flag = "--one-attempt";\n']) {
+    plantRunner(main, "eval-runner", source)
+    const result = previewResult(main, { stub: `node() { echo STARTED; }`, RUNNER_COMMIT: runnerCommit })
+    assert.equal(result.status, 1)
+    assert.match(result.stdout, /::error title=Runner too old::/u)
+    assert.doesNotMatch(result.stdout, /STARTED/u)
+    if (source.includes("--one-attempt")) assert.match(result.stdout, /Leave runner_commit empty.*plugin preflight/u)
+  }
 })
 
 test("with an earlier runner two versions swap the lead, and a judge reply that can't be read stops both", skipOffShell, t => {
