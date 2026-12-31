@@ -200,8 +200,8 @@ export function createdHandler({ state, app, resourceGroup, subscription, fetch,
         html: page(`<p>The Ouro Desk App exists and hosted Desk has its credentials.</p><p>Next, <a href="${escapeHtml(url)}">install it on ${DESK_REPO}</a>. The terminal finishes once it is installed.</p>`),
       };
     } catch (error) {
-      // GitHub hands over the client secret and private key only once, and this
-      // script never prints them, so they are lost. The App itself exists.
+      // GitHub hands over the client secret and private key only once. The
+      // App exists, and a failed write may still have stored its credentials.
       const settings = `https://github.com/organizations/${ORG}/settings/apps/${conversion.slug}`;
       print(
         `Failed: ${error.message}\nThe App exists, but its credentials may not have been stored. Check ${app} before trying again. ` +
