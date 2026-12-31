@@ -192,7 +192,7 @@ test("task_update reports a commit failure when Git cannot read the index it wou
   }
   const result = await moveTask({ deskRoot: root, input: { track: "main-track", slug: "old-name", to_slug: "new-name" }, spawnGit })
   assert.ok(await exists(path.join(root, "main-track", "new-name", "task.md")), "the move itself is never lost")
-  assert.deepEqual(notCommitted(result.commit), { status: "failed", reason: "git could not read the index" })
+  assert.deepEqual(notCommitted(result.commit), { status: "failed", reason: "git ls-files failed or timed out while reading the index" })
 })
 
 test("task_update commits only its own paths, leaving another process's staged, unrelated file untouched (TOCTOU)", async () => {
@@ -219,9 +219,8 @@ test("task_update commits only its own paths, leaving another process's staged, 
   assert.match(status, /^A  unrelated\.txt$/m, "the unrelated path is still staged, not swept into this commit")
 })
 
-test("task_update treats a spawnGit throw as a non-Git desk", async () => {
+test("task_update refuses a Git desk it cannot inspect, but still moves on a non-Git desk", async () => {
   const root = await mkTempDeskRoot()
-  initGit(root)
   await mkTrack(root, "main-track", { rows: ["old-name"] })
   await task_create({ deskRoot: root, input: { track: "main-track", slug: "old-name", title: "T" } })
 
@@ -235,6 +234,10 @@ test("task_update treats a spawnGit throw as a non-Git desk", async () => {
     spawnGit,
   })
   assert.equal(result.to, path.posix.join("main-track", "new-name"))
+  assert.ok(await exists(path.join(root, "main-track", "new-name", "task.md")))
+  initGit(root)
+  commitAll(root)
+  await assert.rejects(moveTask({ deskRoot: root, input: { track: "main-track", slug: "new-name", to_slug: "old-name" }, spawnGit }), /Git call failed.*Nothing was moved/u)
   assert.ok(await exists(path.join(root, "main-track", "new-name", "task.md")))
 })
 

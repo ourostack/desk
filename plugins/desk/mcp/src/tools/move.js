@@ -13,7 +13,7 @@
 // edited — right after (M4-6 Part 2); a plain rename with no commit is as
 // far as either goes on a non-Git desk.
 
-import { accessSync, constants, linkSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, promises as fs } from "node:fs"
+import { accessSync, closeSync, constants, linkSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import * as path from "node:path"
@@ -33,6 +33,9 @@ import {
 } from "../util/fm.js"
 import { deskRelativePath, resolveWriteTarget, personPrefix } from "../util/paths.js"
 import { withCreatedDirs } from "../util/created-dirs.js"
+import { copyIndex, lockIndex } from "../util/index-lock.js"
+import { removeWithRetry } from "../util/remove-retry.js"
+import { renameWithRetry } from "../util/rename-retry.js"
 import { isGitRepository, hasUnstagedWork, stagePaths, commitIndexPaths, indexEntries, stagedChanges, stagedEntries, setIndexEntries, repositoryPrefix, headOf, literalPath, entryLines } from "../util/git-stage.js"
 import { defaultBranchForPublication, publishCardCommit } from "../util/main-publish.js"
 import { git, same, treeLines } from "../util/cas-commit.js"
@@ -339,7 +342,7 @@ async function folderLinkWouldChange(moved, link, destination) {
  */
 function assertClean({ tool, deskRoot, root, paths, what, allowDirty, move, spawnGit }) {
   const shown = (rel) => shownRelPath(deskRoot, path.join(root, rel))
-  if (!isGitRepository(root, spawnGit)) return
+  if (move.head === undefined) return
   const files = unstagedFiles(root, paths, spawnGit)
   // Git can list a tracked card as untracked under another spelling (École and école). Even `add -A` would keep both.
   if (move.entries && files?.length) {
@@ -361,20 +364,21 @@ function assertClean({ tool, deskRoot, root, paths, what, allowDirty, move, spaw
   if (apart?.only === "conflict") {
     throw Object.assign(new Error(`${tool}: Fix the conflict in ${shown(apart.rel)} and mark it resolved, then move again: Git still holds that log as an unresolved conflict. Nothing was moved`), { code: "move_commit_or_finish_that_work" })
   }
-  // A commit made through another index leaves its new log looking deleted here, or the old copy looking staged.
-  // Retrying the refused move must not save either of those over the winning commit, even with allow_dirty.
-  if (paths[0] === move.from && !move.unknown && move.head) {
-    const staged = stagedEntries(root, [literalPath(move.git.from)], spawnGit, move.head)
+  // A commit made through another index can leave an older version staged here. A retry
+  // must not publish it, even when the caller added a draft to the stale file.
+  if (!move.unknown && move.head) {
+    const staged = stagedEntries(root, paths.map((file) => literalPath(relPath(root, file))), spawnGit, move.head)
     if (staged === null) move.unknown = true
     for (const { path: name, entry } of staged ?? []) {
-      if (path.posix.basename(name) !== "log.md") continue
       const file = name.slice(move.prefix.length)
-      if (changed?.includes(file)) continue
+      // A staged task move, archive or removal takes the whole task out of its old place.
+      if (!entry && !move.entries.some((held) => held.path === `${path.posix.dirname(file)}/task.md`)) continue
       if (entry) {
         const previous = git(spawnGit, root, ["log", "-1", "--format=%H", `--find-object=${entry.split(" ")[1]}`, move.head, "--", literalPath(file)])
         if (previous.ok && !previous.stdout.trim()) continue
       }
-      throw refusedMeanwhile(`${tool}: Compare ${shown(file)} with HEAD and bring the committed log into the file and index before retrying. This checkout may be missing a committed entry. Nothing was moved`)
+      if (git(spawnGit, root, ["diff", "--quiet", move.head, "--", literalPath(file)]).ok && entry) continue
+      throw refusedMeanwhile(`${tool}: Compare ${shown(file)} with HEAD. Keep your edits, bring the committed changes into the file and stage the combined version before retrying. This checkout may be missing a committed change. Nothing was moved`)
     }
   }
   if (allowDirty) {
@@ -458,14 +462,14 @@ const relIn = (root, move, file) => movedPath(relPath(root, file), [[relPath(roo
  * What Git holds before a move, including cards outside the folder that the move may edit. `before` keeps the original index for rollback with
  * `allow_dirty`. `moves` fills with each `[from, to]` made, and `git` is both folders as Git spells them.
  */
-function beforeMove({ root, from, to, cards = [], allowDirty, spawnGit }) {
-  const move = { from, to, git: { from: relPath(root, from), to: relPath(root, to) }, entries: null, before: [], moves: [], stillStaged: false, dirty: new Map() }
+function beforeMove({ root, from, to, cards = [], allowDirty, spawnGit, plannedHead }) {
+  const move = { from, to, git: { from: relPath(root, from), to: relPath(root, to) }, entries: null, before: [], moves: [], stillStaged: false, dirty: new Map(), kept: new Set() }
   if (!isGitRepository(root, spawnGit)) {
     move.unknown = checkoutOf(root) !== null
     return move
   }
   // HEAD first: a commit made between the two reads is then one made after it, and not one the index lacks.
-  Object.assign(move, { head: headOf(root, spawnGit), prefix: repositoryPrefix(root, spawnGit) })
+  Object.assign(move, { head: plannedHead === undefined ? headOf(root, spawnGit) : plannedHead, prefix: repositoryPrefix(root, spawnGit) })
   const held = indexEntries(root, [from, to, ...cards].map((file) => anySpelling(relPath(root, file))), spawnGit)
   move.unknown = [move.head, move.prefix, held].includes(null)
   if (move.unknown) return move
@@ -513,9 +517,21 @@ function replaceText(file, before, text) {
     try {
       linkSync(unchanged ? next : saved, target)
     } catch (error) {
-      throw refusedMeanwhile(`Keep the copy in ${path.basename(dir)}/original beside ${shownPath(path.basename(target))}: Desk could not put the file back (${error.code}). Check both paths before retrying`)
+      throw refusedMeanwhile(`Keep the copy in ${path.basename(dir)}/original beside ${shownPath(path.basename(target))}: the system refused to link the file into place (${error.code}). Check both paths before retrying`)
     }
-    unlinkSync(saved)
+    // An editor that already had the original open can append through its descriptor
+    // even after the rename. Read our descriptor after unlinking the last name.
+    const fd = openSync(saved, "r")
+    try {
+      unlinkSync(saved)
+      const last = readFileSync(fd)
+      if (unchanged && !last.equals(Buffer.from(before))) {
+        writeFileSync(saved, last, { flag: "wx", mode: 0o600 })
+        throw refusedMeanwhile(`Keep the edit in ${path.basename(dir)}/original beside ${shownPath(path.basename(target))}: the file changed during replacement. Combine both copies before retrying`)
+      }
+    } finally {
+      closeSync(fd)
+    }
     return unchanged
   } finally {
     if (lstatSync(next, { throwIfNoEntry: false })) unlinkSync(next)
@@ -553,7 +569,11 @@ async function putBack({ root, move, written, old, spawnGit }) {
       gitMove(root, now, before, spawnGit)
       if (inodeOf(at(before)) !== source) {
         const nested = `${before}/${path.posix.basename(now)}`
-        if (inodeOf(at(nested)) === source) gitMove(root, nested, now, spawnGit)
+        if (inodeOf(at(nested)) === source) {
+          move.nested = nested
+          gitMove(root, nested, now, spawnGit)
+          delete move.nested
+        }
         return keepMove()
       }
       undone.push([now, before])
@@ -563,6 +583,7 @@ async function putBack({ root, move, written, old, spawnGit }) {
       }
     }
   } catch {
+    if (move.nested) throw refusedMeanwhile(`Look in ${shownPath(move.nested)} and keep the files there: Git moved them inside a recreated folder and refused to move them back. Check \`git status\` before retrying. Nothing was committed`)
     return keepMove()
   }
   const files = old === null ? [] : written.map(({ file }) => movedPath(gitSpelling(root, relIn(root, move, file), old), back))
@@ -575,6 +596,8 @@ async function putBack({ root, move, written, old, spawnGit }) {
   return true
 }
 
+const deletedEntry = (entry) => ({ ...entry, mode: "0", sha: "0".repeat(entry.sha.length), stage: "0" })
+
 /**
  * Sets the index at `paths` back to the entries `saved`, and takes out what it didn't hold then. False when Git can't.
  * An entry that is as it was is left alone: writing it again would clear the mark of a file a sparse checkout leaves out, and Git would see that file as deleted.
@@ -586,9 +609,9 @@ function restoreIndex({ root, move, saved, paths, spawnGit }) {
   if (now === null) return false
   const key = (entry) => `${entry.mode} ${entry.sha} ${entry.stage} ${entry.path}`
   const [held, kept] = [now, saved].map((entries) => new Set(entries.map(key)))
-  const changed = saved.filter((entry) => !held.has(key(entry)))
+  const changed = saved.filter((entry) => !move.kept.has(entry.path) && !held.has(key(entry)))
   // An entry that wasn't there goes first, so a file that was in conflict gets its versions back in place of the one that settled it.
-  const gone = now.filter((entry) => !kept.has(key(entry))).map((entry) => ({ ...entry, mode: "0", sha: "0".repeat(entry.sha.length), stage: "0" }))
+  const gone = now.filter((entry) => !move.kept.has(entry.path) && !kept.has(key(entry))).map(deletedEntry)
   return changed.length + gone.length === 0 || setIndexEntries(root, fromTop(move, [...gone, ...changed]), spawnGit)
 }
 
@@ -613,10 +636,10 @@ async function refuseChanged({ tool, deskRoot, root, move, written, spawnGit }, 
   const first = file === null ? "Run the move again" : "Commit or finish that work, then run the move again"
   if (await putBack({ root, move, written, old: null, spawnGit })) {
     const back = file && path.join(root, movedPath(relIn(root, move, file), move.moves.map(([from, to]) => [to, from]).reverse()))
-    throw refusedMeanwhile(`${tool}: ${first}: ${why(back && shownRelPath(deskRoot, back))}. Nothing was moved`)
+    throw refusedMeanwhile(`${tool}: ${first}: ${why(back && shownRelPath(deskRoot, back))}. ${putBackWords(move)}`)
   }
   const [from, to] = [move.from, move.to].map((dir) => shownRelPath(deskRoot, dir))
-  throw refusedMeanwhile(`${tool}: Look at ${to} and keep that work: ${why(file && shownRelPath(deskRoot, file))}, and Desk could not move everything back to ${from}. Nothing was committed`)
+  throw refusedMeanwhile(`${tool}: Look at ${to} and keep that work: ${why(file && shownRelPath(deskRoot, file))}. Restoring ${from} stopped because the files changed or Git refused the move. Nothing was committed`)
 }
 
 /** The files a move is about to rewrite, as they are now, with what `rewrite` needs. One that changed since the check holds somebody's text, so the move is refused. */
@@ -661,28 +684,64 @@ async function rewrite(file, edit, { texts, written, refuse }) {
   }
 }
 
-/**
- * Stage every file a move wrote after its `git mv` (the moved card, the
- * edited `track.md` tables), so a later move in the same tidy sees them as
- * this tidy's work, not another session's. A no-op on a non-Git desk.
- */
-function stageWrites({ root, paths, spawnGit }) {
-  if (paths.length === 0) return
-  const result = stagePaths(root, paths, spawnGit)
-  if (!result.ok) {
-    throw gitStepFailed("add", "staging the move's edits", result.stderr)
+const inIndex = (spawnGit, index) => (command, args, options) => spawnGit(command, args, {
+  ...options, env: { ...process.env, ...options.env, GIT_INDEX_FILE: index },
+})
+
+// `add` must neither replace a concurrent staging nor pick it up after the command returns.
+// Let Git apply its filters to a private copy, then compare under the real index lock.
+function captureAdd(root, paths, spawnGit, all = false) {
+  if (!paths.length) return []
+  const index = path.join(checkoutOf(root).dir, "index")
+  const dir = mkdtempSync(`${index}.move-`)
+  const copy = path.join(dir, "index")
+  try {
+    if (lstatSync(index, { throwIfNoEntry: false })) copyIndex(index, copy)
+    const isolated = inIndex(spawnGit, copy)
+    const result = stagePaths(root, paths, isolated, undefined, { all })
+    if (!result.ok) throw gitStepFailed("add", "staging the move's edits", result.stderr)
+    return indexEntries(root, paths, isolated)
+  } finally {
+    removeWithRetry(dir, { recursive: true, force: true })
+  }
+}
+
+// Like an archive, update a copy of the latest index while holding its lock. Only
+// change entries that are still as we found them. Git mv carries the others along.
+function keepStaging(root, move, before, wanted, spawnGit) {
+  if (!wanted.length) return
+  const index = path.join(checkoutOf(root).dir, "index")
+  const prepared = `${index}.desk-${process.pid}`
+  const fail = () => gitStepFailed("add", "staging the move's edits", "Git refused the index update")
+  if (lockIndex(index, "archiving in this checkout") !== "locked") throw fail()
+  try {
+    const now = indexEntries(root, wanted.map((entry) => literalPath(entry.path)), spawnGit)
+    if (!now) throw fail()
+    const byPath = (entries) => new Map(entries.map((entry) => [entry.path, entry]))
+    const was = byPath(before), current = byPath(now)
+    const apply = wanted.filter((entry) => {
+      const held = current.get(entry.path)
+      if (same(held, was.get(entry.path))) return true
+      move.kept.add(movedPath(entry.path, move.moves.map(([from, to]) => [to, from]).reverse()))
+      return false
+    })
+    if (!apply.length) return
+    copyIndex(index, prepared)
+    if (!setIndexEntries(root, fromTop(move, apply), inIndex(spawnGit, prepared))) throw fail()
+    renameWithRetry(prepared, index)
+  } finally {
+    try { removeWithRetry(prepared, { force: true }) }
+    finally { removeWithRetry(`${index}.lock`, { force: true }) }
   }
 }
 
 const isBlobOf = (sha, bytes) => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") === sha
 
 /**
- * The index entries that hold the texts Desk `written`, given what the index holds now (`held`). `git add` takes what a file holds when it runs, and somebody can
- * stage a draft there after it, so a file whose entry isn't Desk's text is staged again from that text.
+ * Git may have read a later draft. Replace that blob in the capture with Desk's own text.
  */
 function ownEntries({ root, move, written, held, spawnGit }) {
   const own = []
-  const restage = []
   for (const [file, text] of new Map(written.map((edit) => [edit.file, Buffer.from(edit.text)]))) {
     const rel = gitSpelling(root, relIn(root, move, file), held)
     const staged = held.find((entry) => entry.path === rel)
@@ -695,10 +754,7 @@ function ownEntries({ root, move, written, held, spawnGit }) {
     if (!blob.ok) throw gitStepFailed("add", `staging ${shownPath(rel)}`, blob.stderr)
     const entry = { mode: "100644", ...staged, stage: "0", path: rel, sha: blob.stdout.trim() }
     own.push(entry)
-    // A different staged blob with our bytes still on disk is somebody's staged-only edit.
-    if (staged?.sha !== entry.sha && (!staged || !holdsText(file, text))) restage.push(entry)
   }
-  if (restage.length > 0 && !setIndexEntries(root, fromTop(move, restage), spawnGit)) throw gitStepFailed("add", `staging ${shownPath(restage[0].path)}`, "Git refused the index update")
   return own
 }
 
@@ -708,7 +764,7 @@ function ownEntries({ root, move, written, held, spawnGit }) {
  * here, never re-`git add`ed — `git add` on an already-fully-staged,
  * now-gone directory fails with "did not match any files", but `git commit
  * -- <pathspec>` still matches the staged rename by index content) plus
- * whatever `stageWrites` staged on top (the patched card, the edited
+ * whatever `captureAdd` staged on top (the patched card, the edited
  * `track.md` tables). A non-Git desk has no publication result. A failure
  * carries `commit`; only a successful Git write reports `published`.
  */
@@ -717,6 +773,7 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
   const folders = movedDirs.map((dir) => relIn(root, move, dir))
   const spelled = (entries) => written.map(({ file }) => gitSpelling(root, relIn(root, move, file), entries))
   const failed = (committed, relPaths = [...new Set([...folders, ...spelled([])])]) => ({ commit: commitFailure({ root, paths: relPaths, message, committed, deskRoot }) })
+  const unreadableIndex = () => failed({ ok: false, stderr: "git ls-files failed or timed out while reading the index", readback: "absent" })
   // What happened meanwhile, in words: `what` somebody did, or null when Git can't say.
   const meanwhile = (what) => {
     const where = `a change in ${shownRelPath(deskRoot, move.from)}, or to a file this move edits, while Desk was moving it`
@@ -729,19 +786,21 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
   const old = written.length === 0 ? [] : indexEntries(root, spelled([]).map(anySpelling), spawnGit)
   if (old === null) {
     await refuse(null, null)
-    return failed({ ok: false, stderr: "git could not read the index", readback: "absent" })
+    return unreadableIndex()
   }
   if (mergedCard) stageMergedCard({ root, deskRoot, move, ...mergedCard, spawnGit })
   const staging = spelled(old).filter((file) => !mergedCard || file !== relIn(root, move, mergedCard.destFile))
-  stageWrites({ root, paths: staging, spawnGit })
+  const captured = captureAdd(root, staging.map(literalPath), spawnGit)
+  if (!captured) return unreadableIndex()
+  const own = ownEntries({ root, move, written, held: captured, spawnGit })
+  keepStaging(root, move, old, own.filter((entry) => staging.includes(entry.path)), spawnGit)
   // Commits what the index holds at those paths, through a private index: `git commit -- <paths>` leaves out a file a sparse checkout leaves out
   // (a hosted desk leaves media out), so a moved screenshot would be committed as deleted and never added at its new path.
   const held = indexEntries(root, [...folders, ...spelled([])].map(anySpelling), spawnGit)
-  if (held === null) return failed({ ok: false, stderr: "git could not read the index", readback: "absent" })
+  if (held === null) return unreadableIndex()
   const files = spelled(held)
   const relPaths = [...new Set([...folders, ...files])]
   // Somebody can stage a draft at any of these paths meanwhile, so the commit is what was checked in the folder, with the texts Desk wrote.
-  const own = ownEntries({ root, move, written, held, spawnGit })
   const others = (entries) => entries.filter((entry) => !files.includes(entry.path) && folders.some((folder) => entry.path === folder || entry.path.startsWith(`${folder}/`)))
   const checked = others(movedEntries(move.entries, move.moves))
   const entries = [...checked, ...own]
@@ -757,10 +816,12 @@ async function commitMove({ tool, root, move, movedDirs, written, mergedCard, me
     }
     if (what !== undefined) {
       await refuse(what, old)
-      return failed({ ok: false, stderr: `nothing was published: ${meanwhile(what)}, and Desk could not move everything back`, readback: "unknown" }, relPaths)
+      return failed({ ok: false, stderr: `nothing was published: ${meanwhile(what)}. The files changed or Git refused the reverse move. Check both locations before retrying`, readback: "unknown" }, relPaths)
     }
+    const observed = [...others(held), ...held.filter((entry) => files.includes(entry.path))]
     const published = publishCardCommit({ root, relPaths, message, defaultBranch: target, spawnGit,
-      requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase, expectedEntries: entryLines(fromTop(move, entries)) })
+      requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase,
+      expectedEntries: entryLines(fromTop(move, observed)), capturedEntries: fromTop(move, entries) })
     if (!published.ok) return failed(published, relPaths)
     return { published: published.published === true }
   }
@@ -800,14 +861,14 @@ async function moveInto({ tool, deskRoot, root, from, to, allowDirty, move, spaw
   // included. On a full checkout it changes nothing.
   const dirty = [...move.dirty.keys()].filter((file) => file.startsWith(`${relFrom}/`))
   if (allowDirty && dirty.length) {
-    move.stagedDirty = true
     const specs = dirty.map(literalPath)
-    const addResult = spawnGit("git", ["-C", root, "add", "--sparse", "-A", "--", ...specs], { windowsHide: true, encoding: "utf8", timeout: 10000 })
-    if (addResult.status !== 0) throw gitStepFailed("add", `staging ${shownPath(relFrom)}`, addResult.stderr)
-    const staged = indexEntries(root, specs, spawnGit)
+    const staged = captureAdd(root, specs, spawnGit, true)
     if (!staged || dirty.some((file) => move.dirty.get(file) !== fileVersion(path.join(root, file)))) {
-      throw refusedMeanwhile(`${tool}: Run the move again: Desk could not confirm the edits it staged were the ones it checked. Nothing was moved`)
+      throw refusedMeanwhile(`${tool}: Run the move again: the edits changed during staging or Git failed to list the staged files. Nothing was moved`)
     }
+    const removed = move.before.filter((entry) => move.dirty.has(entry.path) && !staged.some((item) => item.path === entry.path))
+    keepStaging(root, move, move.before, [...staged, ...removed.map(deletedEntry)], spawnGit)
+    move.stagedDirty = true
     move.entries = [...move.entries.filter((entry) => !move.dirty.has(entry.path) || !entry.path.startsWith(`${relFrom}/`)), ...staged]
   }
 
@@ -820,7 +881,7 @@ async function moveInto({ tool, deskRoot, root, from, to, allowDirty, move, spaw
   try {
     gitMove(root, `${relTo}/${path.posix.basename(relFrom)}`, relFrom, spawnGit)
   } catch {
-    throw refusedMeanwhile(`${tool}: Look at ${shownRelPath(deskRoot, inside)}: ${during}, so what was moved is inside it, and Desk could not move it back to ${shownRelPath(deskRoot, from)}. Nothing was committed`)
+    throw refusedMeanwhile(`${tool}: Look at ${shownRelPath(deskRoot, inside)}: ${during}, so what was moved is inside it. Git refused the move back to ${shownRelPath(deskRoot, from)}. Nothing was committed`)
   }
   throw refusedMeanwhile(`${tool}: Choose another name: ${during}. Nothing was moved`)
 }
@@ -908,6 +969,7 @@ function checkRestorePath(root, deskRoot, file, source) {
 // Git treats an existing destination as a parent directory. Only an unarchive can share it, and only by
 // moving the archive's tracked leaves. Never add the live folder, even when allow_dirty is set.
 function planUnarchive({ root, deskRoot, from, to, exists, spawnGit }) {
+  const head = headOf(root, spawnGit)
   // The index alone misses a staged deletion; the filesystem also misses sparse and staged-only entries.
   const paths = [relPath(root, to), relPath(root, from)]
   const result = spawnGit("git", ["-C", root, "ls-files", "-z", "--with-tree=HEAD", "--", ...paths.map(anySpelling)],
@@ -938,7 +1000,7 @@ function planUnarchive({ root, deskRoot, from, to, exists, spawnGit }) {
     }
     moves.push({ file, dest })
   }
-  return { moves, parents }
+  return { moves, parents, head }
 }
 
 async function restoreLeaves(root, { moves, parents }, spawnGit) {
@@ -1158,7 +1220,7 @@ async function repointCitations({ root, pairs, written, spawnGit, unread }) {
     }
     // A staged change is in the text Desk read, and would be committed with it.
     if (git && stagedChanges(root, [anySpelling(cited.rel)], spawnGit)?.length !== 0) {
-      left.push({ file: cited.rel, reason: "it has staged changes, or Git could not say, so another session may be editing it" })
+      left.push({ file: cited.rel, reason: "it has staged changes or git diff failed, so another session may be editing it" })
       continue
     }
     try {
@@ -1167,7 +1229,8 @@ async function repointCitations({ root, pairs, written, spawnGit, unread }) {
         continue
       }
     } catch (error) {
-      left.push({ file: cited.rel, reason: `the system refused the write (${error.code}), so it still cites the old path; make it writable, then change that path to the new one` })
+      const reason = `Make the file writable, then change the old path to the new one: the system refused the write (${error.code})`
+      left.push({ file: cited.rel, reason: error.code === "move_commit_or_finish_that_work" ? error.message : reason })
       continue
     }
     written.push({ file: cited.file, before: cited.before, text: cited.after })
@@ -1366,7 +1429,7 @@ export async function moveTask({ deskRoot, input, checkOnly = false, cardBase, p
   const srcTrackMd = await target([track, "track.md"])
   destTrackMd ??= await target([toTrack, "track.md"])
   commitOwnLog(deskRoot, srcDir, spawnGit, env)
-  const move = beforeMove({ root: effectiveRoot, from: srcDir, to: destDir, cards: [srcTrackMd, destTrackMd, ...(intoTask === undefined ? [] : [path.join(path.dirname(path.dirname(destDir)), "task.md")])], allowDirty, spawnGit })
+  const move = beforeMove({ root: effectiveRoot, from: srcDir, to: destDir, cards: [srcTrackMd, destTrackMd, ...(intoTask === undefined ? [] : [path.join(path.dirname(path.dirname(destDir)), "task.md")])], allowDirty, spawnGit, plannedHead: restore?.head })
   assertClean({ tool: "task_update", deskRoot, root: effectiveRoot, paths: [srcDir], what: "the source", allowDirty, move, spawnGit })
   assertClean({
     tool: "task_update",

@@ -11,6 +11,7 @@ import { moveTask, moveTaskWith, renameTrack } from "../../../../../plugins/desk
 import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { readCleanupIndex } from "../../../../../plugins/desk/mcp/src/desk/cleanup-index.js"
 import { mkTempDeskRoot } from "./_helpers.js"
+import { removeTreeSync } from "../_remove_tree.js"
 
 const card = (title) => `---\nschema_version: 1\ntitle: ${title}\nstatus: doing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# ${title}\n`
 const track = (rows) => `---\nschema_version: 1\ntitle: Track\nstatus: active\n---\n\n# Track\n\n## Tasks\n\n| Slug | State |\n|---|---|\n${rows.map((row) => `| \`${row}\` | doing |\n`).join("")}`
@@ -246,7 +247,7 @@ for (const [name, { from, to, run }] of Object.entries(OPERATIONS)) test(`${name
   git(root, ["commit", "-qm", "A picture"])
   // As a sparse checkout leaves it: in Git, not on disk.
   git(root, ["update-index", "--skip-worktree", `${to}/media/shot.png`])
-  rmSync(path.join(root, to.split("/")[0] === "renamed" ? "renamed" : to), { recursive: true })
+  removeTreeSync(path.join(root, to.split("/")[0] === "renamed" ? "renamed" : to))
   await assert.rejects(run(root, spawnSync), /Choose another name.*Git holds files that aren't on disk/u)
   assert.equal(committed(root, `${to}/media/shot.png`), "png")
   assert.ok(existsSync(path.join(root, from, "task.md")))
@@ -404,7 +405,7 @@ for (const [place, open] of Object.entries(PLACES)) {
 
   test(`a task move in ${place} commits its card when somebody unstages it after Desk staged it`, async () => {
     const { root, result } = await open()
-    const answer = await OPERATIONS["a task move"].run(root, racing(written, () => git(root, ["rm", "-q", "--cached", "to/moved/task.md"]), { after: true }))
+    const answer = await OPERATIONS["a task move"].run(root, racing(written, () => git(root, ["update-index", "--force-remove", "to/moved/task.md"]), { after: true }))
     assert.equal(answer.commit, undefined)
     assert.match(result("to/moved/task.md"), /^track: to$/mu)
   })
@@ -421,7 +422,7 @@ for (const [place, open] of Object.entries(PLACES)) {
       return spawnSync(command, args, options)
     }
     const answer = await OPERATIONS["a task move"].run(root, spawnGit)
-    assert.match(answer.commit.reason, /could not read the index/u)
+    assert.match(answer.commit.reason, /git ls-files.*reading the index/u)
     untouched()
   })
 }
@@ -451,14 +452,15 @@ test("a move that can't read the index and can't be put back stays, uncommitted"
   const head = git(root, ["rev-parse", "HEAD"])
   const stuck = (command, args, options) => subcommand(args) === "mv" && args.at(-1) === "from/job" ? BOOM : spawnSync(command, args, options)
   const result = await OPERATIONS["a task move"].run(root, unreadable(root, [2], stuck))
-  assert.match(result.commit.reason, /could not read the index/u)
+  assert.match(result.commit.reason, /git ls-files.*reading the index/u)
   assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /^track: to$/mu)
   assert.equal(git(root, ["rev-parse", "HEAD"]), head)
 })
 
 test("a refused move whose staged edits Git won't take back says they are still staged", async () => {
   const { root } = await desk()
-  const spawnGit = unreadable(root, [4], racing(checked, () => commitLine(root, "from/job/log.md")))
+  const race = racing(checked, () => commitLine(root, "from/job/log.md"))
+  const spawnGit = (command, args, options) => race.raced && existsSync(path.join(root, "from/job")) && args.includes("--index-info") ? BOOM : race(command, args, options)
   await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), { code: REFUSED.code, message: /files are back where they were.*git diff --cached/u })
   assert.equal(readFileSync(path.join(root, "from/job/task.md"), "utf8"), card("Job"))
   assert.match(git(root, ["diff", "--cached", "--name-only"]), /from\/job\/task\.md/u)
@@ -774,7 +776,7 @@ for (const [name, { from, to, run }] of Object.entries(OPERATIONS)) {
       }
       return race(command, args, options)
     }
-    await assert.rejects(run(root, spawnGit), (error) => error.code === REFUSED.code && error.message.includes(dest) && /could not move everything back/u.test(error.message))
+    await assert.rejects(run(root, spawnGit), (error) => error.code === REFUSED.code && error.message.includes(dest) && /Restoring .* stopped/u.test(error.message))
     assert.equal(readFileSync(path.join(root, source, "other.md"), "utf8"), "OTHER\n")
     assert.equal(existsSync(path.join(root, source, path.basename(dest))), false)
     assert.match(readFileSync(path.join(root, to, "task.md"), "utf8"), /DRAFT/u)
@@ -802,14 +804,19 @@ test("a track rename checks unstaged card edits under Git's spelling", async (t)
   assert.doesNotMatch(committed(root, "from/Job/task.md"), /DRAFT/u)
 })
 
-test("unarchiving beside ignored files covers the first log added after planning", async () => {
+for (const [when, raceAt] of [["after planning", checked], ["before the index snapshot", (args) => args.includes("--name-status") && args.includes("--cached")]]) test(`unarchiving beside ignored files covers the first log added ${when}`, async () => {
   const { root } = await desk()
   const restore = MORE["an unarchive into a folder with local files"]
   restore.prepare(root)
   const log = `${restore.from}/log.md`
   git(root, ["rm", "-q", log])
   git(root, ["commit", "-qm", "No log yet"])
-  const race = racing(checked, () => commitLine(root, log, ""))
+  const race = racing(raceAt, () => {
+    if (raceAt === checked) return commitLine(root, log, "")
+    writeFileSync(path.join(root, log), "THEIRS\n")
+    git(root, ["add", log])
+    git(root, ["commit", "-qm", "First log"])
+  }, { after: raceAt !== checked })
   await assert.rejects(restore.run(root, race), { code: REFUSED.code })
   assert.match(committed(root, log), /THEIRS/u)
   assert.ok(existsSync(path.join(root, restore.from, "task.md")))
@@ -858,4 +865,129 @@ for (const rollback of [false, true]) test(`an edit at the last file replacement
   else await assert.rejects(call, REFUSED)
   assert.ok(hit)
   assert.match(readFileSync(rollback ? target : path.join(root, "from/job/task.md"), "utf8"), /DRAFT/u)
+})
+
+for (const [name, { from, to, run }] of Object.entries(OPERATIONS)) {
+  test(`${name} keeps a staged-only draft in a previously dirty note`, async () => {
+    const { root } = await desk()
+    const note = `${from}/notes/deep/a.md`
+    appendFileSync(path.join(root, note), "EARLIER\n")
+    const blob = git(root, ["hash-object", "-w", "--stdin"], { input: DRAFT })
+    const race = racing(checked, () => git(root, ["update-index", "--cacheinfo", `100644,${blob},${note}`]), { after: true })
+    assert.equal((await run(root, race, { allow_dirty: true })).commit, undefined)
+    const moved = `${to}/notes/deep/a.md`
+    assert.equal(committed(root, moved), "Notes\nEARLIER")
+    assert.equal(git(root, ["show", `:${moved}`]), "DRAFT")
+    assert.equal(readFileSync(path.join(root, moved), "utf8"), "Notes\nEARLIER\n")
+  })
+}
+
+for (const name of ["log.md", "task.md"]) test(`an edited stale ${name} cannot drop a private commit on retry`, async () => {
+  const { root } = await desk()
+  const file = `from/job/${name}`
+  const { run } = OPERATIONS["a task move"]
+  await assert.rejects(run(root, racing(checked, () => commitLine(root, file))), REFUSED)
+  appendFileSync(path.join(root, file), DRAFT)
+  await assert.rejects(run(root, spawnSync, { allow_dirty: true }), { code: REFUSED.code })
+  assert.match(committed(root, file), /THEIRS/u)
+  assert.match(readFileSync(path.join(root, file), "utf8"), /DRAFT/u)
+  git(root, ["restore", "--staged", "--", file])
+  writeFileSync(path.join(root, file), `${committed(root, file)}\n${DRAFT}`)
+  assert.equal((await run(root, spawnSync, { allow_dirty: true })).commit, undefined)
+  assert.match(committed(root, `to/moved/${name}`), /THEIRS[\s\S]*DRAFT/u)
+})
+
+for (const after of [false, true]) test(`staged and working edits stay distinct ${after ? "after" : "before"} Desk stages written files`, async () => {
+  const { root } = await desk()
+  const files = ["to/moved/task.md", "to/track.md", "_shared/record.json"]
+  const blob = git(root, ["hash-object", "-w", "--stdin"], { input: "STAGED\n" })
+  const race = racing(written, () => {
+    for (const file of files) {
+      git(root, ["update-index", "--cacheinfo", `100644,${blob},${file}`])
+      appendFileSync(path.join(root, file), DRAFT)
+    }
+  }, { after })
+  assert.equal((await OPERATIONS["a task move"].run(root, race)).commit, undefined)
+  for (const file of files) {
+    assert.equal(git(root, ["show", `:${file}`]), "STAGED")
+    assert.match(readFileSync(path.join(root, file), "utf8"), /DRAFT/u)
+    assert.doesNotMatch(committed(root, file), /STAGED|DRAFT/u)
+  }
+})
+
+test("a later failed Git probe never authorizes a staged log", async () => {
+  const { root } = await desk()
+  stageDraft(root, "from/job/log.md")
+  let probes = 0
+  const spawnGit = (cmd, args, opts) => args.includes("--is-inside-work-tree") && ++probes === 2 ? BOOM : spawnSync(cmd, args, opts)
+  await assert.rejects(OPERATIONS["a track rename"].run(root, spawnGit), { code: REFUSED.code })
+  assert.match(git(root, ["show", ":from/job/log.md"]), /DRAFT/u)
+  assert.doesNotMatch(committed(root, "from/job/log.md"), /DRAFT/u)
+})
+
+test("a failed corrective move names the actual nested task", async () => {
+  const { root } = await desk()
+  const race = racing(checked, () => appendFileSync(path.join(root, "from/job/task.md"), DRAFT))
+  const spawnGit = (cmd, args, opts) => {
+    if (subcommand(args) === "mv" && args.at(-1) === "from/job") mkdirSync(path.join(root, "from/job"))
+    if (args.includes("from/job/moved")) return BOOM
+    return race(cmd, args, opts)
+  }
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), /from\/job\/moved/u)
+  assert.match(readFileSync(path.join(root, "from/job/moved/task.md"), "utf8"), /DRAFT/u)
+  assert.equal(git(root, ["ls-files", "from/job/moved/task.md"]), "from/job/moved/task.md")
+})
+
+test("a dirty rollback reports work still staged after a failed index restore", async () => {
+  const { root } = await desk()
+  appendFileSync(path.join(root, "from/job/notes/deep/a.md"), "EARLIER\n")
+  const race = racing((args) => subcommand(args) === "mv", () => appendFileSync(path.join(root, "from/job/task.md"), DRAFT))
+  const spawnGit = (cmd, args, opts) => args.includes("--index-info") && race.raced ? BOOM : race(cmd, args, opts)
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit, { allow_dirty: true }), /git diff --cached/u)
+  assert.match(git(root, ["diff", "--cached"]), /EARLIER/u)
+})
+
+test("a citation replacement that loses its name reports the retained original", async (t) => {
+  const { root, files } = await desk()
+  const record = "_shared/record.json"
+  const link = fs.linkSync
+  t.mock.method(fs, "linkSync", (from, to) => {
+    if (to === path.join(root, record)) writeFileSync(to, "ANOTHER\n")
+    return link(from, to)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const result = await OPERATIONS["a task move"].run(root, spawnSync)
+  const folder = readdirSync(path.join(root, "_shared")).find((name) => name.startsWith(".move-"))
+  assert.ok(result.citations_not_repointed[0].reason.includes(`${folder}/original`))
+  assert.equal(readFileSync(path.join(root, "_shared", folder, "original"), "utf8"), files[record])
+  assert.equal(readFileSync(path.join(root, record), "utf8"), "ANOTHER\n")
+})
+
+for (const rollback of [false, true]) test(`an open writer retains its edit during ${rollback ? "rollback" : "replacement"}`, async (t) => {
+  const { root } = await desk()
+  const target = path.join(root, "to/moved/task.md")
+  let fd, saved
+  const rename = fs.renameSync, unlink = fs.unlinkSync
+  t.mock.method(fs, "renameSync", (from, to) => {
+    if (from === target && readFileSync(from, "utf8").includes("track: to") === rollback) {
+      fd = fs.openSync(from, "a")
+      saved = to
+    }
+    return rename(from, to)
+  })
+  t.mock.method(fs, "unlinkSync", (file) => {
+    if (file === saved) {
+      fs.writeSync(fd, DRAFT)
+      fs.closeSync(fd)
+      fd = undefined
+    }
+    return unlink(file)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { if (fd !== undefined) fs.closeSync(fd); t.mock.restoreAll(); syncBuiltinESMExports() })
+  const race = rollback ? racing(checked, () => commitLine(root, "from/job/log.md")) : spawnSync
+  await assert.rejects(OPERATIONS["a task move"].run(root, race), /original/u)
+  assert.match(readFileSync(saved, "utf8"), /DRAFT/u)
+  assert.doesNotMatch(committed(root, "from/job/task.md"), /DRAFT/u)
 })
