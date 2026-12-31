@@ -404,3 +404,26 @@ test("a peer-completed shared save still warns when search skips its name", asyn
   assert.equal(answer.status, "committed", JSON.stringify(answer))
   assert.match(answer.name_note, /Rename _shared\/home\/list\.txt/u)
 })
+
+for (const tidy of [false, true]) {
+  test(`a ${tidy ? "tidy" : "save"} completed by two peer commits credits a snapshot holding both changes`, async () => {
+    const root = await deskHolding(TWO_FILES)
+    write(root, { "notes/a.md": OURS, "notes/b.md": OURS })
+    const { spawn, landed } = failing({
+      when: (args) => args.includes("add") && args.includes("--sparse"),
+      after: true,
+      land: () => {
+        git(root, ["commit", "-q", "-m", "first", "--", "notes/a.md"])
+        git(root, ["commit", "-q", "-m", "second", "--", "notes/b.md"])
+      },
+    })
+    const answer = await withSpawn(spawn, () => save(root, { paths: ["notes/a.md", "notes/b.md"], tidy }))
+    assert.ok(landed())
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+    assert.match(answer.desk_note, /That commit already held exactly these changes/u)
+    const commit = answer.desk_commit ?? "HEAD"
+    assert.equal(git(root, ["show", `${commit}:notes/a.md`]), OURS.trim())
+    assert.equal(git(root, ["show", `${commit}:notes/b.md`]), OURS.trim())
+    assert.equal(git(root, ["log", "-1", "--format=%s", commit]), "second")
+  })
+}
