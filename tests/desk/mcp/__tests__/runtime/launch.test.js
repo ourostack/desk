@@ -922,7 +922,7 @@ test("publication fencing, target push rejection, concurrent desk card modificat
     env,
     spawnSyncImpl: (cmd, args, opts) => (cmd === "git" && args.includes("push") && args.some((a) => a.startsWith("--force-with-lease=refs/heads/main:")) ? { status: null } : spawnSync(cmd, args, opts)),
   })
-  assert.equal(targetPushCut.holdReason, "target_push_rejected:the push was cut off at its time limit, and the server did not have it when asked")
+  assert.equal(targetPushCut.holdReason, "target_push_rejected:the push did not finish, and the server did not have it when asked")
   assert.equal(targetPushCut.target.published, false)
 
   // 3. Desk push fails after retries (conflict).

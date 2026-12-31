@@ -477,7 +477,7 @@ test("team lesson: a push that was cut off counts when GitHub has it, and is nam
   const lost = toBare(other.bare, (cmd, args, options) => (isPush(args) ? cut : spawnSync(cmd, args, options)))
   const failed = await addTeamLesson(lesson({ deskRoot: other.base, repo: other, gh: fakeGh(other.bare).gh, spawnGit: lost }))
   assert.equal(failed.stage, "push")
-  assert.match(failed.message, /cut off at its time limit, and the server did not have it when asked \(branch /u)
+  assert.match(failed.message, /did not finish, and the server did not have it when asked \(branch /u)
 })
 
 test("team lesson failure after the pull request opened says the pull request is open", async () => {
