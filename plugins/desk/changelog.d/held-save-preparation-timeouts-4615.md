@@ -1,1 +1,0 @@
-When Git runs out of time while preparing held-back saves before or after a sync replay, Desk now retries the sync automatically instead of stopping for somebody to intervene. The failure names the step that timed out, and no longer suggests changing Git's author settings after a timeout. Held-back saves remain on this machine; other Git failures keep their existing explanations.
