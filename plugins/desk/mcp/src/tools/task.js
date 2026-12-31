@@ -1290,6 +1290,7 @@ const BLOCKER_KEYS = new Set(["blocker", "blockers", "blocked", "blockedby", "bl
 const LOOKS_BODY_READ = /^(?:next|block|wait)/u
 
 const BLOCKER_NOTE = "Use `body_append` with a `Blocker: <what>` line to show the blocker at boot and in lists: Desk reads a blocker from the card's body, and this frontmatter key is kept but not read."
+const BLOCKED_NOTE = "`blocked` keeps every agent off this card until somebody changes it, also after what it waits for has happened. Only for what a person has to decide or do: put that question in a step set to `blocked`. For anything else set the card back to `processing` and end the step or next step with `Waits for owner/repo#12 to merge`, `Waits for 2027-01-05` or `Look again by: 2027-01-05T10:00Z`."
 
 // The answer to an update waits this long at most, and a check that took all of it isn't tried again for a while.
 const UNPUSHED_BUDGET_MS = 5_000
@@ -1758,6 +1759,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   const ignored = Object.keys(frontmatter ?? {}).filter((key) => LOOKS_BODY_READ.test(looseKey(key)))
   if (ignored.length > 0) result.ignored_frontmatter_keys = ignored
   if (ignored.some((key) => BLOCKER_KEYS.has(looseKey(key)))) result.blocker_note = BLOCKER_NOTE
+  if (statusChanged && merged.status === "blocked" && !finalSteps.rows?.some((row) => row.state === "blocked")) result.blocked_note = BLOCKED_NOTE
   if (droppedLocalOnly.length > 0) result.local_only_note = `Leave \`local_only\` out of \`repos\`: Desk sets it itself when it can see that a clone has no remote. It was not saved for ${droppedLocalOnly.join(", ")}; everything else was.`
   if (nextStep === undefined && !terminal && (note !== undefined || merged.status !== existing.data.status)) {
     result.next_step = currentStep

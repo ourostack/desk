@@ -1032,6 +1032,17 @@ test("task_update matches next-step keys loosely, compares trimmed values, and n
   assert.equal(await fs.readFile(filePath, "utf8"), before)
 })
 
+test("setting a card blocked says that no agent will take it, unless a step holds the question for a person", async () => {
+  const root = await mkTempDeskRoot()
+  const task = { track: "t", slug: "pump" }
+  await task_create({ deskRoot: root, input: { ...task, title: "T", steps: [{ id: "fit", repo: "—", depends_on: [], state: "pending" }] } })
+  const set = (input) => task_update({ deskRoot: root, input: { ...task, ...input } })
+  assert.match((await set({ status: "blocked", next_step: "After o/r#12 merges, fit it." })).blocked_note, /Waits for/u)
+  assert.equal((await set({ note: "Still there." })).blocked_note, undefined, "said when it's set, not on every write")
+  await set({ status: "processing" })
+  assert.equal((await set({ status: "blocked", step: { id: "fit", state: "blocked", reason: "Which colour?" } })).blocked_note, undefined)
+})
+
 test("task_update keeps the whole blocker family, says a blocker is read from the body, and reports other next/block/wait keys it wrote but Desk never reads", async () => {
   const root = await mkTempDeskRoot()
   await task_create({ deskRoot: root, input: { track: "t", slug: "family", title: "T" } })
