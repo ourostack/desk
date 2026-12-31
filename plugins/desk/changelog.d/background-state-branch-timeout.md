@@ -1,1 +1,0 @@
-**A background desk update now waits up to five minutes for a slow Git command instead of 15 seconds.** On a busy computer, a slow fetch could be stopped before the desk was up to date. A command that hangs is still stopped, and a failure is recorded in `repairs.log`. Personal lessons, where someone may be waiting, keep the short limit.

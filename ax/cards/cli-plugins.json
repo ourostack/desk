@@ -275,7 +275,7 @@
       "when": "A dry run listing which lanes on this host are finished, by a done card their desk pushed, and could end, and why every other lane is held",
       "effect": "read",
       "errors": [
-        { "code": "process-list-failed", "means": "ps refused to list this host's processes, so no lane was judged", "fix": "Run the ps command the message names yourself to see why, then plan again" }
+        { "code": "process-list-failed", "means": "Desk could not verify that ps listed all running processes on Linux or macOS, so no lane was judged", "fix": "Follow the message's instruction, then plan again" }
       ]
     },
     {

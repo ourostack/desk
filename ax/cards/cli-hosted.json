@@ -88,7 +88,7 @@
         },
         {
           "code": "someone-is-connected",
-          "means": "For 20 minutes someone was using hosted Desk, or its log could not be read, so the next Worker was not changed, and anything already changed goes back; exit 1.",
+          "means": "For about 20 minutes someone was using hosted Desk, or that could not be told, so the next Worker was not changed, and anything already changed goes back; exit 1.",
           "fix": "Run node hosted/infra/connected.mjs to see which, and deploy again once it says nobody connected."
         }
       ]
@@ -489,8 +489,13 @@
       "errors": [
         {
           "code": "in-use",
-          "means": "The line starts BUSY: a person's client called in the last 15 minutes, or a Crew's container is up; exit 75.",
+          "means": "The line starts BUSY: in about the last 15 minutes a person's client called, or someone signed in or used a page of my.ouro.bot that needs signing in, or a Crew's container is up; exit 75.",
           "fix": "Wait, and run it again in a few minutes."
+        },
+        {
+          "code": "calls-unread",
+          "means": "The line starts UNREAD: my.ouro.bot's note of when someone last used it could not be read or trusted, so someone could be on a desk there; exit 78.",
+          "fix": "Do what the line says. If it says the read was refused, give CLOUDFLARE_API_TOKEN D1 and Workers Scripts read, then run it again."
         },
         {
           "code": "log-unread",

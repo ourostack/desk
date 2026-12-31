@@ -22,6 +22,25 @@ on:
         type: string
         required: false
         default: ""
+      # desk-mcp-tests.yml sets this for a pull request: its required "Windows suite" job runs the verdict itself, so the verdict waits for one runner, not two.
+      judged-by-caller:
+        type: boolean
+        required: false
+        default: false
+      # A caller that already knows the change can affect a test passes the shard count and list, and the name of its artifact with the copy of the code.
+      # The scope job is then skipped, so the shards don't wait for a runner that only counts them (#4585).
+      shards:
+        type: string
+        required: false
+        default: ""
+      shard-list:
+        type: string
+        required: false
+        default: ""
+      checkout-copy:
+        type: string
+        required: false
+        default: ""
   workflow_dispatch:
     inputs:
       only:
@@ -52,6 +71,7 @@ jobs:
   # Says whether the change can affect a test result: false only when every changed file is a doc no test reads (a push to main or a dispatch has no base, so it is true).
   scope:
     name: Windows suite scope
+    if: inputs.shards == ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -113,11 +133,14 @@ jobs:
           overwrite: true
 
   windows-suite:
-    name: Windows ${{ matrix.mode }} (shard ${{ matrix.shard }}/${{ needs.scope.outputs.shards }})
+    name: Windows ${{ matrix.mode }} (shard ${{ matrix.shard }}/${{ inputs.shards || needs.scope.outputs.shards }})
     needs: scope
-    if: needs.scope.outputs.code == 'true'
+    if: ${{ !cancelled() && (inputs.shards != '' || needs.scope.result == 'success' && needs.scope.outputs.code == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 60
+    permissions:
+      actions: read # To look for the caller's copy of the code.
+      contents: read
     # The elevated mode is a diagnostic that fails by policy (see the comment at the top), so it never turns the run red; the standard mode does.
     continue-on-error: ${{ matrix.mode == 'elevated' }}
     strategy:
@@ -125,7 +148,7 @@ jobs:
       matrix:
         mode: ${{ fromJSON(inputs.elevated && '["elevated","standard"]' || '["standard"]') }}
         # The fewest shards that keep each one within the 210-second target (docs/ci.md), counted from .github/scripts/suite-durations.json.
-        shard: ${{ fromJSON(needs.scope.outputs.shard-list) }}
+        shard: ${{ fromJSON(inputs.shard-list || needs.scope.outputs.shard-list) }}
     steps:
       - name: Check out repository
         id: checkout
@@ -138,7 +161,21 @@ jobs:
           fetch-depth: 0
           # The standard user can read the checkout's .git/config, so it must not hold the job token.
           persist-credentials: false
-      # Asking the git server again stalled twice in a row on one runner, so a stalled shard takes the copy the scope job kept, which comes from artifact storage.
+      # Asking the git server again stalled twice in a row on one runner, so a stalled shard takes the copy the scope job or the caller kept, which comes from artifact storage.
+      # Nothing makes the shards wait for a caller's copy, so it can come late (#4222). The scope job's copy is there before any shard starts.
+      - name: Wait for the caller's copy after a stalled checkout
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' && inputs.checkout-copy != '' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COPY: ${{ inputs.checkout-copy }}
+        run: |
+          until [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$COPY" --jq .total_count)" -gt 0 ] 2> /dev/null; do
+            echo "The copy isn't there yet."
+            sleep 15
+          done
       - name: Download the kept copy after a stalled checkout
         id: download-copy
         if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
@@ -146,7 +183,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/download-artifact@v4
         with:
-          name: windows-suite-checkout-copy
+          name: ${{ inputs.checkout-copy || 'windows-suite-checkout-copy' }}
           path: ${{ runner.temp }}/checkout-copy
       - name: Clean a partial copy before retry
         if: ${{ !cancelled() && steps.checkout.outcome == 'failure' && steps.download-copy.outcome == 'failure' }}
@@ -157,7 +194,7 @@ jobs:
         timeout-minutes: 3
         uses: actions/download-artifact@v4
         with:
-          name: windows-suite-checkout-copy
+          name: ${{ inputs.checkout-copy || 'windows-suite-checkout-copy' }}
           path: ${{ runner.temp }}/checkout-copy
       - name: Check out the kept copy
         if: ${{ success() && steps.checkout.outcome == 'failure' }}
@@ -207,7 +244,7 @@ jobs:
       - name: Run the suite (elevated)
         if: matrix.mode == 'elevated'
         shell: pwsh
-        run: node .github/scripts/run-suite-files.mjs --shard ${{ matrix.shard }}/${{ needs.scope.outputs.shards }} --out results.json --probe-acl --only "$env:ONLY_FILES" --repeat "$env:REPEAT"
+        run: node .github/scripts/run-suite-files.mjs --shard ${{ matrix.shard }}/${{ inputs.shards || needs.scope.outputs.shards }} --out results.json --probe-acl --only "$env:ONLY_FILES" --repeat "$env:REPEAT"
         env:
           GIT_TERMINAL_PROMPT: "0"
           ONLY_FILES: ${{ inputs.only }}
@@ -217,7 +254,7 @@ jobs:
         if: matrix.mode == 'standard'
         shell: pwsh
         run: |
-          $command = 'node .github\scripts\run-suite-files.mjs --shard ${{ matrix.shard }}/${{ needs.scope.outputs.shards }} --out results.json --probe-acl --only "' + $env:ONLY_FILES + '" --repeat ' + $env:REPEAT
+          $command = 'node .github\scripts\run-suite-files.mjs --shard ${{ matrix.shard }}/${{ inputs.shards || needs.scope.outputs.shards }} --out results.json --probe-acl --only "' + $env:ONLY_FILES + '" --repeat ' + $env:REPEAT
           ./.github/scripts/run-as-standard-user.ps1 -WorkDir "$PWD" -Command $command
         env:
           ONLY_FILES: ${{ inputs.only }}
@@ -227,7 +264,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          "### Windows ${{ matrix.mode }}, shard ${{ matrix.shard }}/${{ needs.scope.outputs.shards }}" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "### Windows ${{ matrix.mode }}, shard ${{ matrix.shard }}/${{ inputs.shards || needs.scope.outputs.shards }}" | Add-Content $env:GITHUB_STEP_SUMMARY
           if (Test-Path results-summary.md) { Get-Content results-summary.md | Add-Content $env:GITHUB_STEP_SUMMARY } else { "No result was written." | Add-Content $env:GITHUB_STEP_SUMMARY }
 
       - name: Keep the per-file results
@@ -276,13 +313,13 @@ jobs:
             windows-archive-receipt-control-observations.json
           if-no-files-found: error
 
-  # One result that stands for the whole Windows suite; desk-mcp-tests.yml reports it to a pull request under the required name. It judges the per-file results the
+  # One result that stands for the whole Windows suite, on main and on a dispatch; on a pull request the caller's required job runs these same steps instead. It judges the per-file results the
   # standard-user shards uploaded (not the shards' job conclusions), so a shard that never ran, was cancelled or reported a failed test
   # fails it. The elevated diagnostic is not counted. A dispatch of only some files reports under another name, so it can't pass the required check.
   windows-suite-result:
     name: ${{ inputs.only != '' && 'Part of the Windows suite' || 'Windows suite' }}
     needs: [scope, windows-suite]
-    if: ${{ always() }}
+    if: ${{ always() && !inputs.judged-by-caller }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

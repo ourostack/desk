@@ -20,6 +20,7 @@
 import * as path from "node:path"
 import { existsSync, mkdirSync, writeFileSync, statSync, lstatSync, realpathSync, readFileSync, readlinkSync, constants as fsConstants, promises as fs } from "node:fs"
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { canonicalPath, personPrefix, isPathContained, resolveWriteTarget } from "../util/paths.js"
 import { otherDeskOwning, otherDeskContaining } from "../util/desk-owner.js"
 import { readMachineDesks } from "../desk/machine-desks.js"
@@ -27,10 +28,10 @@ import { isLiveCardPath } from "../desk/card-commit-guard.js"
 import { commitHashAnswer, headSha } from "./task.js"
 import { readCommittedCard } from "./committed-card.js"
 import { parseMarkdownText } from "../util/fm.js"
-import { COMMIT_RETRY_TIMEOUT_MS, isGitRepository, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, indexEntries, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
+import { COMMIT_RETRY_TIMEOUT_MS, gitRepositoryState, hasUnmergedPath, hasUnstagedWork, whyNotSaved, ignoredUnder, stagedChanges, stagedEntries, stagedSince, emptyTree, entryOnDisk, changedBetween, unstagedFiles, repositoryPrefix, literalPath, fitsCommandLine, headOf, onlyStaged, standingSince, versionsSince, stagePaths, commitPaths, commitIndexPaths } from "../util/git-stage.js"
 import { beforeWrite } from "../util/newer-text.js"
 import { commitFailure, commitRoute, withNext } from "../util/route-around.js"
-import { operationAnswer } from "../util/cas-commit.js"
+import { GIT_MAX_OUTPUT, operationAnswer } from "../util/cas-commit.js"
 import { deskFailure } from "../runtime/desk-failure.js"
 import { isHosted } from "../runtime/hosted.js"
 import { deskPushReceipt, schedulePush as schedulePushDefault } from "../runtime/sync-worker.js"
@@ -244,6 +245,8 @@ async function writeFiles(checked, deskRoot, search) {
  * to commit" as a Git-level failure from the benign case above. On a
  * non-Git desk, or when the desk root isn't a Git repository, there is
  * nothing desk_save can do, so it reports `nothing_to_commit` too.
+ * If Git cannot answer whether the desk is a repository, it reports
+ * `commit_failed` with the reason; supplied files remain on disk.
  *
  * A task card saved here is committed as it is written, and `card_note` names it and says when it is done without evidence.
  *
@@ -257,7 +260,284 @@ function tidyTrailer(message) {
   return trimmed.split("\n").at(-1).trim() === TIDY_TRAILER ? trimmed : `${trimmed}\n\n${TIDY_TRAILER}`
 }
 
+// The `commit` part of an answer when nothing was committed; `desk_save` leads the whole answer with its next step.
+const unlistedStep = (root, listing) => ({ step: "Git couldn't list the other files those commits changed. Before you save again, check here for files you didn't change, and restore them from HEAD, or the save puts their old version back.", argv: ["git", "-C", root, "diff", "--cached", "--name-only", "HEAD", "--", ...listing] })
+
+const behindStep = (root, files, lead, since = "") => ({ step: `${lead} ${files.length === 1 ? "a file" : `${files.length} files`}${since}, and this checkout still has the old version, which the next save would put back.`, argv: ["git", "-C", root, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...files.map(literalPath)] })
+
+const stagedSteps = (root, name, entries) => entries === null
+  ? [{ step: `Git couldn't list what is staged at ${name}. If this shows a staged change there, copy that version somewhere outside the desk before you save again, because the next save replaces it.`, argv: ["git", "-C", root, "diff", "--cached", "HEAD", "--", literalPath(name)] }]
+  : entries.map((entry) => ({ step: `Git also holds a staged version of ${entry.path} that is nowhere else. This prints it. Copy it somewhere outside the desk if you need it, because the next save of that file replaces it.`, argv: ["git", "-C", root, "cat-file", "-p", entry.sha] }))
+
+// `name` is what is in the way of files in `theirs`, and `clash` says that the caller's own save put it there.
+function inTheWaySteps(root, name, theirs, clash, spawnGit) {
+  const changed = theirs.filter((file) => file === name || file.startsWith(`${name}/`))
+  const why = changed.length === 1 && changed[0] === name && !clash && !entryOnDisk(path.join(root, name))?.isDirectory() ? `this checkout has its own ${name}, which Git has no copy of` : `${name} can't be both a file and a folder`
+  const staged = onlyStaged(root, name, spawnGit)
+  return [
+    { step: `Another commit changed ${changed.join(", ")}, and ${why}. Move everything of yours at ${name} to another name outside it, or delete it if you don't need it.` },
+    ...stagedSteps(root, name, staged),
+    { step: `Once nothing of yours is left at ${name}, run this to take their version. Then save yours under its new name, if it belongs on the desk.`, argv: ["git", "-C", root, "restore", "--source=HEAD", ...(staged?.length === 0 ? ["--staged"] : []), "--worktree", "--", literalPath(name)] },
+  ]
+}
+
+const watchSteps = (root, file, [flag, ...more]) => [
+  { step: `Git was told not to look for changes in ${file}, and you have your own version of it here. Run this, or the next save leaves yours out and undoes theirs. If yours should stay out of the desk's history, copy it somewhere outside the desk before you take the other version.`, argv: ["git", "-C", root, "update-index", flag, "--", file] },
+  ...more.map((other) => ({ step: `Then run this too: Git was told a second way not to look at ${file}, and needs a separate command for it.`, argv: ["git", "-C", root, "update-index", other, "--", file] })),
+]
+
+const failedCommit = (reason, route) => ({ status: "failed", reason, route_around: route })
+
 // A commit that did not finish is never "nothing_to_commit": that word means there was nothing to save. `commit_unknown` is a commit that was cut off and may have landed.
+// No capture is recorded for this one: committing it later would undo the other commit, so only a save that takes their change in can finish it.
+// `found` is the files another commit changed between `base` and `now`, `moves` every staged change as `stagedChanges` lists it, `staged` maps a file to the entry Desk read for it (`""` for a deletion), `listing` is every path the call covers, `sure` is false when another commit landed before Desk had read what was changed here, so `staged` can hold that commit's changes, `had` is the files that held a change of the caller's when the call began, `removing` those the caller had deleted, `untracking` those the caller had taken out of Git and kept on disk, and `kept` says whether a file on disk is still the one the caller had.
+function overtaken({ root, theirs: found, base, now, moves, staged, listing, sure, had, removing, untracking, kept, supplied = new Map(), spawnGit, rereads = 3 }) {
+  const git = (...args) => spawnGit("git", ["-C", root, ...args], { env: readOnlyEnv(), windowsHide: true, encoding: "utf8", timeout: 10_000, maxBuffer: GIT_MAX_OUTPUT })
+  const since = othersInListing({ root, base, now, listing, staged, sure, had, removing, untracking, kept, supplied, theirs: found, spawnGit })
+  const theirs = [...new Set([...found, ...(since?.changed ?? [])])].sort()
+  const { roots: clashing, reason: clash } = clashes({ git, theirs, base, ours: [...[...staged].filter(([, entry]) => entry !== "").map(([file]) => file), ...supplied.keys()] })
+  const roots = [...new Set([...clashing, ...(since?.keptOut ?? [])])]
+  const settled = theirs.filter((file) => since?.done.has(file) && !supplied.has(file))
+  // A folder where the file was isn't the file.
+  const onDisk = (file) => since?.occupied.has(file) !== true && entryOnDisk(path.join(root, file)) !== undefined
+  // The caller's copy can be the only one left, so no step may ask for it to be deleted.
+  const outOfGit = theirs.filter((file) => !settled.includes(file) && since?.untracked.has(file) && !supplied.has(file) && onDisk(file))
+  const mergeable = theirs.filter((file) => !settled.includes(file) && !outOfGit.includes(file) && !roots.some((name) => file === name || file.startsWith(`${name}/`)))
+  const specs = theirs.map(literalPath)
+  const read = base === "" ? ["log", "-p", "--reverse", now] : ["diff", base, now]
+  const steps = [{ step: "Read what other commits changed in these files since this save began.", argv: ["git", "-C", root, ...read, "--", ...specs] }]
+  if (since === null) {
+    steps.push(unlistedStep(root, listing))
+  } else if (since.behind.length > 0) {
+    steps.push(behindStep(root, since.behind, "Whichever you choose below, run this first. Those commits also changed", " you didn't"))
+  }
+  steps.push(...roots.flatMap((name) => inTheWaySteps(root, name, theirs, clashing.includes(name), spawnGit)))
+  if (settled.length > 0) {
+    steps.push({ step: `Another commit already left ${settled.join(", ")} the way you wanted, so nothing is left to do there.${mergeable.length > 0 || roots.length > 0 ? "" : " If you were saving anything else, make the same desk_save call again."}` })
+  }
+  if (outOfGit.length > 0) {
+    steps.push({ step: `The desk no longer has ${outOfGit.join(", ")} in Git, and what you have on disk is still here. If you wanted that, nothing is left to do there${mergeable.length > 0 || roots.length > 0 ? "" : ", and the same desk_save call without it saves anything else"}. If it belongs on the desk, include it when you save again.` })
+  }
+  const withdrawn = mergeable.filter((file) => since?.withdrawn.has(file) && !since.occupied.has(file))
+  if (withdrawn.length > 0) {
+    const [missing, back] = [withdrawn.filter((file) => !onDisk(file)), withdrawn.filter(onDisk)]
+    const what = [
+      ...(back.length > 0 ? [`${back.join(", ")} on disk ${back.length === 1 ? "holds" : "hold"} text that another commit added and a later one took back or replaced, so saving it as it is would bring that text back.`] : []),
+      ...(missing.length > 0 ? [`Another commit deleted ${missing.join(", ")} and a later one put it back, but it's still missing here, so saving now would delete it again.`] : []),
+    ].join(" ")
+    steps.push({ step: `${what} If your own change there was anything else, it's gone from disk. Unless you did exactly this yourself, run this before anything below, then make your change again.`, argv: ["git", "-C", root, "restore", "--source=HEAD", ...(withdrawn.every((file) => since.withdrawn.get(file)) ? ["--staged"] : []), "--worktree", "--", ...withdrawn.map(literalPath)] })
+  }
+  for (const file of mergeable.filter((name) => since?.flagged.has(name))) {
+    steps.push(...watchSteps(root, file, since.flagged.get(file)))
+  }
+  for (const file of [...mergeable, ...outOfGit]) {
+    const blob = staged.get(file)?.split(" ")[1]
+    const text = supplied.get(file)
+    if (untracking.has(file) && since?.tracked.has(file) && onDisk(file)) {
+      steps.push({ step: `You were taking ${file} out of Git, and another commit has put it back. Leave it if it should stay. If it should still go, run this before you save again; the file stays on disk.`, argv: ["git", "-C", root, "rm", "-q", "--cached", "--", literalPath(file)] })
+    } else if (removing.has(file) && !outOfGit.includes(file)) {
+      if (onDisk(file)) steps.push({ step: `You were deleting ${file}, and another commit has put it back. Leave it if it should stay. If it should still go, delete it once more before you save again.`, ...(since?.current.has(file) ? { argv: ["git", "-C", root, "rm", "-q", "--", literalPath(file)] } : {}) })
+    } else if (text !== undefined) {
+      if (!onDisk(file) || !readFileSync(path.join(root, file)).equals(Buffer.from(text, "utf8"))) steps.push({ step: `${file} no longer holds the \`content\` you passed. Start from that content again.` })
+    } else if (blob !== undefined && !staged.get(file).startsWith("160000") && (!onDisk(file) || String(git("hash-object", "--", file).stdout).trim() !== blob)) {
+      steps.push({ step: `${file} has changed on disk since Desk read it. This prints the version Desk read, which is the one you were saving.`, argv: ["git", "-C", root, "cat-file", "-p", blob] })
+    } else if (blob === undefined && staged.get(file) !== "" && !onDisk(file) && !withdrawn.includes(file) && !since?.occupied.has(file)) {
+      steps.push({ step: `The desk no longer has ${file}, and Desk hadn't read your version yet. If you wanted that, nothing is left to do there. If you had text in it, write it again.` })
+    } else if (blob === undefined && since?.replaced.has(file) && !outOfGit.includes(file) && !withdrawn.includes(file)) {
+      steps.push({ step: `${file} now holds another commit's version, and Desk hadn't seen what you had there. If your change isn't in it, make it again.` })
+    }
+  }
+  const passed = mergeable.filter((file) => supplied.has(file))
+  const hashes = passed.filter(onDisk).map((file) => `${file} ${createHash("sha256").update(readFileSync(path.join(root, file))).digest("hex")}`)
+  if (mergeable.length > 0) steps.push({ step: ["To save yours as well, put their change into your version.",
+    ...(passed.length > 0 ? [`For ${passed.join(", ")}, put the result in that entry's \`content\`, and leave out \`expected_mtime\`.`] : []),
+    ...(hashes.length > 0 ? [`Pass \`expected_hash\` as the file stands now: ${hashes.join(", ")}.`] : []),
+    ...(passed.length < mergeable.length ? ["Write it to the file on disk, or to its new path if you moved it, and leave out any `expected_hash` or `expected_mtime` you passed before. If you deleted the file, it's still gone from disk and you want that, change nothing."] : []),
+    "Then make the same desk_save call again."].join(" ") })
+  const occupied = [...new Set(mergeable.map((file) => since?.occupied.get(file)).filter((name) => name !== undefined))]
+  // Giving up what replaced a folder brings back everything that was in it.
+  const stagedThere = occupied.map((name) => [name, onlyStaged(root, name, spawnGit)?.filter((entry) => !theirs.includes(entry.path)) ?? null])
+  const [beside, besideStaged] = [[], []]
+  for (const [name, entries] of stagedThere) {
+    for (const file of String(git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", name).stdout).split("\0").filter((file) => file !== "" && !theirs.includes(file))) {
+      (entries?.every((entry) => entry.path !== file) ? beside : besideStaged).push(file)
+    }
+  }
+  const both = [...new Set([...mergeable, ...beside, ...moves.filter((change) => change.paths.some((file) => mergeable.includes(file))).flatMap((change) => change.paths)])]
+  const inHead = new Set(String(git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...both).stdout).split("\0"))
+  const known = new Set([
+    ...String(git("ls-files", "-z", "--", ...both.map(literalPath)).stdout).split("\0"),
+    ...inHead,
+  ])
+  const [restored, extra] = [both.filter((file) => known.has(file)), both.filter((file) => !known.has(file) && !outOfGit.includes(file) && onDisk(file))]
+  const removed = restored.filter((file) => !inHead.has(file) && onDisk(file))
+  if (occupied.length > 0) steps.push({ step: `Or, to keep the other version instead, first move everything of yours at ${occupied.join(", ")} to another name outside it, because the next command deletes what is there.` }, ...stagedThere.flatMap(([name, entries]) => stagedSteps(root, name, entries)))
+  if (mergeable.length > 0) steps.push({ step: `${occupied.length > 0 ? "Then, still only to keep the other version" : "Or, to keep the other version instead"}, ${restored.length > 0 ? `run this. It discards your changes to these files${removed.length > 0 ? ` and deletes ${removed.join(", ")} from disk, which the other version doesn't have` : ""}` : "discard yours"}${extra.length > 0 ? `; then delete ${extra.join(", ")}, which the other version doesn't have` : ""}.`,
+    ...(restored.length > 0 ? { argv: ["git", "-C", root, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...restored.map(literalPath)] } : {}) })
+  if (besideStaged.length > 0) steps.push({ step: `If you kept the other version, run this too. It brings ${besideStaged.join(", ")} back on disk and leaves what is staged alone. Otherwise the next save deletes ${besideStaged.length === 1 ? "it" : "them"}.`, argv: ["git", "-C", root, "restore", "--source=HEAD", "--worktree", "--", ...besideStaged.map(literalPath)] })
+  // A commit that landed while these steps were being worked out can have replaced more of the caller's text.
+  const later = rereads > 0 ? headOf(root, spawnGit) : now
+  if (later !== null && later !== now) return overtaken({ root, theirs: found, base, now: later, moves, staged, listing, sure, had, removing, untracking, kept, supplied, spawnGit, rereads: rereads - 1 })
+  return failedCommit(`another commit changed ${theirs.join(", ")} while Desk was saving, so nothing was committed${clash}`, {
+    overtaken: theirs,
+    summary: "Another commit changed these files while Desk was saving. Take that change in and save again, or keep the other version.",
+    steps,
+    committed_locally_when: { argv: ["git", "-C", root, "diff", "--quiet", "HEAD", "--", ...specs], expect: "exits 0 once HEAD holds these files as they are here" },
+  })
+}
+
+// The files the caller had changed as the call began (`had`), those of them they had deleted (`removing`), and those they had taken out of Git and kept on disk (`untracking`), by path from `root`. `waiting` and `staged` are what Desk first read as unstaged and staged, and `begun` is HEAD after that. `kept` says whether a file on disk is still the one that was there then. The disk is looked at before HEAD, so a deletion that lands later isn't taken for the caller's.
+// A commit that landed before that read makes each file it touched look changed here, or gone. One this checkout holds as `base` did, and one missing here because that commit deleted it, isn't the caller's doing.
+function callersChanges({ root, prefix, base, listing, waiting, staged, spawnGit }) {
+  const fromRoot = (file) => path.posix.relative(prefix, file)
+  const names = (changes) => changes.map((change) => change.path)
+  const gone = (file) => entryOnDisk(path.join(root, fromRoot(file))) === undefined
+  const all = [...waiting, ...names(staged)]
+  const missing = all.filter(gone)
+  const onDisk = (file) => {
+    const found = entryOnDisk(path.join(root, file))
+    return found?.isFile() ? [found.ino, found.size, found.mtimeMs, found.ctimeMs].join(" ") : undefined
+  }
+  const first = new Map(all.map(fromRoot).map((file) => [file, onDisk(file)]))
+  const kept = (file) => first.get(file) !== undefined && first.get(file) === onDisk(file)
+  const begun = headOf(root, spawnGit)
+  const untracking = new Set(staged.filter((change) => change.entry === "" && !waiting.includes(change.path) && !gone(change.path)).map((change) => fromRoot(change.path)))
+  const answer = (had, removing) => ({ begun, kept, untracking, had: had.map(fromRoot), removing: removing.map(fromRoot) })
+  if (begun === base || begun === null || base === null) return answer(all, missing)
+  const against = base === "" ? emptyTree(root, spawnGit) : base
+  const since = new Set(names((against === null ? null : stagedEntries(root, listing, spawnGit, against)) ?? staged))
+  const open = new Set([...(unstagedFiles(root, prefix, listing, spawnGit, { submodules: false }) ?? []), ...names(stagedEntries(root, listing, spawnGit) ?? [])])
+  const had = [...waiting, ...names(staged).filter((file) => since.has(file))]
+  return answer(had, had.filter((file) => gone(file) && open.has(file)))
+}
+
+// The files in `listing` that commits between `base` and `now` changed and that need something from the caller. `changed`, beyond `theirs`, hold a version the next save would put over one of those commits, or lost a change of the caller's to them,
+// and `lost` is the second kind alone. `behind` are only out of date here. `replaced` is every file this checkout holds as one of those commits left it, `current` those it holds as HEAD does, `ahead` those edited here on top of HEAD's version, `keptOut` what is in the way of a file they added, `occupied` the same for each file they changed, by that file, `untracked` those in neither the index nor HEAD, `withdrawn` those standing on disk as one of those commits left them and a later one no longer does, a deletion included, unless the caller passed that text (`supplied`), with whether its index entry can be replaced without losing a version held nowhere else, `tracked` those in the index, `missing` those HEAD holds that aren't on disk, where the index holds nothing that isn't in history, and `flagged` those on disk and changed here that Git was told not to look at.
+// `done` is every file that already stands, here and in HEAD, as the caller wanted it, whoever committed it. `kept` says whether a file on disk is still the one the caller had. Null when Git fails.
+function othersInListing({ root, base, now, listing, staged, sure, had, removing, untracking, kept, supplied = new Map(), theirs = [], spawnGit }) {
+  const standing = standingSince(root, listing, base, now, spawnGit)
+  if (standing === null) return null
+  const [changed, behind, lost, replaced, current, ahead, keptOut, finished, untracked, tracked, missing, withdrawn, flagged, occupied] = [[], [], [], new Set(), new Set(), new Set(), new Set(), new Set(), new Set(), new Set(), new Set(), new Map(), new Map(), new Map()]
+  for (const [file, { base: was, head, index, disk, versions, keptOut: inTheWay, flags }] of standing) {
+    if (head === was && [...versions].every((version) => version === was)) continue
+    const committed = (held) => held !== null && (held === was || held === head || versions.has(held))
+    const [same, untouched] = [index === head && disk === head, index === was && disk === was]
+    if (same) current.add(file)
+    if (index === head && !committed(disk)) ahead.add(file)
+    if (disk === "" && head !== "" && (index === "" || committed(index))) missing.add(file)
+    if (flags !== undefined && disk !== "") flagged.set(file, flags)
+    const nowhere = index === "" && head === ""
+    if (nowhere) untracked.add(file)
+    if (index !== "") tracked.add(file)
+    // A file the caller took out of Git that is back in it isn't done, though the disk never changed.
+    const done = (nowhere && untracking.has(file) && kept(file)) || same && ((sure && !untracking.has(file) && (staged.get(file) === head || kept(file))) || (removing.has(file) && head === ""))
+    if (done) {
+      finished.add(file)
+      continue
+    }
+    if (!nowhere && disk !== head && disk !== was && versions.has(disk) && !supplied.has(file)) withdrawn.set(file, committed(index) || staged.get(file) === index)
+    if (inTheWay !== undefined) {
+      if (was === "") keptOut.add(inTheWay)
+      else occupied.set(file, inTheWay)
+      changed.push(file)
+    } else if (!committed(index) || !committed(disk)) {
+      // Taken back, their change leaves nothing for the caller's own version to undo. A version they took back would undo that.
+      if (head !== was || (committed(disk) && disk !== head)) changed.push(file)
+    } else {
+      if (!untouched || head === was) replaced.add(file)
+      const gone = had.has(file) || (!sure && (!untouched || head === was))
+      if (gone) lost.push(file)
+      if (gone || (nowhere && disk !== "")) changed.push(file)
+      else if (!same) behind.push(file)
+    }
+  }
+  const beyond = (files) => files.filter((file) => !theirs.includes(file))
+  return { changed: beyond(changed), behind: beyond(behind), lost, replaced, current, ahead, keptOut, untracked, tracked, missing, withdrawn, flagged, occupied, done: finished }
+}
+
+// What a save that committed still has to say: the files other commits changed since `base` that this checkout doesn't hold as HEAD does, where the next save would undo those commits (#4438), with the steps that end it.
+// `raced` says another session's commit already held the change, so none is this save's; `own` is this save's commit, when it's known. Null when no other commit landed, or none left anything to do. Looks at the whole desk, because the next save may cover more than this one did.
+function outOfDate({ root, base, had, removing, untracking, kept, spawnGit, raced, own, rereads = 3 }) {
+  const listing = ["."]
+  const read = spawnGit("git", ["-C", root, "rev-list", "--first-parent", "--max-count=2", "HEAD"], { env: readOnlyEnv(), windowsHide: true, encoding: "utf8", timeout: 10_000 })
+  const [now, parent = ""] = read.status === 0 ? String(read.stdout).trim().split("\n") : []
+  if (now !== undefined && parent === base && !raced) return null
+  const since = now === undefined ? null : othersInListing({ root, base, now, listing, staged: new Map(), sure: true, had, removing, untracking, kept, spawnGit })
+  const others = since === null || own === undefined ? null : versionsSince(root, listing, base, now, spawnGit, own)
+  if (since === null || (own !== undefined && others === null)) return { files: [], steps: [unlistedStep(root, listing)] }
+  // A file out of Git in both the index and HEAD needs nothing: saving it is the only way back in.
+  const stale = [...since.behind, ...since.changed].filter((file) => !since.current.has(file) && !since.ahead.has(file) && !since.untracked.has(file) && others?.has(file) !== false)
+  const inTheWay = new Set([...since.keptOut, ...since.occupied.values()])
+  const blocked = (file) => [...inTheWay].find((name) => file === name || file.startsWith(`${name}/`))
+  // Both copies here are in history already, so a restore loses nothing.
+  const safe = new Set([...since.behind, ...since.lost])
+  const [behind, changed] = [stale.filter((file) => safe.has(file)), stale.filter((file) => !safe.has(file))]
+  const unblocked = changed.filter((file) => blocked(file) === undefined)
+  const [missing, edited] = [unblocked.filter((file) => since.missing.has(file)), unblocked.filter((file) => !since.missing.has(file))]
+  const later = rereads > 0 ? headOf(root, spawnGit) : now
+  if (later !== now) return outOfDate({ root, base, had, removing, untracking, kept, spawnGit, raced, own, rereads: rereads - 1 })
+  if (stale.length === 0) return null
+  const steps = [
+    ...(behind.length > 0 ? [behindStep(root, behind, "Run this. Other commits changed")] : []),
+    ...[...new Set(changed.map(blocked).filter((name) => name !== undefined))].flatMap((name) => inTheWaySteps(root, name, changed, false, spawnGit)),
+    ...(missing.length > 0 ? [{ step: `Another commit changed ${missing.join(", ")}, but ${missing.length === 1 ? "it's" : "they're"} missing here, and the next save would delete that change too. Run this to bring ${missing.length === 1 ? "it" : "them"} back. If the deletion was meant, delete ${missing.length === 1 ? "it" : "them"} again after reading what changed.`, argv: ["git", "-C", root, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...missing.map(literalPath)] }] : []),
+    ...edited.filter((file) => since.flagged.has(file)).flatMap((file) => watchSteps(root, file, since.flagged.get(file))),
+    ...(edited.length > 0 ? [{ step: `${edited.join(", ")} changed here as well, and that change isn't saved. It may be another session's, so keep it. Read what the other commit did, and take it into the file before anyone saves it, or that save undoes it.`, argv: ["git", "-C", root, ...(base === "" ? ["log", "-p", "--reverse", now] : ["diff", base, now]), "--", ...edited.map(literalPath)] }] : []),
+  ]
+  return { files: stale.sort(), steps }
+}
+
+function withOutOfDate(answer, stale) {
+  if (stale === null) return answer
+  const { files, steps } = stale
+  const what = files.length === 0 ? "Git couldn't say whether other commits left files out of date here"
+    : `another commit changed ${listOf(files)}, and this checkout doesn't have that change`
+  return { next: `Your save is committed, but ${what}. Follow out_of_date.steps before you save anything else on this desk, or that save can undo the other commit.`, ...answer, out_of_date: { files, steps } }
+}
+
+// The names one of `ours` and a file another commit added both need, one as a file and the other as a folder.
+function clashes({ git, theirs, base, ours }) {
+  const pairs = theirs.flatMap((file) => ours.filter((own) => own.startsWith(`${file}/`) || file.startsWith(`${own}/`)).map((own) => ({ file, name: own.length < file.length ? own : file })))
+  if (pairs.length === 0) return { roots: [], reason: "" }
+  const held = base === "" ? "" : String(git("ls-tree", "-r", "-z", "--name-only", base, "--", ...new Set(pairs.map(({ file }) => file))).stdout)
+  const before = new Set(held.split("\0"))
+  const roots = [...new Set(pairs.filter(({ file }) => !before.has(file)).map(({ name }) => name))]
+  return { roots, reason: roots.length === 0 ? "" : `; it added a file where ${roots.join(", ")} can't be both a file and a folder` }
+}
+
+const listOf = (files) => `${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`
+
+// The commit that last changed any of `files`, or text that names no commit when Git can't say.
+const lastToChange = (root, files, spawnGit) => String(spawnGit("git", ["-C", root, "rev-list", "-1", "HEAD", "--", ...files.map(literalPath)], { windowsHide: true, encoding: "utf8", timeout: COMMIT_RETRY_TIMEOUT_MS }).stdout).trim()
+
+// What another commit in this same checkout did to files this save meant to commit, or an empty string for none. `since` is `othersInListing`'s answer, if there is one.
+function replacedNote(files, { removing, untracking }, gone, since) {
+  const kinds = { back: [], tracked: [], untracked: [], withdrawn: [], undeleted: [], deleted: [], replaced: [] }
+  for (const file of files) {
+    const outOfGit = since?.untracked.has(file) === true
+    kinds[outOfGit && !gone(file) ? "untracked" : since?.withdrawn.has(file) && gone(file) ? "undeleted" : removing.has(file) ? "back" : gone(file) ? "deleted" : untracking.has(file) && !outOfGit ? "tracked" : since?.withdrawn.has(file) ? "withdrawn" : "replaced"].push(file)
+  }
+  const say = (list, words) => list.length === 0 ? "" : words(listOf(list))
+  return [
+    textReplaced(kinds.replaced), textDeleted(kinds.deleted),
+    say(kinds.back, (names) => `Another commit changed ${names} after this save began, so the deletion you asked for isn't there. If it should still go, delete it once more and save.`),
+    say(kinds.tracked, (names) => `Another commit put ${names} back in Git after this save began. If it should still go, take it out of Git again with \`git rm --cached\` and save.`),
+    say(kinds.untracked, (names) => `Another commit took ${names} out of Git after this save began, and what you have on disk is still here. If you wanted that, nothing is left to do. If it belongs on the desk, save it again.`),
+    say(kinds.withdrawn, (names) => `Another commit put its own text in ${names} after this save began, and a later one took that back, but the text is still on disk here. If your own change there was anything else, it's gone from disk. Unless you wrote exactly that text, restore the file from HEAD before you save it.`),
+    say(kinds.undeleted, (names) => `Another commit deleted ${names} after this save began, and a later one put it back, but it's still missing here. If you had text of your own there, it's gone from disk. Unless you deleted it yourself, restore it from HEAD before you save.`),
+  ].filter(Boolean).join(" ")
+}
+
+function textReplaced(files) {
+  if (files.length === 0) return ""
+  return `Another commit changed ${listOf(files)} after this save began, and the desk now holds that version. If your change isn't in it, make it again and save.`
+}
+
+function textDeleted(files) {
+  if (files.length === 0) return ""
+  return `Another commit changed ${listOf(files)} after this save began, and the desk no longer has ${files.length === 1 ? "that file" : "those files"}. If you wanted that, nothing is left to do. If you had text there, write it again and save.`
+}
+
 function commitNotMade(commit) {
   return { status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", commit }
 }
@@ -342,6 +622,8 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
       throw Object.assign(new Error(`desk_save: Pass only paths inside the write prefix: \`paths\` includes a path outside the resolved write prefix: ${relativePath}`), { code: "desk_save_paths_includes_a_path_outside" })
     }
   }
+  // Read before anything else of the desk's: a commit another session makes from here on is one this save must not undo.
+  const base = headOf(deskRoot, spawnGit)
   const checked = files.length > 0 ? await checkFiles(deskRoot, person, effectiveRoot, files, values, spawnGit) : []
   const expectedRevision = parseExpectedRevision({ tool: "desk_save", expectedHash: values.expected_hash, expectedMtime: values.expected_mtime })
   checkNestedDesks(deskRoot, env, targets)
@@ -399,16 +681,23 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   for (const { absolute } of checked) assertCleanContentTarget(deskRoot, path.relative(deskRoot, absolute), contentAdmission, "desk_save")
   paths.push(...files.map((file) => file.path).filter((p) => !paths.includes(p)))
 
-  if (!isGitRepository(deskRoot, spawnGit)) {
+  const repository = gitRepositoryState(deskRoot, spawnGit)
+  if (repository.state !== "git") {
     if (checked.length) await writeFiles(checked, deskRoot, search)
+    if (repository.state === "unreadable") {
+      const answer = { status: "commit_failed", commit: notCommitted(deskRoot, paths, message, repository.reason) }
+      if (contentAdmission !== null) answer.content_admission = contentAdmission
+      return answer
+    }
     return { status: "nothing_to_commit" }
   }
 
   if (tidy) {
-    const result = commitTidy({ deskRoot, paths, message, spawnGit })
-    if (result.status === "committed") Object.assign(result, deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_SAVE_NOTE }))
+    const { replaced = "", stale = null, inHead, ...result } = commitTidy({ deskRoot, paths, message, base, spawnGit })
+    if (result.status === "committed") Object.assign(result, deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, ...commitWords(inHead) }))
+    if (replaced !== "") result.desk_note = result.desk_note ? `${result.desk_note} ${replaced}` : replaced
     if (contentAdmission !== null) result.content_admission = contentAdmission
-    return result
+    return withOutOfDate(result, stale)
   }
 
   assertNoCardConflict(deskRoot, paths, spawnGit)
@@ -423,16 +712,25 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (included.length === 0) included.push(".")
   const unread = (reason = "git could not list the staged changes: its call failed or was cut off") => ({ status: "nothing_to_commit", commit: notCommitted(deskRoot, paths, message, reason) })
   const prefix = repositoryPrefix(deskRoot, spawnGit)
+  if (base === null) return unread("git could not read HEAD")
   if (prefix === null) return unread("git could not place the desk in its repository: its `rev-parse` call failed or was cut off")
   const listing = [...included, ...excluded]
   const waiting = unstagedFiles(deskRoot, prefix, listing, spawnGit, { submodules: false })
   const stagedBefore = stagedEntries(deskRoot, listing, spawnGit)
   if (waiting === null || stagedBefore === null) return unread()
+  const { begun, had, removing, untracking, kept } = callersChanges({ root: deskRoot, prefix, base, listing, waiting, staged: stagedBefore, spawnGit })
+  if (begun === null) return unread()
+  const ours = new Set([...waiting, ...stagedBefore.map((change) => change.path)])
   // Only the listed paths that hold unstaged work are staged: the old side of a `git rm` or `git mv` is neither on disk nor in
   // the index, and `git add` refuses the whole call for one such path.
-  const unstaged = included.filter((p) => hasUnstagedWork(deskRoot, [p, ...excluded], spawnGit))
+  const waits = (p) => hasUnstagedWork(deskRoot, [p, ...excluded], spawnGit)
+  let unstaged = included.filter(waits)
   const fromDesk = (file) => path.posix.relative(prefix, file)
-  if (unstaged.length > 0) {
+  const supplied = new Map(checked.map(({ absolute, content }) => [path.relative(deskRoot, absolute).split(path.sep).join("/"), content]))
+  const oursHere = new Set([...had, ...supplied.keys()])
+  const gone = (file) => entryOnDisk(path.join(deskRoot, file)) === undefined
+  const caller = { sure: begun === base, kept, had: oursHere, untracking, removing: new Set(removing.filter((file) => !supplied.has(file))) }
+  for (let first = true; unstaged.length > 0; first = false) {
     let specs = [...unstaged, ...excluded]
     // `git add` refuses an exclusion that names an ignored file, so a save with exclusions stages the files they leave.
     if (excluded.length > 0) {
@@ -442,21 +740,42 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
       if (fitsCommandLine(exact)) specs = exact
     }
     const result = specs.length === 0 ? { ok: true } : stagePaths(deskRoot, specs, spawnGit, undefined, { all: true })
-    if (!result.ok) {
-      const next = result.clearsAt === undefined ? {} : { next: `The change is on disk but not committed: a Desk sync was killed here and its Git may still be writing. After ${new Date(result.clearsAt).toISOString()}, call desk_save again with \`paths\`: ${JSON.stringify(paths)} and the same message; that save clears the lock and commits.` }
-      return { ...next, ...unread(result.stderr) }
+    if (result.ok) break
+    const next = result.clearsAt === undefined ? {} : { next: `The change is on disk but not committed: a Desk sync was killed here and its Git may still be writing. After ${new Date(result.clearsAt).toISOString()}, call desk_save again with \`paths\`: ${JSON.stringify(paths)} and the same message; that save clears the lock and commits.` }
+    // `git add` refuses a file another session's commit has just taken off the disk.
+    const missing = [...oursHere].filter(gone)
+    const now = missing.length === 0 ? base : headOf(deskRoot, spawnGit)
+    const theirs = now === null ? null : changedBetween(deskRoot, missing, base, now, null, spawnGit)
+    if (theirs?.length > 0) {
+      const done = othersInListing({ root: deskRoot, base, now, listing, staged: new Map(), ...caller, spawnGit })?.done
+      // The other session committed the very deletion asked for here, so only the rest is left to stage.
+      if (first && theirs.every((file) => done?.has(file))) {
+        unstaged = included.filter(waits)
+        continue
+      }
+      return commitNotMade(overtaken({ root: deskRoot, theirs, base, now, moves: [], staged: new Map(), listing, ...caller, supplied, spawnGit }))
     }
+    return { ...next, ...unread(result.stderr) }
   }
   // Read once, after staging. The move check, the answer, the commit and publication all use this list, so they can't disagree about what is saved.
-  const staged = stagedEntries(deskRoot, listing, spawnGit)
-  const everything = staged === null ? null : stagedChanges(deskRoot, [], spawnGit)
-  if (everything === null) return unread()
+  const read = stagedSince(deskRoot, listing, base, spawnGit)
+  if (read === null) return unread()
+  const { staged, everything } = read
   const saved = new Set(staged.map((change) => change.path))
   // A file that waited or was staged when the save began, and waits now, was unstaged by another Git process: saving the rest would read as saving it too.
-  const ours = new Set([...waiting, ...stagedBefore.map((change) => change.path)])
   const left = unstagedFiles(deskRoot, prefix, listing, spawnGit, { submodules: false })
   if (left === null) return unread("git could not list the files to stage: its call failed or was cut off")
   const lost = left.filter((file) => ours.has(file) && !saved.has(file))
+  const beaten = ({ theirs, now }) => commitNotMade(overtaken({ root: deskRoot, theirs, base, now, listing, ...caller, supplied, spawnGit,
+    moves: everything.map((change) => ({ paths: change.paths.map(fromDesk) })), staged: new Map(staged.map((change) => [fromDesk(change.path), change.entry])) }))
+  // Another commit can leave this index holding its version, or overwrite the text just written here. Saving again as asked would then undo it or lose this caller's text.
+  const overwritten = [...lost.map(fromDesk), ...[...supplied].filter(([file, content]) => !(existsSync(path.join(deskRoot, file)) && readFileSync(path.join(deskRoot, file)).equals(Buffer.from(content, "utf8")))).map(([file]) => file)]
+  if (overwritten.length > 0) {
+    const now = headOf(deskRoot, spawnGit)
+    const theirs = now === null ? null : changedBetween(deskRoot, overwritten, base, now, null, spawnGit)
+    if (theirs === null) return unread("the Git call that lists what other commits changed while Desk was saving failed or was cut off")
+    if (theirs.length > 0) return beaten({ theirs, now })
+  }
   if (lost.length > 0) return unread(`another Git process unstaged ${lost.map(fromDesk).join(", ")} while Desk was saving; save again`)
   // A staged move committed by one side only keeps both files (the new path listed) or deletes the file on the remote while its
   // content stays staged here (the old path listed), so both paths must be listed, as a tidy requires.
@@ -481,26 +800,44 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   const unknown = unclassified(deskRoot, paths, message, unsaved)
   if (unknown !== null) return unknown
   // Nothing to commit at any of these paths: most often a path that was never actually written.
+  // Another session's commit in this same checkout can also have replaced the caller's text on disk, which would otherwise read as already saved.
+  const settled = (read.against === undefined ? [] : stagedEntries(deskRoot, listing, spawnGit, read.against) ?? []).map((change) => change.path)
+    .filter((file) => !saved.has(file) && !supplied.has(fromDesk(file)) && (changed.length === 0 || begun !== base || ours.has(file))).map(fromDesk)
+  const now = read.against === undefined ? base : headOf(deskRoot, spawnGit)
+  // A commit that was itself taken back leaves nothing staged to notice.
+  const since = now === base || now === null ? null : othersInListing({ root: deskRoot, base, now, listing, staged: new Map(), ...caller, spawnGit })
+  const replaced = replacedNote([...new Set([...settled.filter((file) => !since?.done.has(file)), ...(since?.lost ?? []).filter((file) => !savedFiles.includes(file) && !supplied.has(file))])], caller, gone, since)
   if (changed.length === 0) {
-    if (unsaved.length === 0) return { status: "nothing_to_commit" }
-    const answer = { status: "nothing_to_commit", unsaved_paths: unsaved, desk_note: UNSAVED_NOTE }
-    if (unchanged.length > 0) answer.unchanged_paths = unchanged
+    const answer = { status: "nothing_to_commit" }
+    if (unsaved.length > 0) answer.unsaved_paths = unsaved
+    const notes = [...(replaced === "" ? [] : [replaced]), ...(unsaved.length > 0 ? [UNSAVED_NOTE] : [])]
+    if (notes.length > 0) answer.desk_note = notes.join(" ")
+    if (unsaved.length > 0 && unchanged.length > 0) answer.unchanged_paths = unchanged
     return answer
   }
   const changes = everything.filter((change) => change.paths.some((p) => saved.has(p))).map((change) => ({ ...change, paths: change.paths.map(fromDesk) }))
   const cards = savedCards(deskRoot, changes, spawnGit)
-  const committed = commitPaths(deskRoot, [...changed, ...excluded], message, spawnGit, undefined, { keepLocal: true, saves: { files: savedFiles, staged, listing, folders: excluded.length > 0 ? [] : listed }, keepNewer: savedFiles.filter(isLiveCardPath) })
-  if (!committed.ok) {
+  const committed = commitPaths(deskRoot, [...changed, ...excluded], message, spawnGit, undefined, { keepLocal: true, saves: { files: savedFiles, staged, base, before: stagedBefore, listing, folders: excluded.length > 0 ? [] : listed }, keepNewer: savedFiles.filter(isLiveCardPath) })
+  if (!committed.ok && !committed.inHead) {
+    if (committed.overtaken && !committed.landed) return beaten(committed)
+    // Text a commit added and a later one took back can be all that's here now, and saving again would bring it back.
+    const at = headOf(deskRoot, spawnGit)
+    const takenBack = at === base || at === null ? null : othersInListing({ root: deskRoot, base, now: at, listing, staged: new Map(), ...caller, supplied, spawnGit })?.withdrawn
+    const theirs = savedFiles.filter((file) => committed.readback === "absent" && takenBack?.has(file))
+    if (theirs.length > 0) return beaten({ theirs, now: at })
     // Too many files for one command line were committed by the paths given, so what was captured there can hold unchanged files too.
     if (committed.capture) committed.capture.expected = committed.capture.expected.filter((line) => savedFiles.includes(line.slice(line.indexOf("\t") + 1)))
     return commitNotMade(commitFailure({ root: deskRoot, paths: savedFiles, message, committed }))
   }
   // HEAD is read before the push is scheduled, so a push that rebases cannot hand back its own hash.
   const published = committed.published === true
-  const deskCommit = headSha(deskRoot, spawnGit, committed.commit ?? "HEAD")
-  const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, note: DESK_SAVE_NOTE, published,
+  const deskCommit = headSha(deskRoot, spawnGit, committed.commit ?? (committed.inHead ? lastToChange(deskRoot, savedFiles, spawnGit) : "HEAD"))
+  // A published save leaves this checkout's HEAD where it was.
+  const stale = published ? null : outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: committed.inHead === true, own: committed.commit })
+  const answer = { status: "committed", ...deskPushReceipt({ root: deskRoot, env, spawnGit, schedulePush, ...commitWords(committed.inHead), published,
     publishedNote: "Desk published these files to the remote's default branch, so they are already on the remote. Run no git to push them." }) }
-  Object.assign(answer, cards)
+  if (committed.inHead) answer.desk_note = `${answer.desk_note} ${IN_HEAD_NOTE}`
+  else Object.assign(answer, cards)
   const skipped = checked.filter((each) => each.hidden).map((each) => each.relativePath)
   if (skipped.length > 0) answer.name_note = `Rename ${skipped.join(", ")} if others in this Crew should find it: desk_search skips the name. It finds names that end in .md and don't hold a word such as "secret" or "private".`
   if (unchanged.length > 0) answer.unchanged_paths = unchanged
@@ -509,6 +846,7 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
     answer.unsaved_paths = unsaved
     answer.desk_note = `${answer.desk_note} ${UNSAVED_NOTE}`
   }
+  if (replaced !== "") answer.desk_note = `${answer.desk_note} ${replaced}`
   if (committed.checkout !== undefined) {
     answer.checkout = committed.checkout
     answer.checkout_note = committed.checkout_note
@@ -516,11 +854,13 @@ async function saveDesk({ deskRoot, input, person = null, search = null, env = p
   if (committed.merge_note !== undefined) answer.merge_note = committed.merge_note
   if (committed.branch_note !== undefined) answer.branch_note = committed.branch_note
   if (contentAdmission !== null) answer.content_admission = contentAdmission
-  return deskCommit === null ? answer : {
+  return withOutOfDate(deskCommit === null ? answer : {
     ...answer, ...commitHashAnswer({ env, hash: deskCommit, receipt: answer }),
     ...(published ? { desk_commit_note: "desk_commit identifies the published commit containing these saved paths, not this checkout's HEAD." } : {}),
-  }
+  }, stale)
 }
+
+const IN_HEAD_NOTE = "That commit already held exactly these changes, so this save made none of its own."
 
 const UNSAVED_NOTE = "This save did not commit the paths in unsaved_paths: this checkout's Git does not track them (ignored, or not in Git), so Desk cannot show them on the remote either; verify any you need there. Screenshots and recordings in an evidence/ folder stay out of Git on purpose: link them from the card. To protect anything else, save a copy under a name no ignore rule covers (a .txt suffix, say), or ask the owner to change the ignore rule."
 
@@ -560,7 +900,7 @@ function classifyPaths(deskRoot, paths, changedSet, spawnGit) {
   const normalized = paths.map((p) => ({
     raw: p,
     rel: path.relative(deskRoot, path.resolve(deskRoot, p)).split(path.sep).join("/"),
-    isDir: lstatSync(path.resolve(deskRoot, p), { throwIfNoEntry: false })?.isDirectory() === true,
+    isDir: entryOnDisk(path.resolve(deskRoot, p))?.isDirectory() === true,
   }))
   const explicit = new Set(normalized.map((entry) => entry.rel))
   const unchanged = []
@@ -613,18 +953,19 @@ function unclassified(deskRoot, paths, message, unsaved) {
 // A stage or read failure: nothing was committed, and the route finishes the commit by hand (#623).
 function notCommitted(deskRoot, paths, message, reason) {
   const rels = paths.map((p) => path.relative(deskRoot, path.resolve(deskRoot, p)).split(path.sep).join("/"))
-  return { status: "failed", reason, route_around: commitRoute({ root: deskRoot, paths: rels, message, readback: "absent", reason }) }
+  return failedCommit(reason, commitRoute({ root: deskRoot, paths: rels, message, readback: "absent", reason }))
 }
 
 // Said in the answer so no agent pushes by hand or reads `desk_pushed: false` as a failure.
 const DESK_SAVE_NOTE = "Desk committed these files and is pushing them in the background, so run no git for them."
+const commitWords = (inHead) => inHead ? { by: "Another session", note: "Another session committed these files, and Desk is pushing that commit in the background, so run no git for them." } : { note: DESK_SAVE_NOTE }
 
 // The tidy commit. Every path that holds unstaged work is staged here.
 // What is committed is what was judged: the index at `paths`, through a temporary index (commitIndexPaths), never the working tree. `_archive/**` is not a live
 // card path (isLiveCardPath, like the pre-commit hook), so an archived card is never judged as one.
 const TIDY_DIRECTORY_OR_GLOB = /[*?[]/u
 
-function commitTidy({ deskRoot, paths, message, spawnGit }) {
+function commitTidy({ deskRoot, paths, message, base, spawnGit }) {
   const rels = paths.map((p) => path.relative(deskRoot, path.resolve(deskRoot, p)).split(path.sep).join("/"))
   for (const [i, rel] of rels.entries()) {
     const absolute = path.resolve(deskRoot, rel)
@@ -646,14 +987,36 @@ function commitTidy({ deskRoot, paths, message, spawnGit }) {
   const prefix = repositoryPrefix(deskRoot, spawnGit)
   if (prefix === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not place the desk in its repository: its `rev-parse` call failed or was cut off") }
   // Only the paths that hold unstaged work are staged. The old side of a move `git mv` already staged is neither on disk nor in the index, and `git add` refuses the whole call for one such path.
-  const unstaged = rels.filter((p) => hasUnstagedWork(deskRoot, [p], spawnGit))
-  if (unstaged.length > 0) {
+  const waits = (p) => hasUnstagedWork(deskRoot, [p], spawnGit)
+  let unstaged = rels.filter(waits)
+  const before = stagedEntries(deskRoot, rels, spawnGit) ?? []
+  const began = callersChanges({ root: deskRoot, prefix, base, listing: rels, waiting: unstaged.map((file) => path.posix.join(prefix, file)), staged: before, spawnGit })
+  const gone = (file) => entryOnDisk(path.join(deskRoot, file)) === undefined
+  const [begun, ours, removing] = [began.begun, new Set(began.had), new Set(began.removing)]
+  const caller = { sure: begun === base, kept: began.kept, untracking: began.untracking, had: ours, removing }
+  for (let first = true; unstaged.length > 0; first = false) {
     const staged = stagePaths(deskRoot, unstaged, spawnGit)
-    if (!staged.ok) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), staged.stderr) }
+    const missing = staged.ok || base === null ? [] : unstaged.filter(gone)
+    const now = missing.length === 0 ? base : headOf(deskRoot, spawnGit)
+    const theirs = missing.length === 0 || now === null ? null : changedBetween(deskRoot, missing, base, now, null, spawnGit)
+    if (theirs?.length > 0) {
+      const done = othersInListing({ root: deskRoot, base, now, listing: rels, staged: new Map(), ...caller, spawnGit })?.done
+      if (first && theirs.every((file) => done?.has(file))) {
+        unstaged = rels.filter(waits)
+        continue
+      }
+      return commitNotMade(overtaken({ root: deskRoot, theirs, base, now, moves: [], staged: new Map(), listing: rels, ...caller, spawnGit }))
+    }
+    if (staged.ok) break
+    return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), staged.stderr) }
   }
   const listed = new Set(rels)
-  const everything = stagedChanges(deskRoot, [], spawnGit)?.map((change) => ({ ...change, paths: change.paths.map((p) => path.posix.relative(prefix, p)) })) ?? null
-  if (everything === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not list the staged changes: its call failed or was cut off") }
+  if (base === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not read HEAD") }
+  const read = stagedSince(deskRoot, rels, base, spawnGit)
+  if (read === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not list the staged changes: its call failed or was cut off") }
+  const fromDesk = (file) => path.posix.relative(prefix, file)
+  const staged = read.staged.map((change) => ({ ...change, path: fromDesk(change.path) }))
+  const everything = read.everything.map((change) => ({ ...change, paths: change.paths.map(fromDesk) }))
   for (const change of everything) {
     const missing = change.paths.filter((p) => !listed.has(p))
     if (change.paths.length === 2 && missing.length === 1) {
@@ -663,14 +1026,24 @@ function commitTidy({ deskRoot, paths, message, spawnGit }) {
     }
   }
   const changes = everything.filter((change) => change.paths.some((p) => listed.has(p)))
-  if (changes.length === 0) return { status: "nothing_to_commit" }
-  const entries = indexEntries(deskRoot, rels, spawnGit)
-  if (entries === null) return { status: "nothing_to_commit", commit: notCommitted(deskRoot, rels, tidyTrailer(message), "git could not read the index") }
+  // A listed file this tidy doesn't change is left out, so another session's commit to it doesn't stop the rest.
+  const tidied = new Set(staged.map((change) => change.path))
+  const now = read.against === undefined ? base : headOf(deskRoot, spawnGit)
+  const since = now === base || now === null ? null : othersInListing({ root: deskRoot, base, now, listing: rels, staged: new Map(), ...caller, spawnGit })
+  const replaced = replacedNote((since?.lost ?? []).filter((file) => changes.length === 0 || !tidied.has(file)), caller, gone, since)
+  if (changes.length === 0) return { status: "nothing_to_commit", replaced }
+  const own = rels.filter((rel) => tidied.has(rel))
+  // As first read: read again now, the index can already hold another session's version.
+  const entries = staged.filter((change) => change.entry !== "").map((change) => {
+    const [mode, sha] = change.entry.split(" ")
+    return { mode, sha, stage: "0", path: change.path }
+  })
   if (entries.filter((entry) => isLiveCardPath(entry.path)).some((entry) => entry.mode !== "100644" && entry.mode !== "100755")) {
     throw Object.assign(new Error("desk_save: Unstage and restore the card, then pass only the moved cards: a task card in `paths` is not a regular file (a link, for example); unstage and restore it, then pass only the moved cards"), { code: "desk_save_a_task_card_in_paths" })
   }
   const cards = savedCards(deskRoot, changes, spawnGit)
-  const committed = commitIndexPaths(deskRoot, rels, entries, tidyTrailer(message), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS })
-  if (!committed.ok) return commitNotMade(commitFailure({ root: deskRoot, paths: rels, message: tidyTrailer(message), committed }))
-  return { status: "committed", ...cards }
+  const committed = commitIndexPaths(deskRoot, own, entries, tidyTrailer(message), spawnGit, undefined, { budgetMs: COMMIT_RETRY_TIMEOUT_MS, head: base, acceptSame: true })
+  if (!committed.ok && committed.overtaken && !committed.landed) return commitNotMade(overtaken({ root: deskRoot, theirs: committed.theirs, base, now: committed.now, listing: rels, ...caller, moves: everything, staged: new Map(staged.map((change) => [change.path, change.entry])), spawnGit }))
+  if (!committed.ok && !committed.inHead) return commitNotMade(commitFailure({ root: deskRoot, paths: rels, message: tidyTrailer(message), committed }))
+  return { status: "committed", inHead: committed.inHead, ...(committed.inHead ? {} : cards), replaced: [committed.inHead ? IN_HEAD_NOTE : "", replaced].filter(Boolean).join(" "), stale: outOfDate({ root: deskRoot, base, ...caller, spawnGit, raced: committed.inHead === true, own: committed.commit }) }
 }

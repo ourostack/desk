@@ -1,5 +1,5 @@
-// The Claude Code / Codex launch form of desk-web (`node -e <bootstrap>`) must pass the authenticated-output
-// runtime check, so `browser_context open browser=mine` is not refused before the driver loads (#1390).
+// Desk's own launch forms must pass the authenticated-output runtime check, so `browser_context open browser=mine` is not refused before the
+// driver loads (#1390): the Claude Code / Codex and Copilot launches of Desk, and the desk-web launcher that servers from before #4460 still run with.
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn } from "node:child_process"
@@ -8,12 +8,14 @@ import { createRequire } from "node:module"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { mkTempRoot } from "../_temp_roots.js"
+import { OLD_WEB_LAUNCHER } from "./_old_web_launcher.js"
 
 const require = createRequire(import.meta.url)
 const repoRoot = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)))
 const pluginRoot = path.join(repoRoot, "plugins", "desk")
 const web = require(path.join(pluginRoot, "mcp", "web.cjs"))
-const shipped = JSON.parse(fs.readFileSync(path.join(pluginRoot, ".mcp.claude-codex.json"), "utf8")).mcpServers["desk-web"]
+const shipped = JSON.parse(fs.readFileSync(path.join(pluginRoot, ".mcp.claude-codex.json"), "utf8")).mcpServers.desk
+const old = ["-e", OLD_WEB_LAUNCHER]
 
 const STUB_DRIVER = `
 const fs = require("fs"), path = require("path")
@@ -75,23 +77,25 @@ async function openMine(launch, { twice = false } = {}) {
   }
 }
 
-test("the shipped Claude/Codex desk-web launcher opens mine past the runtime check", { skip: process.platform !== "darwin" }, async () => {
+test("the shipped Claude/Codex and Copilot launches and the old desk-web launcher open mine past the runtime check", { skip: process.platform !== "darwin" }, async () => {
   assert.equal(shipped.command, "node")
   assert.equal(shipped.args[0], "-e")
-  const { text, reached } = await openMine(shipped.args)
-  assert.doesNotMatch(text, /running with/u)
-  assert.equal(reached, true, text)
+  for (const launch of [shipped.args, [path.join(pluginRoot, "mcp", "bootstrap.cjs")], old]) {
+    const { text, reached } = await openMine(launch)
+    assert.doesNotMatch(text, /running with/u)
+    assert.equal(reached, true, text)
+  }
 })
 
-test("an inline script other than the shipped launcher, --require and an extra flag are named once, and the same call again opens mine", { skip: process.platform !== "darwin" }, async () => {
-  const body = shipped.args[1].replace("var fs=require('fs')", "var x=1;var fs=require('fs')")
-  assert.notEqual(body, shipped.args[1])
+test("an inline script other than the old launcher, --require and an extra flag are named once, and the same call again opens mine", { skip: process.platform !== "darwin" }, async () => {
+  const body = OLD_WEB_LAUNCHER.replace("var fs=require('fs')", "var x=1;var fs=require('fs')")
+  assert.notEqual(body, OLD_WEB_LAUNCHER)
   const preload = path.join(await mkTempRoot("desk-web-preload-"), "preload.cjs")
   fs.writeFileSync(preload, "")
   for (const [launch, flags] of [
     [["-e", body], "-e"],
-    [["--require", preload, ...shipped.args], "--require, -e"],
-    [["--no-warnings", ...shipped.args], "--no-warnings, -e"],
+    [["--require", preload, ...old], "--require, -e"],
+    [["--no-warnings", ...old], "--no-warnings, -e"],
   ]) {
     const { text, reachedFirst, reached } = await openMine(launch, { twice: true })
     assert.ok(text.includes(`running with ${flags}, which can write`), text)

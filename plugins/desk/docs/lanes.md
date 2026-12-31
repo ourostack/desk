@@ -23,7 +23,7 @@ A lane no card names holds, whatever its pull request says. Its agent records `w
 
 **Then nothing in it may be unsaved:**
 
-- **Its processes.** Exactly one agent session runs in the worktree. No other process works in it or has a file open there (desk #2931). That rules out a dev server, an editor or a drain target. A process whose folders can't be read holds every lane.
+- **Its processes.** Exactly one agent session runs in the worktree. No other process works in it or has a file open there (desk #2931). That rules out a dev server, an editor or a drain target. If Desk can't read the folders of a process you own, it holds every lane unless it can confirm the process exited. On macOS it checks a missing process ID directly, without sending a signal. On Linux a zombie holds nothing once it has no other threads. A worker thread can still have files open after the main thread exits. If `ps` leaves out a process that was running throughout the read, no lane is judged. Run the plan again.
 - **Its Git state:**
   - no merge, rebase, cherry-pick, revert or bisect is in progress;
   - `git fetch` succeeded;
@@ -33,7 +33,7 @@ A lane no card names holds, whatever its pull request says. Its agent records `w
 - **Its pull requests.** None from its branch is open, and the last one didn't close without merging. If the last one merged, it merged the branch's current head. The branch tip is compared, not `main`, so a squash merge passes, and a commit made after the merge holds the lane.
 - **Its commits.** Every commit on HEAD is on a remote, or the last pull request merged exactly HEAD.
 
-**It reads lightly, for hosts that are already paging** (desk #2681 and #2997). One `ps` and one `lsof` read the whole process table on macOS; Linux reads `/proc` without starting a process. Worktrees are found from their `.git` files without starting Git. A desk takes four Git commands. Git and gh run only for a lane a pushed done card names: `git fetch` and `git stash list` once per repository, then `git status`, one `git rev-list` and one `gh pr list` per lane.
+**It reads lightly, for hosts that are already paging** (desk #2681 and #2997). Desk takes two snapshots three seconds apart so a brief visit from `git status` doesn't hold a lane. Each snapshot runs `ps` once. On macOS, `lsof` lists open files and `pgrep` lists process IDs before and after the read. Linux checks `ps` against `/proc`. Worktrees are found from their `.git` files without starting Git. A desk takes four Git commands. Git and gh run only for a lane a pushed done card names: `git fetch` and `git stash list` once per repository, then `git status`, one `git rev-list` and one `gh pr list` per lane.
 
 ## Bugs this is built against
 
