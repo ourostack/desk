@@ -262,7 +262,8 @@ export function runBlock(block, { env, cwd, timeoutMs, outputChars = OUTPUT_MAX_
 
 /**
  * Prefer a lasting plugin root, then a complete release copy, then Agency's cached Desk install, each containing both the
- * runner and the migration. Never defer work to a session copy: it can disappear after the line is written.
+ * runner and the migration. A substitute for a session copy must have the same migration. Never defer work to a session copy:
+ * it can disappear after the line is written.
  */
 function runnerRoot(pluginRoot, id, env) {
   return runnableRoot(pluginRoot, id, env) ?? (isAgencySession({ env: {}, pluginRoot }) ? null : pluginRoot)
@@ -270,7 +271,15 @@ function runnerRoot(pluginRoot, id, env) {
 
 /** A lasting root that can run `id`, or null when none is available locally. */
 export function runnableRoot(pluginRoot, id, env) {
-  const runs = (root) => !isAgencySession({ env: {}, pluginRoot: root }) && statSyncOrNull(path.join(root, "mcp", "scripts", "migrations.js"))?.isFile() === true && statSyncOrNull(path.join(root, "migrations", `${id}.md`))?.isFile() === true
+  let sessionMigration = null
+  if (isAgencySession({ env: {}, pluginRoot })) {
+    try { sessionMigration = readFileSync(path.join(pluginRoot, "migrations", `${id}.md`), "utf8").replace(/\r\n/gu, "\n") } catch { return null }
+  }
+  const runs = (root) => {
+    if (isAgencySession({ env: {}, pluginRoot: root }) || statSyncOrNull(path.join(root, "mcp", "scripts", "migrations.js"))?.isFile() !== true || statSyncOrNull(path.join(root, "migrations", `${id}.md`))?.isFile() !== true) return false
+    if (sessionMigration === null) return true
+    try { return readFileSync(path.join(root, "migrations", `${id}.md`), "utf8").replace(/\r\n/gu, "\n") === sessionMigration } catch { return false }
+  }
   if (runs(pluginRoot)) return pluginRoot
   const home = env.HOME || os.homedir()
   const cacheHome = typeof env.XDG_CACHE_HOME === "string" && env.XDG_CACHE_HOME.trim() !== "" ? env.XDG_CACHE_HOME : path.join(home, ".cache")
@@ -446,7 +455,7 @@ export function migrationLine(pending, pluginRoot, platform = process.platform, 
     const root = needsCommand ? runnerRoot(pluginRoot, entry.id, runnerEnv) : null
     if (needsCommand && root === null) {
       const folder = entry.state === "folder_unusable" || entry.changeFolder ? `${entry.id} could not run because ${entry.reason}. Before other work, change to a folder you can open. ` : ""
-      return `${folder}${entry.id} remains pending: only a session plugin copy is available, and its folder may disappear before the command runs. Update the Desk plugin in this host, then start a new session to check it again.`
+      return `${folder}${entry.id} remains pending: no lasting plugin copy with the same migration is available, and the session folder may disappear before the command runs. Update the Desk plugin in this host, then start a new session to check it again.`
     }
     const run = (options) => `run \`${migrationCommand(root, entry.id, options)}\``
     switch (entry.state) {
