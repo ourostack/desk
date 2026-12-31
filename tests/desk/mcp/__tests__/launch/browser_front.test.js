@@ -6,16 +6,17 @@ import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawnSync } from "node:child_process"
 import { EventEmitter } from "node:events"
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import * as path from "node:path"
 import { PassThrough } from "node:stream"
+import { removeTreeSync } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { bootstrapPath, isolatedEnv, makeIsolatedHome, mcpRoot } from "./_mcp_handshake.js"
 import { openSession } from "./_mcp_session.js"
 
 const require = createRequire(import.meta.url)
-const { browserFront, browserLaunch } = require(path.join(mcpRoot, "browser-front.cjs"))
+const { browserFront, browserLaunch, relayDebugging } = require(path.join(mcpRoot, "browser-front.cjs"))
 const bootstrap = require(bootstrapPath)
 const pluginRoot = path.dirname(mcpRoot)
 const readServers = (file) => JSON.parse(readFileSync(path.join(pluginRoot, file), "utf8")).mcpServers
@@ -110,9 +111,8 @@ function fakeBrowser({ pid = 77 } = {}) {
 }
 
 /** A front with a host on one side and a reader in Desk's place on the other. */
-function front({ children = [fakeBrowser()], ...options } = {}) {
+function front({ children = [fakeBrowser()], stdout = new PassThrough(), ...options } = {}) {
   const stdin = new PassThrough()
-  const stdout = new PassThrough()
   const state = { stdin, stdout, toHost: "", toDesk: "", deskEnded: false, errors: "", launched: 0, timers: [] }
   stdout.on("data", (chunk) => { state.toHost += chunk })
   const made = browserFront({
@@ -124,6 +124,7 @@ function front({ children = [fakeBrowser()], ...options } = {}) {
       return child
     },
     setTimer: (run) => { state.timers.push(run); return run },
+    debugging: () => [],
     clearTimer: (timer) => { state.timers = state.timers.filter((each) => each !== timer) },
     ...options,
   })
@@ -221,6 +222,15 @@ test("when the host leaves, Desk ends once the browser's last answers are out, o
   assert.equal(idle.deskEnded, true)
   assert.equal(idle.toDesk, "last")
 
+  const child0 = fakeBrowser()
+  const unfinished = front({ children: [child0] })
+  unfinished.stdin.end(browserCall(1).trimEnd())
+  await tick(); await tick()
+  assert.equal(child0.received, browserCall(1), "a last line without its newline is still a browser call")
+  child0.stdout.write(line({ id: 1, result: {} }))
+  await tick(); await tick()
+  assert.deepEqual([unfinished.answers().length, unfinished.toDesk, unfinished.deskEnded], [1, "", true])
+
   const child = fakeBrowser()
   const busy = front({ children: [child] })
   busy.stdin.end(browserCall(1))
@@ -240,6 +250,37 @@ test("when the host leaves, Desk ends once the browser's last answers are out, o
   late.stdout.write(line({ id: 1, result: {} }))
   await tick(); await tick()
   assert.equal(slow.deskEnded, true)
+})
+
+test("the browser process hears what debugging Desk's own process runs with, and hears it again only when that changes", async () => {
+  const child = fakeBrowser()
+  let on = ["--require"]
+  const f = front({ children: [child], debugging: () => on })
+  const told = () => child.received.split("\n").filter(Boolean).map((text) => JSON.parse(text)).filter((message) => message.id === undefined)
+  f.stdin.write(browserCall(1) + browserCall(2))
+  await tick()
+  assert.equal(JSON.parse(child.received.split("\n")[0]).method, "notifications/desk/relay", "before the call it matters to")
+  on = []
+  f.stdin.write(browserCall(3))
+  await tick()
+  assert.deepEqual(told().map((message) => message.params.debugging), [["--require"], []])
+})
+
+test("debugging is named without its value, and the way a host starts Desk is not debugging", () => {
+  const names = (...args) => JSON.parse(spawnSync(process.execPath, [...args, "-e", `console.log(JSON.stringify(require(${JSON.stringify(path.join(mcpRoot, "browser-front.cjs"))}).relayDebugging()))`], { encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "" } }).stdout)
+  assert.deepEqual(names(), [])
+  assert.deepEqual(names("--trace-warnings", "--title=SECRET"), ["--trace-warnings", "--title"])
+  assert.ok(names("--inspect=127.0.0.1:0").includes("an attached Node inspector"))
+  assert.ok(Array.isArray(relayDebugging()))
+})
+
+test("Desk hears when the host's output is full and when what it wrote has left", async () => {
+  const stdout = Object.assign(new EventEmitter(), { write: (text, written) => { written?.(); return false } })
+  const f = front({ stdout })
+  assert.equal(f.output.write("part of a line"), true)
+  let left = false
+  assert.equal(f.output.write("\n", () => { left = true }), false)
+  assert.equal(left, true)
 })
 
 test("a host whose input or output fails ends Desk and the browser process", async () => {
@@ -303,7 +344,7 @@ test("a hosted Desk offers no browser, and a removed copy opens it from the newe
   assert.equal(existsSync(started), false)
   for (const each of [hosted, local]) each.stdin.write(browserCall(1))
   await tick(); await tick()
-  rmSync(`${cache}-removed`, { recursive: true, force: true })
+  removeTreeSync(`${cache}-removed`)
   assert.deepEqual(hosted.spawned, [])
   assert.deepEqual(local.spawned, [path.join(newer, "mcp", "web.cjs")])
 })

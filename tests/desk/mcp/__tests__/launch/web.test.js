@@ -345,7 +345,7 @@ for (const browser of ["fresh", "mine"]) {
       const told = await open()
       assert.equal(told.isError, true)
       assert.equal(told.structuredContent.code, "browser_home_unsafe")
-      assert.match(text(told), /^Make the same call again to open the browser anyway\. desk-web's HOME has no keychain folder.*restart desk-web with the Mac account's normal HOME/u)
+      assert.match(text(told), /^Make the same call again to open the browser anyway\. Desk's HOME has no keychain folder.*restart Desk with the Mac account's normal HOME/u)
       assert.ok(!text(told).includes(home))
       assert.deepEqual(calls(), [])
       assert.deepEqual(native.calls, [])
@@ -948,7 +948,7 @@ test("debugging that can write a signed-in browser to a log is named once before
     [flags(["--no-warnings", ...shipped]), "--no-warnings, -e"],
   ]) {
     const told = await openToldOnce(extra, fixture)
-    assert.ok(told.includes(`desk-web is running with ${named}, which can write pages and cookies to a log or a debugger.`), told)
+    assert.ok(told.includes(`Desk is running with ${named}, which can write pages and cookies to a log or a debugger.`), told)
     assert.equal(told.includes("SECRET_VALUE"), false)
   }
 })
@@ -2500,7 +2500,7 @@ function server(options) {
     waiting.set(id, resolve)
     stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n")
   })
-  return { stdin, signals, done, request, received, exitCode: () => exitCode }
+  return { stdin, stdout, signals, done, request, received, exitCode: () => exitCode }
 }
 
 test("the MCP transport preserves safe error codes and rejects spoofed exception fields", async (t) => {
@@ -2544,6 +2544,34 @@ test("the MCP server answers the handshake, lists the tools and runs calls", asy
   s.stdin.end()
   await s.done
   assert.equal(fs.existsSync(path.join(tmp, `desk-browser-${contextId}`)), false, "ending the server closes its browsers")
+})
+
+test("when Desk goes away during a slow call, its lost answer does not keep the browser open", async () => {
+  const { options, tmp } = await setup()
+  const s = server(options)
+  await s.request("tools/call", { name: "browser_context", arguments: { action: "open" } })
+  s.request("tools/call", { name: "browser_context", arguments: { action: "open" } })
+  s.stdout.destroy(new Error("write EPIPE"))
+  s.stdin.end()
+  await s.done
+  assert.deepEqual(fs.readdirSync(tmp).filter((name) => name.startsWith("desk-browser-")), [])
+})
+
+test("debugging in the Desk process that passes the answers on is named before mine opens", async () => {
+  const { options, profiles } = await setup()
+  makeProfile(path.join(profiles, "edge"))
+  const s = server(options)
+  const relay = (params) => s.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/desk/relay", params }) + "\n")
+  const open = () => s.request("tools/call", { name: "browser_context", arguments: { action: "open", browser: "mine" } })
+  relay({ debugging: ["--require"] })
+  const told = await open()
+  assert.equal(told.result.structuredContent.code, "browser_debugging_on")
+  assert.match(told.result.content[0].text, /Desk is running with --require, which/u)
+  relay({ debugging: "nonsense" })
+  relay({ debugging: [] })
+  assert.equal((await open()).result.isError, false)
+  s.stdin.end()
+  await s.done
 })
 
 test("the server answers the handshake and lists its tools before it reads the temporary folder, and looks for left-open browsers before the first call can open one", async (t) => {

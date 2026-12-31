@@ -694,13 +694,15 @@ function reexec(options) {
         leave(code, signal);
         return;
       }
-      // "close" comes after the last of a piped child's output, unless something the child started still holds that output open.
+      // "close" comes after the last of a piped child's output, unless something the child started still holds that output open. The host then gets what is still queued here.
       var timer = setTimeout(function () {
         leave(code, signal);
       }, LAST_OUTPUT_MS);
       child.on("close", function () {
-        clearTimeout(timer);
-        leave(code, signal);
+        options.output.write("", function () {
+          clearTimeout(timer);
+          leave(code, signal);
+        });
       });
     });
   });
@@ -745,21 +747,27 @@ function withBrowser(o, stderr, plain) {
     cwd = process.cwd();
   } catch (error) { /* the folder is already gone */ }
   var front = require("./browser-front.cjs");
-  return front.browserFront({
+  var made = front.browserFront({
     stdin: plain.input,
     stdout: plain.output,
     stderr: stderr,
     tools: catalog.tools,
+    available: function () {
+      return made.node !== null;
+    },
     launch: function () {
       var root = mcpRoot;
       if (!fs.existsSync(path.join(mcpRoot, "web.cjs"))) {
         var newest = newestDesk({ mcpRoot: mcpRoot, current: current, platform: platform, arch: arch, scanRoot: o.scanRoot, own: own });
         if (newest !== null) root = path.join(newest.pluginRoot, "mcp");
       }
-      var command = front.browserLaunch({ mcpRoot: root, node: current.path, cwd: cwd, env: env });
+      var command = front.browserLaunch({ mcpRoot: root, node: made.node, cwd: cwd, env: env });
       return either(o.spawn, childProcess.spawn)(command.command, command.args, command.options);
     }
   });
+  // The Node for the browser process; start() changes it when this one is too old, to null when it finds no other.
+  made.node = current.path;
+  return made;
 }
 
 function start(o, stderr, serve, host) {
@@ -790,6 +798,7 @@ function start(o, stderr, serve, host) {
   // The selection can run other Nodes to read their versions, which takes many seconds on a busy machine. When this Node would do, the search always ends with some Node, so the host is answered first and the search waits. Otherwise the search comes first, because its result can be the "install Node" answer.
   var front = idleMs > 0 && o.importIndex === undefined && satisfies(current.version, readPackage(mcpRoot).range) ? frontAnswers(env, mcpRoot) : null;
   var selection = front === null ? select() : null;
+  if (selection !== null && !satisfies(current.version, selection.range)) host.node = selection.node && selection.node.path;
 
   if (selection !== null && selection.node === null) {
     var major = packedMajor(selection.packAbis);

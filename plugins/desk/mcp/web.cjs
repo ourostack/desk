@@ -683,8 +683,8 @@ function contextDir(s, id) {
   return path.join(s.tmpDir, PREFIX + id);
 }
 
-// The names (never the values) of what this process was started with that can write what a signed-in browser shows to a log
-// or a debugger.
+// The names (never the values) of what this process, or the Desk process its answers pass through, runs with that can write
+// what a signed-in browser shows to a log or a debugger.
 function debuggingOn(s) {
   var on = [];
   [s.env, process.env].forEach(function (env) {
@@ -700,12 +700,12 @@ function debuggingOn(s) {
       if (/^-/.test(arg) && !/^--test(?:$|-(?:name|skip)-pattern=)/.test(arg)) on.push(arg.split("=")[0]);
     });
   }
-  return Array.from(new Set(on));
+  return Array.from(new Set(on.concat(s.relayDebugging || [])));
 }
 
 function debuggingNote(on) {
-  return "The browser holds the person's sign-ins, and desk-web is running with " + on.join(", ") +
-    ", which can write pages and cookies to a log or a debugger. To avoid that, start desk-web without it.";
+  return "The browser holds the person's sign-ins, and Desk is running with " + on.join(", ") +
+    ", which can write pages and cookies to a log or a debugger. To avoid that, start Desk without it.";
 }
 
 // The note under `key`, recorded as told by this turn's reply; null once this turn was sent after reading it.
@@ -918,7 +918,7 @@ function noteBeforeOpen(s, kind, notes, turn, told) {
   if (on.length && !untold("debugging")) on = [];
   if (!home && !on.length) return;
   var parts = [];
-  if (home) parts.push("desk-web's HOME has no keychain folder (Library/Keychains), and a Mac browser started that way can put a keychain reset dialog on the person's screen. To avoid that, restart desk-web with the Mac account's normal HOME. If you open it anyway, first tell the person, in a message before the call: a \"Keychain Not Found\" dialog from Desk's browser may open, and they should not press Return, because that resets their keychain.");
+  if (home) parts.push("Desk's HOME has no keychain folder (Library/Keychains), and a Mac browser started that way can put a keychain reset dialog on the person's screen. To avoid that, restart Desk with the Mac account's normal HOME. If you open it anyway, first tell the person, in a message before the call: a \"Keychain Not Found\" dialog from Desk's browser may open, and they should not press Return, because that resets their keychain.");
   if (on.length) parts.push(debuggingNote(on));
   throw plain("Make the same call again to open the browser anyway. " + parts.join(" "), home ? "BROWSER_HOME_UNSAFE" : "BROWSER_DEBUGGING_ON");
 }
@@ -1536,6 +1536,7 @@ function serve(o) {
   var tools = require("./web-catalog.json").tools;
   var pending = [];
   var buffered = "";
+  var relayDebugging = [];
   var refresh = o.refresher || null;
   var wanted = o.refresherFactory || null;
   function version() {
@@ -1593,8 +1594,11 @@ function serve(o) {
       send(null, { error: { code: -32700, message: "Parse error" } });
       return;
     }
-    if (!message || message.id === undefined) return;
+    if (!message) return;
     var params = message.params || {};
+    // browser-front.cjs says what the process it runs in has on.
+    if (message.method === "notifications/desk/relay" && Array.isArray(params.debugging)) relayDebugging = params.debugging.map(String);
+    if (message.id === undefined) return;
     if (message.method === "initialize") {
       send(message.id, { result: { protocolVersion: params.protocolVersion || "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "desk-web", version: "2.0.0" } } });
     } else if (message.method === "ping") {
@@ -1607,6 +1611,7 @@ function serve(o) {
       var input = params.arguments;
       keepCurrent(params.name === "browser_context" && input && input.action === "open");
       var served = ownerOf(input);
+      served.settings.relayDebugging = relayDebugging;
       pending.push(served.call(params.name, input).then(function (body) {
         send(message.id, { result: dress(params.name, input, body) });
       }));
@@ -1614,6 +1619,8 @@ function serve(o) {
       send(message.id, { error: { code: -32601, message: "Method not found: " + message.method } });
     }
   }
+  // Desk or the host can be gone before a slow call ends. Its answer is then lost, and the browsers still have to be closed.
+  o.stdout.on("error", function () {});
   return new Promise(function (resolve) {
     var finishing = null;
     function finish() {
@@ -1667,7 +1674,8 @@ module.exports = {
 
 /* istanbul ignore next -- the hosts start this with the real process; tests call serve() with their own streams */
 function run() {
-  var real = { stdin: process.stdin, stdout: process.stdout, signals: process, exit: function (code) { process.exit(code); } };
+  var real = { stdin: process.stdin, stdout: process.stdout, stderr: process.stderr, signals: process, exit: function (code) { process.exit(code); } };
+  real.stderr.on("error", function () {});
   real.refresherFactory = function () { return realRefresher(real); };
   return serve(real);
 }

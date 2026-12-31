@@ -46,6 +46,11 @@ export async function treeRssKiB(pid) {
   return total
 }
 
+/** The pids of the processes `pid` started itself. */
+export async function childPids(pid) {
+  return (await listProcesses()).filter(([, parent]) => parent === pid).map(([child]) => child)
+}
+
 export class RssSampler {
   constructor(pid) {
     this.peakKiB = 0

@@ -25,13 +25,13 @@
         },
         {
           "code": "browser-home-unsafe",
-          "means": "On a Mac, desk-web's HOME has no keychain folder, so starting a browser can put a keychain reset dialog on the person's screen.",
-          "fix": "Have desk-web restarted with the account's normal HOME, or make the same call again to open the browser anyway."
+          "means": "On a Mac, Desk's HOME has no keychain folder, so starting a browser can put a keychain reset dialog on the person's screen.",
+          "fix": "Have Desk restarted with the account's normal HOME, or make the same call again to open the browser anyway."
         },
         {
           "code": "browser-debugging-on",
-          "means": "Opening mine, desk-web runs with Node options, an inspector or debug logging that can write signed-in pages to a log.",
-          "fix": "Open a fresh browser or have desk-web restarted without them, or make the same call again to open mine anyway."
+          "means": "Opening mine, Desk runs with Node options, an inspector or debug logging that can write signed-in pages to a log.",
+          "fix": "Open a fresh browser or have Desk restarted without them, or make the same call again to open mine anyway."
         },
         {
           "code": "auth-open-failed",

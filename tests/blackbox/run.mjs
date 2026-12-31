@@ -15,7 +15,7 @@ import { McpSession, NativeReceiptCollector, nativeReceiptLaunch, nativeReceiptT
   nativeReceiptArtifactJson, NATIVE_RECEIPT_SOURCE_FILES } from "./lib/mcp.mjs"
 import { hookContext, hookEntries, measureSkillIntake, observeIntakeStatus, runHook } from "./lib/hooks.mjs"
 import { browserEnv, claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
-import { treeRssKiB } from "./lib/proc.mjs"
+import { childPids, treeRssKiB } from "./lib/proc.mjs"
 import { actionsProgress } from "./lib/progress.mjs"
 import { repeatWaitMs } from "./lib/repeat-wait.mjs"
 import { removeTreeSync } from "../desk/mcp/__tests__/_remove_tree.js"
@@ -928,6 +928,9 @@ async function bootScript(ctx, world) {
 
 // ---- the browser server ----
 
+// Short, so that Desk's own server stops while a browser is open.
+const BROWSER_IDLE_MS = 3000
+
 async function webServer(ctx, world, options) {
   progress("start_web", ctx)
   const page = http.createServer((request, response) => {
@@ -938,7 +941,7 @@ async function webServer(ctx, world, options) {
   const url = `http://127.0.0.1:${page.address().port}/`
   const session = await check(ctx, "desk_web.handshake", "browser", async () => {
     const launch = serverLaunch(world, "desk")
-    const s = new McpSession({ ...launch, env: browserEnv(world.home, launch.env, { mine: options.mine }), name: `${world.host} browser` })
+    const s = new McpSession({ ...launch, env: { ...browserEnv(world.home, launch.env, { mine: options.mine }), DESK_MCP_IDLE_MS: String(BROWSER_IDLE_MS) }, name: `${world.host} browser` })
     await s.handshake(world.host)
     metric(ctx, "web_server_cold_start_ms", s.toolsListMs, "ms")
     const names = s.tools.map((tool) => tool.name)
@@ -968,6 +971,19 @@ async function webServer(ctx, world, options) {
           assert(!goto.isError && goto.text.includes("Blackbox page"), `goto: ${goto.text.slice(0, 300)}`)
           const snapshot = await step("snapshot", () => session.call("browser_command", { contextId, args: ["snapshot"] }, 60000))
           assert(/button "Press me"/u.test(snapshot.text), `snapshot: ${snapshot.text.slice(0, 300)}`)
+          await step("idle restart", async () => {
+            await session.call("desk_status")
+            const before = await childPids(session.child.pid)
+            const until = performance.now() + 90000
+            for (let now = before; before.every((pid) => now.includes(pid)); now = await childPids(session.child.pid)) {
+              assert(performance.now() < until, `Desk's idle server did not stop: ${before}`)
+              await new Promise((resolve) => setTimeout(resolve, 500))
+            }
+            const kept = await session.call("browser_command", { contextId, args: ["snapshot"] }, 60000)
+            assert(/button "Press me"/u.test(kept.text), `the browser did not outlive Desk's idle stop: ${kept.text.slice(0, 300)}`)
+            const status = await session.call("desk_status")
+            assert(!status.isError, `desk_status after the idle stop: ${status.text.slice(0, 300)}`)
+          })
         } finally {
           const closed = await step("close", () => session.call("browser_context", { action: "close", contextId }, 60000))
           assert(!closed.isError, `close: ${closed.text.slice(0, 300)}`)

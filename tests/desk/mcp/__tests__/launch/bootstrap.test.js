@@ -116,7 +116,7 @@ function collect(output) {
 // ---- it must run on very old Node ----
 
 test("the bootstrap, its idle proxy and its browser front use only syntax and built-ins that Node 8 has", () => {
-  for (const [file, builtins] of [[bootstrapPath, ["./browser-front.cjs", "./idle-proxy.cjs", "child_process", "fs", "os", "path", "url"]], [path.join(path.dirname(bootstrapPath), "idle-proxy.cjs"), ["child_process", "crypto", "path", "v8", "vm"]], [path.join(path.dirname(bootstrapPath), "browser-front.cjs"), ["fs", "path", "stream"]]]) {
+  for (const [file, builtins] of [[bootstrapPath, ["./browser-front.cjs", "./idle-proxy.cjs", "child_process", "fs", "os", "path", "url"]], [path.join(path.dirname(bootstrapPath), "idle-proxy.cjs"), ["child_process", "crypto", "path", "v8", "vm"]], [path.join(path.dirname(bootstrapPath), "browser-front.cjs"), ["fs", "inspector", "path", "stream"]]]) {
     const source = readFileSync(file, "utf8")
     // Strings first (one holds a URL), then comments.
     const code = source.replace(/"(?:[^"\\]|\\.)*"/gu, "\"\"").replace(/\/\/.*$/gmu, "").replace(/\/\*[\s\S]*?\*\//gu, "")
@@ -556,11 +556,13 @@ test("with no compatible Node the bootstrap serves the MCP handshake itself and 
   input.write(`${JSON.stringify({ jsonrpc: "2.0", id: "three", method: "tools/list" })}\n`)
   input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "desk_status", arguments: { id: 9 } } })}\n`)
   input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "task_create" } })}\n`)
+  input.write(`${JSON.stringify({ jsonrpc: "2.0", id: "browser", method: "tools/call", params: { name: "browser_context", arguments: { action: "open" } } })}\n`)
   input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/call" })}\n`)
   input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 7, method: "resources/list" })}\n`)
   input.end(JSON.stringify({ jsonrpc: "2.0", id: 8, method: "initialize" }))
   await running
-  const [init, parseError, ping, list, status, gated, nameless, unknown, lastInit] = read()
+  const [init, parseError, ping, list, status, gated, browser, nameless, unknown, lastInit] = read()
+  assert.deepEqual(toolPayload(browser), toolPayload(gated), "no browser process is started in a Node that cannot run it")
   assert.equal(parseError.error.code, -32700)
   assert.equal(init.result.protocolVersion, "2025-03-26")
   assert.deepEqual(init.result.capabilities, { tools: { listChanged: true } })
@@ -574,7 +576,7 @@ test("with no compatible Node the bootstrap serves the MCP handshake itself and 
   // schemas, and every call answers with the reason and the fix whatever its
   // arguments, so each tool says it is unavailable and accepts any input, so a
   // host never refuses the call that would show the fix.
-  // The browser tools do not need Desk's server, so they keep their own.
+  // The browser tools come from the bootstrap with their own schemas; without a Node their calls get the same answer.
   for (const tool of list.result.tools.slice(0, TOOL_NAMES.length)) {
     assert.deepEqual(tool.inputSchema, { type: "object", properties: {}, additionalProperties: true })
     assert.match(tool.description, /^Unavailable until Desk can start\. Call desk_status for the reason and the fix\.$/u)
@@ -715,6 +717,28 @@ function fakeChild() {
   return child
 }
 
+test("the browser process runs in this Node when it can, and otherwise in the Node chosen for Desk", async () => {
+  const root = await mkTempRoot("desk-bootstrap-browser-node-")
+  const chosen = fakeNode(path.join(root, "home", ".nvm", "versions", "node", "v22.18.0", "bin", "node"), "22.18.0", "127")
+  const running = fakeNode(path.join(root, "current", "node"), "16.20.2", "93")
+  const start = async (current) => {
+    const stdin = new PassThrough()
+    const commands = []
+    bootstrap.run({
+      ...machine(root, { current, env: { PATH: "", DESK_MCP_IDLE_MS: "0" } }), args: [], stdin, stdout: new PassThrough(), stderr: { write: () => {} },
+      importIndex: (file, args, streams) => { streams.input.on("data", () => {}); return new Promise(() => {}) },
+      spawn: (command, args) => { if (args[0].endsWith("web.cjs")) commands.push(command); return Object.assign(fakeChild(), { pid: 7 }) },
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "browser_context", arguments: {} } })}\n`)
+    await new Promise((resolve) => setImmediate(resolve))
+    stdin.end()
+    return commands
+  }
+  assert.deepEqual(await start({ path: running, version: "v16.20.2", abi: "93" }), [chosen])
+  assert.deepEqual(await start({ path: running, version: "v22.18.0", abi: "127" }), [running])
+})
+
 test("another Node runs index.js under the idle proxy by default, and directly, behind the browser tools, when DESK_MCP_IDLE_MS=0", async () => {
   const root = await mkTempRoot("desk-bootstrap-reexec-")
   const chosen = fakeNode(path.join(root, "home", ".nvm", "versions", "node", "v22.18.0", "bin", "node"), "22.18.0", "127")
@@ -765,6 +789,7 @@ test("another Node runs index.js under the idle proxy by default, and directly, 
   assert.deepEqual(child.killed, ["SIGTERM", "SIGINT"])
   child.emit("exit", 3, null)
   child.emit("close", 3, null)
+  await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(exits, [3])
   assert.equal(signals.listenerCount("SIGTERM"), 0)
 
@@ -781,6 +806,7 @@ test("another Node runs index.js under the idle proxy by default, and directly, 
   })
   second.emit("exit", null, "SIGKILL")
   second.emit("close", null, "SIGKILL")
+  await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(kills, [[process.pid, "SIGKILL"]])
 })
 
