@@ -124,10 +124,10 @@ test("a coverage shard whose checkout stalls still leaves its watchdog time to r
 test("a Windows shard whose checkout stalls restores the run's kept copy, leaving time for the shard (#3966)", () => {
   const { jobs } = read("desk-windows-suite.yml")
   const job = jobs["windows-suite"]
-  const [first, download, , retry, restore] = job.steps // windows_suite_gate.test.js checks the download's cleanup and retry
+  const [first, wait, download, , retry, restore] = job.steps // windows_suite_gate.test.js checks the download's cleanup and retry
   assert.match(first.uses, /^actions\/checkout@/u)
   assert.equal(first["continue-on-error"], true)
-  const spent = [first, download, retry, restore].reduce((sum, step) => sum + step["timeout-minutes"], 0)
+  const spent = [first, wait, download, retry, restore].reduce((sum, step) => sum + step["timeout-minutes"], 0)
   assert.ok(job["timeout-minutes"] - spent >= 15, "a stalled checkout and its slowest recovery must still leave 15 minutes for setup and tests")
   assert.match(download.uses, /^actions\/download-artifact@/u)
   assert.equal(download.if, `\${{ !cancelled() && steps.${first.id}.outcome == 'failure' }}`)
@@ -138,8 +138,15 @@ test("a Windows shard whose checkout stalls restores the run's kept copy, leavin
   const from = scope.steps.findIndex(step => step.with?.["fetch-depth"] === 0)
   const [checkout, bundle, upload] = scope.steps.slice(from)
   assert.deepEqual(checkout.with, { path: bundle["working-directory"], ...first.with }, "the copy holds the history a shard's own checkout would")
-  assert.equal(upload.with.name, download.with.name)
-  assert.equal(job.needs, "scope", "every shard starts after the copy is kept")
+  assert.equal(download.with.name, `\${{ inputs.checkout-copy || '${upload.with.name}' }}`, "a caller that skips the scope job names its own copy")
+  assert.equal(job.needs, "scope", "on main and a dispatch every shard starts after the copy is kept")
+  // A pull request's shards skip that job and use the caller's copy, which nothing makes them wait for.
+  const late = read("desk-mcp-tests.yml").jobs.browser.steps.find(step => step.name === "Wait for a late copy after a stalled checkout")
+  assert.equal(wait.if, `\${{ !cancelled() && steps.${first.id}.outcome == 'failure' && inputs.checkout-copy != '' }}`)
+  assert.equal(wait.env.COPY, "${{ inputs.checkout-copy }}")
+  assert.equal(wait.run.replace("name=$COPY", "name=desk-mcp-tests-checkout-copy"), late.run, "both waits look the same way")
+  assert.deepEqual([wait["timeout-minutes"], wait["continue-on-error"]], [late["timeout-minutes"], true])
+  assert.equal(job.permissions.actions, "read", "it has to look for the copy")
   for (const step of [checkout, bundle, upload]) assert.equal(step["continue-on-error"], true, "a copy no shard needed must not turn the run red")
   const limit = checkout["timeout-minutes"] + bundle["timeout-minutes"] + upload["timeout-minutes"]
   assert.ok(limit < scope["timeout-minutes"], "a stalled copy ends as a failed step; reaching the job's limit would cancel the run")
