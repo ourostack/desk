@@ -774,7 +774,7 @@ for (const stage of ["before authorization", "after authorization"]) test(`withd
   }
 })
 
-test("a successor's marked answer consumes a newly due review but does not replay it", async () => {
+for (const withdrawn of [false, true]) test(`a successor's marked answer does not replay a newly due review${withdrawn ? " withdrawn before settlement" : ""}`, async () => {
   const { w, offer } = await pendingPickup()
   assert.deepEqual(await w.ack(offer.pickupId), saved)
   const exact = { pickupId: offer.pickupId, worker: oldWorker }
@@ -790,10 +790,12 @@ test("a successor's marked answer consumes a newly due review but does not repla
   assert.deepEqual((await w.poll(3, { ...receipts, peer: true })).pickups, [])
   assert.deepEqual((await w.poll(3, check)).pickupDispatch?.lookAgain, ["2026-12-01T01:03Z"])
   w.issues[0].updated_at = at(4)
+  if (withdrawn) w.comments[0] = { ...w.comments[0], updated_at: at(4), body: "<!-- ouro-drain-status -->" }
   w.comments.push({ id: 955, user: { login: "maintainer" }, updated_at: at(4), body: `Checked the hinge.\n${next.answerMarker}` })
   const settled = await w.poll(4, receipts)
   assert.equal(settled.pickupState[repo][0].commentId, 955)
   assert.deepEqual(settled.pickups, [])
+  assert.equal(w.current.reviewed?.[7]?.includes("2026-12-01T01:03Z") === true, !withdrawn)
   assert.deepEqual((await w.poll(5, { ...receipts, peer: true })).pickups, [])
 })
 
