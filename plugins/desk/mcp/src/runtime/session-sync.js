@@ -7,9 +7,10 @@
 // `syncWorkspace` never throws. Every Git call is bounded by a timeout and runs with `GIT_TERMINAL_PROMPT=0`;
 // `spawnGit` is an injectable seam over `spawnSync`, for tests only.
 
-import { spawn, spawnSync } from "node:child_process"
+import { spawnSync } from "node:child_process"
 
 import { commandArgument } from "./pr-publication.js"
+import { spawnGitAsync } from "./spawn-git-async.js"
 import { deskFailure } from "./desk-failure.js"
 import { adoptMarkedEntries, blockDelivered, caughtUpStatus, clearLogsPending, commitPendingLogs, crewSyncAdvice, gitTimedOut, hasRemoteConfigured, logsMayBePending, readSyncStatus, recordPullOutcome, schedulePush, staleCheckoutWarning, updateSyncStatus } from "./sync-worker.js"
 import { blockingEntriesFor } from "./admission-isolation.js"
@@ -50,34 +51,6 @@ function run(spawnGit, root, args, timeoutMs) {
     timeout: timeoutMs,
     // The async fetch cannot answer the identity lookup's synchronous reads (each answered nothing and still cost three processes), so it runs on the plain environment.
     env: spawnGit === spawnGitAsync ? gitEnv() : remoteIdentityEnv({ root, args, env: gitEnv(), spawn: spawnGit }),
-  })
-}
-
-/**
- * `spawnSync`'s result shape, without blocking the event loop: the fetch is the one network call here and can take
- * seconds, and boot's own network checks run while it does. A timeout ends the child with SIGTERM, as `spawnSync` does.
- */
-export function spawnGitAsync(command, args, { timeout, env, spawnImpl = spawn }) {
-  return new Promise((resolve) => {
-    const stdout = []
-    const stderr = []
-    let timedOut = false
-    const child = spawnImpl(command, args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
-    const timer = setTimeout(() => {
-      timedOut = true
-      child.kill("SIGTERM")
-    }, timeout)
-    child.stdout.on("data", (chunk) => stdout.push(chunk))
-    child.stderr.on("data", (chunk) => stderr.push(chunk))
-    child.on("error", (error) => {
-      clearTimeout(timer)
-      resolve({ status: null, signal: null, stdout: "", stderr: "", error })
-    })
-    child.on("close", (status, signal) => {
-      clearTimeout(timer)
-      const result = { status, signal, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8") }
-      resolve(timedOut ? { ...result, error: Object.assign(Object.assign(new Error("Run it again: git timed out"), { code: "session_sync_run_it_again_git_timed" }), { code: "ETIMEDOUT" }) } : result)
-    })
   })
 }
 

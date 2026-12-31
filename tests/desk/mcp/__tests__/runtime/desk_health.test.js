@@ -288,11 +288,22 @@ test("a background fetch taking 60 seconds still fast-forwards the desk", async 
   const timeoutsFile = path.join(base, "timeouts")
   await fs.writeFile(preload, `
     const child = require("node:child_process")
-    const execFile = child.execFile
+    const { execFile, spawn } = child
+    const record = (ms) => require("node:fs").appendFileSync(process.env.TEST_TIMEOUTS, ms + "\\n")
     child.execFile = (command, args, options, callback) => {
-      require("node:fs").appendFileSync(process.env.TEST_TIMEOUTS, options.timeout + "\\n")
-      if (args[2] === "fetch" && options.timeout < 60_000) return callback(new Error("timed out"), "", "")
+      record(options.timeout)
       return execFile(command, args, options, callback)
+    }
+    // The fetch's limit is the first timer set after it starts. A limit under 60 seconds ends it at once.
+    child.spawn = (command, args, options) => {
+      const real = globalThis.setTimeout
+      const fetching = spawn(command, args, options)
+      if (args[2] === "fetch") globalThis.setTimeout = (callback, ms, ...rest) => {
+        globalThis.setTimeout = real
+        record("fetch " + ms)
+        return real(callback, ms < 60_000 ? 0 : ms, ...rest)
+      }
+      return fetching
     }
     require("node:module").syncBuiltinESMExports()
   `)
@@ -302,9 +313,9 @@ test("a background fetch taking 60 seconds still fast-forwards the desk", async 
   })
   assert.deepEqual(JSON.parse(output), { result: "fast_forwarded", commits: 1 })
   assert.equal(git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "origin/main"))
-  const timeouts = (await fs.readFile(timeoutsFile, "utf8")).trim().split("\n").map(Number)
-  assert.ok(timeouts.length > 0)
-  assert.ok(timeouts.every((timeout) => timeout === 300_000))
+  const timeouts = (await fs.readFile(timeoutsFile, "utf8")).trim().split("\n")
+  assert.ok(timeouts.includes("fetch 300000"), timeouts.join())
+  assert.ok(timeouts.every((timeout) => /^(?:fetch )?300000$/u.test(timeout)), timeouts.join())
 })
 
 test("a hung background fetch is stopped and recorded without updating the desk", async () => {
