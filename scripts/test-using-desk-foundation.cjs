@@ -394,7 +394,7 @@ function main() {
   // (pressure-tested 2026-11-12).
   assertSectionConcepts(section(skill, "Alignment"), [
     /Before go, state outcome, assumptions, recommended decisions and completion checks together; get explicit go/u,
-    /For a small script requested in chat, paste it; don't run or save it\./u,
+    /Paste small scripts requested in chat; don't run or save them\./u,
     /For other new work, end with "Say go and I'll start on <outcome>\.", then stop without edits\./u,
     // An agent pitched a change to an app from its card alone, and the app already did part of it.
     /find and open it or its code, on the desk or not: notes don't show what each user meets today/u,
