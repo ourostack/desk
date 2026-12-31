@@ -20,7 +20,7 @@ import { createServer } from "node:http";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { appJwt } from "../src/github-app.js";
-import { buildAppYaml, checkWritten, writeAppYaml } from "./app-yaml.mjs";
+import { buildAppYaml, checkWritten, missingIdentities, writeAppYaml } from "./app-yaml.mjs";
 
 const ORG = "ourostack";
 const PORT = 8787;
@@ -158,7 +158,14 @@ export async function setSecrets({ secrets, run = runCommand, ...target }) {
   } catch {
     throw coded("command-failed", "Could not check the app after the update; the answer may contain credentials, so it is not shown. Check the app before trying again.");
   }
-  checkWritten({ before, after, secretList });
+  try {
+    checkWritten({ before, after, secretList });
+  } catch (error) {
+    if (missingIdentities(after, Object.keys(before.identity?.userAssignedIdentities ?? {})).length) {
+      error.message += ` Restore missing identities before restarting: az containerapp identity assign --name ${target.app} --resource-group ${target.resourceGroup} --subscription ${target.subscription} --user-assigned <identity-resource-id>.`;
+    }
+    throw error;
+  }
   for (const { name, value } of secrets) {
     const stored = secretList.find((entry) => entry.name === name);
     if (!stored || stored.keyVaultUrl || stored.value !== value) {
@@ -240,7 +247,7 @@ export function createdHandler({ state, app, resourceGroup, subscription, fetch,
       const settings = `https://github.com/organizations/${ORG}/settings/apps/${conversion.slug}`;
       print(
         `Failed: ${error.message}\nThe App exists, but its credentials may not have been stored. Check ${app} before trying again. ` +
-          `Open ${settings} to generate a new client secret and a new private key; store them without putting their values in command arguments.`,
+          `If the credentials are missing, open ${settings} to generate a new client secret and a new private key; store them without putting their values in command arguments.`,
       );
       return { ok: false, html: page(`<p>Failed: ${escapeHtml(error.message)}</p><p>See the terminal for how to recover.</p>`) };
     }

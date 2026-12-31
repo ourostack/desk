@@ -345,6 +345,8 @@ test("a failed post-write identity check does not report credentials stored", as
   assert.equal(result.ok, false);
   assert.doesNotMatch(printed, /Stored its credentials/);
   assert.match(printed, /no longer attached/);
+  assert.match(printed, /az containerapp identity assign/);
+  assert.match(printed, /If the credentials are missing/);
 });
 
 test("a failed az call is reported without the secret values it carried, with how to recover the lost credentials", async () => {
