@@ -370,7 +370,9 @@ async function publishExpected(git, files, expected, message, move, before) {
         if (!committed.ok) {
           committed.archiveRetry = retry
           const failure = commitFailure({ root: git.root, paths, message, committed, deskRoot: git.deskRoot })
-          return { ...failure, route_around: admittedRoute(git, paths, expected, message, move, true) }
+          const route = admittedRoute(git, paths, expected, message, move, true)
+          route.summary = "The archive could not finish its commit. Check that nothing else changed the task, then let task_archive finish it."
+          return { ...failure, route_around: route }
         }
       } else if (!rewroteCard) committed.archiveRetry = retry
     }
