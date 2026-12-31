@@ -483,8 +483,8 @@ export function standingSince(root, listing, base, now, spawnGit) {
     const standing = { base: was.get(file) ?? "", head: is.get(file) ?? "", index: index.has(file) ? index.get(file) : "", disk, versions: left }
     if (flags.has(file) && disk !== standing.index) standing.flags = flags.get(file)
     // Git replaces whatever is in the way of a file it restores, saved or not.
-    if (standing.head !== "" && (disk === "" || standing.base === "" && !index.has(file))) {
-      const inTheWay = kept.includes(file) && disk === null || folderAt(root, file, standing.head) ? file : fileAbove(root, file, base, spawnGit)
+    if (standing.head !== "") {
+      const inTheWay = standing.base === "" && !index.has(file) && kept.includes(file) && disk === null || folderAt(root, file, standing.head) ? file : fileAbove(root, file, base, spawnGit)
       if (inTheWay !== null) standing.keptOut = inTheWay
     }
     return [file, standing]
@@ -546,6 +546,15 @@ function fileAbove(root, file, base, spawnGit) {
     return same ? null : dir
   }
   return null
+}
+
+/** The index entries at `name` whose text is neither in HEAD nor on disk at their path, as `{ path, sha }`. Null when Git cannot say. */
+export function onlyStaged(root, name, spawnGit) {
+  const [entries, held] = [entriesAt(root, [literalPath(name)], spawnGit), treeEntries(root, "HEAD", [name], spawnGit)]
+  if (entries === null || held === null) return null
+  const hashes = diskHashes(root, entries.map((entry) => entry.path), spawnGit)
+  const saved = new Set(held)
+  return hashes === null ? null : entries.filter((entry) => !saved.has(`${entry.mode} ${entry.sha}\t${entry.path}`) && hashes.get(entry.path) !== entry.sha)
 }
 
 /** The folders of `files` that `now` holds as a file and `base` didn't, or null when Git cannot say. */

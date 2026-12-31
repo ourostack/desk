@@ -179,6 +179,11 @@ test("a file the caller made into a folder while another commit edited it is not
   assert.equal(stepSaying(stepsOf(answer), /Another commit changed thing/u), undefined, JSON.stringify(answer))
   assert.equal(git(root, ["show", "HEAD:thing"]), THEIRS.trim())
   assert.equal(await onDisk(root, "thing/x.md"), "ours\n")
+  const steps = stepsOf(answer).map(({ step }) => step)
+  const [ours, move, theirs] = [/^To save yours as well/u, /first move everything of yours at thing /u, /still only to keep the other version/u].map((words) => steps.findIndex((step) => words.test(step)))
+  assert.ok(ours >= 0 && ours < move && move < theirs, JSON.stringify(answer))
+  assert.equal((await save(root, { paths: ["thing", "thing/x.md"] })).status, "committed")
+  assert.equal(git(root, ["show", "HEAD:thing/x.md"]), "ours")
 })
 
 for (const [what, act] of [

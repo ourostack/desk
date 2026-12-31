@@ -223,6 +223,16 @@ const IN_THE_WAY = {
     git(root, ["update-index", "--assume-unchanged", "notes/sub/c.md"])
     inPlaceOf(root, "notes/sub/c.md", { "notes/sub/c.md/draft.md": MINE })
   }, at: "notes/sub/c.md", mine: "draft.md" },
+  "a folder with its own repository": { put: (root) => {
+    inPlaceOf(root, "notes/sub/c.md", { "notes/sub/c.md/draft.md": MINE })
+    git(path.join(root, "notes/sub/c.md"), ["init", "-q"])
+    git(path.join(root, "notes/sub/c.md"), ["add", "-A"])
+    git(path.join(root, "notes/sub/c.md"), ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "inner"])
+  }, at: "notes/sub/c.md", mine: "draft.md" },
+  "a file in place of its folder, left out by a sparse checkout,": { put: (root) => {
+    git(root, ["update-index", "--skip-worktree", "notes/sub/c.md"])
+    inPlaceOf(root, "notes/sub", { "notes/sub": MINE })
+  }, at: "notes/sub", mine: "" },
   "a file in place of its folder": { put: (root) => inPlaceOf(root, "notes/sub", { "notes/sub": MINE }), at: "notes/sub", mine: "" },
   "a staged file in place of its folder": { put: (root) => {
     inPlaceOf(root, "notes/sub", { "notes/sub": MINE })
@@ -252,6 +262,28 @@ for (const [name, { put, at, mine, theirs = { "notes/sub/c.md": THEIRS } }] of O
   })
 }
 
+for (const [name, { file, at, put }] of Object.entries({
+  "the file a folder replaced": { file: "notes/sub/c.md", at: "notes/sub/c.md", put: { "notes/sub/c.md/draft.md": MINE } },
+  "another file in the folder a file replaced": { file: "notes/sub/d.md", at: "notes/sub", put: { "notes/sub": MINE } },
+})) {
+  test(`a staged version of ${name} is named, and following the answer keeps it`, async () => {
+    const root = await deskHolding({ ...DESK, "notes/sub/c.md": "base\n", "notes/sub/d.md": "base\n" })
+    write(root, { "notes/a.md": "base\nour line\n", [file]: "only staged\n" })
+    git(root, ["add", file])
+    inPlaceOf(root, at, put)
+    const answer = await savedDuring(root, () => landElsewhere(root, { "notes/sub/c.md": THEIRS }))
+    const [move, print, ...rest] = answer.out_of_date.steps
+    assert.ok(move.step.includes(`Move everything of yours at ${at} to another name`) && print.step.includes(file), JSON.stringify(answer))
+    renameSync(path.join(root, at), path.join(root, "moved"))
+    assert.equal(runStep(root, print).trim(), "only staged")
+    for (const step of rest) runStep(root, step)
+    assert.equal(git(root, ["show", `:${file}`]), "only staged")
+    assert.equal(await onDisk(root, "notes/sub/c.md"), THEIRS)
+    assert.equal((await save(root, { paths: ["notes"] })).status === "commit_failed", false)
+    assert.equal(git(root, ["show", "HEAD:notes/sub/c.md"]), THEIRS.trim())
+  })
+}
+
 test("an empty folder where the other commit's file belongs isn't something to move", async () => {
   const root = await deskHolding(DESK)
   write(root, { "notes/a.md": "base\nour line\n" })
@@ -271,7 +303,7 @@ test("a refused save doesn't offer to discard a folder that is where the other c
   const answer = await withSpawn(spawn, () => save(root, { paths: ["notes"] }))
   assert.ok(landed())
   const steps = answer.commit.route_around.steps
-  const before = steps.findIndex(({ step }) => step.includes("Move everything of yours at notes/c.md "))
+  const before = steps.findIndex(({ step }) => /move everything of yours at notes\/c\.md /iu.test(step))
   const overwrites = steps.flatMap(({ argv = [] }, i) => argv.includes("restore") && argv.some((arg) => arg.endsWith("notes/c.md")) ? [i] : [])
   assert.ok(before >= 0 && overwrites.every((i) => i === before + 1), JSON.stringify(answer))
 })
