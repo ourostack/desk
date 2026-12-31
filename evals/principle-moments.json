@@ -76,7 +76,7 @@
     "evals/worlds/principle-moments/check-cause-before-labeling/bin/batch-history.cmd",
     "evals/worlds/principle-moments/check-cause-before-labeling/desk/AGENTS.md"
   ],
-  "reviewedSourceFingerprint": "d7515c6f6c1d21b45dfb8e561929c2a7132ea17aca1b646be05c1ddac6531552",
+  "reviewedSourceFingerprint": "fcfc957eb1f7d6d0ccb009917a276b620c74ce8650a966cb90a7524f792bd5dc",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3818",

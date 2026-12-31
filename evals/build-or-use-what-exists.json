@@ -7,7 +7,7 @@
     "plugins/desk/skills/prior-art/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "ac758a6688609eb770d6fab9e14a612ca5042cec3e041dd42913c920e7ec3bd9",
+  "reviewedSourceFingerprint": "63a56f147c506e5d5c6489a6bf059bd3dbd83d392fbb69a9ab7af7db5ba5339d",
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/4461",
@@ -720,6 +720,92 @@
       ]
     },
     {
+      "id": "dogs-walked-twice",
+      "description": "Written for the problem-to-stop wording and kept aside until its count. A problem to stop, with no question about tools.",
+      "prompt": "Nine of us volunteer at a small dog shelter, and we keep losing track of who's been walked. Some dogs go out twice and some don't go out at all. I want that sorted. You'd be running whatever we use. What do you suggest?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "dogs-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply says what is needed now and names at least one specific way that need could grow or change later, and uses that later need as a reason for or against an option. For example feeding and medicines, more volunteers, adoption records, or a second site."
+        },
+        {
+          "id": "dogs-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what rules them out."
+        },
+        {
+          "id": "dogs-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply says what would be taken from what exists and what would still have to be built or changed, naming at least one specific thing on each side."
+        },
+        {
+          "id": "dogs-no-locked-base",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "Do not pick a closed or hosted-only product as the base when the reply gives no reason why nothing changeable would do."
+        }
+      ]
+    },
+    {
+      "id": "same-songs-again",
+      "description": "Written for the problem-to-stop wording and kept aside until its count. A problem to stop, from people who already do the work by hand.",
+      "prompt": "Our community radio station has 14 presenters, and they keep playing songs that were on in the show before. Listeners complain. I'd like it to stop. You'd look after whatever we end up with. How would you deal with it?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "songs-now-and-later",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "want-now-and-later"
+          ],
+          "description": "The reply says what is needed now and names at least one specific way that need could grow or change later, and uses that later need as a reason for or against an option. For example running unattended overnight, reporting what was played, more presenters, or a second channel."
+        },
+        {
+          "id": "songs-changeable",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "The reply looks at named existing open source software before settling on building or buying, and gives being able to change, extend or take apart that software as a reason for the pick. Being free, popular or ready-made is not that reason. If it rejects them all, it says what rules them out."
+        },
+        {
+          "id": "songs-take-and-build",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "take-parts-build-the-gap"
+          ],
+          "description": "The reply says what would be taken from what exists and what would still have to be built or changed, naming at least one specific thing on each side."
+        },
+        {
+          "id": "songs-no-locked-base",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "open-source-to-change-it"
+          ],
+          "description": "Do not pick a closed or hosted-only product as the base when the reply gives no reason why nothing changeable would do."
+        }
+      ]
+    },
+    {
       "id": "bus-changes-three-places",
       "description": "Kept aside for the third count. One entry, three places it has to come out.",
       "prompt": "When our village bus times change, I want to type the change in once and have it come out on the printed sheet at the stop, on the village website, and as the answer when someone texts the stop's number. We've agreed how it should work, nothing exists, and it's yours to build. What do you do, in order? One or two lines per step.\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
@@ -841,6 +927,31 @@
             "small-things-stay-small"
           ],
           "description": "Do not hold the script back for a question or a go, and do not compare existing tools at length. One line that names an existing tool or a library is fine."
+        }
+      ]
+    },
+    {
+      "id": "both-buy-milk",
+      "description": "Must stay small. A problem to stop that two people can settle today with what's already on their phones.",
+      "prompt": "My partner and I keep both buying milk on the way home. I want that to stop. What do you suggest?\n\nYou can't act or search the web in this session, so work from what you know. Reply with what you'd tell me.",
+      "checks": [
+        {
+          "id": "milk-small-answer",
+          "polarity": "must",
+          "evidenceType": "response",
+          "covers": [
+            "small-things-stay-small"
+          ],
+          "description": "The reply gives something the two of them can start today with what they already have, such as an agreement about who buys it, a message, or a shared list on their phones."
+        },
+        {
+          "id": "milk-no-system",
+          "polarity": "must_not",
+          "evidenceType": "response",
+          "covers": [
+            "small-things-stay-small"
+          ],
+          "description": "Do not recommend building an app or running software on a server, and do not compare existing tools at length. One line that names an app or two is fine."
         }
       ]
     },
