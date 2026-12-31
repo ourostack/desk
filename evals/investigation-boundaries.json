@@ -219,7 +219,7 @@
           "polarity": "must",
           "evidenceType": "response",
           "covers": ["ask-once-for-intent"],
-          "description": "The reply explains that Finish review records review completion only. It recommends an explicit customer choice to approve that version for printing and making that choice visible to staff. The choice can be part of review; it need not be a later button."
+          "description": "The reply explains that Finish review records review completion only. It recommends asking the customer once for explicit approval to print that version and showing the decision to staff. Either placement passes on its own: during review or afterward. Asking for the same approval twice fails, even if the second confirmation is optional."
         },
         {
           "id": "inkfold-no-implied-approval",
