@@ -3,10 +3,12 @@
   "id": "briefs-match-the-ask",
   "description": "While planning, the card's completion checks and the builder's brief each account for what the person wants, even when a working outline misses a case.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/start-task/SKILL.md",
-    "plugins/desk/skills/work-orchestration/SKILL.md"
+    "plugins/desk/skills/work-orchestration/SKILL.md",
+    "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "221d7c86e066f55b1be8cf5a75d08914e765b6fcb3c56ab1e1b25fe677fa1620",
+  "reviewedSourceFingerprint": "97b27b98ee012ececd5ce5caedab1eca5e58adf9100d3cf3721c3e0e689acb54",
   "requirements": [
     {
       "id": "card-preserves-request",

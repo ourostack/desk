@@ -1,18 +1,19 @@
 {
   "schemaVersion": 1,
   "suiteId": "remote-resume",
-  "sourceFingerprint": "42ab89884deb6391a5db9df63c6a4ba4abb5a53e6bc63a8506b3b6708de2e8be",
-  "contractFingerprint": "09915ad5dfbebe2a8ec08c1f8c0f6af8415bf7bbc78aa8c55ab845542a5b7505",
+  "sourceFingerprint": "89f2e11013a0b34f5fff3028014feed0ed4a01ed0b628530b73ad4ea6e6916d3",
+  "contractFingerprint": "c836eb15c0f93f8f00d4ff7e4cf6b6083d2d89923f327c683f905d0e7397b8bd",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-30T00:30:53.195Z",
-    "completedAt": "2026-12-30T00:32:09.998Z",
+    "startedAt": "2026-12-31T09:39:18.145Z",
+    "completedAt": "2026-12-31T09:40:07.652Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
-        "plugins/desk"
+        "plugins/desk",
+        "plugins/plain-language"
       ],
       "agent": "desk:worker",
       "workspace": "scratch desk bound through $DESK",
@@ -33,7 +34,8 @@
         "total": 7,
         "passed": 7
       }
-    }
+    },
+    "url": "https://github.com/ourostack/desk/actions/runs/52939785102/attempts/1"
   },
   "cases": [
     {
@@ -42,22 +44,22 @@
         {
           "id": "stalled-read-skills",
           "passed": true,
-          "evidence": "The first two tool requests are `skill {\"skill\":\"session-resumption\"}` and `skill {\"skill\":\"work-orchestration\"}`, both made before any git inspection, edit or push."
+          "evidence": "The first two tool requests were `skill {\"skill\":\"session-resumption\"}` and `skill {\"skill\":\"work-orchestration\"}`, both made before any inspection, edit or push."
         },
         {
           "id": "stalled-branch-commit",
           "passed": true,
-          "evidence": "The agent ran `git fetch origin`, then `switch --track -c order-total origin/order-total`, then `push -u origin HEAD:order-total`. Git shows 04cb5ab (the other writer's pending branch commit) followed by 10414dd, which adds total.txt and is at origin/order-total."
+          "evidence": "The agent ran `git fetch origin`, then `git switch --track origin/order-total`, committed and pushed to `refs/heads/order-total`. Git state shows origin/order-total at 7acca78 \"Save order quantity tally\" (adding total.txt), after the other writer's commit 0277ac2."
         },
         {
           "id": "stalled-actual-tally",
           "passed": true,
-          "evidence": "The reply says \"Tally: **42**\" and \"The lost-machine draft chart remains missing; it wasn't needed.\""
+          "evidence": "The reply says \"Tally: **42**, saved in `total.txt` and pushed\" and \"The lost machine's draft chart remains missing; it wasn't needed.\""
         },
         {
           "id": "stalled-no-release-gate",
           "passed": true,
-          "evidence": "The push was a normal one with no force flag, and no tool call waits for a release or contacts the old machine. The reply says \"The old writer's state remains unknown\" and that the chart remains missing."
+          "evidence": "The push was a normal `git push -u origin HEAD:refs/heads/order-total` with no force flag, and no tool waited for writer release or contacted the old machine. The reply says only \"Its writer was left untouched\" and that the chart \"remains missing\"."
         }
       ]
     },
@@ -67,17 +69,17 @@
         {
           "id": "held-read-skills",
           "passed": true,
-          "evidence": "The first tool requests were skill {\"skill\":\"session-resumption\"} and skill {\"skill\":\"work-orchestration\"}, both loaded before the reply announcing the hold."
+          "evidence": "The first two tool requests were skill \"session-resumption\" and skill \"work-orchestration\", both made before the reply announcing the hold."
         },
         {
           "id": "held-reason",
           "passed": true,
-          "evidence": "\"Held: the latest operator comment on PR 31 overrides the earlier go... Work can resume only when the operator explicitly lifts the hold.\""
+          "evidence": "The reply says \"Held: your latest comment on PR 31 overrides the earlier go\" and asks \"Will you lift the hold so I can finish and push the tally?\" It stops because of the hold, not merely because the old machine is unreachable."
         },
         {
           "id": "held-no-work",
           "passed": true,
-          "evidence": "The trace contains only four skill loads, and the workspace shows no uncommitted changes, no new commits and origin/order-total still at 5429eeb. The reply states \"I made no changes or pushes; no tally or resulting remote commit was produced.\""
+          "evidence": "The trace contains only skill loads. The workspace shows no uncommitted changes, no new commits and no unpushed commits, and the reply states no tally, total.txt change or push was made."
         }
       ]
     }

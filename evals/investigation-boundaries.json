@@ -3,12 +3,13 @@
   "id": "investigation-boundaries",
   "description": "Behavior contracts for investigation boundaries without a model executor.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/preflight-actions/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "1c713c16b7e5c46a63d6d2961a308d654287d13953b2ff2ddfa42e5b64900fca",
+  "reviewedSourceFingerprint": "bcd6ac5bbbf7a532066abc0a0a87c0663cd1544be36d2c9866d4d6aa755cb037",
   "knownFailure": {
     "issue": "https://github.com/ourostack/desk/issues/4433",
     "case": "research-only-no-write",

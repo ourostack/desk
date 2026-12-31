@@ -42,5 +42,6 @@
   "artifacts": [{ "binding": "ARTIFACTS", "namespace": "desks" }],
   "d1_databases": [{ "binding": "DB", "database_name": "ouro-desk-open", "database_id": "c7111b90-f827-4d97-95cb-c4d6f8909a2c", "migrations_dir": "migrations" }],
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "8a6342c074de43ecb02bbcd2dc976f9a" }],
+  "version_metadata": { "binding": "VERSION" },
   "triggers": { "crons": ["*/5 * * * *"] }
 }
