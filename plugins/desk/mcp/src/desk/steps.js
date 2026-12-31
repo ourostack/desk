@@ -159,7 +159,9 @@ export function mergeStepTables({ base, ours, theirs, newerIsOurs, union }) {
     lines.splice(table.head + 2, rows.length)
     return lines.join(eol)
   })
-  const merged = readSteps(union(...prose))
+  const mergedProse = union(...prose)
+  if (mergedProse === null) return null
+  const merged = readSteps(mergedProse)
   if (merged.rows?.length !== 0 || ambiguous(merged) || header(merged) !== header(tables[0])) return null
   merged.lines.splice(merged.table.end, 0, ...rows.values())
   const body = merged.lines.join(merged.eol)

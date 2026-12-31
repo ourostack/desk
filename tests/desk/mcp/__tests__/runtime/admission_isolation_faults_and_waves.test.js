@@ -703,6 +703,25 @@ test("C4: remote edit to quarantined path clears cleanly when local repair match
 
   // Locally replace forbidden marker with admissible line.
   await commitFiles(md.desk, { "desks/alice/track-a/t1/notes.md": "line 0\nfrom-local-repaired\n" }, "repair notes.md")
+  const notes = "desks/alice/track-a/t1/notes.md"
+  const upstreamBlob = bare(md.origin, ["rev-parse", `main:${notes}`]).trim()
+  const before = bare(md.origin, ["rev-parse", "main"])
+  for (const command of ["merge-file", "cat-file"]) {
+    const spawnGit = (cmd, args, opts) => {
+      if (cmd === "git" && args.includes(command) && (command === "merge-file" || args.at(-1) === upstreamBlob)) {
+        return command === "merge-file"
+          ? { status: null, signal: "SIGTERM", stdout: "line 0\n", stderr: "", error: { code: "ETIMEDOUT" } }
+          : { status: 0, stdout: Buffer.from("line 0\n"), stderr: Buffer.alloc(0), error: { code: "ENOBUFS" } }
+      }
+      return spawnSync(cmd, args, opts)
+    }
+    const interrupted = await runPushWorker({
+      root: md.desk, clock: instantClock, debounceMs: 0, retryDelaysMs: [], fileProblem() {}, spawnGit,
+    })
+    assert.equal(interrupted.reason, "conflict")
+    assert.equal(bare(md.origin, ["rev-parse", "main"]), before)
+    assert.ok(readSyncStatus({ root: md.desk, env: process.env }).quarantine.paths.some(entry => entry.path === notes))
+  }
   const mdRes = await runPushWorker({ root: md.desk, env: process.env, clock: instantClock, debounceMs: 0, fileProblem() {} })
   assert.equal(mdRes.result, "ok", `clean .md merge must clear quarantine: ${JSON.stringify(mdRes)}`)
   const mergedMd = bare(md.origin, ["show", "main:desks/alice/track-a/t1/notes.md"])
