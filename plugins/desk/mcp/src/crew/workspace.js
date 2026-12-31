@@ -1299,6 +1299,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
         }
         const missing = template.filter((rel) => !adopting || !exists(top, `${desk}/${rel}`))
         if (missing.length === 0) return adopting && !recordedAdoption(git, desk) ? [] : null
+        if (missing.some((rel) => !exists(top, `${TEMPLATE}${rel}`))) throw new Failed("desk", `${TEMPLATE} changed or is missing; restore the template and run join again`)
         writeFiles(top, Object.fromEntries(missing.map((rel) => [`${desk}/${rel}`, render(readFileSync(path.join(top, ...TEMPLATE.split("/"), ...rel.split("/")), "utf8"), member)])), created)
         return missing.map((rel) => `${desk}/${rel}`)
       }
