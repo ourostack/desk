@@ -993,9 +993,9 @@ function takeClaim(paths, schedule, { wake, slot, at, now, lastSentAt, blocked }
 
 function settleClaim(paths, name, wake, sent) {
   const me = claimant(paths)
-  updateStates(claimsFile(paths), (claims, invalid) => {
+  updateStates(claimsFile(paths), claims => {
     const claim = claims[name]
-    if (invalid || claim?.by !== me || claim.wake !== wake || claim.sent) return { result: false }
+    if (claim?.by !== me || claim.wake !== wake) return { result: false }
     claim.sent = sent
     delete claim.blocked
     return { write: true, result: true }
@@ -1003,7 +1003,7 @@ function settleClaim(paths, name, wake, sent) {
 }
 
 /**
- * What the shared claim says about a due schedule before this runner acts: its own delivery whose receipt went missing here,
+ * What the shared claim says about a schedule before this runner acts: its own delivery whose receipt went missing here,
  * another runner's delivery, or another runner still working on the run. Returns the state to keep and whether to stand down.
  */
 function reconcileClaim(paths, schedule, state, claim, now) {
@@ -1013,9 +1013,7 @@ function reconcileClaim(paths, schedule, state, claim, now) {
   if (claim.sent) {
     const mine = claim.by === me && claim.wake === state.owedKey
     const newer = !state.lastSentAt || claim.sent > state.lastSentAt
-    if (!mine && !newer) return { state }
-    const landed = recordLanding(state, Date.parse(claim.sent))
-    return { state: landed, standDown: Math.max(Date.parse(landed.nextAt), landed.notBefore ? Date.parse(landed.notBefore) : 0) > now }
+    return { state: mine || newer ? recordLanding(state, Date.parse(claim.sent)) : state }
   }
   if (claim.by === me || claimFree(claim, schedule, now, state.lastSentAt)) return { state }
   // Another runner owns this run. An offer of ours from before its claim can no longer confirm delivery.
@@ -1026,7 +1024,7 @@ function reconcileClaim(paths, schedule, state, claim, now) {
 
 function claimedLine(name, { since, blocked }) {
   if (!blocked) return `claimed by another runner since ${since}`
-  return `Schedule ${JSON.stringify(name)} is blocked on another runner. Session ${blocked.session}: ${blocked.reason}. No owner was told. ${blocked.fix} Set alertSession in ${blocked.source} to a reachable owner.`
+  return `Schedule ${JSON.stringify(name)} is blocked on another runner. Session ${blocked.session}: ${blocked.reason}. No owner was told. ${blocked.fix} Set alertSession on the schedule to a reachable owner.`
 }
 
 /**
@@ -1091,17 +1089,17 @@ export async function pollSchedules({ paths, now, ackCommand, ackFlags = [], pas
       }
       // Keep the run claimed while its destination is blocked, and tell the other runners when nobody else was told.
       if (sharing && state.owedKey) {
-        const blocked = gone.needsOwner && !gone.alertedAt ? { session: gone.session, reason: gone.reason, fix: gone.fix, source: schedule.source ?? DEFAULT_SOURCE } : undefined
+        const blocked = gone.needsOwner ? { session: gone.session, reason: gone.reason, fix: gone.fix } : undefined
         takeClaim(paths, schedule, { wake: state.owedKey, slot: state.nextAt, at: nowIso, now, lastSentAt: state.lastSentAt, blocked })
       }
       continue
     }
-    if (Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0) > now) continue
     if (sharing) {
       const reconciled = reconcileClaim(paths, schedule, state, claimed[schedule.name], now)
       state = polled[schedule.name] = reconciled.state
       if (reconciled.standDown) continue
     }
+    if (Math.max(Date.parse(state.nextAt), state.notBefore ? Date.parse(state.notBefore) : 0) > now) continue
     const before = sharing ? structuredClone(state) : null
     const follow = readHold(stored, schedule.name, true)
     // Shared runners never replay a check's report older than one check: a second sender may act on it.
