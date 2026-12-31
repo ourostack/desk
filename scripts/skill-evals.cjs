@@ -656,7 +656,7 @@ function caseFingerprint(suite, testCase, repoRoot = process.cwd()) {
 
 // As with a receipt, validate the declaration offline. The links are for review, not independent proof of the runs.
 // A settled miss is one the change never repeated, so its counts always have a change side, and that side has no miss.
-function validateFailureCounts(counts, fingerprint, label, settled = false) {
+function validateFailureCounts(counts, fingerprint, label, settled) {
   if (!exactly(counts, ["caseFingerprint", "subjectModel", "judgeModel", "reasoningEffort", "isolated", "main", "change"]) ||
       !hasText(counts.subjectModel) || !hasText(counts.judgeModel) || typeof counts.isolated !== "boolean") {
     fail(`${label}: counts need a caseFingerprint, both models, reasoningEffort, isolated, main and change (null for main alone)`);

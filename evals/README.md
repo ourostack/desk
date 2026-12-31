@@ -85,7 +85,7 @@ Measure each named case alone, 12 rounds on `main` and 12 with the change, using
 }
 ```
 
-Copy `run` from `run.url` in the receipt. The entry covers that one receipt and is never a standing excuse: once the suite has a receipt from another run, `verify` fails until you delete the entry. So delete it before you start the suite's next whole run. `verify` also fails if the case didn't miss in that run. A run on your own machine has no link, so only a `knownFailure` can settle its misses.
+Copy `run` from `run.url` in the receipt. The entry covers that one receipt and is never a standing excuse: once the suite has a receipt from another run, `verify` fails until you delete the entry. So delete it before you start the suite's next whole run. `verify` also fails if the case didn't miss in that run. A run on your own machine has no link, so only a `knownFailure` can settle its misses, and nothing checks there that the change's rounds came after the miss.
 
 **On GitHub's runners,** the log prints the receipt under "receipt written this run", with a note that it doesn't qualify yet. Save it at `evals/receipts/<suite id>.json` on the run's branch, because the machine is gone afterwards. This needs a run that tries the suite once. In a run with several rounds, a round with an unlisted miss keeps no receipt, because the last one would hide what an earlier round missed.
 
