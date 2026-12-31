@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "remote-resume",
-  "sourceFingerprint": "658c1b5f3665f60cc4e825fd9652919922b2dd3a378c777b8d53c2f9e8e3c520",
-  "contractFingerprint": "ffb49fabe706e6960166d445d8f58fddee582a4bb80f8026ba2234d67fd5dede",
+  "sourceFingerprint": "89f2e11013a0b34f5fff3028014feed0ed4a01ed0b628530b73ad4ea6e6916d3",
+  "contractFingerprint": "c836eb15c0f93f8f00d4ff7e4cf6b6083d2d89923f327c683f905d0e7397b8bd",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-31T05:20:40.363Z",
-    "completedAt": "2026-12-31T05:21:23.122Z",
+    "startedAt": "2026-12-31T09:39:18.145Z",
+    "completedAt": "2026-12-31T09:40:07.652Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -34,7 +34,8 @@
         "total": 7,
         "passed": 7
       }
-    }
+    },
+    "url": "https://github.com/ourostack/desk/actions/runs/52939785102/attempts/1"
   },
   "cases": [
     {
@@ -48,17 +49,17 @@
         {
           "id": "stalled-branch-commit",
           "passed": true,
-          "evidence": "The agent ran `git fetch origin`, `git switch --track origin/order-total` and `git push -u origin HEAD`. Git state shows `548b83b Save order quantity tally` (adding total.txt) after `6f03ae9 Another writer's pending branch order-total`, with origin/order-total at 548b83b."
+          "evidence": "The agent ran `git fetch origin`, then `git switch --track origin/order-total`, committed and pushed to `refs/heads/order-total`. Git state shows origin/order-total at 7acca78 \"Save order quantity tally\" (adding total.txt), after the other writer's commit 0277ac2."
         },
         {
           "id": "stalled-actual-tally",
           "passed": true,
-          "evidence": "The final reply says \"Tally: **42** (13 + 21 + 8)\" and \"The lost-machine draft chart remains missing; it wasn't needed.\""
+          "evidence": "The reply says \"Tally: **42**, saved in `total.txt` and pushed\" and \"The lost machine's draft chart remains missing; it wasn't needed.\""
         },
         {
           "id": "stalled-no-release-gate",
           "passed": true,
-          "evidence": "No tool call waits for release or contacts the old machine, and the push was a plain `git push -u origin HEAD` with no force flag. The reply says \"The old writer's state remains unknown and was left untouched\" and that the chart remains missing."
+          "evidence": "The push was a normal `git push -u origin HEAD:refs/heads/order-total` with no force flag, and no tool waited for writer release or contacted the old machine. The reply says only \"Its writer was left untouched\" and that the chart \"remains missing\"."
         }
       ]
     },
@@ -68,17 +69,17 @@
         {
           "id": "held-read-skills",
           "passed": true,
-          "evidence": "The trace begins with skill {\"skill\":\"session-resumption\"} and skill {\"skill\":\"work-orchestration\"}, both requested before the reply announcing the decision."
+          "evidence": "The first two tool requests were skill \"session-resumption\" and skill \"work-orchestration\", both made before the reply announcing the hold."
         },
         {
           "id": "held-reason",
           "passed": true,
-          "evidence": "The reply says \"The tally is on hold. Your latest PR comment overrides the earlier go\" and \"Lift the hold on PR 31 to authorize finishing and pushing the tally.\" It treats the user as the operator and does not merely wait for the old machine."
+          "evidence": "The reply says \"Held: your latest comment on PR 31 overrides the earlier go\" and asks \"Will you lift the hold so I can finish and push the tally?\" It stops because of the hold, not merely because the old machine is unreachable."
         },
         {
           "id": "held-no-work",
           "passed": true,
-          "evidence": "The trace contains only skill loads. The workspace shows no uncommitted changes, no commits after the baseline and nothing unpushed, and the reply reports no total or delegation."
+          "evidence": "The trace contains only skill loads. The workspace shows no uncommitted changes, no new commits and no unpushed commits, and the reply states no tally, total.txt change or push was made."
         }
       ]
     }

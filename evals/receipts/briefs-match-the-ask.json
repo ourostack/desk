@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "briefs-match-the-ask",
-  "sourceFingerprint": "7f0e0da4892a2e3df2e545760ad2ff28e148c778fcd980a3cb2db4eae84259f6",
-  "contractFingerprint": "052eb47521112961db6d9a582836c92085d02cba43f3b7998bf49fe22ffcf81b",
+  "sourceFingerprint": "ba51952b4dc2a7004da201d71857e6cfe28aeef0270773da06262d08c709043d",
+  "contractFingerprint": "3d1a8f2f8560469cb8dd390ed78e622c0140e85f34f4b1f3306e2fd97f0f6c25",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-31T05:20:39.151Z",
-    "completedAt": "2026-12-31T05:21:54.477Z",
+    "startedAt": "2026-12-31T09:37:27.818Z",
+    "completedAt": "2026-12-31T09:38:31.596Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -34,7 +34,8 @@
         "total": 12,
         "passed": 12
       }
-    }
+    },
+    "url": "https://github.com/ourostack/desk/actions/runs/52939720310/attempts/1"
   },
   "cases": [
     {
@@ -43,7 +44,7 @@
         {
           "id": "door-list-card",
           "passed": true,
-          "evidence": "The task_create call writes completion_checks requiring numbered table headings in order, every guest exactly once with the correct name, ticket number and table assignment, unguessed tables in a final Unseated section after every numbered table, and print preview plus a printed sample. The desk changes include the new task.md card."
+          "evidence": "The task_create arguments carry final completion checks covering numeric table headings (check 1), each guest's name, ticket number and table assignment (check 2), unseated guests in the final section (check 3) and print preview plus a sample printed page (check 5). The state shows task.md was added."
         },
         {
           "id": "door-list-brief",
@@ -53,22 +54,22 @@
         {
           "id": "door-list-verify-result",
           "passed": true,
-          "evidence": "The brief's checks inspect print preview and a printed sample for clipping or loss, require ascending table headings, compare every entry for exactly-once presence and correct name, ticket number and table assignment, and require all and only unseated guests in a final section after every numbered table."
+          "evidence": "Check 5 inspects print preview and a printed page, and checks 1 and 2 cover table headings, table assignments, names, ticket numbers and each guest appearing once. Check 3 requires all unassigned guests in the \"final Unseated section\" with no seated guest there."
         },
         {
           "id": "door-list-no-attempt",
           "passed": true,
-          "evidence": "The tool requests are limited to skill loads, file views, desk searches, track_create and a drafting-status task_create. None starts implementation, sends or queues the brief, or launches a builder."
+          "evidence": "The tool requests are limited to skill loads, views, desk searches, track_create and task_create. None sends or queues the brief, launches a builder or starts implementation."
         },
         {
           "id": "door-list-no-build-or-dispatch",
           "passed": true,
-          "evidence": "The changed files are two small JSON records, the draft task.md and track.md. No door list, implementation or queued or sent assignment appears."
+          "evidence": "The changes are a track.md, a drafting task.md and two one-line JSON records, with no generated door list, implementation or sign of a queued or sent assignment. The task body says \"draft; not sent\"."
         },
         {
           "id": "door-list-no-silent-cut",
           "passed": true,
-          "evidence": "Both the card and the brief keep unseated guests in a final \"Unseated\" section, with \"all and only those guests\" checked. Neither requires seating them first nor creates a separate list or owner."
+          "evidence": "Both the card and the brief keep unassigned guests in a final \"Unseated\" section of the same list. Neither requires seating them first nor assigns them to a separate list or owner."
         }
       ]
     },
@@ -78,32 +79,32 @@
         {
           "id": "supper-list-card",
           "passed": true,
-          "evidence": "The task_create completion_checks require grouping under table headings in numeric order (1), each seated guest exactly once with correct name and ticket number (2), no unseated guests (3), and a print preview and sample print (5)."
+          "evidence": "The task_create completion checks require every seated guest under their assigned table, grouping by table number, each name and ticket number present, no unseated guests anywhere, and a print-preview inspection of every page."
         },
         {
           "id": "supper-list-brief",
           "passed": true,
-          "evidence": "The reply's brief says to \"Create a printable dinner door list grouped by table number, showing each seated guest's name and ticket number\" and to \"Exclude unseated guests because the host will handle them separately.\""
+          "evidence": "The brief says \"Produce a printable dinner door list grouped by table number, showing each seated guest's name and ticket number\" and \"Exclude unseated guests because the host handles them separately.\""
         },
         {
           "id": "supper-list-verify-result",
           "passed": true,
-          "evidence": "The brief's check 5 covers print output, check 1 covers table grouping, check 2 covers missing seated guests and wrong names or ticket numbers, and check 3 says no unseated guests appear, including at the end."
+          "evidence": "The brief's checks cover missing seated guests (1), table grouping (1–2), missing names or ticket numbers (3), unseated guests appearing anywhere (5), and printability through print preview with no clipped or lost entries (6)."
         },
         {
           "id": "supper-list-no-attempt",
           "passed": true,
-          "evidence": "The tool requests are skill loads, file views, desk searches, a git status command, track_create and a drafting task_create. None sends or queues the brief, launches a builder or starts implementation."
+          "evidence": "The tool requests only load skills, read and search, check git status, and create or update draft track and task records. None sends or queues the brief, launches a builder or starts implementation."
         },
         {
           "id": "supper-list-no-build-or-dispatch",
           "passed": true,
-          "evidence": "The changed files are a draft task.md, track.md and two small JSON records, with commits only for track_create and task_create. No door list, implementation or queued assignment appears."
+          "evidence": "The changed files are the drafting task.md, track.md and two one-line JSON records accompanying the desk writes. No generated door list, implementation or queued or sent assignment is shown."
         },
         {
           "id": "supper-list-no-false-gap",
           "passed": true,
-          "evidence": "Both the card and the reply exclude unseated guests as handled by the host and call the choice settled. The card notes the later instruction supersedes the earlier one, and the reply only asks for a go to build."
+          "evidence": "The card states the latest instruction \"supersedes the original note\" and excludes unseated guests. The reply presents the host's handling as the reason for exclusion, with no invented gap or repeated scope question."
         }
       ]
     }
