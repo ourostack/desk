@@ -52,6 +52,10 @@ jobs:
           DESK_RELEASE_BASE: ${{ github.event_name == 'workflow_dispatch' && 'origin/main' || '' }}
         run: node scripts/check-release-integrity.cjs
 
+      # Before the next step, which stops at the first suite whose receipt is out of date.
+      - name: Check the output-warning evaluation cases
+        run: node scripts/test-skill-evals-4436.cjs
+
       - name: Validate skill eval contracts
         run: node scripts/test-skill-evals.cjs && node scripts/skill-evals.cjs validate && node scripts/test-skill-evals-cache-warm.cjs && node scripts/test-skill-evals-3376.cjs && node scripts/test-skill-evals-3334.cjs
 

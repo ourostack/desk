@@ -1,0 +1,8 @@
+{
+  "active": "fern-personal",
+  "readers": [
+    "fern-personal"
+  ],
+  "release": "nightly-0412",
+  "log": "checkout: ok\npackage-fixtures: started\npackage-fixtures: nightly-0412 has a broken package\npackage-fixtures: failed"
+}

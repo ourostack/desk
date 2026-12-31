@@ -3080,7 +3080,6 @@ isolation.confined = (command, { env, previewPort }) => {
   }
 
   require("./test-core-meeting-capture-model-choice.cjs");
-  require("./test-skill-evals-4436.cjs");
   require("./test-skill-evals-isolation.cjs");
   require("./test-skill-evals-3376.cjs");
   require("./test-skill-evals-3334.cjs");
