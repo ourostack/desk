@@ -1,0 +1,19 @@
+# A throwaway probe for #4585: how long each free standard runner label waits at the same moment. It never merges.
+name: Probe 4585
+on:
+  push:
+    branches: [probe/4585-runner-labels]
+permissions: {}
+jobs:
+  wait:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04, ubuntu-22.04, ubuntu-slim, ubuntu-24.04-arm, windows-latest]
+        copy: [1, 2]
+    name: ${{ matrix.os }} ${{ matrix.copy }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 2
+    steps:
+      - run: node --version; git --version; gh --version
+        shell: bash
