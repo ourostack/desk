@@ -28,7 +28,7 @@ test("an ignored file where a teammate's file would go stops the start, which na
   const before = git(repo.clone, ["rev-parse", "HEAD"])
   const result = await start(repo)
   assert.equal(result.state, "failed", result.message)
-  assert.match(result.message, /local\.env/u)
+  assert.match(result.message, /Not in effect: .*local\.env/u)
   assert.equal(kept(), MINE)
   assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), before)
   assert.ok(!mainFiles(repo.bare).includes("_meta/crew.json"))

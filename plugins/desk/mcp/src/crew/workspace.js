@@ -25,7 +25,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSy
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
-import { CREW_ROSTER_FILE, crewWorkspace, markdownTables } from "../desk/crew-roster.js"
+import { CREW_ROSTER_FILE, crewWorkspace, markdownTables, parseCrewRoster } from "../desk/crew-roster.js"
 import { CREW_CONFIG_FILE, parseCrewConfig, readCrewConfig } from "../desk/crew-config.js"
 import { ghRunner, signedInAccounts } from "../factory/flush.js"
 import { memberMessage, memberSourceLabel, resolveMember } from "../desk/crew-member.js"
@@ -655,7 +655,7 @@ function moveToBase(git, args, base, stage) {
   // A clone with no commit yet starts from the empty tree.
   const from = git(["rev-parse", "--verify", "--quiet", "HEAD"]).stdout || git.must(["hash-object", "-t", "tree", "--stdin"], stage)
   const inWay = git.inWay(from, `origin/${base}`)
-  if (inWay === null) throw new HeldBack(stage, "Git did not say whether the update would replace a file it has no copy of, so nothing was updated", "Run `git status --ignored` in this copy of the workspace and move any file of yours that the team's branch also has")
+  if (inWay === null) throw new HeldBack(stage, "Git did not say whether the update would replace a file it has no copy of, so nothing was updated; run `git status --ignored` and move any file of yours that the team's branch also has", "Run `git status --ignored` in this copy of the workspace and move any file of yours that the team's branch also has")
   const names = inWay.lost.join(", ")
   if (names !== "") throw new HeldBack(stage, `updating this clone would replace ${names}, and Git has no other copy; move or rename what is named here first`, `Move or rename ${names} in this copy of the workspace, because updating it would replace what is there and Git has no other copy`)
   for (const name of inWay.same) {
@@ -677,8 +677,25 @@ function putBackAdopted(git) {
 }
 
 // Checks the clone can take a write, signs in (`connect`), and brings the clone up to date with origin. Returns how
-// the change can land.
-async function prepareCheckout(git, connect) {
+// the change can land. Nothing is written yet when it fails, but an earlier run's change may have merged: the error's
+// `effect` says so, from `merged(ref)`, which tells what the fetched default branch already holds of it (or null).
+async function prepareCheckout(git, connect, merged) {
+  let fetched
+  try {
+    return await bringUpToDate(git, connect, (ref) => {
+      fetched = ref
+    })
+  } catch (error) {
+    if (fetched === undefined) error.effect = UNREAD
+    else {
+      const held = merged(fetched)
+      if (held !== null) error.effect = `${held} Only this copy of the workspace is behind: it could not be updated`
+    }
+    throw error
+  }
+}
+
+async function bringUpToDate(git, connect, onFetched) {
   if (git(["status", "--porcelain"]).stdout !== "") return { refused: "Commit or stash this clone's uncommitted changes, then run this again: this clone has uncommitted changes" }
   const url = git(["config", "--get", "remote.origin.url"])
   const branch = currentBranch(git)
@@ -690,6 +707,7 @@ async function prepareCheckout(git, connect) {
   const base = named
   if (branch !== base) return { refused: `Switch this clone to ${base} first: it is on ${branch ?? "a detached HEAD"}, not the default branch ${base}` }
   fetchBase(git, base)
+  onFetched(`origin/${base}`)
   // A clone with no commit (a first push GitHub took although its answer was lost) simply takes origin's branch.
   const born = git(["rev-parse", "--verify", "--quiet", "HEAD"]).ok
   if (born && !git(["merge-base", "--is-ancestor", "HEAD", `origin/${base}`]).ok) return { refused: `Push or drop this clone's commits first: it has commits that are not on origin/${base}` }
@@ -963,10 +981,13 @@ async function landByPullRequest({ git, base, origin, write, message, body, pref
   }
 }
 
+// Said when GitHub could not be read, so an earlier run's change may be in effect.
+const UNREAD = "This run wrote nothing, and could not check whether an earlier run's change is in effect"
+
 function failedResult(result, error, extra = "") {
   if (!(error instanceof Failed)) throw error
   const open = result.pr ? ` The pull request ${result.pr} is open.` : ""
-  return { ...result, state: "failed", stage: error.stage, reason: error.message, message: `Fix what the parentheses name, then run the same command again. Not in effect: the shared write stopped at ${error.stage} (${error.message}).${open}${extra}` }
+  return { ...result, state: "failed", stage: error.stage, reason: error.message, message: `Fix what the parentheses name, then run the same command again. ${error.effect ?? `Not in effect: the shared write stopped at ${error.stage}`} (${error.message}).${open}${extra}` }
 }
 
 // GitHub reports the pull request merged, yet the default branch, read back, does not hold `missing` (`what`, in plain
@@ -1075,6 +1096,11 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   const blocker = (rel) => parents(rel).find(elsewhere) ?? (present(top, rel) ? rel : undefined)
   const inPlace = () => [...new Set([...Object.keys(files), ROSTER].map(blocker).filter(Boolean))].sort()
   const conflicts = inPlace()
+  const unfetched = conflicts.filter((name) => {
+    const entry = tree.get(fold(name))
+    return entry?.mode === SUBMODULE && [FACTS, DECISIONS, MEETINGS].some((dir) => dir.startsWith(`${name}/`)) && !git.inside(name)(["cat-file", "-e", entry.id]).ok
+  })
+  if (unfetched.length > 0) return refuse(`Run \`git submodule update --init ${unfetched.join(" ")}\` and run start again: Desk can't see what the team keeps in ${unfetched.join(", ")} until ${unfetched.length === 1 ? "that submodule is" : "those submodules are"} fetched`)
   if (conflicts.length > 0) return refuse(`Move ${conflicts.join(", ")} out of the way and run start again: it already exists, and starting a crew never overwrites a file${conflicts.some(elsewhere) ? `. A link or submodule can stay once ${[FACTS, DECISIONS, MEETINGS].join(", ")} are committed where it leads` : ""}`)
   const wanted = () => [rootName(top, "AGENTS.md") ?? "AGENTS.md", ROSTER, ...Object.keys(files)]
   // An apply with an origin checks after its fetch, which may bring newer ignore rules.
@@ -1135,7 +1161,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
       })
   const message = "Crew: start this Crew workspace"
   try {
-    const checkout = await prepareCheckout(git, connect)
+    const checkout = await prepareCheckout(git, connect, (ref) => (holds(git, gitTree(git, ref), ROSTER, true) ? "This repository is already a Crew workspace on GitHub, so the start is in effect." : null))
     if (checkout.refused) return refuse(checkout.refused)
     // Brought up to date, the clone may show the workspace is already on GitHub (a start whose answer was lost).
     if (committedCrew(top, git) !== null) return alreadyCrew(action, top)
@@ -1299,6 +1325,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   const inTemplate = path.join(top, ...TEMPLATE.split("/"))
   let template
   let files
+  let leftOut
   // Read again whenever the clone moves. The template is what the team committed: a file only on this disk, such as an
   // ignored .DS_Store, is not part of it, nor is a link to one.
   const readTemplate = () => {
@@ -1307,11 +1334,18 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     const only = entriesOf(gitIn(inTemplate, spawnGit)(["ls-files", "-z", "--others"]).stdout).map(fold)
     const shared = (rel) => !only.some((other) => fold(rel) === other || (other.endsWith("/") && fold(rel).startsWith(other)))
     const linksOut = (rel) => lstatSync(path.join(inTemplate, rel)).isSymbolicLink() && !holds(git, tree, `${TEMPLATE}${rel}`, true)
-    template = holds(git, tree, TEMPLATE.slice(0, -1)) ? listFiles(inTemplate).filter((rel) => shared(rel) && !linksOut(rel)) : []
+    const committed = holds(git, tree, TEMPLATE.slice(0, -1)) ? listFiles(inTemplate).filter(shared) : []
+    leftOut = committed.filter(linksOut).map((rel) => `${TEMPLATE}${rel}`)
+    template = committed.filter((rel) => !linksOut(rel))
     files = template.map((rel) => `${desk}/${rel}`)
-    const partial = entriesOf(git(["ls-files", "-t", "-z"]).stdout).some((entry) => entry.startsWith(`S ${TEMPLATE}`))
-    if (partial || template.length === 0) throw new Failed("template", `Add the missing files to ${TEMPLATE} first${partial ? `, with git sparse-checkout add ${TEMPLATE.slice(0, -1)} ${desk}` : ""}: ${partial ? "this partial checkout leaves some of them out" : "it is missing or empty, so there is no desk to copy"}`)
+    // Judged by what is on disk: a file can carry Git's skip flag and be there, or be gone without one.
+    const gone = entriesOf(git(["ls-files", "-t", "-z"]).stdout).filter((entry) => entry.startsWith(TEMPLATE, 2) && !exists(top, entry.slice(2)))
+    const partial = gone.some((entry) => entry.startsWith("S ")) && git(["config", "--type=bool", "--get", "core.sparseCheckout"]).stdout === "true"
+    if (partial) throw new Failed("template", `Add the missing files to ${TEMPLATE} first, with git sparse-checkout add ${TEMPLATE.slice(0, -1)} ${desk}: this partial checkout leaves some of them out`)
+    if (gone.length > 0) throw new Failed("template", `Put back the missing files in ${TEMPLATE} first, with git checkout --ignore-skip-worktree-bits -- ${gone.map((entry) => `"${entry.slice(2)}"`).join(" ")}: the team committed them, and this copy of the workspace doesn't have them`)
+    if (template.length === 0) throw new Failed("template", `Add the missing files to ${TEMPLATE} first: it is missing or empty, so there is no desk to copy`)
   }
+  const leftNote = () => (leftOut.length === 0 ? "" : ` Not copied into ${desk}/: ${leftOut.join(", ")}, because a link is copied only when it leads to a file the team committed.`)
   const unwritten = () => [ROSTER, ...files.filter((rel) => !exists(top, rel))]
   try {
     readTemplate()
@@ -1333,6 +1367,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   try {
     if (exists(top, desk)) await recoverHistory()
   } catch (error) {
+    error.effect = UNREAD
     return failedResult(historyResult, error)
   }
   const revision = adopting ? adoptExisting : git(["rev-parse", "HEAD"]).stdout
@@ -1349,7 +1384,8 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   }
   const resumed = exists(top, desk)
   if (adopting && !resumed) return refuse(`Run the join preview again before choosing how to join: ${desk}/ is absent`)
-  if (resumed && deskProblem() !== null) {
+  // An adoption is checked once the clone is up to date: an earlier run's may have merged without reaching this clone.
+  if (resumed && !(adopting && apply) && deskProblem() !== null) {
     const blocked = adopting ? null : adoptionProblem(top, git, desk, identity, expected)
     const offer = !adopting && blocked === null ? adoption() : undefined
     const next = offer === undefined ? (blocked === null ? "" : `; adoption cannot proceed: ${blocked}`) : `; review the adoption inventory, verify authority over this folder and confirm reuse, then preview with --adopt-existing ${revision}`
@@ -1363,7 +1399,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     const ignored = previewIgnoredProblem(git, status.origin !== null, unwritten())
     if (ignored !== null) return refuse(ignored)
     const deskPart = adopting ? `Adopting ${desk}/ preserves every existing file, adds ${plural(result.adoption.missing.length, "missing template file")} and then` : resumed ? `${desk}/ is already in place, so joining adds` : `Joining adds ${desk}/ (${plural(files.length, "file")}) and then`
-    return { ...result, state: "plan", message: `Plan only: nothing was written. ${deskPart} the roster row for ${identity}. Run again with --apply to make the change.` }
+    return { ...result, state: "plan", message: `Plan only: nothing was written. ${deskPart} the roster row for ${identity}.${leftNote()} Run again with --apply to make the change.` }
   }
   const toolingNote = status.tooling === null ? "" : ` ${status.tooling.message}`
   const created = new Set()
@@ -1373,10 +1409,15 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     readTemplate()
     result.files = files
   }
+  const merged = (ref) => {
+    const row = parseCrewRoster(git(["show", `${ref}:${ROSTER}`]).stdout)?.find((entry) => entry.alias !== "" && sameIdentity(entry.identity, identity))
+    if (row !== undefined) return `${identity} is already on the roster on GitHub as ${row.alias}, so the join is in effect.`
+    return holds(git, gitTree(git, ref), desk) ? `${desk}/ is already on GitHub, and the roster row is still to be added.` : null
+  }
   let deskPushed = false
   let ownDesk = [desk]
   try {
-    const checkout = await prepareCheckout(git, () => connectTo(git, status.origin, { gh, result, ...(adopting ? { identity } : {}) }))
+    const checkout = await prepareCheckout(git, () => connectTo(git, status.origin, { gh, result, ...(adopting ? { identity } : {}) }), merged)
     if (checkout.refused) return refuse(checkout.refused)
     if (checkout.mode !== "remote") return refuse("Add the team's GitHub repository as origin, with a default branch, then run join again: this clone has no origin with a default branch to push the desk to")
     // The clone is now the default branch as it is: someone may have joined, or taken the alias or the desk, meanwhile.
@@ -1420,7 +1461,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
         const deskReuse = adopting ? undefined : await openPullRequest(checkout.hub, status.origin, { account: result.account, base: checkout.base, branch: new RegExp(`^${escaped(deskPrefix)}[0-9a-z]+$`, "u"), identity, paths: files })
         const landedDesk = await landByPullRequest({ git, base: checkout.base, origin: status.origin, write: writeDesk, message: deskMessage, body: deskBody, prefix: deskPrefix, stamp: now(), hub: checkout.hub, wait, result, reuse: deskReuse, created })
         if (landedDesk.open !== undefined) return openResult(result, landedDesk, checkout.base, `Not joined yet: ${desk}/ is not in ${checkout.base} yet, and `)
-        if (landedDesk.unfetched !== undefined) return unconfirmedResult(result, landedDesk, "joined", "The desk is in", "Run join again to add the roster row.")
+        if (landedDesk.unfetched !== undefined) return unconfirmedResult(result, landedDesk, "joined", "The desk is in", adopting ? "Then review a fresh adoption preview and confirm --adopt-existing again to add the roster row." : "Run join again to add the roster row.")
         result.deskPr = result.pr
         delete result.pr
         delete result.reused
@@ -1471,7 +1512,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
       return memberResult(settled, unused)
     }
     if (landed.open !== undefined) return openResult(result, landed, checkout.base, `Not joined yet: ${desk}/ is pushed, and `)
-    const next = `A Desk session started in this clone writes to ${desk}/ while gh is signed in as ${identity}; Desk checks this before it reports the join as done. ${PLATFORM.about}${toolingNote}`
+    const next = `A Desk session started in this clone writes to ${desk}/ while gh is signed in as ${identity}; Desk checks this before it reports the join as done. ${PLATFORM.about}${toolingNote}${leftNote()}`
     if (landed.unfetched !== undefined) return unconfirmedResult(result, landed, "joined", "Joined", next)
     if (adopting && (changedAdoption("HEAD") || reservationAt("HEAD") !== null || adoptionOwnershipProblem(git, desk, identity) !== null)) return { ...result, state: "failed", stage: "verify", reason: "the adopted desk, template, registry reservations or pending claims changed during the roster merge", message: "Keep onboarding open and review the current contents and authority before continuing: the registry row merged, but the adopted desk, template, registry reservations or pending claims changed during the merge." }
     // Read back: the default branch must now hold this identity's row under this alias, and the whole desk.

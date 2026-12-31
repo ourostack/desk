@@ -131,6 +131,59 @@ test("an interrupted adoption is finished by a rerun against a fresh preview", a
   assert.equal(readCrewRoster(repo.clone).filter((row) => row.alias === "newbie").length, 1)
 })
 
+test("a merged adoption this clone couldn't take in is never called unfinished, and the same command updates the clone", async () => {
+  for (const blocked of [false, true]) {
+    const repo = await withDesk()
+    if (blocked) {
+      writeFileSync(path.join(repo.clone, ".git", "info", "exclude"), "/local.env\n")
+      writeIn(repo.clone, "local.env", "mine\n")
+    }
+    let offline = false
+    const spawnGit = (cmd, args, options) => (offline && (args.includes("fetch") || args.includes("ls-remote")) ? { status: 128, stdout: "", stderr: "fatal: Could not resolve host" } : repo.spawnGit(cmd, args, options))
+    const { gh: real } = ghFor(repo)
+    let merges = 0
+    const gh = async (args, options) => {
+      const answer = await real(args, options)
+      if (args[1] === "merge" && answer.code === 0) {
+        merges += 1
+        if (blocked) teammateSync(repo, (dir) => writeIn(dir, "local.env", "theirs\n"))
+        else offline = true
+      }
+      return answer
+    }
+    const command = join(repo, { adoptExisting: git(repo.clone, ["rev-parse", "HEAD"]), apply: true, spawnGit, gh })
+    const first = await joinWorkspace(command)
+    assert.equal(first.state, "joined", first.message)
+    assert.equal(first.confirmed, false)
+
+    // Run again too early, it says what holds: the join is in effect, or GitHub could not be asked.
+    const early = await joinWorkspace(command)
+    assert.equal(early.state, "failed", early.message)
+    assert.match(early.message, blocked ? /newbie_example is already on the roster on GitHub as newbie, so the join is in effect\. Only this copy of the workspace is behind: .*local\.env/u : /wrote nothing, and could not check whether an earlier run's change is in effect/u)
+    assert.doesNotMatch(early.message, /Not in effect|unfinished/u)
+
+    offline = false
+    if (blocked) removeTreeSync(path.join(repo.clone, "local.env"))
+    const again = await joinWorkspace(command)
+    assert.equal(again.state, "member", again.message)
+    assert.equal(merges, 1)
+    assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), bareGit(repo.bare, ["rev-parse", "main"]))
+    assert.equal((await joinWorkspace(join(repo))).state, "member")
+  }
+})
+
+test("a blocked update of a join whose desk is pushed says the roster row is still to come", async () => {
+  const repo = await startWorkspaceFixture()
+  const first = await joinWorkspace(join(repo, { apply: true, gh: ghFor(repo, { create: { code: 1 } }).gh }))
+  assert.equal(first.state, "failed", first.message)
+  writeFileSync(path.join(repo.clone, ".git", "info", "exclude"), "/local.env\n")
+  writeIn(repo.clone, "local.env", "mine\n")
+  teammateSync(repo, (dir) => writeIn(dir, "local.env", "theirs\n"))
+  const result = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(result.state, "failed")
+  assert.match(result.message, /desks\/newbie\/ is already on GitHub, and the roster row is still to be added\. Only this copy of the workspace is behind: .*local\.env/u)
+})
+
 test("a returning member is recognized even during adoption, and a row landing from another machine mid-run leaves the desk unused", async () => {
   const repo = await withDesk()
   const revision = git(repo.clone, ["rev-parse", "HEAD"])

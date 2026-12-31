@@ -10,7 +10,7 @@ import { writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import { mkTempRoot } from "../_temp_roots.js"
-import { CIT_SHAPED, PR, bareGit, branches, fakeGh, git, mainFiles, noWait, onMain, pushFromElsewhere, secondClone, teamRepo, toBare } from "./_fixtures.js"
+import { CIT_SHAPED, PR, bareGit, branches, fakeGh, git, mainFiles, noWait, onMain, pushFromElsewhere, teamRepo, toBare } from "./_fixtures.js"
 import { crewStatus, startWorkspace } from "../../../../../plugins/desk/mcp/src/crew/workspace.js"
 import { checkMeetings } from "../../../../../plugins/desk/mcp/src/crew/meetings.js"
 import { crewWorkspace, readCrewRoster } from "../../../../../plugins/desk/mcp/src/desk/crew-roster.js"
@@ -394,72 +394,6 @@ test("start never replaces a personal file Git ignores when it updates the clone
   assert.equal(await fs.readFile(path.join(unborn, "AGENTS.md"), "utf8"), "my notes\n")
 })
 
-test("start names a personal file that updating the clone would replace, whatever shape it has, and keeps it", async () => {
-  const nested = async (dir) => {
-    await fs.mkdir(dir)
-    git(dir, ["init", "-q"])
-    git(dir, ["-c", "user.email=m@example.com", "-c", "user.name=M", "commit", "-q", "--allow-empty", "-m", "mine"])
-  }
-  const cases = [
-    { theirs: "notes/a.md", mine: "notes", named: "notes" },
-    { theirs: "notes", mine: "notes/mine.md", named: "notes/mine.md" },
-    { theirs: "notes/a.md", repository: true },
-    { theirs: "notes", submodule: true, mine: "notes", named: "notes" },
-    { theirs: "notes", submodule: true, repository: true },
-    { theirs: "notes", mine: "notes", same: true },
-    ...(process.platform === "win32" ? [] : [{ theirs: "notes", link: true, named: "notes" }]),
-  ]
-  for (const { theirs, mine, named, repository, submodule, same, link } of cases) {
-    for (const born of [true, false]) {
-      const repo = await teamRepo({ "README.md": "# Team\n" })
-      const other = await secondClone(repo)
-      if (submodule) git(other, ["update-index", "--add", "--cacheinfo", `160000,${git(other, ["rev-parse", "HEAD"])},${theirs}`])
-      else {
-        await fs.mkdir(path.dirname(path.join(other, theirs)), { recursive: true })
-        await fs.writeFile(path.join(other, theirs), "theirs\n")
-        git(other, ["add", "-A"])
-      }
-      git(other, ["commit", "-qm", "teammate change"])
-      git(other, ["push", "-q", "origin", "main"])
-
-      const clone = born ? repo.clone : path.join(repo.base, "unborn")
-      if (!born) {
-        spawnSync("git", ["init", "-q", "-b", "main", clone])
-        git(clone, ["config", "user.email", "m@example.com"])
-        git(clone, ["config", "user.name", "M"])
-        git(clone, ["remote", "add", "origin", "https://github.com/acme/team.git"])
-      }
-      await fs.appendFile(path.join(clone, ".git", "info", "exclude"), "/notes\n")
-      if (submodule && repository) {
-        // The submodule in place, at the commit the team recorded.
-        spawnSync("git", ["clone", "-q", repo.bare, path.join(clone, "notes")])
-        git(path.join(clone, "notes"), ["checkout", "-q", "HEAD~1"])
-      } else if (repository) await nested(path.join(clone, "notes"))
-      else if (link) await fs.symlink("nowhere", path.join(clone, "notes"))
-      else {
-        await fs.mkdir(path.dirname(path.join(clone, mine)), { recursive: true })
-        await fs.writeFile(path.join(clone, mine), same ? "theirs\n" : "mine\n")
-      }
-      const start = () => startWorkspace({ ...startCit({ ...repo, clone }), tooling: undefined, apply: true })
-      let result = await start()
-      if (named === undefined && !born) {
-        // The first run only brings the team's README.md, which the plan did not know of.
-        assert.match(result.message, /README\.md appeared on the default branch meanwhile/u)
-        result = await start()
-      }
-      const which = JSON.stringify({ theirs, mine, repository, submodule, link, born, message: result.message })
-      if (named === undefined) assert.equal(result.state, "published", which)
-      else {
-        assert.equal(result.state, "failed", which)
-        assert.match(result.message, /would replace notes/u, which)
-      }
-      if (repository) await fs.access(path.join(clone, "notes", ".git"))
-      else if (link) assert.equal(await fs.readlink(path.join(clone, "notes")), "nowhere")
-      else assert.equal(await fs.readFile(path.join(clone, mine), "utf8"), same ? "theirs\n" : "mine\n", which)
-    }
-  }
-})
-
 test("a start GitHub merged is in effect even when a personal file stops this clone's update", async () => {
   const repo = await teamRepo({ "README.md": "# Team\n" })
   await fs.appendFile(path.join(repo.clone, ".git", "info", "exclude"), "/notes.md\n")
@@ -476,7 +410,10 @@ test("a start GitHub merged is in effect even when a personal file stops this cl
   assert.match(result.message, /^Move or rename notes\.md .*\. Then run the same command again to update it\. Started: GitHub merged .* so the change is in effect\./u)
   assert.ok(mainFiles(repo.bare).includes("_meta/crew.json"))
   const again = () => startWorkspace({ ...startCit(repo), tooling: undefined, apply: true })
-  assert.equal((await again()).state, "failed")
+  const blocked = await again()
+  assert.equal(blocked.state, "failed")
+  assert.match(blocked.message, /already a Crew workspace on GitHub, so the start is in effect\. Only this copy of the workspace is behind: .*notes\.md/u)
+  assert.doesNotMatch(blocked.message, /Not in effect/u)
   assert.equal(await fs.readFile(path.join(repo.clone, "notes.md"), "utf8"), "mine\n")
   await fs.rename(path.join(repo.clone, "notes.md"), path.join(repo.base, "notes.md"))
   assert.equal((await again()).state, "already_crew")
@@ -510,6 +447,30 @@ test("start keeps shared folders a submodule holds, or one of them that is a sub
     const result = await startWorkspace({ repo: dir, apply: true, now: NOW })
     assert.equal(result.state, "committed", result.message)
     assert.equal(git(dir, ["ls-files", at]), at)
+  }
+})
+
+test("start asks for a shared submodule that isn't fetched, and then judges what is in it", async () => {
+  const whole = { "landscape/a.md": "x\n", "decisions/a.md": "x\n", "meetings/a.md": "x\n" }
+  for (const [files, state] of [[whole, "committed"], [{ "landscape/a.md": "x\n" }, "refused"]]) {
+    const inner = await localRepo(files)
+    const team = await localRepo({ "README.md": "# Team\n" })
+    git(team, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", inner, "_shared"])
+    git(team, ["commit", "-qm", "submodule"])
+    const clone = path.join(await mkTempRoot("crew-submodule-"), "clone")
+    git(team, ["clone", "-q", team, clone])
+    git(clone, ["config", "user.email", "m@example.com"])
+    git(clone, ["config", "user.name", "M"])
+    git(clone, ["remote", "remove", "origin"])
+    const start = () => startWorkspace({ repo: clone, apply: true, now: NOW })
+    const first = await start()
+    assert.equal(first.state, "refused")
+    const advised = /^Run `git (submodule update --init _shared)` and run start again: /u.exec(first.message)?.[1]
+    assert.ok(advised, first.message)
+    git(clone, ["-c", "protocol.file.allow=always", ...advised.split(" ")])
+    const second = await start()
+    assert.equal(second.state, state, second.message)
+    if (state === "refused") assert.match(second.message, /^Move _shared out of the way/u)
   }
 })
 

@@ -122,6 +122,37 @@ test("a join in a partial checkout without the template says how to get it", asy
   assert.equal((await joinWorkspace(join(repo, { apply: true }))).state, "joined")
 })
 
+test("a join in a full clone uses a template file Git was told to skip, and says how to get one that is gone", async () => {
+  const repo = await adopted()
+  const file = "desks/_template/AGENTS.md"
+  git(repo.clone, ["update-index", "--skip-worktree", file])
+  assert.equal((await joinWorkspace(join(repo))).state, "plan")
+  await fs.rm(path.join(repo.clone, file))
+  let advised
+  for (const apply of [false, true]) {
+    const result = await joinWorkspace(join(repo, { apply }))
+    assert.equal(result.state, "refused")
+    advised = /with git (checkout --ignore-skip-worktree-bits -- [^:]+):/u.exec(result.message)?.[1]
+    assert.equal(advised, `checkout --ignore-skip-worktree-bits -- "${file}"`, result.message)
+  }
+  git(repo.clone, advised.replaceAll('"', "").split(" "))
+  assert.equal((await joinWorkspace(join(repo, { apply: true }))).state, "joined")
+  assert.ok(mainFiles(repo.bare).includes("desks/newbie/AGENTS.md"))
+})
+
+test("a join names each template link it leaves out of the new desk", { skip: process.platform === "win32" && "needs links" }, async () => {
+  const repo = await adopted()
+  await fs.symlink("../../_shared", path.join(repo.clone, "desks", "_template", "shared"))
+  await fs.symlink("nowhere.md", path.join(repo.clone, "desks", "_template", "gone.md"))
+  git(repo.clone, ["add", "-A"])
+  git(repo.clone, ["commit", "-qm", "links"])
+  git(repo.clone, ["push", "-q", repo.bare, "main"])
+  const plan = await joinWorkspace(join(repo))
+  const result = await joinWorkspace(join(repo, { apply: true }))
+  assert.equal(result.state, "joined", result.message)
+  for (const { message } of [plan, result]) assert.match(message, /Not copied into desks\/newbie\/: desks\/_template\/gone\.md, desks\/_template\/shared, because a link is copied only when it leads to a file the team committed\./u)
+})
+
 test("a join copies a template the team committed as a link", { skip: process.platform === "win32" && "needs links" }, async () => {
   const repo = await teamRepo({ "_meta/desks.md": "| alias | identity |\n|---|---|\n| pat | pat_example |\n", "template/AGENTS.md": "# {{alias}}\n", "desks/pat/x.md": "x" })
   await fs.symlink("../template", path.join(repo.clone, "desks", "_template"))
