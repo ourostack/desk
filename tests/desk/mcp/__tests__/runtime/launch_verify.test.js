@@ -1054,8 +1054,8 @@ spawnSync("git", ["-C", ${JSON.stringify(repoDir)}, "push", "-q", "origin", "HEA
   assert.equal(outage.holdReason, "offsite_observer_publish_failed:desk_push_unconfirmed")
   assert.equal(outage.target.unchanged, null)
 
-  // Only the target can't be read once the verdict is recorded.
-  pushDesk(updatedOffsiteDone, "# Offsite log\n\n", "Reset for unreadable target check")
+  // Only the target can't be read once the verdict is recorded. The outage left the desk as it was, so the log differs.
+  pushDesk(updatedOffsiteDone, "# Offsite log\n\nAfter the outage.\n", "Reset for unreadable target check")
   let looks = 0
   const targetUnread = await runLaunch({
     workspace: ws,
