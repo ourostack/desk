@@ -3,13 +3,14 @@
 // for every other job in its workflow. A pull request runs every check main runs, the Windows suite included, so main's own run only confirms a merge.
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { spawnSync } from "node:child_process"
 import * as os from "node:os"
 import { createRequire } from "node:module"
 import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
+import { makeLegacyFixture } from "../../../../../evals/offline/__tests__/helpers/legacy-fixture.mjs"
 
 const require = createRequire(import.meta.url)
 const { load } = require("js-yaml")
@@ -57,6 +58,31 @@ test("every required check is a job in a workflow that runs on every pull reques
     assert.ok(names.has(context), `${context} is a job name`)
     assert.equal(source, 15368, `${context} must come from GitHub Actions`)
   }
+})
+
+test("only the required skill check rejects missing receipts; Windows still rejects stale sources", { skip: process.platform === "win32" && "uses bash to run the workflow commands" }, t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "desk-receipt-"))
+  t.after(() => removeTreeSync(dir))
+  mkdirSync(path.join(dir, "scripts"))
+  copyFileSync(path.join(repo, "scripts/skill-evals.cjs"), path.join(dir, "scripts/skill-evals.cjs"))
+  const { suite } = makeLegacyFixture(dir, "validate-ok")
+  suite.cases[0].prompt = "A new request awaiting evaluation."
+  writeFileSync(path.join(dir, "evals/fixture.json"), JSON.stringify(suite))
+  const run = step => spawnSync("bash", ["-ec", step.run], { cwd: dir, encoding: "utf8" })
+  const windows = workflow("desk-mcp-tests.yml").jobs["desk-native-windows"].steps.find(step => step.name === "Verify source-bound evaluation contracts on Windows")
+  const sources = run(windows)
+  assert.equal(sources.status, 0, sources.stderr)
+  const { steps } = workflow("validate-skills.yml").jobs.validate
+  const receipts = steps.at(-1)
+  assert.equal(receipts["continue-on-error"], undefined)
+  assert.match(receipts.if, /!cancelled\(\)/u, "another failure must not hide missing receipts")
+  const missing = run(receipts)
+  assert.equal(missing.status, 1)
+  assert.match(missing.stderr, /without a matching run receipt .*fixture\.json is missing/u)
+  writeFileSync(path.join(dir, "source.txt"), "changed\n")
+  const stale = run(windows)
+  assert.equal(stale.status, 1)
+  assert.match(stale.stderr, /reviewedSourceFingerprint does not match/u)
 })
 
 test("the CI gate job waits for every other job in its workflow, except the main-health report that waits for it and the Windows suite with a required check of its own", () => {

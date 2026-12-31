@@ -1204,31 +1204,37 @@ jobs:
           key: desk-mcp-node-modules-${{ runner.os }}-${{ runner.arch }}-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('plugins/desk/mcp/package-lock.json') }}
 
       - name: Install test dependencies
+        id: install
         if: steps.node-modules.outputs.cache-hit != 'true'
         working-directory: plugins/desk/mcp
         run: npm ci
 
       - name: Verify source-bound evaluation contracts on Windows
-        run: node scripts/skill-evals.cjs validate
+        run: node -e "require('./scripts/skill-evals.cjs').validateRepo()"
 
       - name: Exercise real NTFS protection, the factory outbox and the source mirror
+        if: &windows-ready ${{ !cancelled() && (steps.node-modules.outputs.cache-hit == 'true' || steps.install.outcome == 'success') }}
         working-directory: plugins/desk/mcp
         run: |
           node --import ../../../tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-name-pattern "^native[: ]" ../../../tests/desk/mcp/__tests__/factory/windows_acl.test.js ../../../tests/desk/mcp/__tests__/factory/outbox_windows.test.js ../../../tests/desk/mcp/__tests__/runtime/native_source_mirror.test.js
 
       # Both host MCP configs start Desk through mcp/bootstrap.cjs with whatever node the host has, so native Windows must complete a real MCP handshake through it.
       - name: Complete an MCP handshake through the Desk bootstrap on Windows
+        if: *windows-ready
         working-directory: plugins/desk/mcp
         run: |
           node --import ../../../tests/desk/mcp/__tests__/_isolated_env.mjs --test --test-name-pattern "^native[: ]" ../../../tests/desk/mcp/__tests__/launch/bootstrap.test.js
 
       # A host may start the bootstrap with an older Node than the one Desk ships a pack for; Node 20 has no Windows pack, so the bootstrap must find the Node 24 set up above and run index.js in it.
       - name: Set up an older Node that the bootstrap must re-exec from
+        if: *windows-ready
+        id: older-node
         uses: actions/setup-node@v4
         with:
           node-version: "20"
 
       - name: Complete an MCP handshake through the bootstrap's re-exec path on Windows
+        if: ${{ !cancelled() && steps.older-node.outcome == 'success' }}
         working-directory: plugins/desk/mcp
         run: |
           node --version

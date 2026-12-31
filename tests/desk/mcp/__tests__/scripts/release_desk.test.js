@@ -11,6 +11,7 @@ import * as path from "node:path"
 import { fileURLToPath } from "node:url"
 import { removeTreeSync } from "../_remove_tree.js"
 import { gate, releaseCandidates, requestedRelease } from "../../../../../.github/scripts/release-gate.mjs"
+import { makeLegacyFixture } from "../../../../../evals/offline/__tests__/helpers/legacy-fixture.mjs"
 
 const repoRoot = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)))
 const require = createRequire(import.meta.url)
@@ -706,7 +707,8 @@ test("an ancestor release ships only the checked tree, keeps later work on main 
     return git(root, "rev-parse", "HEAD")
   }
   mkdirSync(path.join(root, "scripts"))
-  for (const name of ["build-and-check-release.sh", "release-desk.cjs", "check-release-integrity.cjs"]) {
+  makeLegacyFixture(root, "validate-ok")
+  for (const name of ["build-and-check-release.sh", "release-desk.cjs", "check-release-integrity.cjs", "skill-evals.cjs"]) {
     copyFileSync(path.join(repoRoot, "scripts", name), path.join(root, "scripts", name))
   }
   // The full package checks need the rest of the repo. Record which commit the shared helper hands them.
@@ -972,6 +974,24 @@ console.log(JSON.stringify({ released: found.length > 0, to: "9.9.9-alpha.1", fr
   return { root, git, head: () => git("rev-parse", "HEAD").stdout.trim() }
 }
 const runDryRun = (repo) => spawnSync("bash", ["scripts/build-and-check-release.sh", "--dry-run"], { cwd: repo.root, encoding: "utf8", env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "NODE_TEST_CONTEXT")) })
+
+test("a missing evaluation receipt allows the dry run but blocks the release even when release tests are skipped", t => {
+  const repo = dryRunRepo({ tests: 'require("node:test")("t", () => {})\n' })
+  t.after(() => removeTreeSync(repo.root))
+  copyFileSync(path.join(repoRoot, "scripts/skill-evals.cjs"), path.join(repo.root, "scripts/skill-evals.cjs"))
+  const { suite } = makeLegacyFixture(repo.root, "validate-ok")
+  suite.cases[0].prompt = "A new request awaiting evaluation."
+  writeFileSync(path.join(repo.root, "evals/fixture.json"), JSON.stringify(suite))
+  fragment(repo.root, "pending.md", "Pending change.")
+  repo.git("add", "--all")
+  repo.git("commit", "-qm", "Change an evaluated prompt")
+  const dry = runDryRun(repo)
+  assert.equal(dry.status, 0, dry.stdout + dry.stderr)
+  assert.match(dry.stdout, /release test step passed/u)
+  const release = spawnSync("bash", ["scripts/build-and-check-release.sh", "--skip-release-tests"], { cwd: repo.root, encoding: "utf8", env: bareEnv })
+  assert.equal(release.status, 1, release.stdout + release.stderr)
+  assert.match(release.stderr, /without a matching run receipt .*fixture\.json is missing/u)
+})
 
 test("a dry run with no fragment pending still folds and checks a throwaway fragment, then restores the tree", () => {
   const repo = dryRunRepo({ tests: 'require("node:test")("t", () => {})\n' })
