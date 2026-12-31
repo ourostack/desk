@@ -63,7 +63,10 @@ export function claimsToJudge({ refs, unlisted }, number, before, answer) {
   const has = start => answer?.ids.some(id => id.startsWith(start))
   // An answer without the commit the list names is older than the list, so it doesn't say who has the issue now.
   if (has(refs[number]) && (!unlisted || !before?.claimRef || has(before.claimRef))) {
-    const judged = answer.ids.indexOf(before?.claimRef)
+    const first = before?.unjudged?.claims
+    const firstAt = answer.ids.findIndex(id => id.startsWith(first))
+    // A history that no longer has the commit seen first can't say what came after it.
+    const judged = first === undefined ? answer.ids.indexOf(before?.claimRef) : firstAt < 0 ? answer.ids.length : firstAt
     return {
       replies: answer.claims.map(claim => ({ ...claim, isNew: claim.changed > judged })),
       marker: { claimRef: answer.ids.at(-1), claimListed: refs[number], keptClaims: answer.claims },
@@ -176,6 +179,7 @@ function releasePaused(issue, comments, bodySource) {
 // Whose stands follows its rules (tools/ouro-pr/ouro-pr.sh in ourostack/.github, claim_status): the first claim, until
 // its owner releases it, a takeover names it, or another comes over two hours after it. Returns the claims its owner
 // has made since taking the issue. Only a new claim takes a released issue back: an edit to the old one is a note.
+// `displaced` has the claim that took the issue from each name that lost it and hasn't had it since.
 function standingClaims(claims, comments) {
   const releases = comments.flatMap(comment => [...(comment.body?.includes("<!-- ouro-claim-release:") ? withoutFences(comment.body).matchAll(release) : [])]
     .map(([, name]) => ({ comment, name, release: true })))
@@ -185,6 +189,7 @@ function standingClaims(claims, comments) {
   if (events.some(event => Number.isNaN(at(event)))) return { claims: [] }
   let held = []
   let released
+  const displaced = new Map()
   for (const event of events.sort((a, b) => at(a) - at(b) || (a.comment.order ?? -1) - (b.comment.order ?? -1) || a.comment.id - b.comment.id)) {
     const last = held.at(-1)
     if (event.release) {
@@ -194,11 +199,13 @@ function standingClaims(claims, comments) {
       }
     } else if (last?.name === event.name) held.push(event)
     else if (!last || at(event) - at(last) > LAPSE_MS || takenFrom.exec(event.text)?.[1] === last.name) {
+      if (last) displaced.set(last.name, event.comment)
+      displaced.delete(event.name)
       held = [event]
       released = undefined
     }
   }
-  return { claims: held, released }
+  return { claims: held, released, displaced }
 }
 
 // What `gh ouro-pr` writes when this drain claims, renews, takes over or releases an issue is the drain's own doing.
@@ -226,6 +233,13 @@ function claimsIn(drain, everyComment) {
 export function isFree(drain, everyComment) {
   const { comments, claims } = claimsIn(drain, everyComment)
   return !standingClaims(claims, comments).claims.length
+}
+
+/** The claim that took the issue from this drain, while somebody else has it. */
+export function lostTo(drain, everyComment) {
+  const { comments, claims } = claimsIn(drain, everyComment)
+  const history = standingClaims(claims, comments)
+  return history.claims.length ? history.displaced?.get(drain.claimAs) : undefined
 }
 
 // A claim commit doesn't move the issue's own time.

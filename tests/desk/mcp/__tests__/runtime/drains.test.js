@@ -3630,6 +3630,109 @@ test("what a person says on a held-back new issue wakes the drain once, whoever 
   }
 })
 
+const personSays = (id, when, body = "This now loses data, please look.") => ({ id, body, created_at: when, updated_at: when, user: { login: "person" } })
+const blockedOwn = (id, when) => ({ ...claimPost(id, owner.claimAs, when), body: claimPost(id, owner.claimAs, when).body.replace("\n", "\nBlocked: the sign-in, ask Sam.\n") })
+const selfAssigned = when => ({ id: 1, event: "assigned", created_at: when, actor: { login: "maintainer" }, assignee: { login: "maintainer" }, assigner: { login: "maintainer" } })
+
+// What wakes the drain about #9, first seen at T(1) when its claims can't be read. `happens` comes after that at T(3), and access returns later.
+async function toldOfHeldBack({ first, happens = () => {}, how, when = "before", extra = {}, said = [] }) {
+  const commits = { 9: [...first] }
+  const comments = { 9: [...said] }
+  const w = await gitWorld([issue(8, T(0))], commits, comments)
+  await w.poll()
+  w.listChanges()
+  const read = w.api.keptClaims
+  w.api.keptClaims = async () => new Map()
+  w.issues.push({ ...issue(9, T(1)), created_at: "2026-11-13T00:00:00Z", ...extra, comments: said.length })
+  const told = []
+  const poll = async () => told.push(...(await w.poll()).wakes.flatMap(({ events }) => events.map(event => [event.number, event.why])))
+  const change = () => {
+    const fields = happens({ w, commits: commits[9], comments: comments[9] })
+    if (fields) w.issues[1] = { ...w.issues[1], updated_at: T(3), ...fields, comments: comments[9].length }
+  }
+  await poll()
+  if (when === "before") change()
+  if (how === 403) {
+    w.unlisted = 403
+    await poll()
+    if (when === "during") change()
+    await poll()
+  }
+  w.api.keptClaims = read
+  w.unlisted = null
+  for (let i = 0; i < 4; i++) await poll()
+  return { told, w }
+}
+const waysBack = [["one failed read", undefined, "before"], ["a refusal after it", 403, "before"], ["a change during the refusal", 403, "during"]]
+
+for (const [way, how, when] of waysBack) {
+  test(`what a person says on a held-back issue the drain filed wakes it once, never as new, whoever has the issue (${way})`, async () => {
+    const label = { labels: [{ name: "drain: triaged" }] }
+    for (const [holder, first, after = []] of [["peer", [claimPost(1, "peer", T(1))]], ["own", [blockedOwn(1, T(1))]], ["nobody", [claimPost(1, "peer", T(1)), about(2, "withdraws", 1, T(1))]], ["nobody since", [claimPost(1, "peer", T(1))], [about(2, "withdraws", 1, T(2))]]]) {
+      for (const [filed, extra] of [["label", label], ["marker", { body: `body\n${DRAIN_STATUS_MARKER}` }], ["label removed since", label]]) {
+        for (const [what, happens, why] of [
+          ["comment", ({ comments }) => { comments.push(personSays(20, T(3))); return {} }, "comment 20 by person"],
+          ["title", () => ({ title: "It loses data" }), "title or body edited"],
+          ["description", () => ({ body: `${extra.body ?? "body"}\nIt loses data.` }), "title or body edited"],
+          ["nothing", () => {}],
+        ]) {
+          const { told } = await toldOfHeldBack({ first, how, when, extra, happens: world => { world.commits.push(...after); const fields = happens(world); return fields && { ...fields, ...(filed === "label removed since" ? { labels: [] } : {}) } } })
+          assert.deepEqual(told, why ? [[9, why]] : [], `${holder}, ${filed}, ${what}`)
+        }
+      }
+    }
+  })
+
+  test(`what happens to a held-back issue somebody has wakes the drain once (${way})`, async () => {
+    const event = (fields, name) => ({ w }) => { w.events = async (_, number) => number === 9 ? [{ id: 1, created_at: T(3), actor: { login: "person" }, ...fields }] : []; return name ? { labels: [{ name }] } : {} }
+    for (const first of [[claimPost(1, "peer", T(1))], [blockedOwn(1, T(1))]]) for (const [happens, why] of [
+      [event({ event: "labeled", label: { name: "bug" } }, "bug"), "labeled bug"],
+      [event({ event: "assigned", assignee: { login: "sam" }, assigner: { login: "person" } }), "assigned sam"],
+      [event({ ...selfAssigned(T(3)), id: 2 }), "assigned maintainer"],
+      [event({ event: "reopened" }), "reopened"],
+      [({ w }) => { w.timeline = async (_, number) => number === 9 ? [crossReference(T(3), sourceIssue(43, { pull_request: {} }))] : []; return {} }, "cross-reference from acme/widgets#43"],
+      [({ comments }) => { comments.push(personSays(20, T(3), `Is this one stale?\n<!-- ouro-claim: ${owner.claimAs} -->`)); return {} }, "comment 20 by person"],
+    ]) assert.deepEqual((await toldOfHeldBack({ first, how, when, happens })).told, [[9, why]], `${first[0].body}, ${why}`)
+  })
+
+  test(`the drain's own changes to a held-back issue never wake it (${way})`, async () => {
+    const mine = claimPost(1, owner.claimAs, T(3))
+    const says = { ...blockedOwn(1, T(3)), body: `Blocked: the sign-in, ask Sam.\nPull request: #43\n<!-- ouro-claim: ${owner.claimAs} -->\n${DRAIN_STATUS_MARKER}` }
+    for (const [name, happens, first = [blockedOwn(1, T(1))]] of [
+      ["its assignment with an unread claim", ({ w, commits }) => { commits.push({ ...blockedOwn(2, T(3)) }); w.events = async () => [selfAssigned(T(3)), labelEvent(T(3), "drain: triaged")]; return {} }],
+      ["its status and claim comments", ({ comments }) => { comments.push({ ...statusComment(20, T(3)), body: says.body, created_at: T(3) }, { ...mine, id: 21, body: blockedOwn(1, T(3)).body }); return {} }],
+      ["a pull request only its unread claim names", ({ w, commits }) => { commits.push({ ...says, id: 2 }); w.timeline = async () => [crossReference(T(3), sourceIssue(43, { pull_request: {} }))]; return {} }],
+    ]) assert.deepEqual((await toldOfHeldBack({ first, how, when, happens })).told, [], name)
+  })
+
+  test(`a takeover of the drain's claim is told once when both are first read together (${way})`, async () => {
+    const mine = claimPost(1, owner.claimAs, T(0))
+    const taken = ouroPrPost(2, `Taken over by peer from ${owner.claimAs}: it stopped.`, "claim: peer", T(1))
+    const again = ouroPrPost(3, "Taken over by other from peer: it stopped.", "claim: other", T(1))
+    for (const labels of [[], [{ name: "drain: triaged" }]]) {
+      const tell = async options => (await toldOfHeldBack({ how, when, extra: { labels }, ...options })).told
+      const by = id => [[9, `comment ${id} by maintainer`]]
+      assert.deepEqual(await tell({ first: [mine], happens: ({ commits }) => { commits.push(taken) } }), by(shaOf(2)), "after first sight")
+      assert.deepEqual(await tell({ first: [mine, taken] }), by(shaOf(2)), "before it")
+      assert.deepEqual(await tell({ first: [mine, taken, again] }), by(shaOf(2)), "and taken over again")
+      assert.deepEqual(await tell({ first: [claimPost(3, "peer", T(1))], said: [mine, taken] }), by(2), "in comments")
+      assert.deepEqual(await tell({ first: [claimPost(3, "peer", T(1))], said: [blockedOwn(1, T(0))], happens: ({ comments }) => { comments.push({ ...taken, created_at: T(3), updated_at: T(3) }); return {} } }), by(2), "in a later comment")
+      const back = ouroPrPost(3, `Taken over by ${owner.claimAs} from peer: back.`, `claim: ${owner.claimAs}`, T(1))
+      back.body = back.body.replace("\n", "\nBlocked: the sign-in, ask Sam.\n")
+      assert.deepEqual(await tell({ first: [mine, taken, back] }), [], "and taken back")
+    }
+  })
+}
+
+test("a held-back issue whose claim in a comment is the drain's is offered as its claim once, and later news still wakes it", async () => {
+  for (const how of [undefined, 403]) {
+    const { told, w } = await toldOfHeldBack({ how, first: [claimPost(3, owner.claimAs, T(1))], said: [claimPost(1, owner.claimAs, T(1))],
+      happens: ({ w }) => { w.timeline = async (_, number) => number === 9 ? [crossReference(T(3), sourceIssue(43))] : []; return {} } })
+    assert.deepEqual(told, how ? [[9, "carry on"], [9, "cross-reference from acme/widgets#43"]] : [[9, "cross-reference from acme/widgets#43"]])
+    assert.equal(w.state().seen["9"].unjudged, undefined)
+  }
+})
+
 test("claims that can be read while the list is still refused are judged then, and told once", async () => {
   const taken = ouroPrPost(2, `Taken over by peer from ${owner.claimAs}: it stopped.`, "claim: peer", T(1))
   for (const listed of [true, false]) for (const full of [true, false]) {

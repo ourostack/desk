@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimsUnlisted, claimText, DRAIN_STATUS_MARKER, includeClaims, isFree, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readKeptClaims, RELEASED, releasedWork, statusNames } from "./issue-claims.js"
+import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimsUnlisted, claimText, DRAIN_STATUS_MARKER, includeClaims, isFree, lostTo, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readKeptClaims, RELEASED, releasedWork, statusNames } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -772,17 +772,18 @@ function newsEvent(event, rules, claims, login, openedAt, knownOpen = false) {
 /** An issue the drain filed or already triaged: a label in its `drain:` namespace, or its status marker in the body, is there before the poll first sees it, so it is already seen. */
 const filedByDrain = (issue) => (issue.labels ?? []).some((label) => (label?.name ?? "").toLowerCase().startsWith(DRAIN_LABEL_PREFIX)) || (issue.body ?? "").includes(DRAIN_STATUS_MARKER)
 
+const saidBy = (entry) => `comment ${entry.id} by ${entry.user?.login ?? "nobody"}`
+
 async function commentNews(api, repo, issue, rules, comments, tail = {}) {
   for (const entry of comments) {
     if (ownStatus(entry, api.login, rules.claimAs) || ownClaimComment(entry, api.login, rules.claimAs) || ignoredComment(entry, rules.comments) || (isBot(entry) && (await repeatsPrevious(api, repo, issue, entry, tail)))) continue
-    return `comment ${entry.id} by ${entry.user?.login ?? "nobody"}`
+    return saidBy(entry)
   }
   return null
 }
 
-/** What someone but the drain changed since `before` (a new issue, a title or body edit (an edit that only bots made to the body, such as a health table's refresh, is not news), an edit, another comment, a reopen or a label outside the drain's own), or null. The reason travels with the event. */
-async function changedByOthers(api, repo, issue, before, rules, edited, replies) {
-  if (!before) return filedByDrain(issue) ? null : "new issue"
+/** What someone but the drain changed since `before` (a new issue, a title or body edit (an edit that only bots made to the body, such as a health table's refresh, is not news), an edit, another comment, a reopen or a label outside the drain's own), or null. The reason travels with the event. With `unread`, what an unread claim of the drain's could explain waits until the claims can be read. */
+async function changedByOthers(api, repo, issue, before, rules, edited, replies, unread) {
   if (edited) return edited
   const since = before.updatedAt
   // A claim commit has no part in the issue's own time, so `isNew` says whether it came since.
@@ -791,13 +792,16 @@ async function changedByOthers(api, repo, issue, before, rules, edited, replies)
   const said = await commentNews(api, repo, issue, rules, comments, tail)
   if (said) return said
   // A reopen is the drain's own when its claim (a `drain:` label event) came up to CLAIM_SLACK_MS before it, so the read reaches back that far past the revision.
-  const feed = await api.issueEvents(repo, issue.number, isoSeconds(Date.parse(since) - CLAIM_SLACK_MS))
+  const waitedSince = before.unjudged?.since ?? since
+  const feed = await api.issueEvents(repo, issue.number, isoSeconds(Date.parse(waitedSince) - CLAIM_SLACK_MS))
   const claims = feed.filter(isDrainLabel)
   // `gh ouro-pr` assigns its own account right after a claim comment, and unassigns it right before a release comment.
   const ownClaims = replies.filter((entry) => ownClaimComment(entry, api.login, rules.claimAs)).map((entry) => ({ at: Date.parse(entry.created_at), event: entry.body.startsWith("Released") ? "unassigned" : "assigned" }))
-  const byClaim = (event) => [event.assigner, event.assignee].every((who) => who?.login?.toLowerCase() === api.login.toLowerCase()) && ownClaims.some((own) => own.event === event.event && Math.abs(Date.parse(event.created_at) - own.at) <= CLAIM_SLACK_MS)
-  const news = feed.filter((event) => event.created_at > since && !byClaim(event)).map((event) => newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))).find(Boolean)
-  return news ?? (await crossReference(api, repo, issue, since, [...comments, ...replies.filter((entry) => entry.isNew === false)], tail, rules.claimAs))
+  const toItself = (event) => [event.assigner, event.assignee].every((who) => who?.login?.toLowerCase() === api.login.toLowerCase())
+  const byClaim = (event) => toItself(event) && ownClaims.some((own) => own.event === event.event && Math.abs(Date.parse(event.created_at) - own.at) <= CLAIM_SLACK_MS)
+  const news = feed.filter((event) => (toItself(event) ? !unread && event.created_at > waitedSince : event.created_at > since) && !byClaim(event)).map((event) => newsEvent(event, rules, claims, api.login, Date.parse(issue.created_at))).find(Boolean)
+  if (news || unread) return news ?? null
+  return crossReference(api, repo, issue, waitedSince, [...comments, ...replies.filter((entry) => entry.isNew === false)], tail, rules.claimAs)
 }
 
 const OPENING_LABEL_MS = 60_000
@@ -1669,7 +1673,7 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
           const judged = claimsToJudge(listing, key, before, kept.get(issue.number))
           if (!judged && !before && !item.baseline) {
             // Held back from here on, so what people write on it meanwhile is still news.
-            item.heldBack = { ...seen[key], lookAgain: issueWaits(issue, replies, api.login), claimed: true, claimUnread: true, unjudged: true }
+            item.heldBack = { ...seen[key], lookAgain: issueWaits(issue, replies, api.login), claimed: true, claimUnread: true, unjudged: { claims: refs[key], since: issue.updated_at, known: filedByDrain(issue) } }
             if (issue.comments > 0) item.heldBack.lookAgain.count = issue.comments
           }
           if (!judged) throw kept.refused ?? Object.assign(new Error("Wait for the next poll: GitHub did not say who has the issue."), { code: "drains_claims_unread" })
@@ -1716,16 +1720,23 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
             seen[key].releaseHeld = true
           }
         }
-        // Held back only because its claims couldn't be read, so it is still new once they can be.
-        const stillNew = before?.unjudged && !unread
-        if (stillNew && isFree(drain, replies)) delete seen[key].claimed
-        if (!item.baseline) why = await changedByOthers(view, drain.repo, issue, stillNew ? undefined : before, rules, item.edited, replies)
-        const isNew = why === "new issue"
-        if (isNew && seen[key].claimed) {
-          why = offersNow(seen[key]) ? CARRY : null
-          if (stillNew) why = item.edited ?? await commentNews(view, drain.repo, issue, rules, replies.filter(reply => reply.isNew === undefined && reply.updated_at > before.updatedAt && !reply.body.includes("<!-- ouro-claim"))) ?? why
+        // An issue whose claims couldn't be read at first sight is judged as of then, once they can be. What changed since is judged as on any other.
+        const { unjudged } = before ?? {}
+        const firstSight = !item.baseline && (!before || unjudged)
+        const known = unjudged?.known || filedByDrain(issue)
+        const self = { ...drain, account: api.login }
+        if (unjudged && !unread && isFree(self, replies)) delete seen[key].claimed
+        const lost = drain.claimAs && lostTo(self, replies)
+        if (firstSight && !known && !seen[key].claimed) why = "new issue"
+        else if (!item.baseline) {
+          if (before) why = await changedByOthers(view, drain.repo, issue, before, rules, item.edited, replies, Boolean(unjudged) && unread)
+          if (firstSight && lost && lost.id !== before?.claimLost) why ??= saidBy(lost)
+          if (firstSight && !known && offersNow(seen[key])) why ??= CARRY
         }
-        if (unread && !offersNow(seen[key]) && (isNew || before?.unjudged)) seen[key].unjudged = true
+        if (unread) {
+          if (lost) seen[key].claimLost = lost.id
+          if (unjudged || firstSight) seen[key].unjudged = { claims: refs[key], since: issue.updated_at, ...unjudged, known: known || offersNow(seen[key]) }
+        }
       }
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
       complete(key)
@@ -1779,7 +1790,7 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
       continue
     }
     if (event.why === "new issue" && marker.claimed && !offersNow(marker)) {
-      if (marker.claimUnread) marker.unjudged = true
+      if (marker.claimUnread) marker.unjudged = { claims: marker.claimListed, since: marker.updatedAt, known: false }
       if (!hasReview(event)) continue
       event = { ...event, why: REVIEW }
     }
