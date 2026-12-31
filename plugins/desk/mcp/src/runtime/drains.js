@@ -14,7 +14,7 @@ import { setTimeout as pause } from "node:timers/promises"
 import { reservePoll, withheldPoll } from "../../scripts/drains-launcher.mjs"
 import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
-import { aliasFailures, CARRY, carriable, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, RELEASED, releasedWork, signedNames, statusNames } from "./issue-claims.js"
+import { aliasFailures, CARRY, carriable, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimText, DRAIN_STATUS_MARKER, includeClaims, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, RELEASED, releasedWork, signedRequest, statusNames } from "./issue-claims.js"
 import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
@@ -331,7 +331,7 @@ export function wakeMessage(repo, events, claimAs) {
   const handoff = claimAs && work
     ? `Claim each issue as you start its worker: gh ouro-pr claim <issue link> --as ${claimAs}. It assigns the issue and says who has it. If it says someone else does, leave it to them. If it says the work is already built, have the worker open the pull request from that commit. Keep your notes on the comment it posts: leave its first line as it is, write above its hidden marker and end with ${DRAIN_STATUS_MARKER} on a line of its own. Before a worker goes idle, verify its copy outside the worker or report why it could not be saved and who can help. On your ${claimAs} claim record "Ready for review: " followed by the verified commit URL or "coordinator verified transfer <SHA-256>". If nobody goes on, push any work, write the step that is left there too, then run gh ouro-pr release <issue link> --as ${claimAs}, unless it is really blocked or waiting.`
     : ""
-  const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. Ask somebody for something new, such as a review finding, in one new comment on the pull request it's about, or on the issue if there is none: nobody is told about an edit. End that comment with your named marker alone, because the plain one hides it from whoever waits for comments. Workers answer in separate comments without your named marker.` : ""
+  const status = claimAs ? `End your own status comments with <!-- ouro-drain-status: ${claimAs} --> on its own line, then ${DRAIN_STATUS_MARKER} on the next, so they don't wake you. On your claim comment, the plain marker is enough. When you need something new from somebody, such as a fix for review findings, ask for all of it in one new comment on the issue: nobody is told about an edit. Ask them to answer there, because comments on a pull request don't wake you. If it's about a pull request, add one line there that says what you need and links your comment. End both with your named marker alone, because the plain one hides them from whoever waits for comments. Workers answer in separate comments without your named marker.` : ""
   const release = ordinary.some(event => event.released)
     ? "Released issues are offers, not assignments. Check current claims, waits and stops, then claim available work before starting a worker. A delivery receipt proves no ownership. Leave another worker's issue to them."
     : ""
@@ -358,7 +358,7 @@ const digestOf = (issue, keys) => createHash("sha1").update(`${issue.title}\n${b
  */
 const ownStatus = (comment, login, claimAs) => {
   if (comment.user?.login?.toLowerCase() !== login.toLowerCase()) return false
-  if (!comment.body?.includes(DRAIN_STATUS_MARKER) && !(claimAs && signedNames(comment.body ?? "").length)) return false
+  if (!comment.body?.includes(DRAIN_STATUS_MARKER) && !(claimAs && signedRequest(comment.body ?? ""))) return false
   if (!claimAs) return true
   const names = statusNames(comment.body)
   return names.length > 0 && names.every(name => name === claimAs)
@@ -813,7 +813,8 @@ async function selfCaused(api, repo, issue, event, recentComments, tail, claimAs
   // The drain's marked status comment on this issue names the source: the link between an issue and the pull request the drain opened for it.
   const ref = `${escapePattern(where)}(?:#|/(?:pull|issues)/)${source.number}(?!\\d)`
   const mention = new RegExp(where === repo ? `(?:^|[^\\w/])#${source.number}(?!\\d)|${ref}` : ref, "u")
-  const ownMention = (comment) => ownStatus(comment, api.login, claimAs) && mention.test(comment.body)
+  // A request can ask about somebody else's pull request, so only a status names the drain's own.
+  const ownMention = (comment) => comment.body?.includes(DRAIN_STATUS_MARKER) && ownStatus(comment, api.login, claimAs) && mention.test(comment.body)
   if (recentComments.some(ownMention)) return true
   const here = await commentTail(api, repo, issue, tail, ownMention).catch(unlessTokenRefused([]))
   if (here.some(ownMention)) return true
