@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs/promises"
-import { writeFileSync } from "node:fs"
+import { existsSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { spawn, spawnSync } from "node:child_process"
@@ -12,9 +12,32 @@ import { argvsOf, assertRoute } from "./_route_around.js"
 import { afterLanding, beforeLanding, branchUpdate } from "../_index_commit_seam.js"
 import { shellQuote } from "../../../../../plugins/desk/mcp/src/util/shell-quote.js"
 import { removeTree } from "../_remove_tree.js"
+import { openTask, update } from "./_archive_retry_helpers.js"
 
 const trackBefore = "| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](mode-proof/notes.md) |\n"
 const trackAfter = "| Slug | State | Doing doc |\n|---|---|---|\n| `mode-proof` | done | [notes](_archive/mode-proof/notes.md) |\n"
+
+test("#4506: an unfinished task archives when its queued log wins the commit race", async () => {
+  const f = await openTask({ log: true })
+  assert.equal((await update(f, { log: "one new entry" })).status, "logged")
+  let winner
+  const result = await retry(f, {
+    input: { track: "t", slug: "mode-proof", evidence: "Completed and checked" },
+    spawnGit(command, args, options) {
+      if (!winner && existsSync(f.destination) && branchUpdate(args)) {
+        git(f.root, "commit", "-qm", "save log", "--", "t/_archive/mode-proof/log.md")
+        winner = git(f.root, "rev-parse", "HEAD")
+      }
+      return spawnSync(command, args, options)
+    },
+  })
+  assert.ok(winner)
+  assert.equal(result.status, "archived", result.publication?.reason)
+  assert.equal(git(f.root, "ls-tree", "-r", "HEAD", "--", "t/mode-proof"), "")
+  assert.match(git(f.root, "show", "HEAD:t/_archive/mode-proof/task.md"), /^status: done$/mu)
+  assert.equal(git(f.root, "show", "HEAD:t/_archive/mode-proof/log.md").split("one new entry").length - 1, 1)
+  assert.equal(git(f.root, "status", "--porcelain"), "")
+})
 
 async function timedOutArchive({ track = true, trackContent = trackBefore, committed = false, ...policy } = {}) {
   const f = await archiveFixture(policy)
