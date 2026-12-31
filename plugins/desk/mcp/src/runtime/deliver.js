@@ -3014,6 +3014,8 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       return { state: "delivered", delivered: [...new Set([...(promoted?.delivered ?? []), ...built.replayed])], skipped: built.skipped, checkout, ...promotedMeta(activeQuarantine, promoted) }
     }
 
+    // Before any push of this attempt, so an answer the guard gives is never older than this.
+    const askedAt = new Date().toISOString()
     let initial
     let collapsedRemoteBlocking = []
     let collapsedDeliveredPaths = []
@@ -3066,7 +3068,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
       if (remoteQuarantineConflicts.length > 0) {
         const retirePending = [...new Set([...(policy !== null ? [built.head] : []), ...(promoted?.candidates ?? []), ...closedAbandoned])]
         return {
-          state: "partial", partial: true, reason: "conflict",
+          state: "partial", partial: true, reason: "conflict", asked_at: askedAt,
           delivered: collapsedDeliveredCommits, delivered_paths: collapsedDeliveredPaths,
           skipped: [...built.skipped, { commit: activeQuarantine.base_head, paths: remoteQuarantineConflicts }],
           paths: remoteQuarantineConflicts, blocking: collapsedRemoteBlocking,
@@ -3109,6 +3111,11 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
     // Attempt safe path-level isolation ONLY when the push itself was refused by a local authoritative admission guard with structured per-path diagnostics.
     const admissionReason = policy !== null ? "publication_blocked" : "admission_blocked"
     if (initial.pushRefused === true) {
+      // The guard can take minutes, and another worker may have published around the file meanwhile.
+      if (overtaken()) {
+        cleanup()
+        return { state: "superseded", delivered: [], skipped: [] }
+      }
       if (more && hasStructuredAdmissionRefusal(initial.stderr)) {
         // Isolate against the final tree: later commits may repair a refusal in this prefix.
         cleanup()
@@ -3209,6 +3216,10 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
         const priorOntoByPath = new Map((activeQuarantine?.paths ?? []).map((entry) => [entry.path, entry.onto_entry]))
 
         for (let isoRound = 1; isoRound <= MAX_ISOLATION_ROUNDS; isoRound += 1) {
+          if (overtaken()) {
+            cleanup()
+            return { state: "superseded", delivered: [], skipped: [] }
+          }
           const expanded = expandCoupledPaths({
             topGit, effectiveOnto, candidateHead: built.head, inspectCommits, priorCouplings, quarantinedMap, fullChangedSet,
           })
@@ -3302,7 +3313,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
               : built.skipped
             const retirePending = [...new Set([...(policy !== null ? [builtIso.commit] : []), ...(promoted?.candidates ?? []), ...closedAbandoned])]
             return {
-              state: "partial", partial: true, reason: admissionReason,
+              state: "partial", partial: true, reason: admissionReason, asked_at: askedAt,
               delivered: [...new Set([...(promoted?.delivered ?? []), ...deliveredCommits])],
               delivered_paths: builtIso.isolatedChanged,
               skipped,

@@ -7,7 +7,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, readFileSync, appendFileSync, mkdirSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { pathToFileURL } from "node:url"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -15,7 +15,9 @@ import { mkTempRoot } from "../_temp_roots.js"
 import { SYNC_PUSH_SCRIPT } from "./_admission_isolation_helpers.js"
 import { bare, commit, git, mkShared, requireLinear, subjectsOnOrigin } from "./_sync_delivery.js"
 import { recordToolCommit } from "../../../../../plugins/desk/mcp/src/util/tool-commits.js"
-import { readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { markLogsPending, readSyncStatus, updateSyncStatus } from "../../../../../plugins/desk/mcp/src/runtime/sync-worker.js"
+import { syncStatusPath } from "../../../../../plugins/desk/mcp/src/runtime/push-order.js"
+import { recordLogEntry } from "../../../../../plugins/desk/mcp/src/runtime/log-entries.js"
 
 const WORKER = pathToFileURL(path.join(path.dirname(SYNC_PUSH_SCRIPT), "..", "src", "runtime", "sync-worker.js")).href
 const SAVES = 20
@@ -23,6 +25,8 @@ const SAVES = 20
 const HELD_STEP = 3
 const skip = process.platform === "win32" && "the recording `git` is a shell script"
 const WITHHELD = "tasks/page.html"
+const ALSO_WITHHELD = "tasks/second.html"
+const LOG = "tasks/ship/log.md"
 const subjects = Array.from({ length: SAVES }, (_, i) => `save ${String(i + 1).padStart(2, "0")}`)
 
 // A crew desk replays all its saves at once and follows what was published. After a squash merge, Git also lists the merged saves as unpublished for good.
@@ -33,14 +37,15 @@ const both = (top, bottom) => `${top}\nunchanged\nunchanged\n${bottom}\n`
 
 // With `merged`, one more waiting save edits a file the remote has also changed, so what is published has a different patch.
 // With `withheld`, the desk also holds a file its own guard refuses to publish: "new", or "earlier" when a delivery has already worked around it.
-// The first worker is held inside its third replay step, or with `heldAt: "fetch"` in the fetch that opens its delivery.
-async function world({ crew = false, squashed = false, merged = false, linear = false, withheld = null, heldAt = "cherry-pick" } = {}) {
+// With `two`, the guard refuses two files and names one at a time, so publishing around them takes a third push.
+// The first worker is held inside its third replay step, or with `heldAt` in its first "fetch" or "push". `holdInGuard: "first 2"` holds that
+// worker inside the guard's second refusal instead. The held command fails when the test has written `fail`, and while `no-commits` is there, no
+// worker can commit a log entry. `holdPeerOnceRecorded` holds the peer right after it has recorded its new checkpoint.
+async function world({ crew = false, squashed = false, merged = false, linear = false, withheld = null, two = false, heldAt = "cherry-pick", holdInGuard = null, holdPeerOnceRecorded = false } = {}) {
   const shared = await mkShared()
   const { origin, desk, elsewhere } = shared
   const dir = await mkTempRoot("desk-peer-published-")
   const log = path.join(dir, "git.log")
-  const held = path.join(dir, "held")
-  const go = path.join(dir, "go")
   writeFileSync(log, "")
   if (crew || merged) {
     if (crew) await commit(desk, "_meta/crew.json", "{}\n", "crew desk")
@@ -61,15 +66,27 @@ async function world({ crew = false, squashed = false, merged = false, linear = 
     updateSyncStatus(desk, process.env, { publication: { head, source_head: head, base: "main", merge } })
   }
   if (withheld) {
+    writeFileSync(path.join(dir, "hold-in-guard"), holdInGuard ?? "nobody")
     writeFileSync(path.join(desk, ".git", "hooks", "pre-push"), `#!/bin/sh
 while read -r _ sha _ _; do
-  git ls-tree -r --name-only "$sha" | grep -qx '${WITHHELD}' || continue
-  printf '%s\\n' cit.context-guard.tree/1 'publication-guard: admission: refs/heads/main: context admission refused' '::error::${WITHHELD}: not allowed here' >&2
-  exit 1
+  for file in ${WITHHELD} ${ALSO_WITHHELD}; do
+    git ls-tree -r --name-only "$sha" | grep -qx "$file" || continue
+    printf '%s\\n' cit.context-guard.tree/1 'publication-guard: admission: refs/heads/main: context admission refused' "::error::$file: not allowed here" >&2
+    echo . >> "${dir}/$DESK_ROLE-refused"
+    if [ "$DESK_ROLE $(grep -c . "${dir}/$DESK_ROLE-refused")" = "$(cat '${dir}/hold-in-guard')" ]; then
+      : > "${dir}/$DESK_ROLE-held"
+      while [ ! -e "${dir}/$DESK_ROLE-go" ]; do sleep 0.05; done
+    fi
+    exit 1
+  done
 done
 `, { mode: 0o755 })
     await commit(desk, WITHHELD, "<p>private</p>\n", "a file the guard refuses")
     recordToolCommit(desk, process.env, git(desk, ["rev-parse", "HEAD"]).trim())
+    if (two) {
+      await commit(desk, ALSO_WITHHELD, "<p>also private</p>\n", "another file the guard refuses")
+      recordToolCommit(desk, process.env, git(desk, ["rev-parse", "HEAD"]).trim())
+    }
     if (withheld === "earlier") {
       await commit(desk, "tasks/beside.md", "beside\n", "beside it")
       spawnSync(process.execPath, [SYNC_PUSH_SCRIPT, "--root", desk, "--debounce-ms", "0"], { env: process.env, encoding: "utf8", timeout: 120_000 })
@@ -90,16 +107,25 @@ done
   }
   if (linear) requireLinear(origin)
   const real = spawnSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim()
+  const tip = git(desk, ["rev-parse", "HEAD"]).trim()
   mkdirSync(path.join(dir, "bin"))
   writeFileSync(path.join(dir, "bin", "git"), `#!/bin/sh
 if [ -n "$DESK_ROLE" ]; then
   printf '%s %s \\n' "$DESK_ROLE" "$*" >> '${log}'
   case "$DESK_ROLE: $* " in first:*" ${heldAt} "*)
-    if [ "$(grep -c '^first .* ${heldAt} ' '${log}')" -eq ${heldAt === "fetch" ? 1 : HELD_STEP} ]; then
-      : > '${held}'
-      while [ ! -e '${go}' ]; do sleep 0.05; done
+    if [ "$(grep -c '^first .* ${heldAt} ' '${log}')" -eq ${heldAt === "cherry-pick" ? HELD_STEP : 1} ]; then
+      : > '${dir}/first-held'
+      while [ ! -e '${dir}/first-go' ]; do sleep 0.05; done
+      if [ -e '${dir}/fail' ]; then echo 'fatal: unable to access the remote: Could not resolve host' >&2; exit 128; fi
     fi ;;
   esac
+  case " $* " in *" commit-tree "*" -F "*)
+    if [ -e '${dir}/no-commits' ]; then echo 'fatal: the machine is too busy' >&2; exit 128; fi ;;
+  esac
+  if [ '${holdPeerOnceRecorded}' = true ] && [ "$DESK_ROLE" = peer ] && grep -q '"base_head": *"${tip}"' '${syncStatusPath({ root: desk, env: process.env })}'; then
+    : > '${dir}/peer-held'
+    while [ ! -e '${dir}/peer-go' ]; do sleep 0.05; done
+  fi
 fi
 exec '${real}' "$@"
 `, { mode: 0o755 })
@@ -109,27 +135,29 @@ exec '${real}' "$@"
   }
   const args = [SYNC_PUSH_SCRIPT, "--root", desk, "--debounce-ms", "0"]
   const run = (role, launch = args) => spawnSync(process.execPath, launch, { env: env(role), encoding: "utf8", timeout: 120_000 })
-  // The peer whose push is refused: the same worker, without the 82 s it would spend waiting between retries.
-  const runRefusedPeer = () => run("peer", ["--input-type=module", "-e", `
+  // The same worker, without the 82 s it would spend waiting between retries.
+  const runWithoutRetries = (role) => run(role, ["--input-type=module", "-e", `
     import { runPushWorker, runSyncPushCli } from ${JSON.stringify(WORKER)}
     process.exitCode = await runSyncPushCli({ argv: ${JSON.stringify(args.slice(1))}, runWorker: (options) => runPushWorker({ ...options, retryDelaysMs: [] }) })
   `])
 
-  // The first worker, stopped at the held command.
-  const startFirst = async (t) => {
+  // A worker, stopped where the world holds it.
+  const start = async (t, role) => {
+    const [held, go] = [path.join(dir, `${role}-held`), path.join(dir, `${role}-go`)]
     // Piped output keeps the worker in this process. With no output it hands itself to a shell that waits its turn (push-order.js).
-    const child = spawn(process.execPath, args, { env: env("first"), detached: true, stdio: ["ignore", "pipe", "pipe"] })
+    const child = spawn(process.execPath, args, { env: env(role), detached: true, stdio: ["ignore", "pipe", "pipe"] })
     let said = ""
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { said += chunk })
     const exited = new Promise((resolve) => child.on("exit", resolve))
     // The held step ends on its own if the test never opens the gate.
     t.after(() => writeFileSync(go, ""))
     for (let waited = 0; !existsSync(held); waited += 1) {
-      assert.ok(waited < 1200 && child.exitCode === null, `the first worker reaches its held ${heldAt}: ${said}`)
+      assert.ok(waited < 1200 && child.exitCode === null, `the ${role} worker reaches the place it is held: ${said}`)
       await sleep(50)
     }
     return { child, exited, said: () => said, release: () => { writeFileSync(go, ""); return exited } }
   }
+  const startFirst = (t) => start(t, "first")
 
   // Replay steps and pushes `role` started, before and after the moment the test marked.
   const counts = (role) => {
@@ -182,7 +210,7 @@ echo . >> '${dir}/peer-received'
 [ "$(wc -l < '${dir}/peer-received')" -le ${accepted} ]
 `, { mode: 0o755 })
   }
-  return { ...shared, pending, run, runRefusedPeer, startFirst, counts, mark, listed, unpublished, exactlyOnce, nextRunIsQuiet, refusePeerAfter, publishSome }
+  return { ...shared, dir, pending, run, start, runWithoutRetries, startFirst, counts, mark, listed, unpublished, exactlyOnce, nextRunIsQuiet, refusePeerAfter, publishSome }
 }
 
 const report = (t, w) => {
@@ -210,7 +238,7 @@ for (const [name, kind] of KINDS) {
     const w = await world(kind)
     w.refusePeerAfter(0)
     const first = await w.startFirst(t)
-    assert.notEqual(w.runRefusedPeer().status, 0)
+    assert.notEqual(w.runWithoutRetries("peer").status, 0)
     assert.ok(w.counts("peer").before.pushes > 0, "the peer tried")
     assert.deepEqual(w.unpublished(), subjects)
     w.mark()
@@ -238,7 +266,7 @@ for (const [name, kind] of KINDS) {
     else {
       // The remote takes the peer's first batch of 16 and nothing after it. A crew desk sends everything in one push.
       w.refusePeerAfter(1)
-      assert.notEqual(w.runRefusedPeer().status, 0)
+      assert.notEqual(w.runWithoutRetries("peer").status, 0)
     }
     assert.deepEqual(w.unpublished(), subjects.slice(16))
     w.mark()
@@ -341,6 +369,43 @@ for (const [how, leave] of [
 }
 
 // A delivery around a withheld file publishes the other saves as one commit, and Git goes on listing them all (#4479).
+const PAGES = new Map([[WITHHELD, "<p>private</p>\n"], [ALSO_WITHHELD, "<p>also private</p>\n"]])
+
+const landedOnce = (w, file, content) => {
+  assert.equal(bare(w.origin, ["show", `main:${file}`]), content)
+  assert.equal(bare(w.origin, ["log", "--format=%h", "main", "--", file]).trim().split("\n").length, 1, file)
+}
+
+// Every save is on the remote once, and the desk's record says what is withheld: `held`, or nothing when the guard allows it all.
+const allPublishedBut = (w, held = [WITHHELD]) => {
+  for (const [i, subject] of subjects.entries()) landedOnce(w, `tasks/m${i}.md`, `${subject}\n`)
+  const { blocked, reason, paths, partial_delivery, quarantine } = readSyncStatus({ root: w.desk, env: process.env })
+  const recorded = { blocked, reason, paths, partial_delivery, held: quarantine?.paths.map((entry) => entry.path) }
+  for (const file of held.length ? held : [WITHHELD]) {
+    assert.equal(readFileSync(path.join(w.desk, file), "utf8"), PAGES.get(file))
+    if (held.length) assert.equal(bare(w.origin, ["log", "--format=%h", "main", "--", file]), "")
+    else landedOnce(w, file, PAGES.get(file))
+  }
+  assert.deepEqual(recorded, held.length
+    ? { blocked: true, reason: "admission_blocked", paths: held, partial_delivery: true, held }
+    : { blocked: false, reason: null, paths: [], partial_delivery: false, held: undefined })
+}
+
+// A running shell reads its script as it goes, so the new guard replaces the file instead of being written into it.
+const repairGuard = (w) => {
+  const hook = path.join(w.desk, ".git", "hooks", "pre-push")
+  writeFileSync(`${hook}.new`, "#!/bin/sh\n", { mode: 0o755 })
+  renameSync(`${hook}.new`, hook)
+}
+
+const nextReplaysNothing = (t, w) => {
+  const tip = bare(w.origin, ["rev-parse", "main"])
+  w.run("next")
+  t.diagnostic(`next: ${JSON.stringify(w.counts("next"))}`)
+  assert.equal(w.counts("next").after.steps, 0)
+  assert.equal(bare(w.origin, ["rev-parse", "main"]), tip)
+}
+
 for (const [name, kind, { later = false, allowed = false } = {}] of [
   ["a desk that has withheld a file before", { withheld: "earlier" }],
   ["a crew desk that has withheld a file before", { withheld: "earlier", crew: true }],
@@ -351,49 +416,135 @@ for (const [name, kind, { later = false, allowed = false } = {}] of [
 ]) {
   test(`the first worker stops once another has published all it can on ${name}`, { skip }, async (t) => {
     const w = await world(kind)
-    const landedOnce = (file, content) => {
-      assert.equal(bare(w.origin, ["show", `main:${file}`]), content)
-      assert.equal(bare(w.origin, ["log", "--format=%h", "main", "--", file]).trim().split("\n").length, 1, file)
-    }
-    const check = () => {
-      for (const [i, subject] of subjects.entries()) landedOnce(`tasks/m${i}.md`, `${subject}\n`)
-      const { blocked, reason, paths, partial_delivery, quarantine } = readSyncStatus({ root: w.desk, env: process.env })
-      const recorded = { blocked, reason, paths, partial_delivery, held: quarantine?.paths.map((entry) => entry.path) }
-      assert.equal(readFileSync(path.join(w.desk, WITHHELD), "utf8"), "<p>private</p>\n")
-      if (allowed) {
-        landedOnce(WITHHELD, "<p>private</p>\n")
-        assert.deepEqual(recorded, { blocked: false, reason: null, paths: [], partial_delivery: false, held: undefined })
-      } else {
-        assert.equal(bare(w.origin, ["log", "--format=%h", "main", "--", WITHHELD]), "")
-        assert.deepEqual(recorded, { blocked: true, reason: "admission_blocked", paths: [WITHHELD], partial_delivery: true, held: [WITHHELD] })
-      }
-    }
+    const held = allowed ? [] : [WITHHELD]
     const first = await w.startFirst(t)
-    if (allowed) writeFileSync(path.join(w.desk, ".git", "hooks", "pre-push"), "#!/bin/sh\n")
+    if (allowed) repairGuard(w)
     const peer = w.run("peer")
-    check()
+    allPublishedBut(w, held)
     const tip = bare(w.origin, ["rev-parse", "main"])
     if (later) await commit(w.desk, "tasks/later.md", "later\n", "later save")
     w.mark()
     const status = await first.release()
     report(t, w)
-    check()
+    allPublishedBut(w, held)
     assert.equal(status, peer.status, first.said())
     const { before, after } = w.counts("first")
     assert.deepEqual(before, { steps: HELD_STEP, pushes: 0 })
     if (later) {
       // Only the newer save is replayed. Its push is refused with the withheld file in it, then goes through without.
       assert.deepEqual(after, { steps: 1, pushes: 2 }, first.said())
-      landedOnce("tasks/later.md", "later\n")
+      landedOnce(w, "tasks/later.md", "later\n")
     } else {
       assert.deepEqual(after, { steps: 0, pushes: 0 }, first.said())
       assert.equal(bare(w.origin, ["rev-parse", "main"]), tip)
     }
-    const settled = bare(w.origin, ["rev-parse", "main"])
-    w.run("next")
-    t.diagnostic(`next: ${JSON.stringify(w.counts("next"))}`)
-    assert.equal(w.counts("next").after.steps, 0)
-    assert.equal(bare(w.origin, ["rev-parse", "main"]), settled)
-    check()
+    nextReplaysNothing(t, w)
+    allPublishedBut(w, held)
+  })
+}
+
+for (const withheld of ["earlier", "new"]) {
+  const time = withheld === "new" ? "for the first time" : "again"
+
+  for (const command of ["fetch", "push"]) {
+    test(`a worker whose ${command} fails after another withheld a file ${time} keeps that worker's record`, { skip }, async (t) => {
+      const w = await world({ withheld, heldAt: command })
+      const first = await w.startFirst(t)
+      w.run("peer")
+      allPublishedBut(w)
+      const recorded = readSyncStatus({ root: w.desk, env: process.env })
+      const tip = bare(w.origin, ["rev-parse", "main"])
+      writeFileSync(path.join(w.dir, "fail"), "")
+      w.mark()
+      await first.release()
+      report(t, w)
+      assert.deepEqual(w.counts("first").after, { steps: 0, pushes: 0 }, first.said())
+      assert.equal(bare(w.origin, ["rev-parse", "main"]), tip)
+      assert.deepEqual(readSyncStatus({ root: w.desk, env: process.env }).quarantine, recorded.quarantine)
+      allPublishedBut(w)
+      nextReplaysNothing(t, w)
+    })
+  }
+
+  test(`the record is right when a worker that withheld a file ${time} is killed before it has counted what is left`, { skip }, async (t) => {
+    const w = await world({ withheld, holdPeerOnceRecorded: true })
+    const old = { at: "2026-01-01T00:00:00.000Z", last_push_at: "2026-01-01T00:00:00.000Z" }
+    updateSyncStatus(w.desk, process.env, { ...old, blocked: true, reason: "unreachable", error: "an old failure", unpushed: 99 })
+    const first = await w.startFirst(t)
+    const peer = await w.start(t, "peer")
+    process.kill(-peer.child.pid, "SIGKILL")
+    await peer.exited
+    // Until somebody counts, the record says the count isn't known.
+    allPublishedBut(w)
+    assert.equal(readSyncStatus({ root: w.desk, env: process.env }).unpushed, null)
+    w.mark()
+    await first.release()
+    report(t, w)
+    assert.deepEqual(w.counts("first").after, { steps: 0, pushes: 0 }, first.said())
+    allPublishedBut(w)
+    const recorded = readSyncStatus({ root: w.desk, env: process.env })
+    assert.ok(recorded.at > old.at && recorded.last_push_at > old.last_push_at, JSON.stringify(recorded))
+    assert.doesNotMatch(recorded.error, /an old failure/u)
+    nextReplaysNothing(t, w)
+    assert.equal(recorded.unpushed, readSyncStatus({ root: w.desk, env: process.env }).unpushed)
+    assert.ok(recorded.unpushed > 0 && recorded.unpushed < 99, String(recorded.unpushed))
+  })
+
+  test(`a guard repaired after it refused a file ${time} is asked again by the worker started for that`, { skip }, async (t) => {
+    const w = await world({ withheld, holdInGuard: `peer ${withheld === "new" ? 2 : 1}` })
+    const peer = await w.start(t, "peer")
+    repairGuard(w)
+    const first = await w.startFirst(t)
+    await peer.release()
+    allPublishedBut(w)
+    w.mark()
+    assert.equal(await first.release(), 0, first.said())
+    report(t, w)
+    assert.deepEqual(w.counts("first").after, { steps: 0, pushes: 1 }, first.said())
+    allPublishedBut(w, [])
+    w.nextRunIsQuiet()
+  })
+}
+
+test("a log entry that couldn't be committed is tried again after another worker withheld a file", { skip }, async (t) => {
+  const w = await world({ withheld: "earlier" })
+  const entry = "\n## 2026-12-30 18:21\n\nstill waiting\n"
+  await commit(w.desk, LOG, "# Log\n", "a log")
+  assert.ok(recordLogEntry(w.desk, LOG, [entry]))
+  appendFileSync(path.join(w.desk, LOG), entry)
+  markLogsPending({ root: w.desk, env: process.env })
+  const noCommits = path.join(w.dir, "no-commits")
+  writeFileSync(noCommits, "")
+  const first = await w.startFirst(t)
+  w.runWithoutRetries("peer")
+  allPublishedBut(w)
+  assert.equal(bare(w.origin, ["show", `main:${LOG}`]), "# Log\n")
+  rmSync(noCommits)
+  w.mark()
+  await first.release()
+  report(t, w)
+  assert.equal(w.counts("first").after.steps, 1, first.said())
+  assert.equal(bare(w.origin, ["show", `main:${LOG}`]).split("still waiting").length, 2)
+  allPublishedBut(w)
+  nextReplaysNothing(t, w)
+})
+
+// The guard refuses the first batch of saves, then all of them together, then all but the first file.
+for (const [which, refusal] of [["first", 1], ["second", 2], ["third", 3]]) {
+  test(`a worker inside the guard's ${which} refusal pushes nothing more once another has published`, { skip }, async (t) => {
+    const w = await world({ withheld: "new", two: true, heldAt: "nothing", holdInGuard: `first ${refusal}` })
+    const first = await w.startFirst(t)
+    w.run("peer")
+    allPublishedBut(w, [WITHHELD, ALSO_WITHHELD])
+    const tip = bare(w.origin, ["rev-parse", "main"])
+    w.mark()
+    await first.release()
+    report(t, w)
+    const { before, after } = w.counts("first")
+    assert.equal(before.pushes, refusal)
+    assert.deepEqual(after, { steps: 0, pushes: 0 }, first.said())
+    assert.equal(bare(w.origin, ["rev-parse", "main"]), tip)
+    allPublishedBut(w, [WITHHELD, ALSO_WITHHELD])
+    nextReplaysNothing(t, w)
   })
 }
