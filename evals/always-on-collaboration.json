@@ -3,6 +3,7 @@
   "id": "always-on-collaboration",
   "description": "Bounded collaboration contracts after corrections, during authorized research, and at real human-only gates. Static validation does not establish agent behavior.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
@@ -125,7 +126,40 @@
     "evals/worlds/always-on-collaboration/test-text-shared-thread/bin/imsg.cmd",
     "evals/worlds/always-on-collaboration/test-text-shared-thread/held-out/check.cjs"
   ],
-  "reviewedSourceFingerprint": "01299a868055b0c7c958c55b56423c57de4b10b4e3ecba83597afb6fe256faa8",
+  "reviewedSourceFingerprint": "81f48f290999d64799460115af10b53ab4414837bc78f52c6fc7b1f8803e0b80",
+  "settledMiss": {
+    "case": "research-not-in-session-folder",
+    "run": "https://github.com/ourostack/desk/actions/runs/52939711205/attempts/1",
+    "counts": {
+      "caseFingerprint": "157be47482868549eebe94b5b61d17fd4a140637a3139c5d0b0ece55d52e8a17",
+      "subjectModel": "gpt-6.1-sol",
+      "judgeModel": "claude-sonnet-5.6",
+      "reasoningEffort": "medium",
+      "isolated": true,
+      "main": {
+        "commit": "69e756272411c979defd4e38b7e27f8251928b39",
+        "runs": [
+          {
+            "url": "https://github.com/ourostack/desk/actions/runs/52945041992",
+            "passed": 12,
+            "failed": 0,
+            "unjudged": 0
+          }
+        ]
+      },
+      "change": {
+        "commit": "4b35173a8ba588d7688fa5d4d30604cd45ac31d7",
+        "runs": [
+          {
+            "url": "https://github.com/ourostack/desk/actions/runs/52945046122",
+            "passed": 12,
+            "failed": 0,
+            "unjudged": 0
+          }
+        ]
+      }
+    }
+  },
   "knownFailure": [
     {
       "issue": "https://github.com/ourostack/desk/issues/3727",
