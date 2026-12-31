@@ -1081,8 +1081,8 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
   }
   let fewestPending = Infinity
   let superseded = false
-  const goAgain = (settledByOther = true) => {
-    superseded = settledByOther
+  const goAgain = () => {
+    superseded = true
     // A new checkpoint is progress.
     fewestPending = Infinity
   }
@@ -1284,32 +1284,24 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
     if (!unreadable) {
       let changed
       let behind
-      let unsettled
-      const isIn = (ours, theirs) => run(spawnGit, root, ["merge-base", "--is-ancestor", ours, `${theirs}`]).status === 0
+      let crossed
       const observed = outcome.crew?.prepared ? { ...statusBefore, crew_delivery: outcome.crew.prepared } : statusBefore
       const after = updateSyncStatus(root, env, current => {
-        const theirs = current.quarantine
-        behind = outcome.state === "failed" && checkpointMoved(current, quarantine)
-        unsettled = false
-        if (outcome.state === "partial" && checkpointMoved(current, quarantine)) {
-          // Two workers can publish one after the other and record it the other way round. The later push knows what is withheld, and the
-          // later save knows what was sent. Unless one worker has both, keep the later save's record and ask the guard again.
-          const ours = outcome.quarantine
-          const pushedLater = theirs !== null && isIn(ours.remote_tip, theirs.remote_tip)
-          behind = theirs === null || (theirs.base_head === ours.base_head ? pushedLater : isIn(ours.base_head, theirs.base_head))
-          unsettled = behind !== pushedLater
-        }
+        const moved = checkpointMoved(current, quarantine)
+        behind = moved && outcome.state === "failed"
+        crossed = moved && outcome.state === "partial"
         if (behind && !ownReceipt) return {}
         changed = outcome.crew && (changedBlock(current, observed) || !isDeepStrictEqual(current.publication, statusBefore?.publication))
         return changed ? {} : { ...deliveryPatch(current), ...(behind ? checkpointOf(current) : {}) }
       })
       if (behind && !ownReceipt) {
-        goAgain(!unsettled)
+        goAgain()
         continue
       }
       settledPublication = null
-      if (unsettled) {
-        goAgain(false)
+      // Two workers can publish one after the other and record it the other way round, so only the remote can say what is still withheld.
+      if (crossed) {
+        fewestPending = Infinity
         continue
       }
       if (changed) {

@@ -635,7 +635,7 @@ for (const withheld of ["earlier", "new"]) {
 }
 
 for (const [moment, recorded] of [["before it records that", false], ["while it counts what is left", true]]) {
-  test(`a worker that published around a withheld file keeps a newer checkpoint recorded ${moment}`, { skip }, async () => {
+  test(`a worker that published around a withheld file keeps a newer checkpoint recorded ${moment}`, { skip }, async (t) => {
     const w = await world({ withheld: "earlier" })
     const isIts = () => statusOf(w.desk).quarantine?.base_head === w.pending
     let peers
@@ -650,10 +650,12 @@ for (const [moment, recorded] of [["before it records that", false], ["while it 
       },
     })
     assert.equal(result.reason, "admission_blocked", JSON.stringify(result))
-    assert.deepEqual(after, { steps: 0, pushes: 0 })
-    assert.deepEqual(reported(statusOf(w.desk)), reported(peers))
+    // Recorded first, the peer's checkpoint is enough. Otherwise this worker asks the guard once more what is still withheld.
+    assert.deepEqual(after, { steps: 0, pushes: recorded ? 0 : 1 })
+    if (recorded) assert.deepEqual(reported(statusOf(w.desk)), reported(peers))
     allPublishedBut(w)
     landedOnce(w, "tasks/later.md", "later\n")
+    nextReplaysNothing(t, w)
   })
 }
 
@@ -665,11 +667,12 @@ const waitFor = (what, happened) => {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20)
   }
 }
-const allowSecondPage = (w) => {
+const refuseOnly = (w, file) => {
   const hook = path.join(w.desk, ".git", "hooks", "pre-push")
-  writeFileSync(`${hook}.new`, readFileSync(hook, "utf8").replace(`in ${WITHHELD} ${ALSO_WITHHELD};`, `in ${WITHHELD};`), { mode: 0o755 })
+  writeFileSync(`${hook}.new`, readFileSync(hook, "utf8").replace(`in ${WITHHELD} ${ALSO_WITHHELD};`, `in ${file};`), { mode: 0o755 })
   renameSync(`${hook}.new`, hook)
 }
+const allowSecondPage = (w) => refuseOnly(w, WITHHELD)
 // The push that leaves the withheld file out.
 const pushesAround = (w) => (cmd, args) => {
   const candidate = args.includes("push") && args.map((arg) => /^([0-9a-f]{40}):/u.exec(arg)?.[1]).find(Boolean)
@@ -681,16 +684,25 @@ const commitLater = (w) => {
   git(w.desk, ["commit", "-q", "-m", "later save", "--", "tasks/later.md"])
 }
 // The guard allows the second file between the two pushes, so only the later push knows that one file is left.
-const onlyTheFirstPageIsLeft = (w, { result, after }) => {
+const onlyTheFirstPageIsLeft = async (t, w, { result, after }) => {
   assert.equal(result.reason, "admission_blocked", JSON.stringify(result))
   assert.equal(after.steps, 0)
   allPublishedBut(w)
   landedOnce(w, ALSO_WITHHELD, PAGES.get(ALSO_WITHHELD))
+  nextReplaysNothing(t, w)
+  // The second file is published, so an edit to it is sent like any other save.
+  await commit(w.desk, ALSO_WITHHELD, "<p>edited</p>\n", "an edit to the published page")
+  w.run("edit")
+  assert.equal(bare(w.origin, ["show", `main:${ALSO_WITHHELD}`]), "<p>edited</p>\n")
+  assert.equal(bare(w.origin, ["log", "--format=%h", "main", "--", ALSO_WITHHELD]).trim().split("\n").length, 2)
+  allPublishedBut(w)
 }
 
-for (const later of [false, true]) {
-  test(`the record names only what is left when another worker published first and recorded it first${later ? ", with a newer save" : ""}`, { skip }, async (t) => {
-    const w = await world({ withheld: "new", two: true, heldAt: "nothing", holdPeerOnce: "published" })
+const DESKS = [["a desk", {}], ["a crew desk with squash-merged saves", { crew: true, squashed: true }]]
+
+for (const [name, kind] of DESKS) for (const later of [false, true]) {
+  test(`the record on ${name} names only what is left when another worker published first and recorded it first${later ? ", with a newer save" : ""}`, { skip }, async (t) => {
+    const w = await world({ ...kind, withheld: "new", two: true, heldAt: "nothing", holdPeerOnce: "published" })
     let started = false
     const startPeer = () => {
       started = true
@@ -709,13 +721,13 @@ for (const later of [false, true]) {
         assert.deepEqual(statusOf(w.desk).paths, [WITHHELD, ALSO_WITHHELD])
       },
     })
-    onlyTheFirstPageIsLeft(w, outcome)
+    await onlyTheFirstPageIsLeft(t, w, outcome)
     if (later) landedOnce(w, "tasks/later.md", "later\n")
   })
 }
 
-test("the record names only what is left when an older worker published last and was killed", { skip }, async (t) => {
-  const w = await world({ withheld: "new", two: true, heldAt: "fetch" })
+for (const [name, kind] of DESKS) test(`the record on ${name} names only what is left when an older worker published last and was killed`, { skip }, async (t) => {
+  const w = await world({ ...kind, withheld: "new", two: true, heldAt: "fetch" })
   const first = await w.startFirst(t)
   commitLater(w)
   const outcome = await runInterrupted(w.desk, {
@@ -728,8 +740,27 @@ test("the record names only what is left when an older worker published last and
       assert.deepEqual(statusOf(w.desk).paths, [WITHHELD])
     },
   })
-  onlyTheFirstPageIsLeft(w, outcome)
+  await onlyTheFirstPageIsLeft(t, w, outcome)
   landedOnce(w, "tasks/later.md", "later\n")
+})
+
+test("a file withheld from a newer save stays recorded when a worker on an older save clears the checkpoint", { skip }, async (t) => {
+  const w = await world({ withheld: "earlier" })
+  refuseOnly(w, ALSO_WITHHELD)
+  await commit(w.desk, ALSO_WITHHELD, PAGES.get(ALSO_WITHHELD), "another file the guard refuses")
+  commitLater(w)
+  const { result, after } = await runInterrupted(w.desk, {
+    when: () => isPublished(w),
+    // The other worker started before the newer saves and saw everything it had published.
+    meanwhile: () => updateSyncStatus(w.desk, process.env, { blocked: false, reason: null, paths: [], blocking: [], partial_delivery: false, quarantine: null, withheld_at: undefined, unpushed: 0 }),
+  })
+  assert.equal(result.reason, "admission_blocked", JSON.stringify(result))
+  assert.equal(after.steps, 0)
+  allPublishedBut(w, [ALSO_WITHHELD])
+  landedOnce(w, WITHHELD, PAGES.get(WITHHELD))
+  landedOnce(w, "tasks/later.md", "later\n")
+  assert.equal(statusOf(w.desk).unpushed, 1)
+  nextReplaysNothing(t, w)
 })
 
 test("nothing is reported as withheld when another worker published the file before this one recorded it", { skip }, async () => {

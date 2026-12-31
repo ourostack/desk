@@ -3242,11 +3242,15 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
           if (builtIso.state !== "ok") {
             cleanup()
             const blocking = buildBlockingEntries([...quarantinedMap.values()])
+            // Everything but the refused files is on the remote already, so the checkpoint keeps only those of its own files that are refused.
+            const left = builtIso.state === "empty" && activeQuarantine !== null
+              ? activeQuarantine.paths.filter((entry) => quarantinedMap.has(entry.path) || remoteQuarantineConflicts.includes(entry.path))
+              : []
             const outcome = isolationFailed({
               reason: admissionReason, paths: quarantinedPaths, blocking,
               error: admissionDiagnostic({ root, blocking, ...(builtIso.extra ? { extra: builtIso.extra } : {}) }),
               errorDetail: admissionDiagnosticBody({ blocking, ...(builtIso.extra ? { extra: builtIso.extra } : {}) }),
-              policy, activeQuarantine, skipped: built.skipped, promoted,
+              policy, activeQuarantine: left.length > 0 ? { ...activeQuarantine, paths: left } : activeQuarantine, skipped: built.skipped, promoted,
             })
             return builtIso.state === "error" ? outcome : remember(outcome, verdict)
           }
