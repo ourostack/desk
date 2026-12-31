@@ -1517,3 +1517,144 @@ test("the steps leave a desk with a content policy able to save", posix, async (
   await write("a.md", "again\n")
   await assert.rejects(save("a.md"), /content_home_unpublished_base/u)
 })
+
+// #4521. Work committed by hand reaches the default branch as the same commit, or as a commit another clone made with the same text.
+const landings = {
+  "its own commits": ({ worktree }) => git(worktree, ["push", "-q", "origin", "HEAD:main"]),
+  "another clone's commits": ({ root }, text) => push(root, (theirs) => theirs("a.md", text)),
+}
+
+// The steps finish a refused save, and what they leave behind doesn't stop the next one.
+async function finishes({ write, show, save }, step) {
+  follow(step)
+  const kept = `${show("a.md")}\n`
+  await write("a.md", `${kept}after\n`)
+  const answer = await save(["a.md"])
+  assert.equal(answer.status, "committed", JSON.stringify(answer))
+  assert.equal(show("a.md"), `${kept}after`)
+}
+
+for (const [by, land] of Object.entries(landings)) {
+  test(`#4521: an undo of work committed by hand and landed as ${by} stands after the commit is amended`, posix, async () => {
+    const fixture = await diverged({ "a.md": "a\n" })
+    const { worktree, write, show, save, pushLatest } = fixture
+    await write("a.md", "a\nbad\n")
+    git(worktree, ["commit", "-qam", "Bad"])
+    await land(fixture, "a\nbad\n")
+    await pushLatest((theirs) => theirs("a.md", "a\n"))
+    await write("a.md", "a2\nbad\n")
+    git(worktree, ["commit", "-qa", "--amend", "-m", "Amended"])
+    await write("a.md", "a2\nbad\nmore\n")
+    const step = refused(await save(["a.md"]), "a.md")
+    assert.equal(show("a.md"), "a")
+    await finishes(fixture, step)
+  })
+
+  test(`#4521: an undo of work committed by hand and landed as ${by} stands after a mixed reset`, posix, async () => {
+    const fixture = await diverged({ "a.md": "a\n" })
+    const { worktree, write, show, save, pushLatest } = fixture
+    for (const text of ["1\n", "1\nbad\n"]) {
+      await write("a.md", text)
+      git(worktree, ["commit", "-qam", "Mine"])
+      await land(fixture, text)
+    }
+    await pushLatest((theirs) => theirs("a.md", "1\n"))
+    git(worktree, ["reset", "-q", "HEAD~1"])
+    await write("a.md", "1\nbad\nmore\n")
+    const step = refused(await save(["a.md"]), "a.md")
+    assert.equal(show("a.md"), "1")
+    await finishes(fixture, step)
+  })
+}
+
+test("#4521: a save that was cut off before it landed doesn't take in the same text somebody else pushes", posix, async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { worktree, write, show, save, pushLatest } = fixture
+  await write("a.md", "a\ntheirs\n")
+  assert.notEqual((await save(["a.md"], { spawnGit: cutOffAnswer(false) })).status, "committed")
+  assert.equal(show("a.md"), "a")
+  await pushLatest((theirs) => theirs("a.md", "a\ntheirs\n"))
+  git(worktree, ["reset", "-q", "--hard"])
+  await write("a.md", "a\nmine\n")
+  git(worktree, ["commit", "-qam", "Mine"])
+  await write("a.md", "a\nmine\nmore\n")
+  const step = refused(await save(["a.md"]), "a.md")
+  assert.equal(show("a.md"), "a\ntheirs")
+  await finishes(fixture, step)
+})
+
+for (const [kind, fixtureOf] of Object.entries({ "with commits of its own": diverged, "that follows its saves": remoteFixture })) {
+  for (const [mode, next] of [["--mixed", "2\n"], ["--hard", "a\n2\n"]]) {
+    test(`#4521: after git reset ${mode} of a save on a branch ${kind}, a refusal says that only this branch's own save is newer`, posix, async () => {
+      const fixture = await fixtureOf({ "a.md": "a\n" })
+      const { worktree, write, show, save } = fixture
+      await write("a.md", "1\n")
+      assert.equal((await save(["a.md"])).status, "committed")
+      git(worktree, ["reset", "-q", mode, "HEAD~1"])
+      await write("a.md", next)
+      const answer = await save(["a.md"])
+      const step = refused(answer, "a.md")
+      assert.match(answer.commit.reason, /only this branch's own save is newer/u)
+      assert.doesNotMatch(answer.commit.reason, /another session|somebody/u)
+      assert.equal(show("a.md"), "1")
+      await finishes(fixture, step)
+    })
+  }
+}
+
+const moves = {
+  "amended, then left for a new branch": async ({ worktree, write }) => {
+    await write("a.md", "a2\nbad\n")
+    git(worktree, ["commit", "-qa", "--amend", "-m", "Amended"])
+    git(worktree, ["switch", "-q", "-c", "next"])
+    return worktree
+  },
+  "reset, and the branch is checked out in a new worktree": async ({ root, worktree }) => {
+    git(worktree, ["reset", "-q", "--hard", "HEAD~1"])
+    git(root, ["worktree", "remove", worktree])
+    git(root, ["worktree", "add", "-q", worktree, "save-lane"])
+    return worktree
+  },
+  "rebased away": async ({ worktree }) => {
+    git(worktree, ["rebase", "-q", "--onto", "HEAD~1", "HEAD"])
+    git(worktree, ["reset", "-q", "--keep", "HEAD"])
+    return worktree
+  },
+}
+for (const [how, move] of Object.entries(moves)) test(`#4521: an undo of work committed by hand stands after the commit is ${how}`, async () => {
+  const fixture = await diverged({ "a.md": "a\n" })
+  const { worktree, write, show, save, pushLatest } = fixture
+  await write("a.md", "a\nbad\n")
+  git(worktree, ["commit", "-qam", "Bad"])
+  git(worktree, ["push", "-q", "origin", "HEAD:main"])
+  await pushLatest((theirs) => theirs("a.md", "a\n"))
+  await move(fixture)
+  await write("a.md", "a2\nbad\nmore\n")
+  refused(await save(["a.md"]), "a.md")
+  assert.equal(show("a.md"), "a")
+})
+
+test("#4521: a save where nothing was reset or amended searches no history", async () => {
+  const { root, worktree, write, save } = await remoteFixture({ "a.md": "a\n", "b.md": "b\n" })
+  const searches = []
+  const spawnGit = (command, args, options) => {
+    if (args.includes("--topo-order") || (args.includes("merge-base") && !args.includes("--is-ancestor"))) searches.push(args.join(" "))
+    return spawnSync(command, args, options)
+  }
+  const saves = async (text) => {
+    await write("a.md", text)
+    const answer = await save(["a.md"], { spawnGit })
+    assert.equal(answer.status, "committed", JSON.stringify(answer))
+  }
+  await saves("1\n")
+  await saves("2\n")
+  await write("b.md", "mine\n")
+  git(worktree, ["commit", "-qam", "By hand"])
+  await saves("3\n")
+  git(root, ["pull", "-q", "origin", "main"])
+  await push(root, (theirs) => theirs("b.md", "theirs\n"))
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["merge", "-q", "--no-edit", "-X", "theirs", "origin/main"])
+  await saves("4\n")
+  assert.deepEqual(searches, [])
+})
