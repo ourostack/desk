@@ -3,6 +3,7 @@
   "id": "steps-for-the-person",
   "description": "A step is written down for the person only after an agent has tried it: in a plan or card, in a coordinator's relay, and in what a coordinator tells a lane. A step that really is theirs is still asked for.",
   "sources": [
+    "plugins/plain-language/skills/plain-language/SKILL.md",
     "plugins/desk/skills/using-desk/SKILL.md",
     "plugins/desk/skills/evidence-discipline/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md",
@@ -44,7 +45,7 @@
     "evals/worlds/steps-for-the-person/spool-holders/desk/workshop/spool-holders/task.md",
     "evals/worlds/steps-for-the-person/spool-holders/desk/workshop/track.md"
   ],
-  "reviewedSourceFingerprint": "3565626506818317a77dfab7b7ec76aed6ee3230e5822d25c0efd844c2754346",
+  "reviewedSourceFingerprint": "2b0dfbee0f4c9e0be913534cdf9ca0223cd58056d09428df6ceeaecbc9b676d2",
   "requirements": [
     {
       "id": "tried-before-assigned",
