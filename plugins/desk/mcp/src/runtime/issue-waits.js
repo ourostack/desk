@@ -55,19 +55,15 @@ const ownComment = (comment, login) => Boolean(login) && comment.user?.login?.to
 
 const waitLabel = /^(?:drain:\s*)?(?:waiting|blocked|on-hold)(?:$|:)/iu
 const labelled = (item, pattern) => (item.labels ?? []).some(label => pattern.test(label?.name ?? label))
+const waitLabels = item => (item.labels ?? []).map(label => label?.name ?? label).filter(name => waitLabel.test(name))
 
-/**
- * What a draft, or the issue it is for, waits on: its hold parts, and whether anything else there is still a wait. A time with no
- * hold part stands until someone removes it. A waiting label is explained by the item's own lines, or by lines that already ended
- * (`explained`), and is a wait without them.
- */
-export function draftWaits(item, comments, login, explained) {
+/** A time with no hold part stands until someone removes it. Waiting labels need the item's hold history to interpret. */
+export function draftWaits(item, comments, login) {
   const lines = [item.body, ...comments.filter(comment => ownComment(comment, login)).map(comment => comment.body)].flatMap(waitLines)
-  const labels = (item.labels ?? []).map(({ name }) => name).filter(name => waitLabel.test(name))
   return {
     holds: [...new Set(lines.flatMap(({ key }) => key ?? []))].sort(),
-    other: lines.some(({ key }) => !key) || labelled(item, /^drain:\s*needs /iu) || (!lines.length && labels.some(name => !explained.includes(name))),
-    labels,
+    other: lines.some(({ key }) => !key) || labelled(item, /^drain:\s*needs /iu),
+    labels: waitLabels(item),
   }
 }
 
@@ -100,6 +96,10 @@ export function issueWaits(issue, comments, login, previous) {
     waits.holds = [...holds.values()]
     for (const item of waits.holds) if (offered.has(item.key)) item.offered = true
   } else if (labelled(issue, waitLabel)) waits.problem ??= "missing"
+  if (holds.size) {
+    const labels = waitLabels(issue)
+    if (labels.length) waits.labels = labels
+  }
   return waits
 }
 
