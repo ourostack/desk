@@ -861,6 +861,8 @@ for (const claimAs of [undefined, "widget-drain"]) test(`a used-up GitHub limit 
   w.api.pull = pull
   w.fail = true
   w.delta = { issues: [{ number: 9, title: "New", state: "open", body: "", created_at: iso("02:05"), updated_at: iso("02:05"), user: { login: "someone" }, comments: 1, labels: [], assignees: [] }] }
+  // A named drain retries with a full inventory. The unread issue must still compete with the draft error.
+  w.api.openIssues = async () => w.delta.issues
   assert.match((await w.poll("02:12")).errors[0].error, /1 issue\(s\) were left for it: #9/u)
   w.api.openPulls = async () => { throw Object.assign(new Error("GH_TOKEN was refused"), { code: "drains_gh_token_refused" }) }
   const states = readDrainStates(w.paths.state)
