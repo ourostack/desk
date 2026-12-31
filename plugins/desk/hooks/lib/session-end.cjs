@@ -4,7 +4,7 @@
 // about 0.75 s before any work, so the unpushed-commit check (sync-end.cjs) runs in a detached worker too.
 // The hook reads the payload once and hands it to one detached worker (`--worker`) that runs the check, so it exits well inside the
 // host's timeout however slow loading Desk or Git is (see detach-worker.cjs). For Copilot on Windows, PowerShell does that part itself
-// (`workerInput` below). Nothing the host does depends on it. The factory's
+// (`payloadFrom` below). Nothing the host does depends on it. The factory's
 // capture (factory-end.cjs) is not registered: it runs only where someone registers it.
 
 const path = require("node:path");
@@ -21,9 +21,9 @@ function runJobs({ host, payload, env = process.env }) {
 }
 
 // On Windows a process Node starts inherits PowerShell's output pipe, and Copilot waits for that pipe, so there PowerShell starts the
-// worker itself (copilot-hooks.json). The payload comes in the environment, because redirecting the worker's stdin would make
-// `Start-Process` pass that pipe on too.
-function workerInput(stdin, env = process.env) {
+// worker itself (copilot-hooks.json). It passes the two fields the check reads in the environment: redirecting the
+// worker's stdin would make `Start-Process` pass that pipe on too. If the worker can't start, this hook finds them there instead.
+function payloadFrom(stdin, env = process.env) {
   const payload = env.DESK_SESSION_END;
   delete env.DESK_SESSION_END;
   return payload === undefined ? stdin : Readable.from([payload]);
@@ -33,8 +33,8 @@ function workerInput(stdin, env = process.env) {
 function main(argv = process.argv, stdin = process.stdin) {
   const host = argv[2];
   const work = argv[3] === "--worker"
-    ? (limitWorker(), syncEnd.readInput(workerInput(stdin), 5000).then((payload) => runJobs({ host, payload })))
-    : syncEnd.readInput(stdin).then((payload) => payload === null || headless(process.env) ? null : startDetached(ENTRY, [host, "--worker"], payload));
+    ? (limitWorker(), syncEnd.readInput(payloadFrom(stdin), 5000).then((payload) => runJobs({ host, payload })))
+    : syncEnd.readInput(payloadFrom(stdin)).then((payload) => payload === null || headless(process.env) ? null : startDetached(ENTRY, [host, "--worker"], payload));
   work.then(() => process.exit(0), () => process.exit(0));
 }
 

@@ -90,7 +90,7 @@ const NODE_GUARD_POWERSHELL = /^if \(Get-Command node -CommandType Application -
 const PRE_TOOL = /^node "[^"]+\/hooks\/([\w-]+\.cjs)"(?: [a-z]+)* \|\| \{ .*desk_hook=\1\b.*\/hooks\/pre-tool-failed\.sh".*; fi; \}$/u
 const PRE_TOOL_POWERSHELL = /^\$global:LASTEXITCODE = \$null; try \{ node "[^"]+\/hooks\/([\w-]+\.cjs)"(?: [a-z]+)* \} catch \{ \}; if \(\$LASTEXITCODE -ne 0\) \{ .*\$deskHook = '\1';.*\/hooks\/pre-tool-failed\.ps1".*\}; exit 0$/u
 // Windows PowerShell starts the session-end worker itself, so the worker doesn't hold the output pipe Copilot waits for.
-const SESSION_END_POWERSHELL = /^try \{ .+ \$env:DESK_SESSION_END = .+; Start-Process .*-FilePath node .+ \} catch \{ if \(\$deskEnd\) \{ .+ \| node "[^"]+\/hooks\/session-end\.cjs" copilot \} else \{ node "[^"]+\/hooks\/session-end\.cjs" copilot \} \}$/u
+const SESSION_END_POWERSHELL = /^try \{ \$env:DESK_SESSION_END = .+; Start-Process .*-FilePath node .+ \} catch \{ node "[^"]+\/hooks\/session-end\.cjs" copilot \}$/u
 test("no command in hooks.json or copilot-hooks.json starts with bash or sh, and only session start runs a node check first", () => {
   const claude = JSON.parse(read("plugins", "desk", "hooks", "hooks.json"))
   const copilot = JSON.parse(read("plugins", "desk", "hooks", "copilot-hooks.json"))

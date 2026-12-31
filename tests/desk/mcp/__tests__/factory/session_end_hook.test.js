@@ -20,7 +20,7 @@ const WAIT_MS = 60000
 
 test("each host registers exactly one session-end command, and it is session-end.cjs", () => {
   assert.deepEqual(copilot.sessionEnd, [
-    { type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', powershell: 'try { $deskEnd = (New-Object IO.StreamReader([Console]::OpenStandardInput())).ReadToEnd(); $env:DESK_SESSION_END = $deskEnd; Start-Process -ErrorAction Stop -WindowStyle Hidden -FilePath node -ArgumentList "`"${PLUGIN_ROOT}/hooks/session-end.cjs`" copilot --worker" } catch { if ($deskEnd) { $OutputEncoding = New-Object Text.UTF8Encoding; $deskEnd | node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot } else { node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot } }', timeoutSec: 3 },
+    { type: "command", bash: 'node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot', powershell: 'try { $env:DESK_SESSION_END = (New-Object IO.StreamReader([Console]::OpenStandardInput())).ReadToEnd() | ConvertFrom-Json | Select-Object reason, cwd | ConvertTo-Json -Compress; Start-Process -ErrorAction Stop -WindowStyle Hidden -FilePath node -ArgumentList "`"${PLUGIN_ROOT}/hooks/session-end.cjs`" copilot --worker" } catch { node "${PLUGIN_ROOT}/hooks/session-end.cjs" copilot }', timeoutSec: 3 },
   ])
   assert.deepEqual(claude.SessionEnd, [
     { hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/session-end.cjs" claude', timeout: 5 }] },
@@ -89,7 +89,7 @@ test("a Copilot sessionEnd payload reaches the unpushed check too", () => scratc
   assert.equal((await listMarkers(ctx.env)).some((saved) => saved.end_reason === "complete"), false)
 }))
 
-test("a worker PowerShell starts reads the payload from its environment", () => scratch(async (ctx) => {
+test("the worker takes the payload PowerShell leaves in its environment", () => scratch(async (ctx) => {
   await unpushedDesk(ctx)
   const env = { ...ctx.env, NODE_OPTIONS: "", DESK_SESSION_END: JSON.stringify({ sessionId: ID, cwd: ctx.desk, timestamp: Date.now(), reason: "complete" }) }
   const result = spawnSync(process.execPath, [SCRIPT, "copilot", "--worker"], { env, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: WAIT_MS })
