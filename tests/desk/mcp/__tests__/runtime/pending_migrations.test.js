@@ -18,6 +18,7 @@ import {
   runMigrationCli,
   shellQuote,
   startupMigrationLine,
+  runnableRoot,
 } from "../../../../../plugins/desk/mcp/src/runtime/pending-migrations.js"
 import { removeTreeSync } from "../_remove_tree.js"
 
@@ -487,6 +488,78 @@ test("the recovery command names a runner that is on disk and defines the migrat
   mkdirSync(path.join(lone, "ouroboros-skills", "desk", "release-copies", "3.2.731"), { recursive: true })
   mkdirSync(path.join(lone, "ouroboros-skills", "desk", "release-copies", "not-a-version"), { recursive: true })
   assert.ok(migrationLine(entry, "/p", "linux", { HOME: home, XDG_CACHE_HOME: lone }).includes(`node ${shellQuote(runner("/p"))} run`), "release copies that cannot run it leave the line unchanged")
+})
+
+async function sessionRunnerFixture() {
+  const home = realpathSync(await mkTempRoot("desk-lasting-migration-"))
+  const env = { ...process.env, HOME: home, XDG_CACHE_HOME: path.join(home, "cache"), AGENCY_ENGINE: "copilot" }
+  const session = path.join(home, ".local", "agency", "plugins", "sessions", "agency-plugin-fixture.p123", "root-3", "desk")
+  const install = (root) => {
+    mkdirSync(path.join(root, "mcp", "scripts"), { recursive: true })
+    mkdirSync(path.join(root, "migrations"), { recursive: true })
+    writeFileSync(path.join(root, "package.json"), '{"type":"module"}')
+    writeFileSync(path.join(root, "migrations", "02-tidy-desk.md"), migrationText({ id: "02-tidy-desk", detect: "exit 1" }))
+    writeFileSync(path.join(root, "mcp", "scripts", "migrations.js"), `
+import { fileURLToPath } from "node:url";
+import { runMigrationCli } from ${JSON.stringify(new URL("../../../../../plugins/desk/mcp/src/runtime/pending-migrations.js", import.meta.url).href)};
+process.exitCode = await runMigrationCli({
+  argv: process.argv.slice(2), env: process.env, io: process,
+  pluginRoot: fileURLToPath(new URL("../../", import.meta.url)), cwd: process.cwd(),
+});
+`)
+    return root
+  }
+  install(session)
+  return { home, env, session, install }
+}
+
+test("a migration command still runs after its session plugin folder disappears", async () => {
+  const { home, env, session, install } = await sessionRunnerFixture()
+  const lasting = install(path.join(home, "cache", "ouroboros-skills", "desk", "release-copies", "3.2.731"))
+  writeFileSync(path.join(lasting, ".complete.json"), "{}")
+  const line = migrationLine([{ id: "02-tidy-desk", state: "unchecked" }], session, "linux", env)
+  const command = /run `([^`]+)`/u.exec(line)[1].split(" --tools-root")[0]
+  removeTreeSync(path.resolve(session, "../.."))
+  const result = spawnSync(resolveBash(), ["-c", command], { env, encoding: "utf8" })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout.trim(), "Migration 02-tidy-desk is not needed; nothing to do.")
+  assert.ok(line.includes(migrationCommand(lasting, "02-tidy-desk", { tools: true })))
+})
+
+test("a lasting Agency install has both the runner and this migration", async () => {
+  const { home, env, session, install } = await sessionRunnerFixture()
+  const cache = path.join(home, ".local", "agency", "plugins", "cache")
+  const lasting = install(path.join(cache, "entries", "desk-lasting"))
+  const incomplete = install(path.join(cache, "entries", "desk-incomplete"))
+  removeTreeSync(path.join(incomplete, "migrations"))
+  writeFileSync(path.join(cache, "cache_index.json"), JSON.stringify({ entries: {
+    "copilot:github:ourostack/desk:plugins/desk@release": { dir_name: "desk-lasting", fetched_at: 1 },
+    "copilot:github:ourostack/desk:plugins/desk@main": { dir_name: "desk-incomplete", fetched_at: 2 },
+  } }))
+  assert.equal(runnableRoot(session, "02-tidy-desk", env), lasting)
+  assert.equal(runnableRoot(lasting, "02-tidy-desk", env), lasting)
+  const line = migrationLine([{ id: "02-tidy-desk", state: "unchecked" }], session, "linux", env)
+  removeTreeSync(path.resolve(session, "../.."))
+  const command = /run `([^`]+)`/u.exec(line)[1].split(" --tools-root")[0]
+  const result = spawnSync(resolveBash(), ["-c", command], { env, encoding: "utf8" })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /Migration 02-tidy-desk is not needed; nothing to do/u)
+})
+
+test("only a session plugin never gives a deferred command that can disappear", async () => {
+  const { env, session } = await sessionRunnerFixture()
+  assert.equal(runnableRoot(session, "02-tidy-desk", env), null)
+  for (const state of ["unchecked", "agent_work", "restart", "run", "folder_unusable"]) {
+    const line = migrationLine([{ id: "02-tidy-desk", state }], session, "linux", env)
+    assert.equal(line, "Desk migrations: 02-tidy-desk remains pending: only a session plugin copy is available, and its folder may disappear before the command runs. Update the Desk plugin in this host, then start a new session to check it again.")
+    assert.doesNotMatch(line, /node |agency-plugin-/u)
+  }
+  for (const state of ["held", "ran", "bash_unavailable"]) {
+    assert.doesNotMatch(migrationLine([{ id: "02-tidy-desk", state, reason: "busy", announce: "Done." }], session, "linux", env), /only a session plugin/u)
+  }
+  assert.equal(await bootMigrationLine({ host: "copilot", pluginRoot: session, env, sessionFolder: session, budgetMs: 0 }), "", "the hook still leaves unchecked migrations to boot")
+  writeFileSync(path.join(session, "migrations", "02-tidy-desk.md"), migrationText({ id: "02-tidy-desk", agent: true }))
+  assert.match(await bootMigrationLine({ host: "copilot", pluginRoot: session, env, sessionFolder: session, budgetMs: 10_000 }), /^Desk migrations: 02-tidy-desk remains pending: only a session plugin copy/u)
 })
 
 // ── What the startup hooks find ──────────────────────────────────────────

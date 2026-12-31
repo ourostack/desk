@@ -45,6 +45,7 @@ import { isGitRepository } from "../util/git-stage.js"
 import { folderProblem } from "../util/folder-problem.js"
 import { windowsTaskkill } from "./spawn-git-async.js"
 import { axCli } from "./ax-cli.js"
+import { agencyCache, isAgencySession } from "./desk-channel.js"
 
 // All Detect blocks together, plus any Safety check and Migrate the hook runs,
 // get this long. The Copilot hook has 5 s in all and the registry's boot
@@ -260,28 +261,34 @@ export function runBlock(block, { env, cwd, timeoutMs, outputChars = OUTPUT_MAX_
 }
 
 /**
- * The plugin root whose runner the line should name: `pluginRoot` when its `mcp/scripts/migrations.js` is on disk and its
- * migrations folder defines `id`, else the newest complete Desk release copy that has both, else `pluginRoot` unchanged (nothing
- * better is on disk). A session's skill folder or a pruned cache entry can lack the script, and a release copy made before it kept
- * `migrations/` cannot run the migration, so a path alone is not a recovery command.
+ * Prefer a lasting plugin root, then a complete release copy, then Agency's cached Desk install, each containing both the
+ * runner and the migration. Never defer work to a session copy: it can disappear after the line is written.
  */
 function runnerRoot(pluginRoot, id, env) {
-  return runnableRoot(pluginRoot, id, env) ?? pluginRoot
+  return runnableRoot(pluginRoot, id, env) ?? (isAgencySession({ env: {}, pluginRoot }) ? null : pluginRoot)
 }
 
-/** The root `runnerRoot` finds a runnable runner in, or null when none on disk can run `id`. */
+/** A lasting root that can run `id`, or null when none is available locally. */
 export function runnableRoot(pluginRoot, id, env) {
-  const runs = (root) => statSyncOrNull(path.join(root, "mcp", "scripts", "migrations.js"))?.isFile() === true && statSyncOrNull(path.join(root, "migrations", `${id}.md`))?.isFile() === true
+  const runs = (root) => !isAgencySession({ env: {}, pluginRoot: root }) && statSyncOrNull(path.join(root, "mcp", "scripts", "migrations.js"))?.isFile() === true && statSyncOrNull(path.join(root, "migrations", `${id}.md`))?.isFile() === true
   if (runs(pluginRoot)) return pluginRoot
-  const cacheHome = typeof env.XDG_CACHE_HOME === "string" && env.XDG_CACHE_HOME.trim() !== "" ? env.XDG_CACHE_HOME : path.join(env.HOME || os.homedir(), ".cache")
+  const home = env.HOME || os.homedir()
+  const cacheHome = typeof env.XDG_CACHE_HOME === "string" && env.XDG_CACHE_HOME.trim() !== "" ? env.XDG_CACHE_HOME : path.join(home, ".cache")
   const copies = path.join(cacheHome, "ouroboros-skills", "desk", "release-copies")
   let names = []
-  try { names = readdirSync(copies) } catch { return null }
+  try { names = readdirSync(copies) } catch { /* Agency's install may still be available. */ }
   const versions = names.map((name) => ({ name, parts: /^(\d+)\.(\d+)\.(\d+)$/u.exec(name)?.slice(1).map(Number) })).filter((entry) => entry.parts !== undefined)
   versions.sort((a, b) => a.parts[0] - b.parts[0] || a.parts[1] - b.parts[1] || a.parts[2] - b.parts[2])
   for (const { name } of versions.reverse()) {
     const dir = path.join(copies, name)
     if (statSyncOrNull(path.join(dir, ".complete.json"))?.isFile() === true && runs(dir)) return dir
+  }
+  const cache = agencyCache({ env, agentHost: env.AGENCY_ENGINE || "copilot", pluginRoot, homeDir: home })
+  if (cache !== null) {
+    const entries = agencyCacheEntries(home, cache.cacheDir)
+      .filter(({ spec }) => spec === `${cache.engine}:github:ourostack/desk:plugins/desk@release` || spec === `${cache.engine}:github:ourostack/desk:plugins/desk@main`)
+      .sort((a, b) => b.fetched - a.fetched)
+    for (const { dir } of entries) if (runs(dir)) return dir
   }
   return null
 }
@@ -435,7 +442,12 @@ export function bashHint(platform, long = false) {
  */
 export function migrationLine(pending, pluginRoot, platform = process.platform, runnerEnv = process.env) {
   const parts = pending.map((entry) => {
-    const run = (options) => `run \`${migrationCommand(runnerRoot(pluginRoot, entry.id, runnerEnv), entry.id, options)}\``
+    const needsCommand = !["held", "ran", "bash_unavailable"].includes(entry.state)
+    const root = needsCommand ? runnerRoot(pluginRoot, entry.id, runnerEnv) : null
+    if (needsCommand && root === null) {
+      return `${entry.id} remains pending: only a session plugin copy is available, and its folder may disappear before the command runs. Update the Desk plugin in this host, then start a new session to check it again.`
+    }
+    const run = (options) => `run \`${migrationCommand(root, entry.id, options)}\``
     switch (entry.state) {
       case "agent_work":
         return `${entry.id} is pending. Do it now, before other work and without asking: call desk_status, then ${run({ tools: true })} and do what it prints.`
@@ -530,8 +542,7 @@ const MAX_AGENCY_INDEX_BYTES = 4 * 1024 * 1024
  * it in under `entries/`. A `dir_name` that could name a folder outside `entries/` is skipped. An unreadable, malformed or
  * oversized index has no entries. Shared by the migration roots below and `lesson_add`'s plugin owners.
  */
-export function agencyCacheEntries(home) {
-  const cache = path.join(home, ".local", "agency", "plugins", "cache")
+export function agencyCacheEntries(home, cache = path.join(home, ".local", "agency", "plugins", "cache")) {
   const file = path.join(cache, "cache_index.json")
   let entries
   try {
