@@ -98,7 +98,7 @@ export const claimsUnlisted = (repo, state) => state?.claimRefs?.unlisted
 function keptClaims(commits) {
   let kept = []
   for (const [order, { id, login, at, message }] of commits.toReversed().entries()) {
-    if (!commitId.test(id) || !login || Number.isNaN(Date.parse(at)) || typeof message !== "string") throw new Error("unreadable claim commit")
+    if (!commitId.test(id) || !login || Number.isNaN(Date.parse(at)) || typeof message !== "string") throw Object.assign(new Error("Wait for the next poll: GitHub gave a claim commit without its id, author, date or text."), { code: "drains_claims_unread" })
     const [, does, on, text = ""] = aboutClaim.exec(message) ?? []
     if (does === "withdraws") kept = kept.filter(claim => claim.id !== on)
     else if (does) kept = kept.map(claim => claim.id === on ? { ...claim, body: text, updated_at: at, changed: order } : claim)
