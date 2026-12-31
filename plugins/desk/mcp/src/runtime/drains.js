@@ -1240,15 +1240,16 @@ const READ_STATE = ["login", "loginAccount", "loginEpoch", "loginAt", "claimRefs
 
 /** After a failed poll: as if it hadn't run, so the next one finds the same news again. An issue first seen without news keeps its marker, or what follows on it would be lost. */
 function keepUntold(state, started, found) {
-  // An offer of the drain's own claim stays pending, because only a first sight makes one.
-  const offers = found.filter(event => event.why === CARRY && !started.seen[event.number]).map(event => ({ ...event, firstClaim: true, waitForRead: true }))
-  const untold = new Set(found.filter(event => event.why !== CARRY).map(event => String(event.number)))
+  // Anything but "new issue" that a first sight told stays pending, because the marker it leaves can't tell it again.
+  const first = found.filter(event => !started.seen[event.number])
+  const kept = first.filter(event => event.why !== "new issue").map(event => ({ ...event, ...(event.why === CARRY ? { firstClaim: true } : {}), waitForRead: true }))
+  const untold = new Set(first.filter(event => event.why === "new issue").map(event => String(event.number)))
   const quiet = Object.entries(state.seen).filter(([key]) => !started.seen[key] && !untold.has(key))
   const seen = { ...started.seen, ...Object.fromEntries(quiet) }
   for (const key of Object.keys(state)) if (!READ_STATE.includes(key)) delete state[key]
   for (const key of Object.keys(started)) if (!READ_STATE.includes(key)) state[key] = started[key]
   state.seen = seen
-  state.pending.push(...offers)
+  state.pending.push(...kept)
 }
 
 function keepInventory(state, progress, now, desk) {
@@ -1762,13 +1763,10 @@ async function recordChanges(api, drain, state, { full, issues, prior, deferred 
         if (firstSight && !known && !seen[key].claimed) why = "new issue"
         else if (!item.baseline) {
           if (before) why = await changedByOthers(view, drain.repo, issue, before, rules, item.edited, drain.claimAs ? replies : comments, Boolean(unjudged) && unread)
-          if (firstSight && lost && lost.id !== before?.claimLost) why ??= saidBy(lost)
+          if (firstSight && lost) why ??= saidBy(lost)
           if (firstSight && !known && offersNow(seen[key])) why ??= CARRY
         }
-        if (unread) {
-          if (lost) seen[key].claimLost = lost.id
-          if (unjudged || firstSight) seen[key].unjudged = { claims: refs[key], since: issue.updated_at, ...unjudged, known: known || offersNow(seen[key]) }
-        }
+        if (unread && (unjudged || firstSight)) seen[key].unjudged = { claims: refs[key], since: issue.updated_at, ...unjudged, known: known || offersNow(seen[key]) }
       }
       if (why) recorded.push({ number: issue.number, title: issue.title, updatedAt: issue.updated_at, seenAt: new Date(now).toISOString(), why })
       complete(key)

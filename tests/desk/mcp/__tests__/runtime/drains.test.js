@@ -3400,6 +3400,32 @@ test("the drain's own claim first seen in a failed poll is offered once by the n
   }
 })
 
+test("a takeover of the drain's claim first seen in a failed poll is told by the next, or gives way to what a person says since", async () => {
+  for (const labels of [[], [{ name: "drain: triaged" }]]) for (const answered of [false, true]) {
+    const said = []
+    const taken = ouroPrPost(2, `Taken over by peer from ${owner.claimAs}: it stopped.`, "claim: peer", T(1))
+    const w = await gitWorld([unassigned(8, T(0))], { 9: [claimPost(1, owner.claimAs, T(1)), taken] }, { 9: said })
+    w.listChanges()
+    await w.poll()
+    const opened = unassigned(9, T(1), { labels })
+    w.issues.push(opened)
+    const works = w.api.claimRefs
+    let reads = 0
+    w.api.claimRefs = async (...args) => {
+      if (++reads === 2) throw Object.assign(new Error("Wait for the next poll."), { status: 502 })
+      return works(...args)
+    }
+    const polls = [await w.poll(NOW + 60_000)]
+    if (answered) {
+      said.push(personSays(20, T(2)))
+      Object.assign(opened, { comments: 1, updated_at: T(2) })
+    }
+    for (const minutes of [2, 3, 240]) polls.push(await w.poll(NOW + minutes * 60_000))
+    const why = answered ? "comment 20 by person" : `comment ${shaOf(2)} by maintainer`
+    assert.deepEqual(polls.map(({ wakes }) => wakes.flatMap(wake => wake.events.map(event => event.why))), [[], [why], [], []], `${labels.length} labels, ${answered}`)
+  }
+})
+
 // Opened, claimed and perhaps released between two polls, so the drain first sees it in the poll that fails.
 for (const [state, claims, { assigned, news = [] }] of [
   ["claimed by a peer", [claimPost(1, "peer", T(1))], {}],
@@ -6557,6 +6583,7 @@ test("poll with useGhToken checks the account even before repeating a pending wa
   syncBuiltinESMExports()
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
   const routes = []
+  const claimsList = `/repos/${DRAIN.repo}/git/matching-refs/ouro-claims/`
   const issues = []
   let user = () => Response.json({ login: "Maintainer" })
   let listing = () => Response.json(issues)
@@ -6572,6 +6599,7 @@ test("poll with useGhToken checks the account even before repeating a pending wa
       assert.equal(init.headers["Cache-Control"], "no-cache")
       return user()
     }
+    if (pathname === claimsList) return Response.json([])
     assert.equal(pathname, `/repos/${DRAIN.repo}/issues`)
     return listing()
   })
@@ -6584,12 +6612,12 @@ test("poll with useGhToken checks the account even before repeating a pending wa
     return JSON.parse(out)
   }
   assert.deepEqual((await poll()).errors, [])
-  assert.deepEqual(routes, ["/user", `/repos/${DRAIN.repo}/issues`])
+  assert.deepEqual(routes, ["/user", `/repos/${DRAIN.repo}/issues`, claimsList])
   issues.push(issue(7, T(1)))
   const offered = await poll()
   assert.equal(offered.wakes[0].events[0].number, 7)
-  assert.equal(offered.calls, 2)
-  assert.deepEqual(routes, ["/user", `/repos/${DRAIN.repo}/issues`])
+  assert.equal(offered.calls, 3)
+  assert.deepEqual(routes, ["/user", `/repos/${DRAIN.repo}/issues`, claimsList])
   t.diagnostic(offered.wakes[0].message)
   listing = () => { throw new Error("synthetic-only") }
   const interrupted = await poll()
@@ -6718,7 +6746,7 @@ async function exhaustedToken({ reset = (NOW + HOUR) / 1000 } = {}) {
         asked[used === "saved" ? "saved" : "token"].push(pathname)
         if (w.limited.includes(used)) return Response.json({ message: "API rate limit exceeded" }, { status: 403,
           headers: { "x-ratelimit-remaining": "0", "x-ratelimit-limit": "5000", ...(reset && { "x-ratelimit-reset": String(reset) }) } })
-        return Response.json(pathname === "/user" ? { login: account } : w.issues)
+        return Response.json(pathname === "/user" ? { login: account } : pathname.endsWith("/ouro-claims/") ? [] : w.issues)
       } })
     const out = await pollDrains({ paths: w.paths, connect, now: at, ackCommand: ["node", "drains.js"], env })
     return { ...out, asked, line: out.status.find(line => line.startsWith(`issue drain ${DRAIN.repo} `)) }
@@ -6734,7 +6762,7 @@ test("a GH_TOKEN whose hourly limit is used up pauses its own drain until the re
   for (const minute of [1, 2, 59]) {
     const paused = await w.poll(NOW + minute * 60_000)
     assert.deepEqual(paused.asked.token, [], `minute ${minute}`)
-    assert.deepEqual(paused.asked.saved, ["/repos/acme/sibling/issues"], `minute ${minute}`)
+    assert.deepEqual([...new Set(paused.asked.saved)], ["/repos/acme/sibling/issues", "/repos/acme/sibling/git/matching-refs/ouro-claims/"], `minute ${minute}`)
     assert.match(paused.line, /held: GH_TOKEN's hourly GitHub limit is used up, paused until 2026-11-13T07:00:00\.000Z/u)
   }
   assert.equal(w.state().quota, undefined)
@@ -6742,7 +6770,7 @@ test("a GH_TOKEN whose hourly limit is used up pauses its own drain until the re
   assert.doesNotMatch(readFileSync(w.paths.state, "utf8"), /synthetic-only/u)
   w.limited = []
   const back = await w.poll(NOW + HOUR)
-  assert.deepEqual(back.asked.token, ["/user", `/repos/${DRAIN.repo}/issues`])
+  assert.deepEqual(back.asked.token, ["/user", `/repos/${DRAIN.repo}/issues`, `/repos/${DRAIN.repo}/git/matching-refs/ouro-claims/`])
   assert.deepEqual(back.errors, [])
   assert.doesNotMatch(back.line, /held|last error/u)
   assert.equal(w.state().tokenPause, undefined)
@@ -6759,7 +6787,7 @@ test("a paused GH_TOKEN drain polls again at once with another token, and says s
   assert.deepEqual((await w.poll(NOW + 180_000)).asked.token, [])
   w.env.GH_TOKEN = "synthetic-second"
   const changed = await w.poll(NOW + 240_000)
-  assert.deepEqual(changed.asked.token, ["/user", `/repos/${DRAIN.repo}/issues`])
+  assert.deepEqual(changed.asked.token, ["/user", `/repos/${DRAIN.repo}/issues`, `/repos/${DRAIN.repo}/git/matching-refs/ouro-claims/`])
   assert.deepEqual(changed.errors, [])
 })
 
@@ -6768,7 +6796,7 @@ test("a paused drain that goes back to its saved login polls at once", async () 
   await w.poll(NOW)
   writeFileSync(w.paths.config, JSON.stringify({ drains: [DRAIN] }))
   const saved = await w.poll(NOW + 60_000)
-  assert.deepEqual(saved.asked.saved.at(-1), `/repos/${DRAIN.repo}/issues`)
+  assert.ok(saved.asked.saved.includes(`/repos/${DRAIN.repo}/issues`))
   assert.deepEqual(saved.errors, [])
 })
 
