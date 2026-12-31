@@ -1073,7 +1073,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
   let lastPartialPaths = []
   let lastPartialBlocking = []
   // Publication PRs still waiting from earlier saves are settled first: closed when superseded, rebuilt when they conflict with main.
-  const settled = settleSaves({ root, env, spawnGit, clock: publicationClock })
+  const settled = settleSaves({ root, env, spawnGit, clock: publicationClock, patient: true })
   const diagnostic = settlementDiagnostic(settled)
   if (diagnostic !== "") stderr.write(diagnostic)
   let settledPublication = settled.merged?.at(-1) ?? null

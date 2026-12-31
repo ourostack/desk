@@ -983,7 +983,7 @@ export const abandonedComment = ({ target, branch, publication }) => publication
 
 /**
  * Settles every recorded save of the desk at `root` against the newest main (a network step; call it where a fetch is
- * expected). Returns `{ closed, rebased, waiting }` (PR urls), plus `errors` (a message for each size measurement that could not be saved) when there are any; never throws.
+ * expected). `patient`, for a caller nobody waits for, gives a slow answer about history minutes while a save is rebuilt. Returns `{ closed, rebased, waiting }` (PR urls), plus `errors` (a message for each size measurement that could not be saved) when there are any; never throws.
  */
 export function settleSaves(options) {
   const errors = []
@@ -1062,7 +1062,7 @@ function sizeOf({ git, save, view, root }) {
   return { commits: Number(counted.stdout.trim()), limit: MAX_PR_COMMITS, base, root, at: new Date().toISOString() }
 }
 
-function settle({ root, env, spawnGit, clock, errors }) {
+function settle({ root, env, spawnGit, clock, errors, patient = false }) {
   const outcome = { closed: [], rebased: [], waiting: [], merged: [], pending: [], errors }
   // Settlement can retire a receipt or close a PR before delivery starts. Check
   // here, and keep reading original objects if a replacement appears mid-run.
@@ -1092,7 +1092,7 @@ function settle({ root, env, spawnGit, clock, errors }) {
     try { clearSizeWarnings({ root, env, observed, url }) } catch { /* the warning stays, which is the cautious side */ }
   }
   try {
-    return settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved, scope })
+    return settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved, scope, patient })
   } finally {
     const sound = list.every((save) => covered.has(save.url)) && syncStatusState({ root, env }) === "present"
     if (sound) {
@@ -1154,7 +1154,7 @@ function prReplayCommits(git, head, main) {
   return commits.length > 0 ? { ok: true, commits } : { ok: false, reason: "git rev-list returned no commits between the merge-base and the pull request head" }
 }
 
-function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved, scope }) {
+function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, list, resolved, scope, patient }) {
   if (list.length === 0) return outcome
   if (upstream === null || git(["fetch", "--quiet", "--no-tags", upstream.remote, `+${upstream.merge}:${upstream.tracking}`], NETWORK_TIMEOUT_MS).status !== 0) {
     for (const save of list) recordSize({ root, env, url: save.url, size: { unverified: "fetch_failed" }, outcome, previous: save.size })
@@ -1204,7 +1204,7 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
       if (qualified === "conflicting") main = git(["rev-parse", upstream.tracking]).stdout.trim()
       else { outcome.waiting.push(save.url); continue }
     }
-    const rebased = rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome })
+    const rebased = rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome, patient })
     if (rebased === "rebased") { outcome.rebased.push(save.url); main = git(["rev-parse", upstream.tracking]).stdout.trim() }
     else if (rebased === "closed") { outcome.closed.push(save.url); resolved(save.url) }
     else outcome.waiting.push(save.url)
@@ -1214,7 +1214,7 @@ function settleList({ root, env, spawnGit, clock, outcome, git, upstream, repo, 
 
 // Builds the save (all of its commits since its base) on the newest main (Desk's card and log conflict rules apply) and publishes
 // it again; the old PR is closed once the new one exists. A conflicting PR that cannot be rebased keeps an explicit conflict record.
-function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome }) {
+function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, outcome, patient }) {
   const mark = (files, reason) => markConflict({ root, env, url: save.url, files, reason })
   const checkpoint = readSyncStatus({ root, env })?.crew_delivery
   let policy
@@ -1225,7 +1225,7 @@ function rebaseSave({ git, spawnGit, root, env, upstream, save, main, clock, out
   const paths = deliveryPaths({ root, env })
   const prefix = git(["rev-parse", "--show-prefix"]).stdout.replace(/\r?\n$/u, "")
   const unread = []
-  const built = replay({ git, spawnGit, paths, onto: main, commits: plan.commits, prefix, unread, originalObjects: true })
+  const built = replay({ git, spawnGit, paths, onto: main, commits: plan.commits, prefix, unread, originalObjects: true, patient })
   removeWorktree(git, paths)
   const notApplied = "cherry-pick could not apply cleanly"
   if (built.error !== undefined) {

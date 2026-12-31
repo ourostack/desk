@@ -532,6 +532,34 @@ for (const [step, isStep] of Object.entries({
   assert.equal(bare(old.origin, ["show", "main:tasks/mine.md"]), "mine\n")
 })
 
+test("a replay whose git log never answers waits for it once, however many files conflict (#4489)", async () => {
+  const { origin, desk, elsewhere } = await mkShared()
+  const names = ["one", "two", "three"].map(name => `notes/${name}.md`)
+  const save = async (root, text) => {
+    for (const name of names) await write(root, name, text)
+    git(root, ["add", "--", ...names])
+    git(root, ["commit", "-qm", text.trim()])
+  }
+  await save(elsewhere, "elsewhere line\n")
+  git(elsewhere, ["push", "-q", "origin", "main"])
+  await save(desk, "desk line\n")
+  const remote = bare(origin, ["rev-parse", "main"])
+  const pending = undeliveredCommits({ root: desk })
+  const limits = []
+  const spawnGit = intercept(args => args.includes("log") && args.includes("--raw") && args.includes("-m"), () => ({ status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" }, stdout: "", stderr: "" }))
+  const timed = (cmd, args, opts) => {
+    if (args.includes("log") && args.includes("--raw") && args.includes("-m")) limits.push(opts.timeout)
+    return spawnGit(cmd, args, opts)
+  }
+  const result = await runPushWorker({ root: desk, clock: instantClock, spawnGit: timed, retryDelaysMs: [], findNewerScript: () => null, fileProblem: () => assert.fail("not filed") })
+  assert.deepEqual(result, { result: "blocked", reason: "deadline", unpushed: 1 })
+  assert.equal(limits.filter(limit => limit >= 240_000).length, 1)
+  assert.match(readSyncStatus({ root: desk, env: process.env }).error, /^git log failed \(ETIMEDOUT/u)
+  assert.equal(bare(origin, ["rev-parse", "main"]), remote)
+  assert.deepEqual(undeliveredCommits({ root: desk }), pending)
+  assert.equal(git(desk, ["worktree", "list", "--porcelain"]).match(/^worktree /gmu).length, 1)
+})
+
 for (const phase of ["apply", "continue", "skip", "abort"]) test(`the sync report identifies a timeout during ${phase} without naming the save (#3486)`, async () => {
   const root = await mkTempRoot("desk-replay-phase-")
   const local = "a".repeat(40)

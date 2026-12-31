@@ -949,6 +949,7 @@ const stoppedStep = (command, result) => ({
 // larger than the room its disk has for a second copy (#589). Cherry-picks and conflict resolution only ever write
 // those files; every other path stays in the index alone. The sparse settings are passed per command and the pattern
 // file lives in the worktree's own Git folder, so the shared checkout's configuration is never changed.
+// `patient` is as in `runner`: only for a caller nobody waits for.
 export function replay({ git, mergeHead = null, originalObjects = false, loadParser, ...options }) {
   // A replacement shows a different tree under the original ID. Never publish its original parent or
   // retry a replay whose replacement refs could change. Pin the original objects across both attempts otherwise.
@@ -975,12 +976,11 @@ export function replay({ git, mergeHead = null, originalObjects = false, loadPar
   return built.error === undefined ? built : { code, error: built.error }
 }
 
-function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, unread, mergeHead, view, loadParser, recordSource = false, landed = () => false }) {
+function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, unread, mergeHead, view, loadParser, recordSource = false, patient = false, landed = () => false }) {
   const read = (args, timeout, input) => git(args, timeout, view, input)
   const added = addWorktree(read, paths, onto)
   if (added.status !== 0 || added.error || added.signal) return stoppedStep("git worktree add", added)
-  // Without its history, an old copy of a file looks like a new edit, and merging it would bring back removed text. So wait for a slow answer.
-  const inTree = runner(spawnGit, paths.tree, { patient: true })
+  const inTree = runner(spawnGit, paths.tree, { patient })
   // Only the committer's date: a cherry-pick keeps each commit's own author and author date.
   const date = sourceDate(read, onto, commits.at(-1), unread)
   // core.hooksPath does not disable the shared checkout's file monitor. A slow query can stall both
@@ -1023,11 +1023,16 @@ function replayOnce({ git, spawnGit, paths, onto, main = onto, commits, prefix, 
     return result
   }
   // The steps below take a missing answer for an empty file, a real conflict or an unreadable card. So the first one that runs out
-  // of time ends the replay, before anything built on it can be published.
+  // of time ends the replay, before anything built on it can be published, and nothing more is asked: each answer can take minutes.
   let late = null
+  let unanswered
   const watched = run => (args, ...rest) => {
+    if (late) return unanswered
     const result = run(args, ...rest)
-    if (result.error?.code === "ETIMEDOUT") late ??= stoppedStep(`git ${args[0]}`, result)
+    if (result.error?.code === "ETIMEDOUT") {
+      late = stoppedStep(`git ${args[0]}`, result)
+      unanswered = { ...result, status: null, stdout: "" }
+    }
     return result
   }
   const [asked, resolvingAsked] = [watched(wt), watched(resolving)]
@@ -2860,7 +2865,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
 
       if (replayCommits.length > 0) {
         usedWorktree = true
-        built = replay({ git, spawnGit, paths, onto: seededBase, main: onto, commits: replayCommits, prefix, unread })
+        built = replay({ git, spawnGit, paths, onto: seededBase, main: onto, commits: replayCommits, prefix, unread, patient: true })
       } else {
         built = { head: seededBase, replayed: [], skipped: [] }
       }
@@ -2921,7 +2926,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
           return superseded
         }
         built = replay({
-          git, spawnGit, paths, onto, commits: batch, prefix, unread, landed,
+          git, spawnGit, paths, onto, commits: batch, prefix, unread, landed, patient: true,
           mergeHead: policy === null && !linearOnly && !crew.prefix && !skipped.length ? tip : null, originalObjects: !!crew.prefix, recordSource: !!crew.prefix,
         })
         if (built.landed || landed()) {
