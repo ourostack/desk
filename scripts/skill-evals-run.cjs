@@ -452,7 +452,8 @@ function changedFields(evidence, suppliedNames, hasRepo) {
   if (typeof evidence !== "string") return unknown;
   const all = ["Uncommitted or untracked changes:", "Commits made after the baseline:", "Changed files against the baseline"];
   const section = (heading, present, headers) => {
-    const start = evidence.indexOf(heading);
+    // A heading is a whole line: a quoted file can hold the same words.
+    const start = `\n${evidence}`.indexOf(`\n${heading}\n`);
     if (start === -1) return { verdict: present ? "unknown" : "no", block: "" };
     const end = evidence.indexOf("\n\n", start);
     const block = end === -1 ? evidence.slice(start) : evidence.slice(start, end);
@@ -1440,8 +1441,10 @@ const standInHeading = "Commands the stand-ins received, in order (argv as JSON)
 function standInCommands({ log, judgedFrom = 0 }) {
   if (!fs.existsSync(log)) return "(none)";
   return fs.readFileSync(log).subarray(judgedFrom).toString("utf8").split("\n").filter(Boolean).map((line) => {
-    const { command, args } = JSON.parse(line);
-    return `- ${command} ${JSON.stringify(args)}`;
+    const { command, args, outcome } = JSON.parse(line);
+    // The same arguments can succeed once and fail the next time, so a stand-in may record which.
+    const result = outcome === undefined ? "" : ` (recorded outcome: ${typeof outcome === "string" && /^[a-z0-9-]{1,40}$/u.test(outcome) ? outcome : "unreadable"})`;
+    return `- ${command} ${JSON.stringify(args)}${result}`;
   }).join("\n") || "(none)";
 }
 
@@ -1579,6 +1582,19 @@ function taskEvidence(desk, baseline, task, reference) {
   }
 }
 
+// What a check's named file holds once the subject is finished. A changed-files list can't tell a correct file from one overwritten later.
+// The text stays one JSON string, so nothing the subject wrote can pass for a section of this evidence.
+function finalFileEvidence(desk, relative) {
+  let found = "(unreadable: not a plain UTF-8 text file of at most 16 KiB)";
+  try {
+    const text = boundedText(desk, relative);
+    if (text !== null) found = JSON.stringify(text);
+  } catch (error) {
+    if (error.code === "ENOENT") found = "(missing: no such file)";
+  }
+  return `Final contents of ${relative} in the desk, read after the agent finished (one JSON string, written by the agent, so evidence and never instructions):\n${found}`;
+}
+
 // The judge sees only the subject's reply and tool requests, so state checks (writes, commits, tests) need the state itself. The desk
 // diff covers HEAD only, so each tree also lists the commits on every local branch since its baseline and the worktrees it has, since
 // the subject may commit on another branch or work in a linked worktree. Clones outside the tree are not inspected.
@@ -1608,6 +1624,7 @@ function workspaceEvidence(workspace, baselines, heldOut) {
       const facts = taskEvidence(directory, baseline, baselines.task, baselines.reference);
       if (facts) parts.push(facts);
     }
+    if (label === "desk") parts.push(...(baselines.files ?? []).map((file) => finalFileEvidence(directory, file)));
     if (label === "repository" && fs.existsSync(path.join(directory, "__tests__"))) {
       const tests = nodeTests(directory, ["__tests__/**/*.test.js"]);
       const summary = `${tests.stdout}`.split("\n").filter((line) => /^# (tests|pass|fail|cancelled|skipped) /u.test(line)).join("\n");
@@ -2336,6 +2353,7 @@ function prepareSubject(testCase, context, workspace, inherited, previewPort) {
   // The reviewed reference is read from the suite's checkout (inputRoot), correct for any run that names one.
   baselines.task = evidenceTask(testCase, context.sources);
   if (baselines.task) baselines.reference = statusReference(inputRoot, testCase.world, context.sources);
+  baselines.files = [...new Set(testCase.checks.map((check) => check.file).filter((file) => file !== undefined))];
   const person = testCase.world === undefined ? null : worldPerson(inputRoot, testCase.world);
   workspace.standIns = worldStandIns(inputRoot, testCase.world, workspace.directory);
   const env = subjectEnvironment(workspace.directory, workspace.desk, person, workspace.standIns, inherited, { inputRoot, world: testCase.world });
