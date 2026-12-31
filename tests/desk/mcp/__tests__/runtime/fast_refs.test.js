@@ -76,6 +76,23 @@ test("readUpstreamRefs reads loose and packed refs and gives up on anything unus
   }
 })
 
+test("an upstream whose folder became a branch, or can't be opened, is left to Git", (t) => {
+  const { root, git } = checkout({ config: '[remote "origin"]\n\turl = u\n[branch "main"]\n\tremote = origin\n\tmerge = refs/heads/topic/one\n' })
+  const folder = path.join(git, "refs/remotes/origin/topic")
+  put(folder, `${B}\n`)
+  assert.equal(readUpstreamRefs(root), null)
+  rmSync(folder)
+  put(path.join(folder, "one"), `${B}\n`)
+  put(path.join(git, "packed-refs"), `${A} refs/remotes/origin/topic/one\n`)
+  assert.equal(readUpstreamRefs(root).target, B)
+  chmodSync(folder, 0o000)
+  t.after(() => chmodSync(folder, 0o755))
+  let closed = false
+  try { readFileSync(path.join(folder, "one")) } catch { closed = true }
+  // Windows and an administrator can still read it.
+  assert.equal(readUpstreamRefs(root)?.target, closed ? undefined : B)
+})
+
 test("a linked worktree's HEAD and shared folder are found through its .git file", () => {
   const main = checkout()
   const linked = mkTempRoot("fast-refs-linked-")

@@ -63,11 +63,21 @@ function branchSettings(config, branch) {
   return settings
 }
 
+// A file can stand where the path has a folder, such as a branch `topic` that replaced `topic/one`.
+function absent(file) {
+  try {
+    lstatSync(file)
+    return false
+  } catch (error) {
+    return error.code === "ENOENT" || error.code === "ENOTDIR"
+  }
+}
+
 function refValue(commonDir, ref) {
   const file = path.join(commonDir, ref), loose = readText(file).trim()
   if (SHA.test(loose)) return loose
-  // A file that names another ref, or is damaged, still counts for Git before anything packed.
-  if (lstatSync(file, { throwIfNoEntry: false }) !== undefined) return null
+  // A file that names another ref, or can't be read, still counts for Git before anything packed.
+  if (!absent(file)) return null
   for (const line of (readText(path.join(commonDir, "packed-refs"))).split(/\r?\n/u)) {
     const [sha, name] = line.split(" ")
     if (name === ref && SHA.test(sha)) return sha
