@@ -27,7 +27,7 @@ export async function withSaveReceipt(args, update) {
   if (!receipt) return update(args)
   let source
   try {
-    source = taskMoveSource(deskRoot, person, input ?? {})
+    source = taskMoveSource(deskRoot, person, input)
   } catch {
     // task_update says what is wrong with the address.
     return write(receipt, args, update)

@@ -96,7 +96,7 @@ export function createSaveReceipt({ stateDir, key = randomUUID(), shared = false
   let closed = false
   let waiting = "Desk's startup check"
 
-  const own = stateDir ? callFile(stateDir, key) : null
+  const own = callFile(stateDir, key)
   const saved = () => planned.size === 0 ? null : Object.fromEntries([...planned].map((part) => [part, written.has(part)]))
   const tell = () => report({ waiting_on: waiting, saved: begun ? saved() : null })
   const gaveUp = () => expired || signal?.aborted === true
@@ -153,7 +153,7 @@ export function createSaveReceipt({ stateDir, key = randomUUID(), shared = false
       const texts = TEXT_FIELDS.filter((field) => typeof input[field] === "string" && input[field].trim() !== "")
         .map((field) => ({ field, text: plain(input[field]).trim(), owner: field === "log" ? input.child_session ?? null : null }))
       const wanted = from === to ? texts : [...texts, { field: "move", text: to, owner: null }]
-      let records = stateDir && wanted.length > 0 ? unheard().filter((one) => one.fields.some((field) => wanted.some((want) => same(want, field)))) : []
+      let records = wanted.length > 0 ? unheard().filter((one) => one.fields.some((field) => wanted.some((want) => same(want, field)))) : []
       let source
       let card
       let left
@@ -183,18 +183,16 @@ export function createSaveReceipt({ stateDir, key = randomUUID(), shared = false
     begin(...parts) {
       if (!begun) {
         if (gaveUp()) throw refuseLateWrite()
-        if (stateDir) {
-          let created = true
-          try {
-            mkdirSync(stateDir, { recursive: true })
-            dropOldRecords()
-            created = claim(stateDir, key, record())
-          } catch (error) {
-            if (shared) throw Object.assign(new Error(`task_update: Free some disk space or make ${stateDir} writable, then send the call again: Desk could not record the save there, so nothing was written (${error.code ?? error.message}).`), { code: "task_update_record_failed" })
-            // Nobody else can claim this call, so it saves without a record.
-          }
-          if (!created) throw refuseLateWrite()
+        let created = true
+        try {
+          mkdirSync(stateDir, { recursive: true })
+          dropOldRecords()
+          created = claim(stateDir, key, record())
+        } catch (error) {
+          if (shared) throw Object.assign(new Error(`task_update: Make room on the disk or make ${stateDir} writable, then send the call again. Nothing was written, because Desk first notes each save there and got ${error.code}.`), { code: "task_update_record_failed" })
+          // Nobody else can claim this call, so it saves without a record.
         }
+        if (!created) throw refuseLateWrite()
         begun = true
       }
       for (const part of parts) planned.add(part)
@@ -210,10 +208,10 @@ export function createSaveReceipt({ stateDir, key = randomUUID(), shared = false
 
     /** The tool has finished writing. `problem` is what a call sent again should be told about it. */
     ended(problem) {
-      if (!begun || closed || own === null) return
+      if (!begun || closed) return
       try {
         const found = readRecord(own)
-        if (found === null || found.ended) return
+        if (found === null) return
         writeFileSync(`${own}.new`, JSON.stringify({ ...found, ended: true, ...(problem ? { problem } : {}) }))
         renameSync(`${own}.new`, own)
       } catch {
@@ -229,7 +227,7 @@ export function createSaveReceipt({ stateDir, key = randomUUID(), shared = false
 
     /** Whether the caller got the real answer. If so, the same text sent again is meant. */
     heard(yes) {
-      if (closed || own === null) return
+      if (closed) return
       if (!yes) return this.answeredLate()
       if (late) return
       closed = true
@@ -254,7 +252,7 @@ export function createSaveReceipt({ stateDir, key = randomUUID(), shared = false
 
     answeredLate() {
       late = true
-      if (!begun || own === null) return
+      if (!begun) return
       try {
         markLate(stateDir, key)
       } catch {

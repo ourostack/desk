@@ -853,10 +853,10 @@ function createIdleProxy(options) {
     Object.keys(updates).forEach(function (key) {
       var update = updates[key];
       if (update.gen !== g) return;
-      if (!initAnswered) {
+      if (!initAnswered && !update.answered) {
         update.gen = null;
         update.progress = null;
-      } else if (stopping || clientCalls[key] === undefined) {
+      } else if (!initAnswered || stopping || clientCalls[key] === undefined) {
         dropUpdate(key);
       }
     });
@@ -895,21 +895,22 @@ function createIdleProxy(options) {
     var seconds = UPDATE_WAIT_MS / 1000;
     var key = JSON.stringify(update.id);
     var answer;
+    if (update.gen !== null && update.gen.lateSaves === null) {
+      // This server has not said that it can be stopped from writing, so nothing true can be said yet.
+      update.overdue = true;
+      return;
+    }
+    // Once answered, it is never sent to another server.
+    var others = function (entry) {
+      return entry.message === null || entry.message.method === undefined || JSON.stringify(entry.message.id) !== key;
+    };
+    queue = queue.filter(others);
+    pendingInitial = pendingInitial.filter(others);
     if (update.gen === null) {
-      // It is still here, so it is dropped and never runs.
-      var others = function (entry) {
-        return entry.message === null || entry.message.method === undefined || JSON.stringify(entry.message.id) !== key;
-      };
-      queue = queue.filter(others);
-      pendingInitial = pendingInitial.filter(others);
       dropUpdate(key);
       // The start goes on for the next try, even if that comes after the idle time.
       if (gen !== null && !stopping) gen.keepUntil = Math.max(gen.keepUntil, options.now() + STARTING_KEEP_MS);
       answer = lateAnswer.notSaved(seconds, "the Desk server to start");
-    } else if (update.gen.lateSaves === null) {
-      // This server has not said that it can be stopped from writing, so nothing true can be said yet.
-      update.overdue = true;
-      return;
     } else {
       var progress = update.progress || { waiting_on: "the Desk server, which is busy with something else", saved: null };
       var stopped = stopUpdate(update);

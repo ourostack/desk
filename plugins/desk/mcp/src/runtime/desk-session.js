@@ -1178,7 +1178,7 @@ export function createDeskSession(deps) {
     if (call.name !== "task_update") return runTool(call)
     const key = updates?.keyFor(call.callId)
     const saveReceipt = createSaveReceipt({
-      stateDir: deskStateDir && path.join(deskStateDir, "late-saves"),
+      stateDir: path.join(deskStateDir, "late-saves"),
       signal: call.signal,
       ...(key === undefined ? {} : { key, shared: true, report: (progress) => updates.report(key, progress) }),
     })
@@ -1313,12 +1313,12 @@ export function createDeskSession(deps) {
         fix: `Call desk_status and check the desk and write scope before retrying. No operation was dispatched.${serverNote(turnAway(name, input))}`,
       }, true)
     }
-    if (requirement === "write") return write(name, input, signal, requestId, release, input, saveReceipt)
+    if (requirement === "write") return write(name, input, signal, requestId, release, saveReceipt)
     return runtimeCall(name, input, signal, undefined, requestId, release)
   }
 
   // Right before a write, HEAD must still be on the state branch; it can move under a ready session. `sent` is what the agent sent, where `input` is only part of it.
-  async function write(name, input, signal, requestId, release, sent = input, saveReceipt) {
+  async function write(name, input, signal, requestId, release, saveReceipt, sent = input) {
     const inspection = await inspectStateBranch({ root: context.root.root, branch: context.stateBranchName, git })
     if (!inspection.ok) {
       context.stateBranch = inspection

@@ -448,7 +448,7 @@ function shareLateSaves(dir, { token, tellProxy, log }) {
   }
   tellProxy({ op: "updates", dir })
   return {
-    keyFor: (callId) => callId === undefined ? undefined : lateAnswer.updateKey(token, callId),
+    keyFor: (callId) => lateAnswer.updateKey(token, callId),
     report: (key, progress) => tellProxy({ op: "update", key, ...progress }),
   }
 }

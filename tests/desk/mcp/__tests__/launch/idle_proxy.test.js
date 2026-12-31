@@ -2746,6 +2746,67 @@ test("a task_update that has begun to write is answered with what the server las
   assert.equal(h.sees().filter((message) => message.id === 2).length, seen)
 })
 
+test("a late call the host then cancels no longer keeps the server, and is not answered again", async (t) => {
+  const { h, child, begins } = await updating(t)
+  assert.equal(begins(), true)
+  await h.advance(WAIT)
+  await h.host({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 2 } })
+  await h.advance(2 * WAIT)
+  assert.equal(child.ended, true)
+  child.leave(0)
+  await h.flush()
+  assert.equal(h.sees().filter((message) => message.id === 2).length, 1)
+})
+
+test("a task_update sent while the server is stopping waits for the next one, unless its time is up first", async () => {
+  const h = harness({ ipc: true, idleMs: 2 * WAIT })
+  await handshaken(h)
+  const old = h.last()
+  await h.advance(2 * WAIT)
+  assert.equal(old.ended, true)
+  await h.host(UPDATE(2))
+  await h.advance(WAIT)
+  assert.equal(answerOf(h.sees().at(-1)).status, "not_saved")
+  await h.host(UPDATE(3))
+  await h.host(UPDATE(4))
+  await h.host({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 4 } })
+  old.leave(0)
+  await h.flush()
+  const next = h.last()
+  assert.notEqual(next, old)
+  next.say(RESUMED)
+  await h.flush()
+  assert.deepEqual(toolCalls(next), [UPDATE(3), UPDATE(4)])
+  for (const id of [3, 4]) next.say({ jsonrpc: "2.0", id, result: { content: [] } })
+  await h.flush()
+  assert.deepEqual(next.ipcSent.filter((message) => message.op === "update-answer").map((message) => message.heard), [true, false])
+})
+
+test("a task_update whose server dies before the handshake goes to the next one, but never once its caller was told it was not saved", async (t) => {
+  for (const late of [false, true]) {
+    const dir = mkdtempSync(path.join(tmpdir(), "desk-late-saves-"))
+    t.after(() => removeTreeSync(dir))
+    const h = harness({ ipc: true, idleMs: HOUR })
+    h.proxy.begin()
+    for (const message of [INIT, INITIALIZED, UPDATE(2)]) await h.host(message)
+    const first = h.last()
+    first.ipc("updates", { dir })
+    if (late) {
+      await h.advance(WAIT)
+      assert.equal(answerOf(h.sees().at(-1)).status, "not_saved")
+    }
+    first.leave(1)
+    await h.flush()
+    const next = h.last()
+    assert.notEqual(next, first)
+    next.say(RESUMED)
+    await h.flush()
+    // The next server never says it can take the focus back, so the calls go to it when that wait ends.
+    await h.advance(WINDOW)
+    assert.deepEqual(toolCalls(next), late ? [] : [UPDATE(2)])
+  }
+})
+
 test("an answer in time is passed on, the server is told so, and no second answer follows", async (t) => {
   const { h, child, key, late } = await updating(t)
   child.say({ jsonrpc: "2.0", id: 2, result: { content: [] } })
