@@ -1484,6 +1484,7 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   }
   const affordable = () => canSpend(api, state, now) && !quotaHold(api.quota?.(), null, now)
   const evidence = await pickupSnapshot(api, repo, issue, before, affordable, comment => isBot(comment) ? repeatableText(comment.body) : undefined)
+  const queued = before?.pickupNews
   const marker = {
     updatedAt: issue.updated_at, title: issue.title, digest: digestOf(issue, drain.ignoredBodyTrailers ?? []),
     snapshot: evidence.snapshot, lookAgain: issueWaits(issue, evidence.comments, api.login, before?.lookAgain),
@@ -1499,7 +1500,6 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
     if (!reopens.length && !beforeTime(issue.updated_at, state.seedWindow.from)) throw seedUnknown(seed && seedRevision(issue, marker.digest), marker.snapshot)
     why = pickupReason(before?.change, marker, reopens.map(event => ["reopened", event.id]))
   } else if (state.seeded) {
-    const queued = before?.pickupNews
     why = await pickupChanges(api, repo, issue, queued ? { ...before, change: queued.change } : before, marker, rules, evidence)
     if (!why && queued) {
       marker.change = queued.change
@@ -1536,7 +1536,7 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
         state.reviewed[key] = [...new Set([...(state.reviewed[key] ?? []), ...times])]
         recordReviewOffer(state, key, times, now)
       }
-      for (const part of marker.lookAgain?.holds ?? []) {
+      for (const part of marker.lookAgain.holds ?? []) {
         if (live.includes(part.key)) part.offered = true
       }
     }
@@ -1545,7 +1545,7 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   // Verify new activity now, but carry it to the successor (or past a marked reply), not to a parallel worker.
   if (isFencedPickup(pickup)) {
     if (why) marker.pickupNews = pickupNews(marker.change, why)
-    else if (before?.pickupNews) marker.pickupNews = before.pickupNews
+    else if (queued) marker.pickupNews = queued
     marker.change = before.change
     why = null
   }
