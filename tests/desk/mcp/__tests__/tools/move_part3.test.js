@@ -184,7 +184,12 @@ test("task_update reports a commit failure when Git cannot read the index it wou
   await mkTrack(root, "main-track", { rows: ["old-name"] })
   await task_create({ deskRoot: root, input: { track: "main-track", slug: "old-name", title: "T" } })
   commitAll(root)
-  const spawnGit = (cmd, args, opts) => args.includes("ls-files") && args.includes("-s") ? { status: 128, stdout: "", stderr: "index boom" } : spawnSync(cmd, args, opts)
+  let staged = false
+  const spawnGit = (cmd, args, opts) => {
+    if (staged && args.includes("ls-files") && args.includes("-s")) return { status: 128, stdout: "", stderr: "index boom" }
+    staged ||= args.includes("add")
+    return spawnSync(cmd, args, opts)
+  }
   const result = await moveTask({ deskRoot: root, input: { track: "main-track", slug: "old-name", to_slug: "new-name" }, spawnGit })
   assert.ok(await exists(path.join(root, "main-track", "new-name", "task.md")), "the move itself is never lost")
   assert.deepEqual(notCommitted(result.commit), { status: "failed", reason: "git could not read the index" })

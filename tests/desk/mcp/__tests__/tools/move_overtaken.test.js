@@ -1,0 +1,702 @@
+// #4234: a move checks that nobody else is writing in the folder, then moves, stages and commits. What another session writes or commits
+// after that check is never committed by the move and never dropped by it: the text stays in the file, or the move is refused with nothing moved.
+
+import { test } from "node:test"
+import { strict as assert } from "node:assert"
+import * as path from "node:path"
+import { appendFileSync, existsSync, mkdirSync, promises, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { moveTask, moveTaskWith, renameTrack } from "../../../../../plugins/desk/mcp/src/tools/move.js"
+import { task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
+import { readCleanupIndex } from "../../../../../plugins/desk/mcp/src/desk/cleanup-index.js"
+import { mkTempDeskRoot } from "./_helpers.js"
+
+const card = (title) => `---\nschema_version: 1\ntitle: ${title}\nstatus: doing\ncreated: 2026-01-01\nupdated: 2026-01-01\n---\n\n# ${title}\n`
+const track = (rows) => `---\nschema_version: 1\ntitle: Track\nstatus: active\n---\n\n# Track\n\n## Tasks\n\n| Slug | State |\n|---|---|\n${rows.map((row) => `| \`${row}\` | doing |\n`).join("")}`
+const LOG = "# Log\n\nseed\n"
+
+function git(root, args, extra = {}) {
+  const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", ...extra })
+  assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`)
+  return result.stdout.trim()
+}
+
+// `inside` puts the desk in a subfolder of the repository, as a member's desk is.
+async function desk({ inside = "" } = {}) {
+  const top = path.join(await mkTempDeskRoot(), "desk")
+  const root = path.join(top, inside)
+  const files = {
+    "from/track.md": track(["job", "keeper"]), "from/job/task.md": card("Job"), "from/job/log.md": LOG, "from/job/notes/deep/a.md": "Notes\n",
+    "from/keeper/task.md": card("Keeper"), "from/_archive/old/task.md": card("Old").replace("doing", "done"), "from/_archive/old/log.md": LOG, "from/_archive/old/notes/deep/a.md": "Notes\n",
+    "to/track.md": track([]), "_shared/record.json": '{"cites": ["from/job/task.md"]}\n',
+  }
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(root, rel)), { recursive: true })
+    writeFileSync(path.join(root, rel), text)
+  }
+  git(top, ["init", "-q", "-b", "main"])
+  for (const [key, value] of [["user.email", "test@example.com"], ["user.name", "Test"], ["core.autocrlf", "false"]]) git(top, ["config", key, value])
+  git(top, ["add", "."])
+  git(top, ["commit", "-qm", "start"])
+  return { root, files }
+}
+
+// Commits a line to `rel` as another session does, leaving this checkout's own index and files alone.
+function commitLine(root, rel) {
+  const env = { ...process.env, GIT_INDEX_FILE: path.join(git(root, ["rev-parse", "--absolute-git-dir"]), "outside-index") }
+  const blob = git(root, ["hash-object", "-w", "--stdin"], { input: `${readFileSync(path.join(root, rel), "utf8")}\nTHEIRS\n` })
+  git(root, ["read-tree", "HEAD"], { env })
+  git(root, ["update-index", "--cacheinfo", `100644,${blob},${git(root, ["rev-parse", "--show-prefix"])}${rel}`], { env })
+  git(root, ["update-ref", "HEAD", git(root, ["commit-tree", git(root, ["write-tree"], { env }), "-p", "HEAD", "-m", "Theirs"])])
+}
+
+const subcommand = (args) => args[args.indexOf("-C") + 2]
+// The first Git call that changes anything after the check.
+const checked = (args) => subcommand(args) === "mv" || (subcommand(args) === "add" && args.includes("-A"))
+// Desk staging the files it wrote.
+const written = (args) => subcommand(args) === "add" && !args.includes("-A")
+
+// Git, with `act` run once: before the first call that `when` names, or after it.
+function racing(when, act, { after = false } = {}) {
+  const spawnGit = (command, args, options) => {
+    const now = !spawnGit.raced && when(args)
+    if (now) spawnGit.raced = true
+    if (now && !after) act()
+    const result = spawnSync(command, args, options)
+    if (now && after) act()
+    return result
+  }
+  return spawnGit
+}
+
+const OPERATIONS = {
+  "a track rename": { from: "from/job", to: "renamed/job", run: (deskRoot, spawnGit, extra) => renameTrack({ deskRoot, input: { track: "from", to: "renamed", ...extra }, schedulePush() {}, spawnGit }) },
+  "a task move": { from: "from/job", to: "to/moved", run: (deskRoot, spawnGit, extra) => moveTask({ deskRoot, input: { track: "from", slug: "job", to_track: "to", to_slug: "moved", ...extra }, schedulePush() {}, spawnGit }) },
+}
+const MORE = {
+  "a merge": { from: "from/job", to: "from/keeper/_iterations/2026-01-01-job", run: (deskRoot, spawnGit) => moveTask({ deskRoot, input: { track: "from", slug: "job", into_task: "keeper" }, schedulePush() {}, spawnGit }) },
+  "an unarchive": { from: "from/_archive/old", to: "from/old", run: (deskRoot, spawnGit) => moveTask({ deskRoot, input: { track: "from", slug: "old", unarchive: true }, schedulePush() {}, spawnGit }) },
+}
+// The live folder already holds a file Git ignores, so the archive's files are moved into it one by one.
+MORE["an unarchive into a folder with local files"] = { ...MORE["an unarchive"], prepare(root) {
+  mkdirSync(path.join(root, "from/old"))
+  writeFileSync(path.join(root, ".git/info/exclude"), "local.txt\n")
+  writeFileSync(path.join(root, "from/old/local.txt"), "mine\n")
+  return { "from/old/local.txt": "mine\n" }
+} }
+
+const committed = (root, rel) => git(root, ["show", `HEAD:./${rel}`])
+const everyFile = (root, dir = "") => readdirSync(path.join(root, dir), { withFileTypes: true }).filter((entry) => entry.name !== ".git")
+  .flatMap((entry) => entry.isDirectory() ? everyFile(root, `${dir}${entry.name}/`) : [`${dir}${entry.name}`])
+
+// Every file is where it was with the text it had, except as `changed` says, and Git has nothing staged beyond what the other session left.
+function assertNothingMoved(root, files, changed = {}) {
+  const now = Object.fromEntries(everyFile(root).map((rel) => [rel, readFileSync(path.join(root, rel), "utf8")]))
+  assert.deepEqual(now, { ...files, ...changed })
+  assert.deepEqual(git(root, ["ls-files"]).split("\n").sort(), Object.keys(files).sort(), "the index names the same files")
+}
+const REFUSED = { code: "move_commit_or_finish_that_work", message: /[Rr]un the move again.*Nothing was moved/u }
+
+for (const [name, { from, to, run, prepare = () => ({}) }] of Object.entries({ ...OPERATIONS, ...MORE })) {
+  test(`${name} leaves a draft that landed after its check in the file, uncommitted`, async () => {
+    const { root } = await desk()
+    prepare(root)
+    const spawnGit = racing(checked, () => appendFileSync(path.join(root, from, "log.md"), "\nDRAFT\n"))
+    const result = await run(root, spawnGit)
+    assert.ok(spawnGit.raced)
+    assert.equal(result.commit, undefined)
+    assert.equal(readFileSync(path.join(root, to, "log.md"), "utf8"), `${LOG}\nDRAFT\n`)
+    assert.equal(committed(root, `${to}/log.md`), LOG.trim())
+    assert.equal(git(root, ["status", "--porcelain"]), `M ${to}/log.md`)
+  })
+
+  test(`${name} is refused, with nothing moved, when somebody commits a line after its check`, async () => {
+    const { root, files } = await desk()
+    const local = prepare(root)
+    const spawnGit = racing(checked, () => commitLine(root, `${from}/log.md`))
+    await assert.rejects(run(root, spawnGit), REFUSED)
+    assert.match(committed(root, `${from}/log.md`), /THEIRS/u)
+    assertNothingMoved(root, files, local)
+    assert.equal(existsSync(path.join(root, to)), Object.keys(local).length > 0, "no empty folder is left")
+  })
+}
+
+for (const [name, { from, run }] of Object.entries(OPERATIONS)) {
+  test(`${name} with allow_dirty is refused too when somebody commits a line after its check`, async () => {
+    const { root, files } = await desk()
+    await assert.rejects(run(root, racing(checked, () => commitLine(root, `${from}/log.md`)), { allow_dirty: true }), REFUSED)
+    assert.match(committed(root, `${from}/log.md`), /THEIRS/u)
+    assertNothingMoved(root, files)
+  })
+
+  test(`${name} is refused, with nothing moved, when somebody edits the card it would rewrite`, async () => {
+    const { root, files } = await desk()
+    const spawnGit = racing(checked, () => appendFileSync(path.join(root, from, "task.md"), "\nDRAFT\n"))
+    await assert.rejects(run(root, spawnGit), (error) => REFUSED.message.test(error.message) && error.code === REFUSED.code && error.message.includes(`somebody changed ${from}/task.md`))
+    assertNothingMoved(root, files, { [`${from}/task.md`]: `${files[`${from}/task.md`]}\nDRAFT\n` })
+  })
+}
+
+test("a commit elsewhere on the desk doesn't stop a move", async () => {
+  const { root } = await desk()
+  const result = await OPERATIONS["a task move"].run(root, racing(checked, () => commitLine(root, "from/keeper/task.md")))
+  assert.equal(result.commit, undefined)
+  assert.match(committed(root, "from/keeper/task.md"), /THEIRS/u)
+  assert.equal(committed(root, "to/moved/log.md"), LOG.trim())
+})
+
+for (const inside of ["", "member"]) test(`text added to a card right after Desk wrote it stays out of the commit${inside && ", in a desk below the repository's top"}`, async () => {
+  const { root } = await desk({ inside })
+  const result = await OPERATIONS["a task move"].run(root, racing(written, () => appendFileSync(path.join(root, "to/moved/task.md"), "\nDRAFT\n")))
+  assert.equal(result.commit, undefined)
+  assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /^track: to$[\s\S]*DRAFT/mu)
+  assert.match(committed(root, "to/moved/task.md"), /^track: to$/mu)
+  assert.doesNotMatch(committed(root, "to/moved/task.md"), /DRAFT/u)
+})
+
+test("a move that can't store the text it wrote says so and commits nothing", async () => {
+  const { root } = await desk()
+  const head = git(root, ["rev-parse", "HEAD"])
+  const race = racing(written, () => appendFileSync(path.join(root, "to/moved/task.md"), "\nDRAFT\n"))
+  const spawnGit = (command, args, options) => subcommand(args) === "hash-object" ? { status: 1, stdout: "", stderr: "boom" } : race(command, args, options)
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), /git add/u)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+})
+
+// Undoing it would throw away one of the two texts, so the move stays, uncommitted, and the reply says to read back before anything is committed again.
+test("a move somebody has since written in isn't undone, and the committed line stays", async () => {
+  const { root } = await desk()
+  const result = await OPERATIONS["a task move"].run(root, racing(written, () => {
+    commitLine(root, "from/keeper/task.md")
+    const env = { ...process.env, GIT_INDEX_FILE: path.join(root, ".git", "outside-index") }
+    const blob = git(root, ["hash-object", "-w", "--stdin"], { input: `${LOG}\nTHEIRS\n` })
+    git(root, ["update-index", "--cacheinfo", `100644,${blob},from/job/log.md`], { env })
+    git(root, ["update-ref", "HEAD", git(root, ["commit-tree", git(root, ["write-tree"], { env }), "-p", "HEAD", "-m", "Theirs"])])
+    appendFileSync(path.join(root, "to/moved/task.md"), "\nDRAFT\n")
+  }))
+  assert.equal(result.status, "commit_unknown")
+  assert.match(result.commit.reason, /another commit changed these paths first/u)
+  assert.match(committed(root, "from/job/log.md"), /THEIRS/u)
+  assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /DRAFT/u)
+})
+
+test("a refused move that Git won't put back says where the folder is", async () => {
+  const { root } = await desk()
+  const race = racing(checked, () => appendFileSync(path.join(root, "from/job/task.md"), "\nDRAFT\n"))
+  const spawnGit = (command, args, options) => subcommand(args) === "mv" && args.at(-1) === "from/job" ? { status: 1, stdout: "", stderr: "boom" } : race(command, args, options)
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), { code: "move_commit_or_finish_that_work", message: /to\/moved.*[Nn]othing was committed/u })
+  assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /DRAFT/u)
+})
+
+test("a merge that comes with an update can be sent again after a line was committed meanwhile", async () => {
+  const { root } = await desk()
+  const spawnGit = racing(checked, () => commitLine(root, "from/job/log.md"))
+  const update = async () => ({ status: "updated" })
+  await assert.rejects(moveTaskWith(update, { deskRoot: root, input: { track: "from", slug: "job", into_task: "keeper", log: "Merging." }, schedulePush() {}, spawnGit }), /Send only the merge again.*Nothing was moved/u)
+  assert.equal(existsSync(path.join(root, "from/job/task.md")), true)
+})
+
+// Another session writes in a file Desk is about to rewrite, after Desk read it.
+const rereads = (to, root) => (args) => args.includes("--modified") && existsSync(path.join(root, to))
+for (const [name, where, original] of [["a track rename", "renamed/keeper/task.md", "from/keeper/task.md"], ["a task move", "to/track.md", "to/track.md"]]) {
+  test(`${name} keeps a draft that lands in ${original} just before Desk would write it, and is refused`, async () => {
+    const { root, files } = await desk()
+    const { to, run } = OPERATIONS[name]
+    const spawnGit = racing(rereads(to, root), () => appendFileSync(path.join(root, where), "\nDRAFT\n"), { after: true })
+    await assert.rejects(run(root, spawnGit), (error) => REFUSED.message.test(error.message) && error.message.includes(`somebody changed ${original} during this move`))
+    assertNothingMoved(root, files, { [original]: `${files[original]}\nDRAFT\n` })
+    assert.equal(git(root, ["status", "--porcelain"]), `M ${original}`)
+  })
+}
+
+test("a track rename with allow_dirty takes along a draft that lands in a card just before Desk writes it", async (t) => {
+  const { root } = await desk()
+  const read = promises.readFile
+  const keeper = path.join(root, "renamed/keeper/task.md")
+  let raced = false
+  t.mock.method(promises, "readFile", async (file, ...rest) => {
+    const text = await read.call(promises, file, ...rest)
+    if (file === keeper && !raced) {
+      raced = true
+      appendFileSync(keeper, "\nDRAFT\n")
+    }
+    return text
+  })
+  const result = await OPERATIONS["a track rename"].run(root, spawnSync, { allow_dirty: true })
+  assert.ok(raced)
+  assert.equal(result.commit, undefined)
+  assert.match(readFileSync(keeper, "utf8"), /^track: renamed$[\s\S]*DRAFT/mu)
+  assert.match(committed(root, "renamed/keeper/task.md"), /DRAFT/u)
+})
+
+test("a citation somebody changes just before Desk repoints it is left alone and named", async () => {
+  const { root, files } = await desk()
+  const record = "_shared/record.json"
+  const spawnGit = racing((args) => args.includes("--others") && args.includes(record), () => appendFileSync(path.join(root, record), "\n"), { after: true })
+  const result = await OPERATIONS["a task move"].run(root, spawnGit)
+  assert.deepEqual(result.citations_not_repointed, [{ file: record, reason: "somebody changed it during this move" }])
+  assert.equal(readFileSync(path.join(root, record), "utf8"), `${files[record]}\n`)
+})
+
+for (const [name, { from, to, run }] of Object.entries(OPERATIONS)) test(`${name} to a folder Git still holds files in is refused, and those files stay`, async () => {
+  const { root } = await desk()
+  mkdirSync(path.join(root, to, "media"), { recursive: true })
+  writeFileSync(path.join(root, to, "media/shot.png"), "png\n")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "A picture"])
+  // As a sparse checkout leaves it: in Git, not on disk.
+  git(root, ["update-index", "--skip-worktree", `${to}/media/shot.png`])
+  rmSync(path.join(root, to.split("/")[0] === "renamed" ? "renamed" : to), { recursive: true })
+  await assert.rejects(run(root, spawnSync), /Choose another name.*Git holds files that aren't on disk/u)
+  assert.equal(committed(root, `${to}/media/shot.png`), "png")
+  assert.ok(existsSync(path.join(root, from, "task.md")))
+})
+
+const failing = (args) => args.includes("--modified") || (subcommand(args) === "ls-files" && args.includes("-s"))
+test("a move is refused, with nothing moved, when Git can't say what it holds", async () => {
+  const { root, files } = await desk()
+  const spawnGit = (command, args, options) => failing(args) && args.some((arg) => arg.endsWith("from/job")) ? { status: 128, stdout: "", stderr: "boom" } : spawnSync(command, args, options)
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), { code: REFUSED.code, message: /Git call failed.*Nothing was moved/u })
+  assertNothingMoved(root, files)
+})
+
+for (const stuck of [false, true]) test(`a move whose second look fails blames nobody${stuck ? ", and says where the folder is when Git won't put it back" : ", and nothing is moved"}`, async () => {
+  const { root, files } = await desk()
+  const spawnGit = (command, args, options) => rereads("to/moved", root)(args) || (stuck && subcommand(args) === "mv" && args.at(-1) === "from/job")
+    ? { status: 128, stdout: "", stderr: "boom" } : spawnSync(command, args, options)
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), (error) => error.code === REFUSED.code && /can't tell whether somebody changed a card/u.test(error.message) &&
+    (stuck ? /to\/moved.*Nothing was committed/u : /Run the move again.*Nothing was moved/u).test(error.message))
+  if (!stuck) assertNothingMoved(root, files)
+})
+
+test("a move Git won't put back after another commit keeps Desk's edits with it, and somebody's new text", async () => {
+  const { root } = await desk()
+  const race = racing(checked, () => commitLine(root, "from/job/log.md"))
+  const spawnGit = (command, args, options) => {
+    if (subcommand(args) !== "mv" || args.at(-1) !== "from/job") return race(command, args, options)
+    appendFileSync(path.join(root, "to/track.md"), "\nDRAFT\n")
+    return { status: 1, stdout: "", stderr: "boom" }
+  }
+  const result = await OPERATIONS["a task move"].run(root, spawnGit)
+  assert.equal(result.status, "commit_unknown")
+  assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /^track: to$/mu)
+  assert.match(readFileSync(path.join(root, "to/track.md"), "utf8"), /DRAFT/u)
+  assert.match(committed(root, "from/job/log.md"), /THEIRS/u)
+})
+
+for (const [name, { to, run }] of Object.entries(OPERATIONS)) test(`${name} that is refused leaves the task's cleanup reminder at its old place`, async () => {
+  const { root } = await desk()
+  writeFileSync(path.join(root, "from/job/task.md"), card("Job").replace("doing", "processing"))
+  git(root, ["commit", "-qam", "Processing"])
+  await task_update({ deskRoot: root, input: { track: "from", slug: "job", resource: { identity: "branch:o/widgets#feat/more" } }, schedulePush() {} })
+  assert.deepEqual(await readCleanupIndex(root), ["from/job"])
+  await assert.rejects(run(root, racing(checked, () => commitLine(root, "from/job/log.md"))), REFUSED)
+  assert.deepEqual(await readCleanupIndex(root), ["from/job"])
+  git(root, ["reset", "-q", "--hard"])
+  await run(root, spawnSync)
+  assert.deepEqual(await readCleanupIndex(root), [to])
+})
+
+// `job` and `keeper` are both links to `from/shared.md`.
+async function linkedDesk() {
+  const { root } = await desk()
+  git(root, ["config", "core.symlinks", "true"])
+  writeFileSync(path.join(root, "from/shared.md"), card("Shared"))
+  for (const slug of ["job", "keeper"]) {
+    rmSync(path.join(root, "from", slug, "task.md"))
+    symlinkSync("../shared.md", path.join(root, "from", slug, "task.md"))
+  }
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Link both cards"])
+  return root
+}
+
+test("a track rename of two cards linked to one file keeps the links, and a draft that lands in that file", async () => {
+  const root = await linkedDesk()
+  const spawnGit = racing(written, () => appendFileSync(path.join(root, "renamed/shared.md"), "\nDRAFT\n"))
+  const result = await OPERATIONS["a track rename"].run(root, spawnGit)
+  assert.equal(result.commit, undefined)
+  assert.match(readFileSync(path.join(root, "renamed/shared.md"), "utf8"), /^track: renamed$[\s\S]*DRAFT/mu)
+  for (const slug of ["job", "keeper"]) {
+    assert.equal(committed(root, `renamed/${slug}/task.md`), "../shared.md")
+    assert.equal(readlinkSync(path.join(root, `renamed/${slug}/task.md`)).replaceAll("\\", "/"), "../shared.md")
+  }
+})
+
+test("a track rename of two cards linked to one file puts that file back when it is refused", async () => {
+  const root = await linkedDesk()
+  await assert.rejects(OPERATIONS["a track rename"].run(root, racing(checked, () => commitLine(root, "from/job/log.md"))), REFUSED)
+  assert.equal(readFileSync(path.join(root, "from/shared.md"), "utf8"), card("Shared"))
+  assert.equal(existsSync(path.join(root, "renamed")), false)
+})
+
+async function worktreeDesk() {
+  const { root, files } = await desk()
+  const origin = `${root}-origin.git`
+  spawnSync("git", ["init", "-q", "--bare", "-b", "main", origin])
+  git(root, ["remote", "add", "origin", origin])
+  git(root, ["push", "-q", "-u", "origin", "main"])
+  git(root, ["remote", "set-head", "origin", "main"])
+  const worktree = `${root}-feature`
+  git(root, ["worktree", "add", "-q", "-b", "feature", worktree, "origin/main"])
+  return { worktree, files, origin, published: git(origin, ["rev-parse", "main"]) }
+}
+
+test("a move from a worktree on another branch is refused when somebody commits a line there after its check", async () => {
+  const { worktree, files, origin, published } = await worktreeDesk()
+  await assert.rejects(OPERATIONS["a task move"].run(worktree, racing(checked, () => commitLine(worktree, "from/job/log.md"))), REFUSED)
+  assertNothingMoved(worktree, files)
+  assert.equal(git(origin, ["rev-parse", "main"]), published)
+})
+
+test("a move from a worktree on another branch is refused when somebody stages a draft there after its check", async () => {
+  const { worktree, files, origin, published } = await worktreeDesk()
+  const spawnGit = racing(checked, () => {
+    appendFileSync(path.join(worktree, "to/moved/log.md"), "\nDRAFT\n")
+    git(worktree, ["add", "to/moved/log.md"])
+  }, { after: true })
+  await assert.rejects(OPERATIONS["a task move"].run(worktree, spawnGit), REFUSED)
+  assertNothingMoved(worktree, files, { "from/job/log.md": `${LOG}\nDRAFT\n` })
+  assert.equal(git(origin, ["rev-parse", "main"]), published)
+})
+
+const BOOM = { status: 128, stdout: "", stderr: "boom" }
+const DRAFT = "\nDRAFT\n"
+// Writes a draft and stages it, so nothing in the checkout is unstaged.
+function stageDraft(root, rel) {
+  appendFileSync(path.join(root, rel), DRAFT)
+  git(root, ["add", rel])
+}
+const PLACES = {
+  "an ordinary checkout": async () => {
+    const { root, files } = await desk()
+    const head = git(root, ["rev-parse", "HEAD"])
+    return { root, files, untouched: () => assert.equal(git(root, ["rev-parse", "HEAD"]), head), result: (rel) => committed(root, rel) }
+  },
+  "a worktree": async () => {
+    const { worktree, files, origin, published } = await worktreeDesk()
+    return { root: worktree, files, untouched: () => assert.equal(git(origin, ["rev-parse", "main"]), published), result: (rel) => git(origin, ["show", `main:${rel}`]) }
+  },
+}
+const REWRITTEN = [["a track rename", "from/job/task.md", "renamed/job/task.md"], ["a track rename", "from/keeper/task.md", "renamed/keeper/task.md"],
+  ["a task move", "from/job/task.md", "to/moved/task.md"], ["a task move", "to/track.md", "to/track.md"], ["a merge", "from/track.md", "from/track.md"]]
+
+for (const [place, open] of Object.entries(PLACES)) {
+  for (const [name, original, moved] of REWRITTEN) {
+    test(`${name} in ${place} is refused when somebody stages a draft in ${original} after its check`, async () => {
+      const { root, files, untouched } = await open()
+      const { run } = { ...OPERATIONS, ...MORE }[name]
+      await assert.rejects(run(root, racing(checked, () => stageDraft(root, original))), (error) => REFUSED.message.test(error.message) && error.message.includes(`somebody changed ${original} during this move`))
+      assertNothingMoved(root, files, { [original]: `${files[original]}${DRAFT}` })
+      assert.equal(git(root, ["status", "--porcelain"]), `M  ${original}`, "their draft is still staged")
+      untouched()
+    })
+
+    test(`${name} in ${place} leaves out a draft staged in ${original} after Desk staged its own text`, async () => {
+      const { root, result } = await open()
+      const { run } = { ...OPERATIONS, ...MORE }[name]
+      const answer = await run(root, racing(written, () => stageDraft(root, moved), { after: true }))
+      assert.equal(answer.commit, undefined)
+      assert.match(readFileSync(path.join(root, moved), "utf8"), /DRAFT/u)
+      assert.doesNotMatch(result(moved), /DRAFT/u)
+    })
+  }
+
+  test(`a task move in ${place} commits its card when somebody unstages it after Desk staged it`, async () => {
+    const { root, result } = await open()
+    const answer = await OPERATIONS["a task move"].run(root, racing(written, () => git(root, ["rm", "-q", "--cached", "to/moved/task.md"]), { after: true }))
+    assert.equal(answer.commit, undefined)
+    assert.match(result("to/moved/task.md"), /^track: to$/mu)
+  })
+
+  test(`a task move in ${place} publishes nothing when Git can't read the index Desk staged`, async () => {
+    const { root, untouched } = await open()
+    let staged = false
+    const spawnGit = (command, args, options) => {
+      if (staged && subcommand(args) === "ls-files" && args.includes("-s")) return BOOM
+      if (written(args)) {
+        staged = true
+        stageDraft(root, "to/moved/log.md")
+      }
+      return spawnSync(command, args, options)
+    }
+    const answer = await OPERATIONS["a task move"].run(root, spawnGit)
+    assert.match(answer.commit.reason, /could not read the index/u)
+    untouched()
+  })
+}
+
+// Fails the index reads that come `nth` (from 1) after the folder has moved.
+function unreadable(root, nths, inner = spawnSync) {
+  let reads = 0
+  let moved = false
+  return (command, args, options) => {
+    moved ||= existsSync(path.join(root, "to/moved"))
+    if (moved && subcommand(args) === "ls-files" && args.includes("-s") && nths.includes(reads += 1)) return BOOM
+    return inner(command, args, options)
+  }
+}
+
+for (const [when, nth] of [["before Desk edits a card", 1], ["before Desk stages its edits", 2]]) {
+  test(`a move is put back, blaming nobody, when the index can't be read ${when}`, async () => {
+    const { root, files } = await desk()
+    await assert.rejects(OPERATIONS["a task move"].run(root, unreadable(root, [nth])), (error) => error.code === REFUSED.code && /can't tell whether somebody.*Nothing was moved/u.test(error.message))
+    assertNothingMoved(root, files)
+    assert.equal(git(root, ["status", "--porcelain"]), "")
+  })
+}
+
+test("a move that can't read the index and can't be put back stays, uncommitted", async () => {
+  const { root } = await desk()
+  const head = git(root, ["rev-parse", "HEAD"])
+  const stuck = (command, args, options) => subcommand(args) === "mv" && args.at(-1) === "from/job" ? BOOM : spawnSync(command, args, options)
+  const result = await OPERATIONS["a task move"].run(root, unreadable(root, [2], stuck))
+  assert.match(result.commit.reason, /could not read the index/u)
+  assert.match(readFileSync(path.join(root, "to/moved/task.md"), "utf8"), /^track: to$/mu)
+  assert.equal(git(root, ["rev-parse", "HEAD"]), head)
+})
+
+test("a refused move whose staged edits Git won't take back says they are still staged", async () => {
+  const { root } = await desk()
+  const spawnGit = unreadable(root, [4], racing(checked, () => commitLine(root, "from/job/log.md")))
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), { code: REFUSED.code, message: /files are back where they were.*git diff --cached/u })
+  assert.equal(readFileSync(path.join(root, "from/job/task.md"), "utf8"), card("Job"))
+  assert.match(git(root, ["diff", "--cached", "--name-only"]), /from\/job\/task\.md/u)
+})
+
+test("a move from a worktree that can't be put back after another commit is not published", async () => {
+  const { root, untouched } = await PLACES["a worktree"]()
+  const race = racing(checked, () => commitLine(root, "from/job/log.md"))
+  const result = await OPERATIONS["a task move"].run(root, (command, args, options) => subcommand(args) === "mv" && args.at(-1) === "from/job" ? BOOM : race(command, args, options))
+  assert.equal(result.status, "commit_unknown")
+  assert.match(result.commit.reason, /nothing was published: somebody committed a change in from\/job/u)
+  assert.match(committed(root, "from/job/log.md"), /THEIRS/u)
+  untouched()
+})
+
+for (const [place, open] of Object.entries(PLACES)) test(`a move in ${place} blames nobody when Git can't say what another commit changed`, async () => {
+  const { root, files } = await open()
+  let theirs
+  const race = racing(checked, () => {
+    commitLine(root, "from/keeper/task.md")
+    theirs = git(root, ["rev-parse", "HEAD"])
+  })
+  const spawnGit = (command, args, options) => theirs !== undefined && args.includes("ls-tree") && args.includes(theirs) ? BOOM : race(command, args, options)
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), (error) => error.code === REFUSED.code && /can't tell whether somebody saved.*Nothing was moved/u.test(error.message))
+  assertNothingMoved(root, files)
+})
+
+for (const [name, { from, to, run }] of Object.entries(OPERATIONS)) test(`${name} is refused, with nothing moved, when somebody makes the new folder at the last moment`, async () => {
+  const { root, files } = await desk()
+  // The folder a rename moves is the track, and a task move's is the task.
+  const [source, target] = to.startsWith("renamed") ? ["from", "renamed"] : [from, to]
+  const theirs = `${target}/theirs.md`
+  const spawnGit = racing(checked, () => {
+    mkdirSync(path.join(root, target))
+    writeFileSync(path.join(root, theirs), "Theirs\n")
+  })
+  await assert.rejects(run(root, spawnGit), (error) => error.message.includes(`Choose another name: somebody made a folder at ${target} during this move. Nothing was moved`))
+  assertNothingMoved(root, files, { [theirs]: "Theirs\n" })
+  assert.ok(existsSync(path.join(root, source)))
+})
+
+test("a move that ended up inside somebody's new folder, and is stuck there, says where it is", async () => {
+  const { root } = await desk()
+  const race = racing(checked, () => mkdirSync(path.join(root, "to/moved")))
+  const spawnGit = (command, args, options) => subcommand(args) === "mv" && args.at(-1) === "from/job" ? BOOM : race(command, args, options)
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), { code: REFUSED.code, message: /Look at to\/moved\/job.*Nothing was committed/u })
+  assert.ok(existsSync(path.join(root, "to/moved/job/task.md")))
+})
+
+for (const [how, spoil] of [
+  ["is refused", (root) => racing(checked, () => commitLine(root, "from/job/log.md"))],
+  ["can't read the index", (root) => unreadable(root, [1])],
+  ["fails", () => (command, args, options) => subcommand(args) === "mv" ? BOOM : spawnSync(command, args, options)],
+]) test(`a move with allow_dirty that ${how} leaves the caller's own drafts unstaged`, async () => {
+  const { root } = await desk()
+  appendFileSync(path.join(root, "from/job/task.md"), DRAFT)
+  writeFileSync(path.join(root, "from/job/new.md"), "New\n")
+  const before = git(root, ["ls-files", "-s"])
+  await assert.rejects(OPERATIONS["a task move"].run(root, spoil(root), { allow_dirty: true }))
+  assert.equal(git(root, ["ls-files", "-s"]), before)
+  assert.equal(readFileSync(path.join(root, "from/job/task.md"), "utf8"), `${card("Job")}${DRAFT}`)
+  assert.equal(readFileSync(path.join(root, "from/job/new.md"), "utf8"), "New\n")
+})
+
+test("a citation record somebody staged a change to is left out of the move and named", async () => {
+  const { root } = await desk()
+  const record = "_shared/record.json"
+  const result = await OPERATIONS["a task move"].run(root, racing(checked, () => {
+    writeFileSync(path.join(root, record), '{"cites": ["from/job/task.md"], "draft": true}\n')
+    git(root, ["add", record])
+  }))
+  assert.equal(result.commit, undefined)
+  assert.equal(result.citations_not_repointed[0].file, record)
+  assert.match(result.citations_not_repointed[0].reason, /staged changes/u)
+  assert.doesNotMatch(committed(root, record), /draft/u)
+  assert.equal(git(root, ["status", "--porcelain"]), `M  ${record}`)
+})
+
+test("a line committed between Desk's reads of HEAD and the index is kept", async () => {
+  const { root, files } = await desk()
+  const atHead = (args) => args.includes("rev-parse") && args.includes("HEAD")
+  // The other session commits in this same checkout, so the index agrees with HEAD again, as soon as Desk has read either of them.
+  const commitHere = () => {
+    appendFileSync(path.join(root, "from/job/log.md"), "\nTHEIRS\n")
+    git(root, ["add", "from/job/log.md"])
+    git(root, ["commit", "-qm", "Theirs"])
+    files["from/job/log.md"] = readFileSync(path.join(root, "from/job/log.md"), "utf8")
+  }
+  const spawnGit = racing((args) => atHead(args) || (subcommand(args) === "ls-files" && args.includes("-s")), commitHere, { after: true })
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit), REFUSED)
+  assert.match(committed(root, "from/job/log.md"), /THEIRS/u)
+  assertNothingMoved(root, files)
+})
+
+for (const [how, spoil] of [
+  ["is refused", (root) => racing(checked, () => commitLine(root, "from/keeper/log.md"))],
+  ["fails", () => (command, args, options) => subcommand(args) === "mv" ? BOOM : spawnSync(command, args, options)],
+]) test(`a rename with allow_dirty that ${how} keeps a file the checkout leaves out`, async () => {
+  const { root } = await desk()
+  writeFileSync(path.join(root, "from/job/shot.png"), "png\n")
+  writeFileSync(path.join(root, "from/keeper/log.md"), LOG)
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "A picture"])
+  git(root, ["sparse-checkout", "set", "--no-cone", "/*", "!*.png"])
+  assert.equal(existsSync(path.join(root, "from/job/shot.png")), false)
+  await assert.rejects(OPERATIONS["a track rename"].run(root, spoil(root), { allow_dirty: true }))
+  assert.equal(git(root, ["ls-files", "-v", "from/job/shot.png"]), "S from/job/shot.png")
+  git(root, ["reset", "-q", "HEAD", "--", "from/keeper/log.md"])
+  assert.equal((await OPERATIONS["a track rename"].run(root, spawnSync, { allow_dirty: true })).commit, undefined)
+  assert.equal(committed(root, "renamed/job/shot.png"), "png")
+})
+
+test("a move with allow_dirty that fails keeps a card's conflict", async () => {
+  const { root } = await desk()
+  const [one, two] = ["Ours\n", "Theirs\n"].map((input) => git(root, ["hash-object", "-w", "--stdin"], { input }))
+  const zero = "0".repeat(40)
+  git(root, ["update-index", "--index-info"], { input: `0 ${zero}\tfrom/job/notes/deep/a.md\n100644 ${one} 2\tfrom/job/notes/deep/a.md\n100644 ${two} 3\tfrom/job/notes/deep/a.md\n` })
+  const before = git(root, ["ls-files", "-s"])
+  await assert.rejects(OPERATIONS["a task move"].run(root, (command, args, options) => subcommand(args) === "mv" ? BOOM : spawnSync(command, args, options), { allow_dirty: true }))
+  assert.equal(git(root, ["ls-files", "-s"]), before)
+})
+
+test("a failed move with allow_dirty says when Git still holds what Desk staged", async () => {
+  const { root } = await desk()
+  writeFileSync(path.join(root, "from/job/new.md"), "New\n")
+  let failed = false
+  const spawnGit = (command, args, options) => {
+    if (failed && subcommand(args) === "ls-files") return BOOM
+    if (subcommand(args) !== "mv") return spawnSync(command, args, options)
+    failed = true
+    return BOOM
+  }
+  await assert.rejects(OPERATIONS["a task move"].run(root, spawnGit, { allow_dirty: true }), /still holds what Desk staged in from\/job.*git diff --cached/u)
+})
+
+// Git's name for a folder and the disk's can differ in case, or in how an accent is written, on a disk that treats the two as one.
+for (const [how, inGit, onDisk] of [["in case", "Big", "big"], ["in how an accent is written", "caf\u00e9", "cafe\u0301"]]) {
+  async function spelledTwoWays(t) {
+    const { root } = await desk()
+    mkdirSync(path.join(root, "from", inGit))
+    if (!existsSync(path.join(root, "from", onDisk))) return void t.skip("this disk keeps the two names apart")
+    writeFileSync(path.join(root, "from", inGit, "task.md"), card("Big"))
+    git(root, ["add", "."])
+    git(root, ["commit", "-qm", "Big"])
+    renameSync(path.join(root, "from", inGit), path.join(root, "from/between"))
+    renameSync(path.join(root, "from/between"), path.join(root, "from", onDisk))
+    return root
+  }
+  const names = (root) => git(root, ["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", "HEAD"]).split("\n").filter((name) => name.endsWith("task.md") && name.normalize("NFC").toLowerCase().includes(inGit.toLowerCase()))
+
+  test(`a track rename commits a card once when Git and the disk spell its folder differently ${how}`, async (t) => {
+    const root = await spelledTwoWays(t)
+    if (root === undefined) return
+    assert.equal((await OPERATIONS["a track rename"].run(root, spawnSync)).commit, undefined)
+    assert.deepEqual(names(root), [`renamed/${inGit}/task.md`])
+    assert.match(committed(root, `renamed/${inGit}/task.md`), /^track: renamed$/mu)
+    assert.equal(git(root, ["status", "--porcelain"]), "")
+  })
+
+  test(`a track rename is refused for a draft staged in a card whose folder is spelled differently ${how}`, async (t) => {
+    const root = await spelledTwoWays(t)
+    if (root === undefined) return
+    await assert.rejects(OPERATIONS["a track rename"].run(root, racing(checked, () => stageDraft(root, `from/${inGit}/task.md`))), REFUSED)
+    assert.deepEqual(names(root), [`from/${inGit}/task.md`])
+    assert.doesNotMatch(committed(root, `from/${inGit}/task.md`), /DRAFT/u)
+  })
+}
+
+// Git holds `from` and the disk `to`, the same name in another case. Undefined where the disk keeps the two apart.
+function respell(t, root, from, to) {
+  if (!existsSync(path.join(root, to))) return void t.skip("this disk keeps the two names apart")
+  renameSync(path.join(root, from), path.join(root, "between"))
+  renameSync(path.join(root, "between"), path.join(root, to))
+  return true
+}
+async function capitalised(...folders) {
+  const { root } = await desk()
+  for (const folder of folders) {
+    const capital = folder.replace(/[^/]+$/u, (name) => `${name[0].toUpperCase()}${name.slice(1)}`)
+    git(root, ["mv", folder, "between"])
+    git(root, ["mv", "between", capital])
+  }
+  git(root, ["commit", "-qm", "Capitals"])
+  return root
+}
+
+test("a merge goes through when Git spells the task it goes into with a capital", async (t) => {
+  const root = await capitalised("from/keeper")
+  if (!existsSync(path.join(root, "from/keeper"))) return t.skip("this disk keeps the two names apart")
+  assert.equal((await MORE["a merge"].run(root, spawnSync)).commit, undefined)
+  const held = git(root, ["ls-tree", "-r", "--name-only", "HEAD", "from"])
+  assert.match(held, /^from\/Keeper\/_iterations\/[^/]+\/merged-task\.md$/mu)
+  assert.doesNotMatch(held, /^from\/keeper\//mu)
+  assert.equal(git(root, ["status", "--porcelain"]), "")
+})
+
+test("a merge goes through when Git spells both tasks with a capital and the disk doesn't", async (t) => {
+  const root = await capitalised("from/keeper", "from/job")
+  if (!respell(t, root, "from/Keeper", "from/keeper") || !respell(t, root, "from/Job", "from/job")) return
+  assert.equal((await MORE["a merge"].run(root, spawnSync)).commit, undefined)
+  const held = git(root, ["ls-tree", "-r", "--name-only", "HEAD", "from"])
+  assert.match(held, /^from\/Keeper\/_iterations\/[^/]+\/merged-task\.md$/mu)
+  assert.doesNotMatch(held, /^from\/(?:keeper|[Jj]ob)\//mu)
+  assert.equal(git(root, ["status", "--porcelain"]), "")
+})
+
+test("an unarchive is refused, with nothing moved, when Git holds files in the live folder under another case", async (t) => {
+  const { root } = await desk()
+  mkdirSync(path.join(root, "from/Old"))
+  writeFileSync(path.join(root, "from/Old/later.md"), "Later\n")
+  if (!existsSync(path.join(root, "from/old"))) return t.skip("this disk keeps the two names apart")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Later"])
+  const before = git(root, ["ls-files", "-s"])
+  await assert.rejects(MORE["an unarchive"].run(root, spawnSync), { code: "task_update_move_target_already_exists_at", message: /later\.md blocks the restore/u })
+  assert.equal(git(root, ["ls-files", "-s"]), before)
+  assert.equal(git(root, ["status", "--porcelain"]), "")
+})
+
+test("an unarchive leaves another folder alone whose name differs only in case, on a disk that keeps them apart", async (t) => {
+  const { root } = await desk()
+  mkdirSync(path.join(root, "from/Old"))
+  writeFileSync(path.join(root, "from/Old/later.md"), "Later\n")
+  if (existsSync(path.join(root, "from/old"))) return t.skip("this disk treats the two names as one")
+  git(root, ["add", "."])
+  git(root, ["commit", "-qm", "Later"])
+  assert.equal((await MORE["an unarchive"].run(root, spawnSync)).commit, undefined)
+  assert.equal(committed(root, "from/Old/later.md"), "Later")
+  assert.equal(committed(root, "from/old/log.md"), LOG.trim())
+})
+
+test("two folders whose names differ only in case stay two after a rename, on a disk that keeps them apart", async (t) => {
+  const { root } = await desk()
+  if (existsSync(path.join(root, "from/Keeper"))) return t.skip("this disk treats the two names as one")
+  mkdirSync(path.join(root, "from/Keeper"))
+  writeFileSync(path.join(root, "from/Keeper/task.md"), card("Other"))
+  const result = await OPERATIONS["a track rename"].run(root, spawnSync, { allow_dirty: true })
+  assert.equal(result.commit, undefined)
+  assert.match(committed(root, "renamed/keeper/task.md"), /title: Keeper/u)
+  assert.match(committed(root, "renamed/Keeper/task.md"), /title: Other/u)
+})
