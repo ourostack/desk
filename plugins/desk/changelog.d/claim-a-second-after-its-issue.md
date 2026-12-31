@@ -1,0 +1,1 @@
+An issue drain reads a claim comment that GitHub stamped up to two seconds after its issue's update. Before, it waited for the issue to change again, and since nothing changed it, the drain held those issues indefinitely. The drain also remembers how far it read such a comment, so the issue's next quiet update doesn't report that comment as news again.

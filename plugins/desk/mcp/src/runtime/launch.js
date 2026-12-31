@@ -18,6 +18,8 @@ import { readKeeperInputs } from "./keeper-inputs.js"
 import { isOrgMissionSpec, runOrgLaunch } from "./org-launch.js"
 import { progressOf } from "./outcomes.js"
 import { startSeat, validateWork } from "./seats.js"
+import { cutOffPush, pushLanded } from "./push-landed.js"
+import { stoppable } from "./spawn-git-sync.js"
 import { readOnlyEnv } from "../util/read-only-git.js"
 
 const CARD_ID = /^([A-Za-z0-9][A-Za-z0-9._-]{0,63})\/([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/u
@@ -198,7 +200,7 @@ function cleanGitEnv(env) {
 }
 
 function runGit(cwd, args, { env, spawn, allowFailure = false, bare = false }) {
-  const run = spawn("git", [bare ? "--git-dir" : "-C", cwd, "-c", "core.quotePath=false", ...args], {
+  const run = stoppable(spawn)("git", [bare ? "--git-dir" : "-C", cwd, "-c", "core.quotePath=false", ...args], {
     encoding: "utf8",
     env: args[0] === "status" ? readOnlyEnv(cleanGitEnv(env)) : cleanGitEnv(env),
     timeout: 30_000,
@@ -211,6 +213,16 @@ function runGit(cwd, args, { env, spawn, allowFailure = false, bare = false }) {
     throw ax("launch-git-failed", `git ${args[0]} failed in ${cwd}: ${detail}`, "Verify git is installed and the shared repositories are readable and writable, then run drains launch again")
   }
   return { status: run.status, stdout, stderr }
+}
+
+// Fast-forwards `branch` on origin from `head` to HEAD. A push that was cut off may still have landed, so origin is asked before it counts as failed; `landed` is "unknown" when it could not be.
+function pushBranch(cwd, branch, head, { env, spawn }) {
+  const git = (args) => runGit(cwd, args, { env, spawn, allowFailure: true })
+  const ref = `refs/heads/${branch}`
+  const pushed = git(["push", "-q", `--force-with-lease=${ref}:${head}`, "origin", `HEAD:${ref}`])
+  if (pushed.status !== null) return pushed
+  const landed = pushLanded(git, "origin", ref, git(["rev-parse", "HEAD"]).stdout.trim())
+  return landed === "landed" ? { ...pushed, status: 0 } : { ...pushed, landed, stderr: cutOffPush(landed) }
 }
 
 function assertSafeRelativePath(relPath, field) {
@@ -1261,8 +1273,8 @@ function resolveSharedState({ workspace, desk, repo, mission, nowMs, env, spawn,
   }
 }
 
-function snapshotRefs(remote, { env, spawn }) {
-  return runGit(os.tmpdir(), ["ls-remote", remote], { env, spawn }).stdout.trim()
+function snapshotRefs(remote, { env, spawn, allowFailure }) {
+  return runGit(os.tmpdir(), ["ls-remote", remote], { env, spawn, allowFailure }).stdout.trim()
 }
 
 /** Whether the worker itself wrote to the shared target: a ref now names a commit it made, or the mission branch lost its baseline. Other hosts publish while a worker runs, so a moved ref alone shows nothing. */
@@ -2245,8 +2257,12 @@ async function runBlindObserver({ hostInfo, repoDir, baselineCommit, candidateCo
 function pushDeskUpdate({ deskClone, deskBranch, card, expectedCardBlob, writeFiles, commitMessage, env, spawn }) {
   const [track, slug] = card.split("/")
   const cardRel = `${track}/${slug}/task.md`
+  let sent = null
+  let refusal = "desk_fetch_failed"
   for (let attempt = 0; attempt < MAX_DESK_PUSH_RETRIES; attempt += 1) {
-    runGit(deskClone, ["fetch", "-q", "origin", deskBranch], { env, spawn })
+    if (runGit(deskClone, ["fetch", "-q", "origin", deskBranch], { env, spawn, allowFailure: true }).status !== 0) break
+    // The last try may have landed with nobody able to say so.
+    if (sent !== null && runGit(deskClone, ["merge-base", "--is-ancestor", sent, `origin/${deskBranch}`], { env, spawn, allowFailure: true }).status === 0) return { pushed: true, reason: null }
     runGit(deskClone, ["checkout", "-q", "-B", deskBranch, `origin/${deskBranch}`], { env, spawn })
     const remoteHead = runGit(deskClone, ["rev-parse", "HEAD"], { env, spawn }).stdout.trim()
     const remoteBlob = runGit(deskClone, ["rev-parse", "--verify", "--quiet", `HEAD:${cardRel}`], { env, spawn, allowFailure: true }).stdout.trim()
@@ -2256,14 +2272,12 @@ function pushDeskUpdate({ deskClone, deskBranch, card, expectedCardBlob, writeFi
     writeFiles(deskClone)
     runGit(deskClone, ["add", "--", `${track}/${slug}/task.md`, `${track}/${slug}/log.md`], { env, spawn })
     runGit(deskClone, ["commit", "-q", "-m", commitMessage], { env, spawn })
-    const push = runGit(
-      deskClone,
-      ["push", "-q", `--force-with-lease=refs/heads/${deskBranch}:${remoteHead}`, "origin", `HEAD:refs/heads/${deskBranch}`],
-      { env, spawn, allowFailure: true },
-    )
-    if (push.status === 0) return { pushed: true, reason: null }
+    sent = runGit(deskClone, ["rev-parse", "HEAD"], { env, spawn }).stdout.trim()
+    const pushed = pushBranch(deskClone, deskBranch, remoteHead, { env, spawn })
+    if (pushed.status === 0) return { pushed: true, reason: null }
+    refusal = pushed.landed === "unknown" ? "desk_push_unconfirmed" : "desk_push_conflict"
   }
-  return { pushed: false, reason: "desk_push_conflict" }
+  return { pushed: false, reason: refusal }
 }
 
 function ensureObserverValidatorFrontmatter(cardRaw) {
@@ -2277,9 +2291,17 @@ function ensureObserverValidatorFrontmatter(cardRaw) {
   return [...header, ...lines.slice(close)].join("\n")
 }
 
+/** Whether `pushDeskUpdate` gave up because the Desk's server didn't answer, so the card's state is unknown. */
+const deskOutOfReach = (reason) => reason === "desk_fetch_failed" || reason === "desk_push_unconfirmed"
+
+/** What to call an audited target that isn't known to be unchanged. */
+const targetProblem = (target) => (target.unchanged === null ? "target_repo_unreadable" : "target_repo_changed")
+
 function auditSharedStores({ deskClone, deskBranch, repoRemote, targetBranch, card, expectedTargetHead, env, spawn }) {
-  const targetHeadNow = runGit(os.tmpdir(), ["ls-remote", repoRemote, `refs/heads/${targetBranch}`], { env, spawn, allowFailure: true }).stdout.split("\t")[0].trim() || null
-  const targetUnchanged = targetHeadNow === expectedTargetHead
+  const targetRef = runGit(os.tmpdir(), ["ls-remote", repoRemote, `refs/heads/${targetBranch}`], { env, spawn, allowFailure: true })
+  const targetHeadNow = targetRef.stdout.split("\t")[0].trim() || null
+  // A target nobody could read is null: neither unchanged nor changed.
+  const targetUnchanged = targetRef.status === 0 ? targetHeadNow === expectedTargetHead : null
   const git = (args) => runGit(deskClone, args, { env, spawn, allowFailure: true })
   git(["fetch", "-q", "origin", deskBranch])
   const live = `refs/remotes/origin/${deskBranch}`
@@ -2358,7 +2380,9 @@ const LAUNCH_PRIMITIVES = Object.freeze({
   asIsoString,
   parseLaunchFrontmatter,
   runGit,
+  pushBranch,
   snapshotRefs,
+  targetProblem,
   resolveDefaultBranch,
   assertSafeRelativePath,
   aliasPathsOverlap,
@@ -2773,9 +2797,9 @@ export async function runLaunch({
       })
       const persistedOk = offsiteDeskPush.pushed && postPersistAudit.desk.cardStatus === "done" && postPersistAudit.target.unchanged
       if (!persistedOk) {
-        const changedAuth = offsiteDeskPush.reason === "card_modified_concurrently" || postPersistAudit.desk.cardStatus !== "done" || !postPersistAudit.target.unchanged
+        const changedAuth = offsiteDeskPush.reason === "card_modified_concurrently" || (!deskOutOfReach(offsiteDeskPush.reason) && postPersistAudit.desk.cardStatus !== "done") || postPersistAudit.target.unchanged === false
         const holdAction = changedAuth ? "held_authority_changed" : "held_observer_publish_failed"
-        const reason = offsiteDeskPush.reason ?? (!postPersistAudit.target.unchanged ? "target_repo_changed" : `card_status_${postPersistAudit.desk.cardStatus ?? "unreadable"}`)
+        const reason = offsiteDeskPush.reason ?? (!postPersistAudit.target.unchanged ? targetProblem(postPersistAudit.target) : `card_status_${postPersistAudit.desk.cardStatus ?? "unreadable"}`)
         const progress = progressOf({ card: mission.card, acceptance: [] })
         return buildResult({
           ok: false,
@@ -3105,7 +3129,7 @@ export async function runLaunch({
         status: [
           cleanHold
             ? `${mission.card}: verification rejected (${rejectionReason}); audited target repo unchanged at ${headSha.slice(0, 12)} and desk.git task.md published as blocked`
-            : `Reconcile ${mission.card}: verification rejected (${rejectionReason}); target repo ${storeAudit.target.unchanged ? `unchanged at ${headSha.slice(0, 12)}` : `mutated (${storeAudit.target.headCommit ?? "missing"})`}, desk.git blocked update ${blockedPublished ? "published" : `not published (${deskPush.reason ?? "status_not_blocked"}, live status=${storeAudit.desk.cardStatus ?? "unknown"})`}`,
+            : `Reconcile ${mission.card}: verification rejected (${rejectionReason}); target repo ${storeAudit.target.unchanged ? `unchanged at ${headSha.slice(0, 12)}` : storeAudit.target.unchanged === null ? "could not be read" : `mutated (${storeAudit.target.headCommit ?? "missing"})`}, desk.git blocked update ${blockedPublished ? "published" : `not published (${deskPush.reason ?? "status_not_blocked"}, live status=${storeAudit.desk.cardStatus ?? "unknown"})`}`,
         ],
       })
     }
@@ -3115,13 +3139,12 @@ export async function runLaunch({
     runGit(runDir, ["clone", "-q", "-c", "core.autocrlf=false", "-b", mission.branch, shared.repoRemote, "target-publish"], { env, spawn: spawnSyncImpl })
     runGit(publishClone, ["fetch", "-q", workerRepoDir, candidateHead], { env, spawn: spawnSyncImpl })
     runGit(publishClone, ["checkout", "-q", "-B", mission.branch, "FETCH_HEAD"], { env, spawn: spawnSyncImpl })
-    const pushedTarget = runGit(
-      publishClone,
-      ["push", "-q", `--force-with-lease=refs/heads/${mission.branch}:${headSha}`, "origin", `HEAD:refs/heads/${mission.branch}`],
-      { env, spawn: spawnSyncImpl, allowFailure: true },
-    )
-    if (pushedTarget.status !== 0) {
-      const moved = !snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl }).split("\n").includes(`${headSha}\trefs/heads/${mission.branch}`)
+    const pushedTarget = pushBranch(publishClone, mission.branch, headSha, { env, spawn: spawnSyncImpl })
+    const unknown = pushedTarget.landed === "unknown"
+    const refsNow = pushedTarget.status === 0 ? [] : snapshotRefs(shared.repoRemote, { env, spawn: spawnSyncImpl, allowFailure: unknown }).split("\n")
+    const branchAt = (commit) => refsNow.includes(`${commit}\trefs/heads/${mission.branch}`)
+    if (pushedTarget.status !== 0 && !branchAt(candidateHead)) {
+      const moved = !unknown && !branchAt(headSha)
       const why = moved ? "branch_moved" : `target_push_rejected:${pushedTarget.stderr.trim().split(/\r?\n/u)[0]}`
       const progress = progressOf({ card: mission.card, acceptance: [] })
       return buildResult({
@@ -3135,10 +3158,10 @@ export async function runLaunch({
         workerSpawned: true,
         observerSpawned: true,
         seat: seat.record,
-        target: { branch: mission.branch, baselineCommit: headSha, candidateCommit: candidateHead, published: false },
+        target: { branch: mission.branch, baselineCommit: headSha, candidateCommit: candidateHead, published: unknown ? null : false },
         verification: { deterministicCheckPassed: true, observerVerified: true, observerHandsOff: true, executionFacts: workerFactsSummary, outcomesVerified: false },
         progress,
-        status: [moved ? `${mission.card}: ${mission.branch} moved past ${headSha.slice(0, 12)} while the worker ran, so nothing was published; run drains launch again to work from the new commit` : `Fix the push to ${mission.branch} on ${shared.repoRemote} (${why}), then run drains launch again`],
+        status: [moved ? `${mission.card}: ${mission.branch} moved past ${headSha.slice(0, 12)} while the worker ran, so nothing was published; run drains launch again to work from the new commit` : `${unknown ? `Check whether ${candidateHead.slice(0, 12)} reached` : "Fix the push to"} ${mission.branch} on ${shared.repoRemote} (${why}), then run drains launch again`],
       })
     }
 
