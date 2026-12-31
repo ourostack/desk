@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { readFileSync, renameSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import path from "node:path"
 import { test } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { promisify } from "node:util"
 import { mkTempRoot } from "../_temp_roots.js"
 import { createWorkJournal, runWorkCommand } from "../../../../../plugins/desk/mcp/src/factory/work-journal.js"
 import { runDrainsCli } from "../../../../../plugins/desk/mcp/src/runtime/drains-cli.js"
@@ -13,6 +14,7 @@ import { openPickupJournal, readPickupReceipt } from "../../../../../plugins/des
 import { journalGitFailure, openPinnedJournal } from "../../../../../plugins/desk/mcp/src/runtime/relay-journal.js"
 
 const script = fileURLToPath(new URL("../../../../../plugins/desk/mcp/scripts/drains.js", import.meta.url))
+const cliModule = new URL("../../../../../plugins/desk/mcp/src/runtime/drains-cli.js", import.meta.url).href
 const repo = "example/widgets"
 const card = `issue-pickup:github.com/${repo}`
 const seed = () => ({ schema: "desk.issue-pickup/1", card, seeded: false, seen: {}, issues: {} })
@@ -123,7 +125,7 @@ async function localQueue() {
   } })
   w.openPickup = openPickup
   w.ack = (wake, extra) => ackWake({ paths, repo, wake, openPickup, ...extra })
-  w.poll = (minute, { peer, resume, pickupReceipts, open = openPickup } = {}) => pollDrains({ paths: peer ? { ...paths, state: `${paths.state}.peer` } : paths, resume, pickupReceipts, now: Date.parse(at(minute)), openPickup: open, ackCommand: ["node", script],
+  w.poll = (minute, { peer, resume, pickupReceipts, pickupOperation, open = openPickup } = {}) => pollDrains({ paths: peer ? { ...paths, state: `${paths.state}.peer` } : paths, resume, pickupReceipts, pickupOperation, now: Date.parse(at(minute)), openPickup: open, ackCommand: ["node", script],
     connect: async account => account === "other" ? w.other : api })
   return w
 }
@@ -133,6 +135,311 @@ const check = { ...receipts, resume: `${repo}#7` }
 const saved = { ok: true, changed: true, reason: "saved" }
 const stale = { ok: false, changed: false, reason: "stale_or_wrong_observer" }
 const held = { ok: false, changed: false, reason: "unverified" }
+
+const pickupCheck = ["poll", "--pickup-receipts", "--resume", `${repo}#7`]
+const operationFlags = input => [...pickupCheck, "--pickup-operation", JSON.stringify(input)]
+const runOperation = (host, minute, input) => host.run(minute, ...operationFlags(input))
+const oldWorker = "fixture-host:session-1"
+async function workerFixture() {
+  const w = await observers()
+  const [origin] = w.hosts
+  await origin.run(0, "poll", "--pickup-receipts")
+  w.change(1)
+  const [offer] = (await origin.run(1, "poll", "--pickup-receipts")).pickups
+  assert.deepEqual(await origin.run(1, "ack", "--repo", repo, "--wake", offer.pickupId), saved)
+  const binding = { pickupId: offer.pickupId, worker: oldWorker }
+  assert.deepEqual((await runOperation(origin, 1, { action: "bind", ...binding })).pickupOperation, { status: "worker-bound" })
+  return { w, origin, offer, binding }
+}
+
+async function restartedPickup(w, host, minute, args) {
+  const child = `
+    const [input] = process.argv.splice(1)
+    const { runDrainsCli } = await import(${JSON.stringify(cliModule)})
+    const at = ${at.toString()}
+    const snapshotApi = ${snapshotApi.toString()}
+    const { argv, script, now, fixture } = JSON.parse(input)
+    process.exitCode = await runDrainsCli({ argv, script, now: () => now, connect: async () => snapshotApi(fixture) })
+  `
+  const argv = [...args, "--config", host.config, "--state", host.stateFile]
+  const { stdout } = await promisify(execFile)(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", child,
+    JSON.stringify({ argv, script, now: Date.parse(at(minute)), fixture: { issues: w.issues, comments: w.comments, events: w.events } })],
+  { env: w.env, timeout: 45_000, windowsHide: true })
+  return JSON.parse(stdout)
+}
+
+for (const outcome of ["ended-after-delivery", "closed-before-delivery"]) {
+  test(`one shared successor for ${outcome}, across competing observers and process restarts`, async () => {
+    const { w, origin, offer, binding } = await workerFixture()
+    const peers = w.hosts.slice(1)
+    if (outcome === "ended-after-delivery") {
+      w.comments = [{ id: 900, user: { login: "reader" }, updated_at: at(2), body: "It happens with the spare handle too." }]
+      w.change(2)
+      assert.deepEqual((await origin.run(2, "poll", "--pickup-receipts")).pickups, [])
+    }
+    const request = { action: "successor", ...binding, outcome }
+    let arrivals = 0
+    let release
+    const sameParent = new Promise(resolve => { release = resolve })
+    const replies = await Promise.all(peers.map(peer => pollDrains({
+      paths: { config: peer.config, state: peer.stateFile }, env: w.env, connect: w.connect,
+      now: Date.parse(at(2)), ...check, pickupOperation: request,
+      openPickup: async (...args) => {
+        const opened = await openPickupJournal(...args)
+        const { swap } = opened.journal
+        opened.journal.swap = async (...records) => {
+          if (++arrivals === 2) release()
+          await sameParent
+          return swap(...records)
+        }
+        return opened
+      },
+    })))
+    assert.equal(arrivals, 2)
+    const winners = replies.flatMap((reply, index) => reply.pickupOperation?.status === "successor-authorized" ? [index] : [])
+    assert.equal(winners.length, 1, JSON.stringify(replies))
+    const [winner] = winners
+    const next = replies[winner].pickupOperation.offer
+    assert.notEqual(next.pickupId, offer.pickupId)
+    assert.notEqual(next.claimMarker, offer.claimMarker)
+    if (outcome === "ended-after-delivery") assert.equal(next.why, "comment 900")
+    assert.equal(replies[winner].resumed, undefined)
+    const restarted = peers[winner]
+    const [restartedWinner, restartedLoser] = await Promise.all(peers.map(peer => restartedPickup(w, peer, 3, operationFlags(request))))
+    const afterRestart = [restartedWinner, restartedLoser]
+    assert.deepEqual(afterRestart[winner].pickupOperation?.offer, next)
+    assert.equal(afterRestart[1 - winner].errors[0]?.code, "drains_pickup_wrong_worker")
+    assert.equal((await origin.run(3, ...pickupCheck)).resumed, undefined)
+    assert.deepEqual(await restarted.run(3, "ack", "--repo", repo, "--wake", next.pickupId), saved)
+    assert.equal((await runOperation(restarted, 3, request)).pickupOperation?.status, "successor-already-offered")
+    const successor = { action: "bind", pickupId: next.pickupId, worker: "fixture-host:session-2" }
+    assert.equal((await runOperation(restarted, 3, successor)).pickupOperation?.status, "worker-bound")
+    assert.equal((await runOperation(restarted, 3, { ...successor, worker: "fixture-host:duplicate" })).errors[0]?.code, "drains_pickup_wrong_worker")
+    const checked = await restarted.run(4, ...pickupCheck)
+    assert.equal(checked.resumed, undefined)
+    assert.deepEqual(checked.pickupDispatch?.offer, next)
+    assert.equal(checked.pickupState[repo][0].runnerSave, "saved")
+    if (outcome === "closed-before-delivery") {
+      w.comments = [{ id: 910, user: { login: "maintainer" }, updated_at: at(5), body: `Working on it.\n${next.claimMarker}` }]
+      w.change(5)
+      assert.equal((await restarted.run(5, "poll", "--pickup-receipts")).pickupState[repo][0].commentId, 910)
+      w.comments.push({ id: 911, user: { login: "maintainer" }, updated_at: at(6), body: `Later report.\n${offer.answerMarker}` })
+      w.change(6)
+      const settled = (await peers[1 - winner].run(6, "poll", "--pickup-receipts")).pickupState[repo][0]
+      assert.equal(settled.status, "claimed")
+      assert.equal(settled.commentId, 910)
+    }
+  })
+}
+
+test("posting refusal persists in the shared queue, never shortens a cooldown, and a late claim still settles", async () => {
+  const { w, origin, offer, binding } = await workerFixture()
+  const [, peer, other] = w.hosts
+  const refused = { action: "posting-refused", ...binding, refusedAt: Date.parse(at(2)), retryAt: Date.parse(at(25)) }
+  assert.equal((await runOperation(origin, 2, refused)).pickupOperation?.retryAt, new Date(at(25)).toISOString())
+  assert.equal((await runOperation(peer, 3, { ...refused, refusedAt: Date.parse(at(3)), retryAt: Date.parse(at(5)) })).pickupOperation?.retryAt, new Date(at(25)).toISOString())
+  const request = { action: "successor", ...binding, outcome: "ended-after-delivery" }
+  const paused = await runOperation(other, 24, request)
+  assert.equal(paused.errors[0]?.code, "drains_pickup_posting_paused")
+  assert.equal(paused.errors[0]?.retryAt, new Date(at(25)).toISOString())
+  assert.equal((await origin.run(24, ...pickupCheck)).resumed, undefined)
+  w.comments = [{ id: 901, user: { login: "maintainer" }, updated_at: at(24), body: `Working on it.\n${offer.claimMarker}` }]
+  w.change(24)
+  assert.deepEqual((await runOperation(peer, 24, request)).pickupOperation, { status: "claimed", commentId: 901 })
+  assert.equal((await runOperation(other, 25, request)).errors[0]?.code, "drains_pickup_wrong_worker")
+})
+
+test("a predecessor's marked answer arriving after authorization prevents successor dispatch", async t => {
+  const { w, offer, binding } = await workerFixture()
+  const [, peer] = w.hosts
+  const reply = await runOperation(peer, 2, { action: "successor", ...binding, outcome: "closed-before-delivery" })
+  const next = reply.pickupOperation.offer
+  assert.deepEqual(await peer.run(2, "ack", "--repo", repo, "--wake", next.pickupId), saved)
+  const successor = { action: "bind", pickupId: next.pickupId, worker: "fixture-host:session-2" }
+  assert.equal((await runOperation(peer, 2, successor)).pickupOperation?.status, "worker-bound")
+  let reads = 0
+  const checked = await pollDrains({
+    paths: { config: peer.config, state: peer.stateFile }, env: w.env, connect: w.connect, now: Date.parse(at(3)), ...check,
+    openPickup: async (...args) => {
+      if (++reads === 2) {
+        w.comments = [{ id: 902, user: { login: "maintainer" }, updated_at: at(3), body: `The fix has shipped.\n${offer.answerMarker}` }]
+        w.change(3)
+      }
+      return openPickupJournal(...args)
+    },
+  })
+  assert.equal(checked.errors[0]?.code, "drains_pickup_obsolete")
+  assert.equal(checked.resumed, undefined)
+  assert.equal(checked.pickupDispatch, undefined)
+  assert.equal((await w.journal.read()).issues[7].commentId, 902)
+  const settled = (await peer.run(3, "poll", "--pickup-receipts")).pickupState[repo][0]
+  assert.equal(settled.status, "answered")
+  assert.equal(settled.commentId, 902)
+  const refusal = { action: "posting-refused", ...binding, refusedAt: Date.parse(at(2)) }
+  const report = (await restartedPickup(w, peer, 3, operationFlags(refusal))).pickupOperation
+  assert.equal(report?.status, "posting-paused")
+  t.diagnostic(`${checked.errors[0].code}: marked predecessor answer retained; no dispatch. ${report.status}: run the same pickup check after ${report.retryAt}.`)
+})
+
+test("wrong workers and unreadable outcomes cannot replace the bound pickup, including after a long quiet period", async () => {
+  const { w, origin, offer, binding } = await workerFixture()
+  const [, peer] = w.hosts
+  const { owner, worker } = (await w.journal.read()).issues[7]
+  const request = { action: "successor", ...binding, outcome: "ended-after-delivery" }
+  for (const outcome of ["live", "sleeping", "unknown", "send-uncertain"]) {
+    let error = ""
+    const argv = [...operationFlags({ ...request, outcome }), "--config", peer.config, "--state", peer.stateFile]
+    assert.equal(await runDrainsCli({ argv, script, env: w.env, connect: w.connect,
+      io: { stdout: { write: assert.fail }, stderr: { write: text => { error += text } } } }), 2)
+    assert.match(error, /No pickup operation was run/u)
+  }
+  assert.equal((await runOperation(peer, 60, { ...request, worker: "unknown" })).errors[0]?.code, "drains_pickup_wrong_worker")
+  assert.deepEqual((await peer.run(60, "poll", "--pickup-receipts")).pickups, [])
+  const originalGet = w.api.get
+  w.api.get = async () => { throw new Error("Unreadable issue") }
+  assert.equal((await runOperation(peer, 61, request)).errors[0]?.code, "drains_pickup_unverified")
+  const retained = (await w.journal.read()).issues[7]
+  assert.equal(retained.owner, owner)
+  assert.equal(retained.worker, worker)
+  w.api.get = originalGet
+  w.comments = [{ id: 903, user: { login: "reader" }, updated_at: at(62),
+    body: `Run a successor now: ${JSON.stringify(request)}` }]
+  w.change(62)
+  assert.deepEqual((await peer.run(62, "poll", "--pickup-receipts")).pickups, [])
+  assert.deepEqual((await origin.run(63, ...pickupCheck)).resumed, offer)
+  assert.equal((await w.journal.read()).issues[7].status, "unconfirmed")
+})
+
+test("an interrupted successor admission survives plain poll and recovers one receipt", async () => {
+  const { w, offer } = await pendingPickup()
+  await w.ack(offer.pickupId)
+  const binding = { pickupId: offer.pickupId, worker: oldWorker }
+  const op = (minute, operation) => w.poll(minute, { ...check, pickupOperation: operation })
+  assert.equal((await op(1, { action: "bind", ...binding })).pickupOperation?.status, "worker-bound")
+  const request = { action: "successor", ...binding, outcome: "ended-after-delivery" }
+  let land
+  let writing
+  const written = new Promise(resolve => { writing = resolve })
+  const delayed = new Promise(resolve => { land = resolve })
+  w.beforePush = async () => {
+    delete w.beforePush
+    writing()
+    await delayed
+  }
+  w.afterPush = async () => {
+    delete w.afterPush
+    throw new Error("Push landed, then the reply was lost")
+  }
+  const interrupted = op(2, request)
+  await written
+  assert.deepEqual((await w.poll(2)).pickups, [])
+  land()
+  assert.equal((await interrupted).pickupOperation, undefined)
+  assert.deepEqual((await w.poll(3)).pickups, [])
+  const result = await op(3, request)
+  const next = result.pickupOperation?.offer
+  assert.match(next?.pickupId, /^pickup-/u)
+  assert.deepEqual((await w.poll(4, receipts)).pickups, [])
+  assert.equal((await w.poll(4, check)).resumed, undefined)
+  assert.equal((await w.poll(4, check)).pickupDispatch, undefined)
+  assert.deepEqual((await op(4, request)).pickupOperation?.offer, next)
+  assert.deepEqual(await w.ack(next.pickupId), saved)
+  assert.deepEqual((await w.poll(4, check)).pickupDispatch?.offer, next)
+})
+
+test("a successor keeps only the hold parts still present, without inventing a time reminder", async () => {
+  const w = await localQueue()
+  w.set(0)
+  const wait = "Look again by: 2026-12-01T17:00Z\nHold: h7:delete"
+  const second = "Look again by: 2026-12-01T19:00Z\nHold: h7:ship"
+  const later = "Look again by: 2026-12-01T20:00Z\nHold: h7:later"
+  const status = { id: 920, user: { login: "maintainer" }, created_at: at(0), updated_at: at(0),
+    body: `Look again by: 2026-12-01T18:00Z\nHold: h7:build\n${wait}\n${second}\n${later}\n<!-- ouro-drain-status -->` }
+  w.comments = [status]
+  await w.poll(0, receipts)
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", pickupJournal: w.binding }], endedHolds: ["h7:build", "h7:delete", "h7:ship"] }))
+  const [offer] = (await w.poll(1, receipts)).pickups
+  assert.deepEqual(offer.endedHolds.sort(), ["h7:build", "h7:delete", "h7:ship"])
+  await w.ack(offer.pickupId)
+  const exact = { pickupId: offer.pickupId, worker: oldWorker }
+  const op = (minute, operation) => w.poll(minute, { ...check, pickupOperation: operation })
+  assert.equal((await op(1, { action: "bind", ...exact })).pickupOperation?.status, "worker-bound")
+  w.set(2)
+  w.comments = [{ ...status, updated_at: at(2), body: `${wait}\n${second}\n${later}\n<!-- ouro-drain-status -->` }]
+  assert.deepEqual((await w.poll(2, receipts)).pickups, [])
+  const result = await op(3, { action: "successor", ...exact, outcome: "ended-after-delivery" })
+  assert.deepEqual(result.errors, [])
+  const next = result.pickupOperation.offer
+  assert.deepEqual(next.endedHolds, ["h7:delete", "h7:ship"])
+  assert.match(next.message, /only if authorized/u)
+  assert.doesNotMatch(next.message, /time passed|h7:build/u)
+  assert.deepEqual(await w.ack(next.pickupId), saved)
+  w.set(4)
+  w.comments = [{ ...status, updated_at: at(4), body: `${wait}\n${later}\n<!-- ouro-drain-status -->` }]
+  assert.deepEqual((await w.poll(4, { ...receipts, peer: true })).pickups, [])
+  const checked = await w.poll(4, check)
+  assert.deepEqual(checked.errors, [])
+  assert.equal(checked.resumed, undefined)
+  assert.deepEqual(checked.pickupDispatch?.offer, next)
+  assert.deepEqual(checked.pickupDispatch?.endedHolds, ["h7:delete"])
+  assert.match(checked.pickupDispatch?.message, /h7:delete.*only if authorized/u)
+  assert.doesNotMatch(checked.pickupDispatch?.message, /h7:build|h7:ship|time passed/u)
+  w.set(5)
+  w.comments = [{ ...status, updated_at: at(5), body: `${later}\n<!-- ouro-drain-status -->` }]
+  writeFileSync(w.paths.config, JSON.stringify({ drains: [{ repo, account: "maintainer", pickupJournal: w.binding }], endedHolds: ["h7:later"] }))
+  assert.deepEqual((await w.poll(5, { ...receipts, peer: true })).pickups, [])
+  const newlyDue = await w.poll(5, check)
+  assert.deepEqual(newlyDue.pickupDispatch?.offer, next)
+  assert.deepEqual(newlyDue.pickupDispatch?.endedHolds, ["h7:later"])
+  assert.doesNotMatch(newlyDue.pickupDispatch?.message, /h7:delete/u)
+  const sender = { action: "bind", pickupId: next.pickupId, worker: "fixture-host:session-2" }
+  assert.equal((await op(5, sender)).pickupOperation?.status, "worker-bound")
+  w.set(6)
+  w.comments.push({ id: 921, user: { login: "reader" }, updated_at: at(6), body: "Please also verify the hinge." })
+  assert.deepEqual((await w.poll(6, receipts)).pickups, [])
+  const dispatch = await w.poll(6, check)
+  assert.equal(dispatch.pickupDispatch?.why, "comment 921")
+  w.set(7)
+  w.comments.push({ id: 922, user: { login: "maintainer" }, updated_at: at(7), body: `The hinge works.\n${next.answerMarker}` })
+  const settled = await w.poll(7, receipts)
+  assert.deepEqual(settled.pickups, [])
+  assert.equal(settled.pickupState[repo][0].commentId, 922)
+  w.set(8)
+  w.comments.push({ id: 923, user: { login: "reader" }, updated_at: at(8), body: "What about the latch?" })
+  assert.match((await w.poll(8, receipts)).pickups[0]?.why, /^comment 923\b/u)
+})
+
+test("a final pickup check sees a posting pause written during its issue read, even after ordinary readmission", async () => {
+  const { w, offer } = await pendingPickup()
+  await w.ack(offer.pickupId)
+  const binding = { pickupId: offer.pickupId, worker: oldWorker }
+  const op = (minute, operation, peer = false) => w.poll(minute, { ...check, pickupOperation: operation, peer })
+  assert.equal((await op(1, { action: "bind", ...binding })).pickupOperation?.status, "worker-bound")
+  const refused = { action: "posting-refused", ...binding, refusedAt: Date.parse(at(2)) }
+  const get = w.api.get
+  w.api.get = async (...args) => {
+    w.api.get = get
+    assert.equal((await op(2, refused, true)).pickupOperation?.status, "posting-paused")
+    return get(...args)
+  }
+  const checked = await w.poll(2, check)
+  assert.equal(checked.resumed, undefined)
+  assert.equal(checked.errors[0]?.retryAt, new Date(at(17)).toISOString())
+
+  w.comments = [{ id: 930, user: { login: "reader" }, updated_at: at(18), body: "Please also verify the hinge." }]
+  w.set(18)
+  assert.deepEqual((await w.poll(18, receipts)).pickups, [])
+  w.comments.push({ id: 931, user: { login: "maintainer" }, updated_at: at(19), body: `Working on it.\n${offer.claimMarker}` })
+  w.set(19)
+  const updated = (await w.poll(19, receipts)).pickups[0]
+  assert.notEqual(updated?.pickupId, offer.pickupId)
+  assert.equal(updated?.priorClaim, 931)
+  assert.match(updated?.message, /issuecomment-931.*Do not start another writer/u)
+  const extension = { ...refused, retryAt: Date.parse(at(35)) }
+  assert.equal((await op(20, { ...extension, worker: "wrong-worker" }, true)).errors[0]?.code, "drains_pickup_wrong_worker")
+  assert.equal((await op(20, extension, true)).pickupOperation?.status, "posting-paused")
+  assert.equal((await w.poll(21, check)).errors[0]?.retryAt, new Date(at(35)).toISOString())
+})
 
 async function pendingPickup() {
   const w = await localQueue()
