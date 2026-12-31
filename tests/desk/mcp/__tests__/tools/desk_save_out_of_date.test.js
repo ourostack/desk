@@ -1,7 +1,7 @@
 // A save that commits says which files another session's commit left out of date here, so the next save can't undo that commit (#4438).
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { FAILED, THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, realSpawn, runStep, save, withSpawn, write } from "./_other_commits.js"
 
@@ -189,3 +189,18 @@ test("a save another session committed first names their commit, whatever landed
   }, { input: { paths: ["notes/a.md"] } })
   assert.equal(git(root, ["show", "--format=", "--name-only", answer.desk_commit]), "notes/a.md", JSON.stringify(answer))
 })
+
+for (const [name, mark] of Object.entries({ "deleted here but not saved": [], "deleted here, with the deletion staged": ["rm", "-q", "--cached", "notes/c.md"], "missing here, which Git was told not to look at,": ["update-index", "--assume-unchanged", "notes/c.md"] })) {
+  test(`a file ${name} is called missing, and following the answer keeps the other commit's change`, async () => {
+    const root = await deskHolding(DESK)
+    if (mark.length > 0) git(root, mark)
+    write(root, { "notes/a.md": "base\nour line\n" })
+    rmSync(path.join(root, "notes/c.md"))
+    const answer = await savedDuring(root, () => landElsewhere(root, { "notes/c.md": THEIRS }))
+    assert.deepEqual(answer.out_of_date?.files, ["notes/c.md"], JSON.stringify(answer))
+    assert.match(answer.out_of_date.steps[0].step, /notes\/c\.md, but it's missing here/u)
+    assert.doesNotMatch(JSON.stringify(answer), /your own version of it here|changed here as well/u)
+    await thenSaveTheFolder(root, answer)
+    assert.equal(git(root, ["show", "HEAD:notes/c.md"]), THEIRS.trim())
+  })
+}
