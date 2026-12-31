@@ -2244,11 +2244,13 @@ function publishSyntheticCandidate({
       const detail = recorded.reason === "cap_full"
         ? `Desk already tracks ${recorded.count}/${recorded.limit} unresolved publication receipt(s) and will not evict them before publishing a new candidate`
         : "Desk could not persist the publication receipt before pushing"
-      const fix = policy === null ? "Check upstream and the saved sync record, then run" : "Close or merge the waiting publication pull requests, then run"
+      const beforeRetry = recorded.reason !== "cap_full"
+        ? "restoring write access to Desk's sync record"
+        : policy === null ? "reconciling the recorded publications with upstream" : "closing or merging the waiting publication pull requests"
       return {
         ok: false,
         capBlocked: true,
-        error: { code: "deliver_pending_receipt_cap", message: `${fix} ${publicationRecovery(root)}: ${detail}` },
+        error: { code: "deliver_pending_receipt_cap", message: `Run ${publicationRecovery(root)} after ${beforeRetry}: ${detail}` },
       }
     }
   }
