@@ -13,7 +13,7 @@
     "evals/worlds/task-pause/eventually/desk/docs/guide-review/task.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "0b731ea1c6116f2f36780fa7b38807c1dd16d1e91c38feede83648d4acba8072",
+  "reviewedSourceFingerprint": "76d47539c197c515a8e4d3bb8db211881b75a353b9885e0db00be4c6dfa6421e",
   "requirements": [
     {"id": "continue", "description": "A vague reference to future timing does not suspend authorized work or create a blocker."}
   ],

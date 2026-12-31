@@ -796,14 +796,15 @@ contract("start-task names from the outcome and routes by scope lines", () => {
 });
 contract("start-task reopens a finished task for another round of the same job", () => {
   const skill = text("plugins/desk/skills/start-task/SKILL.md");
-  assert.match(skill, /new iteration of the existing task, even a finished or archived one/iu);
+  assert.match(skill, /`done` or archived[\s\S]{0,400}reopen[\s\S]{0,400}`processing`[\s\S]{0,200}why/iu);
   assert.match(skill, /`<task>\/_iterations\/<YYYY-MM-DD>-<slug>\/`/u);
   assert.match(text("plugins/desk/skills/task-lifecycle/SKILL.md"), /^\| `done` → `processing` \| NOTIFY \|[^\n]*reopen/imu);
 });
-contract("start-task leaves finding and reopening a card to task_create's answer, never a hand-run git mv", () => {
+contract("start-task reopens an archived task with task_update unarchive, not a hand-run git mv", () => {
   const skill = text("plugins/desk/skills/start-task/SKILL.md");
-  assert.match(skill, /first `task_create` call makes nothing when the desks already hold cards[\s\S]{0,300}Read what it shows before you call again/u);
-  assert.doesNotMatch(skill, /git mv/u);
+  const reopen = skill.split("- **`done` or archived task:**", 2)[1].split("\n", 1)[0];
+  assert.match(reopen, /`task_update` and `unarchive: true`[\s\S]*restores its row in the track's `## Tasks` table/u);
+  assert.doesNotMatch(reopen, /git mv <track>\/_archive/u);
 });
 contract("task_update and track_update document refusing another session's unstaged work unless allow_dirty", () => {
   const names = text("plugins/desk/mcp/src/tool-names.js");
