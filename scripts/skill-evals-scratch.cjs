@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { removeWithRetry } = require("../plugins/desk/mcp/src/util/remove-retry.js");
 const { readProcessStartSync } = require("../plugins/desk/mcp/src/readiness/process-start.js");
@@ -32,6 +33,14 @@ function markScratch(directory, isolated) {
     fs.rmSync(pending, { force: true });
     throw error;
   }
+}
+
+/** A temp folder for this process alone. It goes when the process ends, or at a later run's start if the process was stopped. */
+function processScratch(prefix) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  process.once("exit", () => removeMarked(directory, { recursive: true, force: true }));
+  markScratch(directory, false);
+  return directory;
 }
 
 function contains(directory, target) {
@@ -132,4 +141,4 @@ function suiteScratch(root) {
   return { removeCase, removeSuite };
 }
 
-module.exports = { contents, markScratch, removeAbandoned, removeMarked, suiteScratch };
+module.exports = { contents, markScratch, processScratch, removeAbandoned, removeMarked, suiteScratch };

@@ -1626,7 +1626,12 @@ function holdNewClaims({ had, claims, read, state }) {
     if (had.seen[key] || !state.pending.some(event => event.number === number)) continue
     // It was told as new, so it's judged again as of now.
     const others = event => event.number !== number
+    const ended = new Set(state.pending.filter(event => event.number === number).flatMap(event => event.endedHolds ?? []))
     state.seen[key] = unreadAtFirstSight(marker, read.refs[key], false)
+    if (ended.size && marker.lookAgain) state.seen[key].lookAgain = {
+      ...marker.lookAgain,
+      holds: marker.lookAgain.holds.map(part => ended.has(part.key) ? { ...part, offered: false } : part),
+    }
     state.pending = state.pending.filter(others)
     state.history = state.history.filter(others)
     delete state.reviewed?.[key]
