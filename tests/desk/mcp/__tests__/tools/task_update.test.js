@@ -6,7 +6,7 @@ import { strict as assert } from "node:assert"
 import * as path from "node:path"
 import { promises as fs } from "node:fs"
 import * as os from "node:os"
-import { spawnSync } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { task_create, task_update } from "../../../../../plugins/desk/mcp/src/tools/task.js"
 import { moveTask } from "../../../../../plugins/desk/mcp/src/tools/move.js"
 import { taskSignoff } from "../../../../../plugins/desk/mcp/src/tools/task-signoff.js"
@@ -156,6 +156,42 @@ test("a failed ordinary card write leaves the previous card whole", async () => 
   } finally {
     fs.writeFile = writeFile
   }
+  assert.equal(await fs.readFile(file, "utf8"), before)
+})
+
+test("a killed ordinary card writer leaves the previous card whole", { timeout: 10000 }, async (t) => {
+  const root = await mkTempDeskRoot()
+  await task_create({ deskRoot: root, input: { track: "t", slug: "s", title: "T", body: "Original body" } })
+  const file = await fs.realpath(path.join(root, "t", "s", "task.md"))
+  const before = await fs.readFile(file, "utf8")
+  const taskModule = new URL("../../../../../plugins/desk/mcp/src/tools/task.js", import.meta.url).href
+  const script = `
+    import { promises as fs } from "node:fs"
+    import { task_update } from ${JSON.stringify(taskModule)}
+    const file = ${JSON.stringify(file)}
+    const write = fs.writeFile
+    fs.writeFile = async (target, data, ...options) => {
+      if (target === file || String(target).startsWith(file + ".")) {
+        await write(target, String(data).slice(0, 10), ...options)
+        process.stdout.write("writing\\n")
+        await new Promise(() => setInterval(() => {}, 1000))
+      }
+      return write(target, data, ...options)
+    }
+    await task_update({ deskRoot: ${JSON.stringify(root)}, input: { track: "t", slug: "s", note: "New note" } })
+  `
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] })
+  t.after(() => child.kill("SIGKILL"))
+  let stderr = ""
+  child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk })
+  await new Promise((resolve, reject) => {
+    child.stdout.once("data", resolve)
+    child.once("error", reject)
+    child.once("exit", () => reject(new Error(`writer exited before the interruption: ${stderr}`)))
+  })
+  const exited = new Promise((resolve) => child.once("exit", resolve))
+  child.kill("SIGKILL")
+  await exited
   assert.equal(await fs.readFile(file, "utf8"), before)
 })
 
