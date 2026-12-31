@@ -12,13 +12,13 @@ const MOST = 100;
 export async function catchUp(env) {
   const now = Date.now();
   const since = new Date(now - UNUSED * 24 * 60 * MINUTE).toISOString().slice(0, 10);
-  // Set to the next try before the look, so that one that fails or is stopped is tried again soon, and never at once.
-  const { results } = await env.DB.prepare("UPDATE accounts SET look = ?1 WHERE id IN (SELECT id FROM accounts WHERE github IS NOT NULL AND closed = 0 AND last >= ?2 AND look <= ?3 ORDER BY look LIMIT ?4) RETURNING id, ours").bind(now + AGAIN, since, now, MOST).all();
+  // Set to the next try before the look, so that one that fails or is stopped is tried again soon, but after that no more often than any other.
+  const { results } = await env.DB.prepare("UPDATE accounts SET look = iif(missed, ?1, ?2), missed = 1 WHERE id IN (SELECT id FROM accounts WHERE github IS NOT NULL AND closed = 0 AND last >= ?3 AND look <= ?4 ORDER BY look LIMIT ?5) RETURNING id, ours").bind(now + EVERY, now + AGAIN, since, now, MOST).all();
   // Each wakes a desk, which news.js adds to what the month costs.
   for (const [ours, desks] of Map.groupBy(results, (one) => one.ours)) await count(env, ours, "looked_itself", desks.length);
   await Promise.all(results.map(async ({ id }) => {
     try {
-      if (await env.DESK.getByName(id).catchUp()) await env.DB.prepare("UPDATE accounts SET look = ? WHERE id = ?").bind(now + EVERY, id).run();
+      if (await env.DESK.getByName(id).catchUp()) await env.DB.prepare("UPDATE accounts SET look = ?, missed = 0 WHERE id = ?").bind(now + EVERY, id).run();
     } catch (error) {
       console.error(error);
     }

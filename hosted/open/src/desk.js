@@ -170,7 +170,7 @@ export class Desk extends DurableObject {
 
   /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet, and `filling` how many notes there can't be searched yet. `told` is what was left for `me` there and isn't done, and `likes`, only from a place of their own, how they like things. */
   async search({ words = "", note, status = "", known, root = "", shared, me }) {
-    // A save that is being sent doesn't hold this up. If GitHub has something newer, it refuses that save, and Desk looks again.
+    // A save that is being sent doesn't hold this up, because Desk looked just before it.
     const ready = async () => this.#fact("open") === "1" && this.#fact("indexed") === (await this.repo.head()) && (!this.#due() || (await this.#goesOn())) && (!known || this.#fact("github") || (await this.repo.has(known)));
     if (!(await ready())) await this.#sooner(ready, () => this.#ready(known));
     const asked = Date.now();
@@ -778,6 +778,8 @@ export class Desk extends DurableObject {
 
   // True when the repository has every commit.
   async #send() {
+    // No search waits for a push, so what changed there comes first.
+    if (this.#fact("github") && this.#fact("sent") !== (await this.repo.head()) && Date.now() - this.#looked > RETRY) await this.#look();
     const head = await this.repo.head();
     if (this.#fact("sent") !== head) {
       const push = async () => this.#fact("sent", await this.repo.push(await this.#remote(), { from: this.#fact("sent") }));

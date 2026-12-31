@@ -70,15 +70,17 @@ test("thousands of changes made while nobody asks are in the first answer, and a
   assert.match(alone.text, /# Newest/);
   assert.doesNotMatch(alone.text, /still reading/);
 
-  const again = unused.looks();
+
+  // The alarm of a desk this big looks too while it puts notes in search, so only the job's own looks count.
+  const again = await counted();
   await service.tick();
-  assert.equal(unused.looks(), again + 1, "once it is used again it looks by itself again");
+  assert.equal(await counted(), again + 1, "once it is used again it looks by itself again");
   await service.tick();
-  assert.equal(unused.looks(), again + 1, "but not every five minutes");
+  assert.equal(await counted(), again + 1, "but not every five minutes");
   assert.ok((await unused.next()) > 25);
 });
 
-test("a look that fails or is stopped is made again within ten minutes, not at once", { timeout: 200_000 }, async () => {
+test("a look that fails or is stopped is made again within ten minutes, not at once, and one that goes on failing as often as any other", { timeout: 200_000 }, async () => {
   const { at, looks, next, later, search } = await desk("flaky", "wagtail");
   assert.match(await search("wagtail"), /wagtail/);
   push(at, [["desks/sam/late.md", "# Late\n\nplatypus\n"]]);
@@ -87,12 +89,21 @@ test("a look that fails or is stopped is made again within ten minutes, not at o
   const soon = await next();
   assert.ok(soon > 5 && soon <= 10, `in ${soon} minutes`);
   service.github.state.down = false;
-  const before = looks();
   await service.tick();
-  assert.equal(looks(), before);
+  assert.ok((await next()) <= 10);
+  service.github.state.down = true;
+  await later(10);
+  await service.tick();
+  assert.ok((await next()) > 25);
+  service.github.state.down = false;
+  await later(30);
+  await service.tick();
+  assert.ok((await next()) > 25);
+  push(at, [["desks/sam/late.md", "# Late\n\nplatypus and echidna\n"]]);
+  const before = looks();
 
   // Stopped while GitHub takes its time.
-  await later(10);
+  await later(30);
   service.github.state.slow = { refs: 30_000 };
   const stopped = service.tick().catch(() => {});
   while (looks() === before) await pause(100);
@@ -104,11 +115,11 @@ test("a look that fails or is stopped is made again within ten minutes, not at o
   await service.tick();
   assert.ok((await next()) > 25);
   service.github.state.down = true;
-  assert.match(await search("platypus"), /# Late/);
+  assert.match(await search("echidna"), /echidna/);
 });
 
 test("a search waits for the look before a save, not for the save to reach GitHub, and two searches share one look", { timeout: 200_000 }, async () => {
-  const { looks, search, save } = await desk("busy", "nightjar");
+  const { at, looks, search, save } = await desk("busy", "nightjar");
   assert.match(await search("nightjar"), /nightjar/);
   await restart();
   service.github.state.slow = { refs: 300, "git-receive-pack": 10_000 };
@@ -120,12 +131,31 @@ test("a search waits for the look before a save, not for the save to reach GitHu
   assert.ok((await saved).ms > 10_000 && found.ms < 8_000, `the search took ${found.ms} ms, and the save ${(await saved).ms} ms`);
 
   await restart();
+  push(at, [["desks/sam/new.md", "# New\n\nwhimbrel\n"]]);
   service.github.state.slow = { refs: 2_000 };
   const before = looks();
-  for (const text of await Promise.all([search("nightjar"), search("milk")])) assert.match(text, /nightjar|milk/);
-  assert.equal(looks(), before + 1);
+  for (const text of await Promise.all([search("whimbrel"), search("whimbrel")])) assert.match(text, /# New/);
+  // It asks what is there, and once more as it takes that in.
+  assert.equal(looks(), before + 2);
 });
 
+test("a search while a save that waited is on its way finds what changed on GitHub since", { timeout: 300_000 }, async () => {
+  const { at, search, save } = await desk("waited", "sandpiper");
+  assert.match(await search("sandpiper"), /sandpiper/);
+  service.github.state.down = true;
+  assert.match(await save({ note: "list.md", add: "- milk" }), /safely saved yet/);
+  await restart();
+  push(at, [["desks/sam/there.md", "# There\n\nturnstone\n"]]);
+  service.github.state.slow = { "git-receive-pack": 10_000 };
+  const before = service.github.state.pushes;
+  service.github.state.down = false;
+  while (service.github.state.pushes === before) await pause(100);
+  const found = await timed(search("turnstone"));
+  assert.match(found.text, /# There/);
+  assert.ok(found.ms < 8_000, `it took ${found.ms} ms`);
+});
+
+// This was so before the job too.
 test("what changed on GitHub during a slow look is found a minute after that look began", { timeout: 200_000 }, async () => {
   const { at, looks, search } = await desk("slow", "dotterel");
   assert.match(await search("dotterel"), /dotterel/);
@@ -151,6 +181,10 @@ test("a change on GitHub and a save that waits here both stay, with nobody askin
   push(at, [["desks/sam/list.md", "# List\n\n- tea\n- bread\n"]]);
   service.github.state.down = false;
   await service.tick();
+  // Before the save's own next try, a minute after it.
+  service.github.state.down = true;
+  assert.match(await search("bread"), /- bread\n- milk/);
+  service.github.state.down = false;
   await pause(75_000);
   assert.match(git(at, ["show", "main:desks/sam/list.md"]), /- tea\n- bread\n- milk/);
 });

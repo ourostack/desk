@@ -24,12 +24,14 @@ async function choose(web, name) {
   const page = await web.visit(`${service.url}/github`);
   return page.html.includes(`Use ${name}`) ? web.press(page, `Use ${name}`) : page;
 }
-async function moved(name, notes = [{ title: "Spare key", text: "With Jo." }]) {
+async function moved(name, notes = [{ title: "Spare key", text: "With Jo." }], unused = 0) {
   const who = person();
   const desk = await connect(service, who);
   for (const note of notes) assert.ok(!(await desk.save(note)).isError);
   const repository = service.github.make(name);
   const { web } = await open(who);
+  // The days since Claude last opened it.
+  if (unused) await service.rows(`UPDATE accounts SET last = '${new Date(Date.now() - unused * 86_400_000).toISOString().slice(0, 10)}'`);
   const done = await web.press(await choose(web, name), "Move it");
   assert.match(done.html, /Your desk is on GitHub now/);
   return { who, desk, repository, web, page: done };
@@ -83,7 +85,7 @@ test("a desk moves to its owner's GitHub with all its history, and Claude saves 
 });
 
 test("a moved desk takes in what changed on GitHub with nobody asking", async (t) => {
-  const { desk, repository } = await moved("sam/quiet");
+  const { desk, repository } = await moved("sam/quiet", undefined, 20);
   edit(t, repository, add("notes/shoes.md", "# Shoes\n\nSize 43.\n"));
   await service.tick();
   service.github.state.down = true;
