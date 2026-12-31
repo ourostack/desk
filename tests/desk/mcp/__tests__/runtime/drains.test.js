@@ -2307,7 +2307,8 @@ test("a named drain distinguishes its own and a peer's cross-reference comments"
     w.issues[0].updated_at = T(5)
     w.timeline = async () => [crossReference(T(5), sourceIssue(50, { pull_request: {} }))]
     w.comments = async (_repo, n) => n === 50
-      ? [{ id: 70, body: `Fixes #1.\n<!-- ouro-drain-status: ${name} -->${plain}`, created_at: T(5), updated_at: T(5), user: { login: "maintainer" } }]
+      ? [{ id: 69, body: null, created_at: T(5), updated_at: T(5), user: { login: "maintainer" } },
+        { id: 70, body: `Fixes #1.\n<!-- ouro-drain-status: ${name} -->${plain}`, created_at: T(5), updated_at: T(5), user: { login: "maintainer" } }]
       : []
     assert.equal((await w.poll()).wakes.length, wakes ? 1 : 0, name)
   }
