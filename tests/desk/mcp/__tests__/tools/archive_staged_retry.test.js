@@ -101,7 +101,7 @@ test("#4506: a stopped retry keeps deferred-publication guidance local", async (
   assert.ok(stopped)
   assert.equal(pending.status, "archive_pending")
   assert.equal(pending.route_around.publication_deferred, true)
-  assert.match(pending.route_around.summary, /isolated/u)
+  assert.equal(pending.route_around.summary, "Keep the checkout isolated. Check the captured change and finish only its local commit.")
   assert.equal(pending.route_around.steps.some(step => step.tool === "task_archive"), false)
 })
 
