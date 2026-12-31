@@ -1,7 +1,7 @@
 // A save that commits says which files another session's commit left out of date here, so the next save can't undo that commit (#4438).
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { FAILED, THEIRS, commitHere, deskHolding, failing, git, landElsewhere, onDisk, realSpawn, runStep, save, withSpawn, write } from "./_other_commits.js"
 
@@ -204,3 +204,74 @@ for (const [name, mark] of Object.entries({ "deleted here but not saved": [], "d
     assert.equal(git(root, ["show", "HEAD:notes/c.md"]), THEIRS.trim())
   })
 }
+
+// What is on disk where a file another commit changed belongs. A restore of that file would delete it without a word.
+const MINE = "only here\n"
+const inPlaceOf = (root, file, files) => {
+  rmSync(path.join(root, file), { recursive: true, force: true })
+  for (const name of Object.keys(files)) mkdirSync(path.dirname(path.join(root, name)), { recursive: true })
+  write(root, files)
+}
+const IN_THE_WAY = {
+  "a folder with an unsaved file": { put: (root) => inPlaceOf(root, "notes/sub/c.md", { "notes/sub/c.md/draft.md": MINE }), at: "notes/sub/c.md", mine: "draft.md" },
+  "a folder with an ignored file": { put: (root) => inPlaceOf(root, "notes/sub/c.md", { "notes/sub/c.md/draft.log": MINE }), at: "notes/sub/c.md", mine: "draft.log" },
+  "a folder, with the file's deletion staged": { put: (root) => {
+    git(root, ["rm", "-q", "notes/sub/c.md"])
+    inPlaceOf(root, "notes/sub/c.md", { "notes/sub/c.md/draft.md": MINE })
+  }, at: "notes/sub/c.md", mine: "draft.md" },
+  "a folder, where Git was told not to look,": { put: (root) => {
+    git(root, ["update-index", "--assume-unchanged", "notes/sub/c.md"])
+    inPlaceOf(root, "notes/sub/c.md", { "notes/sub/c.md/draft.md": MINE })
+  }, at: "notes/sub/c.md", mine: "draft.md" },
+  "a file in place of its folder": { put: (root) => inPlaceOf(root, "notes/sub", { "notes/sub": MINE }), at: "notes/sub", mine: "" },
+  "a staged file in place of its folder": { put: (root) => {
+    inPlaceOf(root, "notes/sub", { "notes/sub": MINE })
+    git(root, ["add", "-A", "notes/sub"])
+  }, at: "notes/sub", mine: "" },
+  "an edited file where they made a folder": { put: (root) => write(root, { "notes/b.md": MINE }), at: "notes/b.md", mine: "", theirs: { "notes/b.md": null, "notes/b.md/x.md": THEIRS } },
+  "a staged edit to a file where they made a folder": { put: (root) => {
+    write(root, { "notes/b.md": MINE })
+    git(root, ["add", "notes/b.md"])
+  }, at: "notes/b.md", mine: "", theirs: { "notes/b.md": null, "notes/b.md/x.md": THEIRS } },
+}
+
+for (const [name, { put, at, mine, theirs = { "notes/sub/c.md": THEIRS } }] of Object.entries(IN_THE_WAY)) {
+  test(`${name} is named as in the way, and following the answer keeps it and the other commit's change`, async () => {
+    const root = await deskHolding({ ...DESK, "notes/sub/c.md": "base\n", ".gitignore": "*.log\n" })
+    write(root, { "notes/a.md": "base\nour line\n" })
+    put(root)
+    const answer = await savedDuring(root, () => landElsewhere(root, theirs))
+    const [move, ...rest] = answer.out_of_date.steps
+    assert.ok(move.step.includes(`Move everything of yours at ${at} to another name`), JSON.stringify(answer))
+    renameSync(path.join(root, at), path.join(root, "moved"))
+    for (const step of rest) runStep(root, step)
+    assert.equal(readFileSync(path.join(root, "moved", mine), "utf8"), MINE)
+    const next = await save(root, { paths: ["notes"] })
+    assert.ok(["committed", "nothing_to_commit"].includes(next.status), JSON.stringify(next))
+    for (const [file, text] of Object.entries(theirs)) if (text !== null) assert.equal(git(root, ["show", `HEAD:${file}`]), text.trim())
+  })
+}
+
+test("an empty folder where the other commit's file belongs isn't something to move", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/a.md": "base\nour line\n" })
+  rmSync(path.join(root, "notes/c.md"))
+  mkdirSync(path.join(root, "notes/c.md"))
+  const answer = await savedDuring(root, () => landElsewhere(root, { "notes/c.md": THEIRS }))
+  assert.match(answer.out_of_date.steps[0].step, /it's missing here/u)
+  await thenSaveTheFolder(root, answer)
+  assert.equal(git(root, ["show", "HEAD:notes/c.md"]), THEIRS.trim())
+})
+
+test("a refused save doesn't offer to discard a folder that is where the other commit's file belongs", async () => {
+  const root = await deskHolding(DESK)
+  write(root, { "notes/b.md": "base\nour line\n" })
+  inPlaceOf(root, "notes/c.md", { "notes/c.md/draft.md": MINE })
+  const { spawn, landed } = failing({ when: makesCommit, land: () => landElsewhere(root, { "notes/b.md": THEIRS, "notes/c.md": THEIRS }) })
+  const answer = await withSpawn(spawn, () => save(root, { paths: ["notes"] }))
+  assert.ok(landed())
+  const steps = answer.commit.route_around.steps
+  const before = steps.findIndex(({ step }) => step.includes("Move everything of yours at notes/c.md "))
+  const overwrites = steps.flatMap(({ argv = [] }, i) => argv.includes("restore") && argv.some((arg) => arg.endsWith("notes/c.md")) ? [i] : [])
+  assert.ok(before >= 0 && overwrites.every((i) => i === before + 1), JSON.stringify(answer))
+})

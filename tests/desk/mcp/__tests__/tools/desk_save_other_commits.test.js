@@ -434,7 +434,7 @@ for (const [ours, theirs] of [["foo/bar.md", "foo"], ["foo", "foo/bar.md"]]) {
     await fs.mkdir(path.dirname(path.join(root, ours)), { recursive: true })
     await fs.writeFile(path.join(root, ours), "ours\n")
     const steps = await beatenSave(root, { paths: [ours] }, () => landElsewhere(root, { [theirs]: "theirs\n" }))
-    assert.ok(stepSaying(steps, new RegExp(`Another commit added ${theirs},`, "u")))
+    assert.ok(stepSaying(steps, new RegExp(`Another commit changed ${theirs},`, "u")))
     assert.equal(stepSaying(steps, /put their change into your version/u), undefined)
     await fs.rename(path.join(root, ours), path.join(root, "ours.md"))
     runStep(root, stepSaying(steps, /to take their version/u))

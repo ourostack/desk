@@ -265,10 +265,10 @@ const behindStep = (root, files, lead, since = "") => ({ step: `${lead} ${files.
 
 // `name` is what is in the way of files in `theirs`, and `clash` says that the caller's own save put it there.
 function inTheWaySteps(root, name, theirs, clash) {
-  const added = theirs.filter((file) => file === name || file.startsWith(`${name}/`))
-  const why = added.length === 1 && added[0] === name && !clash && !entryOnDisk(path.join(root, name))?.isDirectory() ? `this checkout has its own ${name}, which Git has no copy of` : `${name} can't be both a file and a folder`
+  const changed = theirs.filter((file) => file === name || file.startsWith(`${name}/`))
+  const why = changed.length === 1 && changed[0] === name && !clash && !entryOnDisk(path.join(root, name))?.isDirectory() ? `this checkout has its own ${name}, which Git has no copy of` : `${name} can't be both a file and a folder`
   return [
-    { step: `Another commit added ${added.join(", ")}, and ${why}. Move everything of yours at ${name} to another name outside it, or delete it if you don't need it.` },
+    { step: `Another commit changed ${changed.join(", ")}, and ${why}. Move everything of yours at ${name} to another name outside it, or delete it if you don't need it.` },
     { step: `Once nothing of yours is left at ${name}, run this to take their version. Then save yours under its new name, if it belongs on the desk.`, argv: ["git", "-C", root, "restore", "--source=HEAD", "--staged", "--worktree", "--", literalPath(name)] },
   ]
 }
@@ -392,7 +392,7 @@ function callersChanges({ root, prefix, base, listing, waiting, staged, spawnGit
 }
 
 // The files in `listing` that commits between `base` and `now` changed and that need something from the caller. `changed`, beyond `theirs`, hold a version the next save would put over one of those commits, or lost a change of the caller's to them,
-// and `lost` is the second kind alone. `behind` are only out of date here. `replaced` is every file this checkout holds as one of those commits left it, `current` those it holds as HEAD does, `ahead` those edited here on top of HEAD's version, `keptOut` what is in the way of a file they added, `untracked` those in neither the index nor HEAD, `withdrawn` those standing on disk as one of those commits left them and a later one no longer does, a deletion included, unless the caller passed that text (`supplied`), with whether its index entry can be replaced without losing a version held nowhere else, `tracked` those in the index, `missing` those HEAD holds that aren't on disk, where the index holds nothing that isn't in history, and `flagged` those on disk and changed here that Git was told not to look at.
+// and `lost` is the second kind alone. `behind` are only out of date here. `replaced` is every file this checkout holds as one of those commits left it, `current` those it holds as HEAD does, `ahead` those edited here on top of HEAD's version, `keptOut` what is in the way of a file of theirs that isn't here, `untracked` those in neither the index nor HEAD, `withdrawn` those standing on disk as one of those commits left them and a later one no longer does, a deletion included, unless the caller passed that text (`supplied`), with whether its index entry can be replaced without losing a version held nowhere else, `tracked` those in the index, `missing` those HEAD holds that aren't on disk, where the index holds nothing that isn't in history, and `flagged` those on disk and changed here that Git was told not to look at.
 // `done` is every file that already stands, here and in HEAD, as the caller wanted it, whoever committed it. `kept` says whether a file on disk is still the one the caller had. Null when Git fails.
 function othersInListing({ root, base, now, listing, staged, sure, had, removing, untracking, kept, supplied = new Map(), theirs = [], spawnGit }) {
   const standing = standingSince(root, listing, base, now, spawnGit)

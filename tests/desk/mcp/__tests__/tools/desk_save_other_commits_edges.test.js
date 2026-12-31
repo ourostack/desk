@@ -176,7 +176,7 @@ test("a file the caller made into a folder while another commit edited it is not
   git(root, ["add", "-A"])
   const answer = await savedAround(root, { paths: ["thing", "thing/x.md"] }, () => landElsewhere(root, { thing: THEIRS }), readsStaged)
   assert.equal(answer.status, "commit_failed", JSON.stringify(answer))
-  assert.equal(stepSaying(stepsOf(answer), /Another commit added thing/u), undefined, JSON.stringify(answer))
+  assert.equal(stepSaying(stepsOf(answer), /Another commit changed thing/u), undefined, JSON.stringify(answer))
   assert.equal(git(root, ["show", "HEAD:thing"]), THEIRS.trim())
   assert.equal(await onDisk(root, "thing/x.md"), "ours\n")
 })
