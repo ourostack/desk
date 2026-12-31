@@ -95,7 +95,7 @@ Plugins and their MCP servers load when a session starts, so ask the operator to
 - the session runs as `desk:worker`, and the Desk foundation appears at startup;
 - `desk_status` reports the bound desk root and its source;
 - `desk:session-start` runs normally and offers work to resume or start;
-- the `desk-web` server lists `browser_context` and `browser_command`, and opening a `fresh` browser, then running `["goto","https://example.com"]`, shows the page title "Example Domain". Close it afterwards.
+- the `desk` server also lists `browser_context` and `browser_command`, and opening a `fresh` browser, then running `["goto","https://example.com"]`, shows the page title "Example Domain". Close it afterwards.
 
 The browser is part of the default install, so check it here, but never let it block setup. The first open on a machine can take a minute while Desk installs `playwright-core`. Every failure is a plain sentence that says what to do, for example to install Edge or Chrome, or to check the internet connection. Retry once after the fix. If it still fails, or `example.com` is unreachable, report the browser as not verified, with the error, in your setup report, and continue; the rest of setup does not depend on it.
 
@@ -138,7 +138,7 @@ Node, Edge or Chrome (for Desk's browser) and `gh` need what Claude Code step 1 
 git clone --branch release https://github.com/ourostack/desk.git ~/.local/share/desk-plugin
 ```
 
-Add `desk` (and optionally `desk-web`) to `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`), replacing `<absolute desk path>` with the desk chosen in step 4:
+Add `desk` to `~/.copilot/mcp-config.json` (or `$COPILOT_HOME/mcp-config.json`), replacing `<absolute desk path>` with the desk chosen in step 4:
 
 ```json
 {
@@ -147,15 +147,12 @@ Add `desk` (and optionally `desk-web`) to `~/.copilot/mcp-config.json` (or `$COP
       "type": "stdio",
       "command": "node",
       "args": ["<home>/.local/share/desk-plugin/plugins/desk/mcp/bootstrap.cjs", "--root", "<absolute desk path>"]
-    },
-    "desk-web": {
-      "type": "stdio",
-      "command": "node",
-      "args": ["<home>/.local/share/desk-plugin/plugins/desk/mcp/web.cjs"]
     }
   }
 }
 ```
+
+This server has Desk's browser tools too. If the file still has a `desk-web` entry from an earlier setup, delete it, because it starts a second copy of them in every session.
 
 To update later, run `git -C ~/.local/share/desk-plugin pull --ff-only origin release`.
 
