@@ -39,6 +39,7 @@ import { operationAnswer } from "../util/cas-commit.js"
 import { removeWithRetry } from "../util/remove-retry.js"
 import { clearDeadLock, copyIndex, deskLock, lockIndex, moveText, readMove, recordUnfinished, unfinishedFile, writeMove, writtenBy } from "../util/index-lock.js"
 import { renameWithRetry } from "../util/rename-retry.js"
+import { shellQuotePath } from "../util/shell-quote.js"
 import { appendProgressNote, replaceNextStep } from "../tools/task-body.js"
 import { setTaskArchiveLinks, setTaskState } from "../tools/track-row.js"
 import { archiveReaders, readersTold, UNREADABLE_CARD } from "../tools/task-archive-due.js"
@@ -124,13 +125,14 @@ export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjec
 }
 
 // A catch-up that Git never answered is not an edit or a competing save, so it names the command instead (#4057).
+// `level_at` is the commit when the branch already was at its upstream's: no commit count shows that anything is wrong there (#4384).
 function namingSlowGit(git, result) {
   if (!git.slow || result.state !== "behind" || !(result.reason === "moved" || (result.reason === "local_changes" && !result.paths?.length))) return result
   const { args, limit } = git.slow
   const named = { ...result }
   delete named.paths
   delete named.fix
-  return { ...named, reason: "git_timed_out", detail: `\`git ${args.join(" ").slice(0, 200)}\` did not answer ${limit ? `within ${limit / 1000} seconds` : "in time"}` }
+  return { ...named, reason: "git_timed_out", ...(git.levelAt ? { level_at: git.levelAt } : {}), detail: `\`git ${args.join(" ").slice(0, 200)}\` did not answer ${limit ? `within ${limit / 1000} seconds` : "in time"}` }
 }
 
 // Git LFS's pre-push hook walks the pushed range to find objects to upload, which takes seconds on a big repository on a busy
@@ -1603,11 +1605,12 @@ function catchUpWith(git, { root, env = process.env, spawnGit = spawnSync, known
     ? { state: "diverged", reason: "publication_unverified", detail: `The ${OBJECT_ID.test(head) ? "fetched" : "local"} Crew tip check returned no usable commit ID` }
     : { state: "diverged" }
   const pair = `${head}:${target}`
+  git.levelAt = head === target ? head : null
   const move = inspectOnly || recovery ? null : checkoutMove(git, upstream, head, target)
   if (move?.state) return move
   if (recovery && (!isCrewWorkspace(root) || (recovery.token !== pair && recovery.token !== `${pair}:unverified`))) return { state: "behind", reason: "moved" }
   // A force-push back to this commit can still leave files the interrupted move wrote.
-  if (head === target && !move?.unfinished) return currentCheckout(git, move?.index)
+  if (head === target && !move?.unfinished) return unlessUnsettled(git, move, currentCheckout(git, move?.index))
   if (crewHistoryHeld(root, git)) return { state: "diverged", reason: "publication_unverified", detail: "Git replacements or grafts could change the Crew history" }
   const slow = git.slow
   const ancestry = !known?.originalAncestor || isCrewWorkspace(root) ? git(["merge-base", "--is-ancestor", head, target], undefined, { GIT_NO_REPLACE_OBJECTS: "1" }) : null
@@ -3647,13 +3650,13 @@ export function inCheckoutsWay({ root, from, to, spawnGit = spawnSync, env = { G
 // Which of these paths already are on disk what the target holds. A file matches by
 // its bytes or as Git would store them, so line endings and LFS content count too. A
 // path the target deletes matches once it is gone. Cut-short moves can leave hundreds.
-function finishedPaths(git, top, files, incoming) {
-  const finished = matchingEntries(git, top, files, new Map(files.map(file => [file, [incoming.get(file)]])))
+function finishedPaths(git, top, files, incoming, whole) {
+  const finished = matchingEntries(git, top, files, new Map(files.map(file => [file, [incoming.get(file)]])), whole)
   return finished && new Set(finished.keys())
 }
 
-// The first of each path's `versions` that is already on disk.
-function matchingEntries(git, top, files, versions) {
+// The first of each path's `versions` that is already on disk. `whole` collects the files that hold exactly its bytes.
+function matchingEntries(git, top, files, versions, whole = new Set()) {
   const found = new Map()
   let regular = []
   for (const file of files) {
@@ -3685,6 +3688,7 @@ function matchingEntries(git, top, files, versions) {
       names.forEach((file, at) => {
         const entry = versions.get(file).find(({ mode, sha }) => mode.startsWith("100") && sha === ids[at])
         if (entry) found.set(file, entry)
+        if (entry && filters.length) whole.add(file)
       })
     }
     regular = regular.filter(file => !found.has(file))
@@ -3722,6 +3726,13 @@ function keptWhole(git, top, file, { mode, sha }) {
   })
 }
 
+// As finishedPaths, leaving out a file that Git only stores the same: it can hold words that are nowhere else.
+function keptPaths(git, top, files, entries) {
+  const whole = new Set()
+  const finished = finishedPaths(git, top, files, entries, whole)
+  return finished && new Set([...finished].filter(file => whole.has(file) || entries.get(file).mode === "0" || keptWhole(git, top, file, entries.get(file))))
+}
+
 // Files that hold a version the incoming commits have already replaced, so history keeps every byte.
 // A version this checkout's own history held may be somebody going back to it on purpose, so it stays in the way.
 function oldCopies(git, top, head, target, files) {
@@ -3729,6 +3740,22 @@ function oldCopies(git, top, head, target, files) {
   const found = versions && matchingEntries(git, top, files, versions)
   const held = found?.size ? versionsIn(git, top, head, [...found.keys()]) : null
   return held ? [...found].filter(([file, entry]) => !held.get(file).some(({ sha }) => sha === entry.sha) && keptWhole(git, top, file, entry)) : []
+}
+
+// Which of these files are staged just as a repair from this commit had already saved them under refs/desk/abandoned-index/.
+// A repair that then failed left that staging where it was, so finishing it loses nothing.
+function savedStaging(git, top, head, files) {
+  const saved = new Set()
+  if (!files.length) return saved
+  const kept = lines(git(["for-each-ref", "--format=%(parent) %(objectname)", "refs/desk/abandoned-index/"]).stdout).map(line => line.split(" "))
+  for (const [parent, id] of kept) {
+    if (parent !== head) continue
+    const read = git(["-C", top, "--literal-pathspecs", "diff-index", "--cached", "--no-renames", "--name-only", "-z", id, "--", ...files])
+    if (read.status !== 0 || read.error || read.signal) continue
+    const differs = new Set(read.stdout.split("\0"))
+    for (const file of files) if (!differs.has(file)) saved.add(file)
+  }
+  return saved
 }
 
 // read-tree names only its first refusal. Look at both sides of the index: a staged
@@ -3754,15 +3781,23 @@ function checkoutObstacles(git, head, target, earlier = [], inWay = {}) {
   const undone = new Set()
   // What an interrupted move staged and somebody has taken away since: nothing is left to lose there.
   const removed = new Map()
+  const stagings = new Map(earlier.map(version => [version, cached(version.target)]))
+  if ([...stagings.values()].includes(null)) return null
+  // Staged at a version neither this branch, an interrupted move nor the target holds, so somebody means to commit it.
+  const chosen = new Set([...staged].filter(file => different.has(file) && [...stagings.values()].every(staging => staging.has(file))))
   for (const version of earlier) {
     // A revert has no HEAD-to-target diff. If the interrupted move installed
     // its index, compare the working file against both versions as usual.
-    const otherStaging = cached(version.target)
+    const otherStaging = stagings.get(version)
     const newer = incomingEntries(git, version.target, target, { GIT_NO_REPLACE_OBJECTS: "1" })
-    if (!otherStaging || !newer) return null
+    if (!newer) return null
     removed.set(version, [...staged].filter(file => version.entries.has(file) && !otherStaging.has(file) && !onDisk(path.join(top, file))))
+    const put = [...newer.keys()].filter(file => staged.has(file) && version.entries.has(file) && otherStaging.has(file) && !incoming.has(file))
+    const wrote = finishedPaths(git, top, put, version.entries)
+    if (!wrote) return null
+    const saved = savedStaging(git, top, head, put)
     for (const [file, entry] of newer) {
-      if (!staged.has(file) || !version.entries.has(file) || otherStaging.has(file)) continue
+      if (!staged.has(file) || !version.entries.has(file) || (otherStaging.has(file) && !(saved.has(file) && wrote.has(file)))) continue
       if (!incoming.has(file)) undone.add(file)
       incoming.set(file, entry)
     }
@@ -3791,11 +3826,17 @@ function checkoutObstacles(git, head, target, earlier = [], inWay = {}) {
   for (const file of ignoredMode) finished.delete(file)
   const matches = [...finished].map(file => ({ file, ...incoming.get(file) }))
   const resumed = []
+  const contested = new Set()
   for (const version of earlier) {
     const { entries, note } = version
-    const candidates = [...touched].filter(file => entries.has(file) && !finished.has(file) &&
+    // Desk's own write is still on disk, but somebody has staged another version since. Settling the file would undo that staging, so it is named.
+    const under = [...staged].filter(file => entries.has(file) && !finished.has(file) && !incoming.has(file))
+    const wrote = finishedPaths(git, top, under, entries)
+    if (!wrote) return null
+    for (const file of wrote) if (!(note && isTheirs(note, top, file))) contested.add(file)
+    const candidates = [...touched].filter(file => entries.has(file) && !finished.has(file) && (!chosen.has(file) || undone.has(file)) &&
       (incomingPaths.has(file) || (!incoming.has(file) && !staged.has(file))))
-    const verified = finishedPaths(git, top, candidates, entries)
+    const verified = keptPaths(git, top, candidates, entries)
     if (!verified) return null
     for (const file of new Set([...verified, ...removed.get(version).filter(file => candidates.includes(file))])) {
       const entry = entries.get(file)
@@ -3822,7 +3863,7 @@ function checkoutObstacles(git, head, target, earlier = [], inWay = {}) {
     finished.add(file)
   }
   const drafts = new Set([...touched].filter(file => !finished.has(file) && (staged.has(file) || !same.includes(file))))
-  const blocked = new Set()
+  const blocked = new Set(contested)
   // A deletion staged on both sides is absent from incomingPaths. Git still
   // protects untracked files there, including those inside a replacement folder.
   const deleted = new Set([...drafts].filter(file => incoming.get(file)?.mode === "0"))
@@ -3849,6 +3890,24 @@ function behindSkipped(git, head, target) {
   const inWay = file => incoming.has(file) || parentFile(file, incoming) || [...incoming].some(path => path.startsWith(`${file}/`))
   const paths = (checkoutObstacles(git, head, target)?.blocked ?? []).filter(inWay)
   return { state: "behind", ...(paths.length ? { reason: "local_changes", paths } : { reason: "skipped_commits" }) }
+}
+
+// Whether any of these files is staged at a version neither commit holds, or holds words Git leaves out when it stores the
+// move's version. Null when Git did not say.
+function holdsOwnWork(git, head, prior, entries) {
+  const layout = git(["rev-parse", "--show-toplevel"])
+  const top = layout.stdout.trimEnd()
+  if (layout.status !== 0 || layout.error || !path.isAbsolute(top)) return null
+  const files = [...entries.keys()]
+  const [atHead, atPrior] = [head, prior].map(revision => {
+    const read = git(["-C", top, "diff-index", "--cached", "--no-renames", "--name-only", "-z", revision, "--"])
+    return read.status !== 0 || read.error || read.signal ? null : new Set(read.stdout.split("\0"))
+  })
+  if (!atHead || !atPrior) return null
+  if (files.some(file => atHead.has(file) && atPrior.has(file))) return true
+  const stored = finishedPaths(git, top, files, entries)
+  const kept = stored && keptPaths(git, top, [...stored], entries)
+  return kept && kept.size < stored.size
 }
 
 function refusedCheckout({ blocked, matches }) {
@@ -3880,14 +3939,27 @@ function unverifiedIndex(detail) {
 }
 
 const UNVERIFIED_MOVE = Symbol("unverified move")
+const CAUGHT_UP = "desk: catch up with delivered commits"
 
 // The index we inspect for an interrupted move must be the one we later lock.
 function checkoutMove(git, upstream, head, target) {
   const index = indexFile(git)
   if (!index) return unverifiedIndex("Git did not say where this checkout's index is")
   clearDeadLock(git, index)
-  const unfinished = unfinishedMove(git, index, upstream, head, target)
-  return unfinished === UNVERIFIED_MOVE ? { state: "behind", reason: "moved" } : { index, unfinished }
+  const repair = { failed: false }
+  const unfinished = unfinishedMove(git, index, upstream, head, target, repair)
+  if (unfinished === UNVERIFIED_MOVE) return { state: "behind", reason: "moved" }
+  const lost = !unfinished && upstream.merge === `refs/heads/${upstream.branch}` ? finishLostIndex({ git, index, branch: upstream.branch, head, target }) : null
+  return lost ?? { index, unfinished, unsettled: repair.failed }
+}
+
+// The branch holds what a repair brought in, and its index could not be finished. Going on is safe, but the staging it left would
+// undo that update with the next commit, so the checkout isn't called current while any is there.
+function unlessUnsettled(git, move, result) {
+  if (!move?.unsettled || (result.state !== "current" && result.state !== "caught_up")) return result
+  const clean = git(["diff-index", "--cached", "--quiet", "HEAD", "--"])
+  if (clean.status === 0 && !clean.error && !clean.signal) return result
+  return unverifiedIndex("An earlier update reached this branch and Desk could not finish its index, so files it changed may be staged at their older version")
 }
 
 function forgetMove({ file, text }, restore) {
@@ -3916,7 +3988,7 @@ function rewriteMove(move, repairs) {
   move.text = text
 }
 
-function unfinishedMove(git, index, upstream, head, fetched) {
+function unfinishedMove(git, index, upstream, head, fetched, outcome) {
   let move
   try { move = readMove(index) } catch { return UNVERIFIED_MOVE }
   if (!move || (move.branch && move.branch !== upstream.branch)) return null
@@ -3970,7 +4042,8 @@ function unfinishedMove(git, index, upstream, head, fetched) {
     for (const repair of repairs.filter(repair => repair.landed)) {
       finished = finishLandedMove(git, index, move, repair)
       if (finished === "later") return UNVERIFIED_MOVE
-      if (finished === "failed") break
+      outcome.failed = finished === "failed"
+      if (outcome.failed) break
     }
   }
   if (targets.length) {
@@ -4064,6 +4137,319 @@ function finishLandedMove(git, index, move, repair) {
   }
 }
 
+const sameEntry = (one, other) => one.mode === other.mode && (one.mode === "0" || one.sha === other.sha)
+
+// Desk's own catch-up can move the branch without installing its index, and leave no record of it (#4384). Every file it brought in
+// then looks staged at its older version, as if somebody had put it back, and holds up every later update.
+// Git's index says which it was: each entry keeps the change time its file had when that entry was made. Staging a file after the move
+// gives a later time, and staging only its content gives none. So an entry that still holds what the move replaced, with a time from
+// before the move, was there all along, and the move's index never was. A file the move added has no entry to ask. It counts beside one
+// that is proven, when the index is older than the move, or when the file is missing and nothing has come or gone in its folder since.
+// After a recovery put files back, Git's next refresh gives their entries the new times, so those count too.
+// Windows reports when a file was made instead, which proves nothing.
+// Several moves can be lost one after another. A file's `steps` are the moves it still has to make from there, oldest first, each with
+// the version it replaced: the file on disk can have stopped at any of them.
+// `left` holds those files. `unsure` holds the files of a move whose every change is staged at the older version without such proof.
+// Null when Git can't say.
+function leftByLostIndex(git, top, head, branch, indexAt, putBack) {
+  const none = { left: [], unsure: [], staged: new Map() }
+  const windows = process.platform === "win32"
+  const read = (args, input) => {
+    const result = git(["-C", top, "--literal-pathspecs", ...args], CHECKOUT_TIMEOUT_MS, { GIT_NO_REPLACE_OBJECTS: "1" }, input)
+    return result.status !== 0 || result.error || result.signal || result.stdout.includes("\uFFFD") ? null : result.stdout
+  }
+  const raw = ["-r", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "-z"]
+  const change = (fields, at) => {
+    const [from, to, was, now, status] = fields[at].slice(1).split(" ")
+    const entry = (mode, sha) => ({ mode: mode === "000000" ? "0" : mode, sha })
+    return { file: fields[at + 1], status, from: entry(from, was), to: entry(to, now) }
+  }
+  const index = read(["diff-index", "--cached", ...raw.slice(1), head, "--"])?.split("\0")
+  if (!index) return null
+  const staged = new Map()
+  for (let at = 0; at + 1 < index.length; at += 2) {
+    const { file, status, from, to } = change(index, at)
+    // Somebody is in the middle of a merge.
+    if (status === "U") return none
+    staged.set(file, { head: from, old: to })
+  }
+  if (!staged.size) return none
+  const kept = [...staged].filter(([, { old }]) => old.mode !== "0").map(([file]) => file)
+  const debug = kept.length ? read(["ls-files", "--debug", "-z", "--", ...kept]) : ""
+  if (debug === null) return null
+  const times = new Map()
+  for (const [, file, ctime, mtime] of debug.matchAll(/([^\0]*)\0 {2}ctime: (\d+):\d+\n {2}mtime: (\d+):\d+\n(?: {2}(?:dev|uid|size): .*\n)*/gu))
+    if (ctime !== "0" && mtime !== "0") times.set(file, Number(ctime))
+  // Without a log of the branch there is no move to compare with.
+  const logged = read(["log", "-g", "--max-count=1000", "--no-show-signature", "--date=unix", "--format=%T %gd %gs", `refs/heads/${branch}`])
+  if (logged === null) return null
+  const log = lines(logged).map(line => /^(?<tree>[0-9a-f]+) .*@\{(?<at>\d+)\} (?<why>.*)$/u.exec(line)?.groups)
+  const moves = log.flatMap((move, at) => move?.why === CAUGHT_UP && log[at + 1] ? [{ at: Number(move.at), trees: `${log[at + 1].tree} ${move.tree}`, changes: new Map() }] : [])
+  if (!moves.length) return none
+  const changed = read(["diff-tree", "--stdin", ...raw], `${moves.map(({ trees }) => trees).join("\n")}\n`)?.split("\0")
+  if (!changed) return null
+  let next = 0
+  let move = null
+  for (let at = 0; at + 1 < changed.length;) {
+    if (!changed[at].startsWith(":")) {
+      // Git ends the line that names the two trees with a newline, even with -z.
+      const end = changed[at].indexOf("\n")
+      const named = moves.findIndex(({ trees }, place) => place >= next && trees === changed[at].slice(0, end))
+      if (end === -1 || named === -1) return null
+      move = moves[named]
+      next = named + 1
+      changed[at] = changed[at].slice(end + 1)
+      continue
+    }
+    move.changes.set(changed[at + 1], change(changed, at))
+    at += 2
+  }
+  const stepsFrom = (place, { file, from, to }) => {
+    const steps = [{ at: moves[place].at, from }]
+    let reached = to
+    for (const later of moves.slice(0, place).reverse()) {
+      const then = later.changes.get(file)
+      if (!then) continue
+      if (!sameEntry(then.from, reached)) return null
+      steps.push({ at: later.at, from: then.from })
+      reached = then.to
+    }
+    return sameEntry(staged.get(file).head, reached) ? steps : null
+  }
+  const found = new Map()
+  const unsure = new Set()
+  for (const [place, { at, changes }] of moves.entries()) {
+    const brought = [...changes.values()]
+    const old = brought.filter(({ file, from }) => staged.has(file) && sameEntry(staged.get(file).old, from))
+    const held = old.map(item => ({ ...item, steps: stepsFrom(place, item) })).filter(({ steps }) => steps)
+    if (!held.length) continue
+    const missing = file => { const stat = onDisk(path.join(top, file)); return !stat || stat.isDirectory?.() }
+    // Desk installs a move's index just before it moves the branch, which can take a moment.
+    const never = at * 1000 - indexAt > 5_000
+    const ours = file => putBack.has(file) && times.get(file) === Math.floor(putBack.get(file) / 1000)
+    /* istanbul ignore next -- coverage is measured on Linux */
+    const proven = windows ? [] : held.filter(({ file, from }) => never || times.get(file) < at || ours(file) ||
+      (from.mode === "0" && missing(file) && (putBack.get(file) === null || unchangedSince(top, file, at))))
+    // The newest moves come first, so an older one that was lost too adds its steps.
+    for (const { file, steps } of proven.length ? [...proven, ...held.filter(({ from }) => from.mode === "0")] : [])
+      found.set(file, { file, steps, ...staged.get(file) })
+    if (proven.length || old.length !== brought.length) continue
+    // Staged after the move, or deleted since, so it is somebody's own.
+    const theirs = ({ file, from }) => !windows && (from.mode !== "0" || (missing(file) && !unchangedSince(top, file, at)))
+    if (!held.some(theirs)) for (const { file } of held) unsure.add(file)
+  }
+  return { left: [...found.values()], unsure: [...unsure].filter(file => !found.has(file)), staged }
+}
+
+// True when nothing has come or gone in the file's folder since before the move.
+function unchangedSince(top, file, at) {
+  let folder = path.dirname(path.join(top, file))
+  while (folder !== top && !onDisk(folder)) folder = path.dirname(folder)
+  const stat = onDisk(folder)
+  return Boolean(stat?.isDirectory?.()) && Math.floor(stat.ctimeMs / 1000) < at
+}
+
+// Which missing files such a move added and never wrote (`never`, with what the index held then), which of them somebody has deleted or
+// renamed since (`theirs`), and which can be either (`unknown`). Neither is a guess worth making: one would bring back what somebody
+// deleted, the other commit a deletion nobody made. Never written: its folder hasn't changed since before the move, or the move stopped
+// before it got that far. Written: Desk saw it a moment ago, it is staged under another name, or the move wrote a later file.
+// Git makes a move's deletions first and then writes its files in path order, so a later file says something only while it writes one at a
+// time, and never about a file a filter can deliver late.
+function neverWritten(git, top, { left, staged }, untouched, seen, putBack) {
+  const place = ({ file, head }) => Buffer.from(`${head.mode === "0" ? "0" : "1"}${file}`)
+  const before = (one, other) => Buffer.compare(place(one), place(other)) < 0
+  const stat = file => onDisk(path.join(top, file))
+  const never = new Map()
+  const theirs = new Set()
+  const unknown = []
+  const gone = left.filter(({ file, head }) => head.mode !== "0" && (!stat(file) || stat(file).isDirectory?.()))
+    .map(item => ({ ...item, added: item.steps.findLast(({ from }) => from.mode === "0") })).filter(({ added }) => added)
+  if (!gone.length) return { never, theirs, unknown }
+  const present = left.filter(item => item.head.mode !== "0" && !untouched.has(item.file) && !gone.some(({ file }) => file === item.file))
+  const written = finishedPaths(git, top, present.map(({ file }) => file), new Map(present.map(({ file, head }) => [file, head])))
+  const workers = git(["config", "--type=int", "--get", "checkout.workers"])
+  const attributes = git(["-C", top, "check-attr", "-z", "filter", "--stdin"], undefined, {}, left.map(({ file }) => `${file}\0`).join(""))
+  if (!written || (workers.status !== 0 && workers.status !== 1) || attributes.status !== 0) return null
+  const inOrder = workers.status === 1 || workers.stdout.trim() === "1"
+  const fields = attributes.stdout.split("\0")
+  const plain = new Set(fields.filter((_, at) => at % 3 === 0 && ["unspecified", "unset"].includes(fields[at + 2])))
+  const renamed = new Set([...staged.values()].filter(({ head, old }) => head.mode === "0" && old.mode !== "0").map(({ old }) => old.sha))
+  for (const item of gone) {
+    const { file, head, old, added: { at, from } } = item
+    const ordered = inOrder && plain.has(file)
+    // A file somebody restored later says nothing about the move.
+    const reached = ordered && left.some(later => written.has(later.file) && later.steps.at(-1).at === at && before(item, later) && stat(later.file).ctimeMs < (at + 5) * 1000)
+    const stopped = ordered && !reached && left.some(other => plain.has(other.file) && untouched.has(other.file) && other.steps.some(step => step.at === at) && before(other, item))
+    const absent = stopped || putBack.get(file) === null || unchangedSince(top, file, at)
+    if (seen.has(file) || renamed.has(head.sha) || (!absent && reached)) {
+      if (old.mode === "0") theirs.add(file)
+    } else if (!absent) unknown.push(file)
+    // Somebody's file where its folder belongs keeps it from being written.
+    else if (parentPaths(file).every(parent => !stat(parent) || stat(parent).isDirectory?.() || untouched.has(parent))) never.set(file, from)
+  }
+  return { never, theirs, unknown }
+}
+
+const parentPaths = file => file.split("/").slice(1).map((_, at) => file.split("/").slice(0, at + 1).join("/"))
+
+// The last commit whose index Desk saw in place. Looking for a lost index costs a Git process, and a move that loses one always
+// leaves the branch at another commit, so this one needs no second look.
+const settledFile = index => path.join(path.dirname(index), "desk-index-settled")
+
+function indexSettledAt(index) {
+  try { return readFileSync(settledFile(index), "utf8").trim() } catch { return null }
+}
+
+function settleIndex(index, commit) {
+  try { writeMove(settledFile(index), `${commit}\n`) } catch { /* The next sync looks again. */ }
+}
+
+// The files a recovery put back when the checkout changed branch under it, each with its new change time, or null where there was no file.
+// Without this the next look would take Desk's own writing for an edit.
+const putBackFile = index => path.join(path.dirname(index), "desk-files-put-back")
+
+function filesPutBack(index, head) {
+  try {
+    const note = JSON.parse(readFileSync(putBackFile(index), "utf8"))
+    return new Map(note.head === head ? note.files : [])
+  } catch { return new Map() }
+}
+
+function notePutBack(index, top, head, files) {
+  try {
+    writeMove(putBackFile(index), JSON.stringify({ head, files: files.map(file => [file, onDisk(path.join(top, file))?.ctimeMs ?? null]) }))
+  } catch { /* The next look keeps these files as they are. */ }
+}
+
+// Installs what that lost index held. The one it replaces is kept under refs/desk/abandoned-index/ first. A file somebody has edited
+// since keeps its edit and loses only the staging. One that nobody has touched since before the move, and still holds what the move
+// replaced, gets the version the branch has, and so does one the move never wrote. Whatever goes wrong, everything stays as it was.
+// Null when there is nothing left to finish. Otherwise the answer for this update, which must not go on: Git would take a leftover for
+// somebody's staging, or call it settled when upstream returns to the older version.
+function finishLostIndex({ git, index, branch, head, target }) {
+  if (indexSettledAt(index) === head) return null
+  const moved = { state: "behind", reason: "moved" }
+  const clean = git(["diff-index", "--cached", "--quiet", head, "--"])
+  if (clean.status === 0) {
+    settleIndex(index, head)
+    return null
+  }
+  const stopped = (why, files = []) => git.slow ? moved
+    : unverifiedIndex(`An earlier update stopped before its index was installed, and Desk could not finish it because ${why}${files.length ? `: ${files.join(", ")}` : ""}`)
+  if (clean.status !== 1) return git.slow ? moved : unverifiedIndex("Git could not compare what is staged with this commit")
+  const indexAt = onDisk(index)?.mtimeMs
+  if (!indexAt) return null
+  const checkedOut = () => [["symbolic-ref", "--short", "-q", "HEAD"], ["rev-parse", "HEAD"]].map(args => {
+    const answer = git(args)
+    return answer.status === 0 ? answer.stdout.trim() : null
+  })
+  const here = () => checkedOut().join("\n") === `${branch}\n${head}`
+  const found = checkedOut()
+  if (found.includes(null)) return moved
+  // Another Desk has finished this update, or somebody has saved or switched. Whatever comes next looks at the checkout as it is now.
+  if (found.join("\n") !== `${branch}\n${head}`) return null
+  const top = git(["rev-parse", "--show-toplevel"]).stdout.trimEnd()
+  const first = path.isAbsolute(top) ? leftByLostIndex(git, top, head, branch, indexAt, filesPutBack(index, head)) : null
+  if (!first) return stopped("Git could not compare what is staged with earlier updates")
+  if (!first.left.length) return unsureIndex(git, top, first, head, target)
+  const files = first.left.map(({ file }) => file)
+  const seen = new Set(files.filter(file => { const stat = onDisk(path.join(top, file)); return stat && !stat.isDirectory?.() }))
+  const taken = lockIndex(index, `moving this checkout to ${head}`, `Branch: ${branch}\n`)
+  if (taken !== "locked") return taken === "held" && (deskLock(index) || !existsSync(`${index}.lock`)) ? moved : stopped("the index is locked", files)
+  const prepared = `${index}.desk-${process.pid}`
+  const run = (args, timeout, env, input, bytes) => git(args, timeout, { ...env, GIT_INDEX_FILE: prepared }, input, bytes)
+  try {
+    const original = readFileSync(index)
+    copyIndex(index, prepared)
+    if (!here()) return moved
+    const putBack = filesPutBack(index, head)
+    const now = leftByLostIndex(run, top, head, branch, onDisk(index).mtimeMs, putBack)
+    if (!now) return stopped("Git could not compare what is staged with earlier updates", files)
+    // What is staged only since the first look is somebody's own, such as a file they have just taken out of the index.
+    const left = now.left.filter(({ file, old }) => first.left.some(item => item.file === file && sameEntry(item.old, old)))
+    // The versions each file can have stopped at: the one a move replaced, if nothing has changed the file since before that move, or
+    // since the move that wrote it.
+    const versions = new Map(left.map(({ file, head: entry, steps }) => {
+      const stat = onDisk(path.join(top, file))
+      const changed = stat && Math.floor(stat.ctimeMs / 1000)
+      return [file, stat ? steps.filter(({ at, from }, step) => from.mode !== "0" && !sameEntry(from, entry) &&
+        (changed < at || (step > 0 && changed <= steps[step - 1].at) || stat.ctimeMs === putBack.get(file))).map(({ from }) => from) : []]
+    }))
+    const whole = new Set()
+    const untouched = matchingEntries(git, top, left.map(({ file }) => file).filter(file => versions.get(file).length), versions, whole)
+    // Git can store two texts the same, so a file that only stores the same may hold words of its own.
+    for (const [file, entry] of untouched ?? []) if (!whole.has(file) && !keptWhole(git, top, file, entry)) untouched.delete(file)
+    const missing = untouched && neverWritten(git, top, { left, staged: now.staged }, untouched, seen, putBack)
+    if (!missing) return stopped("Git could not compare the files", files)
+    if (missing.unknown.length) {
+      const [names, it] = [missing.unknown.map(shellQuotePath).join(" "), missing.unknown.length === 1 ? "it" : "them"]
+      return unverifiedIndex(`An earlier update stopped before its index was installed, and nothing shows whether it never wrote ${missing.unknown.join(", ")} or somebody deleted ${it} since. To bring ${it} back, run git restore --staged --worktree -- ${names} from the top of the checkout. To keep ${it} deleted, run git commit -- ${names} there`)
+    }
+    for (const [file, entry] of missing.never) untouched.set(file, entry)
+    const matches = left.filter(({ file }) => !untouched.has(file) && !missing.theirs.has(file)).map(({ file, head: entry }) => ({ file, ...entry }))
+    if (!matches.length && !untouched.size) return null
+    // Git moves a file on only from the version its entry names.
+    for (const { file, old } of left) if (untouched.has(file) && !sameEntry(untouched.get(file), old)) matches.push({ file, ...untouched.get(file) })
+    if (!(matches.length ? stageMatchingFiles(run, head, matches) : keepIndex(run, head))) return stopped("Git could not prepare the index", files)
+    let before = null
+    if (untouched.size) {
+      const topGit = (args, ...rest) => git(["-C", top, ...args], ...rest)
+      // A folder's files go first, or Git refuses the file that takes its place.
+      const overrides = [...untouched].map(([file, entry]) => ({ path: file, entry: entry.mode === "0" ? null : entry })).sort((a, b) => (a.entry !== null) - (b.entry !== null))
+      before = buildTreeWithOverrides({ topGit, gitDir: path.dirname(index), baseCommit: head, overrides })
+      if (!before.ok) return stopped("Git could not prepare the files", files)
+      if (!here()) return moved
+      const inWay = untrackedInWay(run, before.tree, head, { GIT_LFS_SKIP_SMUDGE: "0" })
+      if (!inWay) return stopped("Git could not compare the files", files)
+      if (inWay.lost.length) return stopped("files Git has no copy of are in the way", inWay.lost)
+      // Git won't write over a file whose change time differs from its entry's, as after a recovery put it back.
+      run(["-C", top, "update-index", "-q", "--refresh"])
+      const wrote = run(["read-tree", "-m", "-u", before.tree, head], CHECKOUT_TIMEOUT_MS, { GIT_LFS_SKIP_SMUDGE: "0" })
+      if (wrote.status !== 0 || wrote.error || wrote.signal) return stopped("Git could not write the files", files)
+    }
+    // A save or a switch needs no lock on this index, so one can land at any moment until it is installed, and the index belongs to neither.
+    // After a save the files already hold what its branch holds, and the next update finishes the rest. Another branch gets them back as they were.
+    const goBack = published => {
+      const switched = git(["symbolic-ref", "--short", "-q", "HEAD"]).stdout.trim() !== branch
+      if (published) copyIndex(index, prepared)
+      const smudge = { GIT_LFS_SKIP_SMUDGE: "0" }
+      // An ignored file somebody has made meanwhile is one Git would write over without a word.
+      const kept = switched && before ? untrackedInWay(run, head, before.tree, smudge)?.lost.length === 0 : true
+      const back = switched && before && kept ? run(["read-tree", "-m", "-u", head, before.tree], CHECKOUT_TIMEOUT_MS, smudge) : { status: kept ? 0 : 1 }
+      if (published) {
+        writeFileSync(prepared, original)
+        renameWithRetry(prepared, index)
+      }
+      if (switched && before && back.status === 0) notePutBack(index, top, head, [...untouched.keys()])
+      return back.status === 0 ? moved : stopped("the checkout changed branch meanwhile and Git could not put these files back", [...untouched.keys()])
+    }
+    if (!here()) return goBack(false)
+    renameWithRetry(prepared, index)
+    if (!here()) return goBack(true)
+    if (putBack.size) removeWithRetry(putBackFile(index), { force: true })
+    return null
+  } catch (error) {
+    // The next sync tries again.
+    return stopped(`of an error (${error.code ?? error.message})`, files)
+  } finally {
+    try { removeScratchIndex(prepared) }
+    finally { removeWithRetry(`${index}.lock`, { force: true }) }
+  }
+}
+
+// Every change of an update is staged at the older version, and nothing shows whether the update's index was lost or somebody did that.
+// Neither is undone. Desk says so while the checkout would otherwise read as current, or while the next update would settle it unseen.
+function unsureIndex(git, top, { unsure, staged }, head, target) {
+  if (!unsure.length) return null
+  const missing = unsure.some(file => staged.get(file).old.mode === "0" && !onDisk(path.join(top, file)))
+  if (head !== target && !missing) {
+    const returns = git(["-C", top, "--literal-pathspecs", "diff-index", "--cached", "--name-only", "--no-renames", "--no-relative", "-z", target, "--", ...unsure])
+    const differs = returns.status === 0 && !returns.error && !returns.signal ? new Set(returns.stdout.split("\0")) : new Set()
+    if (unsure.every(file => differs.has(file))) return null
+  }
+  return unverifiedIndex(`An earlier update may have stopped before its index was installed: ${unsure.join(", ")} ${unsure.length === 1 ? "is" : "are"} staged as before it, and nothing shows whether somebody chose that. If nobody did, run git restore --staged on ${unsure.length === 1 ? "it" : "them"}`)
+}
+
 // The tree to put back when the branch refused to move: what the branch holds now,
 // plus what was staged before the move. Matching files were already on disk, including
 // files the branch does not track, so going back to the branch alone would delete them.
@@ -4136,8 +4522,9 @@ function installCheckout({ git, index, head, target, branch, obstacles, stillAtH
   try {
     if (existsSync(index)) copyIndex(index, prepared)
     if (!stillAtHead()) return { state: "behind", reason: "moved" }
-    if (obstacles?.blocked.length) {
-      if (!clearAbandonedMoves(run, head, new Set(obstacles.blocked))) return refusedCheckout(obstacles)
+    if (obstacles) {
+      if (obstacles.blocked.length && !clearAbandonedMoves(run, head, new Set(obstacles.blocked))) return refusedCheckout(obstacles)
+      // Somebody can stage an edit between the comparison and the lock, so compare again now that nobody can.
       const remaining = checkoutObstacles(run, head, target, obstacles.earlier, obstacles.inWay)
       if (!remaining || remaining.blocked.length) return refusedCheckout(remaining ?? obstacles)
       obstacles = remaining
@@ -4217,6 +4604,7 @@ function clearAbandonedMoves(git, head, blocked) {
  */
 function followsUpstream(options) {
   options.git.slow = null
+  options.git.levelAt = options.head === options.target ? options.head : null
   return namingSlowGit(options.git, followUpstream(options))
 }
 
@@ -4237,21 +4625,28 @@ function followUpstream({ root, env, spawnGit, delivered, git, upstream, head, t
     const read = git(["merge-base", head, prior], undefined, original)
     const base = read.stdout.trim()
     if (read.status !== 0 || read.error || read.signal || !OBJECT_ID.test(base)) return { state: "behind", reason: "moved" }
-    if (base === head && unfinished.targets.length === 1 && !unfinished.rewritten.size) {
+    const entries = incomingEntries(git, base, prior, original)
+    const incoming = base === head ? incomingEntries(git, head, target, original) : null
+    if (!entries || (base === head && !incoming)) return { state: "behind", reason: "moved" }
+    // Going there first would settle a file upstream has put back since, and with it anything staged over Desk's write.
+    const returned = incoming && [...entries.keys()].some(file => !incoming.has(file))
+    // So it would for text somebody staged since, or typed where Git doesn't look.
+    const own = base === head && !returned ? holdsOwnWork(git, head, prior, entries) : false
+    if (own === null) return { state: "behind", reason: "moved" }
+    if (base === head && !returned && !own && unfinished.targets.length === 1 && !unfinished.rewritten.size) {
       const finished = catchUp({ git, index, upstream, head, target: prior })
       if (finished.state !== "caught_up") return finished
       forgetMove(unfinished, stillUnfinished(unfinished, upstream.branch))
-      return catchUp({ git, index, upstream, head: prior, target })
+      return unlessUnsettled(git, move, catchUp({ git, index, upstream, head: prior, target }))
     }
     // Never rewind a save, or mistake a file changed only by that save for
     // one the interrupted checkout wrote. Verify each possible version.
-    const entries = incomingEntries(git, base, prior, original)
-    if (!entries) return { state: "behind", reason: "moved" }
     // Text that upstream's history holds is never lost, so only a commit that was force-pushed away needs the note.
     earlier.push({ target: prior, entries, note: unfinished.rewritten.has(prior) ? unfinished : null })
   }
-  const followed = catchUp({ git, index, upstream, head, target, earlier })
+  const followed = unlessUnsettled(git, move, catchUp({ git, index, upstream, head, target, earlier }))
   if (unfinished && followed.state !== "behind") forgetMove(unfinished, stillUnfinished(unfinished, upstream.branch))
+  if (followed.state === "caught_up") settleIndex(index, target)
   return followed
 }
 
@@ -4371,7 +4766,7 @@ function catchUp({ git, index, upstream, head, target, earlier = [] }) {
     // Address the original branch directly. A switch at the same commit would
     // also pass an object-ID comparison through HEAD and advance the wrong branch.
     if (!onBranch()) return ordinary ? changed : switched()
-    const advanced = git(["update-ref", "--no-deref", "-m", "desk: catch up with delivered commits", upstream.merge, target, head])
+    const advanced = git(["update-ref", "--no-deref", "-m", CAUGHT_UP, upstream.merge, target, head])
     if (!onBranch()) return ordinary ? changed : switched()
     if (advanced.status === 0 && !advanced.error && !advanced.signal) return settled({ state: "caught_up" })
     // An exit status is not proof that the ref stayed put: update-ref can
