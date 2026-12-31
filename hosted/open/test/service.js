@@ -10,11 +10,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { localRows, sqliteFiles } from "./sqlite.js";
 
-const { SignJWT, exportJWK, generateKeyPair } = await import(createRequire(new URL("../../package.json", import.meta.url)).resolve("jose"));
+const { SignJWT, exportJWK, generateKeyPair } = await import(pathToFileURL(createRequire(new URL("../../package.json", import.meta.url)).resolve("jose")));
 const FOLDER = fileURLToPath(new URL("..", import.meta.url));
 export const WRANGLER = join(FOLDER, "node_modules/wrangler/bin/wrangler.js");
 export const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
@@ -121,11 +121,12 @@ async function outside(store) {
   const { privateKey: stranger } = await generateKeyPair("RS256");
   const codes = new Map();
   const signedUp = new Set();
+  const deliveries = new Set();
   const sign = (claims, audience, forged) => new SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(`https://${TENANT}.ciamlogin.com/${TENANT}/v2.0`).setAudience(audience).setIssuedAt().setExpirationTime("5m").sign(forged ? stranger : privateKey);
   /** Asks the Worker about someone new, as Microsoft does before it makes their sign-in. */
   const askAbout = async ({ email, ip = `10.${[...randomBytes(3)].join(".")}` }, claims = {}, audience = NEWCOMERS, forged = false) =>
     fetch(`${state.desk}/newcomer`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${await sign({ tid: TENANT, azp: "99045fe1-7639-4a75-9d4a-577b6ca3810f", ...claims }, audience, forged)}` }, body: JSON.stringify({ type: "microsoft.graph.authenticationEvent.attributeCollectionStart", data: { authenticationContext: { client: { ip } }, userSignUpInfo: { identities: email ? [{ signInType: "federated", issuer: "mail", issuerAssignedId: email }] : [] } } }) });
-  const state = { askAbout, signedUp, person: null, news: [], newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false, remembers: false };
+  const state = { askAbout, signedUp, person: null, news: [], newsAttempts: [], newsReplyLost: false, newsDown: false, down: false, stuck: false, asked: null, wrong: {}, forged: false, remembers: false };
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, "http://x");
     const parts = [];
@@ -160,7 +161,16 @@ async function outside(store) {
     }
     const signed = request.headers["x-hub-signature-256"] === `sha256=${createHmac("sha256", NEWS_SECRET).update(body).digest("hex")}`;
     if (!signed || state.newsDown) return json({}, 503);
-    state.news.push({ ...JSON.parse(body), delivery: request.headers["x-desk-delivery"], event: request.headers["x-desk-event"] });
+    const delivery = request.headers["x-desk-delivery"];
+    state.newsAttempts.push(delivery);
+    if (!deliveries.has(delivery)) {
+      deliveries.add(delivery);
+      state.news.push({ ...JSON.parse(body), delivery, event: request.headers["x-desk-event"] });
+    }
+    if (state.newsReplyLost) {
+      state.newsReplyLost = false;
+      return response.destroy();
+    }
     json({ ok: true }, 202);
   }).listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -245,7 +255,7 @@ export async function startService({ signUps = "open", entry } = {}) {
     await stop();
     process.off("exit", kill);
     for (const signal of ["SIGINT", "SIGTERM"]) process.off(signal, quit);
-    rmSync(store, { recursive: true, force: true });
+    rmSync(store, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   };
   const sqlite = (folder, find) => {
     for (const file of sqliteFiles(store, folder)) {
