@@ -637,6 +637,19 @@ test("C1: renewed is reported only when the provider, read back, shows the new K
   assert.deepEqual(cloud.sets, []);
 });
 
+test("Apple renewal reports local authentication and DNS failures as unsent", async (t) => {
+  for (const failure of [
+    "ERROR: AADSTS700024: client assertion is not within its valid time range",
+    "ERROR: User 'x' does not exist in MSAL token cache",
+    "ERROR: Failed to resolve graph.microsoft.com",
+  ]) {
+    const { go, cloud } = setup(t);
+    cloud.patchFailure = failure;
+    const run = await go({ renewApple: true });
+    assert.equal(run.results.find(({ check }) => check === "apple-renewal").code, "unreached");
+  }
+});
+
 test("I4: when the provider's Key ID matches neither recorded key, or Graph shows none, nothing is sent (live-unknown)", async (t) => {
   for (const keyId of ["KEYIDZZZZZ", undefined]) {
     const { go, cloud } = setup(t);

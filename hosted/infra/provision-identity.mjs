@@ -723,6 +723,9 @@ async function execCall(ctx, stepCall, input = stepCall.input) {
     return await out(ctx, stepCall.cmd, stepCall.args, input === undefined ? undefined : { input });
   } catch (error) {
     if (stepCall.cmd === "az" && stepCall.args[0] === "rest" && mayHaveWorked(error)) error.message += `\n${new URL(stepCall.args[stepCall.args.indexOf("--url") + 1]).host} didn't clearly answer. ${MAY_HAVE_WORKED}`;
+    if (stepCall.cmd === "az" && (stepCall.args.slice(0, 3).join(" ") === "ad app create" || stepCall.args.slice(0, 3).join(" ") === "ad sp create" || stepCall.args.slice(0, 4).join(" ") === "ad app credential reset") && mayHaveWorked(error)) {
+      error.message += `\nThe app, service principal, or credential may have been created. Check before running this again.`;
+    }
     throw error;
   }
 }
@@ -767,9 +770,14 @@ async function execStep(ctx, step) {
     try {
       await propagated(ctx, () => execCall(ctx, setCall, password), "Writing to Key Vault");
     } catch (error) {
-      for (const keyId of (await keyIds()).filter((id) => !before.has(id))) {
-        await out(ctx, "az", ["ad", "app", "credential", "delete", "--id", appId, "--key-id", keyId]);
-        ctx.log(`    removed the unsaved credential ${keyId} from ${GATEWAY_APP_NAME}`);
+      const stderr = String(error?.stderr ?? "");
+      if (!/\b(?:HTTP\s*)?5\d\d\b/i.test(stderr) && /^ERROR: \(?(?:BadRequest|Forbidden|Unauthorized|SecretNotFound|InvalidParameter)(?:\)|\b)/im.test(stderr)) {
+        for (const keyId of (await keyIds()).filter((id) => !before.has(id))) {
+          await out(ctx, "az", ["ad", "app", "credential", "delete", "--id", appId, "--key-id", keyId]);
+          ctx.log(`    removed the unsaved credential ${keyId} from ${GATEWAY_APP_NAME}`);
+        }
+      } else {
+        error.message += `\nKey Vault may have saved the secret, so the new credential is kept. Check Key Vault before running this again.`;
       }
       throw error;
     }
@@ -833,7 +841,7 @@ async function execStep(ctx, step) {
     }
     try {
       last = await withRetry(ctx, step.retry, stepCall);
-      if (makes(stepCall)) ctx.created.calls.add(key);
+      if (makes(stepCall) || stepCall.args.slice(0, 4).join(" ") === "ad app permission add") ctx.created.calls.add(key);
       if (stepCall.role) ctx.created.roles.push(stepCall.role);
     } catch (error) {
       if (mayHaveWorked(error) || !stepCall.doneIf?.test(`${error?.message ?? ""} ${error?.stderr ?? ""}`)) throw error;

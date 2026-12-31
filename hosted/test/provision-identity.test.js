@@ -795,6 +795,41 @@ test("m1: a gateway secret that Key Vault refuses is removed from the app again"
   assert.deepEqual(app.passwordCredentials, []);
 });
 
+test("a lost Key Vault answer keeps the credential used by the saved secret on the next run", async (t) => {
+  const cloud = withAppleKeyInVault(emptyCloud());
+  const context = setup(t, { cloud });
+  let lost = false;
+  const runner = async (cmd, args, options) => {
+    if (!lost && args.includes("entra-client-secret-test") && args[2] === "set") {
+      cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted").passwordCredentials.unshift({ keyId: "older", secretText: "older-secret" });
+    }
+    const answer = await context.fake.runner(cmd, args, options);
+    if (!lost && args.includes("entra-client-secret-test") && args[2] === "set") {
+      lost = true;
+      throw Object.assign(new Error("Connection aborted"), { stderr: "Connection aborted" });
+    }
+    return answer;
+  };
+  await assert.rejects(context.go({}, { runner }), /credential is kept/);
+  const app = cloud.graph.apps.find(({ displayName }) => displayName === "ouro-desk-hosted");
+  await context.go();
+  assert.ok(app.passwordCredentials.some(({ secretText }) => secretText === cloud.vault.secrets["entra-client-secret-test"].value));
+});
+
+for (const command of ["ad app create", "ad sp create", "ad app credential reset"]) {
+  test(`an uncertain ${command} warns before another run`, async (t) => {
+    const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()) });
+    const runner = async (cmd, args, options) => {
+      if (args.slice(0, command.split(" ").length).join(" ") === command) {
+        await context.fake.runner(cmd, args, options);
+        throw Object.assign(new Error("Connection aborted"), { stderr: "Connection aborted" });
+      }
+      return context.fake.runner(cmd, args, options);
+    };
+    await assert.rejects(context.go({}, { runner }), /may have been created.*Check before running this again/s);
+  });
+}
+
 test("m3: one action at a time, and seeding still runs when the Apple step stops", async (t) => {
   assert.throws(() => parseFlags(["--env", "test", "--seed-ari", "--invite-ari"]), /one action at a time/);
   const context = setup(t, { cloud: withAppleKeyInVault(emptyCloud()), record: { apple: { outcome: "B", serviceId: "bot.ouro.identity.test", keyIds: {} } } });
@@ -1458,6 +1493,7 @@ for (const [what, fail] of [
 
 const restPost = (args, path) => args[0] === "rest" && args[2] === "post" && args[4].endsWith(path);
 for (const [what, makes, reads, behind] of [
+  ["the gateway's permissions", (args) => isCall(args, "ad app permission add"), (args) => isCall(args, "ad app list"), (stdout) => JSON.stringify(JSON.parse(stdout || "[]").map((app) => ({ ...app, access: [] })))],
   ["the consent", (args) => restPost(args, "oauth2PermissionGrants"), (args) => args[0] === "rest" && args[2] === "get" && args[4].includes("oauth2PermissionGrants?"), () => JSON.stringify({ value: [] })],
   ["an app's roles", (args) => restPost(args, "appRoleAssignments"), (args) => args[0] === "rest" && args[2] === "get" && args[4].endsWith("appRoleAssignments"), () => JSON.stringify({ value: [] })],
   ["the workflow's credential", (args) => isCall(args, "ad app federated-credential create"), (args) => isCall(args, "ad app federated-credential list"), () => ""],
