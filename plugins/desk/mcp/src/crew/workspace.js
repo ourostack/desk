@@ -581,9 +581,9 @@ function moveToBase(git, args, base, stage) {
   // A clone with no commit yet starts from the empty tree.
   const from = git(["rev-parse", "--verify", "--quiet", "HEAD"]).stdout || git.must(["hash-object", "-t", "tree", "--stdin"], stage)
   const inWay = git.inWay(from, `origin/${base}`)
-  if (inWay === null) throw new HeldBack(stage, "Git did not say whether the update would replace a file it has no copy of, so nothing was updated", "Run `git status --ignored` in this copy of the workspace and move any file of yours that the team's branch also has")
+  if (inWay === null) throw new HeldBack(stage, "Git did not say whether the update would replace a file it has no copy of, so nothing was updated", "Run `git status --ignored` in this copy of the workspace and move any file of yours that the team's branch also has out of it")
   const names = inWay.lost.join(", ")
-  if (names !== "") throw new HeldBack(stage, `updating this clone would replace ${names}, and Git has no other copy; move or rename what is named here first`, `Move or rename ${names} in this copy of the workspace, because updating it would replace what is there and Git has no other copy`)
+  if (names !== "") throw new HeldBack(stage, `updating this clone would replace ${names}, and Git has no other copy; move what is named here out of this clone first`, `Move ${names} out of this copy of the workspace, because updating it would replace what is there and Git has no other copy`)
   for (const name of inWay.same) {
     const file = path.join(inWay.top, name)
     const stat = lstatSync(file)
@@ -891,10 +891,21 @@ async function landByPullRequest({ git, base, origin, write, message, body, comm
   }
 }
 
+// A step before the run's first write. An earlier run's change may be on GitHub already, so a failure here can't say that it isn't.
+async function beforeWriting(step) {
+  try {
+    return await step()
+  } catch (error) {
+    if (error instanceof Failed) error.wroteNothing = true
+    throw error
+  }
+}
+
 function failedResult(result, error, extra = "") {
   if (!(error instanceof Failed)) throw error
+  const effect = error.wroteNothing ? "This run sent nothing to GitHub: it" : "Not in effect: the shared write"
   const open = result.pr ? ` The pull request ${result.pr} is open.` : ""
-  return { ...result, state: "failed", stage: error.stage, reason: error.message, message: `Fix what the parentheses name, then run the same command again. Not in effect: the shared write stopped at ${error.stage} (${error.message}).${open}${extra}` }
+  return { ...result, state: "failed", stage: error.stage, reason: error.message, message: `Fix what the parentheses name, then run the same command again. ${effect} stopped at ${error.stage} (${error.message}).${open}${extra}` }
 }
 
 // GitHub reports the pull request merged, yet the default branch, read back, does not hold `missing` (`what`, in plain
@@ -940,12 +951,14 @@ async function finishStart({ action, top, git, apply, connect, result, origin })
   const fetched = git(["for-each-ref", "--count=1", "refs/remotes/origin/"]).stdout !== ""
   if (fetched || !git(["config", "--get", "remote.origin.url"]).ok || !git(["rev-parse", "--verify", "--quiet", "HEAD"]).ok) return already
   try {
-    await connect()
-    const { empty, named = currentBranch(git) } = remoteHead(git)
+    const { empty, named = currentBranch(git) } = await beforeWriting(async () => {
+      await connect()
+      return remoteHead(git)
+    })
     if (!empty) {
       // Origin has commits: this start is on GitHub only if origin's branch holds it. Fetched without a
       // remote-tracking branch, so a rerun asks again.
-      git.must(["fetch", "--quiet", git.remote, `refs/heads/${named}`], "fetch", "could not fetch from origin: ", { network: true })
+      await beforeWriting(() => git.must(["fetch", "--quiet", git.remote, `refs/heads/${named}`], "fetch", "could not fetch from origin: ", { network: true }))
       if (git(["merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"]).ok) return already
       return { ...result, state: "refused", changes: [], message: `Create the GitHub repository empty and run start again, or clone it and run start in that clone. Nothing was pushed: this clone holds a Crew workspace that is not on GitHub, and ${origin}'s ${named} already has commits this clone does not share (GitHub's "Add a README" option makes one).` }
     }
@@ -1056,7 +1069,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
       })
   const message = "Crew: start this Crew workspace"
   try {
-    const checkout = await prepareCheckout(git, connect)
+    const checkout = await beforeWriting(() => prepareCheckout(git, connect))
     if (checkout.refused) return refuse(checkout.refused)
     if (checkout.mode === "local" || checkout.mode === "first") {
       // No pull request is possible: commit here, and push to an empty repository. A failure takes the commit back.
@@ -1231,7 +1244,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
     if (shallowHistory(git)) throw new Failed("history", "ownership history remains incomplete: the upstream did not supply a complete history; no desk or registry changes were written")
   }
   try {
-    if (exists(top, desk)) await recoverHistory()
+    if (exists(top, desk)) await beforeWriting(() => recoverHistory())
   } catch (error) {
     return failedResult(historyResult, error)
   }
@@ -1265,7 +1278,7 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   const created = new Set()
   let deskPushed = false
   try {
-    const checkout = await prepareCheckout(git, () => connectTo(git, status.origin, { gh, result, ...(adopting ? { identity } : {}) }))
+    const checkout = await beforeWriting(() => prepareCheckout(git, () => connectTo(git, status.origin, { gh, result, ...(adopting ? { identity } : {}) })))
     if (checkout.refused) return refuse(checkout.refused)
     if (checkout.mode !== "remote") return refuse("Add the team's GitHub repository as origin, with a default branch, then run join again: this clone has no origin with a default branch to push the desk to")
     // The clone is now the default branch as it is: someone may have joined, or taken the alias or the desk, meanwhile.

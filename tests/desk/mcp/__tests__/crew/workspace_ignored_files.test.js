@@ -65,7 +65,7 @@ test("a teammate's file that lands with the merge leaves the ignored file alone,
   const result = await start(repo, { gh })
   assert.equal(result.state, "published", result.message)
   assert.equal(result.confirmed, false)
-  assert.match(result.message, /^Move or rename local\.env in this copy of the workspace, .*\. Then run the same command again to update this copy/u)
+  assert.match(result.message, /^Move local\.env out of this copy of the workspace, .*\. Then run the same command again to update this copy/u)
   assert.doesNotMatch(result.message, /network/u)
   assert.equal(kept(), MINE)
   assert.ok(mainFiles(repo.bare).includes("_meta/crew.json"))
@@ -110,11 +110,13 @@ for (const [command, finished, landed] of [["start", "published", "already_crew"
       const result = await run()
       assert.equal(result.state, finished, result.message)
       assert.match(result.message, /Then run the same command again to update this copy without replacing a file of yours\./u)
+      // The change is in effect, so a rerun that is stopped too must not say otherwise.
+      assert.match((await run()).message, /again\. This run sent nothing to GitHub: it stopped at /u)
       offline = false
       let again = await run()
       if (content === MINE) {
         assert.equal(again.state, "failed", again.message)
-        assert.match(again.message, /local\.env/u)
+        assert.match(again.message, /again\. This run sent nothing to GitHub: it stopped at fetch \(updating this clone would replace local\.env, .*move what is named here out of this clone first/u)
         assert.equal(kept(), MINE)
         renameSync(path.join(repo.clone, "local.env"), path.join(repo.base, "kept"))
         again = await run()
@@ -272,7 +274,7 @@ for (const [place, stopped, finished] of [
     assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), before)
     assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
     if (place === "merged desk") {
-      assert.match(result.message, /^Move or rename notes.*\. Then run the same command again to add the roster row\. Not joined yet:/u)
+      assert.match(result.message, /^Move notes.* out of this copy.*\. Then run the same command again to add the roster row\. Not joined yet:/u)
       assert.doesNotMatch(onMain(repo.bare, "_meta/desks.md"), /newbie/u)
     }
     renameSync(folder, path.join(repo.base, "kept"))

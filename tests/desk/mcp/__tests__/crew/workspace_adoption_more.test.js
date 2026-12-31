@@ -491,7 +491,7 @@ for (const method of ["squash", "merge", "rebase"]) test(`an adopted desk whose 
   const reviewed = (await previewOf(repo)).revision
   const stopped = await joinWorkspace(join(repo, { adoptExisting: reviewed, apply: true, gh }))
   assert.equal(stopped.state, "failed", stopped.message)
-  assert.match(stopped.message, /^Move or rename notes.*\. Then run the same command again to update this copy, review a fresh adoption preview and confirm --adopt-existing again to add the roster row\. Not joined yet:/u)
+  assert.match(stopped.message, /^Move notes out of this copy.*\. Then run the same command again to update this copy, review a fresh adoption preview and confirm --adopt-existing again to add the roster row\. Not joined yet:/u)
   assert.doesNotMatch(onMain(repo.bare, "_meta/desks.md"), /newbie/u)
 
   renameSync(notes, path.join(repo.base, "kept"))
@@ -517,7 +517,9 @@ test("an adopted desk whose roster row merged but couldn't be downloaded: the fr
   assert.equal(result.state, "joined", result.message)
   assert.equal(result.confirmed, false)
   assert.match(result.message, /Then review a fresh adoption preview and confirm --adopt-existing again to update this copy/u)
-  const again = await joinWorkspace(join(repo, { adoptExisting: (await previewOf(repo)).revision, apply: true }))
+  const finish = async (extra) => joinWorkspace(join(repo, { adoptExisting: (await previewOf(repo)).revision, apply: true, ...extra }))
+  assert.match((await finish({ spawnGit })).message, /again\. This run sent nothing to GitHub: it stopped at /u)
+  const again = await finish()
   assert.equal(again.state, "member", again.message)
   assert.equal(git(repo.clone, ["rev-parse", "HEAD"]), bareGit(repo.bare, ["rev-parse", "main"]))
 })
