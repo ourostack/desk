@@ -154,11 +154,10 @@ test("a move checks the head from before the folder was staged", async () => {
     return result
   }
   const remote = git(f.origin, ["rev-parse", "main"])
-  const result = await invoke(f, operations.task, spawnGit)
+  await assert.rejects(invoke(f, operations.task, spawnGit), /somebody committed a change/u)
   assert.equal(advanced, true)
-  assert.equal(result.commit?.status, "failed", JSON.stringify(result))
-  assert.match(result.commit.reason, /source\/job\/notes\.md/u)
   assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
+  assert.equal(await fs.readFile(path.join(f.mine, "source/job/notes.md"), "utf8"), "Original notes.\n")
 })
 
 for (const [name, head] of [["failed read", { status: 1, stdout: "", stderr: "HEAD unavailable" }], ["empty result", { status: 0, stdout: "", stderr: "" }]]) {
@@ -189,9 +188,9 @@ test("a move stops when HEAD cannot be read during publication", async () => {
 test("a move stops when HEAD advances after the publisher's first race check", async () => {
   const f = await fixture()
   const original = git(f.mine, ["rev-parse", "HEAD"])
-  await fs.writeFile(path.join(f.mine, "unrelated.md"), "Local work.\n")
-  git(f.mine, ["add", "unrelated.md"])
-  git(f.mine, ["commit", "-qm", "Local unrelated work"])
+  await fs.writeFile(path.join(f.mine, "source/job/notes.md"), "Local work.\n")
+  git(f.mine, ["add", "source/job/notes.md"])
+  git(f.mine, ["commit", "-qm", "Local work in the moved folder"])
   let advanced = false
   const spawnGit = (command, args, options) => {
     const result = spawnSync(command, args, options)
@@ -269,9 +268,8 @@ test("a move stops if HEAD advances after staging a log", async () => {
     return result
   }
   const remote = git(f.origin, ["rev-parse", "main"])
-  const result = await invoke(f, operations.task, spawnGit)
+  await assert.rejects(invoke(f, operations.task, spawnGit), /somebody committed a change/u)
   assert.equal(advanced, true)
-  assert.equal(result.commit?.status, "failed", JSON.stringify(result))
   assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
 })
 

@@ -432,6 +432,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
     const changed = moveHead.status === 0 && head.status === 0
       ? git(["--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z", moveHead.stdout.trim(), head.stdout.trim(), "--", ...folders])
       : null
+    if (changed?.status === 0 && changed.stdout === "") return null
     const file = changed?.status === 0 ? changed.stdout.split("\0").find(Boolean) : undefined
     const again = "Keep the staged move. Reconcile it on a checkout of the latest default branch, then finish the move there"
     return {
