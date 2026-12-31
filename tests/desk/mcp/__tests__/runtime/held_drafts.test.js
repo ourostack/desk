@@ -39,7 +39,10 @@ async function heldDraft({ drain = DRAIN, draft = {}, comments } = {}) {
     comments: async (_repo, n) => { w.reads += 1; if (w.fail) throw new Error("GitHub answered HTTP 502"); return w.comments[n] },
     pullCommits: async () => w.commits,
     claimRefs: async () => ({ refs: {} }),
-    keptClaims: async (_repo, numbers) => new Map(numbers.map(number => [number, { claims: w.kept?.[number] ?? [], ids: [] }])),
+    keptClaims: async (_repo, numbers) => new Map(numbers.map(number => {
+      const claims = w.kept?.[number] ?? []
+      return [number, { claims, ids: claims.map(claim => claim.id) }]
+    })),
     issue: async () => w.issue,
     send: async () => assert.fail("the poll wrote to GitHub"),
   }
@@ -50,8 +53,8 @@ async function heldDraft({ drain = DRAIN, draft = {}, comments } = {}) {
   w.ack = (wake, time, error) => ackWake({ paths, repo: REPO, wake: wake.id, session: wake.session, error, now: at(time) })
   w.changed = time => { w.draft = { ...w.draft, updated_at: iso(time) }; w.delta = { issues: [{ ...w.draft, pull_request: {} }] } }
   // The issue as the listing shows it, so the drain gets its own review when the issue's hold ends.
-  w.heldIssue = async (body, time = "02:05") => {
-    w.issue = { number: 7, title: "Sticky widget", state: "open", body, created_at: iso("00:01"), updated_at: iso(time), user: { login: "maintainer" }, comments: 0, labels: [], assignees: [] }
+  w.heldIssue = async (body, time = "02:05", labels = []) => {
+    w.issue = { number: 7, title: "Sticky widget", state: "open", body, created_at: iso("00:01"), updated_at: iso(time), user: { login: "maintainer" }, comments: 0, labels, assignees: [] }
     w.delta = { issues: [w.issue] }
     const { wakes } = await w.poll(time)
     w.delta = null
@@ -353,7 +356,7 @@ test("finds every issue the draft says it is for, however it is written, and no 
   for (const body of ["Addresses #7", "**Issue:** #7", "Part of #1 and #7", "Fixes [#7](https://github.com/acme/widgets/issues/7)", "Fixes #1, #2, #3 & #7", "For https://github.com/acme/widgets/issues/7",
     "Fixes:\n- #7", "## Fixes\r\n\r\n* [ ] #1\r\n* the widget, #7", "Fixes [the sticky widget](https://github.com/acme/widgets/issues/7)", "Fixes <https://github.com/acme/widgets/issues/7>", "Implements #7", "Fixes GH-7", "This is for #7",
     "Fixes issue #7", "Closes the bug #7.", "Contributes to #7", "Tracking issue: #7", "Fixes #1 (part) and #7",
-    "Fixes issues:\n- #7", "Fixes the following issues:\n- #7", "Fixes #1, issue #7", "Fixes #1 (see #2) and #7"]) {
+    "Fixes issues:\n- #7", "Fixes the following issues:\n- #7", "Fixes #1, issue #7", "Fixes #1 (see #2) and #7", "Fixes:\n- #1 (see #2) and #7"]) {
     const w = await heldDraft({ draft: { body: `${body}\n\n${wait("h7:build")}` } })
     w.issue.body = wait("h9:sign")
     const { issue } = w
@@ -361,7 +364,8 @@ test("finds every issue the draft says it is for, however it is written, and no 
     w.end("h7:build", "h8:review")
     assert.deepEqual(await w.offers("02:10"), [], body)
   }
-  for (const body of ["See #7 and fixes other/place#7.", "Unlike issue #7, this is small.", "Waiting for #7 to land first.", "Fixes a race (seen in #7).", "Fixes #2 (see #7) and #3", "Thanks to Sam for #7.", "Fixes [the docs](https://example.com/7)."]) {
+  for (const body of ["See #7 and fixes other/place#7.", "Unlike issue #7, this is small.", "Waiting for #7 to land first.", "Fixes a race (seen in #7).", "Fixes #2 (see #7) and #3", "Thanks to Sam for #7.", "Fixes [the docs](https://example.com/7).",
+    "Fixes:\n- #1 (see #7)", "Fixes the bug\n- seen in #7", "Fixes:\n- #1\n- seen in #7\n- issue #2"]) {
     const w = await heldDraft({ draft: { body: `${body}\n\n${wait("h7:build")}` } })
     w.api.issue = async (_repo, number) => number === 7 ? assert.fail("read an issue the draft isn't for") : { number, state: "closed" }
     w.end("h7:build", "h8:review")
@@ -379,6 +383,63 @@ test("an offer the runner says it already had isn't sent again, and status says 
   assert.match(later.status.join("\n"), /draft offers unconfirmed: #12 to its author \(ask session 0a1b2c3d/u)
   assert.equal(w.ack(wake, "02:31").changed, true)
   assert.doesNotMatch((await w.poll("02:32")).status.join("\n"), /unconfirmed/u)
+})
+
+test("only confirmed non-delivery to the exact session reopens an uncertain draft offer, after fresh checks", async () => {
+  for (const session of [AUTHOR, DRAIN.session]) {
+    const w = await heldDraft()
+    if (session === DRAIN.session) w.commits = [commit(null, "00:20")]
+    w.end("h7:build", "h8:review")
+    const [wake] = (await w.poll("02:10")).wakes
+    assert.equal(wake.session, session)
+    w.ack(wake, "02:11", "held: this issue batch was already claimed")
+    for (const other of [undefined, HELPER]) {
+      assert.equal(w.ack({ ...wake, session: other }, "02:12", "not delivered").changed, false)
+      assert.equal(w.ack({ ...wake, session: other }, "02:13").changed, false)
+    }
+    assert.equal(w.ack(wake, "02:14", "session archived").changed, false)
+    const later = await w.poll("02:30")
+    assert.deepEqual(later.wakes, [])
+    assert.ok(later.status.join("\n").includes(wake.id))
+    assert.match(later.status.join("\n"), /--error "not delivered"/u)
+    w.draft.body = "Fixes #7"
+    w.comments[12] = []
+    w.changed("02:31")
+    w.comments[7] = [claim("worker-9", "02:31", 6)]
+    assert.equal(w.ack(wake, "02:32", "not delivered").changed, true)
+    assert.deepEqual(await w.offers("02:33"), [], "another worker has it")
+    w.comments[7] = []
+    const again = await w.poll("02:45")
+    assert.deepEqual(again.wakes, [wake])
+    w.ack(wake, "02:46")
+    assert.equal(w.ack(wake, "02:47", "not delivered").changed, false)
+    assert.deepEqual(await w.offers("03:00"), [])
+  }
+})
+
+test("a late delivery receipt cancels recovery before the next poll", async () => {
+  const w = await heldDraft()
+  w.end("h7:build", "h8:review")
+  const [wake] = (await w.poll("02:10")).wakes
+  w.ack(wake, "02:11", "held: this issue batch was already claimed")
+  assert.equal(w.ack(wake, "02:12", "not delivered").changed, true)
+  assert.equal(w.ack(wake, "02:13").changed, true)
+  assert.deepEqual(await w.offers("02:30"), [])
+})
+
+test("a new hold ending and an author change cannot send an uncertain offer to another session", async () => {
+  const w = await heldDraft()
+  w.end("h7:build", "h8:review")
+  const [wake] = (await w.poll("02:10")).wakes
+  w.ack(wake, "02:11", "held: this issue batch was already claimed")
+  w.commits.push(commit(HELPER, "02:20"))
+  w.say("02:20", by("maintainer", wait("h9:sign"), "02:20", 7))
+  w.end("h7:build", "h8:review", "h9:sign")
+  assert.deepEqual(await w.offers("02:21"), [])
+  w.ack(wake, "02:22")
+  const [next] = (await w.poll("02:23")).wakes
+  assert.equal(next.session, HELPER)
+  assert.match(next.message, /\(h9:sign\)/u)
 })
 
 test("a draft that names an issue GitHub can't find, or too many, says what to fix", async () => {
@@ -508,6 +569,39 @@ test("a waiting label left behind after the ended lines are removed doesn't lose
     w.ack(next, "02:23")
     assert.deepEqual(await w.offers("02:40"), [])
   }
+})
+
+test("a missed read when the hold ends excuses only the label that was on the draft with it", async () => {
+  const w = await heldDraft({ draft: { labels: [{ name: "waiting" }] } })
+  w.end("h7:build")
+  await w.poll("02:05")
+  w.end("h7:build", "h8:review")
+  w.fail = true
+  assert.match((await w.poll("02:10")).errors[0].error, /502/u)
+  w.fail = false
+  w.draft.body = "Fixes #7"
+  w.comments[12] = []
+  w.draft.labels.push({ name: "blocked" })
+  w.changed("02:12")
+  assert.deepEqual(await w.offers("02:13"), [], "the new label has no explanation")
+  w.draft.labels.pop()
+  w.changed("02:14")
+  assert.deepEqual(await w.offers("02:15"), [AUTHOR])
+})
+
+test("the issue inventory remembers a label's hold when the draft check fails and the issue is tidied first", async () => {
+  const w = await heldDraft({ draft: { body: "Fixes #7" }, comments: [] })
+  const labels = [{ name: "waiting" }]
+  w.end("h1:other")
+  await w.heldIssue(wait("h7:build"), "02:05", labels)
+  w.end("h1:other", "h7:build")
+  w.fail = true
+  const poll = await w.poll("02:10")
+  assert.match(poll.errors[0].error, /502/u)
+  w.fail = false
+  w.issue = { ...w.issue, body: "The widget sticks.", updated_at: iso("02:12") }
+  w.delta = { issues: [w.issue] }
+  assert.ok((await w.offers("02:13")).includes(AUTHOR))
 })
 
 test("a decline answers only the offer it followed, however late the receipts are", async () => {
@@ -834,6 +928,66 @@ test("a wait written on a claim kept in git holds the draft, on the draft or its
       if (text !== loose) assert.match(wake.message, /h9:sign/u)
     }
   }
+})
+
+for (const number of [12, 7]) {
+  test(`a hold only in git on #${number} starts one offer even when neither the draft nor the issue changed`, async () => {
+    const w = await heldDraft({ draft: { body: "Fixes #7" }, comments: [] })
+    w.end("h1:other")
+    assert.deepEqual(await w.offers("02:05"), [])
+    const id = "c".repeat(40)
+    w.api.claimRefs = async () => ({ refs: { [number]: id.slice(0, 12) } })
+    const note = claim("worker-1", "00:10", id)
+    w.kept = { [number]: [{ ...note, order: 0, body: `${note.body}\n${wait("h9:sign")}` }] }
+    assert.deepEqual(await w.offers("02:10"), [])
+    w.end("h1:other", "h9:sign")
+    const { wakes, errors } = await w.poll("02:15")
+    assert.deepEqual([errors, wakes.map(wake => wake.session)], [[], [AUTHOR]])
+    assert.match(wakes[0].message, /\(h9:sign\)/u)
+    w.ack(wakes[0], "02:16")
+    assert.deepEqual(await w.offers("03:30"), [])
+  })
+}
+
+test("only a hold on the draft's own git claim explains its waiting label", async () => {
+  for (const number of [12, 7]) {
+    const w = await heldDraft({ draft: { body: "Fixes #7", labels: [{ name: "waiting" }] }, comments: [] })
+    const id = "d".repeat(40)
+    w.api.claimRefs = async () => ({ refs: { [number]: id.slice(0, 12) } })
+    w.kept = { [number]: [by("maintainer", wait("h9:sign"), "00:10", id)] }
+    w.end("h9:sign")
+    assert.deepEqual(await w.offers("02:10"), number === 12 ? [AUTHOR] : [])
+  }
+})
+
+test("a stale git read cannot clear the claims check just before the offer", async () => {
+  const w = await heldDraft({ draft: { body: "" }, comments: [] })
+  const id = "f".repeat(40)
+  w.api.claimRefs = async () => ({ refs: { 12: id.slice(0, 12) } })
+  w.kept = { 12: [by("maintainer", wait("h9:sign"), "00:10", id)] }
+  w.end("h1:other")
+  await w.poll("02:05")
+  w.end("h1:other", "h9:sign")
+  const { keptClaims } = w.api
+  w.api.keptClaims = async () => new Map([[12, { claims: [], ids: [] }]])
+  const stale = await w.poll("02:10")
+  assert.deepEqual(stale.wakes, [])
+  assert.match(stale.status.join("\n"), /claims kept in git on it can't be read/u)
+  w.api.keptClaims = keptClaims
+  assert.deepEqual(await w.offers("02:21"), [AUTHOR])
+})
+
+test("a draft label outlives a git-only hold that was cleared before the final read", async () => {
+  const w = await heldDraft({ draft: { body: "", labels: [{ name: "waiting" }] }, comments: [] })
+  const id = "e".repeat(40)
+  w.api.claimRefs = async () => ({ refs: { 12: id.slice(0, 12) } })
+  w.kept = { 12: [by("maintainer", wait("h9:sign"), "00:10", id)] }
+  w.end("h1:other")
+  assert.deepEqual(await w.offers("02:05"), [])
+  w.api.claimRefs = async () => ({ refs: {} })
+  w.kept = {}
+  w.end("h1:other", "h9:sign")
+  assert.deepEqual(await w.offers("02:10"), [AUTHOR])
 })
 
 test("a drain that names no account checks claims with the login that polls", async () => {
