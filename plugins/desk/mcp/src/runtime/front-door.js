@@ -34,6 +34,7 @@ function opaqueRequestId(id, env) {
 
 /**
  * Serve MCP on `input`/`output`. `callTool({ name, input, signal })` returns an MCP tool result (or a promise of one).
+ * A `task_update` also gets its JSON-RPC id as `callId`: the idle proxy answers for one that takes too long.
  * `onHandshake` fires once, after the first tools/list reply is written: hosts send tools/list after notifications/initialized, often as a separate write, and admission must not start before that list is answered.
  * `instructions`, when a non-empty string, goes in the initialize result as the server's MCP instructions.
  * `serverIcons`, when supplied, is advertised to protocols that support MCP icons (2025-11-25 onward).
@@ -92,7 +93,7 @@ export function startFrontDoor({
     const abort = new AbortController()
     let result
     try {
-      result = callTool({ name, input: request.params?.arguments ?? {}, signal: abort.signal, ...opaqueRequestId(id, env) })
+      result = callTool({ name, input: request.params?.arguments ?? {}, signal: abort.signal, ...(name === "task_update" ? { callId: id } : {}), ...opaqueRequestId(id, env) })
     } catch (error) {
       failCall(id, name, error)
       return

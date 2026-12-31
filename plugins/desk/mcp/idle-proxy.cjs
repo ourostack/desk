@@ -17,6 +17,7 @@ var crypto = require("crypto");
 var path = require("path");
 var v8 = require("v8");
 var vm = require("vm");
+var lateAnswer = require("./src/runtime/late-answer.cjs");
 
 var DEFAULT_IDLE_MS = 180000;
 // A server that turned a call away because it was still starting is kept this long for the retry. An agent on a busy machine can take longer than the idle time to send it, and a new server would start from nothing and turn it away again (#4199).
@@ -49,8 +50,8 @@ function idleMs(env) {
 var LIST_ID = "desk-idle-proxy-list";
 // A host that was answered normally asks for the tools at once, and the first server starts after that. One that does not ask gets its server started after this long, or on its first call.
 var LIST_WAIT_MS = 10000;
-// How long a task_update waits for a server to start before it is told nothing was written. With the server's own 45 seconds (runtime/save-receipt.js) an answer stays within the 60 seconds common clients wait.
-var START_WAIT_MS = 15000;
+// The server answers a slow task_update itself after 45 s (runtime/save-receipt.js), but not while it is still starting or while a Git call holds its only thread, which a commit hook can do for 10 minutes. So this process, which does nothing else, answers after 50 s: an agent's choice of 28 December 2026 for #4405, between the server's 45 and the 60 that common clients wait.
+var UPDATE_WAIT_MS = 50000;
 
 function parse(line) {
   try {
@@ -91,6 +92,8 @@ function createIdleProxy(options) {
   var initialized = null;
   var logLevel = null;
   var clientCalls = {};
+  // Every task_update the host has not cancelled or had answered, by its id: { id, timer, gen (the server it was sent to), key, progress, overdue, unread }.
+  var updates = {};
   var inFlightToolsList = {};
   var serverCalls = {};
   var serverGens = {};
@@ -148,11 +151,15 @@ function createIdleProxy(options) {
 
   // A line is written to the server at one place: from here on its call, if it is one, is the server's to answer or the crash's to fail.
   function forward(entry) {
-    if (entry.timer !== undefined) options.clearTimer(entry.timer);
     writeToChild(entry.line);
     var message = entry.message;
     if (message !== null && hasId(message) && message.method !== undefined) {
       track(clientCalls, message.id);
+      var update = updates[JSON.stringify(message.id)];
+      if (update) {
+        update.gen = gen;
+        update.key = lateAnswer.updateKey(gen.token, message.id);
+      }
       if (message.method === "tools/call") gen.sawToolCall = true;
       if (message.method === "tools/list") inFlightToolsList[JSON.stringify(message.id)] = entry;
     }
@@ -170,6 +177,7 @@ function createIdleProxy(options) {
     if (finished !== null) return;
     finished = { code: code };
     clearTimer();
+    dropUpdates();
     options.exit(code);
   }
 
@@ -325,6 +333,7 @@ function createIdleProxy(options) {
     gen = null;
     finished = { code: 1 };
     clearTimer();
+    dropUpdates();
     detachListeners();
     fn(arg, entries.filter(function (entry) { return !isListCheck(entry); }).map(function (entry) {
       return entry.line;
@@ -363,7 +372,8 @@ function createIdleProxy(options) {
       keepUntil: 0,
       ipcClosed: false,
       left: false,
-      snapId: null
+      snapId: null,
+      lateSaves: null
     };
     gen = g;
     stopping = false;
@@ -540,6 +550,15 @@ function createIdleProxy(options) {
       }
     } else if (message.op === "binding" && typeof message.binding === "string") {
       launchBinding = message.binding;
+    } else if (message.op === "updates" && typeof message.dir === "string") {
+      g.lateSaves = message.dir;
+      Object.keys(updates).forEach(function (key) {
+        if (updates[key].gen === g && updates[key].overdue) answerLate(updates[key]);
+      });
+    } else if (message.op === "update") {
+      Object.keys(updates).forEach(function (key) {
+        if (updates[key].gen === g && updates[key].key === message.key) updates[key].progress = { waiting_on: message.waiting_on, saved: message.saved };
+      });
     } else if (message.op === "starting") {
       var longest = options.now() + STARTING_KEEP_MS;
       g.keepUntil = message.waiting !== true ? 0 : typeof message.until === "number" ? Math.min(message.until, longest) : longest;
@@ -611,6 +630,13 @@ function createIdleProxy(options) {
     var lost = Object.keys(clientCalls);
     clientCalls = {};
     lost.forEach(function (key) {
+      var update = updates[key];
+      if (update) {
+        // What it saved before the server ended counts as saved when the call is sent again.
+        noteUnread(update);
+        dropUpdate(key);
+        if (update.answered) return;
+      }
       toClient(JSON.stringify({
         jsonrpc: "2.0",
         id: JSON.parse(key),
@@ -637,6 +663,7 @@ function createIdleProxy(options) {
     hold = null;
     clearTimer();
     moveServerCalls(g);
+    releaseUpdates(g);
     if (stopping) {
       stopping = false;
       clientCalls = {};
@@ -739,6 +766,13 @@ function createIdleProxy(options) {
         serverGens[JSON.stringify(message.id)] = g;
       } else {
         var key = JSON.stringify(message.id);
+        var update = updates[key];
+        if (update && update.gen === g) {
+          sendIpc(g, { op: "update-answer", key: update.key, heard: !update.unread });
+          dropUpdate(key);
+        } else {
+          update = null;
+        }
         delete clientCalls[key];
         if (inFlightToolsList[key] && message.result && message.result.tools) toldTools = message.result.tools;
         delete inFlightToolsList[key];
@@ -754,7 +788,7 @@ function createIdleProxy(options) {
         }
       }
     }
-    toClient(line);
+    if (!update || !update.answered) toClient(line);
     replaceStalled(g);
   }
 
@@ -794,22 +828,97 @@ function createIdleProxy(options) {
     return false;
   }
 
-  // A task_update still waiting for a server has written nothing: it is answered and dropped, so it never runs later.
-  function limitStartWait(entry) {
-    var message = entry.message;
-    if (message === null || !hasId(message) || message.method !== "tools/call" || !message.params || message.params.name !== "task_update") return;
-    entry.timer = options.setTimer(function () {
-      var at = queue.indexOf(entry);
-      if (at === -1 || finished !== null) return;
-      queue.splice(at, 1);
-      var answer = {
-        status: "not_saved",
-        tool: "task_update",
-        waiting_on: "the Desk server to start",
-        summary: "task_update: Send the call again: nothing was written, and this call will not write later. The Desk server had not started after " + START_WAIT_MS / 1000 + " seconds."
+  function watchUpdate(id) {
+    var key = JSON.stringify(id);
+    dropUpdate(key);
+    var update = { id: id, gen: null, key: null, progress: null, overdue: false, unread: false, answered: false };
+    update.timer = options.setTimer(function () {
+      update.timer = null;
+      answerLate(update);
+    }, UPDATE_WAIT_MS);
+    updates[key] = update;
+  }
+
+  function dropUpdate(key) {
+    if (updates[key] && updates[key].timer !== null) options.clearTimer(updates[key].timer);
+    delete updates[key];
+  }
+
+  function dropUpdates() {
+    Object.keys(updates).forEach(dropUpdate);
+  }
+
+  // The server `g` has left. A call from before the handshake is sent again to the next one; of the rest, only those still owed an answer are kept, for failLostCalls.
+  function releaseUpdates(g) {
+    Object.keys(updates).forEach(function (key) {
+      var update = updates[key];
+      if (update.gen !== g) return;
+      if (!initAnswered) {
+        update.gen = null;
+        update.progress = null;
+      } else if (stopping || clientCalls[key] === undefined) {
+        dropUpdate(key);
+      }
+    });
+  }
+
+  // Tries to stop a call that has not begun to write. True when it never will; false when it has begun, or when that can't be known.
+  function stopUpdate(update) {
+    try {
+      return lateAnswer.claim(update.gen.lateSaves, update.key, { v: 1, at: Date.now(), stopped: true });
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // The caller has not read this call's real answer, so what it saved is left out when it is sent again.
+  function noteUnread(update) {
+    update.unread = true;
+    if (update.gen === null || update.gen.lateSaves === null) return;
+    try {
+      lateAnswer.markLate(update.gen.lateSaves, update.key);
+    } catch (error) {
+      options.stderr.write("[desk-mcp] idle proxy: could not note a late task_update: " + String(error) + "\n");
+    }
+  }
+
+  function cancelUpdate(update) {
+    if (!update) return;
+    if (update.timer !== null) options.clearTimer(update.timer);
+    update.timer = null;
+    if (update.gen !== null && update.gen.lateSaves !== null) stopUpdate(update);
+    noteUnread(update);
+  }
+
+  // The time is up for a task_update: says whether it was saved.
+  function answerLate(update) {
+    var seconds = UPDATE_WAIT_MS / 1000;
+    var key = JSON.stringify(update.id);
+    var answer;
+    if (update.gen === null) {
+      // It is still here, so it is dropped and never runs.
+      var others = function (entry) {
+        return entry.message === null || entry.message.method === undefined || JSON.stringify(entry.message.id) !== key;
       };
-      toClient(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: JSON.stringify(answer) }], isError: true } }));
-    }, START_WAIT_MS);
+      queue = queue.filter(others);
+      pendingInitial = pendingInitial.filter(others);
+      dropUpdate(key);
+      // The start goes on for the next try, even if that comes after the idle time.
+      if (gen !== null && !stopping) gen.keepUntil = Math.max(gen.keepUntil, options.now() + STARTING_KEEP_MS);
+      answer = lateAnswer.notSaved(seconds, "the Desk server to start");
+    } else if (update.gen.lateSaves === null) {
+      // This server has not said that it can be stopped from writing, so nothing true can be said yet.
+      update.overdue = true;
+      return;
+    } else {
+      var progress = update.progress || { waiting_on: "the Desk server, which is busy with something else", saved: null };
+      var stopped = stopUpdate(update);
+      noteUnread(update);
+      // The server goes on with the call, so it stays in clientCalls and the server is not ended as idle.
+      update.answered = true;
+      answer = stopped ? lateAnswer.notSaved(seconds, progress.waiting_on) : lateAnswer.saving(seconds, progress.waiting_on, progress.saved);
+    }
+    toClient(JSON.stringify({ jsonrpc: "2.0", id: update.id, result: { content: [{ type: "text", text: JSON.stringify(answer) }], isError: answer.status === "not_saved" } }));
   }
 
   function fromClient(line) {
@@ -837,6 +946,7 @@ function createIdleProxy(options) {
       } else if (message.method === "notifications/cancelled" && message.params && message.params.requestId !== undefined) {
         var cancelKey = JSON.stringify(message.params.requestId);
         delete clientCalls[cancelKey];
+        cancelUpdate(updates[cancelKey]);
         delete inFlightToolsList[cancelKey];
       }
       if (hasId(message) && message.method === undefined) {
@@ -856,11 +966,10 @@ function createIdleProxy(options) {
         delete serverGens[key];
       }
     }
+    if (message !== null && hasId(message) && message.method === "tools/call" && message.params && message.params.name === "task_update") watchUpdate(message.id);
     if (child === null || stopping || resuming) {
       if (!answerKnownList(message)) {
-        var waiting = { line: line, message: message };
-        queue.push(waiting);
-        limitStartWait(waiting);
+        queue.push({ line: line, message: message });
       }
       if (child === null) ensureChild();
       return;
@@ -1020,6 +1129,7 @@ function runIdleProxy(o) {
       childEnv.DESK_FOCUS_HANDOFF_TOKEN = token;
       childEnv.DESK_MCP_LAUNCH_BINDING = binding;
       childEnv.DESK_MCP_STALLS = String(stalls);
+      childEnv.DESK_MCP_ANSWERS = "1";
       if (owed) childEnv.DESK_MCP_OWED = JSON.stringify(owed);
       // The child's parent is this proxy, not the host: the host's own pid is what "other sessions" must leave out.
       if (!childEnv.DESK_SESSION_HOST_PID) childEnv.DESK_SESSION_HOST_PID = String(process.ppid);

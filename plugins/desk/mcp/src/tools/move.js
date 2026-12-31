@@ -259,7 +259,7 @@ function rejectTraversalShapedInput(tool, field, value) {
 // ever reading, passing or seeing the old name. It is resolved inside this
 // session's own desk only.
 
-function taskMoveSource(deskRoot, person, values) {
+export function taskMoveSource(deskRoot, person, values) {
   if (values.handle === undefined) {
     if (!Object.hasOwn(values, "track") || !Object.hasOwn(values, "slug")) {
       throw Object.assign(new Error("task_update: Pass `track` and `slug`, or `handle`: `track` and `slug` are required, or `handle` in their place"), { code: "task_update_move_track_and_slug_are_required" })

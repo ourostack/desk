@@ -2,10 +2,11 @@
 //
 // The proxy asks for the session's focus at an idle stop (`snapshot`) and keeps it in its own memory only; the next server, which says `hello` first, is asked to `restore` it. Every message carries the token the proxy put in this process's environment, so a message from anywhere else is ignored. Nothing here is a tool, appears in tools/list, or writes anything: the session checks the card exists and holds the focus in memory.
 
-const OPS = new Set(["snapshot", "restore", "abort"])
+// The same channel carries what happened to a task_update's answer (`update-answer`, see save-receipt.js).
+const OPS = new Set(["snapshot", "restore", "abort", "update-answer"])
 
 /**
- * @param {{ channel: { on, off?, removeListener?, send, channel?: { unref?: () => void } }, token: string, session: { focusSnapshot, restoreFocus }, kick: () => void }} options
+ * @param {{ channel: { on, off?, removeListener?, send, channel?: { unref?: () => void } }, token: string, session: { focusSnapshot, restoreFocus, updateAnswered }, kick: () => void }} options
  * @returns {() => void} removes this handoff's own listeners and aborts work in flight
  */
 export function serveFocusHandoff({ channel, token, session, kick }) {
@@ -28,6 +29,8 @@ export function serveFocusHandoff({ channel, token, session, kick }) {
         snapshot = null
       }
       reply({ op: "snapshot-result", id: message.id, snapshot })
+    } else if (message.op === "update-answer") {
+      session.updateAnswered(message.key, message.heard === true)
     } else if (message.op === "abort") {
       active.get(message.id)?.abort()
     } else {

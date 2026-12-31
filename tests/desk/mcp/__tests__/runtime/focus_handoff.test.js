@@ -33,6 +33,16 @@ test("it says hello, answers a snapshot and a restore, and starts admission befo
   assert.equal(h.channel.sent[2].outcome, "restored")
 })
 
+test("it passes on whether the host got a task_update's answer", () => {
+  const channel = new EventEmitter()
+  channel.send = () => {}
+  const answers = []
+  serveFocusHandoff({ channel, token: "tok", kick: () => {}, session: { updateAnswered: (...args) => answers.push(args) } })
+  channel.emit("message", { desk: "focus-handoff", v: 1, token: "tok", op: "update-answer", key: "a", heard: true })
+  channel.emit("message", { desk: "focus-handoff", v: 1, token: "tok", op: "update-answer", key: "b" })
+  assert.deepEqual(answers, [["a", true], ["b", false]])
+})
+
 test("messages with another token, shape or version are ignored", async () => {
   const h = harness()
   h.channel.emit("message", { desk: "focus-handoff", v: 1, token: "other", op: "snapshot", id: 1 })

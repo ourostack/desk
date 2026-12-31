@@ -186,7 +186,8 @@ export function watchGitHead(gitDir, options, listener) {
  * resolveInputs() (async; `{ root, activation }` or `{ rootError }` / `{ root, activationError }`), loadRuntime(activation) (async; `{ runtimeServer, runtimeStatus }` or `{ outcome }`), setupDiagnostic(error),
  * replaceStalled (`{ afterMs, owed, ask(owed), keep(until, owed) }` when the idle proxy can keep or replace this server, otherwise null. Every call turned away is owed until it is sent again or KEEP_MS passes, and a start desk_status told of until it ends. `keep` says until when to keep this server for them, 0 for no longer. After `afterMs` in one step, `ask` asks for a new server instead, which gets the same `owed`),
  * args, authorityProviders, readinessStateHome, deskStateDir, git, filesInWay, watch, timers, stderr, notifyToolsChanged, launcher,
- * answerBudgetMs (how long task_update may take before it answers with what it has saved).
+ * answerBudgetMs (how long task_update may take before it answers with what it has saved),
+ * updates ({ keyFor(callId), report(key, progress) }, when the idle proxy also answers for a late task_update and says which answers were read).
  */
 function switchFailureReason(snapshot) {
   const observed = snapshot.diagnostic?.observed
@@ -215,6 +216,7 @@ export function createDeskSession(deps) {
     launcher = null,
     statusRunLimitMs = STATUS_RUN_LIMIT_MS,
     answerBudgetMs = ANSWER_BUDGET_MS,
+    updates = null,
     removeLeftovers = removeReadinessLeftovers,
     removeRuntimes = removeOldRuntimes,
     env = process.env,
@@ -1110,6 +1112,8 @@ export function createDeskSession(deps) {
   }
 
   function runtimeCall(name, input, signal, search = context.search, requestId, release, saveReceipt) {
+    // An older release writes without saying so, so from here on this call can't be told that nothing was written.
+    if (saveReceipt && context.runtimeServer.SAVE_RECEIPT === undefined) saveReceipt.begin()
     const status = statusContext(search)
     if (context.runtimeServer.logConflictFields) status.checkLogs = options => {
       // The tool has finished. Let the next operation start before waiting for optional local Git reads.
@@ -1166,17 +1170,30 @@ export function createDeskSession(deps) {
     }
   }
 
+  // task_updates whose answer the idle proxy has not passed on yet.
+  const unread = new Map()
+
   // task_update always answers: past its budget it says what it has saved, and the call carries on behind the answer.
   async function callTool(call) {
     if (call.name !== "task_update") return runTool(call)
-    const saveReceipt = createSaveReceipt({ stateDir: deskStateDir && path.join(deskStateDir, "late-saves") })
+    const key = updates?.keyFor(call.callId)
+    const saveReceipt = createSaveReceipt({
+      stateDir: deskStateDir && path.join(deskStateDir, "late-saves"),
+      signal: call.signal,
+      ...(key === undefined ? {} : { key, shared: true, report: (progress) => updates.report(key, progress) }),
+    })
+    if (key !== undefined) unread.set(key, saveReceipt)
+    // The caller of a cancelled call reads no answer.
+    call.signal?.addEventListener("abort", () => {
+      saveReceipt.heard(false)
+      unread.delete(key)
+    }, { once: true })
     const late = new AbortController()
     const signal = call.signal ? AbortSignal.any([call.signal, late.signal]) : late.signal
     const work = runTool({ ...call, signal, saveReceipt })
     const first = await raceWithTimer(work, answerBudgetMs)
     if (!first.timedOut) {
-      // A cancelled call's answer is not read, so its markers stay.
-      if (!call.signal?.aborted) saveReceipt.settle()
+      if (key === undefined) saveReceipt.heard(call.signal?.aborted !== true)
       return first.value
     }
     const answer = saveReceipt.expire(answerBudgetMs)
@@ -1185,6 +1202,12 @@ export function createDeskSession(deps) {
     log(`task_update answered ${answer.status} while waiting on ${answer.waiting_on}`)
     work.then((result) => log(`a late task_update ended${result.isError ? " with an error" : ""}`))
     return jsonResult(answer, answer.status === "not_saved")
+  }
+
+  // The idle proxy says whether it passed a task_update's answer on.
+  function updateAnswered(key, heard) {
+    unread.get(key)?.heard(heard)
+    unread.delete(key)
   }
 
   async function runTool({ name, input = {}, signal, requestId, saveReceipt }) {
@@ -1707,6 +1730,7 @@ export function createDeskSession(deps) {
     admission,
     context,
     callTool,
+    updateAnswered,
     focusSnapshot,
     restoreFocus,
     recordException,

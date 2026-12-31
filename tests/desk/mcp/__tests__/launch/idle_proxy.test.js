@@ -6,10 +6,11 @@ import { EventEmitter } from "node:events"
 import { createRequire } from "node:module"
 import { PassThrough } from "node:stream"
 import * as path from "node:path"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { removeTreeSync } from "../_remove_tree.js"
 import { tmpdir } from "node:os"
 import { bootstrapPath } from "./_mcp_handshake.js"
+import lateAnswer from "../../../../../plugins/desk/mcp/src/runtime/late-answer.cjs"
 import { startFrontDoor } from "../../../../../plugins/desk/mcp/src/runtime/front-door.js"
 
 const require = createRequire(import.meta.url)
@@ -2556,6 +2557,8 @@ test("native: a broken index.js under idle-proxy still answers initialize, tools
     mkdirSync(mcp, { recursive: true })
     copyFileSync(bootstrapPath, path.join(mcp, "bootstrap.cjs"))
     copyFileSync(bootstrapPath.replace("bootstrap.cjs", "idle-proxy.cjs"), path.join(mcp, "idle-proxy.cjs"))
+    mkdirSync(path.join(mcp, "src", "runtime"), { recursive: true })
+    copyFileSync(bootstrapPath.replace("bootstrap.cjs", "src/runtime/late-answer.cjs"), path.join(mcp, "src", "runtime", "late-answer.cjs"))
     writeFileSync(path.join(mcp, "package.json"), JSON.stringify({ name: "@ourostack/desk-mcp", version: "1.4.0-alpha.6", type: "module", engines: { node: ">=22.18.0" } }))
     writeFileSync(path.join(mcp, "index.js"), "import './src/missing-file.js'\n")
     const child = spawn(process.execPath, [path.join(mcp, "bootstrap.cjs")], {
@@ -2610,6 +2613,8 @@ test("native: a broken newer sibling session copy falls back to the bundled copy
     mkdirSync(brokenMcp, { recursive: true })
     copyFileSync(bootstrapPath, path.join(ownMcp, "bootstrap.cjs"))
     copyFileSync(bootstrapPath.replace("bootstrap.cjs", "idle-proxy.cjs"), path.join(ownMcp, "idle-proxy.cjs"))
+    mkdirSync(path.join(ownMcp, "src", "runtime"), { recursive: true })
+    copyFileSync(bootstrapPath.replace("bootstrap.cjs", "src/runtime/late-answer.cjs"), path.join(ownMcp, "src", "runtime", "late-answer.cjs"))
     writeFileSync(path.join(ownPlugin, "plugin.json"), JSON.stringify({ name: "desk", repository: "https://github.com/ourostack/desk", version: "3.2.1022" }))
     writeFileSync(path.join(ownMcp, "package.json"), JSON.stringify({ name: "@ourostack/desk-mcp", version: "1.4.0-alpha.6", toolProtocol: 1, type: "module", engines: { node: ">=22.18.0" } }))
     writeFileSync(path.join(ownMcp, "index.js"), [
@@ -2666,37 +2671,121 @@ test("native: a broken newer sibling session copy falls back to the bundled copy
   }
 })
 
+// ---- a task_update always gets a true answer in time (#4405) ----
 
+const WAIT = 50000
+const UPDATE = (id) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "task_update", arguments: { track: "work", slug: "slow", log: "entry" } } })
+const toolCalls = (child) => child.written.filter((message) => message.method === "tools/call")
+const answerOf = (message) => JSON.parse(message.result.content[0].text)
 
-// #4405: nothing limited how long a call waited for a server that was starting.
+// A session with one task_update sent to a server that records its writes in `dir`.
+async function updating(t, { announced = true } = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), "desk-late-saves-"))
+  t.after(() => removeTreeSync(dir))
+  const h = harness({ ipc: true, idleMs: HOUR })
+  await handshaken(h)
+  const child = h.last()
+  if (announced) child.ipc("updates", { dir })
+  await h.host(UPDATE(2))
+  const key = lateAnswer.updateKey(child.token, 2)
+  return { h, child, dir, key, begins: () => lateAnswer.claim(dir, key, { v: 1 }), late: () => existsSync(path.join(dir, `${key}.late`)) }
+}
+
 test("a task_update still waiting for the server to start is told nothing was written, and never runs later", async () => {
-  const update = (id) => ({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "task_update", arguments: { track: "work", slug: "slow", log: "entry" } } })
   const h = harness({ front: FRONT })
   h.proxy.begin()
   await h.host(INIT)
   await h.host(INITIALIZED)
-  await h.host(update(2))
+  await h.host(UPDATE(2))
   await h.host(CALL(3))
-  await h.advance(14999)
+  await h.advance(WAIT - 1)
   assert.deepEqual(h.sees().map((message) => message.id), [1])
   await h.advance(1)
   const answer = h.sees().at(-1)
   assert.equal(answer.id, 2)
   assert.equal(answer.result.isError, true)
-  assert.equal(JSON.parse(answer.result.content[0].text).status, "not_saved")
-  await h.advance(HOUR)
+  assert.equal(answerOf(answer).status, "not_saved")
+  assert.equal(answerOf(answer).waiting_on, "the Desk server to start")
   h.last().say(RESUMED)
   await h.flush()
-  assert.deepEqual(h.last().written.filter((message) => message.method === "tools/call"), [CALL(3)])
+  assert.deepEqual(toolCalls(h.last()), [CALL(3)])
+})
 
-  const quick = harness({ front: FRONT })
-  quick.proxy.begin()
-  await quick.host(INIT)
-  await quick.host(INITIALIZED)
-  await quick.host(update(2))
-  quick.last().say(RESUMED)
-  await quick.flush()
-  await quick.advance(HOUR)
-  assert.deepEqual(quick.sees().map((message) => message.id), [1])
-  assert.equal(quick.last().written.filter((message) => message.method === "tools/call").length, 1)
+test("a server too busy to answer a task_update: the proxy says it was not saved, and the server can no longer write it", async (t) => {
+  const { h, child, begins, late } = await updating(t)
+  await h.advance(WAIT)
+  const answer = h.sees().at(-1)
+  assert.equal(answer.id, 2)
+  assert.equal(answerOf(answer).status, "not_saved")
+  assert.equal(begins(), false)
+  // The server's own answer comes later; the host has had one already.
+  const seen = h.sent.length
+  child.say({ jsonrpc: "2.0", id: 2, result: { content: [] } })
+  await h.flush()
+  assert.equal(h.sent.length, seen)
+  assert.equal(child.ipcSent.find((message) => message.op === "update-answer").heard, false)
+  assert.equal(late(), true)
+})
+
+test("a task_update that has begun to write is answered with what the server last said it saved, and keeps the server until it ends", async (t) => {
+  const { h, child, key, begins, late } = await updating(t)
+  assert.equal(begins(), true)
+  child.ipc("update", { key, waiting_on: "committing the card", saved: { card: true } })
+  await h.advance(WAIT)
+  const answer = h.sees().at(-1)
+  assert.equal(answer.result.isError, false)
+  const { status, waiting_on: waitingOn, saved } = answerOf(answer)
+  assert.deepEqual({ status, waitingOn, saved }, { status: "saving", waitingOn: "committing the card", saved: { card: true } })
+  assert.equal(late(), true)
+  await h.advance(HOUR)
+  assert.equal(child.ended, false)
+  // Its server dying now adds no second answer.
+  const seen = h.sees().filter((message) => message.id === 2).length
+  child.leave(1)
+  await h.flush()
+  assert.equal(h.sees().filter((message) => message.id === 2).length, seen)
+})
+
+test("an answer in time is passed on, the server is told so, and no second answer follows", async (t) => {
+  const { h, child, key, late } = await updating(t)
+  child.say({ jsonrpc: "2.0", id: 2, result: { content: [] } })
+  await h.flush()
+  assert.deepEqual(child.ipcSent.at(-1), { desk: "focus-handoff", v: 1, token: child.token, op: "update-answer", key, heard: true })
+  await h.advance(WAIT)
+  assert.equal(h.sees().filter((message) => message.id === 2).length, 1)
+  assert.equal(late(), false)
+})
+
+test("a server that has not said it can be stopped is never reported as not saved; once it says so, the overdue call is answered", async (t) => {
+  const { h, child, dir } = await updating(t, { announced: false })
+  await h.advance(WAIT)
+  assert.equal(h.sees().some((message) => message.id === 2), false)
+  child.ipc("updates", { dir })
+  await h.flush()
+  assert.equal(answerOf(h.sees().at(-1)).status, "not_saved")
+})
+
+test("when the late record can't be made, the proxy does not claim that nothing was written", async (t) => {
+  const { h, child, dir } = await updating(t)
+  child.ipc("updates", { dir: path.join(dir, "missing") })
+  await h.advance(WAIT)
+  assert.equal(answerOf(h.sees().at(-1)).status, "saving")
+  assert.match(h.stderr.join(""), /could not note a late task_update/u)
+})
+
+test("a cancelled task_update that has not begun never writes, and one lost with its server counts as unread", async (t) => {
+  const cancelled = await updating(t)
+  await cancelled.h.host({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 2 } })
+  assert.equal(cancelled.begins(), false)
+  await cancelled.h.advance(WAIT)
+  assert.equal(cancelled.h.sees().some((message) => message.id === 2), false)
+
+  const lost = await updating(t)
+  assert.equal(lost.begins(), true)
+  lost.child.leave(1)
+  await lost.h.flush()
+  assert.equal(lost.h.sees().filter((message) => message.id === 2).length, 1)
+  assert.equal(lost.late(), true)
+  await lost.h.advance(WAIT)
+  assert.equal(lost.h.sees().filter((message) => message.id === 2).length, 1)
 })
