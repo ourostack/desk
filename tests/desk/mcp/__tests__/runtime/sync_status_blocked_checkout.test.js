@@ -129,6 +129,37 @@ test("#4384: a failed push keeps when an index that can't be verified first bloc
   }
 })
 
+test("#4384: Windows clears matching ignored script bytes despite executable mode, but keeps a real draft named", async () => {
+  const { desk, elsewhere } = await mkShared()
+  for (const name of ["run.sh", "draft.sh"]) await write(elsewhere, name, "#!/bin/sh\n")
+  git(elsewhere, ["add", "-A"])
+  git(elsewhere, ["update-index", "--chmod=+x", "run.sh"])
+  git(elsewhere, ["commit", "-qm", "scripts"])
+  git(elsewhere, ["push", "-q"])
+  git(desk, ["fetch", "-q"])
+  git(desk, ["config", "core.fileMode", "true"])
+  await write(desk, ".git/info/exclude", "/run.sh\n/draft.sh\n")
+  await write(desk, "run.sh", "#!/bin/sh\n")
+  await fs.chmod(path.join(desk, "run.sh"), 0o644)
+  await write(desk, "draft.sh", "#!/bin/sh\n# my draft\n")
+  assert.match(git(desk, ["ls-tree", "origin/main", "--", "run.sh"]), /^100755 /u)
+  assert.equal((await fs.stat(path.join(desk, "run.sh"))).mode & 0o100, 0)
+  assert.equal(git(desk, ["status", "--porcelain", "--ignored", "--", "run.sh", "draft.sh"]), "!! draft.sh\n!! run.sh\n")
+  const checkout = { state: "behind", reason: "local_changes", paths: ["run.sh", "draft.sh"] }
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" })
+  try {
+    assert.deepEqual(await stillHeldBackAsync({ root: desk, checkout }), { ...checkout, paths: ["draft.sh"] })
+    assert.equal(await fs.readFile(path.join(desk, "draft.sh"), "utf8"), "#!/bin/sh\n# my draft\n")
+    await write(desk, "draft.sh", "#!/bin/sh\n")
+    assert.equal(await stillHeldBackAsync({ root: desk, checkout }), null)
+  } finally {
+    Object.defineProperty(process, "platform", platform)
+  }
+  assert.equal(await fs.readFile(path.join(desk, "run.sh"), "utf8"), "#!/bin/sh\n")
+  assert.equal(git(desk, ["ls-files", "--", "run.sh", "draft.sh"]), "")
+})
+
 test("#4384: an ignored script that differs from the incoming one only in its permission stays named, beside a push conflict too", { skip: process.platform === "win32" }, async () => {
   const { desk, elsewhere } = await mkShared()
   for (const name of ["run.sh", "out/run.sh"]) await write(elsewhere, name, "#!/bin/sh\n")
