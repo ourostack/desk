@@ -384,7 +384,7 @@ test("being stopped while saves go together tells nobody Saved, and makes none o
 });
 
 test("anything a person's app asks is noted as someone using Desk, and our own checks and clean-up aren't", async () => {
-  const noted = async () => (await service.rows("SELECT kind FROM in_use ORDER BY kind")).map(({ kind }) => kind);
+  const noted = async () => (await service.rows("SELECT kind FROM in_use")).map(({ kind }) => (kind === "person" ? kind : "version")).sort();
   const asks = async (agent, key = keys.sam) => (await ask(key, "tools/list", {}, { headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "user-agent": agent } })).status;
   // Started afresh, because it notes a person once a minute at most.
   await service.stop();
@@ -392,10 +392,23 @@ test("anything a person's app asks is noted as someone using Desk, and our own c
   await service.rows("DELETE FROM in_use");
   await service.tick();
   assert.equal(await asks("hosted-desk-check"), 200);
-  assert.equal(await asks("Claude-User", "not-a-key"), 404);
-  assert.deepEqual(await noted(), ["watching"]);
+  assert.equal(await asks("Claude-User", "not-a-key"), 401);
+  assert.deepEqual(await noted(), ["version"]);
   assert.equal(await asks("Claude-User"), 200);
-  assert.deepEqual(await noted(), ["person", "watching"]);
+  assert.deepEqual(await noted(), ["person", "version"]);
+});
+
+test("a person who can't be noted at once still gets their answer, and is noted soon after", async () => {
+  const people = async () => (await service.rows("SELECT 1 FROM in_use WHERE kind = 'person'")).length;
+  await service.stop();
+  await service.start();
+  await service.rows("DELETE FROM in_use");
+  await service.rows("CREATE TRIGGER refused BEFORE INSERT ON in_use BEGIN SELECT RAISE(ABORT, 'made up'); END");
+  assert.equal((await ask(keys.sam, "tools/list")).status, 200);
+  assert.equal(await people(), 0);
+  await service.rows("DROP TRIGGER refused");
+  for (let second = 0; second < 25 && !(await people()); second++) await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.equal(await people(), 1);
 });
 
 test("a link that is taken away stops at once", async () => {

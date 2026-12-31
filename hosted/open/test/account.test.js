@@ -217,6 +217,25 @@ test("a sign-in left waiting for the owner connects nobody's Claude without aski
   assert.equal((await service.rows(`SELECT 1 FROM ways_in WHERE person = '${newcomer.oid}'`)).length, 0, "and no desk was made");
 });
 
+test("someone signing in or making a desk is noted as using Desk, before any app asks for anything", async () => {
+  const people = async () => (await service.rows("SELECT 1 FROM in_use WHERE kind = 'person'")).length;
+  // Started afresh each time, because a person is noted once a minute at most.
+  const fresh = async () => { await service.stop(); await service.start(); await service.rows("DELETE FROM in_use"); };
+  const web = browser(service);
+  service.ouro.person = person();
+  const { address } = await client(service);
+  await fresh();
+  await web.visit(service.url);
+  await web.visit(`${service.url}/callback?state=made-up&code=made-up`);
+  assert.equal(await people(), 0, "pages anyone can open say nothing");
+  const page = await web.visit(address.replace(/^https?:\/\/[^/]+/, service.url));
+  assert.equal(await people(), 1);
+  const make = await web.press(page, "Continue");
+  await fresh();
+  await web.press(make, "Make my desk");
+  assert.equal(await people(), 1);
+});
+
 test("signing out everywhere stops Claude and every page at once, and keeps the notes", async () => {
   const who = person();
   const sam = await connect(service, who);

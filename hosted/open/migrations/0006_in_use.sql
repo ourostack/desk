@@ -1,2 +1,2 @@
--- When someone last used Desk, and when this Worker last said it is keeping track, in seconds. ../../infra/connected.mjs reads both before a deploy. Two rows at most, and nothing about who it was.
+-- When a person last used Desk (kind 'person'), and when each version of this Worker last said that it notes them (kind is the version's id), in seconds. ../../infra/connected.mjs reads both before a deploy. Nothing about who it was.
 CREATE TABLE in_use (kind TEXT PRIMARY KEY, at INTEGER NOT NULL);

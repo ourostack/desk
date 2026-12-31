@@ -4,13 +4,15 @@
 // reaches that log, so it notes in its own database when a person last asked it something. Our own checks and the made-up Crew are nobody.
 // Prints no names.
 //
-// That Worker also notes every five minutes that it is keeping track. Without a recent one, nobody noted doesn't mean nobody.
+// Each version of that Worker also says every five minutes that it notes people. Unless every version that was live in those 15 minutes has said
+// so, and the live one lately, nobody noted doesn't mean nobody.
 //
-// Needs CLOUDFLARE_LOGS_TOKEN, with Workers Observability and D1 read.
+// Needs CLOUDFLARE_LOGS_TOKEN, with Workers Observability read, and CLOUDFLARE_API_TOKEN, the one a deploy uses, with Workers Scripts and D1 read.
+// With only the first set, it is used for everything.
 //
 //   node hosted/infra/connected.mjs      exit 0 nobody, 75 someone, 78 can't tell, because one of the two could not be read
 //
-// ax: read-only. It reads the log and two times from the database, and prints; it changes nothing.
+// ax: read-only. It reads the log, a few times from the database and the list of deploys, and prints; it changes nothing.
 
 const ACCOUNT = "4b157323bc7b08c0f6b0dc9c23b1e2b1";
 const RECENT = 15;
@@ -34,22 +36,43 @@ const read = async (needle, minutes) => {
 };
 
 const DATABASE = "c7111b90-f827-4d97-95cb-c4d6f8909a2c";
-// Two of the notes that Worker makes every five minutes can go missing.
+// A person is noted once a minute at most, so their last call can be a minute later than the note.
+const NOTED = (RECENT + 1) * 60;
+// A version that was just replaced can answer for some seconds more.
+const LIVE = NOTED + 60;
+// Two of the times a version says it notes people can go missing.
 const KEEPING_TRACK = 16 * 60;
 const untold = (message) => Object.assign(new Error(message), { untold: true });
 
+async function ask(what, path, body) {
+  const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/${path}`, {
+    method: body ? "POST" : "GET", signal: AbortSignal.timeout(60_000), headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_LOGS_TOKEN}`, "content-type": "application/json" }, body: body && JSON.stringify(body),
+  }).catch((error) => { throw untold(`${what} could not be reached: ${error.message}`); });
+  const j = await r.json().catch(() => ({}));
+  if (!j.success) throw untold(`${what} answered HTTP ${r.status}: ${j.errors?.[0]?.message ?? "no reason"}`);
+  return j.result;
+}
+
 // Whether a person asked the Worker without containers for something in the last RECENT minutes, by the database's own clock.
 async function openInUse() {
-  const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/d1/database/${DATABASE}/query`, {
-    method: "POST", signal: AbortSignal.timeout(60_000), headers: { authorization: `Bearer ${process.env.CLOUDFLARE_LOGS_TOKEN}`, "content-type": "application/json" },
-    body: JSON.stringify({ sql: "SELECT kind, unixepoch() - at AS ago FROM in_use" }),
-  }).catch((error) => { throw untold(`my.ouro.bot's database could not be reached: ${error.message}`); });
-  const j = await r.json().catch(() => ({}));
-  const rows = j.result?.[0]?.results;
-  if (!j.success || !Array.isArray(rows)) throw untold(`my.ouro.bot's database answered HTTP ${r.status}: ${j.errors?.[0]?.message ?? "no rows"}`);
+  const [result, history] = await Promise.all([
+    ask("my.ouro.bot's database", `d1/database/${DATABASE}/query`, { sql: "SELECT kind, unixepoch() - at AS ago FROM in_use" }),
+    ask("Cloudflare's list of my.ouro.bot's deploys", "workers/scripts/ouro-desk-open/deployments").catch((error) => error),
+  ]);
+  const rows = result?.[0]?.results;
+  if (!Array.isArray(rows)) throw untold("my.ouro.bot's database answered without rows");
   const ago = Object.fromEntries(rows.map((row) => [row.kind, row.ago]));
-  if (ago.person <= RECENT * 60) return true;
-  if (!(ago.watching <= KEEPING_TRACK)) throw untold(ago.watching === undefined ? "my.ouro.bot has never said it is keeping track of who uses it" : `my.ouro.bot last said it is keeping track ${Math.round(ago.watching / 60)} minutes ago`);
+  if (ago.person <= NOTED) return true;
+  if (history instanceof Error) throw history;
+  // Newest first, up to the one that was already live when the time looked at began.
+  const deploys = (history?.deployments ?? []).map(({ created_on, versions }) => ({ at: Date.parse(created_on), versions: versions.map((one) => one.version_id) })).sort((a, b) => b.at - a.at);
+  const before = deploys.findIndex(({ at }) => at <= Date.now() - LIVE * 1000);
+  if (before < 0) throw untold("Cloudflare's list of my.ouro.bot's deploys doesn't go back far enough");
+  const [now] = deploys;
+  for (const id of new Set(deploys.slice(0, before + 1).flatMap(({ versions }) => versions))) {
+    if (ago[id] === undefined) throw untold(`version ${id.slice(0, 8)} of my.ouro.bot was live in the last ${LIVE / 60} minutes and hasn't said that it notes who uses it`);
+    if (now.versions.includes(id) && ago[id] > KEEPING_TRACK) throw untold(`my.ouro.bot last said that it notes who uses it ${Math.round(ago[id] / 60)} minutes ago`);
+  }
   return false;
 }
 
