@@ -17,7 +17,7 @@ Code analysis builds models of MECHANISM. Many mechanisms produce similar sympto
 
 1. **Enumerate the hypothesis space.** Even rough buckets — for a runtime symptom, the rough hypothesis space almost always includes:
    - **State of system**: deployed version, config loaded, feature flag.
-   - **Identity / authorization**: user role, tenant membership, app permissions, scope claims.
+   - **Identity / authorization**: user role, tenant membership, app permissions, scope claims. When `gh` says a token is invalid, returns HTTP 401 or hangs, read `interaction-style`, "Fix the tooling", before you report a cause: on a Mac, a locked login keychain can give the same answer as a bad token.
    - **Routing / reachability**: did the request reach the code, or bounce earlier (auth middleware, edge route, dev-server proxy, DNS).
    - **Code-level bug**: actual mechanism in the code path being exercised.
    - **Downstream**: backend rejected the proxied call.

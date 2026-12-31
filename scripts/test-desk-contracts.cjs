@@ -1260,6 +1260,13 @@ contract("an investigation that names a fix ends with the line that starts it", 
   assert.match(read("preflight-actions"), /its last line is the one action you recommend: "Say go and I'll /u);
   assert.match(read("runtime-symptom-investigation"), /the last line is `Say go and I'll /u);
 });
+contract("an agent investigating a gh sign-in failure is sent to the keychain check (#4173)", () => {
+  const read = (name) => text(`plugins/desk/skills/${name}/SKILL.md`);
+  const pointer = read("runtime-symptom-investigation").match(/When `gh` says a token is invalid[^\n]+?read `([a-z-]+)`, "([^"]+)", before you report a cause/u);
+  assert.ok(pointer, "runtime-symptom-investigation doesn't point to the gh sign-in check");
+  const section = read(pointer[1]).split(/^### /mu).find((part) => part.startsWith(pointer[2]));
+  assert.match(section ?? "", /security show-keychain-info/u);
+});
 contract("the store playbook states the outcome report keys as fact", () => {
   const playbook = text("plugins/desk/docs/factory-store-playbook.md");
   assert.doesNotMatch(playbook, /Marked for the lead/u);
