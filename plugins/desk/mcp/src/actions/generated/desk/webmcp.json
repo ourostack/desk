@@ -434,7 +434,7 @@
           },
           "turn_end": {
             "type": "object",
-            "description": "Structured turn-end closure for the focused card (done, waiting, blocked, or no_ready_work), keeping machine bookkeeping out of operator replies.",
+            "description": "Before ending a waiting turn, record on, expires (next UTC check) and blocks here. The stop hook saves this session's wait for cleanup; it does not schedule a check. When the wait is over, end it with clear: true, or with done or no_ready_work here. Also accepts done, blocked or no_ready_work.",
             "properties": {
               "kind": {
                 "type": "string",
@@ -464,11 +464,11 @@
               },
               "wake": {
                 "type": "string",
-                "description": "For waiting: automation id returned by save_session_automation or get_session_automation."
+                "description": "For waiting (optional): automation id returned by save_session_automation or get_session_automation. Needed only to verify a scheduled wake, not to record the wait."
               },
               "expires": {
                 "type": "string",
-                "description": "For waiting: ISO 8601 timestamp within 7 days."
+                "description": "For waiting: next check as an ISO 8601 timestamp with timezone, in the future and within 7 days. The stop hook records it in UTC; reaching it does not clear the wait."
               },
               "blocks": {
                 "type": "string",
