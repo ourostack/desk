@@ -7,15 +7,29 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { suiteFiles } from "./suite-files.mjs"
-import { assignShards, defaultTablePath, shardOutputs, shardsNeeded } from "./suite-shards.mjs"
+import { latestAttempts } from "./windows-suite-verdict.mjs"
+import { assignShards, defaultTablePath, SHARD_TARGET_SECONDS, shardOutputs, shardsNeeded } from "./suite-shards.mjs"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const defaultTests = path.resolve(here, "..", "..", "tests", "desk", "mcp", "__tests__")
+const repoRoot = path.resolve(here, "..", "..")
+// Windows must also leave room for an eightfold slowdown before the per-file timeout.
+const WINDOWS_FILE_SECONDS = Math.min(SHARD_TARGET_SECONDS, 1600 / 8)
 
-const findResults = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-  const full = path.join(dir, entry.name)
-  return entry.isDirectory() ? findResults(full) : entry.name === "results.json" || entry.name === "timings.json" ? [full] : []
-})
+// Include the run path in the key: the same shard number from two runs is two samples.
+function findResults(folders) {
+  const inputs = []
+  for (const { name } of latestAttempts(folders.map((folder) => ({ name: path.resolve(folder) })))) {
+    const children = []
+    for (const entry of fs.readdirSync(name, { withFileTypes: true })) {
+      const full = path.join(name, entry.name)
+      if (entry.isDirectory()) children.push(full)
+      else if (entry.name === "results.json" || entry.name === "timings.json") inputs.push(full)
+    }
+    if (children.length) inputs.push(...findResults(children))
+  }
+  return inputs
+}
 
 const mean = (values) => (values.length === 0 ? 1 : values.reduce((a, b) => a + b, 0) / values.length)
 // The median, so one run that was slow (a loaded runner, a retry) cannot set a file's weight.
@@ -49,10 +63,11 @@ export function driftedFiles(results, table, { factor = 2, minSeconds = 20 } = {
 }
 
 // Median seconds per file over every results.json (a Windows shard) or timings.json (a coverage shard) under the folders, for files that still exist under the root their names are relative to.
-export function refreshTable(folders, root = defaultTests, previous = { files: {} }) {
+export function refreshTable(folders, root = defaultTests, previous = { files: {} }, { inventory, measured } = {}) {
   const samples = new Map()
-  const inputs = folders.flatMap((folder) => findResults(folder))
+  const inputs = findResults(folders)
   if (inputs.length === 0) throw new Error("no results.json or timings.json found under the given folders")
+  const limit = inputs.some((input) => path.basename(input) === "results.json") ? WINDOWS_FILE_SECONDS : SHARD_TARGET_SECONDS
   for (const input of inputs) {
     const { results, file_seconds } = JSON.parse(fs.readFileSync(input, "utf8"))
     for (const [file, seconds] of results ? results.filter((r) => !r.timedOut).map((r) => [r.file, r.ms / 1000]) : Object.entries(file_seconds)) {
@@ -60,11 +75,15 @@ export function refreshTable(folders, root = defaultTests, previous = { files: {
     }
   }
   const files = {}
+  const overLimit = {}
   // A file with no new sample keeps its old weight; a file with none at all is left to the default.
   for (const file of [...new Set([...samples.keys(), ...Object.keys(previous.files ?? {})])].sort()) {
-    if (!fs.existsSync(path.join(root, file))) continue
+    if (inventory ? !inventory.has(file) : !fs.existsSync(path.join(root, file))) continue
     const seen = samples.get(file)
-    files[file] = seen ? Math.round(median(seen) * 10) / 10 : previous.files[file]
+    if (seen) measured?.add(file)
+    const seconds = seen ? Math.round(median(seen) * 10) / 10 : previous.overLimit?.[file] ?? previous.files[file]
+    files[file] = Math.min(seconds, limit)
+    if (seconds > limit) overLimit[file] = seconds
   }
   if (Object.keys(files).length === 0) throw new Error(`none of the measured files exist under ${root}; pass the folder their names are relative to as --tests-root`)
   return {
@@ -74,7 +93,15 @@ export function refreshTable(folders, root = defaultTests, previous = { files: {
     // The mean of the per-file medians, not their median: most files take a second or two, but a new file that is slow is far likelier than a new file that is faster than typical, and a heavy guess only costs a little balance.
     defaultSeconds: Math.max(1, Math.round(mean(Object.values(files)))),
     files,
+    ...(Object.keys(overLimit).length ? { overLimit } : {}),
   }
+}
+
+// A former coverage entry point can still exist as a standalone command after a split.
+// Only the refresh needs the build tools; Windows verdicts have a sparse checkout.
+export async function coverageInventory() {
+  const { collectCoverageTestFiles } = await import("../../tools/desk-build/coverage/runner.js")
+  return new Set(collectCoverageTestFiles({ repoRoot, offline: { selected: true } }))
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -86,8 +113,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const positional = rest.filter((a, i) => !a.startsWith("--") && !String(rest[i - 1] ?? "").startsWith("--"))
   const previous = fs.existsSync(tablePath) ? JSON.parse(fs.readFileSync(tablePath, "utf8")) : { files: {} }
   if (command === "refresh") {
-    const table = refreshTable(positional.map((p) => path.resolve(p)), testsRoot, previous)
+    const table = refreshTable(positional.map((p) => path.resolve(p)), testsRoot, previous, { inventory: testsRoot === repoRoot ? await coverageInventory() : undefined })
     fs.writeFileSync(tablePath, JSON.stringify(table, null, 1) + "\n")
+    for (const [file, seconds] of Object.entries(table.overLimit ?? {})) console.warn(`${file} takes ${seconds}s, above ${table.files[file]}s: split it or make it faster.`)
     const files = suiteFiles(testsRoot)
     const plan = assignShards(files, shardsNeeded(files, table), table)
     console.log(`wrote ${Object.keys(table.files).length} files from ${table.inputs} results files; default ${table.defaultSeconds}s; ${plan.length}-shard plan (minutes): ${plan.map((s) => Math.round(s.seconds / 60)).join(" ")}`)

@@ -22,7 +22,7 @@ function git(root, args) {
   return result.stdout.trim()
 }
 
-async function fixture() {
+async function fixture({ finished = false } = {}) {
   const root = await mkTempDeskRoot()
   const origin = path.join(root, "origin.git"), main = path.join(root, "main"), mine = path.join(root, "mine")
   await fs.mkdir(main)
@@ -31,7 +31,8 @@ async function fixture() {
   git(main, ["config", "user.email", "test@example.com"])
   git(main, ["config", "user.name", "Test"])
   for (const folder of ["source/job", "source/keeper", "other"]) await fs.mkdir(path.join(main, folder), { recursive: true })
-  for (const folder of ["source/job", "source/keeper"]) await fs.writeFile(path.join(main, folder, "task.md"), CARD)
+  await fs.writeFile(path.join(main, "source/job/task.md"), finished ? CARD.replace("status: processing", "status: done") : CARD)
+  await fs.writeFile(path.join(main, "source/keeper/task.md"), CARD)
   for (const folder of ["source", "other"]) await fs.writeFile(path.join(main, folder, "track.md"), TRACK)
   await fs.writeFile(path.join(main, "source/job/notes.md"), "Original notes.\n")
   git(main, ["add", "."])
@@ -60,10 +61,13 @@ const invoke = (f, operation, spawnGit = spawnSync) => operation.run({
   schedulePush() { f.queued = true },
 })
 
+// A finished card folds in one write. A live card saves the keeper first, which can bring in main's changes.
+const moving = (operation) => fixture({ finished: operation === operations.merge })
+
 for (const [name, operation] of Object.entries(operations)) {
   for (const kind of ["edit", "add", "delete"]) for (const when of ["before", "during"]) {
     test(`${name} move keeps a pushed ${kind} ${when} publication`, async () => {
-      const f = await fixture()
+      const f = await moving(operation)
       const file = `source/job/${kind === "add" ? "extra.md" : "notes.md"}`
       await change(f.main, kind, file)
       if (when === "before") publish(f)
@@ -78,16 +82,31 @@ for (const [name, operation] of Object.entries(operations)) {
       assert.equal(result.commit?.status, "failed", JSON.stringify(result))
       assert.match(result.commit.reason, new RegExp(file.replaceAll(".", "\\.")), JSON.stringify(result))
       assert.match(JSON.stringify(result.commit.route_around), /staged move|staged files/u)
+      assert.match(result.commit.reason, /nothing was published/u)
       assert.equal(result.desk_push, undefined)
       assert.notEqual(f.queued, true)
       assert.equal(git(f.mine, ["ls-files", "--", operation.from]), "", "the local move stays staged, not undone")
       assert.notEqual(git(f.mine, ["ls-files", "--", operation.to]), "")
       assert.equal(pushes, when === "during" ? 1 : 0)
+      if (kind === "edit" && when === "before") {
+        const [cmd, ...args] = result.commit.route_around.steps[0].argv
+        const compared = spawnSync(cmd, args, { encoding: "utf8", timeout: 30_000 })
+        assert.equal(compared.status, 1, compared.stderr)
+        assert.match(compared.stdout, /Already pushed by another session/u)
+        assert.match(compared.stdout, /Original notes/u)
+        assert.match(result.commit.route_around.steps[1].step, /(?:task|track)_update/u)
+        const clean = path.join(path.dirname(f.mine), "retry")
+        git(f.main, ["worktree", "add", "-q", "-b", "retry", clean, "origin/main"])
+        const retried = await invoke({ mine: clean }, operation)
+        assert.equal(retried.commit, undefined, JSON.stringify(retried))
+        assert.equal(git(f.origin, ["show", `main:${operation.to}/${name === "track" ? "job/" : ""}notes.md`]), "Already pushed by another session.")
+        assert.equal(git(f.mine, ["show", `:${operation.to}/${name === "track" ? "job/" : ""}notes.md`]), "Original notes.")
+      }
     })
   }
 
   test(`${name} move publishes despite an unrelated push outside its folders`, async () => {
-    const f = await fixture()
+    const f = await moving(operation)
     await change(f.main, "add", "unrelated.md")
     publish(f)
     const result = await invoke(f, operation)
@@ -99,7 +118,7 @@ for (const [name, operation] of Object.entries(operations)) {
   })
 
   test(`${name} move preserves a file pushed only to its destination`, async () => {
-    const f = await fixture()
+    const f = await moving(operation)
     const file = `${operation.to}/remote-only.md`
     await change(f.main, "add", file)
     publish(f)
@@ -111,6 +130,77 @@ for (const [name, operation] of Object.entries(operations)) {
     assert.equal(git(f.origin, ["show", `main:${file}`]), "Already pushed by another session.")
   })
 }
+
+for (const kind of ["edit", "add", "delete"]) for (const when of ["before", "during"]) {
+  test(`a live fold takes in a pushed ${kind} ${when} the keeper save`, async () => {
+    const f = await fixture()
+    const file = kind === "add" ? "extra.md" : "notes.md"
+    await change(f.main, kind, `source/job/${file}`)
+    if (when === "before") publish(f)
+    let pushes = 0
+    const result = await invoke(f, operations.merge, (command, args, options) => {
+      if (args.includes("push") && ++pushes === 1 && when === "during") publish(f)
+      return spawnSync(command, args, options)
+    })
+    assert.equal(result.desk_push, "published", JSON.stringify(result))
+    assert.equal(result.kept_task.desk_push, "published")
+    assert.equal(pushes, when === "during" ? 3 : 2)
+    assert.equal(git(f.origin, ["ls-tree", "main", "--", "source/job"]), "")
+    const target = `${operations.merge.to}/${file}`
+    if (kind === "delete") assert.equal(git(f.origin, ["ls-tree", "main", "--", target]), "")
+    else assert.equal(git(f.origin, ["show", `main:${target}`]), "Already pushed by another session.")
+  })
+}
+
+test("a live fold rechecks after the keeper save and a rejected move push", async () => {
+  const f = await fixture()
+  let pushes = 0
+  const result = await invoke(f, operations.merge, (command, args, options) => {
+    if (args.includes("push") && ++pushes === 2) {
+      git(f.main, ["pull", "-q", "--ff-only", "origin", "main"])
+      git(f.main, ["rm", "-q", "source/job/notes.md"])
+      git(f.main, ["commit", "-qm", "Remove the notes"])
+      publish(f)
+    }
+    return spawnSync(command, args, options)
+  })
+  assert.equal(pushes, 2)
+  assert.equal(result.kept_task.desk_push, "published")
+  assert.equal(result.commit?.status, "failed", JSON.stringify(result))
+  assert.match(result.commit.reason, /source\/job\/notes\.md/u)
+  assert.equal(git(f.origin, ["rev-parse", "main"]), git(f.main, ["rev-parse", "HEAD"]))
+})
+
+const rename = { ...operations.task, input: { track: "source", slug: "job", to_slug: "work" } }
+for (const removal of ["archive", "rename", "delete"]) test(`a stale rename names the ${removal} commit that removed the original task`, async () => {
+  const f = await fixture()
+  if (removal === "delete") git(f.main, ["rm", "-qr", "source/job"])
+  else {
+    await fs.mkdir(path.join(f.main, "source/_archive"))
+    git(f.main, ["mv", "source/job", removal === "archive" ? "source/_archive/job" : "source/elsewhere"])
+  }
+  git(f.main, ["commit", "-qm", `Another session: ${removal}`])
+  const removed = git(f.main, ["rev-parse", "HEAD"])
+  await change(f.main, "add", "unrelated.md")
+  publish(f)
+  const result = await invoke(f, rename)
+  assert.equal(result.commit?.status, "failed", JSON.stringify(result))
+  assert.match(result.commit.reason, /source\/job\/task\.md/u)
+  assert.ok(result.commit.reason.includes(removed), result.commit.reason)
+  assert.equal(git(f.origin, ["rev-parse", "main"]), git(f.main, ["rev-parse", "HEAD"]))
+  assert.equal(git(f.origin, ["ls-tree", "main", "--", "source/work"]), "")
+})
+
+test("a task the default branch never had can still be renamed", async () => {
+  const f = await fixture()
+  await fs.mkdir(path.join(f.mine, "source/new"))
+  await fs.writeFile(path.join(f.mine, "source/new/task.md"), CARD.replace("Synthetic task", "New work"))
+  git(f.mine, ["add", "source/new"])
+  git(f.mine, ["commit", "-qm", "Create a task only here"])
+  const result = await invoke(f, { ...rename, input: { ...rename.input, slug: "new" } })
+  assert.equal(result.desk_push, "published", JSON.stringify(result))
+  assert.match(git(f.origin, ["show", "main:source/work/task.md"]), /New work/u)
+})
 
 test("a move stops when a pushed file was changed back to its earlier version", async () => {
   const f = await fixture()
@@ -163,23 +253,27 @@ test("a move checks the head from before the folder was staged", async () => {
 for (const [name, head] of [["failed read", { status: 1, stdout: "", stderr: "HEAD unavailable" }], ["empty result", { status: 0, stdout: "", stderr: "" }]]) {
   test(`a move stops when it cannot pin the starting HEAD (${name})`, async () => {
     const f = await fixture()
-    const spawnGit = (command, args, options) => args.includes("HEAD^{commit}")
+    const spawnGit = (command, args, options) => args.includes("rev-parse") && args.includes("-q") && args.includes("HEAD")
       ? head
       : spawnSync(command, args, options)
-    await assert.rejects(invoke(f, operations.task, spawnGit), /reading HEAD before the move/u)
+    await assert.rejects(invoke(f, operations.task, spawnGit), /can't tell what Git holds/u)
     assert.equal(git(f.mine, ["status", "--porcelain"]), "")
   })
 }
 
 test("a move stops when HEAD cannot be read during publication", async () => {
   const f = await fixture()
-  let headReads = 0
+  let refused = false
   const spawnGit = (command, args, options) => {
-    if (args.includes("HEAD^{commit}") && ++headReads === 2) return { status: 1, stdout: "", stderr: "HEAD unavailable" }
+    if (args.includes("diff") && args.includes("--name-only") && args.includes("HEAD") && args.includes("other/job")) {
+      refused = true
+      return { status: 1, stdout: "", stderr: "HEAD unavailable" }
+    }
     return spawnSync(command, args, options)
   }
   const remote = git(f.origin, ["rev-parse", "main"])
   const result = await invoke(f, operations.task, spawnGit)
+  assert.ok(refused)
   assert.equal(result.commit?.status, "failed", JSON.stringify(result))
   assert.match(result.commit.reason, /checkout changed after the move began/u)
   assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
@@ -292,7 +386,7 @@ test("a move does not restore a remotely deleted log", async () => {
 
 for (const [name, operation] of Object.entries(operations)) for (const kind of ["edit", "add", "delete"]) for (const when of ["before", "during"]) {
   test(`${name} move keeps a pushed log ${kind} ${when} publication`, async () => {
-    const f = await fixture()
+    const f = await moving(operation)
     const file = "source/job/log.md"
     if (kind !== "add") {
       await fs.writeFile(path.join(f.main, file), "# Log\n\nOriginal entry.\n")
@@ -314,6 +408,7 @@ for (const [name, operation] of Object.entries(operations)) for (const kind of [
     }
     const remote = git(f.main, ["rev-parse", "HEAD"])
     const result = await invoke(f, operation, spawnGit)
+    assert.equal(raced, when === "during")
     if (result.commit) {
       assert.equal(result.commit.status, "failed", JSON.stringify(result))
       assert.match(result.commit.reason, /source\/job\/log\.md/u)
@@ -338,6 +433,26 @@ test("a move stops if Git cannot read the folder history", async () => {
   assert.match(result.commit.reason, /Git returned no history or comparison for the moved folders/u)
   assert.match(JSON.stringify(result.commit.route_around), /staged move/u)
   assert.equal(git(f.origin, ["rev-parse", "main"]), remote)
+})
+
+for (const step of ["ancestor", "diff"]) test(`a failed ${step} check during a remote rewind cannot publish a move`, async () => {
+  const f = await fixture()
+  const original = git(f.main, ["rev-parse", "HEAD"])
+  await change(f.main, "edit", "source/job/notes.md")
+  publish(f)
+  const tip = git(f.main, ["rev-parse", "HEAD"])
+  git(f.origin, ["update-ref", "refs/heads/main", original])
+  let refused = false
+  const result = await invoke(f, operations.task, (command, args, options) => {
+    if (args.includes(tip) && args.includes(original) && args.includes(step === "ancestor" ? "--is-ancestor" : "diff")) {
+      refused = true
+      return { status: 128, stderr: "unreadable" }
+    }
+    return spawnSync(command, args, options)
+  })
+  assert.ok(refused)
+  assert.match(result.commit.reason, /Git returned no history or comparison/u)
+  assert.equal(git(f.origin, ["rev-parse", "main"]), original)
 })
 
 for (const fetched of [false, true]) test(`a move stops after the tracked remote is rewound across a folder change${fetched ? " and fetched" : ""}`, async () => {

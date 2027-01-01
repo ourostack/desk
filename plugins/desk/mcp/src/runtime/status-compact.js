@@ -82,7 +82,7 @@ export function startingStatus(admission) {
       fix: `Reconnect this session's Desk MCP server to start a fresh attempt, then send the refused call again. If your host cannot reconnect it, restart that session's Desk server through the host. ${kept}`,
     }
   }
-  return { summary: `${summary} Call desk_status again in about ${STARTING_WAIT}.`, fix: `${STARTING_FIX}${serverNote(admission.restarting)}` }
+  return { summary: `${summary} Call desk_status again in about 10 s.`, fix: `${STARTING_FIX}${serverNote(admission.restarting)}` }
 }
 
 function line(value) {

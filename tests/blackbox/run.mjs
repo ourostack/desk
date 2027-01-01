@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url"
 import { McpSession, NativeReceiptCollector, nativeReceiptLaunch, nativeReceiptTraceRequested, nativeStageTraceRequested,
   nativeReceiptArtifactJson, NATIVE_RECEIPT_SOURCE_FILES } from "./lib/mcp.mjs"
 import { hookContext, hookEntries, measureSkillIntake, observeIntakeStatus, runHook } from "./lib/hooks.mjs"
-import { browserEnv, claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, WINDOWS } from "./lib/world.mjs"
+import { browserEnv, claudeConfigDir, copyTree, deskStateDir, git, installPlugins, makeDesk, makeHome, makeTempRoot, NOTES, personEnv, stageIndexNote, uncommittedChanges, WINDOWS } from "./lib/world.mjs"
 import { childPids, treeRssKiB } from "./lib/proc.mjs"
 import { actionsProgress } from "./lib/progress.mjs"
 import { repeatWaitMs } from "./lib/repeat-wait.mjs"
@@ -302,8 +302,8 @@ async function hostSession(options, host, repeat, shared) {
   await endHooks(ctx, world)
   await check(ctx, "git.sync_end_pushes_or_records", "git", async () => {
     const local = git(world.desk, ["rev-parse", "HEAD"], env)
-    const status = git(world.desk, ["status", "--porcelain"], env)
-    assert(status === "", `the desk was left with uncommitted changes:\n${status}`)
+    const changes = uncommittedChanges(world.desk, env)
+    assert(!changes, changes)
     const remoteHead = git(world.root, ["--git-dir", world.remote, "rev-parse", "main"], env)
     shared.unpushed[host] = remoteHead !== local
   })
@@ -811,6 +811,8 @@ async function deskTools(ctx, world, session, shared, options) {
     git(world.root, ["clone", "-q", "--no-local", world.remote, clone], env)
     assert(fs.existsSync(path.join(clone, "search-quality", "rank-recent-cards-higher", "planning.md")), "the remote clone lacks the saved planning doc")
     assert(fs.existsSync(path.join(clone, "garden-schedule", "track.md")), "the remote clone lacks the renamed track")
+    const changes = uncommittedChanges(desk, env)
+    assert(!changes, `Before the slow update, ${changes}`)
   })
   await timedOutTaskUpdate(ctx, world, session)
 }
@@ -829,9 +831,8 @@ function runArgv(argv, env) {
 }
 
 /**
- * A task_update whose card commit runs past its time budget (util/git-stage.js, 10 s) is finished inside the same call when the cut-off commit left nothing
- * behind (it is read back, found absent and run once more with room). Where the slow hook's process still holds the index, the call hands back a route_around,
- * and it is finished as an agent would: the slow hook is removed, then each step's argv runs in order until the route says to stop.
+ * The card's pre-commit hook takes longer than an ordinary Git call. Check the result immediately, then follow the push to the remote.
+ * If Desk hands back a route_around, finish it as an agent would: remove the slow hook and run each step's argv in order until the route says to stop.
  */
 async function timedOutTaskUpdate(ctx, world, session) {
   const { desk, env } = world
@@ -839,8 +840,8 @@ async function timedOutTaskUpdate(ctx, world, session) {
   const slug = "rank-recent-cards-higher"
   const card = `${track}/${slug}/task.md`
   const note = "Checked the recency boost against last week's searches."
-  const hooksDir = path.resolve(desk, git(desk, ["rev-parse", "--git-path", "hooks"], env))
-  await check(ctx, "task_update.slow_commit_finished", "tools", async () => {
+  async function commitNote() {
+    const hooksDir = path.resolve(desk, git(desk, ["rev-parse", "--git-path", "hooks"], env))
     // Desk's guard stays the pre-commit hook; a hook that was there before is chained after it (desk/card-commit-guard.js).
     const guard = path.join(hooksDir, "pre-commit")
     assert(fs.existsSync(guard) && fs.readFileSync(guard, "utf8").includes("desk-card-commit-guard"), "Desk's card guard is not the pre-commit hook, so the slow hook would not run beside it")
@@ -883,16 +884,30 @@ async function timedOutTaskUpdate(ctx, world, session) {
       const trail = JSON.stringify({ route: trace.map((t) => ({ status: t.status, out: t.stdout.slice(0, 300) })), committedLocally: committedLocally.map((t) => t.status) }).slice(0, 900)
       assert(finished, `the route did not commit the card change; the tool reported ${commit.status} (${commit.reason}); the route stopped: ${trail}`)
     }
+  }
 
-    const head = git(desk, ["rev-parse", "HEAD"], env)
-    assert(JSON.stringify(git(desk, ["show", "--name-only", "--format=", "HEAD"], env).split("\n").filter(Boolean)) === JSON.stringify([card]), `the commit changed more than ${card}`)
-    assert(git(desk, ["status", "--porcelain"], env) === "", "the desk was left with uncommitted changes")
-    assert(fs.readFileSync(path.join(desk, card), "utf8").includes(note), "the committed card lacks the progress note")
-    await waitFor(async () => {
-      let remoteHead = ""
-      try { remoteHead = git(world.root, ["--git-dir", world.remote, "rev-parse", "main"], env) } catch { /* not yet */ }
-      return { done: remoteHead === head, detail: { remoteHead, head } }
-    }, { timeoutMs: 60000, intervalMs: 500, label: "the route publishes the card commit to origin's main" })
+  await check(ctx, "task_update.slow_commit_finished", "tools", async () => {
+    let changes
+    try {
+      await commitNote()
+      const head = git(desk, ["rev-parse", "HEAD"], env)
+      const files = git(desk, ["show", "--name-only", "--format=", head], env).split("\n").filter(Boolean)
+      assert(files.length === 1 && files[0] === card, `expected a commit of only ${card}, found:\n${files.join("\n")}`)
+      // Never retry the status read: a later push or session cleanup must not mask a dirty checkout.
+      changes = uncommittedChanges(desk, env)
+      assert(git(desk, ["show", `${head}:${card}`], env).includes(note), "the committed card lacks the progress note")
+      assert(fs.readFileSync(path.join(desk, card), "utf8").includes(note), "the card on disk lacks the progress note")
+      await waitFor(async () => {
+        let remoteHead = ""
+        try { remoteHead = git(world.root, ["--git-dir", world.remote, "rev-parse", "main"], env) } catch { /* not yet */ }
+        return { done: remoteHead === head, detail: { remoteHead, head } }
+      }, { timeoutMs: 60000, intervalMs: 500, label: "the route publishes the card commit to origin's main" })
+    } catch (error) {
+      changes ??= uncommittedChanges(desk, env)
+      if (!changes) throw error
+      throw new Error(`${changes}\n${error instanceof Error ? error.message : String(error)}`, { cause: error })
+    }
+    assert(!changes, `${changes}\nThe progress note reached origin's main.`)
   })
 }
 
@@ -1108,7 +1123,9 @@ function summarize(options, shared, wallMs) {
     entry.runs += 1
     entry[r.ok ? "passed" : "failed"] += 1
     entry.ms.push(r.ms)
-    if (r.error && entry.errors.length < 3) entry.errors.push(r.error)
+    // Compare all three checkout readings even when a later repeat fails differently.
+    const checkout = ["git.commits_reach_remote", "task_update.slow_commit_finished", "git.sync_end_pushes_or_records"].includes(r.id)
+    if (r.error && (checkout || entry.errors.length < 3)) entry.errors.push(r.error)
   }
   const checkRows = Object.values(checks).map((c) => ({ ...c, p50_ms: median(c.ms), p95_ms: percentile(c.ms, 95), ms: undefined }))
   const metricRows = {}
@@ -1193,7 +1210,12 @@ function markdown(summary) {
   const failing = summary.checks.filter((c) => c.failed > 0)
   if (failing.length) {
     lines.push("", "## Failures", "")
-    for (const f of failing) lines.push(`- ${f.host} ${f.id}${f.known ? ` (known: ${f.known})` : ""}: ${f.errors[0]?.replace(/\s+/gu, " ").slice(0, 300)}`)
+    for (const f of failing) {
+      // Indented code keeps Git's columns and filenames literal in the Actions summary.
+      const error = f.errors[0] ?? ""
+      const preview = error.length > 300 ? `${error.slice(0, 300)}... (full error in JSON)` : error
+      lines.push(`- ${f.host} ${f.id}${f.known ? ` (known: ${f.known})` : ""}:`, "", ...preview.split(/\r?\n/u).map(line => `      ${line}`), "")
+    }
   }
   return `${lines.join("\n")}\n`
 }

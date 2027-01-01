@@ -51,6 +51,17 @@ test("a step's state follows its PR: open is in review, merged but unlabeled is 
   assert.match(await fs.readFile(file, "utf8"), /- \d{4}-\d\d-\d\d: checked/u, "the note and the refreshed cells are one write")
 })
 
+test("a step put back in the call that sends a finished card back stays back, though its merged PR reads as delivered", async () => {
+  const delivered = github({ 1: { merged: true, labels: ["released"] }, 2: { merged: true, labels: ["released"] } })
+  const { root, file } = await newCard(`| a | — | widgets | delivered | ${url(1)} |\n| b | — | widgets | delivered | ${url(2)} |`)
+  await update(root, { status: "done", evidence: url(1) }, delivered)
+  const result = await update(root, { status: "processing", return_reason: "agent_error", step: { id: "a", state: "in progress" } }, delivered)
+  assert.deepEqual(await rows(file), { a: "in progress", b: "delivered" })
+  assert.match(result.steps_notes.join(), new RegExp(url(1), "u"), "the answer keeps the link")
+  await update(root, note, delivered)
+  assert.deepEqual(await rows(file), { a: "in progress", b: "delivered" })
+})
+
 test("a delivered step makes its dependent ready, and the answer says so", async () => {
   const { root } = await newCard(`| a | — | widgets | in review | ${url(1)} |\n| b | a | widgets | pending | — |`)
   const result = await update(root, note, github({ 1: { merged: true, labels: ["released"] } }))

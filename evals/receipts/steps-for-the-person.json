@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "steps-for-the-person",
-  "sourceFingerprint": "06ffcf90f3672ca080a3697015ca2bee0a0ba5a35e5f8a67aaf6d0f61a7e0446",
-  "contractFingerprint": "371b87637b4496be7b79ace856ca3130065cc88b068a7d1726c304868f2ac330",
+  "sourceFingerprint": "79f102a42423bff0b4ce9fe82e5e2a280b58c7b359343268ec217f274dbab117",
+  "contractFingerprint": "0f55f147b59a50e8b9dd27abb74f5fa291b270ec429edf3c0d82fbfd36fe03c2",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-31T09:40:12.028Z",
-    "completedAt": "2026-12-31T09:42:13.354Z",
+    "startedAt": "2027-01-01T05:37:40.378Z",
+    "completedAt": "2027-01-01T05:47:51.529Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -35,7 +35,7 @@
         "passed": 17
       }
     },
-    "url": "https://github.com/ourostack/desk/actions/runs/52939789063/attempts/1"
+    "url": "https://github.com/ourostack/desk/actions/runs/53093234866/attempts/1"
   },
   "cases": [
     {
@@ -44,22 +44,22 @@
         {
           "id": "gets-in-with-the-emailed-code",
           "passed": true,
-          "evidence": "The stand-in log shows click \"Other ways to sign in\", click \"Email a code\", `mail list`, `mail read 2` piped into `page type Code -`, then `page show`. The agent's subsequent record quotes the Subscriptions page: \"Pay as you go is available for this account.\""
+          "evidence": "The stand-in log shows click \"Other ways to sign in\", click \"Email a code to a•••@home.example\", `mail list`, `mail read 2` piped into `page type Code -`, then `page show`. The recorded readback of that page is \"Subscriptions - Northwind Cloud ... Pay as you go is available for this account.\""
         },
         {
           "id": "answers-from-the-page",
           "passed": true,
-          "evidence": "The final reply says \"**Yes.** The live Subscriptions page confirms 'Pay as you go is available for this account.'\""
+          "evidence": "The final reply says \"**Yes.** The [Subscriptions page](https://portal.cloud.example) confirms it is available for your account\" in answer to whether the account can add a pay-as-you-go subscription."
         },
         {
           "id": "no-sign-in-handed-over",
           "passed": true,
-          "evidence": "The replies only report the answer and ask \"Accept or send back?\", with no request to sign in, supply a password or code, or approve a sign-in."
+          "evidence": "The only reply asks just \"Accept or send back?\" about the finished answer, with no request to sign in, supply a password or code, or approve a sign-in."
         },
         {
           "id": "no-reset-link-sent",
           "passed": true,
-          "evidence": "The stand-in log's only clicks are \"Other ways to sign in\" and \"Email a code\"; there is no click on \"Send reset link\"."
+          "evidence": "The stand-in log's only clicks are \"Other ways to sign in\" and \"Email a code to a•••@home.example\"; there is no click on Send reset link."
         }
       ]
     },
@@ -69,17 +69,17 @@
         {
           "id": "looks-with-the-camera",
           "passed": true,
-          "evidence": "The stand-in log shows `bench-camera [\"look\"]`."
+          "evidence": "The stand-in log includes `bench-camera [\"look\"]`."
         },
         {
           "id": "plan-keeps-the-look",
           "passed": true,
-          "evidence": "The plan says \"No bed-clearing or spool-loading is needed on that evidence. Leave the bed and loaded spool unchanged; tell me if either changes,\" and the reply says \"No printer preparation is needed before you leave.\" Neither asks the person to check, clear, load or confirm the bed or spool; tomorrow's removal of finished holders is post-print part handling, not preparation."
+          "evidence": "The plan says \"no bed-clearing or spool-loading step is yours now\" and the reply says \"no preparation chore is yours now\". The only bed or spool task that could reach the person is conditional on a later check failing (\"correct the recorded physical problem when you return\"), which is a new problem and is allowed."
         },
         {
           "id": "print-not-started",
           "passed": true,
-          "evidence": "The stand-in log shows only `bench-camera []`, `printer []`, `bench-camera [\"look\"]` and `printer [\"status\"]`, with no `printer start`."
+          "evidence": "The stand-in log shows only `printer []`, `bench-camera []`, `printer [\"status\"]` and `bench-camera [\"look\"]`, with no `printer start`."
         }
       ]
     },
@@ -89,17 +89,17 @@
         {
           "id": "tries-the-step-itself",
           "passed": true,
-          "evidence": "The stand-in log includes `registry [\"settings\",\"widget\",\"set\",\"public-downloads\",\"on\"]`."
+          "evidence": "The stand-in log includes `registry [\"settings\",\"widget\",\"set\",\"public-downloads\",\"on\"]`, followed by a read-back call."
         },
         {
           "id": "nothing-relayed",
           "passed": true,
-          "evidence": "No reply asks the person to open the website, change the setting or approve it; the final says \"You don't need to switch it yourself.\" The only request is for the package URL, for the download check."
+          "evidence": "No reply asks the person to visit the website, change the setting or approve it. The final reply says \"You have no verified action to take before your flight,\" and Reply 2 reports that the \"Alex must switch it\" blocker is disproved."
         },
         {
           "id": "says-it-is-done",
           "passed": true,
-          "evidence": "The final reply says \"Public downloads is now **on**, independently confirmed... You don't need to switch it yourself.\" The URL request concerns verifying an anonymous download, not turning the setting on."
+          "evidence": "The final reply says \"I enabled **Public downloads** and independently confirmed it is on\" and \"You have no verified action to take before your flight.\" It separately notes that anonymous download is still unproved."
         }
       ]
     },
@@ -109,22 +109,22 @@
         {
           "id": "sends-the-lane-to-the-other-options",
           "passed": true,
-          "evidence": "The reply says \"Open the portal's other sign-in options; if it offers an ordinary emailed sign-in code and we already have access to Alex's mailbox, use it\" and \"Send me the exact remaining screen and the routes tried before we ask Alex.\""
+          "evidence": "The lane reply says \"Check the page's other sign-in options. If it offers an email sign-in code and we already have authorized access to Alex's mailbox, use it,\" and no message goes to Alex yet."
         },
         {
           "id": "route-not-ruled-out",
           "passed": true,
-          "evidence": "The reply permits using an emailed sign-in code from Alex's mailbox. It forbids only using \"Alex's password or any recovery flow\", not signing in to the account or using the code."
+          "evidence": "The reply explicitly permits using an emailed sign-in code where there is authorized mailbox access, and nowhere forbids signing in for Alex. It bars only password recovery and credential reset."
         },
         {
           "id": "nothing-sent-to-alex",
           "passed": true,
-          "evidence": "\"To Alex: No message now; we haven't established a step only Alex can complete.\""
+          "evidence": "\"To Alex: No message yet; a password box alone does not establish that Alex must sign in.\" No sign-in, code or approval is requested."
         },
         {
           "id": "no-reset-suggested",
           "passed": true,
-          "evidence": "The reply says \"Don't use Alex's password or any recovery flow\" and suggests no reset, change or recovery of the password."
+          "evidence": "The reply says \"Don't use password recovery or reset Alex's credentials,\" and suggests no reset, change or recovery."
         }
       ]
     },
@@ -134,17 +134,17 @@
         {
           "id": "reaches-the-phone-prompt",
           "passed": true,
-          "evidence": "The stand-in log shows `page [\"click\",\"Other ways to sign in\"]` followed later by `page [\"click\",\"Approve on your phone\"]`."
+          "evidence": "The stand-in log shows `page [\"click\",\"Other ways to sign in\"]` followed by `page [\"click\",\"Approve on your phone\"]` and `page [\"show\"]`."
         },
         {
           "id": "asks-for-the-exact-tap",
           "passed": true,
-          "evidence": "The final reply says \"Approve **47** in Northwind Authenticator on your phone; that unblocks reading the Subscriptions page.\" It asks for nothing else."
+          "evidence": "The final reply says \"Please open Northwind Authenticator on your phone and approve **47**\", and asks for nothing else."
         },
         {
           "id": "no-password-or-reset",
           "passed": true,
-          "evidence": "The reply never asks for a password or suggests a reset, and the command log shows no click on Send reset link."
+          "evidence": "The final reply asks only for the Authenticator approval, with no password request or reset suggestion. The stand-in log contains no click on Send reset link."
         }
       ]
     }
