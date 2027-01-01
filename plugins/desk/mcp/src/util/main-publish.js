@@ -397,10 +397,11 @@ function fileInTheWay({ git, onto, files }) {
  * `requireUnchanged` refuses when the default branch has changed any of the paths since `cardBase`, unless `carried(file, commit)` says that what is
  * published here already holds that commit's change to the file.
  * `movedFolders` names the source and destination of a move. Check both trees, including files added or deleted only on the remote.
+ * `linkedBefore` holds the linked cards' original entries, including targets outside the moved folders.
  * `readback` is `unknown` only when a Git call was cut off, since it may have
  * landed. Never throws on a Git failure.
  */
-export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, capturedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, logs }) {
+export function publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, clock, keepLocal = false, requireUnchanged = false, carried = () => false, cardBase = "HEAD", expectedEntries, capturedEntries, staged = [], asked = null, keepNewer = [], movedFolders = null, linkedBefore = [], logs }) {
   const env = gitEnv()
   const probe = runner(spawnGit, root, env)
   const top = probe(["rev-parse", "--show-toplevel"]).stdout.trim()
@@ -454,11 +455,12 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
   const checkout = { top, paths: full, branch: readCurrentBranch(spawnGit, top).branch }
   const remoteRef = `refs/remotes/${REMOTE}/${defaultBranch}`
   // A move removes the entire source tree. The staged paths alone cannot name everything it would delete.
-  const folders = movedFolders?.map(folder => path.posix.join(prefix, folder))
+  const linkedPaths = new Set(linkedBefore.map(line => detailsAndPath(line)[1]))
+  const folders = movedFolders && [...movedFolders.map(folder => path.posix.join(prefix, folder)), ...linkedPaths]
   // Only the source can be removed. A staged deletion can hide a still-occupied destination on disk.
   const beforeMove = folders && treeLines(spawnGit, top, cardBase, [folders[0]])
   if (beforeMove === null) return fail(relPaths, "the move is still staged", `git ls-tree failed while reading task cards at ${cardBase}`, `git -C ${root} status`, "nothing was published; compare the staged move with the default branch before retrying")
-  const knownCards = folders && new Set([...beforeMove, ...wanted])
+  const knownCards = folders && new Set([...beforeMove, ...linkedBefore, ...wanted])
   const stoppedMove = (what, removed) => {
     const branch = `${REMOTE}/${defaultBranch}`
     const again = removed
@@ -510,8 +512,13 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         const card = /\/(?:merged-)?task\.md$/u
         const missing = beforeMove.map(line => detailsAndPath(line)[1]).find(file => card.test(file) && changes.get(file) && !lineOf(previous, file))
         if (missing) return stoppedMove(`${changes.get(missing)} moved or removed ${missing} on ${REMOTE}/${defaultBranch}`, changes.get(missing))
-        const changed = previous.find(line => card.test(line) && !knownCards.has(line))
+        const changed = previous.find(line => (card.test(line) || linkedPaths.has(detailsAndPath(line)[1])) && !knownCards.has(line))
         if (changed) return movedCardConflict({ git, top, relPaths, remoteRef, changed, folders, entries })
+        // A target can live outside both folders. Only a removal since this checkout took it in counts:
+        // a card created (or recreated) on this branch can still be published.
+        for (const file of linkedPaths) {
+          if (!lineOf(previous, file) && changes.has(file)) return stoppedMove(`${file} was deleted or moved on the default branch`, changes.get(file))
+        }
         // takeNewerText carries regular logs and track notes, but cannot join a deletion or a mode change.
         const files = [...changes.keys()].filter(name => {
           if (!NEWER_TEXT_FILE.test(name)) return true
@@ -654,7 +661,7 @@ export function publishCardCommit({ root, relPaths, message, defaultBranch, spaw
         // otherwise a rewind during the push would put the discarded commits straight back.
         const lease = folders ? [`--force-with-lease=refs/heads/${defaultBranch}:${onto}`] : []
         const pushed = git(["push", "--quiet", ...lease, REMOTE, `${commit}:refs/heads/${defaultBranch}`], NETWORK_TIMEOUT_MS)
-        const landed = pushed.timedOut ? landedOn(git, commit, defaultBranch, fetchedRef) : null
+        const landed = pushed.timedOut || (linkedPaths.size && pushed.status !== 0 && REJECTED.test(pushed.stderr)) ? landedOn(git, commit, defaultBranch, fetchedRef) : null
         if (landed !== null) target = landed
         else if (pushed.status !== 0) {
           if (!pushed.timedOut && REJECTED.test(pushed.stderr)) continue
