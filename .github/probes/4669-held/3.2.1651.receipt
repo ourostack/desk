@@ -1,0 +1,11 @@
+node-v22.22.0-linux-x64.tar.xz: OK
+runtime-deps.tgz: OK
+Stable 3.2.1651 2416c739177ad6bc7a6b4bdd3a00af584c3aaed3 plugins/desk d82c20122b8c4553043e32d25be747aead4698f4
+8643cbf9eb6e54c9408472d78333a8c32f435e85ca7b6670af663bb33e6502a2  held.mjs
+1bec56ef7cfa9a76f3e0b7c0a87f220eb73f23102b9c0b4c7529a3f7c3ce7c31  bin/node
+b35ad6c4fbdf984d041b66f56ab00704a6ee5aee3e8d9d1d3d12ad72a8b04d10  plugins/desk/mcp/artifacts/runtime-deps/1.4.0-alpha.6/any-any-node-any/465a2804aa5f912d228fcd7d8141960f3a3f7dc6acdbb4f42a9a790394271cb4/runtime-deps.tgz
+df2178bd04d51aade2b105ac9e110421f2da0eea87bd1166db5b12d8acf5e32a  plugins/desk/mcp/package-lock.json
+Desk 3.2.1651 exit 0
+Observation process group exited
+66 3.2.1651.jsonl
+0dfc37a549bb94eec217a9950cf8b5b299d46f3dc3c9b3d87ce8399f7dd0c9b4  3.2.1651.jsonl
