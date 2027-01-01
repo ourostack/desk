@@ -1,0 +1,24 @@
+3.2.1659 8d959e730b84a868ae208051419e31d696dff8b5 v26.13.1 check-2 offline
+check optional {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check"}], "waiting": []}
+check required {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check"}], "waiting": []}
+status optional {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check"}], "waiting": []}
+status required {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check"}], "waiting": []}
+auto-merge off {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check"}], "waiting": []}
+unread {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check"}], "waiting": []}
+thread and unread {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check"}], "waiting": []}
+page two {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check"}], "waiting": []}
+superseded failure {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check"}], "waiting": []}
+pending {"ready": [], "waiting": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land waits for example/project#7, which merges by itself"}]}
+pending extra check reads: 0
+only optional reads 4 starts 1 2027-01-01T11:54:02.098Z opened local/garden/flower: step land is in review: example/project#7 failed a check
+2027-01-01T11:54:02.576Z ended local/garden/flower: exit 0 after 0 min
+
+required fails reads 2 starts 1 2027-01-01T11:54:04.032Z opened local/garden/flower: step land is in review: example/project#7 failed a check
+2027-01-01T11:54:04.390Z ended local/garden/flower: exit 0 after 0 min
+
+optional remains reads 6 starts 1 2027-01-01T11:54:06.524Z opened local/garden/flower: step land is in review: example/project#7 failed a check. The last 2 tries got no further
+2027-01-01T11:54:06.856Z ended local/garden/flower: exit 0 after 0 min
+
+serve exit -15
+example/project#7 and example/project#8 {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check. The last 3 tries got no further"}], "waiting": []}
+example/project#7. Waits for example/project#7 to merge {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review and its wait is over: example/project#7 failed a check. The last 3 tries got no further"}], "waiting": []}

@@ -1,0 +1,10 @@
+3.2.1658 47ffeebfba636e09eb92751e4b77c3911bb83000 v26.13.1 model-3 offline
+shipped dependencies 6847608ce8c9e2dc661f5f7a93b6a6dc3da3d896d3f4c2960bb90bc357a54891
+slow 1 requested & sent bytes [ 0, 131 ] stream stopped files []
+slow 2 requested & sent bytes [ 0, 131 ] stream stopped files []
+slow 3 requested & sent bytes [ 0, 131 ] stream stopped files []
+slow 4 requested & sent bytes [ 0, 524 ] loaded; vector norm 1.00 files [ [ '.safetensors', 524 ] ]
+corrupt 1 requested & sent bytes [ 0, 131 ] stream stopped files []
+corrupt 2 requested & sent bytes [ 0, 524 ] loaded; vector norm 1.00 files [ [ '.safetensors', 524 ] ]
+range ignored 1 requested & sent bytes [ 0, 131 ] stream stopped files []
+range ignored 2 requested & sent bytes [ 0, 524 ] loaded; vector norm 1.00 files [ [ '.safetensors', 524 ] ]

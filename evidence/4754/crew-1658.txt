@@ -1,0 +1,19 @@
+3.2.1658 47ffeebfba636e09eb92751e4b77c3911bb83000 v26.13.1 crew-2 offline
+shipped dependencies 6847608ce8c9e2dc661f5f7a93b6a6dc3da3d896d3f4c2960bb90bc357a54891
+ignored different failed names file true remaining mine
+ignored identical published names file false remaining incoming
+ignored folder failed names file true remaining mine
+merge 1 failed confirmed false merges 1 desk present true roster rows 0 Update this copy of the workspace and check its status once the network is back. The desk is in: GitHub merged the pull request https://github.com/acme/team/pull/12, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. Not joined yet: the roster row for desks/member/ is still missing. Run join again to add it.
+merge 2 joined confirmed undefined merges 2 desk present true roster rows 1 Joined: member_example is on the roster as member, with an own desk at desks/member/. The roster row merged in https://github.com/acme/team/pull/13. A Desk session started in this clone writes to desks/member/ while gh is signed in as member_example; Desk checks this before it reports the join as done. Install or update Desk and Crew with platform.install.copilot: it keeps both on their channels, so every later session starts
+squash 1 failed confirmed false merges 1 desk present true roster rows 0 Update this copy of the workspace and check its status once the network is back. The desk is in: GitHub merged the pull request https://github.com/acme/team/pull/12, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. Not joined yet: the roster row for desks/member/ is still missing. Run join again to add it.
+squash 2 joined confirmed undefined merges 2 desk present true roster rows 1 Joined: member_example is on the roster as member, with an own desk at desks/member/. The roster row merged in https://github.com/acme/team/pull/13. A Desk session started in this clone writes to desks/member/ while gh is signed in as member_example; Desk checks this before it reports the join as done. Install or update Desk and Crew with platform.install.copilot: it keeps both on their channels, so every later session starts
+rebase 1 failed confirmed false merges 1 desk present true roster rows 0 Update this copy of the workspace and check its status once the network is back. The desk is in: GitHub merged the pull request https://github.com/acme/team/pull/12, so the change is in effect. This computer could not download it afterwards to double-check, probably a brief network problem. Not joined yet: the roster row for desks/member/ is still missing. Run join again to add it.
+rebase 2 joined confirmed undefined merges 2 desk present true roster rows 1 Joined: member_example is on the roster as member, with an own desk at desks/member/. The roster row merged in https://github.com/acme/team/pull/13. A Desk session started in this clone writes to desks/member/ while gh is signed in as member_example; Desk checks this before it reports the join as done. Install or update Desk and Crew with platform.install.copilot: it keeps both on their channels, so every later session starts
+ℹ tests 0
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4002.370224

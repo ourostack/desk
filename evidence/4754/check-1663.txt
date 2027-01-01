@@ -1,0 +1,20 @@
+3.2.1663 9a30424c0292c79705053a64026b6ab81619bf85 v26.13.1 check-2 offline
+check optional {"ready": [], "waiting": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land waits for example/project#7, which merges by itself"}]}
+check required {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check"}], "waiting": []}
+status optional {"ready": [], "waiting": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land waits for example/project#7, which merges by itself"}]}
+status required {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check"}], "waiting": []}
+auto-merge off {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check"}], "waiting": []}
+unread {"ready": [], "waiting": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land waits for example/project#7 (GitHub couldn't be read)"}], "problems": ["work: GitHub couldn't be read: checks unavailable. Fix: see that gh auth status is fine on this machine."]}
+thread and unread {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 has an open review comment"}], "waiting": [], "problems": ["work: GitHub couldn't be read: checks unavailable. Fix: see that gh auth status is fine on this machine."]}
+page two {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#7 failed a check"}], "waiting": []}
+superseded failure {"ready": [], "waiting": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land waits for example/project#7, which merges by itself"}]}
+pending {"ready": [], "waiting": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land waits for example/project#7, which merges by itself"}]}
+pending extra check reads: 0
+only optional reads 4 starts 0
+required fails reads 2 starts 1 2027-01-01T11:54:04.871Z opened local/garden/flower: step land is in review: example/project#7 failed a check
+2027-01-01T11:54:05.453Z ended local/garden/flower: exit 0 after 0 min
+
+optional remains reads 6 starts 0
+serve exit -15
+example/project#7 and example/project#8 {"ready": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land is in review: example/project#8 has a conflict"}], "waiting": []}
+example/project#7. Waits for example/project#7 to merge {"ready": [], "waiting": [{"id": "local/garden/flower", "title": "Flower", "reason": "step land waits for example/project#7 and example/project#7, which merges by itself"}]}

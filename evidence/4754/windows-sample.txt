@@ -1,0 +1,22 @@
+main 53123662488 attempt 2 f45572642aa17f43bca293ef844e97d6027a64a5 success
+Windows standard (shard  142 successful
+Linux / desk MCP tests (shard  41 successful
+18396600386 runtime/admission_isolation_faults_and_waves_part1.test.js 153.725
+18394739468 tests/desk/mcp/__tests__/runtime/local_recovery_part1.test.js 53.6
+main 53119434524 attempt 2 2d35d9d36ed4c2db9048eec7e43d0fb5694f1cd7 success
+Windows standard (shard  142 successful
+Linux / desk MCP tests (shard  41 successful
+18394713158 runtime/admission_isolation_faults_and_waves_part1.test.js 161.304
+18394048061 tests/desk/mcp/__tests__/runtime/local_recovery_part1.test.js 43.5
+main 53118178911 attempt 2 1d0ea0370c8293e7c192b5e07ec86851b4f1a9a9 success
+Windows standard (shard  142 successful
+Linux / desk MCP tests (shard  41 successful
+18393477622 runtime/admission_isolation_faults_and_waves_part1.test.js 155.29
+18393760589 tests/desk/mcp/__tests__/runtime/local_recovery_part1.test.js 43.4
+main 53114847041 attempt 2 cf986e85602fe46c6ad74b470149f4a3a8ed48c6 success
+Windows standard (shard  142 successful
+Linux / desk MCP tests (shard  41 successful
+18391673876 runtime/admission_isolation_faults_and_waves_part1.test.js 167.637
+18390854913 tests/desk/mcp/__tests__/runtime/local_recovery_part1.test.js 44.9
+highest reported replacement, Windows median: 158.297
+highest reported replacement, Linux median: 44.2

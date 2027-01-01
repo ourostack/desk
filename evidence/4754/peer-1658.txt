@@ -1,0 +1,15 @@
+3.2.1658 47ffeebfba636e09eb92751e4b77c3911bb83000 v26.13.1 peer-2 offline
+shipped dependencies 6847608ce8c9e2dc661f5f7a93b6a6dc3da3d896d3f4c2960bb90bc357a54891
+counts are new cherry-picks / push commands; boundary after remote history and byte checks
+previous 1 first before 3/0 peer 20/2 peer exit 1 confirmed=20x1 first after 57/3 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/0 exit 1 tip unchanged true waiting 1 late saves 0
+worker: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 20 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): admissi
+previous 2 first before 3/0 peer 20/2 peer exit 1 confirmed=20x1 first after 57/3 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/0 exit 1 tip unchanged true waiting 1 late saves 0
+crew-previous 1 first before 3/0 peer 20/2 peer exit 1 confirmed=20x1 first after 57/3 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/0 exit 1 tip unchanged true waiting 1 late saves 0
+worker: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 20 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): admissi
+crew-previous 2 first before 3/0 peer 20/2 peer exit 1 confirmed=20x1 first after 57/3 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/0 exit 1 tip unchanged true waiting 1 late saves 0
+first 1 first before 3/0 peer 37/3 peer exit 1 confirmed=20x1 first after 61/3 exit 1 same tip true held undefined pending 1 retry 1/1 exit 1 tip unchanged true waiting 1 late saves 0
+worker: desk: sync-push.js: workspace publication blocked: admission guard refused publication (withheld files remain only on this local checkout): tasks/page.html: not allowed here (1 local commit(s) remain unpushed
+first 2 first before 3/0 peer 37/3 peer exit 1 confirmed=20x1 first after 61/3 exit 1 same tip true held undefined pending 1 retry 1/1 exit 1 tip unchanged true waiting 1 late saves 0
+crew-first 1 first before 3/0 peer 21/2 peer exit 1 confirmed=20x1 first after 18/1 exit 1 same tip true held [ 'tasks/page.html' ] pending null retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0
+worker: desk: sync-push.js: Crew checkout is still behind: Crew publication is partial or still pending; to look further, review git status and git log --format=%H --name-only '@{upstream}..HEAD' in the Crew checkout
+crew-first 2 first before 3/0 peer 21/2 peer exit 1 confirmed=20x1 first after 18/1 exit 1 same tip true held [ 'tasks/page.html' ] pending null retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0

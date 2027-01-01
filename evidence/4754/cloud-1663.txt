@@ -1,0 +1,8 @@
+3.2.1663 9a30424c0292c79705053a64026b6ab81619bf85 v26.13.1 cloud-1 offline
+prompt-only {"ready": [{"id": "example/project#1", "title": "Issue 1", "reason": "example/project#11 for it failed a check"}], "waiting": []}
+two issues {"ready": [{"id": "example/project#1", "title": "Issue 1", "reason": "example/project#11 for it failed a check"}, {"id": "example/project#2", "title": "Issue 2", "reason": "example/project#11 for it failed a check"}], "waiting": []}
+recent push {"ready": [], "waiting": [{"id": "example/project#1", "title": "Issue 1", "reason": "somebody changed it less than two hours ago, so it's looked at again at 2027-01-01T13:52:54.000Z"}]}
+native too {"ready": [{"id": "example/project#1", "title": "Issue 1", "reason": "example/project#11 for it failed a check"}], "waiting": []}
+ordinary branch {"ready": [{"id": "example/project#1", "title": "Issue 1", "reason": "an open issue nobody has a card for"}, {"id": "example/project#11", "title": "Pull 11", "reason": "our pull request failed a check"}], "waiting": []}
+no prompt {"ready": [{"id": "example/project#1", "title": "Issue 1", "reason": "an open issue nobody has a card for"}, {"id": "example/project#11", "title": "Pull 11", "reason": "our pull request failed a check"}], "waiting": []}
+closed target {"ready": [{"id": "example/project#1", "title": "Issue 1", "reason": "an open issue nobody has a card for"}, {"id": "example/project#11", "title": "Pull 11", "reason": "our pull request failed a check"}], "waiting": []}

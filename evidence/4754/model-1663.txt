@@ -1,0 +1,11 @@
+3.2.1663 9a30424c0292c79705053a64026b6ab81619bf85 v26.13.1 model-3 offline
+shipped dependencies 6847608ce8c9e2dc661f5f7a93b6a6dc3da3d896d3f4c2960bb90bc357a54891
+slow 1 requested & sent bytes [ 0, 131 ] stream stopped files [ [ '.paused', 131 ] ]
+slow 2 requested & sent bytes [ 131, 131 ] stream stopped files [ [ '.paused', 262 ] ]
+slow 3 requested & sent bytes [ 262, 131 ] stream stopped files [ [ '.paused', 393 ] ]
+slow 4 requested & sent bytes [ 393, 131 ] loaded; vector norm 1.00 files [ [ '.safetensors', 524 ] ]
+corrupt 1 requested & sent bytes [ 0, 131 ] stream stopped files [ [ '.paused', 131 ] ]
+corrupt 2 requested & sent bytes [ 131, 393 ] Run it again to download a fresh copy: downloaded model.safetensors does not match its pinned hash files []
+corrupt 3 requested & sent bytes [ 0, 524 ] loaded; vector norm 1.00 files [ [ '.safetensors', 524 ] ]
+range ignored 1 requested & sent bytes [ 0, 131 ] stream stopped files [ [ '.paused', 131 ] ]
+range ignored 2 requested & sent bytes [ 131, 524 ] loaded; vector norm 1.00 files [ [ '.safetensors', 524 ] ]

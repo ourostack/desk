@@ -1,0 +1,6 @@
+3.2.1658 47ffeebfba636e09eb92751e4b77c3911bb83000 v26.13.1 proxy-1 offline
+request 1 ready ready full detail True server children 1 proxy running True
+after idle server children 0 proxy running True
+request 2 ready ready full detail True server children 1 proxy running True
+after idle server children 0 proxy running True
+server exit 0

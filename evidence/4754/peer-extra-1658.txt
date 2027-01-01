@@ -1,0 +1,13 @@
+3.2.1658 47ffeebfba636e09eb92751e4b77c3911bb83000 v26.13.1 peer-3 offline
+shipped dependencies 6847608ce8c9e2dc661f5f7a93b6a6dc3da3d896d3f4c2960bb90bc357a54891
+counts are new cherry-picks / push commands; boundary after remote history and byte checks
+later 1 first before 3/0 peer 37/3 peer exit 1 confirmed=20x1 first after 63/5 exit 1 same tip false held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 1
+worker: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk pub
+fail-fetch 1 first before 0/0 peer 37/3 peer exit 1 confirmed=20x1 first after 1/1 exit 1 same tip true held undefined pending 1 retry 0/0 exit 1 tip unchanged true waiting 1 late saves 0
+worker: desk: sync-push.js: workspace publication blocked: admission guard refused publication (withheld files remain only on this local checkout): tasks/page.html: not allowed here (1 local commit(s) remain unpushed
+fail-push 1 first before 16/1 peer 37/3 peer exit 1 confirmed=20x1 first after 1/1 exit 1 same tip true held undefined pending 1 retry 0/0 exit 1 tip unchanged true waiting 1 late saves 0
+worker: desk: sync-push.js: workspace publication blocked: admission guard refused publication (withheld files remain only on this local checkout): tasks/page.html: not allowed here (1 local commit(s) remain unpushed
+repair 1 first before 3/0 peer 21/2 peer exit 0 confirmed=20x1 first after 0/0 exit 0 same tip true held undefined pending 0 retry 0/0 exit 0 tip unchanged true waiting 0 late saves 0
+worker: sync-push.js: ok: nothing to push (desk is up to date with the remote).
+crew-interrupted 1 first before 3/0 peer 22/2 peer exit SIGTERM confirmed=20x1 first after 61/1 exit 1 same tip true held undefined pending 22 retry 0/0 exit 1 tip unchanged true waiting 22 late saves 1
+worker: desk: sync-push.js: workspace publication blocked: admission guard refused publication (withheld files remain only on this local checkout): tasks/page.html: not allowed here (22 local commit(s) remain unpushe

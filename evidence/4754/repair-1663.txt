@@ -1,0 +1,7 @@
+3.2.1663 9a30424c0292c79705053a64026b6ab81619bf85 v26.13.1 repair-1 offline
+shipped dependencies 6847608ce8c9e2dc661f5f7a93b6a6dc3da3d896d3f4c2960bb90bc357a54891
+different false switch_failed it would replace private.txt, and Git has no other copy: move or rename what is named here local bytes: mine
+identical true undefined  local bytes: incoming
+folder false switch_failed it would replace private.txt/proof, and Git has no other copy: move or rename what is named here local bytes: mine
+move state ref false head_moved Run it again: HEAD moved, or main did, while Desk was checking them local bytes: mine
+move HEAD false head_moved Run it again: HEAD moved, or main did, while Desk was checking them local bytes: mine

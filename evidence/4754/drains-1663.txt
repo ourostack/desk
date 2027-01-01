@@ -1,0 +1,69 @@
+3.2.1663 9a30424c0292c79705053a64026b6ab81619bf85 v26.13.1 drains-6 offline
+shipped dependencies 6847608ce8c9e2dc661f5f7a93b6a6dc3da3d896d3f4c2960bb90bc357a54891
+no start 29 [] claims/discussion reads 1 0 errors []
+no start 30 [[7,"claim lapsed"]] claims/discussion reads 3 2 errors []
+no start 120 [] claims/discussion reads 1 1 errors []
+no start 360 [] claims/discussion reads 1 1 errors []
+working 29 [] claims/discussion reads 1 0 errors []
+working 30 [] claims/discussion reads 1 0 errors []
+working 120 [] claims/discussion reads 1 1 errors []
+working 121 [[7,"claim lapsed"]] claims/discussion reads 3 2 errors []
+working 360 [] claims/discussion reads 1 1 errors []
+renew 29 [] claims/discussion reads 1 0 errors []
+renew 30 [[7,"comment 72 by observer"]] claims/discussion reads 2 1 errors []
+renew 120 [] claims/discussion reads 1 1 errors []
+renew 150 [[7,"claim lapsed"]] claims/discussion reads 3 2 errors [] same ID false
+renew 360 [] claims/discussion reads 1 1 errors []
+push 29 [] claims/discussion reads 1 0 errors []
+push 30 [] claims/discussion reads 2 1 errors []
+push 120 [] claims/discussion reads 1 1 errors []
+push 149 [[7,"claim lapsed"]] claims/discussion reads 3 2 errors []
+push 360 [] claims/discussion reads 1 1 errors []
+moving PR 29 [] claims/discussion reads 1 0 errors []
+moving PR 30 [] claims/discussion reads 2 1 errors []
+moving PR 120 [] claims/discussion reads 1 1 errors []
+moving PR 149 [[7,"claim lapsed"]] claims/discussion reads 3 2 errors []
+moving PR 360 [] claims/discussion reads 1 1 errors []
+hold 29 [] claims/discussion reads 1 0 errors []
+hold 30 [] claims/discussion reads 1 0 errors []
+hold 120 [] claims/discussion reads 1 1 errors []
+hold 360 [] claims/discussion reads 1 1 errors []
+wait 29 [] claims/discussion reads 1 0 errors []
+wait 30 [] claims/discussion reads 1 0 errors []
+wait 120 [] claims/discussion reads 1 1 errors []
+wait 360 [] claims/discussion reads 1 1 errors []
+retry 29 [] claims/discussion reads 1 0 errors []
+retry 30 [[7,"claim lapsed"]] claims/discussion reads 3 2 errors []
+retry 31 [[7,"claim lapsed"]] claims/discussion reads 3 2 errors [] same ID true
+retry 120 [] claims/discussion reads 1 1 errors []
+retry 360 [] claims/discussion reads 1 1 errors []
+read gap 29 [] claims/discussion reads 1 0 errors []
+read gap 30 [] claims/discussion reads 1 0 errors [ undefined ]
+read gap 31 [[7,"claim lapsed"]] claims/discussion reads 3 2 errors []
+read gap 120 [] claims/discussion reads 1 1 errors []
+read gap 360 [] claims/discussion reads 1 1 errors []
+burst unnamed 1 full pages 0 delta since 2026-12-21T01:58:00Z listed leftovers 59 events [] errors [ 'drains_issues_deferred' ]
+burst unnamed 2 full pages 0 delta since 2026-12-21T05:58:00Z listed leftovers 1 events [[402,"new issue"],[401,"new issue"],[6,"look-again time passed"]] errors [ 'drains_issues_deferred' ]
+burst unnamed 3 full pages 0 delta since 2026-12-21T05:59:30Z listed leftovers 1 events [] errors [ 'drains_issues_deferred' ]
+burst unnamed 4 full pages 0 delta since 2026-12-21T05:59:30Z listed leftovers none recorded events [[400,"comment 400 by guest"]] errors []
+burst unnamed 5 full pages 0 delta since 2026-12-21T05:59:30Z listed leftovers none recorded events [] errors []
+burst unnamed 6 full pages 0 delta since 2026-12-21T05:59:30Z listed leftovers none recorded events [] errors []
+burst named 1 full pages 0 delta since 2026-12-21T01:58:00Z listed leftovers 59 events [] errors [ 'drains_issues_deferred' ]
+burst named 2 full pages 0 delta since 2026-12-21T05:58:00Z listed leftovers 1 events [[402,"new issue"],[6,"look-again time passed"]] errors [ 'drains_issues_deferred' ]
+burst named 3 full pages 0 delta since 2026-12-21T05:59:30Z listed leftovers 1 events [] errors [ 'drains_issues_deferred' ]
+burst named 4 full pages 0 delta since 2026-12-21T05:59:30Z listed leftovers none recorded events [[400,"comment 400 by guest"]] errors []
+burst named 5 full pages 0 delta since 2026-12-21T05:59:30Z listed leftovers none recorded events [] errors []
+burst named 6 full pages 0 delta since 2026-12-21T05:59:30Z listed leftovers none recorded events [] errors []
+handoff working before save [] [] notice deny names checkpoint true
+kickoff excerpt Session <old> saved a checkpoint of its open work: <checkpoint>. After your first wake, read it before you hand out work. Its claims, workers and reviewers are now yours to follow.
+handoff working after save [{"checkpoint":true,"link":true,"fallback":0}] wakes [ [ 2, 'new issue' ] ] errors []
+kickoff excerpt Session <old> left no checkpoint of its open work. The record is its claims and status comments on the open issues and pull requests, and its history in `session-state/<old>/events.jsonl` under the Copilot home
+handoff absent before save [{"checkpoint":false,"link":false,"fallback":1}] [ [ 2, 'new issue' ] ] notice none names checkpoint false
+handoff late work before save [] [] notice deny names checkpoint true
+kickoff excerpt Session <old> saved a checkpoint of its open work: <checkpoint>. After your first wake, read it before you hand out work. Its claims, workers and reviewers are now yours to follow.
+stale late work starts 1 wakes [ [ 2, 'new issue' ] ] warned true
+handoff late work after save [{"checkpoint":true,"link":true,"fallback":0}] wakes [ [ 'notice', true ], [ 2, 'new issue' ] ] errors []
+handoff repeat before save [] [] notice deny names checkpoint true
+stale repeat starts 0 wakes [] warned false
+kickoff excerpt Session <old> saved a checkpoint of its open work: <checkpoint>. After your first wake, read it before you hand out work. Its claims, workers and reviewers are now yours to follow.
+handoff repeat after save [{"checkpoint":true,"link":true,"fallback":0}] wakes [ [ 2, 'new issue' ] ] errors []

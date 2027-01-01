@@ -1,0 +1,25 @@
+3.2.1658 47ffeebfba636e09eb92751e4b77c3911bb83000 v26.13.1 crossed-1 offline
+shipped dependencies 6847608ce8c9e2dc661f5f7a93b6a6dc3da3d896d3f4c2960bb90bc357a54891
+before 1 first worker stopped at v1; resumed ok - path commits 1 retry ok unchanged true remote v2 local v2
+before 2 first worker stopped at v1; resumed ok - path commits 1 retry ok unchanged true remote v2 local v2
+before 3 first worker stopped at v1; resumed ok - path commits 1 retry ok unchanged true remote v2 local v2
+after 1 first worker stopped at v1; resumed ok - path commits 1 retry ok unchanged true remote v2 local v2
+after 2 first worker stopped at v1; resumed ok - path commits 1 retry ok unchanged true remote v2 local v2
+after 3 first worker stopped at v1; resumed ok - path commits 1 retry ok unchanged true remote v2 local v2
+remote edit 1 first worker stopped at v1; resumed blocked conflict path commits 0 retry blocked unchanged true remote different local v2
+remote edit 2 first worker stopped at v1; resumed blocked conflict path commits 0 retry blocked unchanged true remote different local v2
+remote edit 3 first worker stopped at v1; resumed blocked conflict path commits 0 retry blocked unchanged true remote different local v2
+remote delete 1 first worker stopped at v1; resumed blocked conflict path commits 0 retry blocked unchanged true remote absent local v2
+remote delete 2 first worker stopped at v1; resumed blocked conflict path commits 0 retry blocked unchanged true remote absent local v2
+remote delete 3 first worker stopped at v1; resumed blocked conflict path commits 0 retry blocked unchanged true remote absent local v2
+count 1 version on remote v1 waiting 1 remaining files [ 'desks/alice/demo/flower/proof.txt' ] exit 1 CLI (1 local commit(s)
+count 2 version on remote v1 waiting 1 remaining files [ 'desks/alice/demo/flower/proof.txt' ] exit 1 CLI (1 local commit(s)
+count 3 version on remote v1 waiting 1 remaining files [ 'desks/alice/demo/flower/proof.txt' ] exit 1 CLI (1 local commit(s)
+ℹ tests 0
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 27016.55829
