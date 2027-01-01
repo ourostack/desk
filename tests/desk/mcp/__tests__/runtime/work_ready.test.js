@@ -63,6 +63,21 @@ test("a card waits exactly as long as what it names", { skip }, () => {
   assert.match(why(down.waiting, "home/garden/merged"), /couldn't be read/u)
 })
 
+test("a card goes on as soon as one step's wait is over, while another step's still runs", { skip }, () => {
+  const { host, publish, github } = world()
+  github({ refs: { "o/r#1": pull("o/r#1", { state: "MERGED", mergeCommit: { oid: "b".repeat(40) } }), "o/r#2": pull("o/r#2", { autoMergeRequest: { enabledAt: "x" } }) } })
+  const release = ["release", "pending", "Waits for o/r#1 to merge"]
+  publish({
+    waits: card("waits", { steps: [["slow", "pending", "Waits for o/r#2 to merge"], release] }),
+    merges: card("merges", { steps: [["slow", "in review", "https://github.com/o/r/pull/2"], release] }),
+    all: card("all", { steps: [["release", "pending", "Waits for o/r#1 to merge and o/r#2 to merge"]] }),
+  })
+  const { ready, waiting } = host("oak").ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/merges", "home/garden/waits"])
+  for (const id of ids(ready)) assert.match(why(ready, id), /step release is pending and its wait is over/u)
+  assert.match(why(waiting, "home/garden/all"), /step release waits for o\/r#2$/u)
+})
+
 test("a next step holds the issues it names only on a card without a steps table", { skip }, () => {
   const { host, publish, github } = world()
   const numbers = Array.from({ length: 20 }, (_, index) => index + 1)
