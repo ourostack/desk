@@ -15,7 +15,8 @@ const children = []
 after(async () => {
   // Asked first, because only a process that ends by itself reports what it covered.
   const left = children.filter((child) => child.exitCode === null && child.signalCode === null)
-  for (const child of left) child.kill("SIGTERM")
+  // A second signal would end it while it still writes that down.
+  for (const child of left) if (!child.killed) child.kill("SIGTERM")
   await Promise.race([Promise.all(left.map((child) => once(child, "exit"))), sleep(5000)])
   for (const child of left) child.kill("SIGKILL")
   for (const dir of owned) await removeTree(dir)

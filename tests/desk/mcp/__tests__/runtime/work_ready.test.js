@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
-import { writeFileSync } from "node:fs"
+import { readdirSync, writeFileSync } from "node:fs"
+import * as path from "node:path"
 import { cardName, judgeAgain } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
 import { card, issue, pull, world } from "./_work_helpers.js"
 
@@ -278,4 +279,15 @@ test("judging one card again says when it is gone, or when what it waits for can
   publish({ a: card("a", { next: "Water it. Waits for https://github.com/o/r/actions/runs/7" }) })
   github({ runs: { 7: "broken" } })
   assert.match(host("oak").work("run", "home/garden/a").stderr, /nothing to do now: .*runs\/7/u)
+})
+
+test("a desk another process has just cloned is used as it is", { skip }, () => {
+  const { bin, host, publish } = world()
+  publish({ a: card("a", { next: "Water it." }) })
+  // This git puts a finished clone in the place the new one is meant for.
+  writeFileSync(path.join(bin, "git"), `#!/bin/sh\nPATH="\${PATH#*:}"\ngit "$@" || exit\n[ "$1" = clone ] || exit 0\nfor fresh; do :; done\ncp -R "$fresh" "\${fresh%.*}"\n`, { mode: 0o755 })
+  const oak = host("oak")
+  assert.deepEqual(ids(oak.ready().ready), ["home/garden/a"])
+  const clones = readdirSync(oak.home, { recursive: true }).filter((name) => /^desk-[0-9a-f]{12}[^/]*$/u.test(path.basename(name)))
+  assert.equal(clones.length, 1, clones.join(", "))
 })
