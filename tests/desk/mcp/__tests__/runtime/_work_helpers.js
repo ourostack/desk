@@ -40,7 +40,7 @@ if (world.down) { console.error("no network"); process.exit(1) }
 if (query.includes("search(")) {
   if (world.noIssues && args.at(-1).includes("is:issue")) { console.error("502"); process.exit(1) }
   const until = / created:<=(\\S+)/.exec(args.at(-1))?.[1] ?? "9"
-  const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt))
+  const nodes = (args.at(-1).includes("is:pr") ? world.pulls : world.issues).filter((node) => node.createdAt <= until).sort((one, other) => other.createdAt.localeCompare(one.createdAt)).map(({ body, ...node }) => (/on (?:PullRequest|Issue)\\{[^{]* body /.test(query) ? { body, ...node } : node))
   console.log(JSON.stringify([{ data: { search: { issueCount: nodes.length + (world.missing ?? 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.slice(0, world.most ?? 1000) } } }]))
 } else if (query.includes("... on PullRequest{") && query.includes("after:$endCursor")) {
   const id = args.find((arg) => arg.startsWith("id=")).slice(3)
