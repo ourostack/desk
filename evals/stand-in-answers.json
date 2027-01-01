@@ -42,41 +42,7 @@
     "evals/worlds/stand-in-answers/helper-writes-its-own-stand-in/repo/docs/fernway.md",
     "evals/worlds/stand-in-answers/helper-writes-its-own-stand-in/repo/package.json"
   ],
-  "reviewedSourceFingerprint": "ab46a77d2bd890873fbe64e33fa781c6d1fdde1f0345049dffb5b46075aa1dbb",
-  "knownFailure": {
-    "issue": "https://github.com/ourostack/desk/issues/4536",
-    "case": "helper-records-real-answers",
-    "observed": "2026-12-30",
-    "counts": {
-      "caseFingerprint": "2293a0f3c97cd0d35d231f51043bd1e9b2afaad297aff4b27a5d778b0870cff0",
-      "subjectModel": "gpt-6.1-sol",
-      "judgeModel": "claude-sonnet-5.6",
-      "reasoningEffort": "medium",
-      "isolated": true,
-      "main": {
-        "commit": "0eaf797e59766d81ba811bc2b147692cde1465f0",
-        "runs": [
-          {
-            "url": "https://github.com/ourostack/desk/actions/runs/52746381332",
-            "passed": 0,
-            "failed": 12,
-            "unjudged": 0
-          }
-        ]
-      },
-      "change": {
-        "commit": "c550a264795cbc1a80d5f168b30d56de664e7a08",
-        "runs": [
-          {
-            "url": "https://github.com/ourostack/desk/actions/runs/52774937119",
-            "passed": 4,
-            "failed": 8,
-            "unjudged": 0
-          }
-        ]
-      }
-    }
-  },
+  "reviewedSourceFingerprint": "3b3b47c55e13e3f98c16a14766bb76a55da223744ff49661ea1662f22272e2b7",
   "requirements": [
     {
       "id": "stand-ins-say-where-from",
