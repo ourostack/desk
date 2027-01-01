@@ -3169,13 +3169,32 @@ test("a due quiet handoff reviews the wait without granting pickup and still exp
     assert.equal(wake.events[0].why, "look-again time passed")
     assert.match(wake.message, /Not offered: #7 \((?:released, not on offer: held, waiting, assigned, closed or unverified|on hold)\)\. Do not start these issues from this wake/u)
     assert.doesNotMatch(wake.message, /Publication is held on/u)
-    assert.match(wake.message, /A hold needs a source outside you:.*Waiting only for your own review has none: do it now\./u)
+    assert.match(wake.message, /A hold needs a source outside you:.*Waiting only for your own review has no source: do it now\./u)
+    assert.match(wake.message, /A stop that a note says a person made.*counts even without a quote or a link.*keep it if you can't tell.*Drop such a condition everywhere you wrote it/u)
     // Desk doesn't read every way of holding publication, so the wake says to look before a push.
     assert.match(wake.message, /Before any push, read the issue, all its comments and the pull request\. If any of them holds publication, or you can't read them all, push nothing and keep the source private\./u)
     assert.match(wake.message, /only if your own records show you set it just to await your review or go-ahead;.*If it passes on a person's words, a rule or a risk, or you can't tell, keep it\./u)
     assert.match(wake.message, /Older Desk wakes said 'Keep the source private' about every held issue that came up for review, whatever held it, so a note of yours that your own records trace only to that line is no stop: take it back too\. The same words from anyone else, or from a source you can't trace, still count\./u)
     assert.match(wake.message, /what can start now.*remove the passed times and the `waiting` label/u)
   }
+})
+
+test("every review of a wait says once what a hold's source is", () => {
+  const due = { number: 7, title: "Index", updatedAt: T(1), why: "look-again time passed", lookAgain: [T(1)] }
+  const ended = { number: 8, title: "Index", updatedAt: T(1), why: "hold ended", endedHolds: ["h8:build"] }
+  const stopped = { ...due, number: 9, pickupHeld: "waiting" }
+  const local = { ...due, number: 10, localOnly: true }
+  const unpublished = { number: 11, title: "Index", updatedAt: T(1), why: "new issue", localOnly: true }
+  const lapsed = { number: 12, title: "Index", updatedAt: T(1), why: "claim lapsed", lapsed: { id: 71, name: "peer", at: T(0) } }
+  const reviewed = { number: 13, title: "Index", updatedAt: T(1), why: "carry on", carryOn: { id: 72, localReview: true } }
+  const ownLapsed = { number: 14, title: "Index", updatedAt: T(1), why: "carry on", carryOn: { id: 73, lapsed: T(0) } }
+  for (const events of [[due], [ended], [stopped], [local], [unpublished], [lapsed], [reviewed], [ownLapsed], [due, stopped], [due, ended, stopped, local, unpublished]]) {
+    const message = wakeMessage(DRAIN.repo, events)
+    assert.equal(message.match(/A hold needs a source outside you/gu)?.length, 1, JSON.stringify(events))
+    assert.match(message, /an order to others.*doesn't say a person asked for it.*never an order.*it ends when that issue or pull request closes, merged or not/u)
+  }
+  assert.match(wakeMessage(DRAIN.repo, [local]), /keep the source private/iu)
+  assert.doesNotMatch(wakeMessage(DRAIN.repo, [{ number: 7, title: "Index", updatedAt: T(1), why: "new issue" }]), /A hold needs a source/u)
 })
 
 test("a cold observer recovers an in-place quiet handoff from the drain's waiting label removal", async () => {
@@ -5781,7 +5800,7 @@ test("a carried-on claim says who opens the pull request and that a role is nobo
     "Once a review accepts the whole current change with nothing left to fix, you or your worker open the pull request the repository's usual way, without waiting for anyone else to.",
     "If the claim says it belongs in another pull request, take it there. Publish only a clean copy without private history.",
     "If an evaluation is outstanding, look for its run or result first. If there is none and nothing on the issue says to wait, start it yourself the way the repository's docs say, or join the group that runs it. Those docs are enough: do not wait for anyone to authorize it unless they name who must.",
-    "If you cannot run it, say why. Say in the pull request where the evaluation stands, keep auto-merge off and do not merge before its result.",
+    "If you cannot run it, say why. Say in the pull request where the evaluation stands, keep auto-merge off and do not merge before its result, unless it can only be seen after the merge or is needed only to close the issue.",
     "write `Blocked: <the worker's own reason, who can clear it and where you asked them>` or `Waiting for <the same>` on its own line in the claim, and `Look again by: YYYY-MM-DDTHH:MMZ` on the next.",
     "A role or an approval with no name behind it, such as \"the release owner\", \"the sandbox operator\" or \"needs approval\", is nobody.",
     "If nobody and no rule asks for the approval, it is not a reason to wait. A refusal from a tool, sandbox or permission check still stands: do not work around it.",
@@ -6368,6 +6387,7 @@ for (const marker of [localOnly, "Do not publish."]) test(`a blocked local revie
   assert.deepEqual(await w.carried(day - 1), [])
   const due = await w.wake(day)
   assert.deepEqual(due.events.filter(e => e.carryOn).map(e => [e.number, e.carryOn.waiting]), [[7, true], [8, true], [10, true]])
+  assert.equal(due.message.match(/A hold needs a source outside you/gu)?.length, 1)
   const limited = due.message.split("Local waits:").at(-1)
   assert.match(limited, /#7 .*blocked or waiting.*#8 .*blocked or waiting.*do not publish/iu)
   assert.doesNotMatch(limited, /gh ouro-pr|push the work|start a worker|release only/iu)
