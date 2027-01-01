@@ -892,8 +892,10 @@ function deliveredSoFar(root, env) {
 
 const localPending = (root, env, spawnGit) => undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env), localOnly: true })
 
-function localPendingCount(root, env, spawnGit) {
-  return localPending(root, env, spawnGit)?.length ?? null
+function localPendingCount(root, env, spawnGit, attempted) {
+  if (!attempted) return localPending(root, env, spawnGit)?.length ?? null
+  return undeliveredCommits({ root, spawnGit, delivered: deliveredSoFar(root, env), localOnly: true,
+    head: `refs/heads/${attempted.branch}`, upstream: attempted.tracking })?.length ?? null
 }
 
 // Whether the commits a recorded block counted have since reached the remote, so the block is out of date: something other
@@ -926,22 +928,24 @@ export function blockedRef(root, refs = readUpstreamRefs(root)) {
 
 // Whether a block counted commits, on the branch and upstream this checkout is still on. One about a pull request or a Crew
 // delivery is the worker's to settle.
-const countedBlock = recorded => !recorded.crew_delivery && !recorded.publication && recorded.unpushed > 0 && !Number.isNaN(Date.parse(recorded.at ?? "")) &&
-  typeof recorded.blocked_ref === "string"
-const countedHere = (root, recorded) => countedBlock(recorded) && blockedRef(root).blocked_ref === recorded.blocked_ref
+const countedHere = (root, recorded) => !recorded.crew_delivery && !recorded.publication && recorded.unpushed > 0 && !Number.isNaN(Date.parse(recorded.at ?? "")) &&
+  typeof recorded.blocked_ref === "string" && blockedRef(root).blocked_ref === recorded.blocked_ref
 
 const allAfter = ({ status, stdout }, recorded) => status === 0 && stdout.trim().split("\n").every((second) => Number(second) * 1000 > Date.parse(recorded.at))
 
 /** `blockDelivered` for desk_status, off the main thread. It counts a commit the remote has under another id as still here. */
 export async function blockDeliveredAsync({ root, recorded, signal }) {
-  if (!countedHere(root, recorded)) {
-    if (recorded.reason !== "deadline" || !countedBlock(recorded)) return false
-    // The worker also knows custom fetch mappings that the fast reader can't resolve.
+  let range = "@{u}..HEAD"
+  if (recorded.reason === "deadline" && recorded.blocked_ref && !recorded.crew_delivery && !recorded.publication) {
+    // The count can be unknown after a branch switch. Check the attempted refs, even with a custom fetch mapping.
     const refs = await runAsync(root, ["rev-parse", "--symbolic-full-name", "HEAD", "@{u}"], signal, NO_NETWORK)
+    if (refs.status !== 0 || refs.error || refs.signal) return false
     const [branch, tracking] = refs.stdout.trim().split(/\r?\n/u)
-    if (refs.status !== 0 || `${branch} ${tracking}` !== `refs/heads/${recorded.blocked_ref}`) return false
-  }
-  const dates = await runAsync(root, ["log", "--format=%at", "@{u}..HEAD"], signal, NO_NETWORK)
+    if (!tracking || `${branch} ${tracking}` !== `refs/heads/${recorded.blocked_ref}`) return false
+    range = `${tracking}..${branch}`
+  } else if (!countedHere(root, recorded)) return false
+  const dates = await runAsync(root, ["log", "--format=%at", range], signal, NO_NETWORK)
+  if (dates.error || dates.signal) return false
   if (dates.status === 0 && dates.stdout.trim() === "") return true
   return allAfter(dates, recorded) && pushedSince(root, recorded)
 }
@@ -1492,7 +1496,7 @@ function recordBlocked({
   // null when Git could not list them: an unreadable count is never recorded as zero.
   const queue = unpushed === undefined && crewQueue(root, env, spawnGit, readSyncStatus({ root, env }))
   const count = unpushed !== undefined ? unpushed : queue?.reason === "publication_unverified" ? null
-    : queue?.waiting ?? queue?.pending?.length ?? localPendingCount(root, env, spawnGit)
+    : queue?.waiting ?? queue?.pending?.length ?? localPendingCount(root, env, spawnGit, attempted)
   let changed
   let behind
   const after = updateSyncStatus(root, env, (current) => {

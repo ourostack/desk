@@ -102,7 +102,7 @@ export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjec
     const reads = args.includes("status") || args.includes("diff")
     const env = remoteIdentityEnv({ root: cwd, args, env: { ...(reads ? readOnlyEnv(gitEnv()) : gitEnv()), ...extraEnv, ...(originalObjects ? { GIT_NO_REPLACE_OBJECTS: "1" } : {}) }, spawn: spawnGit })
     const once = (limit) => stoppable(spawnGit)("git", ["-C", cwd, ...args], { windowsHide: true, encoding: raw ? "buffer" : "utf8", timeout: limit, env, input, maxBuffer: 64 * 1024 * 1024 })
-    let limit = retryNetwork && ["fetch", "push", "ls-remote"].includes(args[0]) ? Math.max(timeout, 3 * NETWORK_TIMEOUT_MS) : timeout
+    let limit = timeout
     let result = once(limit)
     let retried = false
     const retry = retryTimedOutExit ? result.error?.code === "ETIMEDOUT" : result.status === null
@@ -123,6 +123,7 @@ export function runner(spawnGit, cwd, { retryTimedOutExit = false, originalObjec
     }
   }
   ask.slow = null
+  ask.networkTimeout = retryNetwork ? 3 * NETWORK_TIMEOUT_MS : NETWORK_TIMEOUT_MS
   return ask
 }
 
@@ -2311,11 +2312,11 @@ function pushCandidate({ git, spawnGit, root, paths, upstream, policy, candidate
   const pushEnv = { ...lfsSkipEnv(git, onto, candidateHead), ...(merged || reserved ? { LC_ALL: "C" } : {}) }
   if (overtaken(onto)) return { superseded: true }
   const push = (run, dry = false) => {
-    const result = tracedPush(paths, run, ["push", "--quiet", ...(dry ? ["--dry-run"] : []), ...flags, upstream.remote, refspec], NETWORK_TIMEOUT_MS, pushEnv)
+    const result = tracedPush(paths, run, ["push", "--quiet", ...(dry ? ["--dry-run"] : []), ...flags, upstream.remote, refspec], git.networkTimeout, pushEnv)
     if (!result.signal && !result.error) return result
     // A timeout can come with exit zero. Only the remote can confirm that a direct push made it.
     if (!dry && !merged && !reserved && result.error?.code === "ETIMEDOUT" &&
-        pushLanded(args => run(args, NETWORK_TIMEOUT_MS), upstream.remote, upstream.merge, candidateHead) === "landed")
+        pushLanded(args => run(args, git.networkTimeout), upstream.remote, upstream.merge, candidateHead) === "landed")
       return { ...result, status: 0 }
     return { ...result, status: null }
   }
@@ -2856,7 +2857,7 @@ function deliverCommits({ root, env = process.env, spawnGit = spawnSync, deliver
   let rejectedBase
   let race
   let fewestPending = Infinity
-  const fetchOptions = { git, upstream, timeout: NETWORK_TIMEOUT_MS, clock: publicationClock }
+  const fetchOptions = { git, upstream, timeout: git.networkTimeout, clock: publicationClock }
   const readTracking = runner(spawnGit, root, { retryTimedOutExit: true })
   for (let attempt = 1; ; attempt += 1) {
     memory.releaseCredits = []

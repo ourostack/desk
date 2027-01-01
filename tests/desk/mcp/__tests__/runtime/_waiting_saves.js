@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from "node:module"
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { commit, git, instantClock, mkShared, write } from "./_sync_delivery.js"
+import { hookOn } from "./_hook_refused.js"
 import { removeTreeSync } from "../_remove_tree.js"
 import { mkTempRoot } from "../_temp_roots.js"
 import { sessionClosed } from "./_session_closed.js"
@@ -212,6 +213,24 @@ test("#4811: timed-out pushes get longer and only a confirmed push clears the bl
   assert.equal((await desk_status({ deskRoot: root })).sync.blocked, false)
 })
 
+test("#4811: a push from the private copy inherits the longer retry limit", async () => {
+  const { desk: root } = await mkShared()
+  await commit(root, "notes/whole.md", "publish\n", "local")
+  await write(root, "notes/shared.md", "half-written\n")
+  const hook = await hookOn(root, "grep -q half-written notes/shared.md && exit 1\nexit 0")
+  const limits = []
+  const pushes = []
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("push")) pushes.push([args[1] === root, args.includes("--dry-run")])
+    if (!args.includes("push") || args.includes("--dry-run") || args[1] === root) return spawnSync(cmd, args, opts)
+    limits.push(opts.timeout)
+    return cutOff()
+  }
+  const result = await worker(root, { spawnGit, retryDelaysMs: [1] })
+  assert.equal(limits.length, 2, JSON.stringify({ result, pushes, runs: hook.runs() }))
+  assert.ok(limits[1] > limits[0], JSON.stringify(limits))
+})
+
 test("#4811: the worker extends fetch retries on a custom tracking ref too", async () => {
   const { root } = await desk()
   git(root, ["config", "remote.origin.fetch", "+refs/heads/*:refs/custom/origin/*"])
@@ -227,6 +246,15 @@ test("#4811: the worker extends fetch retries on a custom tracking ref too", asy
   const result = await worker(root, { spawnGit, retryDelaysMs: [1, 1] })
   assert.equal(result.reason, "deadline")
   assert.ok(limits[1] > limits[0], JSON.stringify(limits))
+  const switchDuringPush = (cmd, args, opts) => {
+    if (!args.includes("push")) return spawnSync(cmd, args, opts)
+    git(root, ["switch", "-qc", "other", "refs/custom/origin/main"])
+    return cutOff()
+  }
+  await worker(root, { spawnGit: switchDuringPush, retryDelaysMs: [] })
+  assert.equal(readSyncStatus({ root, env: process.env }).unpushed, null)
+  git(root, ["switch", "-q", "main"])
+  assert.equal((await desk_status({ deskRoot: root })).sync.blocked, true)
   git(root, ["push", "-q", "origin", "main"])
   assert.equal((await desk_status({ deskRoot: root })).sync.blocked, false)
 })
