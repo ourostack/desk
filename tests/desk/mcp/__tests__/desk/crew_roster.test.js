@@ -13,7 +13,7 @@ import {
   CREW_ROSTER_FILE,
   CREW_ROSTER_KEY_COLUMNS,
   crewWorkspace,
-  crewWorkspaceForActions,
+  crewEvidence,
   isCrewWorkspace,
   markdownTables,
   parseCrewRoster,
@@ -143,9 +143,9 @@ test("a precaution against writing at a possible crew root is not proof of a cre
   await fs.mkdir(path.join(root, "desks", "_template"), { recursive: true })
   await fs.writeFile(path.join(root, "desks", "_template", "AGENTS.md"), "Furniture dimensions\n")
   assert.equal(crewWorkspace(root).crew, true)
-  assert.equal(crewWorkspaceForActions(root).crew, false)
+  assert.equal(crewEvidence(root).crew, false)
   await fs.writeFile(path.join(root, CREW_ROSTER_FILE), ROSTER)
-  assert.deepEqual(crewWorkspaceForActions(root), { crew: true, roster: readCrewRoster(root) })
+  assert.deepEqual(crewEvidence(root), { crew: true, roster: readCrewRoster(root) })
   assert.equal(isCrewWorkspace(root), true)
 })
 
@@ -155,11 +155,11 @@ test("a declaration can stand alone, but unrelated or broken JSON is not a decla
   const file = path.join(root, "_meta", "crew.json")
   for (const text of ["{", "null", "[]", "7", '{"note":"other"}', '{"schema_version":0}', '{"tooling":null}', '{"tooling":[]}']) {
     await fs.writeFile(file, text)
-    assert.equal(crewWorkspaceForActions(root).crew, false, text)
+    assert.equal(crewEvidence(root).crew, false, text)
   }
   for (const text of ["{}", '{"schema_version":1}', '{"tooling":{"repo":"example/team"}}']) {
     await fs.writeFile(file, text)
-    assert.deepEqual(crewWorkspaceForActions(root), { crew: true, roster: [] }, text)
+    assert.deepEqual(crewEvidence(root), { crew: true, roster: [] }, text)
     assert.equal(isCrewWorkspace(root), true)
   }
 })
@@ -174,7 +174,7 @@ test("a metadata read failure names the path instead of claiming a crew", async 
   })
   syncBuiltinESMExports()
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
-  assert.deepEqual(crewWorkspaceForActions(root), { crew: false, roster: null, obstacle: CREW_ROSTER_FILE })
+  assert.deepEqual(crewEvidence(root), { crew: false, roster: null, obstacle: CREW_ROSTER_FILE })
 })
 
 test("crewWorkspace counts a roster path it cannot check, or desks/ without a roster file, as crew", { skip: process.platform === "win32" && "symlinks and permission bits differ on Windows" }, async () => {

@@ -31,12 +31,12 @@ test("an unrelated desks folder is not a crew and start leaves it alone", async 
     newInitiative({ repo: repo.clone, slug: "example" }),
   ]) {
     assert.equal(result.state, "not_crew")
-    assert.match(result.message, /desks already exists.*another repository.*team.*rename desks.*commit.*crew:start-crew/u)
+    assert.match(result.message, /another repository.*team.*rename desks.*commit.*crew:start-crew.*desks already exists/u)
   }
   for (const apply of [false, true]) {
     const result = await startWorkspace(startCit(repo, { apply }))
     assert.equal(result.state, "refused", result.message)
-    assert.match(result.message, /desks already exists.*another repository.*team.*rename desks.*commit.*crew:start-crew/u)
+    assert.match(result.message, /another repository.*team.*rename desks.*commit.*crew:start-crew.*desks already exists/u)
     assert.match(result.message, /Nothing was written/u)
   }
   assert.equal(await fs.readFile(path.join(repo.clone, "desks/chairs.md"), "utf8"), "Furniture\n")
@@ -96,6 +96,44 @@ test("start refuses when Git cannot check for a hidden desks path", async () => 
   const result = await startWorkspace(startCit(repo, { apply: true, spawnGit }))
   assert.equal(result.state, "refused")
   assert.match(result.message, /Check the Git index.*status again.*desks.*Nothing was written/u)
+  assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
+})
+
+test("a sparse clone of a real crew never recommends renaming the team's desks", async () => {
+  const repo = await teamRepo({
+    "_meta/crew.json": "{}",
+    "_meta/desks.md": "| alias | identity |\n|---|---|\n| pat | example |\n",
+    "desks/_template/AGENTS.md": "# {{alias}}\n",
+    "desks/pat/notes.md": "Notes\n",
+  })
+  git(repo.clone, ["sparse-checkout", "set", "--cone", "desks/pat"])
+  for (const result of [
+    await crewStatus({ repo: repo.clone }),
+    await startWorkspace(startCit(repo, { apply: true })),
+    await joinWorkspace({ repo: repo.clone, identity: "example", alias: "second" }),
+  ]) {
+    assert.equal(result.state, "refused", result.message)
+    assert.match(result.message, /git sparse-checkout disable.*_meta\//u)
+    assert.doesNotMatch(result.message, /rename/u)
+  }
+  git(repo.clone, ["sparse-checkout", "disable"])
+  assert.equal((await startWorkspace(startCit(repo))).state, "already_crew")
+  assert.equal((await crewStatus({ repo: repo.clone, identity: "example" })).member.alias, "pat")
+})
+
+test("a roster checked out as link text does not invite a duplicate join", async () => {
+  const repo = await teamRepo({
+    "_meta/crew.json": "{}",
+    "_meta/desks.md": "people.md",
+    "_meta/people.md": "| alias | identity |\n|---|---|\n| pat | example |\n",
+    "desks/_template/AGENTS.md": "# {{alias}}\n",
+  }, { cloneConfig: { "core.symlinks": "false" } })
+  const blob = git(repo.clone, ["rev-parse", "HEAD:_meta/desks.md"])
+  git(repo.clone, ["update-index", "--cacheinfo", `120000,${blob},_meta/desks.md`])
+  git(repo.clone, ["commit", "-qm", "Link the roster"])
+  const result = await joinWorkspace({ repo: repo.clone, identity: "example", alias: "second" })
+  assert.equal(result.state, "refused")
+  assert.match(result.message, /restore _meta\/desks\.md as a regular file/u)
   assert.equal(git(repo.clone, ["status", "--porcelain"]), "")
 })
 

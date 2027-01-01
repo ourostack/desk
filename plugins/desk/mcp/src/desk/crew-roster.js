@@ -151,7 +151,7 @@ function declaration(text) {
       (config.tooling !== null && typeof config.tooling === "object" && !Array.isArray(config.tooling)))
 }
 
-export function crewWorkspaceForActions(root) {
+export function crewEvidence(root) {
   const absent = { crew: false, roster: null }
   const meta = path.join(root, "_meta")
   const desks = path.join(root, "desks")
@@ -161,8 +161,14 @@ export function crewWorkspaceForActions(root) {
     if (metadata && !metadata.isDirectory()) return { ...absent, obstacle: "_meta" }
     const folder = lstatSync(desks, { throwIfNoEntry: false })
     if (folder && !folder.isDirectory()) return absent
-    const roster = parseCrewRoster(plainText(path.join(root, CREW_ROSTER_FILE)))
-    if (declaration(plainText(path.join(meta, "crew.json"))) || roster?.some((row) => row.alias !== "")) {
+    const registry = path.join(root, CREW_ROSTER_FILE)
+    const config = path.join(meta, "crew.json")
+    for (const file of [registry, config]) {
+      const entry = lstatSync(file, { throwIfNoEntry: false })
+      if (entry && !entry.isFile()) return { ...absent, obstacle: path.relative(root, file) }
+    }
+    const roster = parseCrewRoster(plainText(registry))
+    if (declaration(plainText(config)) || roster?.some((row) => row.alias !== "")) {
       return { crew: true, roster: roster ?? [] }
     }
     // Before declarations, a crew could be waiting for its first member and

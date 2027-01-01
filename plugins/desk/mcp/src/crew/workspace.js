@@ -25,7 +25,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSy
 import * as os from "node:os"
 import * as path from "node:path"
 import { spawnSync } from "node:child_process"
-import { CREW_ROSTER_FILE, crewWorkspaceForActions, markdownTables } from "../desk/crew-roster.js"
+import { CREW_ROSTER_FILE, crewEvidence, markdownTables } from "../desk/crew-roster.js"
 import { CREW_CONFIG_FILE, parseCrewConfig, readCrewConfig } from "../desk/crew-config.js"
 import { ghRunner, signedInAccounts } from "../factory/flush.js"
 import { memberMessage, memberSourceLabel, resolveMember } from "../desk/crew-member.js"
@@ -247,28 +247,33 @@ function workspaceFacts(top, spawnGit) {
 
 const deskOf = (alias) => `desks/${alias}`
 
-function startObstacle(top, git, workspace) {
-  // Sparse checkouts can hide a tracked path, and a dangling link has no target.
-  let name = rootName(top, "desks")
-  if (workspace.obstacle) return `Check ${workspace.obstacle} with the team before setting up desks, then run status again. Crew could not read the workspace layout`
-  if (name === null) {
-    const index = git(["ls-files", "-z", "--", ":(icase)desks"])
-    if (!index.ok) return "Check the Git index and run status again. Crew could not check whether Git already tracks desks"
-    name = index.stdout.split(/[\/\0]/u, 1)[0]
-  }
-  if (name) return `Crew needs desks for members' files, but ${name} already exists. Use another repository, or ask the team to rename ${name} and commit the change before running crew:start-crew again`
-  return null
-}
-
 export function workspaceForActions(top, git = gitIn(top, spawnSync)) {
-  const workspace = crewWorkspaceForActions(top)
+  const blocked = (problem, state = "refused") => ({ crew: false, state, problem, message: `${problem}.` })
+  const workspace = crewEvidence(top)
+  if (workspace.obstacle) return blocked(`Check ${workspace.obstacle.split(path.sep).join("/")} with the team before setting up desks. Restore regular, readable Crew files and run status again`)
+
+  // A sparse checkout can hide the roster. With core.symlinks=false even a
+  // linked registry looks like an ordinary file with no members.
+  const evidence = [ROSTER, CONFIG, `${TEMPLATE}AGENTS.md`]
+  const paths = workspace.crew ? evidence : [...evidence, ":(icase)desks"]
+  const index = git(["ls-files", "-t", "--stage", "-z", "--", ...paths])
+  if (!index.ok) return blocked("Check the Git index and run status again. Crew could not check whether Git already tracks desks")
+  let trackedDesks
+  for (const line of index.stdout.split("\0")) {
+    const file = line.slice(line.indexOf("\t") + 1)
+    if (/^desks(?:\/|$)/iu.test(file)) trackedDesks = file.split("/")[0]
+    if (!evidence.includes(file)) continue
+    if (line.startsWith("S ")) return blocked(`Run git sparse-checkout disable in a clean clone, then run status again. This checkout leaves out ${file}, so Crew cannot verify the desks`)
+    if (line.startsWith("H 120000 ")) return blocked(`Ask the team to restore ${file} as a regular file and run status again. Crew cannot verify the desks through a link`)
+  }
   if (workspace.crew) return workspace
-  const problem = startObstacle(top, git, workspace)
-  return { ...workspace, problem, message: problem ? `${problem}. Nothing was written.` : NOT_CREW_MESSAGE }
+  const name = rootName(top, "desks") ?? trackedDesks
+  if (!name) return { crew: false, state: "not_crew", message: NOT_CREW_MESSAGE }
+  return blocked(`Use another repository, or ask the team to rename ${name} and commit the change before running crew:start-crew again. Crew needs desks for members' files, but ${name} already exists`, "not_crew")
 }
 
 /**
- * crewStatus({ repo, identity? }) -> { state: "not_git" | "not_crew" | "crew", ... }
+ * crewStatus({ repo, identity? }) -> { state: "not_git" | "not_crew" | "refused" | "crew", ... }
  *
  * For a Crew workspace: its origin (`owner/name` or null), default branch, setup ("monorepo" or "dual-repo"), the
  * team's tooling with its install commands, roster aliases, whether the desk template exists, and, given `identity`,
@@ -279,7 +284,7 @@ export async function crewStatus({ repo, identity, spawnGit = spawnSync, session
   if (top === null) return { state: "not_git", repo, message: notGit(repo) }
   const { git, origin, base } = workspaceFacts(top, spawnGit)
   const workspace = workspaceForActions(top, git)
-  if (!workspace.crew) return { state: "not_crew", repo: top, message: workspace.message }
+  if (!workspace.crew) return { state: workspace.state, repo: top, message: workspace.message }
   const config = readCrewConfig(top)
   const declared = config.tooling ?? inRepoPlugin(top, base)
   const tooling = declared === null ? null : { ...declared, ...installFor(declared, origin) }
@@ -1100,8 +1105,8 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
   const write = () => {
     // Rebuilt on a newer default branch, the change still never overwrites a file a teammate added meanwhile, and
     // appends to an AGENTS.md a teammate added rather than replacing it.
-    const obstacle = startObstacle(top, git, crewWorkspaceForActions(top))
-    if (obstacle) throw new Failed("rebuild", obstacle)
+    const currentLayout = workspaceForActions(top, git)
+    if (currentLayout.problem) throw new Failed("rebuild", currentLayout.problem)
     const appeared = [...Object.keys(files), ROSTER].filter((rel) => present(top, rel))
     if (appeared.length > 0) throw new Failed("rebuild", `${appeared.join(", ")} appeared on the default branch meanwhile, and starting a crew never overwrites a file`)
     const problem = rootAgentsProblem(top, git)
@@ -1147,7 +1152,7 @@ export async function startWorkspace({ repo, apply = false, tooling, founder, te
       return { ...result, state: "published", commit, message: `Started: this repository is now a ${parsed.setup} Crew workspace. The repository had no commits for a pull request to merge into, so the first commit was pushed straight to ${checkout.branch}. Teammates join it with crew:join-crew.` }
     }
     // Brought up to date, the clone may show the workspace is already on GitHub (a start whose answer was lost).
-    if (crewWorkspaceForActions(top).crew) return alreadyCrew(action, top)
+    if (workspaceForActions(top, git).crew) return alreadyCrew(action, top)
     const reuse = origin === null ? undefined : await openPullRequest(checkout.hub, origin, { account: result.account, base: checkout.base, branch: /^crew\/start-[0-9a-z]+$/u, paths: changes.map((change) => change.path) })
     const body = `${message}.\n\nOpened by Crew's crew.js. It is merged at once: a pull request to a shared path here serializes concurrent writes and is not a review.`
     const landed = await landByPullRequest({ git, base: checkout.base, origin, write, message, body, prefix: "crew/start-", stamp: now(), hub: checkout.hub, wait, result, reuse, created })
@@ -1280,8 +1285,8 @@ export async function joinWorkspace({ repo, identity, alias, adoptExisting, appl
   const git = gitIn(top, spawnGit)
   // Who holds what on the roster now: this identity's row, or another identity's row for the alias.
   const holders = () => {
-    const { crew, roster: rows } = crewWorkspaceForActions(top)
-    if (!crew) throw new Failed("roster", "the default branch on GitHub no longer has a Crew declaration, roster or desk template; check with the team before joining")
+    const { crew, roster: rows, problem } = workspaceForActions(top, git)
+    if (!crew) throw new Failed("roster", problem ?? "the default branch on GitHub no longer has a Crew declaration, roster or desk template; check with the team before joining")
     return { mine: rows.find((row) => row.alias !== "" && sameIdentity(row.identity, identity)), other: rows.find((row) => row.alias === alias && !sameIdentity(row.identity, identity)) }
   }
   const taken = (row) => `the alias ${alias} belongs to ${row.identity}; choose another alias`

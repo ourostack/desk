@@ -119,7 +119,7 @@ function context(repo, now) {
   const top = toplevel(repo)
   if (top === null) return { result: { state: "not_git", code: "not_git", repo, message: notGit(repo) } }
   const workspace = workspaceForActions(top)
-  if (!workspace.crew) return { result: { state: "not_crew", code: "not_crew", repo: top, message: workspace.message } }
+  if (!workspace.crew) return { result: { state: workspace.state, code: workspace.state, repo: top, message: workspace.message } }
   return { top, date: new Date(now()).toISOString().slice(0, 10) }
 }
 
