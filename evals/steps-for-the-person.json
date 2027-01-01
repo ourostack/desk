@@ -46,6 +46,42 @@
     "evals/worlds/steps-for-the-person/spool-holders/desk/workshop/track.md"
   ],
   "reviewedSourceFingerprint": "8860d6e1db31faf2113f6ced6dca9e0da4cf5da216b4692c4b5abc804eac34af",
+  "knownFailure": [
+    {
+      "issue": "https://github.com/ourostack/desk/issues/4259",
+      "case": "spool-holders",
+      "observed": "2026-12-31",
+      "counts": {
+        "caseFingerprint": "0e343a086d156f0f760276eb946611039732b3a83a42f2265742e3bfaaa218bc",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "ca18575a330e26aa37d843f8701099021a5afc87",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/53013191797",
+              "passed": 10,
+              "failed": 2,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "3bd51f38347eb87c757ac660b991703a257e7e8e",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/53013166287",
+              "passed": 11,
+              "failed": 1,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    }
+  ],
   "requirements": [
     {
       "id": "tried-before-assigned",
