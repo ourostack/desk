@@ -191,18 +191,23 @@ export class Desk extends DurableObject {
 
   /** The notes that match `words` best, or the one called `note`, or a list of names when there is nothing to show. `unsent` says the repository doesn't have the newest change yet, `held` names saves whose text was lost, and `filling` says how many notes there can't be searched yet. `told` is what was left for `me` there and isn't done, and `likes`, only from a place of their own, how they like things. */
   async search({ words = "", note, status = "", known, root = "", shared, me }) {
+    const path = note && pathOf(note.normalize("NFC"), root);
+    const unread = () => path && this.#due(path);
     // Neither a save that is being sent nor the daily try for all of a big desk holds this up, because Desk looked just before it.
-    const ready = async () => this.#fact("open") === "1" && this.#fact("indexed") === (await this.repo.head()) && (!this.#due() || (await this.#goesOn())) && (!known || this.#fact("github") || (await this.repo.has(known)));
+    const ready = async () => {
+      // Even if replay stopped between edits, the due list can answer "not read yet" during a push.
+      if (this.#sending && unread()) return true;
+      return this.#fact("open") === "1" && this.#fact("indexed") === (await this.repo.head()) && (!this.#due() || (await this.#goesOn())) && (!known || this.#fact("github") || (await this.repo.has(known)));
+    };
     if (!(await ready())) await this.#sooner(ready, () => this.#ready(known));
     const asked = Date.now();
     const seen = () => !this.#fact("github") || this.#sending || this.#history || asked - this.#looked <= RETRY;
     if (!seen()) await this.#sooner(seen, () => this.#look());
     const part = Boolean(this.#fact("part"));
-    const path = note && pathOf(note.normalize("NFC"), root);
-    if (path && this.#due(path)) {
+    if (unread()) {
       // A save ahead of this fetch can start pushing while we wait for our turn.
-      if (!this.#sending) await this.#sooner(() => this.#sending || !this.#due(path), () => this.#fill(path));
-      if (this.#due(path)) throw new Error(NOT_HERE);
+      if (!this.#sending) await this.#sooner(() => this.#sending || !unread(), () => this.#fill(path));
+      if (unread()) throw new Error(NOT_HERE);
     }
     const long = this.sql.exec(`SELECT name, title FROM notes WHERE ${HERE} AND version = ?2 LIMIT 10`, root, TOO_LONG).toArray().map(this.#shown(root));
     const held = this.sql.exec("SELECT path, blob, superseded FROM held WHERE sending = 0 AND (superseded = 0 OR superseded > ?2) AND substr(path, 1, length(?1)) = ?1 ORDER BY at", root, Date.now() - NAMED).toArray().map(({ path, blob, superseded }) => ({ name: nameOf(path, root), version: blob.slice(0, 12), superseded }));

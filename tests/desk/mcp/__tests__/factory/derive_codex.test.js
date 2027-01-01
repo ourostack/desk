@@ -964,6 +964,25 @@ test("a shell git add and commit gives shellGitCommits paths, a redirect gives f
   assert.equal(JSON.stringify(facts).includes("task.md"), false)
 }))
 
+test("only a Codex call using Bash interprets Git Bash drive mounts on Windows", () => withHome(async (home) => {
+  const cmd = "echo x > /c/work/desk/track/task/log.md"
+  const local = (time, id, command) => item(time, { type: "local_shell_call", call_id: id, action: { type: "exec", command } })
+  const { events } = await deriveRoot(home, [
+    meta(),
+    call(1, "ps", "exec_command", { shell: "pwsh.exe", cmd }),
+    output(2, "ps", "Process exited with code 0"),
+    local(3, "win", ["powershell.exe", "-Command", cmd]),
+    output(4, "win", "Process exited with code 0"),
+    call(5, "bash", "exec_command", { shell: "C:\\bin\\bash.exe", cmd }),
+    output(6, "bash", "Process exited with code 0"),
+    local(7, "sh", ["bash.exe", "-lc", cmd]),
+    output(8, "sh", "Process exited with code 0"),
+  ])
+  const native = path.normalize("/c/work/desk/track/task/log.md")
+  const bash = process.platform === "win32" ? "C:\\work\\desk\\track\\task\\log.md" : native
+  assert.deepEqual(events.fileWrites.map(({ path }) => path), [native, native, bash, bash])
+}))
+
 test("a gh pr create result becomes a prRefs event with created true", () => withHome(async (home) => {
   const lines = [
     meta(),

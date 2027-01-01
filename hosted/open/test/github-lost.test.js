@@ -19,7 +19,7 @@ test("named searches during recovery don't wait for the rebuilt save to reach Gi
   await service.start();
 
   let looks = 0;
-  let remote, searches;
+  let remote, searches, finished;
   t.after(() => { github.answer = answer; });
   github.answer = async (request, url, body, ...rest) => {
     // Packing fails after the first look. A remote edit arrives before Desk rebuilds the append.
@@ -32,24 +32,67 @@ test("named searches during recovery don't wait for the rebuilt save to reach Gi
       remote = git(repository.at, "rev-parse", "main:a.md");
     }
     if (remote && !searches && body.includes(`want ${remote}`)) {
-      searches = Promise.all(["b.md", "c.md"].map((note) => desk.search({ note })));
+      searches = Promise.all(["b.md", "c.md"].map((note) => desk.search({ note }))).then((found) => ({ found, finished }));
       await new Promise((done) => setTimeout(done, 1000));
     }
     return answer(request, url, body, ...rest);
   };
-  state.slow = { "git-receive-pack": 10_000 };
-  const pushing = Promise.withResolvers();
-  state.pushed = () => pushing.resolve(true);
+  state.pushed = async () => {
+    await new Promise((done) => setTimeout(done, 10_000));
+    finished = true;
+  };
   t.after(() => { delete state.pushed; });
-  const sent = alarms(1);
-  assert.ok(await Promise.race([pushing.promise, sent]), "the rebuilt save started pushing");
+  await alarms(1);
+  assert.ok(finished, "the rebuilt save reached GitHub");
   assert.ok(searches, "both searches started during replay");
-  const found = await Promise.race([searches, sent]);
-  await sent;
-  assert.ok(found, "the searches answered before the push finished");
+  const { found, finished: late } = await searches;
+  assert.ok(!late, "the searches answered before GitHub replied to the push");
   assert.match(found[0].text, /badger|Desk hasn't read it yet/);
   assert.match(found[1].text, /caribou|Desk hasn't read it yet/);
   assert.equal(show("a.md"), "# A\n\nfrom GitHub\n\ntapir");
+});
+
+test("unread notes don't wait for a push when replay stopped between two edits", { timeout: 200_000 }, async (t) => {
+  const { desk, repository, show, inspect, alarms } = await onGitHub(t, "sam/interrupted", (copy) => {
+    for (const name of ["a", "b", "c", "d"]) add(`${name}.md`, `# ${name}\n`)(copy);
+  }, BIG);
+  const { github } = service;
+  const { answer, state } = github;
+  await desk.search();
+  state.down = true;
+  for (const note of ["a.md", "b.md"]) assert.match((await desk.save({ note, add: "tapir" })).text, /isn't safely saved yet/);
+  state.down = false;
+  await service.stop();
+  // Rebuild search from scratch. GitHub has changed b, but won't send its text or the two unread notes.
+  inspect((db) => db.exec("DELETE FROM facts WHERE name = 'index'"));
+  edit(t, repository, add("b.md", "# b\n\nfrom GitHub\n"));
+  const unavailable = ["b.md", "c.md", "d.md"].map((path) => git(repository.at, "rev-parse", `main:${path}`));
+  const begun = Promise.withResolvers();
+  let pushing = false;
+  t.after(() => { github.answer = answer; });
+  github.answer = async (request, url, body, json, response) => {
+    if (unavailable.some((oid) => body.includes(`want ${oid}`))) return json({}, 503);
+    if (url.pathname.endsWith("/git-receive-pack")) {
+      pushing = true;
+      begun.resolve(true);
+      await new Promise((done) => setTimeout(done, 10_000));
+      pushing = false;
+    }
+    return answer(request, url, body, json, response);
+  };
+  await service.start();
+  const sent = alarms(1);
+  assert.ok(await Promise.race([begun.promise, sent]), "the first edit is being sent");
+  const found = await Promise.all(["c.md", "d.md"].map((note) => desk.search({ note })));
+  const during = pushing;
+  await sent;
+  github.answer = answer;
+  assert.ok(during, "the unread notes answered before the first push finished");
+  for (const { text } of found) assert.match(text, /Desk hasn't read it yet/);
+  await alarms(1);
+  assert.equal(show("a.md"), "# a\n\ntapir");
+  assert.equal(show("b.md"), "# b\n\nfrom GitHub\n\ntapir");
+  for (const name of ["c", "d"]) assert.match((await desk.search({ note: `${name}.md` })).text, new RegExp(`# ${name}`));
 });
 
 for (const copy of ["exact", "wrong", "newer", "absent", "forgotten", "racing", "empty"]) test(`an unsent save loses its Git object (${copy})`, async (t) => {
