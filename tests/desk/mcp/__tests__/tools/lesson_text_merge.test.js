@@ -35,6 +35,8 @@ test("a lesson conflict shows the two wordings, even at the end of a long shelf"
   const theirs = lesson("Meeting", "On the remote")
   const ours = lesson("Meeting", "In this checkout")
   assert.deepEqual(join(shelf([first, old]), shelf([first, theirs]), shelf([first, ours])).clash, { main: theirs, mine: ours })
+  assert.deepEqual(join(shelf([old]), shelf([theirs]), shelf([])).clash, { main: theirs, mine: "" })
+  assert.deepEqual(join(shelf([old]), shelf([]), shelf([ours])).clash, { main: "", mine: ours })
 })
 
 test("adding a lesson keeps remote lesson order and the notes between lessons", async () => {

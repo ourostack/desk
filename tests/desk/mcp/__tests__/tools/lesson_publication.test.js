@@ -26,15 +26,11 @@ for (const failure of ["dirty", "stage"]) test(`a lesson rewrite left by ${failu
   const first = await lesson_add({ ...args, input: { scope: "personal", topic: "Mine", body: "My wording." } })
   assert.equal(first.in_effect, true, JSON.stringify(first))
   const before = remoteShelf()
-  let checked = false
+  if (failure === "dirty") {
+    const file = path.join(mine, "LESSONS.md")
+    writeFileSync(file, `${readFileSync(file, "utf8")}\nAnother session's edit.\n`)
+  }
   const failing = (command, gitArgs, options) => {
-    if (gitArgs.includes("status") && gitArgs.includes("--porcelain") && gitArgs.includes("LESSONS.md")) {
-      if (failure === "dirty") return { status: 0, stdout: " M LESSONS.md\0", stderr: "" }
-      if (!checked) {
-        checked = true
-        return { status: 0, stdout: "", stderr: "" }
-      }
-    }
     if (failure === "stage" && gitArgs.includes("add")) return { status: 1, stdout: "", stderr: "stage failed" }
     return spawnSync(command, gitArgs, options)
   }
@@ -82,6 +78,33 @@ async function fixture(diverged, { emptyShelf = false } = {}) {
   return { origin, writer, mine, publish, remoteShelf }
 }
 
+test("repeating a refused lesson does not report the staged wording as in effect", async () => {
+  const { mine, publish, remoteShelf } = await fixture(false)
+  publish("Mine", "Their published wording.")
+  const add = () => lesson_add({
+    deskRoot: mine, env: {}, personOf: async () => ({ status: "ok", personPrefix: "" }),
+    input: { scope: "personal", topic: "Mine", body: "My new wording." }, schedulePush: noop,
+  })
+  assert.equal((await add()).in_effect, false)
+  const again = await add()
+  assert.equal(again.in_effect, false, JSON.stringify(again))
+  assertRoute(again.route_around)
+  assert.match(remoteShelf(), /Their published wording\./u)
+})
+
+test("the next lesson from a diverged worktree starts from the shelf just published", async () => {
+  const { mine, publish, remoteShelf } = await fixture(true)
+  publish("Theirs", "Their published wording.")
+  for (const topic of ["First", "Second", "Second"]) {
+    const result = await lesson_add({
+      deskRoot: mine, env: {}, personOf: async () => ({ status: "ok", personPrefix: "" }),
+      input: { scope: "personal", topic, body: "My wording." }, schedulePush: noop,
+    })
+    assert.equal(result.in_effect, true, JSON.stringify(result))
+  }
+  assert.match(remoteShelf(), /Their published wording\.[\s\S]*First[\s\S]*Second/u)
+})
+
 for (const sameTopic of [false, true]) {
   test(`lesson_add keeps ${sameTopic ? "both first wordings visible" : "both first lessons"} when a shelf is created during publication`, async () => {
     const { mine, publish, remoteShelf } = await fixture(false, { emptyShelf: true })
@@ -102,6 +125,8 @@ for (const sameTopic of [false, true]) {
     assert.match(remoteShelf(), /Their published wording\./u)
     if (sameTopic) {
       assert.equal(result.in_effect, false, JSON.stringify(result))
+      assert.match(result.commit.reason, /Their published wording.*My new wording/u)
+      assert.match(result.route_around.steps[1].step, /lesson_add/u)
       assert.match(readFileSync(path.join(mine, "LESSONS.md"), "utf8"), /My new wording\./u)
     } else {
       assert.equal(result.in_effect, true, JSON.stringify(result))

@@ -217,15 +217,21 @@ for (const cutOff of [false, true]) {
   })
 }
 
-for (const [treeRead, unread, published] of [[1, true, false], [2, false, false], [3, true, true]]) {
-  test(`publication refuses ${["", "an unreadable remote capture", "a built tree missing saved bytes", "an unreadable published receipt"][treeRead]} without inventing success`, async () => {
+for (const [after, fault] of [["fetch", "an unreadable remote capture"], ["write-tree", "a built tree missing saved bytes"], ["push", "an unreadable published receipt"]]) {
+  test(`publication refuses ${fault} without inventing success`, async () => {
     const { root, worktree } = await fixture()
     await fs.writeFile(path.join(worktree, "track/outcome/proof.md"), "proof\n")
     git(worktree, ["add", "track/outcome/proof.md"])
-    let reads = 0
-    const refuseTree = (command, args, options) => args.includes("ls-tree") && args.includes("-r") && ++reads === treeRead
-      ? { status: unread ? 1 : 0, stdout: "", stderr: "tree unreadable" }
-      : spawnSync(command, args, options)
+    const published = after === "push"
+    let reached = false
+    const refuseTree = (command, args, options) => {
+      if (reached && args.includes("ls-tree") && args.includes("-r")) {
+        reached = false
+        return { status: after === "write-tree" ? 0 : 1, stdout: "", stderr: "tree unreadable" }
+      }
+      if (args.includes(after)) reached = true
+      return spawnSync(command, args, options)
+    }
     const result = publishCardCommit({ root: worktree, relPaths: ["track/outcome/proof.md"], message: "Save proof", defaultBranch: "main", spawnGit: refuseTree })
     assert.equal(result.ok, false)
     assert.equal(result.readback, published ? "unknown" : "absent")
