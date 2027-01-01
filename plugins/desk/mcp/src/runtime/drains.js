@@ -114,6 +114,8 @@ const blank = () => ({ seeded: false, seen: {}, pending: [] })
 /** The session a drain's wakes go to: the successor started for it when its configured session was archived or gone, else the configured one. A new configured session retires the successor. */
 function sessionOf(drain, state) {
   const successor = state?.successor
+  const replacing = state?.targetGone?.session
+  if (drain.session && replacing && sameAlertTarget([drain], state, drain.session, replacing)) return replacing
   if (drain.session && successor && [successor.from, successor.to].some(id => sameAlertTarget([drain], state, drain.session, id))) return successor.to
   return drain.session
 }
@@ -2277,7 +2279,7 @@ function sameAlertTarget(drains, state, a, b) {
   const [prefix, longer] = a.length < b.length ? [a, b] : [b, a]
   if (!sameSession(prefix, longer) || !uuidPrefix(prefix)) return false
   if (prefix.length !== longer.length && !SESSION_ID.test(longer)) return false
-  const candidates = [longer, state.successor?.from, state.successor?.to, ...drains.flatMap(drain => [drain.session, drain.alertSession]),
+  const candidates = [longer, state.successor?.from, state.successor?.to, state.targetGone?.session, state.targetGone?.candidate?.session, ...drains.flatMap(drain => [drain.session, drain.alertSession]),
     ...(state.wakeAlerts ?? []).flatMap(alert => [alert.session, alert.recipient])]
   const matches = candidates.filter(id => SESSION_ID.test(id) && sameSession(prefix, id))
   return new Set(matches.map(id => id.toLowerCase())).size <= 1
@@ -2399,7 +2401,7 @@ export function drainStatusLines(drains, states, now, causeState = {}, observati
     const pending = unconfirmed.filter(entry => entry.runnerSave === "pending").length
     const saved = unconfirmed.filter(entry => entry.runnerSave === "saved").length
     const head = drain.pickupJournal ? `issue drain ${drain.repo} -> shared pickup (${unconfirmed.length} unconfirmed${pending ? `, ${pending} waiting for runner save` : ""}${saved ? `, ${saved} saved by runner` : ""})` :
-      `issue drain ${drain.repo} -> ${session.slice(0, 8)}${session === drain.session ? "" : ` (succeeds ${state.successor.predecessor.slice(0, 8)})`}`
+      `issue drain ${drain.repo} -> ${session.slice(0, 8)}${session === drain.session || session !== state?.successor?.to ? "" : ` (succeeds ${state.successor.predecessor.slice(0, 8)})`}`
     const working = overlapWarning(drain, state, now, env)
     const lost = undelivered(drain, state).map(entry => `, warning: ${undeliveredText(drain, state, entry)}`).join("")
     const notOffered = Object.entries(state?.seen ?? {}).flatMap(([number, marker]) => {
@@ -2762,20 +2764,30 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
     holder.alert = { id: wake.id, recipient }
     return [wake]
   }
-  const forDrain = (state, offer) => offer.role === "successor" || state.targetGone?.candidate?.session === offer.session
+  const forDrain = (state, offer) => offer.role === "successor" || (state.targetGone?.candidate?.session && sameSession(state.targetGone.candidate.session, offer.session))
   const waitAlert = (drain, state) => {
-    const drafts = Object.values(state.drafts?.seen ?? {}).map(entry => entry.offers?.[entry.waiting]).filter(offer => offer && forDrain(state, offer))
+    const drafts = Object.entries(state.drafts?.seen ?? {}).filter(([, entry]) =>
+      entry.goneAt === undefined && entry.waiting && forDrain(state, entry.offers[entry.waiting]))
     const reason = state.pending.length || drafts.length ? waitReason(drain, state) : null
     if (!reason) {
       delete state.owed
       return []
     }
-    // The wait starts no earlier than the work still in the queue, even if recovery began between polls.
-    const began = state.owed?.since ?? state.handoff?.at ?? state.recoverAt ?? state.targetGone?.at ?? new Date(now).toISOString()
-    const from = state.pending.map(({ seenAt }) => (seenAt > began ? seenAt : began)).sort()
-    const draftTimes = drafts.map(offer => (offer.waitingSince ??= new Date(offer.checkedAt).toISOString()))
-    const since = [...from, ...draftTimes].sort()[0]
+    // Edits and changes of recipient don't restart a wait. Closing the work or restoring its hold does.
+    const at = new Date(now).toISOString()
+    const began = state.handoff?.at ?? state.targetGone?.began ?? state.targetGone?.at ?? at
+    const work = {}
+    for (const { number, seenAt } of state.pending) {
+      work[number] = state.owed?.work?.[number] ?? (seenAt > began ? seenAt : began)
+    }
+    const from = Object.values(work).sort()
+    for (const [number] of drafts) {
+      const key = `draft-${number}`
+      work[key] = state.owed?.work?.[key] ?? at
+    }
+    const since = Object.values(work).sort()[0]
     if (state.owed?.since !== since) state.owed = { since, alerts: {} }
+    state.owed.work = work
     if (now - Date.parse(since) < OWED_ALERT_MS || !reason.why) return []
     const count = from.length === 1 ? "1 issue has" : `${from.length} issues have`
     const waited = since !== from[0] ? `A draft has waited since ${since}` :
@@ -2826,8 +2838,10 @@ export async function pollDrains({ paths, connect, now, ackCommand, desk, recove
       ? ` Session ${state.successor.unconfirmed} may already have seen some of these, because Desk could not confirm what reached it or what it did with them, so check each issue's latest comments and labels before acting on it.`
       : ""
     const unlisted = (drain.claimAs || events.some(event => event.released)) && claimsUnlisted(drain.repo, state)
-    // A reprint keeps its ID, so a receipt may still be for the first version, before the warning.
-    const fresh = state.wakeWatch?.id !== id || state.wakeWatch.session !== session
+    // A batch can shrink back to an earlier ID. Its receipt may be for a version before the warning.
+    const previous = handoversOf(drain, state).length && (state.successor.batches ??= [])
+    const fresh = previous && !previous.includes(id) && previous.length < HISTORY
+    if (fresh) previous.push(id)
     const message = wakeMessage(drain.repo, events, drain.claimAs) + unconfirmed + predecessorNews(drain, state, fresh && id) + draftNote(state, events) + (unlisted ? ` Before you start an issue, run \`gh ouro-pr status <issue link>\`: ${unlisted}.` : "")
     return { id, repo: drain.repo, session, message, replaces: wakePrefix(drain.repo), events, done: done(drain.repo, id, session) }
   }
@@ -3020,6 +3034,10 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
       delete state.recoverCheckpoint
       delete state.handoff
       state.targetGone = { session, at: new Date(now).toISOString(), error: gone, ...(state.unresumable?.session === session ? { unconfirmed: session } : {}) }
+      if (draft) {
+        const key = `draft-${draft.number}`
+        state.owed = { since: state.targetGone.at, alerts: {}, work: { [key]: state.targetGone.at } }
+      }
     }
   }
   // A session told to stop took this wake just before the notice. It may do nothing with it, so its successor gets these events too.
@@ -3062,8 +3080,11 @@ function ackNamed(state, paths, repo, expected, wake, error, now) {
   } else {
     if (state.lastError?.startsWith("wake delivery unconfirmed:")) delete state.lastError
     delete state.targetGone
-    if (state.successor) delete state.successor.unconfirmed
-    if (state.successor) tookOver(state.successor, wake)
+    if (state.successor) {
+      delete state.successor.unconfirmed
+      delete state.successor.batches
+      tookOver(state.successor, wake)
+    }
     state.lastWakeCount = events.length
     recoverReviewOffers(state, undefined, now)
     for (const event of events) {
@@ -3192,6 +3213,7 @@ export function recoverDrainTarget({ paths, repo, now, start = startSuccessor, t
     if (startable) leaveNotice(home, predecessor, repo, now)
     if (!(now - Date.parse(since) < CREATE_KEY_MS)) {
       since = new Date(now).toISOString()
+      state.targetGone.began ??= since
       state.recoverAt = since
       // Shepherd refuses a key whose kickoff changed, so what it says about the checkpoint is settled with the key.
       const saved = savedCheckpoint(home, predecessor, repo)

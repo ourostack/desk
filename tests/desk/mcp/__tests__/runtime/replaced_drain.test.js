@@ -262,7 +262,9 @@ test("a late receipt from an absent predecessor cannot cancel a successor awaiti
   assert.deepEqual((await d.poll(NOW + MINUTE)).wakes, [])
   d.ack(d.refused, NOW + 2 * MINUTE, undefined, d.old)
   assert.equal(d.state().targetGone.candidate.session, d.next)
+  d.configure({ session: d.old.slice(0, 8).toUpperCase() })
   assert.deepEqual((await d.poll(NOW + 3 * MINUTE)).wakes, [])
+  assert.equal(d.state().targetGone.candidate.session, d.next)
   d.session(d.next)
   const [wake] = (await d.poll(NOW + 4 * MINUTE)).wakes
   assert.equal(wake.session, d.next)
@@ -518,6 +520,24 @@ test("the alert clock starts at recovery, but new work doesn't inherit the wait 
   }
 })
 
+test("a rotated start key and edits to a waiting issue do not reset its alert clock", async () => {
+  for (const edit of [true, false]) {
+    const d = await refusedDrain()
+    const owner = randomUUID()
+    d.configure({ alertSession: owner })
+    d.outcome = { ok: false, error: "offline" }
+    d.recover(NOW)
+    if (edit) {
+      await d.poll(NOW + MINUTE)
+      d.issues[1] = { ...issue(2), title: "Still waiting", updated_at: new Date(NOW + 20 * MINUTE).toISOString() }
+      await d.poll(NOW + 20 * MINUTE)
+    }
+    const out = await d.poll(NOW + 40 * MINUTE)
+    assert.notEqual(d.starts[0].key, d.starts.at(-1).key)
+    assert.match(out.wakes.find(wake => wake.session === owner).message, /waited since 2026-11-13T06:00:00\.000Z/u)
+  }
+})
+
 test("no alert goes to the waiting drain itself, or nowhere", async () => {
   for (const alertSession of ["old", undefined]) {
     const d = await refusedDrain()
@@ -593,6 +613,8 @@ test("a call hands out this repository's work however it names the issue, and wh
     ["task", { prompt: "Take the login bug. Follow https://github.com/acme/.github/blob/main/agents/rules.md" }],
     ["task", { prompt: "Fix src/index.js" }],
     ["task", { prompt: "Take #2 in the src/index.js file" }],
+    ["task", { prompt: "Fix #2 in the src/Makefile file" }],
+    ["send_session_message", { message: "Fix #2 in docs/README" }],
     ["send_session_message", { message: "Fix #2 in `src/index.js`" }],
     ["send_session_message", { message: "Compare [#9](https://github.com/acme/gadgets/issues/9), then take #2" }],
     ["create_session", { prompt: "Take #2; the same fix landed in acme/gadgets" }],
@@ -621,6 +643,8 @@ test("handing out issues placed in another repository leaves the checkpoint alon
     ["task", { prompt: "Fix the lint in acme/gadgets" }],
     ["task", { prompt: "Fix #9 in acme/gadgets" }],
     ["task", { prompt: "Fix #9 in `acme/gadgets`" }],
+    ["task", { prompt: "Fix #9. Repository: vercel/next.js" }],
+    ["send_session_message", { message: 'Take [#9](https://github.com/acme/gadgets/issues/9 "title")' }],
     ["send_session_message", { message: "Take [#9](https://github.com/acme/gadgets/issues/9)" }],
     ["task", { prompt: "Review [PR #9](https://github.com/acme/gadgets/pull/9)" }],
     ["task", { prompt: "Fix #9 in other/gadgets" }],
@@ -784,6 +808,20 @@ test("a warning confirmed with an earlier batch is not repeated when a larger ba
   assert.match(d.toNext(await d.poll(NOW + 3 * MINUTE))[0], /handed out work/u)
   d.ack(first, NOW + 3 * MINUTE, undefined, d.next)
   assert.doesNotMatch(d.toNext(await d.poll(NOW + 4 * MINUTE))[0], /handed out work/u)
+})
+
+test("a batch shrinking back to an old ID cannot confirm a warning absent from the original", async () => {
+  const d = await refusedDrain()
+  const [early] = (await d.poll(NOW + MINUTE)).wakes
+  insist(d, "task", { prompt: "Take #3" })
+  d.issues.push(issue(3))
+  assert.match(d.toNext(await d.poll(NOW + 2 * MINUTE))[0], /handed out work/u)
+  d.issues.pop()
+  const [back] = (await d.poll(NOW + 3 * MINUTE)).wakes
+  assert.equal(back.id, early.id)
+  d.ack(early, NOW + 3 * MINUTE, undefined, d.next)
+  d.issues.push(issue(4))
+  assert.match(d.toNext(await d.poll(NOW + 4 * MINUTE))[0], /handed out work/u)
 })
 
 test("a checkpoint-only wake warns about another active predecessor, and each missing receipt alerts independently", async () => {

@@ -491,9 +491,9 @@ export function draftWakes(drain, state, now, configured, done, handover) {
 }
 
 export function draftOffer(state, id, session, error) {
-  for (const entry of Object.values(state?.drafts?.seen ?? {})) {
+  for (const [number, entry] of Object.entries(state?.drafts?.seen ?? {})) {
     const offer = entry.offers?.[id]
-    if (offer && offer.session === session && !(error && entry.retryOf === id)) return { entry, id, offer }
+    if (offer && offer.session === session && !(error && entry.retryOf === id)) return { number, entry, id, offer }
   }
   return null
 }
