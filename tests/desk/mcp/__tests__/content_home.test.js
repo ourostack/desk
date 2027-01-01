@@ -87,7 +87,8 @@ test("a retry retains both declarations for two spellings of one path", async t 
   const lock = path.join(root, ".git", "index.lock")
   await fs.writeFile(lock, "")
   await fs.writeFile(path.join(root, "note.md"), "notes\n")
-  const refused = await save(root, { paths: [path.resolve(root, "note.md"), "./note.md"],
+  const absolute = path.resolve(root, "note.md").split(path.sep).join("/")
+  const refused = await save(root, { paths: [absolute, "./note.md"],
     content_home: { purpose: "mixed", sections: [{ subject: "paths/0", ...context() }, { subject: "paths/1", ...context("metadata") }] } })
   const retry = refused.commit.route_around.steps.find(step => step.tool === "desk_save").arguments
   await fs.unlink(lock)
