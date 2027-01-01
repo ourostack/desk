@@ -224,6 +224,29 @@ test("merging the same task twice keeps the other writer's merged card", async (
   assert.match(result.commit.reason, /origin\/main has a change to track\/keeper\/task\.md/u)
 })
 
+test("a fold sent again after the older card's save was refused still puts the steps and the sentence on it", async () => {
+  const { origin, root, worktree } = await fixture({ policy: false, track: true })
+  const keeper = "track/keeper/task.md"
+  await fs.appendFile(path.join(root, "track/existing/task.md"), "\n## Steps\n\n| Step | Depends on | Repo | State | Evidence |\n|---|---|---|---|---|\n| valve | - | - | pending | - |\n")
+  git(root, ["commit", "-qam", "Add a step"])
+  git(root, ["push", "-q", "origin", "main"])
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["reset", "-q", "--hard", "origin/main"])
+  await fs.appendFile(path.join(root, keeper), "\nTheirs.\n")
+  git(root, ["commit", "-qam", "Change the keeper"])
+  git(root, ["push", "-q", "origin", "main"])
+  const fold = () => TOOL_IMPLS.task_update({ deskRoot: worktree, input: mergeInput, schedulePush() {} })
+  assert.ok((await fold()).commit?.status)
+  git(worktree, ["restore", "--staged", "--worktree", "--", keeper])
+  git(worktree, ["fetch", "-q", "origin"])
+  git(worktree, ["merge", "-q", "--no-edit", "origin/main"])
+  const again = await fold()
+  assert.equal(again.desk_push, "published", JSON.stringify(again))
+  const kept = git(origin, ["show", `main:${keeper}`])
+  for (const part of [/\*\*Next step:\*\* Asked for again on /u, /^Theirs\.$/mu, /^\| valve \|.*\| pending \|/mu]) assert.match(kept, part)
+  assert.equal((await fs.readFile(path.join(worktree, "track/keeper/log.md"), "utf8")).match(/was folded into this task/gu).length, 1)
+})
+
 test("an occupied merge destination cannot publish just the accompanying update, even on a push retry", async () => {
   const { origin, root, worktree } = await fixture({ policy: false, track: true })
   await fs.mkdir(path.dirname(path.join(root, history)), { recursive: true })

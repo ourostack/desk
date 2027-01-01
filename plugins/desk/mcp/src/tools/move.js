@@ -141,8 +141,10 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
   const { card, keeper } = planned
   const history = `_iterations/${path.basename(planned.destDir)}/merged-task.md`
   const told = (await fs.readFile(path.join(path.dirname(keeper.file), "log.md"), "utf8").catch(() => "")).includes(hide(history))
+  // `told` only says the log has its entry: the card's own save can have been refused after it. So the steps and next step go by the card as it is.
+  const has = new Set((told ? readSteps(keeper.card.content).rows ?? [] : []).map(({ id }) => id))
   // One the call itself puts on the kept card needs no mention.
-  const asked = told ? [] : (readSteps(card.content).rows ?? []).filter(({ id }) => id !== rest.step?.id)
+  const asked = (readSteps(card.content).rows ?? []).filter(({ id }) => id !== rest.step?.id && !has.has(id))
   const { steps: carriedSteps, ...notAdded } = stepsFor(keeper.card.content, asked, { ...(args.statusContext?.desk !== undefined && { desk: args.statusContext.desk }), track: target.track, slug: target.slug })
   const words = wordsOf(card.content)
   const entry = [
@@ -158,7 +160,7 @@ async function carryOver(update, args, { planned, rest, status, hide }) {
     ...(TERMINAL_STATUSES.has(keeper.card.data.status) && { status: "processing" }),
     ...(status !== undefined && { status }),
     ...Object.fromEntries(["step", "content_home", ...(status !== undefined ? ["pause_reason"] : []), ...(goesBack ? ["return_reason"] : [])].filter((field) => rest[field] !== undefined).map((field) => [field, rest[field]])),
-    ...((!told || rest.next_step !== undefined) && nextStep !== oldNext && { next_step: nextStep }),
+    ...(nextStep !== oldNext && { next_step: nextStep }),
     ...(!told && { log: hide(entry) }),
   }
   const stopped = (answer) => ({ ...answer, next: `${answer.next} Then send the same call again: ${hide(slug)} is still a card of its own.` })
