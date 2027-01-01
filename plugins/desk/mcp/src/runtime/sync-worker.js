@@ -1083,7 +1083,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
   let lastPartialPaths = []
   let lastPartialBlocking = []
   // Publication PRs still waiting from earlier saves are settled first: closed when superseded, rebuilt when they conflict with main.
-  const settled = settleSaves({ root, env, spawnGit, clock: publicationClock })
+  const settled = settleSaves({ root, env, spawnGit, clock: publicationClock, patient: true })
   const diagnostic = settlementDiagnostic(settled)
   if (diagnostic !== "") stderr.write(diagnostic)
   let settledPublication = settled.merged?.at(-1) ?? null
@@ -1453,6 +1453,7 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
       blocking,
       error: outcome.error ?? archiveFailure?.error ?? null,
       errorDetail: outcome.error_detail ?? null,
+      replayTimedOut: outcome.replayTimedOut,
       partialDelivery: retainedPartial,
       deliveredCount: finalDeliveredCount,
       deliveredPathsCount: finalDeliveredPathsCount,
@@ -1476,8 +1477,9 @@ async function deliverUntilDone({ root, env, spawnGit, fileProblem, clock, publi
 
 function recordBlocked({
   root, env, spawnGit, fileProblem, pushedAt, reason, paths, blocking = [], error, errorDetail = null, observedDelivery,
-  partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, checkpointSeen, ownReceipt = false, withheldAt, unpushed, fixAttempt, retryPendingRead, checkpoint, at = new Date().toISOString(),
+  partialDelivery = false, deliveredCount = 0, deliveredPathsCount = 0, quarantine, checkpointSeen, ownReceipt = false, withheldAt, unpushed, fixAttempt, retryPendingRead, checkpoint, replayTimedOut = false, at = new Date().toISOString(),
 }) {
+  const replayFailed = reason === "replay_failed" || replayTimedOut
   // null when Git could not list them: an unreadable count is never recorded as zero.
   const queue = unpushed === undefined && crewQueue(root, env, spawnGit, readSyncStatus({ root, env }))
   const count = unpushed !== undefined ? unpushed : queue?.reason === "publication_unverified" ? null
@@ -1496,7 +1498,7 @@ function recordBlocked({
     if (changed) return {}
     const failure = {
       blocked: true, reason, ...blockedCount(count, queue), error, error_detail: errorDetail, at,
-      replay_safe_error: reason === "replay_failed" ? error : undefined,
+      replay_safe_error: replayFailed ? error : undefined,
       pending_read_retry: retryPendingRead || undefined,
       // When the guard was asked, on a record of what it withheld. Any other failure needs a new delivery.
       withheld_at: withheldAt,
@@ -1518,7 +1520,7 @@ function recordBlocked({
   if (behind && !ownReceipt) return { superseded: true }
   if (changed) return { result: "blocked", reason: after.reason ?? reason, unpushed: after.unpushed ?? null, preserved: true }
   // This worker may go round again before it ends.
-  if (reason === "replay_failed") noteReplayRetry({ root, env }, after.at)
+  if (replayFailed) noteReplayRetry({ root, env }, after.at)
   // Only the retry loop sees "deadline". A restart still sees the unreadable list and its scrubbed cause.
   if (retryPendingRead) return { result: "blocked", reason: "deadline", unpushed: null }
   if (!NOT_A_DESK_DEFECT.has(reason)) {
@@ -1571,6 +1573,10 @@ function handOffToNewerRelease({ root, env, delivery, findNewerScript, spawnImpl
   }
 }
 
+/** Whether a recorded block came from the replay. Other Git timeouts are recorded as `deadline` too, but without the replay's own words. */
+export const replayBlocked = (recorded) => recorded?.reason === "replay_failed" ||
+  (recorded?.reason === "deadline" && text(recorded.replay_safe_error) !== null && recorded.replay_safe_error === recorded.error)
+
 const replayRetriesPath = ({ root, env }) => path.join(path.dirname(syncStatusPath({ root, env })), `${lastStartRootKey(root)}.replays.json`)
 
 // Kept apart from the sync record, which workers compare whole to notice each other's deliveries. `failed_at` is the failure
@@ -1619,7 +1625,7 @@ export function replayRetryState({ root, env, failedAt, now = Date.now() }) {
 export async function runPushWorker(options) {
   const desk = { root: options.root, env: options.env ?? process.env }
   const recorded = readSyncStatus(desk)
-  if (recorded?.reason === "replay_failed" && recorded.at) noteReplayRetry(desk, recorded.at)
+  if (replayBlocked(recorded) && recorded.at) noteReplayRetry(desk, recorded.at)
   try {
     return await runPushWorkerLoop(options)
   } finally {

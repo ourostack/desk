@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert"
 import { appendFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { card, issue, read, until, world } from "./_work_helpers.js"
+import { card, issue, read, redPull, until, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
 const open = (slug) => card(slug, { steps: [["build", "pending", "—"]] })
@@ -55,6 +55,48 @@ test("serve opens one worker per ready card while there's room, and again when o
   for (const file of [oak.config, script]) utimesSync(file, new Date(), new Date())
   assert.equal(await next.ended, 0)
   assert.equal(count(next.text, "ended itself"), 1)
+})
+
+test("serve notices a released card claim without an issue search or a change to the card", { skip }, async (t) => {
+  const { dir, host, publish, github, asked } = world()
+  publish({ shed: card("shed", { next: "Fix o/r#1." }) })
+  github({ claims: { "o/r#1": { committedDate: new Date().toISOString(), message: "<!-- ouro-claim: robin -->" } } })
+  const watched = path.join(dir, "watched")
+  writeFileSync(watched, "")
+  const serve = host("oak", { claims: "refs/ouro-claims/", watch: [watched], open: ["true"] }).start("serve")
+  t.after(async () => { serve.child.kill("SIGTERM"); await serve.ended })
+  const say = () => serve.text
+  await until(() => asked(), { say })
+  assert.doesNotMatch(serve.text, /opened/u)
+  github({})
+  appendFileSync(watched, "x")
+  await until(() => serve.text.includes("opened home/garden/shed:"), { say })
+})
+
+test("serve leaves an optional failure alone across polls and after the worker for a required failure ends", { skip }, async (t) => {
+  const { dir, host, publish, github, asked } = world()
+  publish({ a: card("a", { steps: [["land", "in review", "https://github.com/o/r/pull/1"]] }) })
+  const checks = (conclusion) => github({
+    refs: { "o/r#1": redPull("o/r#1") },
+    checks: { "o/r#1": [{ isRequired: false, conclusion: "FAILURE" }, { isRequired: true, conclusion: "SUCCESS" }, { isRequired: true, conclusion: "SUCCESS" }, { isRequired: true, conclusion }] },
+  })
+  checks(null)
+  const watched = path.join(dir, "watched")
+  writeFileSync(watched, "")
+  const serve = host("oak", { watch: [watched] }).start("serve")
+  const events = setInterval(() => appendFileSync(watched, "x"), 300)
+  t.after(async () => { clearInterval(events); serve.child.kill("SIGTERM"); await serve.ended })
+  const say = () => serve.text
+  const polls = () => count(asked(), "query=query{a0:")
+  await until(() => polls() >= 3, { say })
+  assert.doesNotMatch(serve.text, /opened/u)
+  checks("FAILURE")
+  await until(() => serve.text.includes("ended home/garden/a: exit 0"), { say })
+  assert.match(serve.text, /opened home\/garden\/a: .*failed a check/u)
+  checks("SUCCESS")
+  const before = polls()
+  await until(() => polls() >= before + 5, { say })
+  assert.equal(count(serve.text, "opened "), 1, serve.text)
 })
 
 test("work that gets no further waits longer each time, and says so", { skip }, async (t) => {
@@ -110,6 +152,19 @@ test("claimed issues are passed by without a wait each, and GitHub is asked once
   await until(() => pids(dir).length === 1, { say: () => serve.text })
   assert.equal(count(serve.text, "refused o/r#"), 4)
   assert.equal(count(asked(), "is:issue"), 1)
+})
+
+test("an issue that was refused isn't opened again before GitHub has been read again", { skip }, async (t) => {
+  const { host, publish, github, asked } = world()
+  publish({ a: card("a", { status: "done" }) })
+  github({ issues: [issue("o/r#1")] })
+  const serve = host("oak", { issues: "org:o", githubSeconds: 6, retrySeconds: 0.2, retryMaxSeconds: 0.2, claim: ["node", "-e", "console.error('o/r#1 is closed: nothing to claim'); process.exit(1)"] }).start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => count(serve.text, "refused o/r#1") === 1, { say: () => serve.text })
+  github({ issues: [] })
+  await until(() => count(asked(), "is:issue") === 2, { say: () => serve.text })
+  await sleep(1000)
+  assert.equal(count(serve.text, "opened o/r#1"), 1)
 })
 
 test("nothing opens until the agent opened before it has started, so there's no second one a full machine didn't ask for", { skip }, async (t) => {
@@ -300,7 +355,7 @@ test("an issue's agent is judged once GitHub has been read again, also after Git
   const { dir, host, publish, github } = world()
   publish({ a: card("a", { status: "done" }) })
   const issues = [issue("o/r#1")]
-  github({ issues })
+  github({ issues, refs: { "o/r#1": issues[0] } })
   const oak = host("oak", { issues: "org:o", githubSeconds: 2, retrySeconds: 30, retryMaxSeconds: 30, agent: ["node", "-e", `require("fs").appendFileSync(${JSON.stringify(path.join(dir, "pids"))}, "1\\n"); setTimeout(() => {}, 1000)`] })
   const serve = oak.start("serve")
   t.after(() => serve.child.kill("SIGTERM"))
@@ -308,7 +363,7 @@ test("an issue's agent is judged once GitHub has been read again, also after Git
   github({ down: true })
   await until(() => /couldn't read everything: .*no network/u.test(serve.text), { say: () => serve.text })
   assert.match(oak.ready().waiting.map(({ reason }) => reason).join(), /^$/u)
-  github({ issues })
+  github({ issues, refs: { "o/r#1": issues[0] } })
   await until(() => /retry at .*: 1 try/u.test(oak.ready().waiting[0]?.reason ?? ""), { say: () => serve.text })
   assert.equal(pids(dir).length, 1)
 })
@@ -346,6 +401,19 @@ test("a card finished while it stood in line isn't opened, and a worker started 
   assert.equal(count(serve.text, "opened "), 1, serve.text)
 })
 
+test("an issue with nothing to do isn't opened again before GitHub has been read again", { skip }, async (t) => {
+  const { host, publish, github } = world()
+  publish({ a: card("a", { status: "done" }) })
+  // The search still gives it, and the worker sees that it's closed.
+  github({ issues: [issue("o/r#1")], refs: { "o/r#1": issue("o/r#1", { state: "CLOSED" }) } })
+  const oak = host("oak", { issues: "org:o", githubSeconds: 600, retrySeconds: 0.2, retryMaxSeconds: 0.2, claim: ["node", "-e", "0"], release: ["node", "-e", "0"] })
+  const serve = oak.start("serve")
+  t.after(() => serve.child.kill("SIGTERM"))
+  await until(() => /refused o\/r#1: there is nothing to do now/u.test(serve.text), { ms: 60_000, say: () => serve.text })
+  const retry = /retry at (\S+): a moment ago there was nothing to do/u.exec(oak.ready().waiting.find(({ id }) => id === "o/r#1")?.reason)
+  assert.ok(Date.parse(retry?.[1]) > Date.now() + 300_000, serve.text)
+})
+
 test("work that turns out to be finished with is tried later and counts as no failure", { skip }, async (t) => {
   const { dir, host, publish, github } = world()
   // What serve read from GitHub says it's over. By the time the worker asks, it isn't.
@@ -353,12 +421,20 @@ test("work that turns out to be finished with is tried later and counts as no fa
   publish({ a: card("a", { next: "Water it. Waits for o/r#1 to close" }) })
   const opener = ["node", "-e", "require('fs').renameSync(process.argv[1], process.argv[2]); require('child_process').spawn('sh', ['-c', process.argv[3]], { detached: true, stdio: 'ignore' }).unref()", path.join(dir, "next.json"), path.join(dir, "github.json"), "{command}"]
   writeFileSync(path.join(dir, "next.json"), JSON.stringify({ issues: [], pulls: [], refs: { "o/r#1": issue("o/r#1") } }))
-  const oak = host("oak", { open: opener, retrySeconds: 60, retryMaxSeconds: 60, githubSeconds: 60 })
+  const watched = path.join(dir, "watched")
+  const oak = host("oak", { open: opener, retrySeconds: 0.2, retryMaxSeconds: 0.2, githubSeconds: 60, watch: [watched] })
   const serve = oak.start("serve")
   t.after(() => serve.child.kill("SIGTERM"))
   await until(() => /refused home\/garden\/a: there is nothing to do now: the next step waits for o\/r#1/u.test(serve.text), { say: () => serve.text })
   github({ refs: { "o/r#1": issue("o/r#1", { state: "CLOSED" }) } })
+  await sleep(1000)
   assert.match(oak.ready().waiting[0].reason, /retry at .*: a moment ago there was nothing to do/u)
+  assert.equal(count(serve.text, "opened home/garden/a"), 1, "GitHub hasn't been read again")
+  // What the card itself says now doesn't have to wait for GitHub.
+  publish({ a: card("a", { next: "Water the roses." }) })
+  writeFileSync(path.join(dir, "next.json"), read(path.join(dir, "github.json")))
+  writeFileSync(watched, "")
+  await until(() => count(serve.text, "opened home/garden/a") === 2, { say: () => serve.text })
 })
 
 test("starts where no agent ran aren't told to the next agent as tries, and the work keeps its place", { skip }, async (t) => {
