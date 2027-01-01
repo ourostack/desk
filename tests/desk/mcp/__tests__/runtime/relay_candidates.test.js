@@ -926,11 +926,11 @@ test("together: machines that disagree about a chance failure on main still give
   const [first, second] = [await machine(world), await machine(world)]
   await run(world, first, 70)
   assert.deepEqual(landed(world), [1])
-  world.open(2, { b: "bad" })
+  world.open(2, { b: "bad" }, { from: [...world.commits.keys()][0] })
   await run(world, [first, second], 240)
   assert.deepEqual(landed(world), [1])
   const tests = world.runs.filter(({ branch }) => branch.includes("/main/2/")).length
-  assert.ok(tests <= 2, `${tests} tests`)
+  assert.equal(tests, 2)
 })
 
 test("together: one that GitHub always refuses doesn't hold up a line that is looked at every few hours", async () => {
