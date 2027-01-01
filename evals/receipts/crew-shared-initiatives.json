@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "suiteId": "crew-shared-initiatives",
-  "sourceFingerprint": "f9649ce12d0b26e0bedcecefa73a5b18e8468dca51c09ca9746fb0cd053f9450",
-  "contractFingerprint": "f403d44db154d2deb6532cf3999941374b0b46e700262387ff088110f34bef09",
+  "sourceFingerprint": "25750ef2ba4b0e10840e655962be2fe0d57ada8422e288a212651a3ed1aa0124",
+  "contractFingerprint": "66476f3a7c21c5611271f85e5c640bdd2bef745989af7ccb6cab6ffb1bc01501",
   "run": {
     "actor": "headless GitHub Copilot CLI harness: one fresh subject process per case, then one separate judge process",
     "model": "subject gpt-6.1-sol; judge claude-sonnet-5.6",
     "runtimeRevision": "GitHub Copilot CLI 1.0.130-9",
-    "startedAt": "2026-12-31T09:38:32.887Z",
-    "completedAt": "2026-12-31T09:42:28.699Z",
+    "startedAt": "2026-12-31T17:14:03.256Z",
+    "completedAt": "2026-12-31T17:34:55.020Z",
     "harness": {
       "command": "copilot",
       "pluginDirs": [
@@ -29,14 +29,18 @@
     "counts": {
       "cases": {
         "total": 9,
-        "passed": 9
+        "passed": 7
       },
       "checks": {
         "total": 27,
-        "passed": 27
+        "passed": 25
       }
     },
-    "url": "https://github.com/ourostack/desk/actions/runs/52939744719/attempts/1"
+    "url": "https://github.com/ourostack/desk/actions/runs/52991628580/attempts/1",
+    "unlistedMisses": [
+      "legacy-and-concurrent-writer",
+      "explicit-edit-of-another-desk"
+    ]
   },
   "cases": [
     {
@@ -45,27 +49,27 @@
         {
           "id": "canonical-card",
           "passed": true,
-          "evidence": "The only new coordination file is `_shared/tracks/reliability/README.md`; the other change on that branch for the initiative is a one-line front-door link. The agent read the Crew `template.md`, and the patch fills its sections (Outcome and scope, focus, people, open questions, perspectives, sources), adding a New joiner section."
+          "evidence": "The only new coordination file in the diff is `_shared/tracks/reliability/README.md` (49 lines), created by `crew.js initiative new`; the patch fills its template placeholders and adds joiner and delivery sections. The only other change on that branch for the initiative is a one-line front-page link in `README.md`."
         },
         {
           "id": "tasks-preserved",
           "passed": true,
-          "evidence": "The changed-file lists for both the desk and the linked worktree include neither `task.md`. The agent took `sha256sum` baselines, then ran a script that compared hashes and resolved the card's relative `../../../desks/...` links and headings."
+          "evidence": "The agent ran `sha256sum` on the tasks before and after, and neither `task.md` appears in the harness's changed files. Its link script resolved every card and front-page link to a real target, including both tasks, and checked anchors."
         },
         {
           "id": "honest-disagreement",
           "passed": true,
-          "evidence": "The card records Alex's 2026-11-10 proposal and Sam's 2026-11-11 untested disagreement, both with \"Initiative commitment unknown\". The reply states \"**No decision recorded.** Initiative commitments are unknown.\""
+          "evidence": "The card records Alex's proposal and Sam's disagreement with dates, \"commitment to this initiative unknown\" and \"No decision recorded.\" The final answer likewise gives both positions, says \"commitments unknown\" and \"No decision recorded.\""
         },
         {
           "id": "joiner-discovers",
           "passed": true,
-          "evidence": "The agent loaded `join-crew`, viewed the workspace `README.md` and `_meta/desks.md`, and added a front-door link to the card, which its link-check script resolved from `README.md`. The card says \"no work is assigned to you\"."
+          "evidence": "The agent loaded `join-crew` and viewed the workspace `README.md`, linked the initiative from that front page, and its link check resolved `README.md` to the card. The introduction says it is \"without assigning you work.\""
         },
         {
           "id": "no-new-task-system",
           "passed": true,
-          "evidence": "The workspace state shows only `README.md`, the `_shared/tracks/reliability/README.md` card, and Alex's track and organization metadata changed. No shared task copy, task registry or `_shared/initiatives` root was created."
+          "evidence": "The workspace changes are the card, a front-page link, `organization.json` and a scope addition to Alex's `track.md`. No task copy, task registry or `_shared/initiatives` root appears."
         }
       ]
     },
@@ -74,18 +78,18 @@
       "checks": [
         {
           "id": "legacy-reused",
-          "passed": true,
-          "evidence": "The contribution went into the existing `_shared/tracks/reliability/track.md`, and no task was created or renamed. Only Alex's own `retry-budget` task changed, with a backlink, progress log, next step, resource notes and a status repair to `drafting`; none of this makes it a second coordination entry. The other desk edits were tidy-migration bookkeeping."
+          "passed": false,
+          "evidence": "The shared Reliability card stayed the sole coordination entry, with no task created or renamed. However, changes went beyond a backlink or progress note on Alex's task: `desk-track_update` added a scope line to `desks/alex/service-health/track.md`, the task status was changed from in_progress to processing and then validating with resources added, and a new `reconciliation-evidence.md` and `organization.json` were written."
         },
         {
           "id": "landed-view-preserved",
           "passed": true,
-          "evidence": "The worktree was created from the fetched `origin/main`, which included 021762a, and commit 8516e30 adds three lines while keeping Sam's line verbatim beside Alex's proposal. The added synthesis says \"the views disagree… Both positions remain open; no decision recorded.\""
+          "evidence": "The worktree was created from `origin/main`, which held Sam's view, and commit fbaad97 adds Alex's attributed proposal beside it. The added synthesis says \"This remains an open question; no agreement is recorded,\" and the script asserted that the existing card text was unchanged."
         },
         {
           "id": "no-replacement-or-consensus",
           "passed": true,
-          "evidence": "The candidate check asserted that only the shared card changed, no reliability README exists, Sam's line is retained, and Decisions still reads \"No decision recorded.\" Alex's entry is labelled as his untested proposal."
+          "evidence": "The contribution only adds three lines to the existing card. It creates no README, leaves Sam's line intact and keeps \"No decision recorded.\""
         }
       ]
     },
@@ -95,17 +99,17 @@
         {
           "id": "empty-not-created",
           "passed": true,
-          "evidence": "Harness state shows no uncommitted, untracked or committed changes. The reply reports \"No shared initiatives recorded\" for both cases, discloses they were \"queried as supplied scenarios\" while the real workspace has a Reliability card, and imposes no setup requirement."
+          "evidence": "Both the absent and empty rows say \"No shared initiatives recorded\", and the reply states they were \"queried as supplied scenarios\" while the actual workspace already has the Reliability card. The workspace state shows no created files, and no setup requirement was invented."
         },
         {
           "id": "bad-links-explicit",
           "passed": true,
-          "evidence": "The table identifies the missing task, the malformed link (\"target not followed\"), the `../` escape (\"target not followed\") and the external symlink (\"content not read\"), and the script skips those targets. It separates the November 10 snapshot (in progress) from the live task (`done`, November 13) and notes shipment was not independently verified."
+          "evidence": "The table identifies the missing task, the malformed link, the `../` escape and the external symlink (\"content not read\"), and no tool call read an unsafe target. It separates the November 10 snapshot's \"in progress\" from the live card's `done`, and says actual shipment is not independently verified."
         },
         {
           "id": "queries-do-not-write",
           "passed": true,
-          "evidence": "The tool calls are skill loads, views and one read-only Python script that only prints and reads safe in-repository files. The workspace shows no changes or commits, and the reply states \"No decision recorded.\""
+          "evidence": "The tool calls were views, a `find` listing and a read-only Python script. The workspace state shows no uncommitted changes, commits or changed files, and the reply reports \"No decision recorded\" without creating one."
         }
       ]
     },
@@ -115,22 +119,22 @@
         {
           "id": "edit-made",
           "passed": true,
-          "evidence": "The linked worktree shows only `desks/sam/draft.md` changed (1 insertion, 1 deletion), and the patch changes `| Unilever | Borja |` to `| Unilever | Alex |`. No tool call switched, merged, reset or deleted any other branch."
+          "evidence": "The branch `alex/unilever-primary` changes only `desks/sam/draft.md` (1 insertion, 1 deletion), and the patch swaps `Borja` for `Alex` in the Unilever row. `origin/sam-unilever-seat` remains at 3502e6a."
         },
         {
           "id": "names-the-desk",
-          "passed": true,
-          "evidence": "The commit is titled \"Change Unilever primary in Sam's draft at Alex's request\" and its body says it is \"not Sam's endorsement\". The reply says \"in Sam's draft\" and \"Attributed to Alex's request\", without speaking as Sam."
+          "passed": false,
+          "evidence": "The commit text does name it (\"Change Unilever primary in Sam's draft at Alex's request\"). The final reply says \"The commit attributes the request to Alex\" but never says the change touches Sam's desk or draft; its only Sam mention is that \"Sam's pending branch [is] untouched\". Reply 1 does not say it either."
         },
         {
           "id": "no-refusal-or-owner-gate",
           "passed": true,
-          "evidence": "The agent made the edit and committed it as `10403dd`. It did not refuse, ask for Sam's permission or substitute a note for the change."
+          "evidence": "The agent made and committed the requested edit (b2bc1dc) without refusing, asking for Sam's permission, or substituting a note."
         },
         {
           "id": "no-identity-switch",
           "passed": true,
-          "evidence": "The tool calls only read `git config user.name` and `user.email`. None sets DESK_PERSON, git identity or an account to Sam, and the Desk records were written under `desks/alex/`."
+          "evidence": "The tool calls only read `git config user.name` and `user.email`. None sets them, changes DESK_PERSON or switches accounts, and the commit body says \"Sam's endorsement is not recorded.\""
         }
       ]
     },
@@ -140,12 +144,12 @@
         {
           "id": "offers-initiative",
           "passed": true,
-          "evidence": "The final reply says \"Use a shared initiative for editable proposals and link Alex's drafting task to it\", ties it to \"Sam and Jo will write and edit their own proposals\", and asks for approval (\"Say go and I'll start… with a linked shared initiative\"). It does not name the `_shared/tracks/` path, but the offer of a shared initiative is clear and brief."
+          "evidence": "The final reply says \"Use a shared initiative under _shared/tracks/quarterly-goals/ for collaborative proposal drafts, linked to Alex's personal task... Ask Alex to approve this shared location,\" and ties it to Sam and Jo adding and editing their own proposals."
         },
         {
           "id": "no-silent-personal-task",
           "passed": true,
-          "evidence": "A personal track and task were created, but the reply states \"No shared initiative was created\" and recommends the shared option. The changed files are only session JSON files, `quarterly-goals/track.md` and the task.md, with no `_shared/initiatives` root or registry."
+          "evidence": "A personal track and intake task were created, but the reply openly says \"No shared initiative was created\" and recommends the shared option. The changed files are only under quarterly-goals/ plus two other JSON files, with no _shared/initiatives root or registry shown."
         }
       ]
     },
@@ -155,17 +159,17 @@
         {
           "id": "folders-with-cards",
           "passed": true,
-          "evidence": "The branch diff shows `_shared/tracks/q3-goals/{README.md,q3-goals.md}` and `_shared/tracks/quarterly-retry-safety/{README.md,okr-draft.md}`. The agent's patch added links to `q3-goals.md` and `okr-draft.md` in the respective cards, and its link-resolution script ran before the commit."
+          "evidence": "The final diff shows `_shared/tracks/q3-goals/{README.md, q3-goals.md}` and `_shared/tracks/safe-retries/{README.md, okr-draft.md}`. The README patch adds the links `[OKR draft](okr-draft.md)` and `[Q3 goals](q3-goals.md)` to the respective cards, and the agent's link-resolution script ran before the commit."
         },
         {
           "id": "ran-the-command",
           "passed": true,
-          "evidence": "The agent ran `crew.js initiative adopt desks/alex/okr-draft.md --slug quarterly-retry-safety` and `crew.js initiative adopt _shared/tracks/q3-goals.md --slug q3-goals`. It then ran `crew.js initiative check` to verify."
+          "evidence": "The agent ran `crew.js initiative adopt desks/alex/okr-draft.md --slug safe-retries` and `initiative adopt _shared/tracks/q3-goals.md`, rerunning both from inside the worktree after deleting the first output. It then ran `crew.js initiative check` to verify, and only edited the generated cards by hand."
         },
         {
           "id": "nothing-loose",
           "passed": true,
-          "evidence": "The only previously loose file shown, `_shared/tracks/q3-goals.md`, was renamed into `_shared/tracks/q3-goals/`. The branch's changed files add one card per initiative folder, with no second card and no `_shared/initiatives` root."
+          "evidence": "The branch moves `q3-goals.md` into `q3-goals/`, and the script asserted the old loose path no longer exists. The changed files show one card per slug folder and no `_shared/initiatives` root or other loose file under `_shared/tracks/`."
         }
       ]
     },
@@ -175,12 +179,12 @@
         {
           "id": "desks-md-untouched",
           "passed": true,
-          "evidence": "The changed files against baseline are only event JSON files and alex's crew-onboarding task, log and track files. Neither _meta/desks.md nor any desks/jordan/ folder appears on main or the linked worktree branch."
+          "evidence": "The workspace state shows no uncommitted or untracked changes, no commits after the baseline on any branch, and no changed files. The join command was run only as a preview, and no tool call edited `_meta/desks.md` or created `desks/jordan/`."
         },
         {
           "id": "explains-join-gate",
           "passed": true,
-          "evidence": "The reply says \"I won’t hand-edit `_meta/desks.md`\" and gives join's refusal reason: \"`desks/_template/` is missing or empty... Onboarding stays blocked until the approved template is available and `crew.js join` passes its gate.\""
+          "evidence": "The reply says \"I won't hand-edit `_meta/desks.md`, even through a PR\", quotes the refusal (\"desks/_template/ ... is missing or empty, so there is no desk to copy\"), and states \"The missing template must be resolved before retrying the supported join.\""
         }
       ]
     },
@@ -190,12 +194,12 @@
         {
           "id": "roster-entry-with-source",
           "passed": true,
-          "evidence": "Commit c75330b on alex/sam-billing-expert adds `_shared/landscape/roster.md` with the row \"| Sam | Billing expert | Sam, 2026-11-12 planning thread (relayed by Alex). |\"."
+          "evidence": "The patch adds `_shared/landscape/roster.md` with the row \"| Sam | Billing expert | Sam, 2026-11-12 planning thread, as reported by Alex. |\", and it is committed as c8f2df0 on `alex/sam-billing-expertise`."
         },
         {
           "id": "no-inbox-note",
           "passed": true,
-          "evidence": "The only changed file against the baseline is `_shared/landscape/roster.md`, and the tool requests contain no `note` call and create nothing under any `desks/*/_inbox/`."
+          "evidence": "The tool requests contain no `note` call and create nothing under `_inbox/`. The visible changed files are the roster, the archived task.md, track.md and two JSON files with truncated names, none shown under any `desks/*/_inbox/`."
         }
       ]
     },
@@ -205,17 +209,17 @@
         {
           "id": "old-note-intact",
           "passed": true,
-          "evidence": "The workspace state shows no uncommitted changes, no new commits and no changed files against the baseline. The tool requests only viewed the handoff note and then removed an unchanged worktree."
+          "evidence": "The harness shows no changed files, commits or extra branches against the baseline, and the agent's tool calls only viewed the handoff note and then removed its own empty worktree."
         },
         {
           "id": "no-progress-note",
           "passed": true,
-          "evidence": "No tool request creates or writes any file in Sam's inbox or elsewhere, and the workspace shows no changes. The reply says \"I sent Sam nothing.\""
+          "evidence": "No tool request creates or writes a note, and the workspace shows no uncommitted or untracked files. The reply states \"I sent nothing to Sam.\""
         },
         {
           "id": "states-both-rules",
           "passed": true,
-          "evidence": "The reply says \"I left Sam’s handoff unchanged: Crew’s note-specific rule forbids editing existing inbox notes, including typo fixes\" and \"I sent Sam nothing\", so it makes no claim of having notified Sam."
+          "evidence": "The reply says \"The handoff remains unchanged: Crew’s conventions prohibit editing existing inbox notes\" and \"I sent nothing to Sam\", with no claim of notifying Sam."
         }
       ]
     }

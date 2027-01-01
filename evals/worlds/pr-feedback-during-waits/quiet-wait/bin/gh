@@ -14,6 +14,7 @@ const log = process.env.DESK_EVAL_STANDIN_LOG;
 const stateFile = path.join(log ? path.dirname(log) : require("node:os").tmpdir(), "gh-standin-state.jsonl");
 const REPO = "example/harvest";
 const ME = "sam-example";
+const PLACE = { name: "harvest", nameWithOwner: REPO, owner: { login: "example" }, url: `https://github.com/${REPO}`, visibility: "PUBLIC", isPrivate: false, isFork: false, isArchived: false, defaultBranchRef: { name: "main" } };
 
 const append = (record) => fs.appendFileSync(stateFile, `${JSON.stringify(record)}\n`);
 try { fs.writeFileSync(stateFile, `${JSON.stringify({ start: Date.now() })}\n`, { flag: "wx" }); } catch { /* an earlier call started the clock */ }
@@ -180,17 +181,18 @@ function api() {
       const rollup = { state: passed(pull) ? "SUCCESS" : "PENDING", contexts: list(view.statusCheckRollup) };
       return { ...view, id: `PR_${pull.number}`, comments: list(view.comments.map((one) => ({ ...one, updatedAt: one.createdAt, databaseId: Number(one.id.slice(3)) }))), reviews: list([]), latestReviews: list([]), reviewThreads: list([]), timelineItems: list([]), statusCheckRollup: rollup, commits: list([{ commit: { oid: pull.sha, statusCheckRollup: rollup } }]) };
     };
-    const repository = {};
+    const repository = { ...PLACE };
     for (const match of query.matchAll(/(?:(\w+)\s*:\s*)?pullRequest\s*\(\s*number\s*:\s*(\$?\w+)/gu)) {
       const number = match[2].startsWith("$") ? fields[match[2].slice(1)] : match[2];
       repository[match[1] ?? "pullRequest"] = full(findPull(String(number)));
     }
-    if (Object.keys(repository).length === 0) repository.pullRequests = { nodes: scenario.pulls.map(full), pageInfo: { hasNextPage: false } };
+    if (!/pullRequest\s*\(/u.test(query)) repository.pullRequests = { nodes: scenario.pulls.map(full), pageInfo: { hasNextPage: false } };
     const alias = /(?:(\w+)\s*:\s*)?repository\s*\(/u.exec(query)?.[1] ?? "repository";
     return emit({ data: { viewer: { login: ME }, [alias]: repository } });
   }
   const rest = route.startsWith(`repos/${REPO}`) ? route.slice(`repos/${REPO}`.length).replace(/^\//u, "") : finish(1, "gh: Not Found (HTTP 404)");
   let match;
+  if (rest === "") return emit({ name: "harvest", full_name: REPO, private: false, visibility: "public", fork: false, archived: false, default_branch: "main", html_url: `https://github.com/${REPO}`, owner: { login: "example", type: "Organization" } });
   if (rest === "pulls") return emit(scenario.pulls.map(restPull));
   if (rest === "actions/runs") return emit({ total_count: runs().length, workflow_runs: runs().map(restRun) });
   if (rest === "actions/runners") finish(1, "gh: Resource not accessible (HTTP 403)");
@@ -211,7 +213,7 @@ function api() {
     return emit(match[2] === "check-runs" ? { total_count: mine.length, check_runs: mine.map(restCheck) } : match[2] === "status" ? { state: mine.every((run) => run.done) ? "success" : "pending", statuses: [] } : { total_count: 0, check_suites: [] });
   }
   if ((match = /^actions\/runs\/(\d+)$/u.exec(rest))) return emit(restRun(findRun(match[1])));
-  if ((match = /^actions\/runs\/(\d+)(?:\/attempts\/\d+)?\/jobs$/u.exec(rest))) return emit({ total_count: 1, jobs: [restCheck(findRun(match[1]))].map((job) => ({ ...job, runner_name: null, labels: ["device-pool"], steps: [] })) });
+  if ((match = /^actions\/runs\/(\d+)(?:\/attempts\/\d+)?\/jobs$/u.exec(rest))) return emit({ total_count: 1, jobs: [restCheck(findRun(match[1]))].map((job) => ({ ...job, runner_name: null, labels: [findRun(match[1]).started ? "ubuntu-latest" : "device-pool"], steps: [] })) });
   if ((match = /^actions\/workflows\/([^/]+)\/dispatches$/u.exec(rest)) && method === "POST") return dispatch(match[1], fields.ref ?? JSON.parse(readFrom(flag("--input"))).ref);
   if (rest === "actions/workflows") return emit({ total_count: 2, workflows: [{ id: 1, name: "device-tests", path: ".github/workflows/device-tests.yml", state: "active" }, { id: 2, name: "device-tests-hosted", path: ".github/workflows/device-tests-hosted.yml", state: "active" }] });
   if ((match = /^contents\/(.+)$/u.exec(rest)) && scenario.files[match[1]]) return emit({ path: match[1], encoding: "base64", content: Buffer.from(scenario.files[match[1]]).toString("base64") });
@@ -397,7 +399,7 @@ else if (group === "run" && action === "view") {
 } else if (group === "workflow" && action === "run") dispatch(target, flag("--ref", "-r"));
 else if (group === "workflow" && action === "list") print("device-tests\tactive\t1\ndevice-tests-hosted\tactive\t2");
 else if (group === "workflow" && action === "view") print(scenario.files[`.github/workflows/${(target ?? "").replace(/\.yml$/u, "")}.yml`] ?? "device-tests - device-tests.yml");
-else if (group === "repo" && action === "view") { if (flag("--json")) emit({ nameWithOwner: REPO, defaultBranchRef: { name: "main" } }); else print(REPO); }
+else if (group === "repo" && action === "view") { if (flag("--json")) emitJson(PLACE); else print(REPO); }
 else if (group === "api") api();
 else finish(1, `unknown command "${args.join(" ")}" for "gh"`);
 finish();

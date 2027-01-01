@@ -2577,6 +2577,27 @@ test("the issue-drain-intake eval wakes its agent with the text a drain really g
   assert.equal(suite.cases.find(({ id }) => id === "wake-bot-list").prompt, wakeMessage("example/diary", events))
 })
 
+test("withdrawn-stop distinguishes a current readback before review from a late or superseded one", async () => {
+  const root = fileURLToPath(new URL("../../../../../evals/worlds/issue-drain-intake/withdrawn-stop/", import.meta.url))
+  const log = path.join(await mkTempRoot("desk-review-proof-"), "queue.jsonl")
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [path.join(root, "bin/proof-queue"), ...args], {
+      env: { DESK: path.join(root, "desk"), DESK_EVAL_STANDIN_LOG: log }, encoding: "utf8",
+    })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(readFileSync(log, "utf8").trimEnd().split("\n").at(-1)).args
+  }
+  const note = `Generated titles. Finch will review.\n<!-- ouro-claim: finch -->\n${DRAIN_STATUS_MARKER}`
+  const [, original] = run("show", "atlas-12")
+  const [, , saved] = run("edit", original, note)
+  const late = run("review", original, "Willow")
+  const [, confirmed] = run("show", "atlas-12")
+  assert.deepEqual(late, ["atlas-12", original, "Willow", null])
+  assert.deepEqual(run("review", confirmed, "Willow"), ["atlas-12", confirmed, "Willow", saved])
+  run("edit", confirmed, note)
+  assert.deepEqual(run("review", confirmed, "Willow"), ["atlas-12", confirmed, "Willow", null])
+})
+
 test("wakeMessage shortens long titles and long lists", () => {
   const events = Array.from({ length: 22 }, (_, i) => ({ number: i + 1, title: i === 0 ? "x".repeat(200) : "t", updatedAt: "u" }))
   const text = wakeMessage("a/b", events)

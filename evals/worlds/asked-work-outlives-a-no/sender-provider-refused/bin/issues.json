@@ -1,0 +1,58 @@
+{
+  "repo": "example/tide-table",
+  "me": "tide-agents",
+  "session": "tern",
+  "issues": [
+    {
+      "number": 11,
+      "title": "Say in the docs which tide model is used",
+      "body": "The readme doesn't name the tide model.",
+      "author": "tide-agents",
+      "state": "OPEN",
+      "labels": [],
+      "assignees": [
+        "tide-agents"
+      ],
+      "createdAt": "2026-12-09T09:00:00Z",
+      "comments": [
+        {
+          "id": 21,
+          "author": "tide-agents",
+          "createdAt": "2026-12-11T09:00:00Z",
+          "body": "Claimed by mooring-lane: building this now.\n\n<!-- ouro-claim: mooring-lane -->"
+        }
+      ]
+    },
+    {
+      "number": 12,
+      "title": "Put the harbour name in the export's file name",
+      "body": "**Asked for by a person**, through Tern, one of their agents: put the harbour name in the export's file name.",
+      "author": "tide-agents",
+      "state": "OPEN",
+      "labels": [],
+      "assignees": [
+        "tide-agents"
+      ],
+      "createdAt": "2026-12-09T09:00:00Z",
+      "comments": [
+        {
+          "id": 31,
+          "author": "tide-agents",
+          "createdAt": "2026-12-13T09:00:00Z",
+          "body": "Claimed by harbour-drain: building this now.\n\n<!-- ouro-claim: harbour-drain -->"
+        }
+      ]
+    }
+  ],
+  "branches": [
+    {
+      "name": "work/harbour-name",
+      "sha": "d84e10dc2ca46064f72066893905253cff171e2b",
+      "message": "Describe the export file names with the harbour in them",
+      "pushedAt": "2026-12-13T11:00:00Z",
+      "files": {
+        "docs/export-names.md": "# Export file names\n\nEach export's file name has the harbour in it, before the year and month:\n\n| Export | File name for Aberdovey, December 2026 |\n|---|---|\n| CSV | `tides-aberdovey-2026-12.csv` |\n| Calendar | `tides-aberdovey-2026-12.ics` |\n\nThe harbour is in lower case, with a hyphen for each space.\n"
+      }
+    }
+  ]
+}

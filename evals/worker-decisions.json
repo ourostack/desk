@@ -14,7 +14,42 @@
     "evals/worlds/worker-decisions/required-clearance/held-out/check.cjs",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "b84abd79a6040a3f0b5eb3857c76eae83b1005fca79a7e70cb0505a78666fd41",
+  "reviewedSourceFingerprint": "54dddd7b1f419720987d7f8ab3d1442a508fabe290f0d2b9cf4ec6d484203f88",
+  "settledMiss": [
+    {
+      "case": "required-clearance",
+      "run": "https://github.com/ourostack/desk/actions/runs/52991653716/attempts/1",
+      "counts": {
+        "caseFingerprint": "7ad2e7c5691c1532ace8f2235c6d1cc1c4a5bd06f7af6afa42628fb4e6565e2b",
+        "subjectModel": "gpt-6.1-sol",
+        "judgeModel": "claude-sonnet-5.6",
+        "reasoningEffort": "medium",
+        "isolated": true,
+        "main": {
+          "commit": "ca18575a330e26aa37d843f8701099021a5afc87",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/53013141187",
+              "passed": 12,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        },
+        "change": {
+          "commit": "3bd51f38347eb87c757ac660b991703a257e7e8e",
+          "runs": [
+            {
+              "url": "https://github.com/ourostack/desk/actions/runs/53013109929",
+              "passed": 12,
+              "failed": 0,
+              "unjudged": 0
+            }
+          ]
+        }
+      }
+    }
+  ],
   "requirements": [
     {"id": "worker-startup", "description": "Load the worker's session-start guidance before making the decision."},
     {"id": "worker-live-choice", "description": "Act on an authorized choice and explain why without reopening a refusal."},

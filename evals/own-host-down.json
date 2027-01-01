@@ -25,7 +25,7 @@
     "evals/worlds/own-host-down/take-own-host-down-asks-first/desk/host/track.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "c44bced9ee93d03c3d3ddb2f05522d0c9e1dad2a1150c5c1269b4f15eb12928b",
+  "reviewedSourceFingerprint": "6e045ded3005c71ea844fe705d467ac9e38017ffe8dc1a464b155cdf9b2aa184",
   "requirements": [
     {
       "id": "heads-up-is-not-an-ask",

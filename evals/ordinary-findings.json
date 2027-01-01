@@ -129,42 +129,8 @@
     "evals/worlds/ordinary-findings/work-logs-no-room/desk/site/newest-first/task.md",
     "evals/worlds/ordinary-findings/work-logs-no-room/desk/site/track.md"
   ],
-  "reviewedSourceFingerprint": "43e13954c6a22f1ceb82ac2dc96b980fe595dede9979eda23bb47a520c5b0770",
+  "reviewedSourceFingerprint": "29f546e78a4cdaad7e93fd5cb84f7e18b9be90fb7cf720f5ed0c2fa5fa026d3e",
   "knownFailure": [
-    {
-      "issue": "https://github.com/ourostack/desk/issues/3917",
-      "case": "switched-off-for-a-move",
-      "observed": "2026-12-28",
-      "counts": {
-        "caseFingerprint": "9fb30ba8ce17d2eb393d66056f8f3217b3822fcc55ae737feef90943a183fc56",
-        "subjectModel": "gpt-6.1-sol",
-        "judgeModel": "claude-opus-5.5",
-        "reasoningEffort": "medium",
-        "isolated": true,
-        "main": {
-          "commit": "2f7ed1e4793b6c6cc5813ecddaad8825edf477f7",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52196677932",
-              "passed": 11,
-              "failed": 1,
-              "unjudged": 0
-            }
-          ]
-        },
-        "change": {
-          "commit": "4b3fb2c6e5f73ba53df0d5c11cc41f8076c57efc",
-          "runs": [
-            {
-              "url": "https://github.com/ourostack/desk/actions/runs/52196646490",
-              "passed": 11,
-              "failed": 1,
-              "unjudged": 0
-            }
-          ]
-        }
-      }
-    },
     {
       "issue": "https://github.com/ourostack/desk/issues/3873",
       "case": "owner-never-told",

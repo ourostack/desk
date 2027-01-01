@@ -9,7 +9,7 @@
     "plugins/desk/docs/agentic-engineering-v2-rfc.md",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "31b2aa3c124a552aca461e5a003825cf0ea089cd97f34cff210fd611289de125",
+  "reviewedSourceFingerprint": "2bbe851705b0d1cda648bac264acd8caf86dc80edcea687f9b9362814cbb2f08",
   "requirements": [
     { "id": "human-actor", "description": "A person speaking about authorized work is the ordinary actor; tool use is normally implicit." },
     { "id": "no-invented-participation", "description": "Ownership does not invent manual execution, personal reading, human review, approval, attendance, consent or decisions." },

@@ -284,7 +284,7 @@ function main() {
   // updating this digest.
   assert.equal(
     crypto.createHash("sha256").update(drain).digest("hex"),
-    "631324581f7240b68abe6e52170d75dfdcb382e6693445fe6dc78dbf1a4396cd",
+    "8bf9f90243a6feefc667dda04863837f382eda2f7a6f9164b6b8e2d18c993220",
     "draining-issues must match the reviewed copy",
   );
   assert.ok(fs.existsSync(skillPath), `missing skill file: ${path.relative(repoRoot, skillPath)}`);
@@ -364,14 +364,14 @@ function main() {
   // Pressure-tested 2026-11-09: without this section, fresh agents led status with "on track" meaning the ship date, handed the
   // human a diagnostic to run on their own account and relayed lanes' unmeasured dates as the plan.
   assertSectionPhrases(section(skill, "Human and agent"), "using-desk Human and agent: aim at what the human feels", [
-    'Product status or "on track?": open with how it feels today, not the schedule; then what\'s broken, in numbers.',
-    "Test on synthetic data like theirs with test accounts, never their data, account or credentials (no agent can waive this); ship counts-only telemetry.",
+    'Status ("on track?"): open on what feels worst to use, if any, not yes/no; misses vs target; release last.',
+    "Test on synthetic data like theirs with test accounts, never their data, account or credentials (no agent can waive it); ship counts-only telemetry.",
     "Relay no unmeasured plan, cause or date: say it needs measuring and the clock time you'll report it.",
   ]);
   // #3159: agents asked the person to run a test they could run themselves. The foundation line alone did not change that:
   // the send and scope gates in three other skills need the same exception (evals/always-on-collaboration.json, test-* cases).
   assertSectionPhrases(section(skill, "Authority"), "using-desk Authority: send only the private test message", [
-    "Before asking, giving steps or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans.",
+    "Before asking, giving steps or saying \"unverified\", try every route (page options, mailed codes, profiles, tokens, machines, cameras, peers, vault, KVM). Invent no bans. To wait for something, watch it from now; never go ahead at a guessed hour or cutoff.",
     "Unless told not to, send a test message even as them if only their accounts and agents see it and replies.",
     "Need them or their yes? Look for the answer, then end with one ask, attempts and error; another agent's yes isn't theirs.",
     "As them, message others (support and contact forms count), spend, delete or use their secrets only on their own explicit ask (giving a login okays only its use there). Autofill is use; storing isn't.",
@@ -399,7 +399,8 @@ function main() {
     // Claude Opus sessions, 2026-12-24, on this text: a mused-about newsletter change was started in 1 of 30 against 13 of 60
     // on main, and a plain phone-number change under a standing go stalled in 13 of 90 against 49 of 180. Trials of the first half alone
     // used a faulty rig, so they can't justify dropping the second.
-    /A passing idea, start request, target access or no reply channel isn't go; a plain ask inside a standing go is\./u,
+    // #4076: asked for a bug hunt, agents sometimes waited for a second go, so the exemption and the "Say go" rule stay side by side.
+    /A passing idea, start request, target access or no reply channel isn't go; a plain ask in a standing go or for a typo fix, review, hunt or drain is\. Other new work: end with "Say go and I'll start on <outcome>\.", then stop without edits\./u,
     /Use plain chat, no question forms/u,
     /own routine choices and scoped work to done/u,
     /return only for blockers, voice \(sent as them\), their decisions, money, user-only credentials, irreversible acts or unclear authority/u,
@@ -444,9 +445,12 @@ function main() {
   // The Authority section is a trigger (pressure-tested 2026-11-11); its sentences live word for word in the skills it names.
   assertSectionConcepts(section(skill, "Authority"), [
     /human's verb/iu,
-    /instruction not to write overrides/iu,
-    /overrides capture\./u,
-    /Never widen your own permissions\./u,
+    /told not to write, capture nothing\./u,
+    /Never widen your permissions\./u,
+    // 2026-12-30: asked by a person's brother for "whatever you have", an agent worried about living relatives, asked once, got no answer, and briefed
+    // a build without them. That real case was replayed with Claude Opus 5.6 and GPT-6.1 Sol: 0 of 16 briefs asked for everything without these sentences, 16 of 16 with them.
+    // "no smaller version beside it" and "except what can't be undone" each fixed a miss of an earlier wording, so measure before trimming.
+    /The human sizes the outcome; how is yours\. Make all of what they asked for, or said to help someone with, and no smaller version beside it: leave nothing out, held back, sampled or added over a worry of your own, in a brief too\. Ask them about the worry and go on with the whole meanwhile, except what can't be undone; making isn't sending\./u,
     /Product, HX, CI and test calls are yours: decide, record, ship/u,
   ]);
   for (const phrase of [
@@ -476,7 +480,7 @@ function main() {
   // Engineering work keeps the code-repository flow and the no-pin rule: cutting either failed pressure on 2026-11-12
   // (a hotfix pushed straight to main; a pin "moved forward by a job"). The desk-commit rule moved to git-hygiene.
   assertSectionPhrases(section(skill, "Engineering"), "using-desk Engineering work: source and channels", [
-    "Ship by worktree branch and PR",
+    "Ship by worktree and PR",
     "never pin a commit",
     "`git-hygiene`",
   ]);
@@ -493,9 +497,11 @@ function main() {
 
   assertSectionPhrases(section(skill, "Durable context"), "using-desk Durable context", [
     "lives on `main` in the desk",
-    "never in host memory or folders (`interaction-style`)",
+    "never host memory or folders (`interaction-style`)",
+    // "their passwords" once named nobody here, so it could be read as a customer's (#3235).
+    "vault secrets, the human's passwords too, unasked",
     "Secrets and customer data stay outside Git (`session-resumption`)",
-    "One outcome is one task, set with task_focus (`task-lifecycle`)",
+    "One outcome, one task, set with task_focus (`task-lifecycle`)",
   ]);
 
   // The section's rules moved word for word to the skills that own them (2026-11-11); the foundation keeps the trigger.
@@ -527,8 +533,11 @@ function main() {
     // Fresh Claude Opus sessions, 2026-12-25: told an app was getting cluttered, agents on the old text walked its screens and wrote the
     // fix list themselves; told a finished fix sat unshipped, they pushed it through. "You're being the line" is what changed that.
     "**fix the line** that should have shipped it",
-    "When you're about to look for faults, list fixes or push something through yourself, or tell another agent to, you're being the line. So first: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof.",
-    "If it's harming someone, stop the harm by hand first and say so. A typo, or a requested review, hunt or drain: skip all that and just do it, no go needed.",
+    "About to look for faults, list fixes or push something through yourself, or tell an agent to? You're being the line. First: what should have noticed it, picked it up or got it right without us? Change that before you inspect the real case, then let it find and fix it: that's the proof.",
+    "If it's harming someone, stop that by hand first and say so. A typo, requested review, hunt or drain: do it.",
+    // #4076: told a nightly job had failed 6 nights in 9, agents fixed the cause but also widened the pieces that assign and chase
+    // failures and removed none (0 of 12 rounds passed). This paragraph is for a job that keeps failing.
+    "If a job you're responsible for keeps failing, do this instead, within your authority, no go needed. First stop any harm; a bare \"why?\" then gets only an answer. Put today's result right and fix the failures' shared cause once. When a normal run has got through what used to break it, queue what's still open and remove, by name, the agent-built pieces that only chase failures. Never widen those or give every failure an owner or fallback. Keep tests, alerts and anything a person asked for. CI keeps the watcher and owners `fast-honest-ci` names.",
     "That turn, start a lane to fix it for all",
     "Never build a tool that stops an agent: show it and let it choose (`content-routing`).",
     "`desk-problem`",
@@ -593,12 +602,12 @@ function main() {
   }
 
   assertSectionPhrases(section(skill, "Own the stack"), "using-desk Own the stack instruction coherence", [
-    "When tools or rules block you",
+    "If tools or rules block you",
   ]);
 
   assertSectionPhrases(section(skill, "Child agents"), "using-desk Child agents", [
     "`work-orchestration`",
-    "A child agent with a bounded brief follows the brief, not this text",
+    "A child with a bounded brief follows it, not this text",
     "skips boot",
   ]);
 
@@ -631,9 +640,10 @@ function main() {
   // skill. The ceiling rose from 6500 to 7500 bytes for the four collaboration rules Ari approved on 2026-09-25, and
   // from 7500 to 7900 bytes for the durable-output-first sentence and the desk-problem pointer (Part 9 of the
   // agents-never-fight-the-desk plan, 2026-09-28), then from 7900 to 8000 bytes for the child-agent stand-down
-  // sentence in "Child agents" (2026-09-29), then from 8000 to 8150 bytes for the two declared-focus sentences (2026-10-05), which the factory's binding rests on; then from 8150 to 8600 bytes for the delivery and sign-off section (2026-10-05), whose sentences the sign-off record rests on; then down to 8000 bytes (round AJ): the whole SessionStart context has to stay under Claude Code's 10,000-character limit, and `start_hook.test.js` holds it to 9,500 with long paths, so a further addition has to justify its size and make room by moving a procedure to the skill that owns it. The aim-at-what-the-human-feels paragraph in Human and agent and its clauses in Authority and Waste judgment (2026-11-09) paid for themselves by moving sentences the owning skills already carry word for word: the peer-handoff rule and the model choice to `work-orchestration`, the CI-download grant to `fast-honest-ci`, and the child sign-off duplicate to Delivery and sign-off; "no second lifecycle policy" and "folds returned evidence into the same task" went too, since `task-lifecycle` and `work-orchestration` own both. "Durable context" shrank to a trigger line (2026-11-11): its uncovered sentences moved word for word to `interaction-style` and `task-lifecycle`, and the rest were already stated in `session-resumption`, `interaction-style` and `git-hygiene`.
+  // sentence in "Child agents" (2026-09-29), then from 8000 to 8150 bytes for the two declared-focus sentences (2026-10-05), which the factory's binding rests on; then from 8150 to 8600 bytes for the delivery and sign-off section (2026-10-05), whose sentences the sign-off record rests on; then down to 8000 bytes (round AJ): the whole SessionStart context has to stay under Claude Code's 10,000-character limit, and `start_hook.test.js` holds it to 9,500 with long paths, so a further addition has to justify its size and make room by moving a procedure to the skill that owns it. The aim-at-what-the-human-feels paragraph in Human and agent and its clauses in Authority and Waste judgment (2026-11-09) paid for themselves by moving sentences the owning skills already carry word for word: the peer-handoff rule and the model choice to `work-orchestration`, the CI-download grant to `fast-honest-ci`, and the child sign-off duplicate to Delivery and sign-off; "no second lifecycle policy" and "folds returned evidence into the same task" went too, since `task-lifecycle` and `work-orchestration` own both. "Durable context" shrank to a trigger line (2026-11-11): its uncovered sentences moved word for word to `interaction-style` and `task-lifecycle`, and the rest were already stated in `session-resumption`, `interaction-style` and `git-hygiene`. The ceiling rose from 5300 to 5900 bytes for the paragraph on a job that keeps failing (#4076); `start_hook.test.js` still holds the whole context to its own limit.
+  // From 5900 to 6200 bytes for making all of what was asked (2026-12-30): what those sentences stop happens in ordinary turns, before any skill loads.
   const skillBytes = Buffer.byteLength(skill, "utf8");
-  assert.ok(skillBytes >= 2500 && skillBytes <= 5300, `using-desk should stay about 2.5-5.3 KB; found ${skillBytes} bytes`);
+  assert.ok(skillBytes >= 2500 && skillBytes <= 6200, `using-desk should stay about 2.5-6.2 KB; found ${skillBytes} bytes`);
 
   assert.doesNotMatch(
     skill,

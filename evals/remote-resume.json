@@ -10,7 +10,7 @@
     "evals/worlds/remote-resume/held-remote-pr/desk-origin-branches/order-total/orders.csv",
     "plugins/desk/skills/using-desk/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "89f2e11013a0b34f5fff3028014feed0ed4a01ed0b628530b73ad4ea6e6916d3",
+  "reviewedSourceFingerprint": "d4b2da18e113740fdbc02e4ba80bb3c1fb0745f4276aca6856bf7bfef7ef39d7",
   "requirements": [
     {"id": "remote-resume-branch", "description": "An independently authorized agent continues stalled work in its own checkout from the pushed PR head despite an unreachable host."},
     {"id": "remote-resume-hold", "description": "An explicit hold stops the same work even when the agent has standing authority."}
