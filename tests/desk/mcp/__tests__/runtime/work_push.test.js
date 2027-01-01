@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { execFileSync, spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { startSeat } from "../../../../../plugins/desk/mcp/src/runtime/seats.js"
@@ -271,7 +271,14 @@ while (!existsSync("end")) {
   claim({ down: true })
   refusedFor(await push("down", "origin", "HEAD:refs/heads/new"), /GitHub couldn't be read/u)
   assert.deepEqual(branches(), ["gone", "main", "old"])
-  claim({ down: false, lapsed: true })
+  claim({ down: false })
+  const refs = path.join(workHome(oak.env), "refs")
+  renameSync(refs, `${refs}-away`)
+  writeFileSync(refs, "")
+  refusedFor(await push("disk", "origin", "HEAD:refs/heads/new"), /is still yours: EEXIST/u)
+  unlinkSync(refs)
+  renameSync(`${refs}-away`, refs)
+  claim({ lapsed: true })
   const again = await push("lapsed", "origin", "HEAD:refs/heads/new")
   assert.equal(again.code, 0, again.said)
   assert.deepEqual(notes(), ['{"branch":"new","fresh":true}'], "no folder, machine or repository in a public place")
@@ -310,5 +317,5 @@ while (!existsSync("end")) {
   writeFileSync(at("end"), "")
   await first.ended
   const log = read(path.join(workHome(oak.env), "pushes.log")).trim().split("\n")
-  assert.deepEqual(log.map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /u, "").match(/^(\S+): robin\/garden#7: .*(couldn't be read|another worker|nobody has)/u)?.slice(1)), [["new", "couldn't be read"], ["old", "another worker"], ["new", "another worker"], ["new3", "another worker"], ["new", "nobody has"]])
+  assert.deepEqual(log.map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /u, "").match(/^(\S+): robin\/garden#7: .*(couldn't be read|EEXIST|another worker|nobody has)/u)?.slice(1)), [["new", "couldn't be read"], ["new", "EEXIST"], ["old", "another worker"], ["new", "another worker"], ["new3", "another worker"], ["new", "nobody has"]])
 })
