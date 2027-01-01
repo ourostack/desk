@@ -229,7 +229,7 @@ test("desk_ready handles object/single-slug/self/settled dependencies, tie-break
   // Crew desks: alex and sam.
   await seedCard(root, "desks/alex/team", "alex-base", { status: "processing", updated: "2026-12-05T00:00:00Z" })
   await seedCard(root, "desks/alex/team", "alex-child", { status: "processing", initiated_by: "operator", depends_on: "team/alex-base", updated: "2026-12-05T00:00:00Z" })
-  await seedCard(root, "desks/sam/team", "sam-task", { status: "processing", updated: "2026-12-05T00:00:00Z" })
+  await seedCard(root, "desks/sam/team", "sam-task", { status: "processing", created: undefined, updated: "2026-12-05T00:00:00Z" })
 
   const allRes = await desk_ready({ deskRoot: root })
   // A card somebody asked for waits for it.

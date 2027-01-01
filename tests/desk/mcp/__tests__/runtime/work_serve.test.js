@@ -364,12 +364,18 @@ test("starts that were refused aren't told to the next agent as tries, and the w
 
 test("a full machine reads GitHub again only once there is room", { skip }, async (t) => {
   const { dir, host, publish, github, asked } = world()
-  publish({ a: card("a", { status: "done" }) })
+  publish({ a: open("a") })
   github({ issues: [issue("o/r#1")] })
   const space = path.join(dir, "space")
-  const serve = host("oak", { issues: "org:o", roomRetrySeconds: 1.5, room: ["node", "-e", "require('fs').appendFileSync(process.argv[1], 'r'); process.exit(require('fs').existsSync(process.argv[2]) ? 0 : 1)", path.join(dir, "rooms"), space] }).start("serve")
+  const oak = host("oak", { issues: "org:o", roomRetrySeconds: 1.5, room: ["node", "-e", "require('fs').appendFileSync(process.argv[1], 'r'); process.exit(require('fs').existsSync(process.argv[2]) ? 0 : 1)", path.join(dir, "rooms"), space] })
+  const serve = oak.start("serve")
   t.after(() => serve.child.kill("SIGTERM"))
-  await until(() => read(path.join(dir, "rooms")).length >= 3, { say: () => serve.text })
+  const asks = () => read(path.join(dir, "rooms")).length
+  await until(asks, { say: () => serve.text })
+  // Something happens on this machine, so the next look is due.
+  assert.equal(oak.work("run", "home/garden/a", "--", "node", "-e", "0").status, 0)
+  const before = asks()
+  await until(() => asks() >= before + 3, { say: () => serve.text })
   assert.equal(count(asked(), "is:issue"), 1)
   writeFileSync(space, "")
   await until(() => /opened o\/r#1/u.test(serve.text), { say: () => serve.text })
