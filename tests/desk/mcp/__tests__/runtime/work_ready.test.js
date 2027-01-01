@@ -4,7 +4,7 @@ import { readdirSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { writeStates } from "../../../../../plugins/desk/mcp/src/runtime/poll-state.js"
 import { cardName, judgeAgain, lookAt, noteFile, notRead, readConfig, workHome } from "../../../../../plugins/desk/mcp/src/runtime/work-ready.js"
-import { card, issue, pull, redPull, world } from "./_work_helpers.js"
+import { card, issue, pull, redPull, reportBrief, world } from "./_work_helpers.js"
 
 const skip = process.platform === "win32" && "the stand-in gh is a script with a shebang"
 const AHEAD = "2099-01-05"
@@ -973,7 +973,7 @@ test("at the deadline the worker knows which replacement to check, whether or no
     stopped: card("stopped", { steps: [["land", "in review", `o/r#3. ${wait}`]] }),
     lost: card("lost", { next: combined("merge") }),
   })
-  const oak = host("oak", { issues: "org:o", agent: ["node", "-e", "console.log(process.argv[1])", "{brief}"] })
+  const oak = host("oak", { issues: "org:o", agent: reportBrief })
   for (const status of ["queued", "completed"]) {
     const next = { ...run, id: 35, run_number: 9, status, conclusion: status === "queued" ? null : "failure" }
     github({ issues: [held, lost, closed], refs, runs: { 34: run }, workflows: { "/repos/o/r/actions/workflows/7/runs push main": [next, run] } })
