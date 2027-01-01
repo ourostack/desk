@@ -1,5 +1,44 @@
 # desk plugin — changelog
 
+## 3.2.1657 — 2027-01-01
+
+Desk's development tools now use fixed versions of `glob` and `minimatch`, closing three security alerts. The packages Desk ships to you are unchanged; only the bundle's record of its lockfile is new.
+
+- **`work` and `desk_ready` put what you asked for most recently first.** A card you started counts as asked for, and a card or issue that one of those waits for takes its place in line. In `work`, a passed `Look again by:` on an issue comes before new issues.
+- **Agents that `work` opens know why they were opened**, such as a date that came or a pull request that was closed without merging, and when earlier tries got nowhere. None starts on a card another machine has just finished with.
+- **A card can wait for a workflow run:** `Waits for https://github.com/owner/repo/actions/runs/34`. A step called `tell-the-person` is left to whoever talks to you.
+- **A bot's comment no longer hides a stopped pull request for two hours.**
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1656 — 2027-01-01
+
+A `Look again by:` time written with a space, such as `2026-12-31 15:00Z`, now wakes the drain like one with a `T`. Before, Desk called it invalid and only named it in `drains status`, so the issue stayed with nobody after its time passed. Anything else that isn't a UTC time is still reported as invalid.
+
+Ready work can now get an agent by itself. The new [`work`](docs/work.md) command opens a fresh agent for each card that can go on, each open issue no card has, and each of your own pull requests that stopped moving, for as long as the machine has room. When an agent ends or is killed, the next one picks the work up where it was saved. `work ready` shows the list and what everything else waits for, without starting anything. Nothing runs until you write a config and start `work serve`.
+
+`desk_ready` now lists cards with an open item under `## Asked for` first, and leaves out cards that wait for a date that hasn't come. To make a card wait, end its step's evidence or its next step with `Waits for 2027-01-05` or `Look again by: 2027-01-05T10:00Z`. `Waits for owner/repo#12. Look again by: 2027-01-05T10:00Z` ends with whichever comes first.
+
+Only one of several machines now starts a card for `drains launch` and `drains launch-org`, also when they try at the same moment: Git refuses the second one. Before, two machines compared their clocks. Update every machine that launches from the same desk, because an older version doesn't see the new one's sessions.
+
+Issue drains can pick up handed-on work even when an older progress note starts with "Blocked" or "Waiting for". Current holds still stop pickup, and `drains status` names handoffs that are not offered.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1655 — 2027-01-01
+
+`drains launch` and `drains launch-org` now give the independent observer the committed card notes, the cumulative result from before earlier work attributed to the card, and a separate patch for the current worker. Unattributed work is not guessed, and incomplete evidence cannot pass as a complete review. An open card whose check already passes still waits for reconciliation.
+
+When a look-again time passes on an issue a drain holds, the drain now starts the missing test or design that the hold is waiting for and nobody has taken. Before, it could set a new time every day because the proof hadn't been posted. The hold itself stays: nothing it covers starts until its condition is met. [Review a wait](docs/issue-drains.md#review-a-wait) has the rule.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
+## 3.2.1654 — 2027-01-01
+
+Desk gives a trusted runner [one way to authorize a successor for a shared pickup](docs/issue-drains.md#authorize-a-successor-for-a-finished-worker). Only an exact, definitively ended worker with no marked claim or answer can be replaced. The shared journal keeps one successor authorization and a shared posting pause across observers and restarts. The runner must keep its own worker operation and leave uncertain creates or sends alone. Existing manual pickups and the live pilot are unchanged.
+
+Ships `desk-mcp@1.4.0-alpha.6`.
+
 ## 3.2.1653 — 2026-12-31
 
 `task_archive` now finishes an unfinished task when its matching log is committed during the archive, and offers a checked retry if the save still stops. Other writers' changes remain untouched.
