@@ -221,31 +221,29 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     }
     // Without a desk, only the claim says whether the work is still this worker's.
     const claimed = home !== null && !seat
-    const ended = new AbortController()
     let beaten = started
     let askedAt = started
-    let asking = false
-    let woke = 0
+    let asking = null
     const ask = async () => {
-      asking = true
+      // One from before a sleep says nothing about now.
+      asking?.abort()
+      const mine = asking = new AbortController()
       askedAt = Date.now()
-      const since = woke
-      const now = await holderOf({ ...pushes, signal: ended.signal }).catch(noop)
-      asking = false
-      // Not read, or the machine slept since it asked: the next beat asks again.
-      if (!now || over || since !== woke) return
+      const now = await holderOf({ ...pushes, signal: mine.signal }).catch(noop)
+      if (asking !== mine) return
+      asking = null
+      // Not read: a later beat asks again.
+      if (!now || over) return
       // Its own pull request may have closed it. But after a sleep that may have been somebody else's.
       if (now.who === worker || (now.closed && !now.who && !still)) return pause(false)
       taken(now.who ? `another worker has it now (${now.who})` : "nobody has its claim any more")
     }
     const beat = () => {
       const now = Date.now()
-      if (claimed && Math.abs(now - beaten) > ASLEEP_MS) {
-        woke = now
-        pause(true)
-      }
+      const slept = Math.abs(now - beaten) > ASLEEP_MS
       beaten = now
-      if (claimed && !asking && !over && Math.abs(now - askedAt) >= (still ? 5000 : stale)) ask()
+      if (claimed && slept) pause(true)
+      if (claimed && !over && (slept || (!asking && Math.abs(now - askedAt) >= (still ? 5000 : stale)))) ask()
       const late = () => { if (seat && Math.abs(Date.now() - shown) > 0.8 * stale) pause(true) }
       late()
       if (seat && (still || now - shown >= config.heartbeatSeconds * 1000)) {
@@ -284,7 +282,7 @@ async function runWork({ id, config, command, reason, env, out, err, signals = p
     const closed = new Promise((resolve) => child.on("close", resolve))
     const code = await new Promise((resolve) => child.on("exit", async (exit) => {
       over = Date.now()
-      ended.abort()
+      asking?.abort()
       finish()
       if (done && exit === 0) why = null
       const killed = exit === null && why === null

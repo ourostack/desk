@@ -78,7 +78,7 @@ Publish a file `_meta/work-stopped.md` on the desk, with who said stop, when, an
 
 A machine without desks asks `holder` instead who has the claim: as soon as it wakes up from a sleep of more than 30 seconds, and otherwise every `staleSeconds`. When another worker has it, or nobody, the agent is ended at once. One whose claim lapsed goes on while nobody else took it, and so does one whose issue or pull request was closed while the machine was awake, because its own work may have closed it. After a sleep nobody can tell whose work that was, so then it's ended. While GitHub can't be read, nobody is ended, and after a sleep `run` asks again every 5 seconds.
 
-From the moment the machine wakes up until the answer is there, the agent is paused. On Windows it can't be, so there a replaced agent can still act for about a second until `run` notices, plus the time `holder` takes (about 10 seconds for `gh ouro-pr status`), plus less than a second to end it, and longer while GitHub can't be read. Its pushes are refused all that time.
+Once `run` notices that the machine slept, within about a second, the agent is paused until the answer is there. On Windows it can't be, so there a replaced agent can still act for about a second until `run` notices, plus the time `holder` takes (about 10 seconds for `gh ouro-pr status`), plus the moment Windows takes to end it, and longer while GitHub can't be read. Its pushes are refused all that time.
 
 ## When a replaced agent wakes up
 

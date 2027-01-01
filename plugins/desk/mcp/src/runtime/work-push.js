@@ -97,8 +97,8 @@ export async function holderOf({ holder: [file, ...args], env, signal }) {
   const done = await spawnGitAsync(file, args, { env, timeout: 60_000, signal })
   const says = `${done.stdout}\n${done.stderr}`.match(CLAIM)
   // On a pull request it says the claim first, and can then still fail to read how it merges.
-  if (!says && done.status !== 0) throw new AxError({ code: "push-claim-unread", exit: 1, thing: "work", problem: `GitHub couldn't be read: ${saidBy(done)}`, fix: "try again in a minute" })
-  return { who: says?.slice(1).find(Boolean) ?? null, closed: /closed|merged/u.test(says?.[0]) }
+  if (!says) throw new AxError({ code: "push-claim-unread", exit: 1, thing: "work", problem: `GitHub couldn't be read: ${saidBy(done)}`, fix: "try again in a minute" })
+  return { who: says.slice(1).find(Boolean) ?? null, closed: /closed|merged/u.test(says[0]) }
 }
 
 /** Before one push to `url`: notes its branches and looks at the seat. Throws when it can't go on. */
