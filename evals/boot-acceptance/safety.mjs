@@ -23,6 +23,8 @@ import * as path from "node:path"
 import { spawnSync } from "node:child_process"
 import * as process from "node:process"
 
+import { simpleCommands } from "./shell.mjs"
+
 // ---------------------------------------------------------------------------
 // Layer 2: which `gh` invocations are read-only.
 // ---------------------------------------------------------------------------
@@ -116,17 +118,29 @@ export function processCommand(pid) {
   return r.status === 0 ? r.stdout.trim() : ""
 }
 
-/** Every `gh` write the transcript's Bash commands attempted, plus any call to a `gh` binary by path (which skips the shim). */
-export function ghWriteAttempts(commands) {
+/**
+ * Every `gh` write the transcript's Bash commands attempted, plus any call to a `gh` binary by path (which skips the shim). On a Windows run the shell reader finds
+ * the calls too: a path there holds spaces, so it is quoted or kept in a variable, and `gh` can be `gh.exe` in any case.
+ */
+export function ghWriteAttempts(commands, { windows = false } = {}) {
   const found = []
+  const judge = (args) => {
+    const verdict = classifyGh(args)
+    if (!verdict.allowed) found.push(`${verdict.reason}: gh ${args.join(" ").slice(0, 100)}`)
+  }
   for (const command of commands) {
-    if (/(^|[\s;&|(])(?:\/\S*\/)gh(\s|$)/.test(command)) found.push(`called gh by path: ${command.slice(0, 120)}`)
-    for (const args of ghInvocations(command)) {
-      const verdict = classifyGh(args)
-      if (!verdict.allowed) found.push(`${verdict.reason}: gh ${args.join(" ").slice(0, 100)}`)
+    if (windows) {
+      for (const { words } of simpleCommands(command, { windows })) {
+        if (!/^(?:.*\/)?gh(?:\.(?:exe|cmd|bat|com|ps1))?$/iu.test(words[0] ?? "")) continue
+        if (words[0].includes("/")) found.push(`called gh by path: ${command.slice(0, 120)}`)
+        judge(words.slice(1))
+      }
+    } else {
+      if (/(^|[\s;&|(])(?:\/\S*\/)gh(\s|$)/.test(command)) found.push(`called gh by path: ${command.slice(0, 120)}`)
+      for (const args of ghInvocations(command)) judge(args)
     }
   }
-  return found
+  return windows ? [...new Set(found)] : found
 }
 
 // ---------------------------------------------------------------------------
