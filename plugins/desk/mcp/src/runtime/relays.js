@@ -384,26 +384,43 @@ async function squashCredit(ctx, state, relay, pr) {
   return seen.size === pr.commits && seen.has(pr.headSha) ? { cloud } : { hold: incomplete }
 }
 
-/** A comment's lines outside its code blocks. What may be either is kept as text, or left out when `sure` is set. A time to look again is read the
- * first way and a marker that cancels or ends a hold the second, so that doubt always leaves the hold standing. */
-function outsideCode(body, sure = false) {
-  const kept = []
+/** A comment's lines outside its code blocks, twice. `text` leaves out only what is surely code: a time to look again is read there, so doubt leaves a
+ * hold standing. `sure` has only what is surely text: a marker that cancels or ends a hold is read there, for the same reason. */
+function outsideCode(body) {
+  const text = []
+  const sure = []
   let open = null
+  let html = false
+  let doubt = false
   for (const line of body.split(/\r?\n/u)) {
-    const [, lead, fence, rest] = /^((?:[ \t]|[-*+>] ?|\d{1,9}[.)] )*)(`{3,}|~{3,})(.*)$/u.exec(line) ?? []
-    // A block in a quote or list item ends with it. One that is only indented may be in a list item.
-    if (open?.lead && !sure && line.trim() && (open.lead.includes(">") ? !/^\s*>/u.test(line) : !/^\s/u.test(line))) open = null
-    if (open && fence?.startsWith(open.fence) && !rest.trim()) {
-      kept.length = open.at
-      open = null
-      continue
-    }
-    if (!open && fence && !(fence[0] === "`" && rest.includes("`"))) open = { lead, fence, at: kept.length }
-    if (!sure || !(open || /^(?: {4}| {0,3}\t)/u.test(line))) kept.push(line)
+    const [, lead, fence, rest] = /^([\s>*+\-\d.)]*)(`{3,}|~{3,})(.*)$/u.exec(line) ?? []
+    const fenced = fence && !(fence[0] === "`" && rest.includes("`"))
+    text.push(line)
+    if (html) html = !line.includes("-->")
+    else if (open) {
+      if (fenced && /^ {0,3}$/u.test(lead) && fence.startsWith(open.fence) && !rest.trim()) {
+        text.length = open.at
+        open = null
+      }
+    } else if (fenced && !lead) open = { fence, at: text.length - 1 }
+    // A fence in a quote or list item ends with it, and one in an HTML comment is none. What follows can't be told for sure.
+    else if (fenced) doubt = true
+    else if (/^ {0,3}<!--/u.test(line) && !line.includes("-->")) html = doubt = true
+    else if (!doubt && !/^(?: {4}| {0,3}\t)/u.test(line)) sure.push(line)
   }
-  return kept.join("\n")
+  return { text: text.join("\n"), sure: sure.join("\n") }
 }
-const CLAIM = /^ {0,3}<!-- ouro-claim: [\w.-]+ -->\s*$/mu
+
+/** The hold that an end names, or null. `gh ouro-pr` puts what somebody typed above its marker, and that can hold an open code block, so its own two
+ * forms are known by what else they say: a wait ended in its own comment names itself, and a new comment links the wait just above the marker. */
+function holdEnded(id, body) {
+  const lines = body.trimEnd().split(/\r?\n/u)
+  if (lines.includes(`<!-- ouro-hold-ended: ${id} -->`)) return String(id)
+  const last = /^<!-- ouro-hold-ended: (\d+) -->$/u.exec(lines.at(-1))?.[1]
+  if (last && lines.at(-2) === "" && lines.at(-3)?.startsWith("That ends [this wait](") && lines.at(-3).endsWith(`#issuecomment-${last}).`)) return last
+  return /^ {0,3}<!-- ouro-hold-ended: (\d+) -->[ \t]*$/mu.exec(outsideCode(body).sure)?.[1] ?? null
+}
+const CLAIM = /^ {0,3}<!-- ouro-claim: [\w.-]+ -->[ \t]*$/mu
 const LOOK_AGAIN = /^ {0,3}Look again by:[ \t]*\d{4}-\d\d-\d\dT\d\d:\d\dZ[ \t]*$/mu
 
 // GitHub lists comments oldest first. Store only each page's trusted gh ouro-pr marks: a hold's comment id, or an end with
@@ -416,10 +433,11 @@ function waitPage(comments, next) {
     const line = body.split("\n", 1)[0].replaceAll("**", "").replace(/^[\s_*]+/u, "").trimEnd()
     // People also write "Waiting for CI", or that they no longer do, with no hold in mind. So a hold in those words needs a time to look
     // again, past or not, and an end needs its marker. A claim that waits holds the issue, not the merge.
-    if (/^waiting on/iu.test(line) || (/^waiting for(?![a-z])/iu.test(line) && LOOK_AGAIN.test(outsideCode(body)) && !CLAIM.test(outsideCode(body, true)))) marks.push({ hold: String(id) })
+    const { text, sure } = outsideCode(body)
+    if (/^waiting on/iu.test(line) || (/^waiting for(?![a-z])/iu.test(line) && LOOK_AGAIN.test(text) && !CLAIM.test(sure))) marks.push({ hold: String(id) })
     else if (/^no longer waiting( on| for(?![a-z])|:|$)/iu.test(line)) {
       // A marker in code or in a sentence is an example, and would end somebody else's hold.
-      const ends = /^ {0,3}<!-- ouro-hold-ended: (\d+) -->\s*$/mu.exec(outsideCode(body, true))?.[1] ?? null
+      const ends = holdEnded(id, body)
       if (ends || !/^no longer waiting for/iu.test(line)) marks.push({ ends })
     }
   }

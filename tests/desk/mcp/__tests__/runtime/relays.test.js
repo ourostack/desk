@@ -476,6 +476,7 @@ test("merge-when-green: a comment that can't be read holds the merge", async () 
 
 test("merge-when-green: a wait holds the merge in either word, and a remark about waiting neither holds nor ends one", async () => {
   const time = "\n\nLook again by: 2027-01-03T10:00Z\nMore."
+  const toolEnd = (came, id) => `No longer waiting: ${came}\n\nThat ends [this wait](https://github.com/acme/tools/pull/7#issuecomment-${id}).\n\n<!-- ouro-hold-ended: ${id} -->`
   const ended = (words, id) => `${words}\n\n<!-- ouro-hold-ended: ${id} -->`
   for (const [thread, merges] of [
     [["Waiting on #12 to merge"], false],
@@ -511,6 +512,17 @@ test("merge-when-green: a wait holds the merge in either word, and a remark abou
       [["Waiting on #12", "Waiting on #13", ended(words, 2)], false],
       [["Waiting on #12", "Waiting on #13", ended(words, 2), ended("No longer waiting: done", 1)], true],
     ]),
+    // What `gh ouro-pr merge --done-waiting` writes, with a code block in what came of it: in a new comment, and in the waiting one.
+    ...["```\n12 passed\n```", "passed:\n- ```\n  ok"].flatMap(came => [
+      [["Waiting on #12", "Waiting on #13", toolEnd(came, 2), ended("No longer waiting: done", 1)], true],
+      [["Waiting on #12", "Waiting on #13", toolEnd(came, 2)], false],
+      [["Waiting on #12", `No longer waiting: ${came}\n\n<!-- ouro-hold-ended: 2 -->\n\nThis wait ended at 22:00. It was:\n\n> Waiting on #13`], false],
+    ]),
+    [["Waiting on #12", "No longer waiting for CI, unlike:\n\n> ```\n> log\n\n```\n<!-- ouro-hold-ended: 1 -->\n```"], false],
+    [[`Waiting for #12${time}\n\n> \`\`\`\n> log\n\n\`\`\`\n<!-- ouro-claim: x -->\n\`\`\``], false],
+    [[`Waiting for #12\n\n\`\`\`\n> \`\`\`\n\`\`\`${time}\n\n\`\`\`\nx\n\`\`\``], false],
+    [[`Waiting for #12\n\n\`\`\`\n    \`\`\`\n\`\`\`${time}\n\n\`\`\`\nx\n\`\`\``], false],
+    [[`Waiting for #12\n\n<!--\n\`\`\`\n-->${time}\n\n\`\`\`\nx\n\`\`\``], false],
     [["Waiting on #12", "No longer waiting for CI, unlike:\n\n    <!-- ouro-hold-ended: 1 -->"], false],
     [["Waiting on #12", "No longer waiting for CI, unlike:\n\n```\n<!-- ouro-hold-ended: 1 -->"], false],
     [[`Waiting for #12${time}\n\n    <!-- ouro-claim: x -->`], false],
@@ -526,6 +538,17 @@ test("merge-when-green: a wait holds the merge in either word, and a remark abou
     world.thread = thread.map((comment, i) => ({ id: i + 1, ...(typeof comment === "string" ? waitComment(comment) : comment) }))
     assert.deepEqual((await poll()).errors, [])
     assert.equal(prWrites(world).length > 0, merges, JSON.stringify(thread))
+  }
+})
+
+test("merge-when-green: a long comment of list marks and fences is read promptly", async () => {
+  for (const line of ["- ".repeat(32_000), "> ".repeat(32_000), "~~~~x\n".repeat(10_000), "<!--\n".repeat(12_000)]) {
+    const { world, poll } = await setup([MERGE])
+    mergeWorld(world, { pr: { comments: 2 } })
+    world.thread = [`Waiting for CI\n\n${line}`, `No longer waiting for CI\n\n${line}`].map((body, i) => ({ id: i + 1, ...waitComment(body) }))
+    const from = performance.now()
+    assert.deepEqual((await poll()).errors, [])
+    assert.ok(performance.now() - from < 5000, line.slice(0, 8))
   }
 })
 
