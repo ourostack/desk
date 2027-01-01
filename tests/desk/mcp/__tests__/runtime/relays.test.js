@@ -523,6 +523,7 @@ test("merge-when-green: a wait holds the merge in either word, and a remark abou
     [["Waiting on #12", "No longer waiting on #12", "Waiting on #13", "No longer waiting: #12 merged\n\n```\n<!-- ouro-hold-ended: 1 -->\n```"], false],
     [["Waiting on #12", "No longer waiting on #12", "No longer waiting: #12 merged. <!-- ouro-hold-ended: 1 -->", "Waiting on #13", "No longer waiting on #12, confirmed"], false],
     [["Waiting on #12", "Waiting on #13", "No longer waiting: done\n\n```\n<testsuite/>\n```\n\n<!-- ouro-hold-ended: 1 -->", ended("No longer waiting: done", 2)], true],
+    [["Waiting on #12", "No longer waiting on #13, unlike:\r```\n<!-- ouro-hold-ended: 1 -->\n```\nx\n```"], false],
     ...["- ", "> ", "    ", "See "].map(lead => [["Waiting on #12", "No longer waiting on #12", "Waiting on #13", `No longer waiting: #12 merged\n\n${lead}<!-- ouro-hold-ended: 1 -->`], false]),
     [["Waiting on #12", "Waiting on #13", "No longer waiting: done\n\n   <!-- ouro-hold-ended: 1 -->", ended("No longer waiting: done", 2)], true],
     [[`Waiting for #12${time}\n\n  <!-- ouro-claim: x -->`], true],
@@ -704,7 +705,8 @@ test("merge-when-green: a comments page saved before \"Waiting for\" counted is 
   assert.deepEqual((await w.poll(NOW + 40 * MIN)).errors, [])
   assert.deepEqual(prWrites(w.world), [])
   const saved = () => Object.entries(Object.values(JSON.parse(readFileSync(w.paths.state, "utf8"))).find(state => state?.cache)?.cache ?? {}).find(([route]) => route.includes("/issues/7/comments"))?.[1]
-  assert.equal(saved()?.value.bothWords, true, "once is enough")
+  assert.equal(saved()?.value.waitMarks.length, 1, "once is enough")
+  assert.equal(saved().value.marks, undefined, "an older version reads the page again instead of misreading it")
 })
 
 test("merge-when-green: a later page can open and resolve a wait beyond the status lookup limit, even with an unchanged first page", async () => {

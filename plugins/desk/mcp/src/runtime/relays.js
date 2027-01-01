@@ -387,7 +387,7 @@ async function squashCredit(ctx, state, relay, pr) {
 /** A comment's lines outside its code blocks. `plain` is false when a fence is indented, quoted, in a list or never closed, or when there is HTML: then
  * nobody can tell here what is code, so every line is given, and the caller lets that doubt leave a hold standing. */
 function outsideCode(body) {
-  const all = body.split(/\r?\n/u)
+  const all = body.split(/\r\n?|\n/u)
   const lines = []
   let open = null
   for (const line of all) {
@@ -406,7 +406,7 @@ const MARKER = /^ {0,3}<!-- ouro-hold-ended: (\d+) -->[ \t]*$/u
  * above its marker, and that can hold an open code block, so its own two forms are known by what else they say: a wait ended in its own comment names
  * itself, and a new comment links the wait just above the marker. */
 function holdEnded(id, body) {
-  const all = body.trimEnd().split(/\r?\n/u)
+  const all = body.trimEnd().split(/\r\n?|\n/u)
   if (all[0].startsWith("No longer waiting: ")) {
     if (all.includes(`<!-- ouro-hold-ended: ${id} -->`)) return String(id)
     const last = MARKER.exec(all.at(-1))?.[1]
@@ -440,7 +440,8 @@ function waitPage(comments, next) {
       else if (ends || !/^no longer waiting for/iu.test(line)) marks.push({ ends })
     }
   }
-  return { marks, bothWords: true, count: comments.length, more: next || comments.length === CHECKS_PAGE }
+  // An older version would misread these marks. It looks for `marks`, finds none and reads the comments again.
+  return { waitMarks: marks, count: comments.length, more: next || comments.length === CHECKS_PAGE }
 }
 
 /** Whether a hold still stands. An end that names none counts only while one hold stands and no end before it named one, as in gh ouro-pr. */
@@ -464,10 +465,10 @@ async function ouroPrHold(ctx, state, relay, number, pr) {
   for (let page = 1; ; page++) {
     const route = `/repos/${relay.repo}/issues/${number}/comments?per_page=${CHECKS_PAGE}&page=${page}`
     // A page saved before every hold counted, or before "Waiting for" did, can lack one, so read it again.
-    if (!state.cache[route]?.value?.bothWords) delete state.cache[route]
+    if (!state.cache[route]?.value?.waitMarks) delete state.cache[route]
     const part = await cached(ctx, state, route, waitPage)
     if (part.incomplete) return incomplete
-    marks.push(...part.marks)
+    marks.push(...part.waitMarks)
     seen += part.count
     if (!part.more) break
     if (!part.count || seen > pr.comments) return incomplete
