@@ -79,6 +79,20 @@ history, files and actual command output; they do not infer results from CI.
                    attempting one push without replaying or changing the remote.
                    Exit 1 is expected while a file is withheld.
 
+Hosted peer comparison
+----------------------
+https://github.com/ourostack/desk/actions/runs/53135914382
+Two separate macos-latest jobs with no repository permissions, one Git-installed
+release on each. mac-1658.txt and mac-1663.txt are the actual observation.txt
+artifacts 18400087846 and 18400312343, respectively. Each job checked Git HEAD,
+plugin.json and the supplied dependency pack, then ran peer.mjs under Node
+24.24.0, with only local file transport permitted to Git. A handoff to a peer
+and actual Git commits on disposable bare repositories, not live service data.
+Read all 18 trials per install, not the workflow colour. Both jobs used:
+  node peer.mjs 2 previous crew-previous first crew-first later fail-fetch fail-push repair crew-interrupted
+These are hosted Macs, not a measurement of a person's everyday machine.
+The scratch workflow was never part of the evidence branch or any pull request.
+
 CI-only rows
 ------------
 timings.py uses GitHub's public Actions metadata and retained results, not

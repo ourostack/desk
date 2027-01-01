@@ -1,0 +1,30 @@
+Desk 3.2.1663 9a30424c0292c79705053a64026b6ab81619bf85 v24.24.0 26.7.3
+runtime-deps.tgz: OK
+counts are new cherry-picks / push commands; boundary after remote history and byte checks
+previous 1 first before 3/0 peer 20/2 peer exit 1 confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0
+worker: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 20 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk pu
+previous 2 first before 3/0 peer 20/2 peer exit 1 confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0
+crew-previous 1 first before 3/0 peer 20/2 peer exit 1 confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0
+worker: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 20 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk pu
+crew-previous 2 first before 3/0 peer 20/2 peer exit 1 confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0
+first 1 first before 3/0 peer 37/3 peer exit 1 confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0
+worker: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 20 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk pu
+first 2 first before 3/0 peer 37/3 peer exit 1 confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0
+crew-first 1 first before 3/0 peer 21/2 peer exit 1 confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0
+worker: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 20 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk pu
+crew-first 2 first before 3/0 peer 21/2 peer exit 1 confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0
+later 1 first before 3/0 peer 37/3 peer exit 1 confirmed=20x1 first after 1/2 exit 1 same tip false held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 1
+worker: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 1 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk pub
+later 2 first before 3/0 peer 37/3 peer exit 1 confirmed=20x1 first after 1/2 exit 1 same tip false held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 1
+fail-fetch 1 first before 0/0 peer 37/3 peer exit 1 confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0
+worker: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 20 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk pu
+fail-fetch 2 first before 0/0 peer 37/3 peer exit 1 confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0
+fail-push 1 first before 16/1 peer 37/3 peer exit 1 confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0
+worker: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 20 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk pu
+fail-push 2 first before 16/1 peer 37/3 peer exit 1 confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 0
+repair 1 first before 3/0 peer 21/2 peer exit 0 confirmed=20x1 first after 0/0 exit 0 same tip true held undefined pending 0 retry 0/0 exit 0 tip unchanged true waiting 0 late saves 0
+worker: sync-push.js: ok: nothing to push (desk is up to date with the remote).
+repair 2 first before 3/0 peer 21/2 peer exit 0 confirmed=20x1 first after 0/0 exit 0 same tip true held undefined pending 0 retry 0/0 exit 0 tip unchanged true waiting 0 late saves 0
+crew-interrupted 1 first before 3/0 peer 22/2 peer exit SIGTERM confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 1
+worker: desk: sync-push.js: workspace publication partially delivered, remaining work blocked: partially delivered 21 admissible path(s), but withheld work remains blocked (1 local commit(s) remain unpushed): Desk pu
+crew-interrupted 2 first before 3/0 peer 22/2 peer exit SIGTERM confirmed=20x1 first after 0/0 exit 1 same tip true held [ 'tasks/page.html' ] pending 1 retry 0/1 exit 1 tip unchanged true waiting 1 late saves 1
