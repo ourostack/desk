@@ -4,6 +4,21 @@
 # saved input, or to nothing when Node must run in the foreground: on Windows, where a background process holds the host's pipe open, or
 # when Desk's state folder can't be written. `desk_umask` is the host's own umask, which this makes private.
 # A regular built-in such as `true` makes an empty file here, because dash ends the script when a redirection on `:` fails.
+desk_copy_input() {
+  if [ -n "$BASH_VERSION" ]; then
+    # Don't spend the input deadline starting cat for a small event. Write each byte as it arrives: a host can leave
+    # the pipe open, and Bash 3 discards a timed-out read's buffer. Switch to bulk copying for large turn endings.
+    LC_ALL=C
+    desk_bytes=0
+    while [ "$desk_bytes" -lt 2048 ]; do
+      IFS= read -r -d '' -n 1 desk_byte || return
+      printf '%s' "$desk_byte" || return
+      desk_bytes=$((desk_bytes + 1))
+    done
+  fi
+  cat
+}
+
 desk_in=
 desk_runs=
 desk_umask=$(umask)
@@ -16,11 +31,10 @@ if [ -n "$desk_runs" ]; then
   if { { [ -d "$desk_runs" ] || mkdir -p "$desk_runs"; } && true > "$desk_runs/$desk_run.in"; } 2>/dev/null; then
     desk_in=$desk_runs/$desk_run.in
     if [ ! -t 0 ]; then
-      # Timed Bash reads can discard or slowly copy large buffers; retain fast file copying.
       exec 3<&0
       # Whichever ends first lets `read` go on, so a host that leaves its input open doesn't hold this up.
       {
-        { cat <&3 > "$desk_in"; echo; } 2>/dev/null &
+        { desk_copy_input <&3 > "$desk_in"; echo; } 2>/dev/null &
         if [ -z "$BASH_VERSION" ]; then
           { exec 3<&-; sleep "$desk_read"; echo; } < /dev/null 2>/dev/null &
         fi

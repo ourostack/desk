@@ -1,0 +1,1 @@
+On a busy Mac, a session could start without its details or a turn could go unrecorded because Desk was still waiting for `cat` to start when the input deadline passed. Bash now saves the first 2 KiB itself and starts `cat` only for the rest. A large event still needs the copier to start in time ([#3989](https://github.com/ourostack/desk/issues/3989)).

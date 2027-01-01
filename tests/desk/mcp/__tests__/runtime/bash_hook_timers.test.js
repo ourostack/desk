@@ -32,16 +32,39 @@ function fixture(t) {
 }
 
 for (const shell of shells) {
+  test(`${shell}: both hooks receive a small event even when the external copier cannot start`, { skip }, async (t) => {
+    const { home, bin, env, runs, assertExternal } = fixture(t)
+    writeFileSync(path.join(bin, "cat"), "#!/bin/sh\nexit 97\n")
+    writeFileSync(path.join(bin, "node"), `#!/bin/sh
+/bin/cat > "$HOME/$EVENT.input"
+printf '%s\\n' '{"hookSpecificOutput":{"additionalContext":"ready"}}'
+`)
+    chmodSync(path.join(bin, "node"), 0o755)
+    const { hooks } = JSON.parse(readFileSync(path.join(plugin, "hooks/hooks.json"), "utf8"))
+    for (const event of ["SessionStart", "Stop"]) {
+      const input = JSON.stringify({ hook_event_name: event, session_id: "short-event", cwd: `/${"é".repeat(350)}` })
+      const hook = hooks[event][0].hooks[0]
+      const result = spawnSync(shell, ["-c", hook.command], { cwd: home, env: { ...env, EVENT: event }, input, encoding: "utf8", timeout: hook.timeout * 1000 })
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(result.stdout, event === "SessionStart" ? '{"hookSpecificOutput":{"additionalContext":"ready"}}\n' : "")
+      const received = path.join(home, `${event}.input`)
+      for (let i = 0; i < 50 && (!existsSync(received) || readFileSync(received, "utf8") !== input); i += 1) await pause(100)
+      assert.equal(readFileSync(received, "utf8"), input, `${event} must receive the event`)
+      assert.deepEqual(readdirSync(runs), [])
+    }
+    assertExternal(0)
+  })
+
   test(`${shell}: input saving preserves small and large events without a sleep timer`, { skip }, (t) => {
     const { home, env, assertExternal } = fixture(t)
     const command = 'desk_root="$CLAUDE_PLUGIN_ROOT"; desk_run=bytes; desk_read=1; . "$desk_root/hooks/lib/save-input"; exec "$REAL_NODE" -e \'process.stdout.write(require("node:fs").readFileSync(process.argv[1]))\' "$desk_in"'
-    for (const input of ["", '{"a":"back\\\\slash"}', '{\n  "a": "line"\n}\n\n', JSON.stringify({ last_assistant_message: "x".repeat(512 * 1024) })]) {
+    for (const input of ["", '{"a":"back\\\\slash"}', '{\n  "a": "line"\n}\n\n', `{"text":"${"é".repeat(16384)}"}\n`, JSON.stringify({ last_assistant_message: "x".repeat(512 * 1024) })]) {
       const result = spawnSync(shell, ["-c", command], { cwd: home, env, input, encoding: "utf8", timeout: 5000 })
       assert.equal(result.status, 0, result.stderr)
       assert.equal(result.stdout.length, input.length, "entire event survives the input deadline")
       assert.equal(result.stdout, input)
     }
-    assertExternal(4)
+    assertExternal(2)
   })
 
   test(`${shell}: input left open retains the partial event at its built-in deadline`, { skip }, async (t) => {
@@ -69,7 +92,7 @@ for (const shell of shells) {
     }
     assert.equal(stdout, input)
     assert.ok(Date.now() - started < 4000, "the host need not close its input")
-    assertExternal(1)
+    assertExternal(0)
   })
 
   test(`${shell}: a stale answer name gets a fresh inode even when its old file is still open`, { skip }, (t) => {
@@ -83,7 +106,7 @@ for (const shell of shells) {
     assert.equal(result.status, 0, result.stderr)
     assert.equal(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, "fresh")
     assert.deepEqual(readdirSync(runs), [])
-    assertExternal(1)
+    assertExternal(0)
   })
 
   test(`${shell}: startup hands over before delayed Node without starting a sleep timer`, { skip }, async (t) => {
@@ -109,7 +132,7 @@ process.stdin.on("end", () => {
     assert.ok(Date.now() - started < 13500, "startup must hand over at its own deadline")
     assert.match(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, /Call desk_status/u)
     assert.equal(readFileSync(path.join(home, "input"), "utf8"), input)
-    assertExternal(1)
+    assertExternal(0)
     for (let i = 0; i < 50 && (!existsSync(path.join(home, "late")) || readdirSync(runs).length); i += 1) await pause(100)
     assert.equal(readFileSync(path.join(home, "late"), "utf8"), "true", "late startup cannot claim an answer that was not read")
     assert.deepEqual(readdirSync(runs), [])
