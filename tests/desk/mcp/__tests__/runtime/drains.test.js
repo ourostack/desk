@@ -5839,9 +5839,10 @@ test("every wake that can lead to work makes opening a reviewed change's pull re
   for (const [name, offer] of Object.entries(offers)) for (const claimAs of [undefined, owner.claimAs]) for (const events of [[offer], [offer, local], [{ ...event, number: 3, why: "new issue" }, offer]]) {
     const message = wakeMessage(DRAIN.repo, events, claimAs)
     for (const said of [
-      "has read its newest commit in full with nothing left to fix, opening its pull request is your step, whoever wrote it.",
+      "has read the whole of it, up to its newest commit, with nothing left to fix, opening its pull request is your step, whoever wrote it.",
       "if nobody else has the issue, no open or merged pull request from any branch already supplies the fix, and no person's stop, rule, risk or hold covers opening it.",
-      "claim it first, and leave it if somebody else has it.",
+      "First read the issue and every comment on it, and open nothing if you can't.",
+      "claim it first, and leave it if somebody else has it. If its claim says it belongs in another pull request, take it there.",
       `\`gh pr create --repo ${DRAIN.repo} --head <its branch> --title "<title>" --body-file <file>\``,
       'has refused nothing, even if its error says "permission denied"',
       "the host's policy or GitHub says this pull request may not be opened, that is a refusal and it stands.",
@@ -5850,6 +5851,8 @@ test("every wake that can lead to work makes opening a reviewed change's pull re
       "Put these rules in the brief of each worker you start",
       "This covers every issue this message names, even one it does not offer, except those it says not to publish or to keep to local review.",
     ]) assert.equal(message.split(said).length, 2, `${name}: ${said}`)
+    if (events.includes(local)) assert.match(message, /Local waits: #8[^]*For these issues, do not publish\./u, name)
+    if (offer.pickupHeld) assert.match(message, /Do not start these issues from this wake[^.]*\. Opening a reviewed change's pull request, as said above, isn't starting its issue\./u, name)
     // The literal error from a tool that couldn't sign in must not also read as a refusal that stands.
     assert.doesNotMatch(message, /A refusal from a tool, sandbox or permission check still stands: do not/u, name)
   }
