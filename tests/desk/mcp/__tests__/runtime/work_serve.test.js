@@ -257,11 +257,14 @@ test("work whose agent was killed goes first in its group on every machine, and 
 test("agents that are killed right after their start slow down what opens next", { skip }, async (t) => {
   const { host, publish } = world()
   publish(Object.fromEntries(["a", "b", "c", "d", "e"].map((slug) => [slug, open(slug)])))
-  const serve = host("oak", { agent: ["sh", "-c", "kill -9 $$"], retrySeconds: 60, retryMaxSeconds: 60 }).start("serve")
+  const oak = host("oak", { agent: ["sh", "-c", "kill -9 $$"], retrySeconds: 60, retryMaxSeconds: 60 })
+  const serve = oak.start("serve")
   t.after(() => serve.child.kill("SIGTERM"))
   await until(() => count(serve.text, "agent was killed") === 3, { say: () => serve.text })
   await sleep(4000)
   assert.equal(count(serve.text, "agent was killed"), 3, serve.text)
+  assert.equal(oak.work("run", "home/garden/e", "--", "node", "-e", "0").status, 0)
+  await until(() => /ended home\/garden\/e: exit 0/u.test(serve.text), { say: () => serve.text })
 })
 
 test("work that was cut off goes first only while nothing new is asked for", { skip }, () => {

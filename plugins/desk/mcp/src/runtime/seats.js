@@ -114,7 +114,8 @@ export function startSeat({ seat, work, session, host, deskBranch, cardBlob = nu
 
   const blocked = look(() => {
     const seen = other()
-    if (!seen.ours) before = seen.seen
+    // A second look may find our own, when the answer to the first push got lost.
+    before ||= !seen.ours && seen.seen
     return seen.live || !show(seen.sha) ? other().taken : null
   }) ?? (cardBlob === null ? null : overtaken())
   if (blocked) {

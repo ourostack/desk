@@ -179,6 +179,7 @@ test("an issue or pull request is claimed first: a predecessor's claim is taken 
   assert.doesNotMatch(other.stdout, /ran/u)
   assert.equal(refs(), "")
   const box = host("box", { ...claims(mine), desks: [] }).work("run", "o/r#1", "--", "node", "-e", "0")
+  assert.equal(host("box", { desks: [] }).work("run", "o/r#1", "--", "node", "-e", "0").status, 0)
   assert.equal(box.status, 1, "without a seat nobody can tell that the holder is gone")
 })
 

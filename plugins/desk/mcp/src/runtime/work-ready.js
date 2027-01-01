@@ -236,7 +236,7 @@ async function judgeIssue(issue, pulls, known) {
   const waits = hold === "waiting" ? issueWaits(issue) : null
   if (waits === null) return { waits: `it is labelled ${hold}` }
   const left = await stillAhead(waits, known)
-  return left.length > 0 ? { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) ?? Infinity } : { reason: "what it waited for has come" }
+  return left.length > 0 ? { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) } : { reason: "what it waited for has come" }
 }
 
 const fixes = (issue) => issue.closedByPullRequestsReferences.nodes.map(refOf)

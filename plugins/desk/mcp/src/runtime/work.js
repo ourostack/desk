@@ -382,10 +382,10 @@ async function serveWork({ config, file, script, env, log, exit = process.exit }
         let fits = room()
         if (fits && old()) {
           await look(true)
-          fits = room()
+          fits = free() && room()
         }
         if (!fits) openAt = Date.now() + seconds("roomRetry")
-        else if (free()) open(queue.shift())
+        else open(queue.shift())
       }
     } catch (error) {
       log(`couldn't look: ${error.message}`)
