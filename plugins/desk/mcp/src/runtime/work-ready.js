@@ -124,8 +124,8 @@ const PULL = `fragment pull on PullRequest{id number title body state url create
  commits(last:1){nodes{commit{committedDate statusCheckRollup{id state}}}} closingIssuesReferences(first:5){nodes{number state repository{nameWithOwner}}}}`
 const CHECKS = `query($id:ID!,$number:Int!,$endCursor:String){node(id:$id){... on StatusCheckRollup{
  contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
- ... on CheckRun{isRequired(pullRequestNumber:$number) conclusion checkSuite{databaseId workflowRun{workflow{id}}}}
- ... on StatusContext{isRequired(pullRequestNumber:$number) state}}}}}}`
+ ... on CheckRun{isRequired(pullRequestNumber:$number) conclusion completedAt checkSuite{databaseId workflowRun{workflow{id}}}}
+ ... on StatusContext{isRequired(pullRequestNumber:$number) state createdAt}}}}}}`
 const search = (size, nodes) => `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:${size},after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{${nodes}}}}`
 const ISSUES = search(100, "... on Issue{number title body state url createdAt repository{nameWithOwner} assignees(first:1){totalCount} labels(first:30){nodes{name}} comments(last:30){nodes{body updatedAt viewerDidAuthor author{__typename}}} closedByPullRequestsReferences(first:5,includeClosedPrs:false){nodes{number repository{nameWithOwner}}} timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{... on ReopenedEvent{createdAt}}}}")
 const PULLS = `${search(50, "__typename ...pull")} ${PULL}`
@@ -178,7 +178,7 @@ export async function readRefs(refs, env, issueFields = "number title state url"
 }
 
 // Unlike the search, a worker can read every page of the one issue it took.
-const issuePages = { labels: "name", comments: "body", closedByPullRequestsReferences: "number repository{nameWithOwner}" }
+const issuePages = { labels: "name", comments: "body updatedAt", closedByPullRequestsReferences: "number repository{nameWithOwner}" }
 const pageOf = (field, after) => `${field}(first:100${field === "closedByPullRequestsReferences" ? ",includeClosedPrs:false" : ""}${after ? `,after:${JSON.stringify(after)}` : ""}){pageInfo{hasNextPage endCursor} nodes{${issuePages[field]}}}`
 async function readIssue(id, env) {
   const fields = Object.keys(issuePages)
@@ -195,7 +195,7 @@ async function readIssue(id, env) {
   return found
 }
 
-/** A previous run's jobs can stay in the rollup, even appearing after the current suite's jobs. */
+/** When the first required check that is red now failed, or false. A previous run's jobs can stay in the rollup, even appearing after the current suite's jobs. */
 async function requiredFailure(id, number, env) {
   const pages = await gh(["graphql", "--paginate", "--slurp", "-f", `query=${CHECKS}`, "-f", `id=${id}`, "-F", `number=${number}`], env)
   const checks = pages.flatMap((page) => page.data.node.contexts.nodes)
@@ -205,8 +205,9 @@ async function requiredFailure(id, number, env) {
     const key = workflow(check)
     if (key) latest.set(key, Math.max(latest.get(key) ?? 0, check.checkSuite.databaseId))
   }
-  return checks.some((check) => check.isRequired && BAD_CHECK_STATES.includes(check.conclusion ?? check.state) &&
+  const red = checks.filter((check) => check.isRequired && BAD_CHECK_STATES.includes(check.conclusion ?? check.state) &&
     (!workflow(check) || latest.get(workflow(check)) === check.checkSuite.databaseId))
+  return red.length > 0 && Math.min(...red.map(({ completedAt, createdAt }) => Date.parse(completedAt ?? createdAt) || 1))
 }
 
 function failedRollup(pull) {
@@ -556,13 +557,18 @@ async function judgeIssue(issue, pulls, known) {
   if (!hold) return stopped ? { reason: `${refOf(stopped)} for it ${stoppedBy(stopped)}` } : { reason: "an open issue nobody has a card for", plain: true }
   const waits = hold === "waiting" ? issueWaits(issue) : null
   if (waits === null) return { waits: `it is labelled ${hold}` }
-  // A required check has failed already, so neither that pull request nor the rest of its run is worth waiting for.
-  const its = ({ ref }) => ref?.toLowerCase() === refOf(stopped).toLowerCase() || known.refs.get(ref)?.head === stopped.headRefOid
+  const onlyTime = waits.every(({ ref }) => !ref)
+  const names = (pull) => waits.some(({ ref }) => ref?.toLowerCase() === refOf(pull).toLowerCase() || known.refs.get(ref)?.head === pull.headRefOid)
+  // Whoever wrote only a time had let the pull request merge by itself. A check that had failed by then may be why they wait, so only a later one counts.
+  const said = issue.comments.nodes.findLast((comment) => JSON.stringify(issueWaits({ ...issue, body: null, comments: { nodes: [comment] } })) === JSON.stringify(waits))?.updatedAt
+  // Once a pull request set to merge has a conflict or failed a required check, neither it nor the rest of its run is worth waiting for.
+  const over = pulls.find((pull) => pull?.autoMergeRequest && (onlyTime || names(pull)) && (stoppedBy(pull) === "has a conflict" || pull.requiredFailure > (onlyTime ? Date.parse(said) : 0)))
   const left = await stillAhead(waits, { ...known, own: pulls.filter(Boolean).map(refOf) })
-  if (left.length > 0 && !(stopped?.requiredFailure && waits.some(its))) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
+  if (left.length > 0 && !over) return { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) }
   const look = dateCame(waits, known.now)
   const lost = lostMerges(waits, known)
-  const reason = lost.length ? `it ${lostWait(lost, look)}` : look ? CAME : stopped ? `${refOf(stopped)} for it ${stoppedBy(stopped)}` : "what it waited for has come"
+  const pull = over ?? stopped
+  const reason = lost.length ? `it ${lostWait(lost, look)}` : look ? CAME : pull ? `${refOf(pull)} for it ${stoppedBy(pull)}` : "what it waited for has come"
   return { reason: reason + runNote(waits, known), ...(look && { look }) }
 }
 
