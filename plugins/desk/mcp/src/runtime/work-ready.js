@@ -387,7 +387,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   // A card gives its place to the cards it waits for, unless theirs is nearer the front.
   const placeOfCard = new Map()
   const give = (card, place) => {
-    if (!card || (placeOfCard.has(card) && nearest(placeOfCard.get(card), place) <= 0)) return
+    if (placeOfCard.has(card) && nearest(placeOfCard.get(card), place) <= 0) return
     placeOfCard.set(card, place)
     for (const dep of card.status === "paused" ? [] : card.waits_on) give(cards.find(({ id }) => id === path.posix.join(card.id, "../..", dep)), place)
   }
