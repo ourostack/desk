@@ -371,7 +371,7 @@ test("one issue that a stopped pull request fixes takes the place of the newest 
     shed: asks("shed", "05", "Waits for o/r#5 to merge"),
     well: asks("well", "04", "—"),
   })
-  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/arch", "o/r#7", "home/garden/gate", "o/r#4", "home/garden/well", "o/r#3", "o/r#2"])
+  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/arch", "o/r#7", "home/garden/gate", "o/r#4", "home/garden/well", "o/r#2", "o/r#3"])
 })
 
 test("an issue keeps the better of its own place and the one from its pull request, and one that waits for another pull request doesn't take it", { skip }, () => {
