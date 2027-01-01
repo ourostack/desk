@@ -302,7 +302,7 @@ test("fifty saves from the same revision don't walk a growing history fifty time
   const exec = store.exec;
   let reads = 0;
   store.exec = (query, ...values) => {
-    if (query.startsWith("SELECT data") && values[0]?.startsWith("/git/objects/")) reads += 1;
+    if (query.startsWith("SELECT data") && typeof values[0] === "string" && values[0].startsWith("/git/objects/")) reads += 1;
     return exec(query, ...values);
   };
   let head;
