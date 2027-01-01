@@ -200,13 +200,13 @@ test("an exact PR needs one complete read of the changing parent attempt, includ
   }
 })
 
-test("a changing job list keeps required skips distinct from the Mac skip on a PR", () => {
-  for (const pr of [true, false]) {
-    const checks = pr ? [ci, windowsJob("success"), job("macOS checks", { conclusion: "skipped" })] :
-      [...passed, mainJob("Linux / Windows", { conclusion: "skipped" })]
+for (const pr of [true, false]) {
+  test(`a changing ${pr ? "PR" : "main"} job list preserves refusals and allows expected skips`, () => {
+    const checks = pr ? [ci, windowsJob("success"), job("macOS checks", { conclusion: "skipped" }), job("Quick checks")] :
+      [...passed, mainJob("Linux / Windows", { conclusion: "skipped" }), mainJob("Linux / CI gate")]
     const jobs = [...checks, ...Array.from({ length: 52 - checks.length }, (_, i) => (pr ? job : mainJob)(`Shard ${i}`))]
     const api = fakeApi({ prs: pr ? mergedPr : [], mainRuns: pr ? {} : { "main-tests.yml": [running] }, jobs })
-    const judge = (skip) => {
+    const judge = (skip, final = {}) => {
       let first = true
       return decide({ api: route => {
         const result = api(route)
@@ -214,14 +214,20 @@ test("a changing job list keeps required skips distinct from the Mac skip on a P
           first = false
           result.total_count--
           if (skip) result.jobs = result.jobs.map(job => job.name === skip ? { ...job, conclusion: "skipped" } : job)
+        } else if (result.jobs) {
+          result.jobs = result.jobs.map(job => job.name === "Quick checks" ? { ...job, ...final } : job)
         }
         return result
       } }).release
     }
     assert.equal(judge(), true)
     for (const name of checks.slice(0, 2).map(check => check.name)) assert.equal(judge(name), false, name)
-  }
-})
+    if (!pr) assert.equal(judge("Linux / CI gate"), false)
+    else for (const patch of [{ conclusion: "failure" }, { conclusion: "cancelled" }, { status: "unknown" }]) {
+      assert.equal(judge(null, patch), false, "the fresh PR list must not conceal a failed job")
+    }
+  })
+}
 
 test("the push rechecks the whole watched attempt after jobs appear and still refuses bad evidence", () => {
   const { load } = createRequire(import.meta.url)("js-yaml")

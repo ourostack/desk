@@ -402,8 +402,9 @@ jobs:
                     def active: has("conclusion") and .conclusion == null and
                       (.status | IN("requested", "waiting", "pending", "queued", "in_progress")) and
                       ($kind != "ready" or (.name | IN("Linux / macOS checks", "Linux / CI gate", "Linux / Report main health", "Linux / Start Desk release")));
-                    def allowed_skip: .conclusion == "skipped" and ($kind != "ready" or .name == "Linux / Windows") and
-                      (.name | IN("Linux / macOS checks", "macOS checks", "Linux / Release checks", "Linux / Main Windows / Windows suite") | not);
+                    def allowed_skip: .conclusion == "skipped" and
+                      (if $kind == "linux" or $kind == "windows" then .name != "macOS checks" and .name != "Linux / macOS checks"
+                       else .name == "Linux / Windows" end);
                     if type == "array" and $count > 0 and $count <= 500 and length <= 10 and
                       all(to_entries[]; (.value.total_count | positive and . <= 500) and (.value.jobs | type == "array") and
                         (.value.jobs | length) == ([50, ([0, .value.total_count - .key * 50] | max)] | min)) and

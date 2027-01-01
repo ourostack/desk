@@ -113,7 +113,7 @@ function testedMerge(repo, head, api) {
         item.base?.ref !== "main" || item.base.sha !== parent)) return false
   const jobs = attemptJobs(repo, run, api)
   const gate = unique(jobs, "CI gate")
-  if (!passed(gate) || !passed(unique(jobs, WINDOWS_CHECK))) return false
+  if (!passed(gate) || !passed(unique(jobs, WINDOWS_CHECK)) || blockingJob(jobs, run.event)) return false
   const prefix = `Tested pull request ${pr.number} on main at merge `
   const markers = gate.steps?.filter((step) => step.name.startsWith(prefix))
   if (markers?.length !== 1 || !passed(markers[0])) return false
@@ -144,10 +144,13 @@ function beforeMac(run, jobs) {
 }
 
 function blockingJob(jobs, event) {
-  const required = event === "pull_request" ? ["CI gate", WINDOWS_CHECK] :
-    [MAC, "macOS checks", "Linux / Release checks", "Linux / Main Windows / Windows suite"]
-  return jobs.find((job) => !passed(job) && !active(job) &&
-    !(job.status === "completed" && job.conclusion === "skipped" && !required.includes(job.name)))
+  return jobs.find((job) => {
+    if (passed(job) || active(job)) return false
+    if (job.status !== "completed" || job.conclusion !== "skipped") return true
+    if (event === "pull_request") return job.name === "CI gate" || job.name === WINDOWS_CHECK
+    if (event === "push") return job.name !== "Linux / Windows"
+    return job.name === MAC || job.name === "macOS checks"
+  })
 }
 
 function checkDispatches(repo, api, jobsFor, lastGreen) {
@@ -170,7 +173,7 @@ function checkDispatches(repo, api, jobsFor, lastGreen) {
     }
     if (!latest || (lastGreen && newest([lastGreen, latest]) === lastGreen) || passed(latest)) continue
     const jobs = active(latest) && jobsFor(latest)
-    if (!jobs?.length || blockingJob(jobs)) return `Failed or unverifiable ${workflow} dispatch on ${latest.head_sha}`
+    if (!jobs?.length || blockingJob(jobs, latest.event)) return `Failed or unverifiable ${workflow} dispatch on ${latest.head_sha}`
   }
   return null
 }
@@ -204,7 +207,7 @@ function checkHistory(repo, api, jobsFor, proof) {
       const detail = `${run.head_sha} (Main tests ${run.id}, attempt ${run.run_attempt})`
       if (!active(run)) return `No passing verdict on ${detail}: ${run.conclusion || run.status}`
       const jobs = jobsFor(run)
-      const failed = blockingJob(jobs)
+      const failed = blockingJob(jobs, run.event)
       if (failed) return `${failed.name} failed or stopped on ${detail}`
       if (!jobs.length || (selected && !beforeMac(run, jobs))) return `Incomplete or superseded checks on ${detail}`
     }
@@ -235,7 +238,7 @@ export function mainVerified(sha, runsFor, jobsFor) {
     for (const run of new Set(selected.values())) {
       if (!active(run) || placeholder(run) || (run !== main && run.event !== "workflow_dispatch")) continue
       const jobs = jobsFor(run)
-      if (!jobs.length || blockingJob(jobs)) return { ok: false, waiting: false, reason: `Failed or unverifiable checks on ${sha} (run ${run.id})` }
+      if (!jobs.length || blockingJob(jobs, run.event)) return { ok: false, waiting: false, reason: `Failed or unverifiable checks on ${sha} (run ${run.id})` }
       if (run === main) mainJobs = jobs
     }
     if (mainJobs && [...selected.values()].every(run => run === main || passed(run)) && beforeMac(main, mainJobs)) {
