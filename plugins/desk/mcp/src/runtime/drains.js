@@ -16,7 +16,7 @@ import { deskFailure } from "./desk-failure.js"
 import { causeObservation, causeReport, causeSummary, stampPoll } from "./drain-causes.js"
 import { aliasFailures, carriable, CARRY, checkClaims, checkPulls, claimAtRest, claimDue, claimOwner, claimsMoved, claimsToJudge, claimsUnlisted, claimText, DRAIN_STATUS_MARKER, includeClaims, isFree, lostTo, markLocalOnly, offeredDaily, offersNow, ownClaimComment, pullWarning, readClaim, readClaimRefs, readKeptClaims, RELEASED, releasedWork, releaseRests, signedRequest, statusNames } from "./issue-claims.js"
 import { ackDraft, draftNote, draftOffer, draftWakes, draftWarnings, pollDrafts, settleDraft } from "./held-drafts.js"
-import { ackPickup, checkPickup, holdDelivery, openPickupJournal, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
+import { ackPickup, checkPickup, holdDelivery, isFencedPickup, openPickupJournal, operatePickup, pickupNews, pollPickup, readPickupReceipt, releasePickups, retryPickupReview, sameIssueTitle, seedField, seedRevision, validatePickup, validSeedWindow } from "./issue-pickup.js"
 import { pickupSnapshot } from "./issue-snapshot.js"
 import { hasReview, HOLD_ACTION, holdText, issueWaits, liveReviews, needsWaitInventory, recordReviewOffer, recoverReviewOffers, remainingReview, REVIEW, REVIEW_ACTION, REVIEW_HAND_ON, REVIEW_ONLY, reviewKeys, reviewReason, setReviews, validHoldKey, waitWarnings } from "./issue-waits.js"
 import { alertDestination, refusedBeforeDelivery, sameSession } from "./keepers.js"
@@ -1484,10 +1484,12 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
   }
   const affordable = () => canSpend(api, state, now) && !quotaHold(api.quota?.(), null, now)
   const evidence = await pickupSnapshot(api, repo, issue, before, affordable, comment => isBot(comment) ? repeatableText(comment.body) : undefined)
+  const queued = before?.pickupNews
   const marker = {
     updatedAt: issue.updated_at, title: issue.title, digest: digestOf(issue, drain.ignoredBodyTrailers ?? []),
     snapshot: evidence.snapshot, lookAgain: issueWaits(issue, evidence.comments, api.login, before?.lookAgain),
     ...(before?.change && { change: before.change }),
+    ...(before?.pickupWorkers && { pickupWorkers: before.pickupWorkers }),
     ...(before?.priorClaim && { priorClaim: before.priorClaim }),
   }
   let why = null
@@ -1498,7 +1500,11 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
     if (!reopens.length && !beforeTime(issue.updated_at, state.seedWindow.from)) throw seedUnknown(seed && seedRevision(issue, marker.digest), marker.snapshot)
     why = pickupReason(before?.change, marker, reopens.map(event => ["reopened", event.id]))
   } else if (state.seeded) {
-    why = await pickupChanges(api, repo, issue, before, marker, rules, evidence)
+    why = await pickupChanges(api, repo, issue, queued ? { ...before, change: queued.change } : before, marker, rules, evidence)
+    if (!why && queued) {
+      marker.change = queued.change
+      why = queued.why
+    }
     if (!why && before?.seedPending) why = "changed during initial inventory"
   } else {
     const current = seedRevision(issue, marker.digest)
@@ -1516,9 +1522,36 @@ async function inspectPickup(api, drain, state, item, rules, seen, now) {
     const retryFrom = confirmedAt ?? (unconfirmed ? undefined : now)
     if (retryFrom !== undefined && reviews?.length) recordReviewOffer(state, key, reviews, retryFrom)
   }
+  if (!isFencedPickup(pickup) && !pickup?.ancestorReceipt && pickup?.dispatchChange &&
+      before?.pickupNews?.change === pickup.dispatchChange && marker.change === pickup.dispatchChange) {
+    marker.change = before.change
+    why = null
+  }
+  if (pickup?.status !== "unconfirmed" && pickup?.dispatchReviews) {
+    if (!pickup.ancestorReceipt) {
+      const live = liveReviews(pickup.dispatchReviews, marker.lookAgain)
+      const times = live.filter(item => !validHoldKey(item))
+      if (times.length) {
+        state.reviewed ??= {}
+        state.reviewed[key] = [...new Set([...(state.reviewed[key] ?? []), ...times])]
+        recordReviewOffer(state, key, times, now)
+      }
+      for (const part of marker.lookAgain.holds ?? []) {
+        if (live.includes(part.key)) part.offered = true
+      }
+    }
+    delete pickup.dispatchReviews
+  }
+  // Verify new activity now, but carry it to the successor (or past a marked reply), not to a parallel worker.
+  if (isFencedPickup(pickup)) {
+    if (why) marker.pickupNews = pickupNews(marker.change, why)
+    else if (queued) marker.pickupNews = queued
+    marker.change = before.change
+    why = null
+  }
   // A peer cannot tell whether the winner released the hold for review.
   // Leave the change unread for the winner, without delaying other issues.
-  if (marker.goneAt === undefined && holdDelivery(state.pickupAttempts?.[key], pickup) === "unknown") {
+  if (marker.goneAt === undefined && !isFencedPickup(pickup) && holdDelivery(state.pickupAttempts?.[key], pickup) === "unknown") {
     const outstanding = reviewKeys(pickup)
     const live = liveReviews(outstanding, marker.lookAgain)
     if ((why || live.length !== outstanding.length) && live.some(validHoldKey)) {
@@ -1972,6 +2005,7 @@ function recordEvents(state, recorded, deferred, now, desk, pickups, drain = {},
   for (const [key, marker] of Object.entries(state.seen)) {
     const number = Number(key)
     if (left.has(number) || marker.goneAt !== undefined) continue
+    if (isFencedPickup(pickups?.[key])) continue
     const due = dueReviews(drain, state, key, now, pickups)
     const prior = pickups?.[key]?.status === "unconfirmed" ? pickups[key] : undefined
     const outstanding = reviewKeys(prior)
@@ -2193,19 +2227,24 @@ export function drainReport(paths, drains, states, now, poll) {
 }
 
 const CHECK_REASONS = new Set(["drains_pickup_not_saved", "drains_pickup_changed", "drains_pickup_obsolete", "drains_pickup_moved", "drains_pickup_unverified",
+  "drains_pickup_posting_paused", "drains_pickup_wrong_worker",
   "drains_pickup_journal_invalid", "drains_pickup_snapshot_incomplete", "drains_pickup_account", "drains_rate_limited", "drains_poll_timeout",
   "drains_sign_in_the_github_cli", "drains_check_gh_auth_status_then", "drains_github_refused", "work_journal_history_mismatch", "work_journal_sign_in", "work_journal_unreachable"])
 
-async function recheckPickup({ drains, paths, connect, now, env, openPickup, resume, budget }) {
+async function recheckPickup({ drains, paths, connect, now, env, openPickup, resume, budget, pickupOperation }) {
   const [repo, key] = resume.split("#")
   const drain = drains.find(entry => entry.repo === repo)
-  const states = readDrainStates(paths.state)
-  const state = states[repo]
+  const states = readDrainStates(paths.state, null)
+  const state = states?.[repo]
   const result = { at: new Date(now).toISOString(), wakes: [], pickups: [], status: [], errors: [] }
   try {
-    const resumed = await budget.run(async (signal, remaining) => {
+    const checked = await budget.run(async (signal, remaining) => {
+      if (!states) {
+        const code = "drains_pickup_unverified"
+        throw Object.assign(problem(code, "shared pickup", "the observer state is unreadable", "check the file selected by --state", "restore the original state and rerun the same pickup check"), { code })
+      }
       const open = async () => {
-        const hold = state.hold || quotaHold(accountQuota(drains, states, drain.account, now), state.lastPollAt, now)
+        const hold = state?.hold || quotaHold(accountQuota(drains, states, drain.account, now), state?.lastPollAt, now)
         if (hold) throw Object.assign(new Error(`Wait for GitHub’s quota to reset, then recheck the pickup. ${hold}`), { code: "drains_rate_limited" })
         const api = await connect(drain.account, { verifyLogin: true, useGhToken: drain.useGhToken, signal, remaining })
         signal.throwIfAborted()
@@ -2213,24 +2252,30 @@ async function recheckPickup({ drains, paths, connect, now, env, openPickup, res
         if (drain.useGhToken) checkReserve(api, now)
         return api
       }
-      const verified = drain?.useGhToken && state?.pickupAttempts?.[key]?.receipt ? await open() : null
+      const verified = drain?.pickupJournal && drain.useGhToken && (pickupOperation || state?.pickupAttempts?.[key]?.receipt) ? await open() : null
       const checkIssue = async seen => {
         const api = verified ?? await open()
         const { body: issue } = await api.get(`/repos/${repo}/issues/${key}`, { observe: true })
-        const affordable = () => !signal.aborted && canSpend(api, state, now) && !quotaHold(api.quota?.(), null, now)
-        const { snapshot } = await pickupSnapshot(api, repo, issue, seen, affordable, comment => isBot(comment) ? repeatableText(comment.body) : undefined)
-        if (snapshot.proof !== seen.snapshot.proof) throw Object.assign(new Error("Run the next ordinary pickup poll to verify the changed issue before dispatch."), { code: "drains_pickup_unverified" })
+        const affordable = () => !signal.aborted && canSpend(api, state ?? {}, now) && !quotaHold(api.quota?.(), null, now)
+        const evidence = await pickupSnapshot(api, repo, issue, seen, affordable, comment => isBot(comment) ? repeatableText(comment.body) : undefined)
+        signal.throwIfAborted()
+        return { ...evidence, issue }
       }
-      return checkPickup({ drain, key, state, paths, command: pickupCommand(env), env, openPickup, signal, checkIssue,
-        configured: () => readDrainConfig(paths.config).find(entry => entry.repo === repo) })
+      const context = { drain, key, state, states, paths, command: pickupCommand(env), env, openPickup, signal, checkIssue, now,
+        configured: () => readDrainConfig(paths.config).find(entry => entry.repo === repo) }
+      return pickupOperation ? operatePickup({ ...context, operation: pickupOperation }) : checkPickup(context)
     })
-    return { ...result, resumed, pickupState: { [repo]: state.pickupState.filter(item => String(item.number) === key) } }
+    if (pickupOperation) return { ...result, pickupOperation: checked }
+    const { offer, dispatch } = checked
+    return { ...result, ...(dispatch ? { pickupDispatch: { offer, ...dispatch } } : { resumed: offer }),
+      pickupState: { [repo]: state.pickupState.filter(item => String(item.number) === key) } }
   } catch (error) {
     // Any other error may quote GitHub, Git or a local file.
     const known = CHECK_REASONS.has(error.code) ? error
       : Object.assign(new Error("Check it again: GitHub, Git or a local file failed during the check. Its own words are left out because they may be private."), { code: "drains_pickup_unverified" })
     result.resumeNote = `No pickup for ${resume} was verified. ${known.message.replace(/\.?$/u, ".")} Keep the saved operation.`
-    result.errors.push({ repo, code: error.code ?? known.code, error: error instanceof GhTokenError ? error.message : result.resumeNote })
+    result.errors.push({ repo, code: error.code ?? known.code, error: error instanceof GhTokenError ? error.message : result.resumeNote,
+      ...(known.code === "drains_pickup_posting_paused" && { retryAt: known.retryAt }) })
     return result
   }
 }
@@ -2266,10 +2311,10 @@ function pollWindow(clock, launched) {
  * Poll due drains oldest attempt first. Checkpoint each result, leaving events pending until their `done` command reports delivery.
  * Repositories dropped from the config lose their state.
  */
-export async function pollDrains({ paths, connect, now, ackCommand, desk, recover = recoverDrainTarget, env = process.env, openPickup = openPickupJournal, resume, pickupReceipts, clock = () => performance.now() }) {
+export async function pollDrains({ paths, connect, now, ackCommand, desk, recover = recoverDrainTarget, env = process.env, openPickup = openPickupJournal, resume, pickupReceipts, pickupOperation, clock = () => performance.now() }) {
   const budget = pollWindow(clock, env.DESK_DRAINS_POLL_STARTED_AT)
   const drains = readDrainConfig(paths.config)
-  if (pickupReceipts && resume) return recheckPickup({ drains, paths, connect, now, env, openPickup, resume, budget })
+  if (pickupReceipts && resume) return recheckPickup({ drains, paths, connect, now, env, openPickup, resume, budget, pickupOperation })
   const read = () => {
     const states = readDrainStates(paths.state, pickupReceipts ? null : {})
     if (!states) throw problem("desk_drains_state_invalid", "drains poll", "the observer state is unreadable", "check the file selected by --state", "restore the original state and retry the poll")
