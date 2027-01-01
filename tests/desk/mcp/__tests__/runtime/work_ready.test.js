@@ -402,14 +402,43 @@ test("an issue an asked-for card waits for stays free though another card mentio
   assert.match(why(waiting, "o/r#2"), /the card .* has it/u)
 })
 
-test("asks of the same date take turns, and a newer one still goes first", { skip }, () => {
+test("asks of the same date take turns on all machines, and a newer one still goes first", { skip }, () => {
   const { host, publish } = world()
-  const asked = (date) => card("x", { next: "Water it.", asked: `- [ ] A door (${date})` })
-  publish({ a: asked("2026-12-04"), b: asked("2026-12-04"), c: asked("2026-12-04"), newer: asked("2026-12-05") })
+  const asked = (date, next = "Water it.") => card("x", { next, asked: `- [ ] A door (${date})` })
+  publish({ a: asked("2026-12-04"), b: asked("2026-12-04"), c: asked("2026-12-04"), newer: asked("2026-12-05") }, "2026-12-06T00:00:00Z")
   const oak = host("oak")
+  const order = () => ids(oak.ready().ready).map((id) => id.split("/")[2])
   const ended = (ago) => ({ ended: Date.now() - ago * 60_000 })
   writeStates(path.join(workHome({ HOME: oak.home, XDG_STATE_HOME: path.join(oak.home, "state") }), "serve.json"), { "home/garden/a": ended(1), "home/garden/b": ended(9), "home/garden/newer": ended(0) })
-  assert.deepEqual(ids(oak.ready().ready), ["newer", "c", "b", "a"].map((slug) => `home/garden/${slug}`))
+  assert.deepEqual(order(), ["newer", "c", "b", "a"])
+  // What a worker on another machine published, on the card or beside it, was that card's turn.
+  publish({ c: asked("2026-12-04", "Water it again.") })
+  assert.deepEqual(order(), ["newer", "b", "a", "c"])
+  publish({ "garden/b/log.md": "Watered." }, new Date(Date.now() + 60_000).toISOString())
+  assert.deepEqual(order(), ["newer", "a", "c", "b"])
+})
+
+test("an issue labelled asked-for stands among the asks by when it was made or reopened, and takes turns with them", { skip }, () => {
+  const { host, github, publish } = world()
+  const at = (day) => `2026-12-${day}T00:00:00Z`
+  const wanted = (number, day, extra) => issue(`o/r#${number}`, { labels: ["asked-for"], createdAt: at(day), ...extra })
+  const ask = (when, next = "Water it.") => card("x", { next, asked: `- [ ] A door (${when})` })
+  publish({ old: ask(at("04")), same: ask(at("10")), newest: ask(at("20")), points: ask(at("15"), "Waits for o/r#5 to close") }, at("21"))
+  const reopened = { timelineItems: { nodes: [{ createdAt: at("12") }] } }
+  github({
+    issues: [wanted(1, "10"), wanted(2, "01", reopened), wanted(3, "18", { labels: ["asked-for", "blocked"] }), issue("o/r#4", { labels: ["bug"], createdAt: at("22") }), wanted(5, "02")],
+    refs: { "o/r#5": issue("o/r#5") },
+  })
+  const oak = host("oak", { issues: "org:o", claims: "refs/ouro-claims/" })
+  const order = () => ids(oak.ready().ready).map((id) => id.replace("home/garden/", ""))
+  assert.deepEqual(order(), ["newest", "o/r#5", "o/r#2", "o/r#1", "same", "old", "o/r#4"])
+  // Another machine's agent claimed it and gave it back.
+  github({
+    issues: [wanted(1, "10")],
+    claims: { "o/r#1": { committedDate: at("23"), message: "Given back.\n\n<!-- ouro-claim-release: elm -->" } },
+    refs: { "o/r#5": issue("o/r#5") },
+  })
+  assert.deepEqual(order(), ["newest", "same", "o/r#1", "old"])
 })
 
 test("a claim younger than two hours holds an issue or pull request, unless it was given back or is this work's own", { skip }, () => {

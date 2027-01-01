@@ -22,8 +22,8 @@ after(async () => {
   for (const dir of owned) await removeTree(dir)
 })
 
-function git(cwd, args) {
-  const run = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8", windowsHide: true })
+function git(cwd, args, env = {}) {
+  const run = spawnSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.invalid", ...args], { cwd, env: { ...process.env, ...env }, encoding: "utf8", windowsHide: true })
   if (run.status !== 0) throw new Error(run.stderr)
   return run.stdout.trim()
 }
@@ -128,8 +128,8 @@ export function world(state = {}) {
   chmodSync(path.join(bin, "gh"), 0o755)
   const github = (next) => writeFileSync(file, JSON.stringify({ issues: [], pulls: [], refs: {}, ...next }))
   github(state)
-  /** Publishes cards, `{ slug: text | null }`. A key with a slash is any other file. */
-  const publish = (cards) => {
+  /** Publishes cards, `{ slug: text | null }`. A key with a slash is any other file. `at` is when, if not now. */
+  const publish = (cards, at) => {
     for (const [slug, text] of Object.entries(cards)) {
       const file = slug.includes("/") ? slug : `garden/${slug}/task.md`
       mkdirSync(path.dirname(path.join(seed, file)), { recursive: true })
@@ -137,7 +137,7 @@ export function world(state = {}) {
       else writeFileSync(path.join(seed, file), text)
     }
     git(seed, ["add", "-A"])
-    git(seed, ["commit", "-q", "-m", "cards"])
+    git(seed, ["commit", "-q", "-m", "cards"], at && { GIT_COMMITTER_DATE: at })
     git(seed, ["push", "-q", "origin", "HEAD:refs/heads/main"])
   }
   /** One machine: `work(...)` runs a command to its end, `start(...)` gives the running process and what it printed so far. */
