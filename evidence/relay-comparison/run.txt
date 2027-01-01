@@ -1,0 +1,59 @@
+Independent release observation: ourostack/desk issue 4678, 2027-01-01 UTC
+
+The two *.jsonl files contain one record per reported experiment. polls[].cli
+is the parsed stdout JSON of that installed CLI with the disposable home
+replaced by $HOME. polls[].requests is the fake GitHub request trace;
+polls[].events captures update and merge bodies, including the exact SHA,
+checks on that head at write time, and the result of merging the two Git trees.
+The text files include the normal-off CLI status lines and the observed write
+order. The timestamps within the CLI output use a synthetic clock, not wall time.
+No interactive surface, screenshots, live GitHub relay, workflow or real accounts.
+
+Distribution: README Git clone install, two unrelated shallow public clones.
+Git 2.56.1, Node v26.13.1. Under each empty home:
+git clone --quiet --depth 1 --branch release https://github.com/ourostack/desk.git "$HOME/.local/share/desk-plugin"
+For 3.2.1659 use --revision 8d959e730b84a868ae208051419e31d696dff8b5 instead of --branch release.
+If release has moved, use --revision cf986e85602fe46c6ad74b470149f4a3a8ed48c6 to reproduce 3.2.1661.
+The stable relays.js Git object b59ccec68da4fd83e9805af4f34841e48163f353 also
+matches the reviewed 184a47bb8aed8ed1813942af54c6dd4d3b38289b.
+Direct invocation reports release:null; git rev-parse HEAD and the plugin
+manifest supplied the pin, and desk.version + desk.script identified each poll.
+node "$HOME/.local/share/desk-plugin/plugins/desk/mcp/scripts/drains.js" relays status
+node --import "$HOME/bin/api.mjs" "$HOME/.local/share/desk-plugin/plugins/desk/mcp/scripts/drains.js" relays poll
+
+The preload simulates GitHub fetch and Date.now, not relay decisions. Git
+commit-tree and merge-tree create synthetic DAGs independently in each home.
+Network namespace disabled for every trial; clean environment and offline gh
+stand-in. Synthetic checks, comments, branches and workflows; the mock answers
+a dispatch attempt 422 (no dispatch trigger). No transport, scheduler or live
+branch protections tested; no push between last comparison and merge request.
+
+normal: 1-9 green on initial good base, 10 undoes the breaking commit without
+a title/label claim. Next commit adds notes and is still red. Each unrelated
+branch updated first inherits failure. While the repair is being checked, a
+later base edit on a different line in the same file also tests red. A green
+answer on the stale candidate arrives. Withhold all results on the new head,
+then progress through pending, failed workflow, missing, failing, skipped
+separate check, then success. After merge supply green on main and on each
+updated head. claim: same but 10 has both a label and title. current: 10
+already includes the red tip and is green. false/title/label: 2 claims the
+fix, 10 really reverts it. only: only a claim, no rollback.
+
+Intermittency is simulated, not an estimate of CI frequency. Three repetitions
+with and without requireMainWorkflowGreen, fresh state for each.
+lucky: two failed commits then green third; retry: second also gets a green
+result; twice: breaking commit fails twice then the next is green; same: the
+breaking commit gets all three results, next tip has no run. chance: one
+isolated failure, no rollback; poll again, advance a simulated day, then
+supply a green result on the same base. No live rerun.
+
+Reproduction from empty directories (Linux, unshare --net, strace, Node, Git,
+Python 3). Replace the stable clone option as above if the release has moved.
+For each V equal to 1661 and 1659, from this directory:
+timeout 360s python3 -I trial.py "$V" install
+timeout 360s python3 -I trial.py "$V" test controls current-off current-on false-off false-on title-off title-on label-off label-on only-off only-on
+timeout 360s python3 -I trial.py "$V" test full normal-off normal-on
+timeout 360s python3 -I trial.py "$V" test marked claim-off claim-on
+For each R equal to cases1, cases2 and cases3:
+timeout 360s python3 -I trial.py "$V" test "$R" lucky-off lucky-on retry-off retry-on twice-off twice-on same-off same-on chance-off chance-on
+Then run timeout 90s python3 -I verify.py in the same directory.
