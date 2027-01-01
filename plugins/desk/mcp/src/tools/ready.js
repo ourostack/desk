@@ -15,6 +15,9 @@ import { validateWriteSegment } from "../util/paths.js"
 
 export const DESK_READY_FIELDS = ["track", "limit", "include_paused"]
 
+/** A step only a person's own agent can do, because a worker talks to nobody. */
+export const TELL = "tell-the-person"
+
 const DEFAULT_LIMIT = 20
 const MAX_LIMIT = 100
 
@@ -83,11 +86,21 @@ async function readCard(deskRoot, item) {
   }
 }
 
-/** The rows somebody could work on: unfinished, with every step they depend on settled. Without a table, the next step is the one row. */
-export function openRows({ rows, next }) {
+/**
+ * The rows somebody could work on: unfinished, with every step they depend on settled. Without a table, the next step is the one row.
+ * A merged step waits for its release, and a step after it often says how long. That step then stands for it, so its wait counts.
+ */
+export function openRows({ rows, next, repos }) {
   if (rows === null) return [{ id: null, state: "pending", evidence: next ?? "", repo: null }]
   const ready = readyOf(rows)
-  return rows.filter((row) => !SETTLED.includes(row.state) && (row.state !== "pending" || ready.includes(row.id)))
+  const passed = new Set(rows.filter((row) => row.state === "merged" || SETTLED.includes(row.state)).map((row) => row.id))
+  const waits = (row) => readWait(row.evidence, row.repo ?? repos?.[0]?.name).waits !== null
+  const standsIn = (row) => row.id !== TELL && ["pending", "blocked"].includes(row.state) && row.depends_on.every((id) => passed.has(id)) && waits(row)
+  const followed = ({ id }) => rows.some((row) => row.depends_on.includes(id) && (standsIn(row) || (row.state === "merged" && followed(row))))
+  return rows.filter((row) => {
+    if (row.state === "pending") return ready.includes(row.id) || standsIn(row)
+    return !SETTLED.includes(row.state) && (row.state !== "merged" || waits(row) || !followed(row))
+  })
 }
 
 function buildReason(item, asked) {
