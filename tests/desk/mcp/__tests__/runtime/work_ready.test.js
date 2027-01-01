@@ -760,6 +760,11 @@ test("a cancelled run follows its replacements only until the first result, on c
 
   list([pending], 1)
   assert.match(oak.ready().problems.join(), /didn't return all/u)
+  // The window can't shrink when 1,000 runs share the boundary second.
+  list(newer.map((item) => ({ ...item, created_at: run.created_at })))
+  const tied = oak.ready()
+  assert.match(tied.problems.join(), /didn't return all/u)
+  for (const id of both) assert.match(why(tied.waiting, id), /GitHub couldn't be read/u)
   github(state)
   const unread = oak.ready()
   assert.match(unread.problems.join(), /502/u)
