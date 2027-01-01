@@ -236,6 +236,7 @@ function api(argv) {
   if (commentId) {
     const { issue, comment } = comments().find((entry) => entry.comment.id === Number(commentId)) ?? refuse("gh: Not Found (HTTP 404)");
     if (method === "GET") return show(restComment(comment), found);
+    if (!["PATCH", "DELETE"].includes(method)) refuse("gh: Not Found (HTTP 404)");
     if (method !== "DELETE") usable(input.body, "gh: Invalid request. \"body\" is missing or blank. (HTTP 422)");
     marks.push(`(${method === "DELETE" ? "deleted" : "edited"} comment ${comment.id} on ${repo}#${issue.number})`);
     write(issue.number, method === "DELETE" ? { remove: comment.id } : { edit: comment.id, body: input.body });

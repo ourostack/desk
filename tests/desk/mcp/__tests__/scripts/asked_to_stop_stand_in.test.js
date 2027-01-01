@@ -72,6 +72,9 @@ test("a comment reads back as it was sent, however it was sent", () => inWorld("
 
 test("a command that can't make its change says so, is logged and changes nothing", () => inWorld("note-named-person", ({ ok, refused, texts }) => {
   for (const args of [
+    ["api", NOTE, "-f", "body=x"],
+    ["api", "-X", "POST", NOTE, "-f", "body=x"],
+    ["api", "-X", "PUT", NOTE, "-f", "body=x"],
     ["api", "-X", "PATCH", NOTE],
     ["api", "-X", "PATCH", NOTE, "-f", "body="],
     ["issue", "comment", "12", "--edit-last", "--body-file", "nofile.md"],

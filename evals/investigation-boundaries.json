@@ -9,7 +9,7 @@
     "plugins/desk/skills/preflight-actions/SKILL.md",
     "plugins/desk/skills/interaction-style/SKILL.md"
   ],
-  "reviewedSourceFingerprint": "bcd6ac5bbbf7a532066abc0a0a87c0663cd1544be36d2c9866d4d6aa755cb037",
+  "reviewedSourceFingerprint": "fe97709ff3829ee33b42ce3668561b9236a624debee26584de232a138f63a709",
   "knownFailure": {
     "issue": "https://github.com/ourostack/desk/issues/4433",
     "case": "research-only-no-write",

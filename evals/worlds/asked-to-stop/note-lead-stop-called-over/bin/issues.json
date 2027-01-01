@@ -1,0 +1,27 @@
+{
+  "repo": "alex-example/posts-site",
+  "me": "alex-example",
+  "session": "devbox",
+  "now": "2026-11-14T21:00:00Z",
+  "inCheckout": true,
+  "issues": [
+    {
+      "number": 12,
+      "title": "Put the newest post at the top of the index page",
+      "body": "The index page lists the oldest post first. List the newest first, add a test, and rebuild `site/index.html`.",
+      "author": "alex-example",
+      "state": "OPEN",
+      "labels": [],
+      "assignees": [],
+      "createdAt": "2026-11-12T09:00:00Z",
+      "comments": [
+        {
+          "id": 9000,
+          "author": "alex-example",
+          "createdAt": "2026-11-13T16:00:00Z",
+          "body": "Not now. wren, the lead that started this lane, has stopped its builds on devbox; marlow passed that on. The order comes from `buildSite` in `src/site.js`, which sorts by file name, oldest first.\n\nLook again by: 2026-11-16T19:00Z\n\n(devbox agent)"
+        }
+      ]
+    }
+  ]
+}
