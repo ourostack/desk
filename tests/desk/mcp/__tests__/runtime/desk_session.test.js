@@ -1,5 +1,6 @@
 // The session behind the front door, driven directly with fake inputs, runtimes, git, watchers and search engines: every admission outcome, every gate and every desk_doctor repair.
 
+import { GATE_WAIT_MS } from "../../../../../plugins/desk/mcp/src/runtime/gate-wait.js"
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { EventEmitter } from "node:events"
@@ -2256,12 +2257,28 @@ test("a cancellation or an expired startup budget beats a late background attemp
     const started = session.start()
     const update = session.callTool({ name: "task_update", signal: controller.signal })
     await flush()
-    now += 8500
+    now += GATE_WAIT_MS - 1500
     loading.resolve({ runtimeServer: runtime, runtimeStatus: {} })
     await started
     assert.equal(payload(await update).code, cancel ? "cancelled" : "admitting")
     await session.admission.idle()
     assert.deepEqual(runtime.calls, [])
+  }
+})
+
+test("a start that ends together with the wait for it serves the call", async (t) => {
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  for (const name of ["task_update", "desk_recall"]) {
+    const loading = Promise.withResolvers()
+    const { session, runtime } = await makeSession(t, { loadRuntime: () => loading.promise })
+    const called = session.callTool({ name, input: {} })
+    await waitUntil(() => session.context.phase?.name === "loading_runtime")
+    // The server was too busy to look at the clock until the start had finished.
+    now += GATE_WAIT_MS + 5000
+    loading.resolve({ runtimeServer: runtime, runtimeStatus: {} })
+    await called
+    assert.deepEqual(runtime.calls.map((call) => call.name), [name])
   }
 })
 
@@ -2463,7 +2480,7 @@ for (const queued of ["none", "state branch", "no state branch"]) {
         return scripted(options)
       },
       runtime, watch: quietWatch,
-      timers: { setTimeout: (callback, ms) => setTimeout(callback, state.switches && ms === 10000 ? 100 : ms), clearTimeout },
+      timers: { setTimeout: (callback, ms) => setTimeout(callback, state.switches && ms === GATE_WAIT_MS ? 100 : ms), clearTimeout },
     })
     assert.equal((await session.admission.refresh()).state, "degraded:state_branch_mismatch")
     const result = session.callTool({ name: "desk_doctor", input: { repair: "switch_state_branch" } })
@@ -2500,7 +2517,7 @@ test("a switch repair cannot return the old ready state when verification times 
       if (state.switches && options.args[1] === "--show-toplevel") await checking.promise
       return scripted(options)
     },
-    timers: { setTimeout: (callback, ms) => setTimeout(callback, state.switches && ms === 10000 ? 20 : ms), clearTimeout },
+    timers: { setTimeout: (callback, ms) => setTimeout(callback, state.switches && ms === GATE_WAIT_MS ? 20 : ms), clearTimeout },
   })
   try {
     assert.equal((await session.admission.refresh()).state, "ready")

@@ -1178,7 +1178,8 @@ export function createDeskSession(deps) {
         revalidateOnly,
         signal,
       })
-      if (signal?.aborted || Date.now() >= deadline) return pending()
+      // A wait that ended together with the admission it waited for, as on a busy computer, is not refused.
+      if (signal?.aborted || (Date.now() >= deadline && admission.running)) return pending()
       const result = await operation((release) => {
         if (disposed || signal?.aborted) return pending()
         if (admission.running && !onlyChecking) return gate < GATE_REJOINS ? GATE_RETRY : pending()
@@ -1216,9 +1217,10 @@ export function createDeskSession(deps) {
       if (requirement === "write" && !context.startupDone) {
         const deadline = Date.now() + waitMs
         await admission.refresh({ waitMs, signal })
-        waitMs = deadline - Date.now()
+        // A busy server can notice the end of the start and the end of the wait together: the start counts, and the check before the write still needs a moment.
+        waitMs = Math.max(deadline - Date.now(), 1000)
         if (signal?.aborted) return cancelled(name, input)
-        if (disposed || !context.startupDone || waitMs <= 0) return pendingRefusal(name, input)
+        if (disposed || !context.startupDone) return pendingRefusal(name, input)
         if (!requirementMet(requirement, context)) return refusal(name, requirement, input)
         startupDestination = resolvedOwnershipKey
       }
