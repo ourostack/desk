@@ -697,7 +697,7 @@ const changedPaths = body => body.files?.length < 300 ? body.files.flatMap(file 
 async function compareHead(ctx, state, relay, pr) {
   const route = `/repos/${relay.repo}/compare/${encodeURIComponent(pr.baseRef)}...${pr.headSha}?per_page=1`
   // Older comparisons kept only the status, not the commits it describes.
-  if (state.cache[route] && !Object.hasOwn(state.cache[route].value ?? {}, "base")) delete state.cache[route]
+  if (state.cache[route]?.value?.base === undefined) delete state.cache[route]
   return cached(ctx, state, route, body => ({ status: body.status, base: body.base_commit?.sha ?? null, fork: body.merge_base_commit?.sha, paths: changedPaths(body) }))
 }
 
@@ -786,15 +786,15 @@ async function baseFailures(ctx, state, relay, pr, tip = pr.baseSha, fresh = fal
   }
   if (capped) {
     const ids = new Set([...failures.values()].filter(failure => !failure.good).map(failure => failure.id))
-    if (mainMissing && main.workflowId !== undefined) ids.add(main.workflowId)
+    if (mainMissing) ids.add(main.workflowId)
     if (required.size) {
       const workflows = await cached(ctx, state, `/repos/${repo}/actions/workflows?per_page=100`, body => body.workflows.map(({ id, name, path }) => ({ id, name, path })))
       for (const name of required) for (const workflow of workflows) if (workflowNamed(workflow, name)) ids.add(workflow.id)
     }
-    for (const id of ids) {
+    for (const id of [...ids].filter(Number.isInteger)) {
       const own = `/repos/${repo}/actions/workflows/${id}/runs?branch=${encodeURIComponent(branch)}&per_page=100&exclude_pull_requests=true`
-      // Past one page, only a known failure still looking for its last green run (or the gate's missing run) earns more reads.
-      const searching = () => (failures.has(id) && !failures.get(id).good) || (mainMissing && id === main.workflowId)
+      // Past one page, only a known failure still looking for its last green run (or the gate's missing run) earns more reads; the loop has already stopped for one that found it.
+      const searching = () => failures.has(id) || (mainMissing && id === main.workflowId)
       for (let page = 1; !answered.has(id) && (page === 1 || searching()); page++) {
         const part = await readPage(`${own}&page=${page}`)
         for (const run of part.runs) await consider(run)
@@ -1296,7 +1296,7 @@ async function qualifyPull(relay, state, ctx, number, pr, record) {
   const reverted = new Map()
   // Only a head proven to roll back a suspect of this failure may lack a job that failed on the base: the rollback is what removed it.
   const rollsBack = async failure => {
-    if (!reverted.has(failure)) reverted.set(failure, Boolean(comparison && (await restoresBase(ctx, state, relay, pr, comparison, [failure]) || await updatedRepair(failure))))
+    if (!reverted.has(failure)) reverted.set(failure, await restoresBase(ctx, state, relay, pr, comparison, [failure]) || await updatedRepair(failure))
     return reverted.get(failure)
   }
   // The relay's own update of a rollback proven for this failure, onto the current tip, is still that rollback where later base commits edit its files.

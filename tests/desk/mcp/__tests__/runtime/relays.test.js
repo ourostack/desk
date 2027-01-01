@@ -1411,6 +1411,69 @@ test("strict: a required workflow that never runs on the base costs a bounded re
   }
 })
 
+test("strict: base reads stop at the first page that settles the base", async () => {
+  for (const healthy of [false, true]) {
+    const w = await brokenLine()
+    if (healthy) for (const run of w.history) run.conclusion = "success"
+    w.world.more = route => route.includes("actions/runs?branch=")
+    assert.deepEqual((await w.poll()).errors, [], String(healthy))
+    assert.deepEqual(w.turn(), [healthy ? "7/update-branch" : "17/update-branch"], String(healthy))
+    assert.equal(w.world.reads.filter(read => read.route.includes("/actions/runs?branch=")).length, 1, String(healthy))
+  }
+})
+
+test("strict: past the page cap, the gate's red run and a same-named workflow's green keep the search going in each workflow's own runs", async () => {
+  for (const reason of ["gate run", "same name"]) {
+    const w = await brokenLine({ mainGate: reason === "gate run" })
+    const cron = Array.from({ length: 100 }, (_, i) => ({ ...w.history[0], id: 300 + i, name: "deploy", path: "deploy.yml", workflow_id: 2, event: "schedule" }))
+    const twin = { ...w.push(14, HEAD_B, "success"), workflow_id: 3, path: ".github/workflows/checks.yml" }
+    w.world.more = route => route.includes("actions/runs?branch=") || (reason === "gate run" && route.includes("/workflows/1/runs?") && route.endsWith("page=1"))
+    w.world.on("GET", /\/actions\/runs\?branch=/u, route => ({ workflow_runs: reason === "same name" && route.endsWith("page=1") ? [twin, w.history[0], w.history[1]] : cron }))
+    w.world.on("GET", /\/actions\/workflows\?per_page=100$/u, () => ({ workflows: [{ id: 2, name: "deploy", path: "deploy.yml" }, { id: 1, name: "ci", path: ".github/workflows/ci.yml" }] }))
+    w.world.on("GET", /\/actions\/workflows\/1\/runs\?/u, route => ({ workflow_runs: reason === "gate run" && route.endsWith("page=1") ? [] : w.history }))
+    assert.deepEqual((await w.poll()).errors, [], reason)
+    assert.deepEqual(w.turn(), ["17/update-branch"], reason)
+    const reads = prefix => w.world.reads.filter(read => read.route.includes(prefix)).length
+    assert.equal(reads("/workflows/1/runs?"), reason === "gate run" ? 2 : 1, reason)
+    assert.equal(reads("/actions/workflows?per_page"), reason === "gate run" ? 1 : 0, reason)
+  }
+})
+
+test("strict: a failure the file check can't judge keeps the base red, and a gone file is read once", async () => {
+  for (const reason of ["gate only", "not a file", "gone", "unreadable"]) {
+    const w = await brokenLine({ mainGate: reason === "gate only", requiredWorkflows: reason === "gate only" ? ["lint"] : ["ci"] })
+    if (reason === "not a file") for (const run of w.history) run.path = "dynamic/ci"
+    const contents = /\/contents\/\.github\/workflows\/ci\.yml\?ref=/u
+    if (reason === "gone") w.world.on("GET", contents, () => { throw Object.assign(new Error("Not Found"), { status: 404 }) })
+    if (reason === "unreadable") w.world.on("GET", contents, () => { throw Object.assign(new Error("Bad Gateway"), { status: 502 }) })
+    const { errors } = await w.poll()
+    assert.equal(errors.length, reason === "unreadable" ? 1 : 0, reason)
+    assert.deepEqual(w.turn(), reason === "unreadable" ? [] : ["17/update-branch"], reason)
+    if (reason !== "gone") continue
+    assert.deepEqual((await w.poll(NOW + MIN)).errors, [])
+    assert.equal(w.world.reads.filter(read => contents.test(read.route)).length, 1, "a file gone at a commit stays gone")
+  }
+})
+
+test("strict: a head whose comparison with the base has no known status waits for another", async () => {
+  const w = await serialLine()
+  w.world.on("GET", /\/compare\/main\.\.\.a+/u, () => ({ status: "unknown" }))
+  assert.deepEqual((await w.poll(NOW)).errors, [])
+  assert.deepEqual(w.updates(), [])
+  assert.equal(w.state("pages merge").prs["7"].waitingOn[0], "another comparison with main because its tip could not be verified")
+})
+
+test("strict: a main gate that turns green during a poll gives the line another look", async () => {
+  const w = await brokenLine({ mainGate: true })
+  w.pulls.get(17).head.sha = SHA
+  let calls = 0
+  const green = w.push(13, HEAD_B, "success")
+  w.world.on("GET", /\/workflows\/ci\.yml\/runs/u, () => ({ workflow_runs: calls++ ? [green, ...w.history] : w.history }))
+  assert.deepEqual((await w.poll()).errors, [])
+  assert.deepEqual(w.turn(), [], "the repair is judged again rather than merged on a stale answer")
+  assert.ok(w.state("pages merge").prs[17].waitingOn.includes("another look because the main workflow changed"))
+})
+
 test("strict: an advisory failure does not interrupt ordinary update order", async () => {
   const w = await brokenLine()
   w.world.on("GET", /\/actions\/runs\/12\/jobs/u, () => ({ total_count: 1, jobs: [job("budget", "failure")] }))
@@ -1667,6 +1730,7 @@ test("strict: with main green, or with no claim to fix it, the line stays oldest
   // A base whose runs can't be read is taken as not red.
   const unread = await serialLine({}, { requireMainWorkflowGreen: undefined })
   saysFix(unread, { labels: ["fixes-main"] })
+  unread.world.on("GET", /\/actions\/runs\?branch=main&status=completed/u, () => { throw Object.assign(new Error("Bad Gateway"), { status: 502 }) })
   await unread.poll(NOW)
   assert.deepEqual(unread.updates(), [7])
 })
