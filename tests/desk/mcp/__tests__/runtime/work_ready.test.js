@@ -441,6 +441,16 @@ test("an issue labelled asked-for stands among the asks by when it was made or r
   assert.deepEqual(order(), ["newest", "same", "o/r#1", "old"])
 })
 
+test("a card that has an asked-for issue takes its place, and a push to an issue's pull request is its turn", { skip }, () => {
+  const { host, github, publish } = world()
+  const at = (day) => `2026-12-${day}T00:00:00Z`
+  const wanted = (number, extra) => issue(`o/r#${number}`, { labels: ["asked-for"], createdAt: at("10"), ...extra })
+  publish({ old: card("old", { next: "Water it.", asked: `- [ ] A door (${at("04")})` }), holder: card("holder", { steps: [["fix", "pending", "For o/r#3"]] }) })
+  const fix = pull("o/r#11", { headRefName: "fix", mergeable: "CONFLICTING", commits: { nodes: [{ commit: { committedDate: at("20"), statusCheckRollup: null } }] }, closingIssuesReferences: { nodes: [{ number: 1, state: "OPEN", repository: { nameWithOwner: "o/r" } }] } })
+  github({ issues: [wanted(1, { pulls: [{ number: 11, repository: { nameWithOwner: "o/r" } }] }), wanted(2), wanted(3, { createdAt: at("15") })], pulls: [fix], refs: { "o/r#11": fix } })
+  assert.deepEqual(ids(host("oak", { issues: "org:o" }).ready().ready), ["home/garden/holder", "o/r#2", "o/r#1", "home/garden/old"])
+})
+
 test("a claim younger than two hours holds an issue or pull request, unless it was given back or is this work's own", { skip }, () => {
   const { host, publish, github } = world()
   publish({ a: card("a", { next: "Water it." }) })

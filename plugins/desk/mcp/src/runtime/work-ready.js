@@ -390,7 +390,10 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   }
   for (const [card, { names = [] }] of judged) if (names.some((name) => red.has(name.toLowerCase()))) goesFirst(card)
   const nearest = (a, b) => a.group - b.group || a.place - b.place
-  const placeOfCard = (card) => ({ group: first.has(card) ? -1 : card.asked_at === null ? 4 : 0, place: -(card.asked_at ?? 0) })
+  // An issue can be an ask too, and the card that has it then stands in its place.
+  const wanted = new Map(issues.filter((issue) => labelsOf(issue).includes("asked-for")).map((issue) => [refOf(issue).toLowerCase(), { group: 0, place: -Date.parse(sinceOf(issue)) }]))
+  const orWanted = (usual, names) => [usual, ...names.flatMap((name) => wanted.get(name.toLowerCase()) ?? [])].sort(nearest)[0]
+  const placeOfCard = (card) => orWanted({ group: first.has(card) ? -1 : card.asked_at === null ? 4 : 0, place: -(card.asked_at ?? 0) }, held(card))
   // What an asked-for card waits for takes that card's place, the one nearest the front.
   const places = new Map()
   const asking = cards.filter(({ status }) => status !== "paused").map((card) => ({ card, ...placeOfCard(card) })).filter(({ group }) => group <= 0).sort(nearest)
@@ -414,7 +417,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const people = (node.comments?.nodes ?? []).filter(({ author }) => author?.__typename !== "Bot").map(({ updatedAt }) => updatedAt)
     return Math.max(...[sinceOf(node), node.commits?.nodes[0]?.commit.committedDate, ...people].filter(Boolean).map(Date.parse))
   }
-  const changed = (node) => () => Math.max(touched(node), Date.parse(claims.get(refOf(node))?.committedDate ?? sinceOf(node)))
+  const changed = (node, its = []) => () => Math.max(...[node, ...its].map(touched), Date.parse(claims.get(refOf(node))?.committedDate ?? sinceOf(node)))
   // Others share our GitHub account, so what changed lately may be somebody's work now. When its last claim is a seat's worker, the seat tells.
   const busy = (node) => {
     const at = touched(node) + BUSY_MS
@@ -435,9 +438,8 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
       const said = issue.comments.nodes.map(({ body }) => body).filter((body) => !body.includes("ouro-claim"))
       const judged = (!free(issue) && { waits: `the card ${onCards.get(id.toLowerCase())} has it` }) || claimed(issue) || (issue.assignees.totalCount > 0 && busy(issue)) || await judgeIssue(issue, own, { refs, now, env, branch: cardName(id) })
       // A look is quick. Without a label nobody has sorted it yet, and it may be a bug.
-      const usual = placeOf(id, judged.look ? 1 : labels.length === 0 || FIRST.some((label) => labels.includes(label)) ? 2 : 3)
-      const place = labels.includes("asked-for") ? [usual, { group: 0, place: -Date.parse(sinceOf(issue)) }].sort(nearest)[0] : usual
-      return { id, title: issue.title, ...place, changed: changed(issue), created: sinceOf(issue), print: JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), ...judged }
+      const place = orWanted(placeOf(id, judged.look ? 1 : labels.length === 0 || FIRST.some((label) => labels.includes(label)) ? 2 : 3), [id])
+      return { id, title: issue.title, ...place, changed: changed(issue, own.filter(Boolean)), created: sinceOf(issue), print: JSON.stringify([labels, issue.body, said, own.map((pull) => pull && [refOf(pull), pull.headRefOid])]), ...judged }
     })),
     ...pulls.filter((pull) => !taken(pull) && !branches.has(pull.headRefName) && !pull.closingIssuesReferences.nodes.some((issue) => issue.state === "OPEN" && (taken(issue) || issues.some((one) => refOf(one) === refOf(issue))))).map((pull) => {
       const stopped = stoppedBy(pull)
