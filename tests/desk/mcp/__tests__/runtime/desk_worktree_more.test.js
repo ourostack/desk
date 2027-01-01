@@ -217,20 +217,24 @@ test("an explicit linked root remains PR-bound from another folder, and sparse c
   assert.equal(provider.pushes.length, 1)
 })
 
-for (const why of ["the log changed on main", "the card has an edit of its own"]) test(`an ask for an open card that can't take it here gets a card of its own: ${why}`, async t => {
+for (const [why, file, steps] of [
+  ["its log changed on main", "track/existing/log.md"],
+  ["it changed on main", card],
+  ["it has an edit of its own and the ask adds a step", null, [{ id: "look" }]],
+]) test(`an ask for an open card that can't take it here gets a card of its own: ${why}`, async t => {
   const { lane, primary, origin, provider, call } = fixture(t)
-  if (why.startsWith("the log")) {
+  if (file) {
     const other = `${primary}-other`
     git(primary, "clone", "-q", origin, other)
     git(other, "config", "user.name", "Fixture")
     git(other, "config", "user.email", "fixture@example.test")
-    writeFileSync(join(other, "track/existing/log.md"), "# Log\n")
+    writeFileSync(join(other, file), file === card ? `${readFileSync(join(other, card), "utf8")}\nTheirs.\n` : "# Log\n")
     git(other, "add", ".")
-    git(other, "commit", "-qm", "Log")
+    git(other, "commit", "-qm", "Theirs")
     git(other, "push", "-q", "origin", "main")
     provider.main = git(origin, "rev-parse", "main")
   } else writeFileSync(join(lane, card), `${readFileSync(join(lane, card), "utf8")}\nMine.\n`)
-  const made = await call("task_create", { track: "track", slug: "second-ask", title: "Existing", body: "Still broken.", steps: [{ id: "look" }] })
+  const made = await call("task_create", { track: "track", slug: "second-ask", title: "Existing", body: "Still broken.", ...(steps && { steps }) })
   assert.deepEqual([made.status, made.path], ["created", "track/second-ask/task.md"], JSON.stringify(made))
   assert.equal(made.cards_already_there.cards[0].path, card)
   assert.equal(provider.pushes.length, 1)
