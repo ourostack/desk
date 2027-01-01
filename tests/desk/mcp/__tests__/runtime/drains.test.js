@@ -4369,15 +4369,15 @@ test("a peer's real wait keeps its claim until its time, and a later time needs 
     const line = `Waiting for ${real}`
     const until = await waitWorld([[1, waitFor(line, 10)]])
     assert.deepEqual(await until.offered(9), [], real)
-    assert.deepEqual(await until.offered(11.9), [], `${real}, just after its time`)
-    assert.deepEqual(await until.offered(12.1), [7], `${real}, two hours after it`)
+    assert.deepEqual(await until.offered(9.99), [], `${real}, just before its time`)
+    assert.deepEqual(await until.offered(10.02), [7], `${real}, a minute after it`)
     const moved = await waitWorld([[1, waitFor(line, 4)], [3, waitFor(line, 20)]])
-    assert.deepEqual(await moved.offered(5.9), [], `${real}, moved: the earlier time stands`)
-    assert.deepEqual(await moved.offered(6.1), [7], `${real}, moved with nothing new`)
+    assert.deepEqual(await moved.offered(3.9), [], `${real}, moved: the earlier time stands`)
+    assert.deepEqual(await moved.offered(4.02), [7], `${real}, moved with nothing new`)
     const looked = await waitWorld([[1, waitFor(line, 4)], [3, waitFor(line, 20, "Checked: it still isn't there.")]])
     assert.deepEqual(await looked.offered(19), [], `${real}, moved with what was checked`)
     const again = await waitWorld([[1, waitFor(line, 4, "Checked: no.")], [3, waitFor(line, 20, "Checked: no.")]])
-    assert.deepEqual(await again.offered(6.1), [7], `${real}, moved with the same words`)
+    assert.deepEqual(await again.offered(4.02), [7], `${real}, moved with the same words`)
   }
 })
 
@@ -4390,8 +4390,7 @@ test("a peer's wait for an issue, pull request or run counts only while that is 
     const w = await waitWorld([[1, waitFor(line, 20)]], { things: { [key]: open } })
     assert.deepEqual(await w.offered(4), [], line)
     w.things = { [key]: over }
-    assert.deepEqual(await w.offered(6.9), [], `${line}, just ended`)
-    assert.deepEqual(await w.offered(8.1), [7], `${line}, ended three hours ago`)
+    assert.deepEqual(await w.offered(5.1), [7], `${line}, just ended`)
     for (const unread of [{}, { state: "closed", status: "completed" }]) {
       const dark = await waitWorld([[1, waitFor(line, 20)]], { things: { [key]: unread } })
       assert.deepEqual(await dark.offered(10), [], `${line}, can't be read`)
@@ -4399,7 +4398,7 @@ test("a peer's wait for an issue, pull request or run counts only while that is 
       dark.reads.length = 0
       assert.deepEqual(await dark.offered(10.1), [])
       assert.deepEqual(dark.reads, [], "it isn't asked for again on every poll")
-      assert.deepEqual(await dark.offered(22.1), [7], `${line}, can't be read, and its time is over`)
+      assert.deepEqual(await dark.offered(20.02), [7], `${line}, can't be read, and its time is over`)
     }
   }
 })
@@ -4425,8 +4424,8 @@ test("a peer's wait for its own worker, for nothing named or for its own issue k
 test("a peer's wait made earlier counts only that long, and one that never counted holds nothing against a real one", async () => {
   const line = "Waiting for a date: x"
   const back = await waitWorld([[0.5, waitFor(line, 20)], [1, waitFor(line, 4)], [1.5, waitFor(line, 20)]])
-  assert.deepEqual(await back.offered(5.9), [])
-  assert.deepEqual(await back.offered(6.1), [7])
+  assert.deepEqual(await back.offered(3.9), [])
+  assert.deepEqual(await back.offered(4.02), [7])
   for (const on of ["Waiting on a date: x", "Waiting on #12", "Waiting for #12 to merge, because this needs its change", "Waiting for a person: a reader, because nobody else has read it"]) {
     const w = await waitWorld([[1, waitFor(on, 20)]], { things: { "issues/12": { state: "open" } } })
     assert.deepEqual(await w.offered(19), [], on)

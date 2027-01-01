@@ -448,10 +448,10 @@ function peerClaim(drain, issue, history, claims, replies, notes, waits, bodySou
   return { id: comment.id, since, renewed, due, assignment, branches, pulls, ...(kept.length ? { waits: kept } : {}) }
 }
 
-/** Until when a claim's waits keep it, two hours past the last. `endedAt` says when a thing ended, or undefined while it's open. One that is open is looked at again within the hour. */
+/** Until when a claim's waits keep it: to the last one's time, because only work gives two hours more. `endedAt` says when a thing ended, or undefined while it's open. One that is open is looked at again within the hour. */
 export async function afterWaits(peer, now, endedAt) {
   for (const { until, thing } of peer.waits ?? []) {
-    const due = until + LAPSE_MS + 1
+    const due = until + 1
     if (due <= Math.max(now, peer.due)) continue
     let ended
     try {
@@ -461,7 +461,7 @@ export async function afterWaits(peer, now, endedAt) {
       if (error.looked) peer.due = Math.min(due, now + LOOK_MS)
       throw error
     }
-    const kept = ended === undefined ? due : Math.min(due, ended + LAPSE_MS + 1)
+    const kept = ended === undefined ? due : Math.min(due, ended + 1)
     peer.due = Math.max(peer.due, thing && ended === undefined ? Math.min(kept, now + LOOK_MS) : kept)
   }
 }
