@@ -3,7 +3,7 @@
 import { test } from "node:test"
 import { strict as assert } from "node:assert"
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import * as server from "../../../../../plugins/desk/mcp/src/server.js"
 import { createDeskSession } from "../../../../../plugins/desk/mcp/src/runtime/desk-session.js"
@@ -148,7 +148,8 @@ test("a move still waiting when the answer goes out does not happen later", asyn
   assert.equal(answer.status, "not_saved", JSON.stringify(answer))
   held.open()
   await earlier
-  await call(session, "task_update", { note: "still here" })
+  const next = await call(session, "task_update", { note: "still here" })
+  assert.equal(next.status, "updated", JSON.stringify(next))
   assert.equal(bullets(desk, "still here"), 1)
 })
 
@@ -290,7 +291,7 @@ test("sending a finished move, rename, merge or unarchive again says it is done 
       const late = holdTheAnswer(t)
       const first = await send()
       assert.equal(first.status, "saving", `${name}: ${JSON.stringify(first)}`)
-      assert.deepEqual(first.saved, { move: true })
+      assert.deepEqual(first.saved, fields.into_task ? { kept_card: true, move: true } : { move: true })
       late.open()
       const again = await send()
       assert.equal(again.status, "already_saved", `${name}: ${JSON.stringify(again)}`)
@@ -450,7 +451,7 @@ test("an older release that fails is not run again, and one asked about this rel
   assert.equal(entries(desk, "new words"), 1)
 })
 
-const PAGE = { files: [{ path: `${TRACK}/page.md`, content: "first\n" }] }
+const PAGE = { message: "save the page", files: [{ path: `${TRACK}/page.md`, content: "first\n" }] }
 const page = (desk) => readFileSync(path.join(desk.root, TRACK, "page.md"), "utf8")
 const save = async (session, input = PAGE) => {
   const keepAlive = setInterval(() => {}, BUDGET_MS)
@@ -490,7 +491,7 @@ test("a desk_save held while it commits says so, and the same call sent again wa
   const answer = await save(session)
   assert.equal(answer.status, "saving", JSON.stringify(answer))
   assert.equal(answer.isError, false)
-  assert.match(answer.summary, /^desk_save: Send this call again/u)
+  assert.match(answer.summary, /^desk_save: Send exactly this call again/u)
   assert.equal(page(desk), "first\n")
   const waiting = await save(session)
   assert.equal(waiting.status, "not_saved", JSON.stringify(waiting))
@@ -500,16 +501,82 @@ test("a desk_save held while it commits says so, and the same call sent again wa
   assert.equal(page(desk), "first\n")
 })
 
-test("a desk_save with expected_hash sent again after it landed is not refused over its own text", async (t) => {
+const sha = (content) => createHash("sha256").update(content).digest("hex")
+
+test("a desk_save with an expected revision sent again after it landed is not refused over its own text", async (t) => {
   const { desk, session } = await seeded(t)
-  await save(session)
-  const guarded = { files: [{ path: `${TRACK}/page.md`, content: "second\n", expected_hash: createHash("sha256").update("first\n").digest("hex") }] }
-  assert.notEqual((await save(session, guarded)).isError, true)
-  const again = await save(session, guarded)
-  assert.notEqual(again.isError, true, JSON.stringify(again))
-  const other = await save(session, { files: [{ ...guarded.files[0], content: "third\n" }] })
-  assert.equal(other.isError, true)
-  assert.equal(page(desk), "second\n")
+  const file = path.join(desk.root, TRACK, "page.md")
+  for (const form of ["hash", "mtime"]) {
+    for (const where of ["entry", "top"]) {
+      writeFileSync(file, "first\n")
+      const guard = form === "hash" ? { expected_hash: sha("first\n") } : { expected_mtime: statSync(file).mtimeMs }
+      const input = (content) => ({ message: "save", files: [{ path: `${TRACK}/page.md`, content, ...(where === "entry" ? guard : {}) }], ...(where === "top" ? guard : {}) })
+      for (let i = 0; i < 2; i += 1) {
+        const answer = await save(session, input("second\n"))
+        assert.notEqual(answer.isError, true, `${form} ${where}: ${JSON.stringify(answer)}`)
+      }
+      assert.equal((await save(session, input("third\n"))).isError, true, `${form} ${where}`)
+      assert.equal(page(desk), "second\n")
+    }
+  }
+})
+
+test("a desk_save sent again after a late answer never replaces text somebody wrote since", async (t) => {
+  for (const replaced of [false, true]) {
+    const { desk, session } = await seeded(t)
+    const held = gate()
+    replaceTool(t, "desk_save", () => async (args) => {
+      const result = await REAL.desk_save(args)
+      await held.promise
+      return result
+    })
+    assert.equal((await save(session)).status, "saving")
+    writeFileSync(path.join(desk.root, TRACK, "page.md"), "somebody newer\n")
+    held.open()
+    const next = replaced ? makeSession(t, desk) : session
+    for (let i = 0; i < 2; i += 1) {
+      const again = await save(next)
+      assert.equal(again.isError, true, JSON.stringify(again))
+      assert.match(JSON.stringify(again), /work\/page\.md/u)
+      assert.equal(page(desk), "somebody newer\n")
+    }
+    const merged = await save(next, { ...PAGE, expected_hash: sha("somebody newer\n") })
+    assert.notEqual(merged.isError, true, JSON.stringify(merged))
+    assert.equal(page(desk), "first\n")
+  }
+})
+
+test("a call that ran out of time in the queue gets its place back when it is sent again", async (t) => {
+  const { desk, session } = await seeded(t)
+  const first = gate()
+  const second = gate()
+  let notes = 0
+  replaceTool(t, "note", () => () => [first, second][notes++].promise.then(() => ({ status: "ok" })))
+  const ahead = session.callTool({ name: "note", input: {} })
+  const input = { log: "kept its place" }
+  assert.equal((await call(session, "task_update", input)).status, "not_saved")
+  // This write came later, so the call sent again goes before it.
+  const behind = session.callTool({ name: "note", input: {} })
+  const again = call(session, "task_update", input)
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  first.open()
+  assert.equal((await again).status, "logged")
+  second.open()
+  await Promise.all([ahead, behind])
+  assert.equal(entries(desk, input.log), 1)
+})
+
+test("a place nobody comes back for holds nobody up", async (t) => {
+  const { desk, session } = await seeded(t)
+  const held = gate()
+  replaceTool(t, "note", () => () => held.promise.then(() => ({ status: "ok" })))
+  const ahead = session.callTool({ name: "note", input: {} })
+  assert.equal((await call(session, "task_update", { log: "given up" })).status, "not_saved")
+  held.open()
+  await ahead
+  const next = await call(session, "task_update", { log: "the next one" })
+  assert.equal(next.status, "logged", JSON.stringify(next))
+  assert.equal(entries(desk, "given up"), 0)
 })
 
 const FOLD = { slug: "asked-again", into_task: SLUG, log: "Folded on purpose." }

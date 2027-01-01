@@ -64,22 +64,36 @@ function saving(seconds, waitingOn, saved, tool) {
   var answer = { status: "saving", tool: tool || "task_update" };
   if (saved) answer.saved = saved;
   answer.waiting_on = waitingOn;
-  answer.summary = (tool === "desk_save" ? "desk_save: Send this call again to learn whether it is saved: it waits for this one, then commits only what is still missing."
+  answer.summary = (tool === "desk_save" ? "desk_save: Send exactly this call again to learn whether it is saved: it waits for this one, commits only what is still missing, and never replaces text somebody wrote since."
     : "task_update: Send exactly this call again to finish: Desk treats it as this same save and never writes it twice.") + " It stopped waiting after " + seconds + " seconds, on " + waitingOn + ", and the save carries on while its server runs. " +
     (saved ? "`saved` says what was written by then." : "Desk can't tell yet what was written.");
   return answer;
 }
 
+/** All of the call's text is in its files, and only the commit and what follows it are still going. */
+function written(tool) {
+  return {
+    status: "saved", tool: tool,
+    summary: tool + ": Carry on: the text is in its files on this computer. Desk is still committing it, and tries a failed commit again by itself. desk_status names what waits. Send exactly this call again only if you want its full answer: it is never written twice."
+  };
+}
+
 /** For a call whose server can't say what it wrote. `running` when its answer may still come. */
 function cannotTell(running, tool) {
-  // A desk_save puts whole files in place and commits what differs, so running it again can't add anything twice.
-  if (tool === "desk_save") return { status: "unknown", tool: tool, summary: "desk_save: Send this call again: Desk can't tell whether it was saved, and a second run commits only what is still missing." };
+  if (tool === "desk_save") {
+    return {
+      status: "unknown", tool: tool,
+      summary: running
+        ? "desk_save: Send exactly this call again to get its answer. Desk can't tell yet whether it was saved, and won't run it a second time while it waits."
+        : "desk_save: Read the files, then send what is missing with each file's hash as expected_hash. Desk lost this call's answer, so it can't tell what was written."
+    };
+  }
   return {
     status: "unknown", tool: "task_update",
     summary: running
       ? "task_update: Send exactly this call again to get its answer. Desk can't tell yet whether it was saved, and won't run it a second time while it waits."
-      : "task_update: Read the card and its log.md, then send only what is missing. Desk lost this call's answer, so it can't tell what was written."
+      : "task_update: Read the card and its log.md, then send only what is missing. If that is all of it, change the wording a little: Desk lost this call's answer, so it won't run exactly this call again here."
   };
 }
 
-module.exports = { callFile: callFile, cannotTell: cannotTell, claim: claim, contentKey: contentKey, notSaved: notSaved, saving: saving, savesLate: savesLate, updateKey: updateKey };
+module.exports = { callFile: callFile, cannotTell: cannotTell, claim: claim, contentKey: contentKey, notSaved: notSaved, saving: saving, savesLate: savesLate, updateKey: updateKey, written: written };

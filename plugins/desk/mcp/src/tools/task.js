@@ -1724,7 +1724,7 @@ export async function task_update({ deskRoot, input, person = null, search, stat
   lane?.capture(filePath, cardText)
   saveReceipt?.begin(...(appendLog ? [appendLog.entry] : []), {
     part: "card", file: filePath, before: fileHash(filePath), after: textHash(cardText),
-    commit: { message: `task_update: ${track}/${slug}`, card: `${track}/${slug}`, ...(statusChanged ? { track, slug, status: merged.status } : {}) },
+    commit: { message: `task_update: ${track}/${slug}`, card: `${track}/${slug}`, ...(statusChanged ? { track, slug, status: merged.status } : {}), ...(returnReason === undefined ? {} : { track, slug, returned: true }) },
   })
   if (appendLog) {
     logged = appendLog(filePath)
@@ -2438,7 +2438,7 @@ export async function task_archive({ deskRoot, input, person = null, search, sta
 }
 
 /** Commits a card an earlier task_update wrote and didn't commit, with what follows from it. `commit` is what that call put in its record. */
-export async function finishCardSave({ deskRoot, person = null, file, row, commit: { message, card = null, track, slug, status }, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
+export async function finishCardSave({ deskRoot, person = null, file, row, commit: { message, card = null, track, slug, status, returned = false }, finalize = requestTaskFinalize, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const dir = path.dirname(file)
   const trackFile = trackCardOf(file)
   const rowWritten = row === true || (status !== undefined && (await updateTrackRow({ trackFile, slug, status, spawnGit }))?.file !== undefined)
@@ -2458,6 +2458,7 @@ export async function finishCardSave({ deskRoot, person = null, file, row, commi
     answer = cardReceipt({ deskRoot, env, spawnGit, schedulePush, published: published === true })
   }
   if (TERMINAL_STATUSES.has(status)) await requestTaskTerminalSync({ deskRoot, person, track, slug, env, status })
+  else if (returned) await requestTaskReturnSync({ deskRoot, person, track, slug, env, finalize })
   return answer
 }
 

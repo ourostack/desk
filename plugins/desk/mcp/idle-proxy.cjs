@@ -53,6 +53,8 @@ var LIST_ID = "desk-idle-proxy-list";
 var LIST_WAIT_MS = 10000;
 // The server answers a slow task_update itself after 45 s (runtime/save-receipt.js), but not while it is still starting or while a Git call holds its only thread, which a commit hook can do for 10 minutes. So this process, which does nothing else, answers after 50 s: an agent's choice of 28 December 2026 for #4405, between the server's 45 and the 60 that common clients wait.
 var UPDATE_WAIT_MS = 50000;
+// A restarting host gives a running call about 20 s, and most answers take longer than that on a busy computer. An agent's choice of 1 January 2027, for #4405.
+var WRITTEN_WAIT_MS = 12000;
 // As long as a server keeps its own record of a save (RECORD_MS in runtime/save-receipt.js), chosen with it.
 var UNSURE_MS = 86400000;
 
@@ -583,7 +585,9 @@ function createIdleProxy(options) {
       });
     } else if (message.op === "update") {
       Object.keys(updates).forEach(function (key) {
-        if (updates[key].gen === g && updates[key].key === message.key) updates[key].progress = { waiting_on: message.waiting_on, saved: message.saved };
+        if (updates[key].gen === g && updates[key].key === message.key) updates[key].progress = { waiting_on: message.waiting_on, saved: message.saved, written: message.written === true };
+        else return;
+        answerWritten(updates[key]);
       });
     } else if (message.op === "starting") {
       var longest = options.now() + STARTING_KEEP_MS;
@@ -866,17 +870,36 @@ function createIdleProxy(options) {
   function watchUpdate(entry) {
     var key = JSON.stringify(entry.message.id);
     dropUpdate(key);
-    var update = { id: entry.message.id, tool: entry.message.params.name, content: lateAnswer.contentKey(entry.message.params.arguments, entry.message.params.name), entry: entry, gen: null, key: null, progress: null, unread: false, answered: false, earlier: null };
+    var update = { id: entry.message.id, tool: entry.message.params.name, content: lateAnswer.contentKey(entry.message.params.arguments, entry.message.params.name), entry: entry, timer: null, early: null, gen: null, key: null, progress: null, unread: false, answered: false, earlier: null };
     update.timer = options.setTimer(function () {
       update.timer = null;
       answerLate(update);
     }, UPDATE_WAIT_MS);
+    update.early = options.setTimer(function () {
+      update.early = null;
+      answerWritten(update);
+    }, WRITTEN_WAIT_MS);
     updates[key] = update;
     return update;
   }
 
+  function stopTimers(update) {
+    if (update.timer !== null) options.clearTimer(update.timer);
+    if (update.early !== null) options.clearTimer(update.early);
+    update.timer = update.early = null;
+  }
+
+  // Past WRITTEN_WAIT_MS, a call whose text is all in its files needs to wait no longer. The commit goes on behind the answer.
+  function answerWritten(update) {
+    if (update.early !== null || update.timer === null || update.progress === null || !update.progress.written) return;
+    stopTimers(update);
+    update.answered = true;
+    update.unread = true;
+    answerUpdate(update.id, lateAnswer.written(update.tool));
+  }
+
   function dropUpdate(key) {
-    if (updates[key] && updates[key].timer !== null) options.clearTimer(updates[key].timer);
+    if (updates[key]) stopTimers(updates[key]);
     delete updates[key];
   }
 
@@ -908,7 +931,7 @@ function createIdleProxy(options) {
   }
 
   function answerUpdate(id, answer) {
-    var message = { jsonrpc: "2.0", id: id, result: { content: [{ type: "text", text: JSON.stringify(answer) }], isError: answer.status !== "saving" } };
+    var message = { jsonrpc: "2.0", id: id, result: { content: [{ type: "text", text: JSON.stringify(answer) }], isError: answer.status !== "saving" && answer.status !== "saved" } };
     calls.answered(message);
     toClient(JSON.stringify(message));
   }
@@ -928,26 +951,23 @@ function createIdleProxy(options) {
   }
 
   function keepUnsure(update, fields) {
-    // The same desk_save may run again: it only commits what is missing.
-    if (update.tool === "desk_save") return;
     unsure[update.content] = { gen: update.gen, message: fields.message || null, gone: false, asked: fields.asked === true, at: options.now() };
   }
 
   // The answer to an earlier call won't come: says so to whoever asked for it, or to the next that does.
   function lose(content) {
     var earlier = unsure[content];
-    if (!earlier) return;
     earlier.gone = true;
     waitingFor(earlier).forEach(function (update) {
       dropUpdate(JSON.stringify(update.id));
-      answerUpdate(update.id, lateAnswer.cannotTell(false));
-      delete unsure[content];
+      answerUpdate(update.id, lateAnswer.cannotTell(false, update.tool));
     });
   }
 
   function passOn(message, id) {
     var copy = JSON.parse(JSON.stringify(message));
     copy.id = id;
+    calls.answered(copy);
     if (copy.result && copy.result.content) copy.result.content.push({ type: "text", text: "This is the answer to the same call sent earlier. Desk did not run it twice." });
     toClient(JSON.stringify(copy));
   }
@@ -986,11 +1006,22 @@ function createIdleProxy(options) {
       update.earlier = earlier;
       return true;
     }
+    // A server that keeps records looks for the text itself before it writes any.
+    if (earlier.message === null && gen !== null && gen.lateSaves !== null) {
+      delete unsure[update.content];
+      var params = update.entry.message.params;
+      var meta = Object.assign({}, params._meta);
+      meta["desk/unsure"] = true;
+      update.entry.message.params = Object.assign({}, params, { _meta: meta });
+      update.entry.line = JSON.stringify(update.entry.message);
+      return false;
+    }
     withdraw(update.id);
-    delete unsure[update.content];
     dropUpdate(JSON.stringify(update.id));
-    if (earlier.message !== null) passOn(earlier.message, update.id);
-    else answerUpdate(update.id, lateAnswer.cannotTell(false));
+    if (earlier.message !== null) {
+      delete unsure[update.content];
+      passOn(earlier.message, update.id);
+    } else answerUpdate(update.id, lateAnswer.cannotTell(false, update.tool));
     return true;
   }
 
@@ -998,8 +1029,7 @@ function createIdleProxy(options) {
     if (!update) return;
     withdraw(update.id);
     if (update.gen === null) return dropUpdate(JSON.stringify(update.id));
-    if (update.timer !== null) options.clearTimer(update.timer);
-    update.timer = null;
+    stopTimers(update);
     update.unread = true;
     if (update.gen.lateSaves !== null) return stopUpdate(update);
     // A server sends no answer to a cancelled call.
@@ -1013,7 +1043,7 @@ function createIdleProxy(options) {
     withdraw(update.id);
     if (update.earlier !== null) {
       dropUpdate(JSON.stringify(update.id));
-      return answerUpdate(update.id, lateAnswer.cannotTell(true));
+      return answerUpdate(update.id, lateAnswer.cannotTell(true, update.tool));
     }
     if (update.gen === null) {
       dropUpdate(JSON.stringify(update.id));
@@ -1080,7 +1110,12 @@ function createIdleProxy(options) {
         delete serverGens[key];
       }
     }
-    if (message !== null && hasId(message) && message.method === "tools/call" && message.params && lateAnswer.savesLate(message.params.name) && answerFromEarlier(watchUpdate({ line: line, message: message }))) return;
+    if (message !== null && hasId(message) && message.method === "tools/call" && message.params && lateAnswer.savesLate(message.params.name)) {
+      var update = watchUpdate({ line: line, message: message });
+      if (answerFromEarlier(update)) return;
+      // It can have been told that an earlier answer to it was lost.
+      line = update.entry.line;
+    }
     if (child === null || stopping || resuming) {
       if (!answerKnownList(message)) queue.push({ line: line, message: message, at: options.now() });
       if (child === null) ensureChild();

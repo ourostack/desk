@@ -71,8 +71,8 @@ import { withWorktreePublication } from "./runtime/worktree-publication.js"
 import { liftHoldHint, publicationDeferred, withPublicationMode } from "./runtime/publication-mode.js"
 import { markOwnCopy } from "./runtime/old-runtimes.js"
 export { createSearchEngine } from "./search/engine.js"
-// task_update here says what it is about to write (`saveReceipt`). A session can be running an older release that does not.
-export const SAVE_RECEIPT = 1
+// task_update here says what it is about to write (`saveReceipt`), and from 2 on so does desk_save. A session can be running an older release that does not.
+export const SAVE_RECEIPT = 2
 
 markOwnCopy(fileURLToPath(import.meta.url))
 

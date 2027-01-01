@@ -3022,13 +3022,45 @@ test("a server too busy to answer a desk_save: the proxy says whether it has beg
   }
 })
 
-test("a desk_save sent again to a server without records runs again, because it can only commit what is missing", async (t) => {
-  const { h, child } = await updating(t, { announced: false })
-  await h.host(SAVE(3))
+test("a call whose text is in its files is answered after 12 seconds, while the commit goes on", async (t) => {
+  for (const early of [true, false]) {
+    const { h, child, key, begins } = await updating(t)
+    begins()
+    const progress = { key, waiting_on: "committing the card", saved: { card: true }, written: true }
+    if (early) child.ipc("update", progress)
+    await h.advance(11999)
+    assert.equal(h.sees().filter((message) => message.id === 2).length, 0)
+    await h.advance(1)
+    assert.equal(h.sees().filter((message) => message.id === 2).length, early ? 1 : 0)
+    if (!early) child.ipc("update", progress)
+    const answer = h.sees().at(-1)
+    assert.equal(answer.id, 2)
+    assert.equal(answerOf(answer).status, "saved")
+    assert.equal(answer.result.isError, false)
+    child.say({ jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: "{}" }] } })
+    await h.advance(WAIT)
+    assert.equal(h.sees().filter((message) => message.id === 2).length, 1)
+  }
+})
+
+test("a call lost by a server without records is looked up by a server that keeps them, and never run again by one that doesn't", async (t) => {
+  const { h, child, dir } = await updating(t, { announced: false })
   await h.advance(WAIT)
-  const answer = answerOf(h.sees().filter((message) => message.id === 3).at(-1))
-  assert.equal(answer.status, "unknown")
-  assert.equal(answer.tool, "desk_save")
-  await h.host(SAVE(5))
-  assert.deepEqual(toolCalls(child).map((message) => message.id), [2, 3, 5])
+  child.leave(1)
+  await h.flush()
+  await h.host(CALL(3))
+  const next = h.last()
+  next.say(RESUMED)
+  // It never says hello, so the host's messages wait two seconds for it.
+  await h.advance(2000)
+  await h.host(UPDATE(4))
+  assert.equal(answerOf(h.sees().at(-1)).status, "unknown")
+  await h.host(UPDATE(5))
+  assert.equal(answerOf(h.sees().at(-1)).status, "unknown")
+  assert.deepEqual(toolCalls(next).map((message) => message.id), [3])
+  next.ipc("updates", { dir })
+  await h.host(UPDATE(6))
+  const sent = toolCalls(next).at(-1)
+  assert.equal(sent.id, 6)
+  assert.equal(sent.params._meta["desk/unsure"], true)
 })

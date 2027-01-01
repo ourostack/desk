@@ -454,8 +454,16 @@ test("an archived task's resource outcome whose commit failed is finished by the
   assert.match(git(root, "show", "HEAD:work/_archive/past/task.md"), /named transfer: QA acknowledged/u)
 })
 
+// A finished card folds without carrying its work over, so its own update is the merge's first half.
+const finish = (root, track, slug) => {
+  const file = path.join(root, track, slug, "task.md")
+  writeFileSync(file, readFileSync(file, "utf8").replace(/^status: .*$/mu, "status: done"))
+  commitAll(root)
+}
+
 test("a merge that stopped after the card's update goes on to merge", async () => {
   const { root, send, block, clear } = await desk({ slugs: ["slow", "keeper"] })
+  finish(root, "work", "slow")
   const input = { ...SLOW, into_task: "keeper", note: WORDS.note }
   block()
   const failed = await send(input)
@@ -465,6 +473,22 @@ test("a merge that stopped after the card's update goes on to merge", async () =
   assert.match(again.to, /^work\/keeper\/_iterations\/.*-slow$/u, JSON.stringify(again))
   assert.match(again.already_saved_note, /finished the rest/u)
   assert.equal(count(readFileSync(path.join(root, again.to, "merged-task.md"), "utf8"), WORDS.note), 1)
+})
+
+test("a fold that stopped at the kept card's commit goes on, and leaves nothing uncommitted", async () => {
+  const { root, send, block, clear } = await desk({ slugs: ["slow", "keeper"] })
+  const input = { ...SLOW, into_task: "keeper", note: WORDS.note, log: WORDS.log }
+  block()
+  const failed = await send(input)
+  assert.equal(failed.commit.status, "failed", JSON.stringify(failed))
+  clear()
+  // Desk's background retry can commit the kept card during the move, which then refuses and moves nothing. The same call sent once more goes on from there.
+  let again
+  for (let tries = 0; again?.to === undefined && tries < 3; tries += 1) again = await send(input).catch((error) => ({ refused: error.message }))
+  assert.match(again.to, /^work\/keeper\/_iterations\/.*-slow$/u, JSON.stringify(again))
+  assert.equal(count(readFileSync(path.join(root, again.to, "merged-task.md"), "utf8"), WORDS.note), 1)
+  assert.equal(count(readFileSync(path.join(root, "work", "keeper", "log.md"), "utf8"), WORDS.log), 1)
+  assert.equal(git(root, "status", "--short", "--", "work/keeper/task.md"), "")
 })
 
 test("on a branch that publishes to the default one, half a merge is left to the caller", async () => {
@@ -478,6 +502,7 @@ test("on a branch that publishes to the default one, half a merge is left to the
   git(root, "commit", "-m", "keeper")
   const { send } = helpers(root, fixture.root)
   const input = { track: "ops", slug: "harbor-lights", into_task: "keeper", note: WORDS.note }
+  finish(root, "ops", "harbor-lights")
   // Only the card's half of a merge has landed.
   const { block, clear } = blockCommits(root)
   block()
@@ -679,4 +704,133 @@ test("a late answer keeps the record even if it is said later that the caller re
 
 test("a file that is not there has no hash", async () => {
   assert.equal(fileHash(path.join(await mkTempRoot("desk-receipt-"), "none")), null)
+})
+
+const text = (root, ...parts) => readFileSync(path.join(root, ...parts), "utf8")
+
+test("two servers that both found the same dead save: one finishes it, and the other writes nothing", async () => {
+  for (const together of [false, true]) {
+    for (const input of [{ ...SLOW, log: WORDS.log }, { ...SLOW, ...WORDS }]) {
+      const { root, receipt, send, crash, once } = await desk({ onGit: false })
+      const card = text(root, "work", "slow", "task.md")
+      await send(input, { heard: false })
+      crash((record) => { for (const step of record.steps) step.done = false })
+      writeFileSync(path.join(root, "work", "slow", "task.md"), card)
+      rmSync(path.join(root, "work", "slow", "log.md"))
+      const servers = [receipt(input), receipt(input)]
+      for (const one of servers) await one.find({ deskRoot: root, person: null })
+      const go = (saveReceipt) => server.TOOL_IMPLS.task_update({ deskRoot: root, input, saveReceipt, schedulePush: () => "deferred" }).then(({ status }) => status, ({ code }) => code)
+      const answers = together ? await Promise.all(servers.map(go)) : [await go(servers[0]), await go(servers[1])]
+      assert.equal(answers.filter((answer) => answer === "task_update_saving_elsewhere").length, 1, JSON.stringify(answers))
+      once("work", "slow", input)
+    }
+  }
+})
+
+test("after `unfinished`, the same call never writes its text again, however often it is sent", async () => {
+  const { root, send, crash, once } = await desk({ onGit: false })
+  const input = { ...SLOW, ...WORDS }
+  await send(input, { heard: false })
+  crash((record) => { record.steps.find(({ part }) => part === "card").done = false })
+  const card = path.join(root, "work", "slow", "task.md")
+  writeFileSync(card, `${readFileSync(card, "utf8")}\nAn edit by hand.\n`)
+  for (let i = 0; i < 4; i += 1) {
+    assert.equal((await send(input)).status, "unfinished")
+    once("work", "slow")
+  }
+})
+
+test("when nothing is known of an earlier server's save, its text is looked for before any is written", async () => {
+  for (const landed of [true, false]) {
+    const { root, send, receipt, once } = await desk({ onGit: false })
+    const input = { ...SLOW, ...WORDS }
+    if (landed) await server.TOOL_IMPLS.task_update({ deskRoot: root, input, schedulePush: () => "deferred" })
+    for (let i = 0; i < 3; i += 1) {
+      const saveReceipt = receipt(input, { unsure: i === 0 })
+      await saveReceipt.find({ deskRoot: root, person: null })
+      const answer = await server.TOOL_IMPLS.task_update({ deskRoot: root, input, saveReceipt, schedulePush: () => "deferred" })
+      saveReceipt.heard(!(i > 0 && !landed))
+      assert.equal(answer.status, landed ? "unfinished" : "updated", JSON.stringify(answer))
+      once("work", "slow")
+      if (!landed) break
+    }
+    assert.match(text(root, "work", "slow", "task.md"), /Kept as a note/u)
+  }
+  const { send } = await desk({ onGit: false })
+  assert.equal((await send({ ...SLOW, status: "processing" })).status, "updated")
+})
+
+test("a save that was cut off is called saved only while what it wrote is still there", async () => {
+  const gone = {
+    log: (root) => writeFileSync(path.join(root, "work", "slow", "log.md"), "# Log\n"),
+    note: (root) => { const file = path.join(root, "work", "slow", "task.md"); writeFileSync(file, readFileSync(file, "utf8").replace(/^.*Kept as a note.*\n/mu, "")) },
+    body_append: (root) => { const file = path.join(root, "work", "slow", "task.md"); writeFileSync(file, readFileSync(file, "utf8").replace(WORDS.body_append, "")) },
+  }
+  for (const [name, remove] of Object.entries(gone)) {
+    const { root, send, crash } = await desk({ onGit: false })
+    await send({ ...SLOW, [name]: WORDS[name] }, { heard: false })
+    crash()
+    remove(root)
+    assert.equal((await send({ ...SLOW, [name]: WORDS[name] })).status, "unfinished", name)
+  }
+  // Somebody else's note on the same card takes nothing away from this one.
+  const { send, crash, once } = await desk({ onGit: false })
+  await send({ ...SLOW, note: WORDS.note }, { heard: false })
+  crash()
+  await send({ ...SLOW, note: "Another session's note." })
+  assert.equal((await send({ ...SLOW, note: WORDS.note })).status, "updated")
+  once("work", "slow", { note: WORDS.note })
+})
+
+test("finishing an old status change never undoes a newer one, in the card or in the track's table", async () => {
+  for (const onGit of [false, true]) {
+    const { root, send, crash } = await desk({ onGit })
+    const input = { ...SLOW, status: "processing" }
+    await send(input, { heard: false })
+    crash((record) => { delete record.steps[0].row })
+    await send({ ...SLOW, status: "validating" })
+    assert.equal((await send(input)).status, "unfinished")
+    assert.match(text(root, "work", "slow", "task.md"), /^status: validating$/mu)
+    assert.match(text(root, "work", "track.md"), /\| `slow` \| validating \|/u)
+  }
+})
+
+test("a cut-off save names the card where it is now", async () => {
+  const { root, send, crash } = await desk({ onGit: false })
+  await send({ ...SLOW, note: WORDS.note }, { heard: false })
+  crash()
+  mkdirSync(path.join(root, "work", "_archive"), { recursive: true })
+  renameSync(path.join(root, "work", "slow"), path.join(root, "work", "_archive", "slow"))
+  const again = await send({ ...SLOW, note: WORDS.note })
+  assert.deepEqual([again.status, again.files], ["unfinished", ["work/_archive/slow/task.md"]], JSON.stringify(again))
+})
+
+test("a fold whose server died before committing the kept card commits it when the same call is sent again", async () => {
+  const { root, receipt, send, crash } = await desk({ slugs: ["slow", "keeper"] })
+  const input = { ...SLOW, into_task: "keeper", log: WORDS.log }
+  const dying = receipt(input)
+  await dying.find({ deskRoot: root, person: null })
+  // The server dies at the kept card's first Git write.
+  const spawnGit = (cmd, args, opts) => {
+    if (args.includes("add") && args.includes("task.md")) throw new Error("the server died here")
+    return spawnSync(cmd, args, opts)
+  }
+  await assert.rejects(server.TOOL_IMPLS.task_update({ deskRoot: root, input, saveReceipt: dying, spawnGit, schedulePush: () => "deferred" }))
+  crash()
+  assert.notEqual(git(root, "status", "--short", "--", "work/keeper/task.md"), "")
+  const again = await send(input)
+  assert.match(again.to, /^work\/keeper\/_iterations\//u, JSON.stringify(again))
+  assert.equal(git(root, "status", "--short", "--", "work/keeper/task.md"), "")
+  assert.equal(count(text(root, "work", "keeper", "log.md"), WORDS.log), 1)
+})
+
+test("a return whose server died before the sync that follows asks for it when it is finished", async () => {
+  const { send } = await desk({ onGit: false })
+  await send({ ...SLOW, status: "processing" })
+  await send({ ...SLOW, status: "validating" })
+  const input = { ...SLOW, status: "processing", return_reason: "It broke on a phone." }
+  await assert.rejects(send(input, { finalize: async () => { throw new Error("the server died here") } }))
+  let asked = 0
+  assert.equal((await send(input, { finalize: async () => { asked += 1 } })).status, "updated")
+  assert.equal(asked, 1)
 })

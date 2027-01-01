@@ -176,7 +176,12 @@ async function carryOver(update, call, { planned, rest, status, hide }) {
     ...(told ? notAdded.told && !logged.includes(hide(notAdded.told)) && { log: hide(notAdded.told) } : { log: hide(entry) }),
   }
   const stopped = (answer) => ({ ...answer, next: `${answer.next} Then send the same call again: ${hide(slug)} is still a card of its own.` })
-  const begin = () => saveReceipt?.begin({ part: "kept_card", file: keeper.file })
+  const begin = () => saveReceipt?.begin({ part: "kept_card" })
+  // What the kept card's own update says of itself goes in that one line, so a resend can commit it when this server dies first.
+  const nested = saveReceipt && {
+    begin: (...steps) => saveReceipt.note("kept_card", Object.fromEntries(steps.map((one) => [one.part, one.part === "card" ? { file: one.file, after: one.after } : { file: one.file }]))),
+    wrote: () => {}, step: (text) => saveReceipt.step(text), landed: () => false,
+  }
   try {
     if (keeper.archived) {
       begin()
@@ -185,7 +190,7 @@ async function carryOver(update, call, { planned, rest, status, hide }) {
     }
     if (Object.keys(wanted).every((field) => field === "content_home") && notAdded.steps.length === 0) return { left, kept: notAdded.answer }
     if (!keeper.archived) begin()
-    const kept = hide(await update({ ...args, input: { ...target, ...wanted }, carriedSteps: notAdded.steps }))
+    const kept = hide(await update({ ...args, input: { ...target, ...wanted }, carriedSteps: notAdded.steps, saveReceipt: nested }))
     if (kept.commit?.status) return { stopped: stopped(kept) }
     saveReceipt?.wrote("kept_card", "folding the card")
     return { left, kept: { ...kept, ...notAdded.answer } }
@@ -983,13 +988,26 @@ function publishMove({ root, relPaths, folders, top, message, unarchive, cardBas
   return publishCardCommit({ root, relPaths, message, defaultBranch, spawnGit, requireUnchanged: unarchive, movedFolders: unarchive ? null : folders, cardBase, expectedEntries, capturedEntries: top })
 }
 
+/** Whether the default branch already holds exactly this move: the earlier call can have published it before its server died. */
+function movePublished({ root, entries, before }, target, spawnGit) {
+  const ref = `refs/remotes/origin/${target}`
+  const paths = [...new Set([...before, ...entries.map((entry) => entry.path)])]
+  const holds = () => {
+    const lines = treeLines(spawnGit, root, ref, paths)
+    return lines !== null && same(lines, entryLines(entries))
+  }
+  if (holds()) return true
+  // The push can have landed with the answer lost, and then only the remote knows.
+  return git(spawnGit, root, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${target}:${ref}`]).ok && holds()
+}
+
 /** Commits a move an earlier task_update made and didn't commit, exactly as that call checked it. `commit` is what `commitMove` gave its `ready`. */
 export function finishMove({ commit: planned, env = process.env, spawnGit = spawnSync, schedulePush = schedulePushDefault }) {
   const { root, deskRoot, relPaths, folders, entries, before, message, head } = planned
   if (entries === undefined) return {}
   const target = defaultBranchForPublication(root, spawnGit)
   const commit = (paths, held) => commitIndexPaths(root, paths, held, message, spawnGit, undefined, { head, acceptSame: true })
-  let committed = target === null ? commit(relPaths, entries) : publishMove(planned, target, spawnGit)
+  let committed = target === null ? commit(relPaths, entries) : movePublished(planned, target, spawnGit) ? { ok: true, published: true } : publishMove(planned, target, spawnGit)
   if (committed.overtaken) {
     // A later commit changed some of these files, and those stay. The move is in once HEAD holds the rest, and the rest can still go in when the others are at the new place.
     const others = new Set(committed.theirs)

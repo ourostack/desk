@@ -97,7 +97,7 @@ export function startFrontDoor({
     const abort = new AbortController()
     let result
     try {
-      result = callTool({ name, input: request.params?.arguments ?? {}, signal: abort.signal, ...(lateAnswer.savesLate(name) ? { callId: id } : {}), ...heldBefore(request.params?._meta?.["desk/heldMs"]), ...opaqueRequestId(id, env) })
+      result = callTool({ name, input: request.params?.arguments ?? {}, signal: abort.signal, ...(lateAnswer.savesLate(name) ? { callId: id, ...(request.params?._meta?.["desk/unsure"] === true ? { unsure: true } : {}) } : {}), ...heldBefore(request.params?._meta?.["desk/heldMs"]), ...opaqueRequestId(id, env) })
     } catch (error) {
       failCall(id, name, error)
       return

@@ -315,6 +315,35 @@ export function createDeskSession(deps) {
   }
 
   // Reads run beside each other; anything else runs alone, in the order it came.
+  // The places of calls that stopped waiting for their turn, by what they save. The same call sent again takes its own place back, so on a busy computer it isn't sent to the end of the line each time.
+  const leftPlaces = new Map()
+  function inPlace(place, work) {
+    const left = leftPlaces.get(place.key)
+    if (left !== undefined) {
+      leftPlaces.delete(place.key)
+      place.slot = left
+      left.work = work
+      return new Promise((resolve, reject) => { Object.assign(left, { resolve, reject }) })
+    }
+    const slot = { work, began: false }
+    place.slot = slot
+    return new Promise((resolve, reject) => {
+      Object.assign(slot, { resolve, reject })
+      operation(async (release) => {
+        slot.began = true
+        if (leftPlaces.get(place.key) === slot) leftPlaces.delete(place.key)
+        if (slot.work !== null) slot.resolve(await slot.work(release))
+      }).catch((error) => slot.reject(error))
+    })
+  }
+  // The call wrote nothing and won't. Its turn stays for the same call, and passes at once if nobody has come back for it.
+  function leavePlace({ key, slot }, answer) {
+    if (!slot || slot.began || slot.work === null) return
+    slot.work = null
+    leftPlaces.set(key, slot)
+    slot.resolve(answer)
+  }
+
   function operation(work, read = false) {
     let release
     const done = new Promise((resolve) => { release = resolve })
@@ -1167,21 +1196,20 @@ export function createDeskSession(deps) {
   // The same task_update sent again is the same save (save-receipt.js). A release that says what it writes finishes an earlier one itself (tools/task-late-save.js); an older one is run once, and its answer is kept for the call that asks again.
   async function saveCall(name, saveReceipt, run) {
     const prior = await saveReceipt.find({ deskRoot: context.root.root, person: context.person })
-    if (name === "desk_save") {
-      saveReceipt.begin({ part: "unknown" })
-      saveReceipt.step("writing and committing the files")
+    const reports = (context.runtimeServer.SAVE_RECEIPT ?? 0) >= (name === "desk_save" ? 2 : 1)
+    if (reports && !(prior?.complete && prior.steps.some(({ part }) => part === "unknown"))) {
+      if (name === "task_update") return run()
       try {
         return await run()
       } finally {
-        // Nothing of it is needed again: the same call sent later runs again.
+        // The same desk_save runs again, and looks at what this one wrote. Once the caller has this answer, nothing of it is needed.
         saveReceipt.ended({ complete: true })
       }
     }
-    const reports = context.runtimeServer.SAVE_RECEIPT !== undefined
-    if (prior === null ? reports : reports && prior.steps.every(({ part }) => part !== "unknown")) return run()
     if (prior !== null) {
+      // Kept until the save's answer is known: the same call must not run again on a guess.
+      if (!prior.complete) return jsonResult(lateAnswer.cannotTell(false, name), true)
       saveReceipt.settle()
-      if (!prior.complete) return jsonResult(lateAnswer.cannotTell(false), true)
       return prior.answer ? { ...prior.answer, content: [...prior.answer.content, { type: "text", text: "This is the answer to the same call sent earlier. Desk did not run it twice." }] }
         : jsonResult({ ...prior.result, status: "already_saved" })
     }
@@ -1218,7 +1246,7 @@ export function createDeskSession(deps) {
   }
 
   // Runs `work` once admission is settled, inside the operation queue.
-  async function admitted({ waitMs, revalidateOnly, pending, work, signal, read = false, saveReceipt }) {
+  async function admitted({ waitMs, revalidateOnly, pending, work, signal, read = false, saveReceipt, place }) {
     // A background attempt (a .git/HEAD change, a retry on the backoff) can start after this call's own
     // attempt settled and before its turn to dispatch. Never dispatch across it: join it and gate again, a
     // bounded number of times and only while the call's wait budget lasts, instead of refusing a call that
@@ -1242,12 +1270,13 @@ export function createDeskSession(deps) {
       // A wait that ended together with the admission it waited for, as on a busy computer, is not refused.
       if (signal?.aborted || (Date.now() >= deadline && admission.running)) return pending()
       saveReceipt?.step("an earlier Desk write to finish")
-      const result = await operation((release) => {
+      const turn = (release) => {
         if (disposed || signal?.aborted) return pending()
         if (admission.running && !onlyChecking) return gate < GATE_REJOINS ? GATE_RETRY : pending()
         saveReceipt?.step("reading the card and checking Git")
         return work(release)
-      }, read)
+      }
+      const result = await (place ? inPlace(place, turn) : operation(turn, read))
       if (result !== GATE_RETRY) return result
       budget = deadline - Date.now()
       // No budget left: refuse now rather than queue another revalidation.
@@ -1267,6 +1296,7 @@ export function createDeskSession(deps) {
       stateDir: path.join(deskStateDir, "late-saves"),
       input: call.input,
       signal: call.signal,
+      unsure: call.unsure === true,
       ...(key === undefined ? {} : { key, shared: true, report: (progress) => updates.report(key, progress) }),
     })
     if (key !== undefined) unread.set(key, saveReceipt)
@@ -1277,7 +1307,8 @@ export function createDeskSession(deps) {
     }, { once: true })
     const late = new AbortController()
     const signal = call.signal ? AbortSignal.any([call.signal, late.signal]) : late.signal
-    const work = runTool({ ...call, signal, saveReceipt })
+    const place = { key: lateAnswer.contentKey(call.input, call.name) }
+    const work = runTool({ ...call, signal, saveReceipt, place })
     const first = await raceWithTimer(work, answerBudgetMs)
     if (!first.timedOut) {
       if (key === undefined) saveReceipt.heard(call.signal?.aborted !== true)
@@ -1285,7 +1316,10 @@ export function createDeskSession(deps) {
     }
     const answer = saveReceipt.expire(answerBudgetMs)
     // Work that has written nothing leaves the queue; work that has begun is left to finish.
-    if (!saveReceipt.begun) late.abort()
+    if (!saveReceipt.begun) {
+      late.abort()
+      leavePlace(place, jsonResult(answer, true))
+    }
     log(`${call.name} answered ${answer.status} while waiting on ${answer.waiting_on}`)
     work.then((result) => log(`a late ${call.name} ended${result.isError ? " with an error" : ""}`))
     return jsonResult(answer, answer.status === "not_saved")
@@ -1297,7 +1331,7 @@ export function createDeskSession(deps) {
     unread.delete(key)
   }
 
-  async function runTool({ name, input = {}, signal, requestId, heldMs = 0, saveReceipt }) {
+  async function runTool({ name, input = {}, signal, requestId, heldMs = 0, saveReceipt, place }) {
     if (!TOOL_NAMES.includes(name)) {
       return { content: [{ type: "text", text: unknownToolMessage(name, TOOL_NAMES, "Desk's") }], structuredContent: { code: "unknown_door" }, isError: true }
     }
@@ -1333,7 +1367,7 @@ export function createDeskSession(deps) {
         startupDestination = resolvedOwnershipKey
       }
       return await admitted({
-        waitMs, signal, read: requirement === "read", saveReceipt,
+        waitMs, signal, read: requirement === "read", saveReceipt, place,
         revalidateOnly: name === "desk_doctor" || requirementMet(requirement, context),
         pending: () => signal?.aborted ? cancelled(name, input) : pendingRefusal(name, input),
         work: (release) => dispatch(name, input, signal, release, requestId, startupDestination, arrived, saveReceipt),

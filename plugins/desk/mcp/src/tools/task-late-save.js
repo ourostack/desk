@@ -29,11 +29,32 @@ function landed(step) {
   if (step.part === "kept_card") return false
   // A move is put back when somebody else changed its files meanwhile.
   if (step.part === "move" && existsSync(path.join(step.from, "task.md")) && !existsSync(step.to)) return false
-  if (step.done) return true
-  if (step.part === "log") return existsSync(step.file) && readFileSync(step.file, "utf8").includes(step.id)
-  if (step.part === "move") return null
+  if (step.part === "move") return step.done && existsSync(path.join(step.to, step.card)) ? true : null
+  if (step.part === "log") return existsSync(step.file) && readFileSync(step.file, "utf8").includes(step.id) ? true : step.done ? null : false
   const now = fileHash(step.file)
-  return now === step.after ? true : now === step.before ? false : null
+  if (now !== null && now === step.after) return true
+  return !step.done && now === step.before ? false : null
+}
+
+const ADDED = ["log", "note", "body_append"]
+/** Which of the call's added texts are in the card at `file` and its log now. Each is `true`, `false`, or left out when the call has none. */
+function textsThere(input, file, entry) {
+  const text = file && existsSync(file) ? plain(readFileSync(file, "utf8")) : ""
+  const logFile = file && path.join(path.dirname(file), "log.md")
+  const log = logFile && existsSync(logFile) ? plain(readFileSync(logFile, "utf8")) : ""
+  const there = {
+    log: () => entry?.id ? log.includes(entry.id) : log.includes(plain(input.log).trim()),
+    note: () => text.split("\n").some((line) => /^- \d{4}-\d\d-\d\d: /u.test(line) && line.slice(14) === oneLine(input.note)),
+    body_append: () => text.includes(plain(input.body_append).trim()),
+  }
+  return Object.fromEntries(ADDED.filter((name) => typeof input[name] === "string").map((name) => [name, there[name]()]))
+}
+
+/** Somebody else's later change to the card is no loss when this call only added text and all of it is still there. */
+function addedAndThere(input, step, steps) {
+  const guards = ["expected_hash", "expected_mtime", "child_session"]
+  if (step.part !== "card" || Object.keys(input).some((name) => input[name] !== undefined && ![...TARGET_FIELDS, ...ADDED, ...guards].includes(name))) return false
+  return Object.values(textsThere(input, step.file, steps.find(({ part }) => part === "log"))).every(Boolean)
 }
 
 /** Where the save's last write left the card. */
@@ -67,14 +88,8 @@ async function alreadySaved({ deskRoot, person = null, input }, { steps, result,
   const answer = { status: "already_saved", path: shownRelPath(deskRoot, place), ...(result.to === undefined ? {} : { from: result.from, to: shownRelPath(deskRoot, path.dirname(place)) }) }
   if (file === undefined) return { ...answer, already_saved_note: `Look for the card with desk_search: this call was saved at \`path\`, and the card has moved since. ${note}` }
   if (fileHash(file) === card.hash) return { ...result, ...answer, already_saved_note: note }
-  const text = plain(readFileSync(file, "utf8"))
-  const entry = steps.find(({ part }) => part === "log")
-  const log = path.join(path.dirname(file), "log.md")
-  const gone = [
-    input.note !== undefined && !text.split("\n").some((line) => /^- \d{4}-\d\d-\d\d: /u.test(line) && line.slice(14) === oneLine(input.note)) && "note",
-    input.body_append !== undefined && !text.includes(plain(input.body_append).trim()) && "body_append",
-    entry !== undefined && !(existsSync(log) && readFileSync(log, "utf8").includes(entry.id)) && "log",
-  ].filter(Boolean)
+  const there = textsThere(input, file, steps.find(({ part }) => part === "log"))
+  const gone = ADDED.filter((name) => there[name] === false)
   return {
     ...answer, ...(gone.length > 0 ? { no_longer_there: gone } : {}),
     already_saved_note: `Read the card before you send more: it has changed since this call was saved.${gone.length > 0 ? ` The text in \`no_longer_there\` was changed or removed after that, so send only those fields if you still want it there.` : ""} ${note}`,
@@ -82,14 +97,18 @@ async function alreadySaved({ deskRoot, person = null, input }, { steps, result,
 }
 
 /** The answer when Desk can't finish the save: what landed, and what the caller does. */
-function unfinished({ deskRoot }, { steps, result, problem }) {
-  const files = [...new Set(steps.flatMap((step) => step.part === "move" ? [step.from, step.to] : [step.file]))].filter((file) => existsSync(file))
+async function unfinished({ deskRoot, person = null, input }, { steps, result, problem }) {
+  const named = [...new Set(steps.flatMap((step) => step.part === "move" ? [step.from, step.to] : step.file ? [step.file] : []))]
+  const files = named.filter((file) => existsSync(file))
+  // Somebody can have moved the card since.
+  const at = files.length === 0 && steps.at(-1).part !== "move" && (await findCard({ deskRoot, person, ...(steps.at(-1).file ? taskAt(path.dirname(steps.at(-1).file)) : { track: input.track, slug: input.slug }) }))?.file
+  if (at) files.push(at)
   const why = problem ?? result?.commit?.reason
   return {
     status: "unfinished",
     saved: Object.fromEntries(steps.map((step) => [step.part, step.part === "kept_card" ? step.done : step.landed ?? "unknown"])),
     files: files.map((file) => shownRelPath(deskRoot, file)),
-    summary: `task_update: Read \`files\`, send only what is missing, then save them with desk_save \`paths\`: this same call stopped before it finished, and Desk can't safely finish it.${steps.some(({ part }) => part === "move") ? " Check the task's row in each track.md too." : ""}${why ? ` It stopped with: ${why}` : ""}`,
+    summary: `task_update: Read ${files.length === 0 ? "the card, which desk_search finds," : "\`files\`"} and send only what is missing, then save them with desk_save \`paths\`: this same call stopped before it finished, and the card has changed since or Desk can't tell, so it won't run exactly this call again.${steps.some(({ part }) => part === "move") ? " Check the task's row in each track.md too." : ""}${why ? ` It stopped with: ${why}` : ""}`,
   }
 }
 
@@ -114,20 +133,35 @@ export async function withSaveReceipt(args, update) {
   const { deskRoot, person = null, input, saveReceipt: receipt } = args
   if (!receipt) return update(args)
   const { prior } = receipt
+  if (!taskMoveRequested(input)) receipt.onlyThis()
   if (prior === null) return run(receipt, args, update)
   if (prior.complete) {
     receipt.settle()
     return alreadySaved(args, prior)
   }
+  if (prior.steps.some(({ part }) => part === "unknown")) {
+    // Nothing says what an earlier server did, so the text itself is looked for.
+    const file = (await findCard({ deskRoot, person, track: input.track, slug: input.slug }))?.file
+    const there = Object.entries(textsThere(input, file)).map(([part, is]) => ({ part, landed: is, ...(file ? { file } : {}) }))
+    if (file && !there.some((step) => step.landed)) return run(receipt, args, update)
+    return unfinished(args, { steps: there.length > 0 ? there : [{ part: "card", landed: null }] })
+  }
+  const kept = prior.steps.find(({ part }) => part === "kept_card")
+  if (kept?.log && existsSync(kept.log.file)) commitLogEntry({ ...args, spawnGit: args.spawnGit ?? spawnSync, file: kept.log.file })
+  if (kept?.card && fileHash(kept.card.file) === kept.card.after) {
+    const { commit, ...rest } = await finishCardSave({ ...args, file: kept.card.file, commit: { message: `task_update: ${Object.values(taskAt(path.dirname(kept.card.file))).join("/")}` } })
+    if (commit) return { ...rest, status: commit.status === "unknown" ? "commit_unknown" : "commit_failed", commit, path: shownRelPath(deskRoot, kept.card.file) }
+  }
   const steps = prior.steps.map((step) => ({ ...step, landed: landed(step) }))
+  for (const step of steps) if (step.landed === null && step.done && addedAndThere(input, step, steps)) step.landed = true
   if (steps.every((step) => step.landed === false)) return run(receipt, args, update)
   const done = steps.filter((step) => step.landed)
   const has = (part) => done.some((step) => step.part === part)
   const merges = input.into_task !== undefined
   // On a branch that publishes to the default one, a merge commits the card's update only with the move.
   const halfMerged = merges && has("card") && !has("move") && defaultBranchForPublication(personPrefix(deskRoot, person), args.spawnGit ?? spawnSync) !== null
+  // The record stays: until somebody sends what is missing, this same call must not run again.
   if (halfMerged || steps.some((step) => step.landed === null || (step.part === "move" && step.landed && !step.commit)) || worktreePublication()) {
-    receipt.settle()
     return unfinished(args, { ...prior, steps })
   }
   receipt.resume(done)

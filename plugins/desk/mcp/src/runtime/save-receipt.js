@@ -9,7 +9,7 @@
 // The session loads this before the runtime's packages are installed, so it imports only Node.
 
 import { createHash, randomUUID } from "node:crypto"
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import * as path from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import lateAnswer from "./late-answer.cjs"
@@ -55,7 +55,7 @@ const failure = (tool, code, message) => Object.assign(new Error(`${tool}: ${mes
  * `input` is the call's arguments as the agent sent them. `key` is the call's name in `stateDir`; with `shared`, the idle proxy may claim it too, so a call that can't create its file doesn't write.
  * `report` is told the step the call waits on and what is saved, each time either changes. `signal` is the caller's own cancellation.
  */
-export function createSaveReceipt({ tool = "task_update", stateDir, input, key = randomUUID(), shared = false, report = () => {}, signal, now = Date.now }) {
+export function createSaveReceipt({ tool = "task_update", stateDir, input, key = randomUUID(), shared = false, unsure = false, report = () => {}, signal, now = Date.now }) {
   let file = null
   let prior = null
   let kept = []
@@ -63,10 +63,12 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
   let settled = false
   let expired = false
   let late = false
+  let whole = false
   let waiting = "Desk's startup check"
 
   const saved = () => record === null || record.steps.some((step) => step.part === "unknown") ? null : Object.fromEntries(record.steps.map((step) => [step.part, step.done]))
-  const tell = () => report({ waiting_on: waiting, saved: saved() })
+  const written = () => whole && record !== null && record.steps.every((step) => step.done)
+  const tell = () => report({ waiting_on: waiting, saved: saved(), written: written() })
   const gaveUp = () => expired || signal?.aborted === true
   const refuseLateWrite = () => failure(tool, "answered_before_writing", "Send the call again: its caller was already told that nothing was written, or had cancelled it.")
 
@@ -89,6 +91,15 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
     }
   }
 
+  const nextFile = (id) => path.join(stateDir, `next-${id}.json`)
+  function taken(id) {
+    try {
+      return JSON.parse(readFileSync(nextFile(id), "utf8"))
+    } catch {
+      return null
+    }
+  }
+
   function load() {
     let found = unwritten.get(file)
     try {
@@ -97,6 +108,7 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
       if (error instanceof SyntaxError) remove(file)
       return null
     }
+    for (let next = found; next !== null; next = taken(found.id)) found = next
     if (now() - found.at <= RECORD_MS) return found
     forget()
     return null
@@ -109,25 +121,25 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
 
   const running = (one) => !one.ended && (one.owner === OWNER || (one.pid !== process.pid && now() - one.at < OWNER_MS && alive(one.pid)))
 
-  // False when another server has just taken this save.
+  // False when another server has just taken this save. Only one can make the file that says who finishes `prior`, whatever has become of the record meanwhile, and it holds the new record, so a server that dies right after leaves it to be found.
   function create() {
-    const aside = `${file}.${key}`
-    if (prior !== null && !unwritten.has(file)) {
-      try {
-        renameSync(file, aside)
-      } catch (error) {
-        if (error.code === "ENOENT") return false
-        // The folder can't be changed any more, so the record stays in memory.
-      }
+    if (prior !== null && unwritten.has(file)) {
+      if (unwritten.get(file).id !== prior.id) return false
+      unwritten.set(file, record)
+      return true
     }
+    const aside = `${file}.${record.id}`
     try {
-      writeFileSync(file, JSON.stringify(record), { flag: "wx" })
+      writeFileSync(aside, JSON.stringify(record))
+      linkSync(aside, prior === null ? file : nextFile(prior.id))
+      if (prior !== null) renameSync(aside, file)
       unwritten.delete(file)
     } catch (error) {
-      if (error.code === "EEXIST" && prior === null) return false
+      if (error.code === "EEXIST") return false
       unwritten.set(file, record)
+    } finally {
+      remove(aside)
     }
-    remove(aside)
     return true
   }
 
@@ -163,8 +175,23 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
         this.step("the same call sent earlier to finish")
         await delay(LOOK_AGAIN_MS)
       }
+      // The idle proxy lost an earlier answer of a server that kept no record, so this is all that is known of that save.
+      if (prior === null && unsure) {
+        prior = { v: 1, id: randomUUID(), at: now(), pid: process.pid, owner: OWNER, ended: true, complete: false, steps: [{ part: "unknown", done: false }] }
+        try {
+          mkdirSync(stateDir, { recursive: true })
+          writeFileSync(file, JSON.stringify(prior), { flag: "wx" })
+        } catch {
+          unwritten.set(file, prior)
+        }
+      }
       this.step("reading the card and checking Git")
       return prior
+    },
+
+    /** This call's text is all in once its steps are written, so the idle proxy can say so while the commit goes on. */
+    onlyThis() {
+      whole = true
     },
 
     /** This call finishes the earlier save, of which `steps` have landed. */
@@ -201,10 +228,19 @@ export function createSaveReceipt({ tool = "task_update", stateDir, input, key =
 
     /** `more` is what the record needs to finish the save from here. */
     wrote(part, next, more = {}) {
-      Object.assign(record.steps.findLast((step) => step.part === part), more, { done: true })
+      const step = record.steps.findLast((one) => one.part === part)
+      Object.assign(step, more, { done: true })
+      // A card's own text is checked again before an unfinished save is called saved.
+      if (part === "card") step.after ??= fileHash(step.file)
       waiting = next
       store()
       tell()
+    },
+
+    /** What the record needs to know of a part that isn't finished yet. */
+    note(part, more) {
+      Object.assign(record.steps.findLast((step) => step.part === part), more)
+      store()
     },
 
     /** The tool has finished. `end` is `{ complete, result }`, `{ complete: false, problem }` for an error, and where the card is now. */
