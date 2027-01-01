@@ -520,6 +520,10 @@ test("merge-when-green: a wait holds the merge in either word, and a remark abou
     ]),
     // Nobody can tell what is code in these, so the hold stands.
     [["Waiting on #12", "No longer waiting on #12", "Waiting on #13", "No longer waiting: #12 merged\n- ```\n  ok\n\n<!-- ouro-hold-ended: 1 -->"], false],
+    ...["- ", "> ", "    ", "See "].map(lead => [["Waiting on #12", "No longer waiting on #12", "Waiting on #13", `No longer waiting: #12 merged\n\n${lead}<!-- ouro-hold-ended: 1 -->`], false]),
+    [["Waiting on #12", "Waiting on #13", "No longer waiting: done\n\n   <!-- ouro-hold-ended: 1 -->", ended("No longer waiting: done", 2)], true],
+    [[`Waiting for #12${time}\n\n  <!-- ouro-claim: x -->`], true],
+    [["Waiting on #12", "Waiting on #13", "No longer waiting for CI, unlike:\n\n```\nx\n```\u00a0\n<!-- ouro-hold-ended: 1 -->\n```", ended("No longer waiting: done", 2)], false],
     [[`Waiting for #12\n\n \`\`\`\nx\n\`\`\`${time}\n\n\`\`\`\ny\n\`\`\``], false],
     [["Waiting on #12", "No longer waiting for CI\n\n<div>\n```\n</div>\n\n```\n<!-- ouro-hold-ended: 1 -->\n```"], false],
     [[`Waiting for #12\n\n<div>\n\`\`\`\n</div>${time}\n\n\`\`\`\ny\n\`\`\``], false],

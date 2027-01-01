@@ -392,9 +392,9 @@ function outsideCode(body) {
   let open = null
   for (const line of all) {
     const fence = /^(?:`{3,}(?=[^`]*$)|~{3,})/u.exec(line)?.[0]
-    if (/^[\s>*+\-\d.)]+(?:`{3}|~{3})/u.test(line) || (/^[\s>*+\-\d.)]*</u.test(line) && !/^<!-- [^<>]* -->\s*$/u.test(line))) return { lines: all, plain: false }
+    if (/^[\s>*+\-\d.)]+(?:`{3}|~{3})/u.test(line) || (/^[\s>*+\-\d.)]*</u.test(line) && !/^ {0,3}<!-- [^<>]* -->[ \t]*$/u.test(line))) return { lines: all, plain: false }
     if (open) {
-      if (fence?.startsWith(open) && line.trimEnd() === fence) open = null
+      if (fence?.startsWith(open) && line.replace(/[ \t]+$/u, "") === fence) open = null
     } else if (fence) open = fence
     else lines.push(line)
   }
@@ -402,7 +402,7 @@ function outsideCode(body) {
 }
 
 const MARKER = /^ {0,3}<!-- ouro-hold-ended: (\d+) -->[ \t]*$/u
-/** The hold that an end names, null when it names none, or undefined when its marker may be an example in code. `gh ouro-pr` puts what somebody typed
+/** The hold that an end names, null when it names none, or undefined when it has a marker that may be an example. `gh ouro-pr` puts what somebody typed
  * above its marker, and that can hold an open code block, so its own two forms are known by what else they say: a wait ended in its own comment names
  * itself, and a new comment links the wait just above the marker. */
 function holdEnded(id, body) {
@@ -414,7 +414,9 @@ function holdEnded(id, body) {
   }
   const { lines, plain } = outsideCode(body)
   const named = lines.map((line) => MARKER.exec(line)?.[1]).find(Boolean)
-  return named && !plain ? undefined : named ?? null
+  if (named && plain) return named
+  // A marker in a list, a quote or a sentence names a hold too, so such an end isn't one that names none.
+  return lines.some((line) => line.includes("ouro-hold-ended:")) ? undefined : null
 }
 const CLAIM = /^ {0,3}<!-- ouro-claim: [\w.-]+ -->[ \t]*$/u
 const LOOK_AGAIN = /^ {0,3}Look again by:[ \t]*\d{4}-\d\d-\d\dT\d\d:\d\dZ[ \t]*$/u
