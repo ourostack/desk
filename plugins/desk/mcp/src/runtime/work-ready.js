@@ -134,7 +134,7 @@ const refOf = (node) => `${node.repository.nameWithOwner}#${node.number}`
 const sinceOf = (node) => node.timelineItems?.nodes[0]?.createdAt ?? node.createdAt
 
 // Not spawnSync: a big search takes a minute, and `work serve` has to hear its workers meanwhile.
-async function gh(args, env, { partial = false } = {}) {
+export async function gh(args, env, { partial = false } = {}) {
   const asked = promisify(execFile)("gh", ["api", ...args], { encoding: "utf8", env: ghLoopEnv(env, "work"), timeout: 120_000, maxBuffer: 1 << 28, windowsHide: true })
   asked.child.stdin?.end()
   const done = await asked.catch((error) => error)
