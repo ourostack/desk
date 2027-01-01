@@ -282,19 +282,19 @@ test("a folder that is damaged where it is kept isn't taken for what it was", as
   await assert.rejects(desk.repo.files(first), /is damaged/);
 });
 
-test("old versions of a small folder share space even beside a loose object cut off mid-write", async (t) => {
+for (const count of [20, 45]) test(`old versions of a small folder of ${count} notes share space even beside a loose object cut off mid-write`, async (t) => {
   const store = sql();
   const repo = openRepo(store);
   const objects = new Map();
   const put = (oid, data) => store.exec("INSERT INTO files VALUES (?, 0, ?, ?)", `/git/objects/${oid.slice(0, 2)}/${oid.slice(2)}`, `/git/objects/${oid.slice(0, 2)}`, data);
-  const entries = Array.from({ length: 45 }, (_, n) => Buffer.concat([Buffer.from(`100644 file-${100 + n}.md\0`), Buffer.from(sha1(String(n)), "hex")]));
+  const entries = Array.from({ length: count }, (_, n) => Buffer.concat([Buffer.from(`100644 file-${100 + n}.md\0`), Buffer.from(sha1(String(n)), "hex")]));
   for (let version = 0; version < 100; version += 1) {
     const body = Buffer.concat(entries);
     const tree = Buffer.concat([Buffer.from(`tree ${body.length}\0`), body]);
     const oid = sha1(tree);
     objects.set(oid, tree);
     put(oid, deflateSync(tree));
-    entries[20].set(Buffer.from(sha1(`change ${version}`), "hex"), entries[20].length - 20);
+    entries[10].set(Buffer.from(sha1(`change ${version}`), "hex"), entries[10].length - 20);
   }
   const cut = deflateSync(Buffer.concat(entries)).subarray(0, -1);
   put("0".repeat(40), cut);
@@ -321,9 +321,15 @@ for (const part of [true, false]) test(`an imported folder held ${part ? "in par
   desk.push(first);
   const take = async () => (await desk.repo.restore(desk.remote)).take();
   await take();
-  const reopened = openRepo(desk.store, async () => part ? desk.remote : null);
+  const reopened = openRepo(desk.store, async ({ folders } = {}) => (part || folders ? desk.remote : null));
   const path = "month/139.md";
   const changed = await reopened.commit([{ path, content: null }], "Forget");
+  // One missing piece breaks both the acknowledged folder and the newer one
+  // which the remote can't send. Repairing the first must suffice for both.
+  const { id } = desk.store.exec(`SELECT part.value AS id FROM files, json_each(files.data) AS list
+    JOIN pieces AS run ON run.id = list.value JOIN json_each(run.data) AS part
+    WHERE typeof(files.data) = 'text' GROUP BY part.value HAVING count(*) = 2 LIMIT 1`).one();
+  desk.store.exec("DELETE FROM pieces WHERE id = ?", id);
   await reopened.push(desk.remote, { from: first });
   assert.equal(desk.git("show", `main^:${path}`), "139");
   assert.equal(desk.git("ls-tree", "-r", "--name-only", "main").split("\n").length, 199);

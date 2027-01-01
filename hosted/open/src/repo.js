@@ -133,7 +133,14 @@ export function openRepo(sql, away = async () => null, stored = async () => {}) 
       while (remote && oids.length) {
         if (time() <= 0) await late;
         const some = oids.splice(0, BATCH);
-        await unpack(await packOf(remote, some, { alone: true, seconds: Math.min(20, Math.max(time(), 1) / 1000) }), keep);
+        const pack = await packOf(remote, some, { alone: true, seconds: Math.min(20, Math.max(time(), 1) / 1000) }).catch((error) => {
+          // A missing piece can affect a folder on GitHub and a newer one only
+          // here. Restore the former first: that can repair both.
+          const lost = /not our ref (\w+)/.exec(error.message)?.[1];
+          if (!options?.folders || some.length === 1 || !some.includes(lost)) throw error;
+          oids.unshift(...some.filter((oid) => oid !== lost));
+        });
+        if (pack) await unpack(pack, keep);
       }
     } finally {
       clearTimeout(timer);

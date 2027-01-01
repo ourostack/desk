@@ -1,56 +1,68 @@
 // Git keeps a folder's entire list of names in every version. Split it at entry boundaries
 // chosen by the entries themselves, so inserting a name changes only the piece around it.
 import { Buffer } from "node:buffer";
-import { crc32, deflateSync, inflateSync } from "node:zlib";
+import { deflateSync, inflateSync } from "node:zlib";
 import { sha1 } from "./pack.js";
 
 // Leave small listings loose, and bound the work and memory for any one imported tree.
-export const MIN_LOOSE = 512;
-const SMALL = 800;
+export const MIN_LOOSE = 256;
+const SMALL = 320;
 const LARGE = 2_000_000;
 
 export function sharedTrees(sql) {
-  sql.exec("CREATE TABLE IF NOT EXISTS pieces (id INTEGER PRIMARY KEY, sum INTEGER NOT NULL, data BLOB NOT NULL)");
-  sql.exec("CREATE INDEX IF NOT EXISTS pieces_sum ON pieces (sum)");
+  sql.exec("CREATE TABLE IF NOT EXISTS pieces (id INTEGER PRIMARY KEY, data BLOB NOT NULL)");
 
-  function piece(bytes) {
-    const data = deflateSync(bytes, { level: 1 });
-    const sum = crc32(data);
-    const found = sql.exec("SELECT id FROM pieces WHERE sum = ? AND data = ?", sum, data).toArray()[0];
-    if (found) return found.id;
-    sql.exec("INSERT INTO pieces (sum, data) VALUES (?, ?)", sum, data);
-    return sql.exec("SELECT last_insert_rowid() AS id").one().id;
+  // A download of a lost piece must put it back under the same name for every
+  // listing, including a save GitHub hasn't got yet. Use 52 bits (exact in JS)
+  // for the lookup, but only share identical bytes.
+  function piece(data) {
+    let id = parseInt(sha1(data).slice(0, 13), 16);
+    for (;;) {
+      const found = sql.exec("SELECT data = ? AS same FROM pieces WHERE id = ?", data, id).toArray()[0];
+      if (!found) {
+        sql.exec("INSERT INTO pieces VALUES (?, ?)", id, data);
+        return id;
+      }
+      if (found.same) return id;
+      id += 1;
+    }
   }
 
   function split(bytes) {
     if (bytes.byteLength < SMALL || bytes.byteLength > LARGE) return null;
-    const ids = [];
-    // Even a folder of forty notes can have thousands of versions. Leave several
-    // pieces in short listings so changing one entry needn't copy the rest.
-    const longest = bytes.byteLength < 4000 ? 512 : 16_000;
+    // Share runs of piece names too: copying a long list of those on every
+    // save would fill the desk again, especially with long UTF-8 filenames.
+    const runs = [];
+    let ids = [];
+    const short = bytes.byteLength < 4000;
     let start = 0;
-    // mode, space, name, NUL, twenty-byte object name. About one in sixteen ends a piece.
+    // mode, space, name, NUL, twenty-byte object name. Long entries break more often.
     for (let at = 0; at < bytes.byteLength; ) {
       const end = bytes.indexOf(0, at);
       if (end < 0 || end + 21 > bytes.byteLength) throw new Error("A folder listing is cut off");
+      const mask = end + 21 - at > 80 ? 3 : 7;
       at = end + 21;
-      if (at - start >= 256 && (!(bytes[at - 1] & 15) || at - start >= longest)) {
-        ids.push(piece(bytes.subarray(start, at)));
-        start = at;
+      const last = bytes[at - 1];
+      if (at !== bytes.byteLength && (short ? at - start < 110 : at - start < 16_000 && (last & mask))) continue;
+      ids.push(piece(bytes.subarray(start, at)));
+      start = at;
+      if (at === bytes.byteLength || (!short && !(last & 127)) || ids.length >= 128) {
+        runs.push(piece(JSON.stringify(ids)));
+        ids = [];
       }
     }
-    if (start < bytes.byteLength) ids.push(piece(bytes.subarray(start)));
-    return JSON.stringify(ids);
+    return JSON.stringify(runs);
   }
 
   function open(ids) {
     const parts = [];
     let size = 0;
-    for (const { data } of sql.exec("SELECT pieces.data FROM json_each(?) AS part LEFT JOIN pieces ON pieces.id = part.value ORDER BY part.key", ids)) {
+    for (const { data } of sql.exec(`SELECT pieces.data FROM json_each(?) AS list
+      LEFT JOIN pieces AS run ON run.id = list.value LEFT JOIN json_each(run.data) AS part
+      LEFT JOIN pieces ON pieces.id = part.value ORDER BY list.key, part.key`, ids)) {
       if (!data) throw Object.assign(new Error("A piece of a folder is missing"), { code: "NotFoundError" });
-      const bytes = inflateSync(data, { chunkSize: 2048, maxOutputLength: LARGE - size });
-      parts.push(bytes);
-      size += bytes.byteLength;
+      parts.push(Buffer.from(data));
+      size += data.byteLength;
     }
     return Buffer.concat([Buffer.from(`tree ${size}\0`), ...parts]);
   }
@@ -85,7 +97,8 @@ export function sharedTrees(sql) {
       return split(bytes.subarray(bytes.indexOf(0) + 1));
     },
     prune() {
-      sql.exec("DELETE FROM pieces WHERE id NOT IN (SELECT part.value FROM files, json_each(files.data) AS part WHERE typeof(files.data) = 'text')");
+      sql.exec("DELETE FROM pieces WHERE typeof(data) = 'text' AND id NOT IN (SELECT part.value FROM files, json_each(files.data) AS part WHERE typeof(files.data) = 'text')");
+      sql.exec("DELETE FROM pieces WHERE typeof(data) = 'blob' AND id NOT IN (SELECT part.value FROM pieces, json_each(pieces.data) AS part WHERE typeof(pieces.data) = 'text')");
     },
   };
 }

@@ -34,7 +34,7 @@ const folder = (t) => {
 };
 const run = (at, ...command) => execFileSync(command[0], command.slice(1), { cwd: at, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1e8 }).toString();
 
-async function download(t, who) {
+async function download(t, who, ...paths) {
   const { web, page } = await open(who);
   assert.match(page.html, /You have one way to sign in/);
   service.ouro.person = who;
@@ -44,7 +44,7 @@ async function download(t, who) {
   assert.match(response.headers.get("content-disposition"), /Desk\.zip/);
   const at = folder(t);
   writeFileSync(join(at, "desk.zip"), Buffer.from(await response.arrayBuffer()));
-  run(at, "unzip", "-q", "desk.zip");
+  run(at, "unzip", "-q", "desk.zip", ...paths);
   return { at, file, web };
 }
 
@@ -72,12 +72,14 @@ test("a desk full of old folder listings makes room on the next save and downloa
   for (let batch = 0; batch < 8; batch += 1) {
     const next = await Promise.all(Array.from({ length: 50 }, (_, i) => {
       const n = batch * 50 + i;
-      return sam.save({ title: `果樹園の計画と収穫の時期について書いた作業記録と次回の打ち合わせ用の連絡事項 ${n * 7919}`, text: `Orchard ${n}`, folder: "notes/2027-01" });
+      const title = Array.from({ length: 60 }, (_, j) => String.fromCodePoint(0x4e00 + ((n * 7919 + j * (n + 241)) % 20_000))).join("");
+      return sam.save({ title, text: `Orchard ${n}`, folder: "notes/2027-01" });
     }));
     for (const saved of next) assert.match(saved.text, /^Saved\./);
     saves.push(...next);
   }
-  const before = join((await download(t, who)).at, "Desk/history.git");
+  const history = async () => join((await download(t, who, "Desk/history.git/*")).at, "Desk/history.git");
+  const before = await history();
   const head = run(before, "git", "--git-dir=.", "rev-parse", "HEAD").trim();
   // Put back the old loose files from the download, then fill the remaining space.
   await service.stop();
@@ -100,7 +102,7 @@ test("a desk full of old folder listings makes room on the next save and downloa
   const changed = await sam.save({ note: old.note, version: old.version, text: "The pears are ripe." });
   assert.match(changed.text, /^Saved\./);
   assert.match((await sam.search({ note: old.note })).text, /The pears are ripe/);
-  const after = join((await download(t, who)).at, "Desk/history.git");
+  const after = await history();
   const git = (...args) => run(after, "git", "--git-dir=.", ...args).trim();
   assert.equal(git("rev-parse", "HEAD^"), head);
   assert.equal(git("rev-list", "--count", "HEAD"), "401");
