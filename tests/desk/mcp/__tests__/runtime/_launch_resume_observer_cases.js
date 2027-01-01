@@ -161,6 +161,8 @@ export function testPassingCheck(org) {
       const command = ["node", "-e", vacuous ? "process.exit(0)" : "if (!require('fs').readFileSync('prices.txt','utf8').includes('A=110')) process.exit(1)"]
       const role = org ? mission.roles[0] : mission
       role.verify = { command, expectedFiles: untagged || vacuous ? [] : ["prices.txt"] }
+      // A path in another directory must not require inspection of a same-named root file.
+      if (kind === "already finished") role.brief += " Do not create archive/unrelated.txt."
       if (kind === "untagged unrelated") role.brief += " Update ./prices.txt."
       if (kind === "partial file list") {
         role.verify.expectedFiles = ["unrelated.txt"]
