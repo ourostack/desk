@@ -605,6 +605,51 @@ test("a wait for a workflow run ends with the run, and a date that came only ask
   assert.match(why(waiting, "home/garden/r3"), /couldn't be read/u)
 })
 
+test("a step that is in review only because its pull request is a draft waits for the steps before it", { skip }, () => {
+  const { host, publish, github } = world()
+  github({
+    refs: {
+      "o/r#1": pull("o/r#1", { isDraft: true }), "o/r#2": pull("o/r#2"), "o/r#3": pull("o/r#3", { state: "MERGED" }),
+      "o/r#4": pull("o/r#4", { isDraft: true }), "o/r#5": redPull("o/r#5"), "o/r#6": redPull("o/r#6"),
+      "o/r#7": pull("o/r#7", { isDraft: true, headRefName: cardName("home/garden/own") }),
+      "o/r#8": pull("o/r#8", { isDraft: true, headRefName: cardName("home/garden/self") }),
+      "o/r#9": pull("o/r#9", { state: "CLOSED" }),
+    },
+    checks: { "o/r#5": [{ isRequired: false, conclusion: "FAILURE" }], "o/r#6": [{ isRequired: true, conclusion: "FAILURE" }] },
+  })
+  const land = (...numbers) => ["land", "in review", numbers.map((number) => `https://github.com/o/r/pull/${number}`).join(" and "), "fix"]
+  const running = ["fix", "in progress", `Waits for ${AHEAD}`]
+  publish({
+    draft: card("draft", { steps: [running, land(1)] }),
+    blocked: card("blocked", { steps: [["fix", "blocked", "Waiting for an answer", "—", "—"], land(1)] }),
+    lost: card("lost", { steps: [running, ["land", "in review", "o/r#1. Waits for o/r#9 to merge", "fix"]] }),
+    drafts: card("drafts", { steps: [running, land(1, 4)] }),
+    own: card("own", { steps: [running, ["land", "in review", "Waits for https://github.com/o/r/pull/7 to merge", "fix"]] }),
+    due: card("due", { steps: [running, ["land", "in review", "o/r#1. Look again by: 2026-12-01", "fix"]] }),
+    optional: card("optional", { steps: [running, land(1, 5)] }),
+    required: card("required", { steps: [running, land(1, 6)] }),
+    open: card("open", { steps: [running, land(2)] }),
+    mixed: card("mixed", { steps: [running, land(1, 2)] }),
+    partly: card("partly", { steps: [running, land(3, 1)] }),
+    circular: card("circular", { steps: [["fix", "in progress", "Waits for o/r#1"], land(1)] }),
+    self: card("self", { steps: [["fix", "in progress", "Waits for o/r#8"], ["land", "in review", "o/r#1 and o/r#8. Waits for o/r#8", "fix"]] }),
+    tell: card("tell", { steps: [["gate", "in progress", "Waits for o/r#4"], ["tell-the-person", "pending", "Waits for o/r#4", "gate", "—"], ["land", "in review", "o/r#1 and o/r#4", "tell-the-person"]] }),
+    fixed: card("fixed", { steps: [["fix", "delivered", "—"], land(1)] }),
+  })
+  const oak = host("oak")
+  const { ready, waiting } = oak.ready()
+  assert.deepEqual(ids(ready).sort(), ["home/garden/circular", "home/garden/due", "home/garden/fixed", "home/garden/lost", "home/garden/mixed", "home/garden/open", "home/garden/required", "home/garden/self", "home/garden/tell"])
+  assert.match(why(ready, "home/garden/lost"), /o\/r#9, closed without merging/u)
+  assert.match(why(ready, "home/garden/self"), /o\/r#8 is open/u)
+  assert.match(why(ready, "home/garden/tell"), /o\/r#4 is open/u)
+  assert.match(why(waiting, "home/garden/own"), /step land waits for step fix, while o\/r#7 is a draft/u)
+  assert.match(why(ready, "home/garden/mixed"), /o\/r#2 is open/u)
+  assert.match(why(ready, "home/garden/required"), /o\/r#6 failed a check/u)
+  for (const id of ["blocked", "draft", "optional", "partly"]) assert.match(why(waiting, `home/garden/${id}`), /step land waits for step fix, while o\/r#1 is a draft/u)
+  assert.match(why(waiting, "home/garden/drafts"), /o\/r#1 and o\/r#4 are drafts/u)
+  assert.match(oak.work("run", "home/garden/draft").stderr, /nothing to do now: .*step land waits for step fix/u)
+})
+
 test("a merged step waits as long as the step after it says", { skip }, () => {
   const { host, publish, github } = world()
   github({ refs: { "o/r#1": pull("o/r#1"), "o/r#2": pull("o/r#2", { state: "MERGED", mergeCommit: { oid: "b".repeat(40) } }) } })

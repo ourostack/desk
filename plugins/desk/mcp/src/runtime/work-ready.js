@@ -292,7 +292,8 @@ async function judgeSteps(card, known) {
   if (rows.length === 0) return { waits: `only ${TELL} is left, and a worker talks to nobody` }
   const waits = []
   const ready = []
-  for (const { id, state, evidence, waits: named, names } of rows) {
+  const unsettled = (card.rows ?? []).filter((row) => !SETTLED.includes(row.state))
+  for (const { id, state, evidence, depends_on: before = [], waits: named, names } of rows) {
     const what = id !== null ? `step ${id}` : card.rows === null ? "the next step" : "every step is settled, and the next step that's left"
     if (state === "blocked" && named === null) {
       waits.push(`${what} is blocked: ${evidence}`)
@@ -302,7 +303,21 @@ async function judgeSteps(card, known) {
     // Somebody wanted a look by now, whatever its pull request does.
     const look = dateCame(named, known.now)
     const pulls = state === "in review" ? names.map((ref) => ({ ref, pull: known.refs.get(ref) })) : []
-    const blocker = pulls.find(({ pull }) => pull?.__typename === "PullRequest" && pull.state === "OPEN" && stoppedBy(pull))
+    // A wait for the card's own stopped pull request ends in ahead(), even if the wait was its only mention.
+    const own = (named ?? []).map(({ ref }) => ({ ref, pull: known.refs.get(ref) })).filter(({ ref, pull }) => pull?.headRefName === known.branch && !pulls.some((one) => one.ref === ref))
+    const blockers = [...pulls, ...own].filter(({ pull }) => pull?.__typename === "PullRequest" && pull.state === "OPEN" && stoppedBy(pull))
+    let blocker = blockers.find(({ pull }) => !pull.isDraft) ?? blockers[0]
+    // Whatever replaced it has to be found, and that is work.
+    const lost = (named ?? []).filter(({ ref, closes }) => !closes && known.refs.get(ref)?.__typename === "PullRequest" && known.refs.get(ref).state === "CLOSED").map(({ ref }) => ref)
+    // A draft alone can put a step in review before its prerequisites are done.
+    if (blocker?.pull.isDraft && !look && !lost.length) {
+      const first = unsettled.filter((row) => before.includes(row.id))
+      // Don't make a draft wait for a step that needs that very draft to merge.
+      const needed = first.flatMap((row) => readWait(row.evidence, row.repo ?? card.repos[0]?.name).waits ?? [])
+      const circular = blockers.find(({ ref }) => needed.some((wait) => wait.ref?.toLowerCase() === ref.toLowerCase()))
+      if (circular) blocker = circular
+      else if (first.length > 0) left.push(`${first.map((row) => `step ${row.id}`).join(" and ")}, while ${blockers.map(({ ref }) => ref).join(" and ")} ${blockers.length > 1 ? "are drafts" : "is a draft"}`)
+    }
     for (const { ref, pull } of pulls) {
       if (pull === undefined) left.push(`${ref} (${UNREAD})`)
       else if (pull?.__typename === "PullRequest" && !blocker && !look) {
@@ -312,8 +327,6 @@ async function judgeSteps(card, known) {
       }
     }
     const stopped = blocker ?? pulls.find(({ pull }) => pull?.__typename === "PullRequest" && stoppedBy(pull))
-    // Whatever replaced it has to be found, and that is work.
-    const lost = (named ?? []).filter(({ ref, closes }) => !closes && known.refs.get(ref)?.__typename === "PullRequest" && known.refs.get(ref).state === "CLOSED").map(({ ref }) => ref)
     if (left.length > 0) waits.push(`${what} waits for ${left.join(" and ")}`)
     else if (lost.length > 0) ready.push({ names, reason: `${what} waited for ${lost.join(" and ")}, closed without merging, so its wait can't end by itself` })
     else if (look && !stopped) ready.push({ names, reason: `${what} waited, and ${CAME}` })
