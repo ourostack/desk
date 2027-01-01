@@ -151,11 +151,11 @@ async function searched(query, q, env, problems) {
 }
 
 /** What GitHub says of each `owner/repo#number`: an issue or pull request, or null when there is none. One it couldn't tell is left out. */
-async function readRefs(refs, env) {
+async function readRefs(refs, env, issueFields = "number title state url") {
   const known = new Map()
   for (let at = 0; at < refs.length; at += 40) {
     const some = refs.slice(at, at + 40).map((ref) => ({ ref, parts: /^(.+)\/(.+)#(\d+)$/u.exec(ref) }))
-    const fields = "issueOrPullRequest(number:$){__typename ... on Issue{number title state url} ...pull} releases(first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isDraft}}"
+    const fields = `issueOrPullRequest(number:$){__typename ... on Issue{${issueFields}} ...pull} releases(first:30,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isDraft}}`
     const asked = some.map(({ parts: [, owner, name, number] }, index) => `a${index}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${fields.replace("$", number)}}`)
     const { data, errors = [] } = await gh(["graphql", "-f", `query=query{${asked.join(" ")}} ${PULL}`], env, { partial: true })
     const unsure = new Set(errors.filter(({ type }) => type !== "NOT_FOUND").map(({ path: where }) => where?.[0]))
@@ -166,6 +166,24 @@ async function readRefs(refs, env) {
     })
   }
   return known
+}
+
+// Unlike the search, a worker can read every page of the one issue it took.
+const issuePages = { labels: "name", comments: "body", closedByPullRequestsReferences: "number repository{nameWithOwner}" }
+const pageOf = (field, after) => `${field}(first:100${field === "closedByPullRequestsReferences" ? ",includeClosedPrs:false" : ""}${after ? `,after:${JSON.stringify(after)}` : ""}){pageInfo{hasNextPage endCursor} nodes{${issuePages[field]}}}`
+async function readIssue(id, env) {
+  const fields = Object.keys(issuePages)
+  const read = async (what) => (await readRefs([id], env, what)).get(id)
+  const found = await read(`body state repository{nameWithOwner} ${fields.map((field) => pageOf(field)).join(" ")}`)
+  if (found?.__typename !== "Issue" || found.state !== "OPEN") return found
+  for (const field of fields) {
+    let page = found[field]
+    while (page.pageInfo.hasNextPage) {
+      page = (await read(pageOf(field, page.pageInfo.endCursor)))[field]
+      found[field].nodes.push(...page.nodes)
+    }
+  }
+  return found
 }
 
 /** A previous run's jobs can stay in the rollup, even appearing after the current suite's jobs. */
@@ -348,24 +366,45 @@ async function judgeIssue(issue, pulls, known) {
     if (moving) return { waits: `${refOf(moving)} fixes it and merges by itself` }
   }
   const hold = HOLDS.find((label) => labelsOf(issue).includes(label))
-  if (!hold) return { reason: stopped ? `${refOf(stopped)} for it ${stoppedBy(stopped)}` : "an open issue nobody has a card for" }
+  if (!hold) return stopped ? { reason: `${refOf(stopped)} for it ${stoppedBy(stopped)}` } : { reason: "an open issue nobody has a card for", plain: true }
   const waits = hold === "waiting" ? issueWaits(issue) : null
   if (waits === null) return { waits: `it is labelled ${hold}` }
   const left = await stillAhead(waits, known)
   return left.length > 0 ? { waits: `it waits for ${left.join(" and ")}`, at: dateAhead(waits, known.now) } : dateCame(waits, known.now) ? { reason: CAME, look: true } : { reason: "what it waited for has come" }
 }
 
-/** `judgeCard` for the one card `path` of `desk`, from what's published now. */
-export async function judgeAgain({ desk, path: wanted, branch, env, now = Date.now() }) {
+const fixes = (issue) => issue.closedByPullRequestsReferences.nodes.map(refOf)
+const waitRefs = (issue) => (issueWaits(issue) ?? []).flatMap(({ ref }) => ref ?? [])
+const fixing = (names, refs) => [...names].map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN")
+
+/** Judge one worker's work from what's published now, without using the queue's snapshot or counting our own claim. */
+export async function judgeAgain({ desk, path: wanted, issue, search, branch, env, now = Date.now() }) {
+  const attempt = (ask) => ask().catch(() => [])
+  const refs = new Map()
+  if (issue) {
+    const found = await readIssue(issue, env).catch(() => undefined)
+    if (found === undefined) return { waits: UNREAD }
+    if (!found || found.state !== "OPEN") return { waits: "it is closed or gone" }
+    // A standalone pull request isn't an issue. Keep the reason the search found for it.
+    if (found.__typename === "PullRequest") return null
+    // GitHub doesn't list a pull request linked only by the worker's branch among the issue's fixes.
+    if (search) {
+      const problems = []
+      const pulls = await searched(PULLS, `${search} is:pr is:open author:@me head:${branch}`, env, problems).catch(() => null)
+      if (!pulls || problems.length) return { waits: UNREAD }
+      for (const pull of pulls) if (pull.headRefName === branch) refs.set(refOf(pull), pull)
+    }
+    const names = new Set([...fixes(found), ...refs.keys()])
+    await readInto(refs, [...new Set([...names, ...waitRefs(found)])].filter((ref) => !refs.has(ref)), env, attempt)
+    return judgeIssue(found, fixing(names, refs), { refs, now, env, branch })
+  }
   const { cards } = await desk.withCards((root) => rankedCards(root, { env, now }))
   const card = cards.find((one) => one.path === wanted)
   if (!card) return { waits: "it is finished or gone" }
-  const refs = new Map()
-  await readInto(refs, [...new Set(cardRefs(card))], env, (ask) => ask().catch(() => []))
+  await readInto(refs, [...new Set(cardRefs(card))], env, attempt)
   return judgeCard(card, { refs, now, env, branch })
 }
 
-const fixes = (issue) => issue.closedByPullRequestsReferences.nodes.map(refOf)
 /** What GitHub said last, for `lookAt` to keep between looks. */
 export const notRead = () => ({ at: 0, issues: [], pulls: [], refs: new Map(), claims: new Map(), problems: [] })
 
@@ -400,7 +439,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
   }
   const { issues, pulls, refs, claims, problems } = github
   // What cards name is read as soon as a card names it, and again with the rest.
-  const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap((issue) => [...fixes(issue), ...(issueWaits(issue) ?? []).flatMap(({ ref }) => ref ?? [])])])].filter((ref) => !refs.has(ref))
+  const unread = [...new Set([...cards.filter((card) => WORKED.includes(card.status)).flatMap(cardRefs), ...issues.flatMap((issue) => [...fixes(issue), ...waitRefs(issue)])])].filter((ref) => !refs.has(ref))
   await readInto(refs, unread, env, attempt)
 
   const judged = new Map(await Promise.all(cards.map(async (card) => [card, card.text === null ? { waits: "its task.md can't be read" } : await judgeCard(card, { refs, now, env, branch: cardName(card.id) })])))
@@ -432,7 +471,7 @@ export async function lookAt({ config, env, memory, judge = () => {}, github = n
     const ref = refOf(node).toLowerCase()
     return !taken(node) || (places.has(ref) && !held(places.get(ref).card).some((name) => name.toLowerCase() === ref))
   }
-  const ownOf = (issue) => [...fixes(issue).map((ref) => refs.get(ref)).filter((pull) => pull === undefined || pull?.state === "OPEN"), ...pulls.filter((pull) => pull.headRefName === cardName(refOf(issue)))]
+  const ownOf = (issue) => [...fixing(fixes(issue), refs), ...pulls.filter((pull) => pull.headRefName === cardName(refOf(issue)))]
   const withIssues = (pull) => (pull ? [refOf(pull), ...pull.closingIssuesReferences.nodes.map(refOf)] : [])
   const unasked = config.claims ? [...new Set([...issues.filter(free).flatMap((issue) => [refOf(issue), ...ownOf(issue).flatMap(withIssues)]), ...pulls.filter((pull) => !taken(pull)).flatMap(withIssues)])].filter((ref) => !claims.has(ref)) : []
   for (const [ref, claim] of await attempt(() => readClaims(unasked, config.claims, env))) claims.set(ref, claim)
