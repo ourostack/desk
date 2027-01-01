@@ -145,11 +145,13 @@ function beforeMac(run, jobs) {
 
 function blockingJob(jobs, event) {
   return jobs.find((job) => {
-    if (passed(job) || active(job)) return false
+    if (passed(job)) return false
+    // A PR is proof only after it finished. Main and dispatched runs can still be in progress.
+    if (active(job)) return event === "pull_request"
     if (job.status !== "completed" || job.conclusion !== "skipped") return true
-    if (event === "pull_request") return job.name === "CI gate" || job.name === WINDOWS_CHECK
     if (event === "push") return job.name !== "Linux / Windows"
-    return job.name === MAC || job.name === "macOS checks"
+    if (["Quick checks", "CI gate", WINDOWS_CHECK].includes(job.name) || job.name.startsWith("desk runtime pack (")) return true
+    return event !== "pull_request" && [MAC, "macOS checks", "Windows suite scope"].includes(job.name)
   })
 }
 

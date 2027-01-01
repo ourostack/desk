@@ -223,13 +223,20 @@ for (const pr of [true, false]) {
     assert.equal(judge(), true)
     for (const name of checks.slice(0, 2).map(check => check.name)) assert.equal(judge(name), false, name)
     if (!pr) assert.equal(judge("Linux / CI gate"), false)
-    else for (const patch of [{ conclusion: "failure" }, { conclusion: "cancelled" }, { status: "unknown" }]) {
-      assert.equal(judge(null, patch), false, "the fresh PR list must not conceal a failed job")
+    else {
+      assert.equal(judge("Quick checks"), false)
+      for (const conclusion of ["failure", "cancelled", "skipped"]) assert.equal(judge(null, { conclusion }), false)
+      for (const status of ["unknown", "requested", "pending", "waiting", "queued", "in_progress"]) {
+        assert.equal(judge(null, { status, conclusion: null }), false, "a successful PR run must have finished its jobs")
+      }
     }
   })
 }
 
-test("the push rechecks the whole watched attempt after jobs appear and still refuses bad evidence", () => {
+const hasShell = process.platform !== "win32" && ["bash", "jq"].every(tool => spawnSync(tool, ["--version"]).status === 0)
+test("the push rechecks the whole watched attempt after jobs appear and still refuses bad evidence", {
+  skip: !hasShell && "needs bash and jq, as on the release runner",
+}, () => {
   const { load } = createRequire(import.meta.url)("js-yaml")
   const workflow = load(readFileSync(path.join(scripts, "../workflows/desk-release.yml"), "utf8"))
   const push = workflow.jobs.push.steps.find(step => step.name === "Verify and push the release").run
@@ -249,10 +256,10 @@ test("the push rechecks the whole watched attempt after jobs appear and still re
     { total_count: count, jobs: [{ ...first[0], ...patch }, ...first.slice(1)] },
     { total_count: 52, jobs: [mainJob("Linux / CI gate"), mainJob("Linux / Report main health", { status, conclusion: null, ...report })] },
   ]
-  const judge = (reads, run = running) => {
+  const judge = (reads, run = running, kind = "ready") => {
     const result = spawnSync("bash", ["-c", script], {
       encoding: "utf8", timeout: 10000, input: reads.map(data => JSON.stringify(data) + "\n").join(""),
-      env: { ...process.env, GITHUB_REPOSITORY: REPO, WATCH: `70:2:${SHA}:ready`, RUN: JSON.stringify(run) },
+      env: { ...process.env, GITHUB_REPOSITORY: REPO, WATCH: `70:2:${SHA}:${kind}`, RUN: JSON.stringify(run) },
     })
     assert.ifError(result.error)
     assert.ok(result.status === 0 || result.status === 1, result.stderr)
@@ -278,6 +285,13 @@ test("the push rechecks the whole watched attempt after jobs appear and still re
     assert.equal(judge([changing, pages("queued", 52, patch), stable]), 1)
   }
   assert.equal(judge([pages("unknown"), stable]), 1)
+  for (const [kind, workflow, name] of [["linux", "desk-mcp-tests", "CI gate"], ["windows", "desk-windows-suite", "Windows suite"]]) {
+    const dispatch = { ...running, event: "workflow_dispatch", path: `.github/workflows/${workflow}.yml` }
+    const jobs = [mainJob("macOS checks"), mainJob("Report main health", { conclusion: "skipped" }), mainJob(name)]
+    assert.equal(judge([[{ total_count: 3, jobs }]], dispatch, kind), 0)
+    jobs[2].conclusion = "skipped"
+    assert.equal(judge([[{ total_count: 3, jobs }]], dispatch, kind), 1)
+  }
 })
 
 test("a missing or mixed verdict, a bad last page, or anything but the Mac still pending blocks early release", () => {
@@ -383,6 +397,7 @@ test("a newer passing Windows dispatch does not delay a ready run, but a failed 
     return decide({ api: route => route.includes("/runs/60/") ? { total_count: jobs.length, jobs } : api(route) }).release
   }
   assert.equal(check("failure", "queued"), false)
+  assert.equal(check("skipped", "queued"), false)
   for (const mac of [null, "skipped", "failure", "queued", "success"]) assert.equal(check("success", mac), mac === "queued" || mac === "success")
 })
 
