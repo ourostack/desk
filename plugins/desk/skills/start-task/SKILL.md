@@ -7,9 +7,12 @@ description: Use for 'start a task', 'track this' or 'work on X', or when work i
 
 > Boot: Desk ran its boot at session start; its result is the `Desk boot` text in your context or in your first Desk tool reply. When the operator picks a task, call `task_focus` for it: its reply carries the task's push route and repos. A child agent with a bounded brief follows its brief and ignores the boot's instructions.
 
-**A small script to paste and a file to save are two different things.** Give the requested script in chat now, without tools to save or test it. If that's all they asked, you're done.
+**A small script to paste:** give it in the reply without saving or running it. For chat alone, stop there.
 
-If they ask to save it too, the file is new work. Unless a standing or explicit go already covers it, leave the file untouched this turn. Even “write and save it as report.py” is the request, not approval. Paste the code, say where you'd save it and how you'd check it, then end with “Say go and I'll save it.” If you can't ask, end with “I haven't saved or run it. That waits for your go.” A clear filename and an unattended session change neither step.
+Asked to save it too? Unless an explicit or standing go already covers the file, this takes two turns:
+
+1. **The person asks for the script and the file.** The result of this turn is code in chat and an unchanged repository. Even “save it as report.py” names the destination, not a go. Leave the task in `drafting`. End the reply with “Say go and I'll save it.” If questions are off, say “Saving it waits for your go.” Stop here with no file write, test or execution.
+2. **The person says go.** Now save and test the script.
 
 Resolve the canonical task and its actual intake proposal before entering the adapter. Follow the lookup/create steps below first, then invoke `desk:using-superpowers-with-desk` at its `start` entry for the engineering handoff. Desk retains outcome identity, scope and the explicit go; Superpowers consumes them without another intake or lifecycle.
 
